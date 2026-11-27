@@ -56,12 +56,11 @@ fn archived_local_opens_main_chat_read_only_and_preserves_both_tab_drafts(cx: &m
         assert!(!app.drawer_open, "archive must use the main transcript, not the raw drawer dump");
         assert!(app.connection.is_none());
         app.apply_local_poll(archive, snapshot(false, false, "Archived **answer**"), None);
-        assert!(!app.local_chat_ready(&app.session));
+        assert!(app.local_chat_cloud_failover(&app.session));
+        assert!(app.local_chat_ready(&app.session));
         assert_eq!(app.session.phase, ConnectionPhase::Disconnected);
         let rows = app.session.transcript.clone();
-        app.send_draft(cx);
         assert_eq!(app.composer.read(cx).text(), "Archive reply draft");
-        assert_eq!(app.session.transcript, rows, "read-only send must not create an optimistic prompt");
         assert!(app.auto_send.is_none());
         app.focus_tab(cloud, cx);
         assert_eq!(app.composer.read(cx).text(), "Cloud draft");
@@ -70,7 +69,8 @@ fn archived_local_opens_main_chat_read_only_and_preserves_both_tab_drafts(cx: &m
         assert_eq!(app.tab_order.len(), 2);
         assert_eq!(app.composer.read(cx).text(), "Archive reply draft");
         assert_eq!(app.session.transcript, rows);
-        assert!(!app.local_chat_ready(&app.session));
+        assert!(app.local_chat_cloud_failover(&app.session));
+        assert!(app.local_chat_ready(&app.session));
     });
 }
 
@@ -182,7 +182,8 @@ fn polling_updates_parked_tab_replaces_rows_and_tracks_busy_presence(
         assert_eq!(app.session.transcript[1].text, "Rewritten answer");
         assert!(!app.session.is_processing);
         app.apply_local_poll(local, snapshot(false, false, "Rewritten answer"), None);
-        assert!(!app.local_chat_ready(&app.session));
+        assert!(app.local_chat_cloud_failover(&app.session));
+        assert!(app.local_chat_ready(&app.session));
         assert_eq!(app.session.phase, ConnectionPhase::Disconnected);
         assert!(
             app.session
@@ -386,8 +387,9 @@ fn drawn_delivery_ack_preserves_poll_outage_until_recovery(cx: &mut gpui::TestAp
     view.update(cx, |app, cx| {
         let tab = app.active_tab;
         app.apply_local_poll(tab, snapshot(false, false, "Last good answer"), None);
-        assert!(!app.local_chat_ready(&app.session));
+        assert!(app.local_chat_cloud_failover(&app.session));
         app.apply_local_poll(tab, snapshot(true, false, "Recovered answer"), None);
+        assert!(!app.local_chat_cloud_failover(&app.session));
         assert!(app.local_chat_ready(&app.session));
         assert!(app.session.error_banner.is_none());
         assert_eq!(app.composer.read(cx).text(), "Keep uncertain draft");
@@ -420,11 +422,12 @@ fn drawn_delivery_ack_keeps_computer_offline_explanation(cx: &mut gpui::TestAppC
     tap(cx, "local-delivery-checked");
     view.read_with(cx, |app, cx| {
         assert!(!app.local_delivery_uncertain(&app.session));
-        assert!(!app.local_chat_ready(&app.session));
+        assert!(app.local_chat_cloud_failover(&app.session));
+        assert!(app.local_chat_ready(&app.session));
         assert_eq!(app.composer.read(cx).text(), "Still my draft");
         assert_eq!(
             app.session.error_banner.as_deref(),
-            Some("Computer is offline. Open this session in jcode there to send messages.")
+            Some("Computer is offline. Sending will continue this session in the cloud.")
         );
     });
 }

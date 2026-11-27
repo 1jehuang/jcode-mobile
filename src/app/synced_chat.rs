@@ -9,7 +9,7 @@ use std::time::Duration;
 
 const DELIVERY_UNCERTAIN: &str = "Delivery is uncertain. Check the computer before sending again. This message will not be retried automatically.";
 const COMPUTER_OFFLINE: &str =
-    "Computer is offline. Open this session in jcode there to send messages.";
+    "Computer is offline. Sending will continue this session in the cloud.";
 
 #[cfg(test)]
 #[path = "synced_chat_tests.rs"]
@@ -146,13 +146,50 @@ impl MobileApp {
         })
     }
 
+    pub(in crate::app) fn local_transfer_in_flight(&self, session_id: &str) -> bool {
+        if self.synced.submitting
+            && self
+                .synced
+                .submitted_draft
+                .as_ref()
+                .is_some_and(|(id, _)| id == session_id)
+        {
+            return true;
+        }
+        self.synced.commands.iter().any(|c| {
+            c.kind == "transfer"
+                && c.session_id.as_deref() == Some(session_id)
+                && matches!(c.status.as_str(), "queued" | "running")
+        })
+    }
+
+    pub(in crate::app) fn local_chat_cloud_failover(&self, session: &SessionState) -> bool {
+        self.synced
+            .chats
+            .values()
+            .find(|chat| session.session_id.as_ref() == Some(&chat.session.session_id))
+            .is_some_and(|chat| {
+                !chat.session.live
+                    && chat.session.can_transfer()
+                    && !chat.submitting
+                    && chat.pending.is_none()
+                    && !chat.uncertain
+            })
+    }
+
     pub(in crate::app) fn local_chat_ready(&self, session: &SessionState) -> bool {
         self.synced
             .chats
             .values()
             .find(|chat| session.session_id.as_ref() == Some(&chat.session.session_id))
             .is_some_and(|chat| {
-                chat.session.live && !chat.submitting && chat.pending.is_none() && !chat.uncertain
+                !chat.submitting
+                    && chat.pending.is_none()
+                    && !chat.uncertain
+                    && (chat.session.live
+                        || (chat.session.can_transfer()
+                            && !self.synced.uncertain_submission
+                            && !self.local_transfer_in_flight(&chat.session.session_id)))
             })
     }
 
@@ -485,7 +522,7 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn send_local_draft(&mut self, cx: &mut Context<Self>) {
-        if self.offline || self.session.phase != ConnectionPhase::Connected {
+        if self.offline {
             return;
         }
         let submitted = self.composer.read(cx).text().trim().to_string();
@@ -510,11 +547,26 @@ impl MobileApp {
         let Some(chat) = self.synced.chats.get_mut(&tab) else {
             return;
         };
-        if chat.submitting
-            || chat.pending.is_some()
-            || chat.uncertain
-            || !chat.session.can_message()
-        {
+        if chat.submitting || chat.pending.is_some() || chat.uncertain {
+            return;
+        }
+        if !chat.session.can_message() {
+            if !chat.session.can_transfer() {
+                return;
+            }
+            if !images.is_empty() {
+                self.session.error_banner = Some(
+                    "Send a text message to move this session to the cloud first, then attach photos."
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
+            let session = chat.session.clone();
+            self.submit_local_chat_cloud_failover(session, submitted, cx);
+            return;
+        }
+        if self.session.phase != ConnectionPhase::Connected {
             return;
         }
         #[cfg(any(test, all(target_os = "android", debug_assertions)))]

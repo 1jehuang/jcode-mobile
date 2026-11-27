@@ -222,7 +222,7 @@ fn archived_structured_sync_uses_cloud_tool_cards_at_phone_widths(cx: &mut TestA
         history.session.live = false;
         app.open_local_chat(history.session.clone(), None, cx);
         app.apply_local_poll(app.active_tab, Ok(history), None);
-        assert!(!app.local_chat_ready(&app.session), "archived structured history is read-only");
+        assert!(app.local_chat_cloud_failover(&app.session), "archived structured history can fail over to cloud");
         assert_eq!(app.session.transcript.len(), 4);
         assert_eq!(app.session.transcript[2].tool_calls[0].name, "Read_with_an_extremely_long_tool_name");
         assert!(app.session.transcript.iter().all(|e| e.role != Role::System));
