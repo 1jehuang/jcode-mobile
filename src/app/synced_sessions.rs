@@ -7,7 +7,7 @@ mod account_isolation_tests;
 use super::a11y::A11yExt as _;
 use super::{MobileApp, Screen};
 use crate::haptics::{self, Haptic};
-use crate::theme::{Theme, with_alpha};
+use crate::theme::Theme;
 use gpui::{Context, SharedString, div, prelude::*, px, relative};
 use jcode_mobile_core::{
     Account,
@@ -1060,15 +1060,12 @@ impl MobileApp {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(
-                            div().flex_none().size(px(6.)).rounded_full().bg(if working {
-                                t.accent
-                            } else if is_open || session.can_message() {
-                                t.text_secondary
-                            } else {
-                                with_alpha(t.text_muted, 0.)
-                            }),
-                        )
+                        .child(super::sidebar::session_status_indicator(
+                            working,
+                            is_open || session.can_message(),
+                            &self.sidebar_orb,
+                            t,
+                        ))
                         .child(
                             div()
                                 .flex_1()

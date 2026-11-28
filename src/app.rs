@@ -212,9 +212,10 @@ pub struct MobileApp {
     disable_transcript_coalescing: bool,
     #[cfg(test)]
     rendered_transcript_rows: usize,
-    /// Desktop's thinking orbs: transcript activity, and connection/sign-in status.
+    /// Desktop's thinking orbs: transcript activity, connection/sign-in status, and working sidebar rows.
     activity_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     status_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
+    sidebar_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     /// Dev hook (JCODE_MOBILE_SEND): message sent once connected.
     auto_send: Option<String>,
     #[cfg(any(test, all(target_os = "android", debug_assertions)))]
@@ -448,6 +449,7 @@ impl MobileApp {
             rendered_transcript_rows: 0,
             activity_orb: cx.new(|_| inline_orb()),
             status_orb: cx.new(|_| inline_orb()),
+            sidebar_orb: cx.new(|_| inline_orb()),
             auto_send: (!offline).then(|| std::env::var("JCODE_MOBILE_SEND").ok()).flatten(),
             #[cfg(any(test, all(target_os = "android", debug_assertions)))]
             debug_share_probe: Default::default(),

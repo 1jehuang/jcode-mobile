@@ -468,17 +468,7 @@ impl MobileApp {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(
-                            // Desktop's open mark: a dot for sessions in a tab,
-                            // accent while a turn runs.
-                            div().flex_none().size(px(6.)).rounded_full().bg(if working {
-                                t.accent
-                            } else if is_open {
-                                t.text_secondary
-                            } else {
-                                with_alpha(t.text_muted, 0.)
-                            }),
-                        )
+                        .child(session_status_indicator(working, is_open, &self.sidebar_orb, t))
                         .child(
                             div()
                                 .flex_1()
@@ -668,6 +658,35 @@ impl MobileApp {
 
 pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+pub(super) fn session_status_indicator(
+    working: bool,
+    open: bool,
+    orb: &gpui::Entity<gpui_thinking_orbs::ThinkingOrb>,
+    t: &Theme,
+) -> AnyElement {
+    if working {
+        div()
+            .flex_none()
+            .size(px(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(orb.clone())
+            .into_any_element()
+    } else {
+        div()
+            .flex_none()
+            .size(px(6.))
+            .rounded_full()
+            .bg(if open {
+                t.text_secondary
+            } else {
+                with_alpha(t.text_muted, 0.)
+            })
+            .into_any_element()
+    }
 }
 
 pub(super) fn section_label(text: &'static str, t: &Theme) -> impl IntoElement {
