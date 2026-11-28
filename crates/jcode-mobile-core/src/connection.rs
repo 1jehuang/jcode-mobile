@@ -311,7 +311,7 @@ fn run(
                 ConnectionOutput::Event(event @ ApiEvent::History { .. }) => {
                     crate::transcript_cache::store(event);
                 }
-                ConnectionOutput::Event(event @ ApiEvent::SessionList { .. }) => {
+                ConnectionOutput::Event(event @ ApiEvent::Sessions { .. }) => {
                     crate::transcript_cache::store_session_list(event);
                 }
                 _ => {}
@@ -452,26 +452,39 @@ fn session_loop(
     // too puts a third copy ahead of history on the one channel. Only ask
     // if an older server has not pushed it shortly after attach.
     let mut runtime_info_due = Some(std::time::Instant::now() + RUNTIME_INFO_FALLBACK);
-    for req in [
-        jcode_sdk::ApiRequest::GetHistory { session_id: sid.into() },
-        jcode_sdk::ApiRequest::ListModels { session_id: sid.into() },
-        jcode_sdk::ApiRequest::ListSessions {
-            include_archived: false,
-            limit: Some(SESSION_LIST_LIMIT),
-        },
-    ] {
-        let (client, snapshots) = (client.clone(), snapshots.clone());
-        let label = format!("initial {}", snapshot_name(&req));
+    // Prioritize GetHistory on the single SSH channel so the transcript isn't
+    // queued behind ListModels/ListSessions/Todos. SessionList is already
+    // painted from disk cache on boot, and ListModels is only needed on picker open.
+    {
+        let (client, snapshots, sid) = (client.clone(), snapshots.clone(), sid.to_string());
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
-            let reply = client.request(req);
-            crate::timing::stage(&label, start.elapsed());
+            let reply = client.request(jcode_sdk::ApiRequest::GetHistory { session_id: sid.clone() });
+            crate::timing::stage("initial history", start.elapsed());
             if let Ok(frame) = reply {
                 let _ = snapshots.send(frame.event);
             }
+            for req in [
+                jcode_sdk::ApiRequest::ListSessions {
+                    include_archived: false,
+                    limit: Some(SESSION_LIST_LIMIT),
+                },
+                jcode_sdk::ApiRequest::ListModels { session_id: sid.clone() },
+            ] {
+                let (client, snapshots) = (client.clone(), snapshots.clone());
+                let label = format!("initial {}", snapshot_name(&req));
+                std::thread::spawn(move || {
+                    let start = std::time::Instant::now();
+                    let reply = client.request(req);
+                    crate::timing::stage(&label, start.elapsed());
+                    if let Ok(frame) = reply {
+                        let _ = snapshots.send(frame.event);
+                    }
+                });
+            }
+            fetch_todo_state(&client, &sid, &snapshots);
         });
     }
-    fetch_todo_state(client, sid, &snapshots);
     drop(snapshots);
     // History replaces the reducer's transcript. Once local commands have
     // advanced it, an initial snapshot may be stale and must not rewind that

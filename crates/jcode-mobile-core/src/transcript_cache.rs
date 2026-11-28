@@ -30,16 +30,23 @@ pub fn load_session_list() -> Option<ApiEvent> {
     let started = std::time::Instant::now();
     let bytes = std::fs::read(session_list_file()?).ok()?;
     let event: ApiEvent = serde_json::from_slice(&bytes).ok()?;
-    let ApiEvent::SessionList { .. } = &event else { return None };
+    let ApiEvent::Sessions { .. } = &event else { return None };
     crate::timing::stage("session list cache load", started.elapsed());
     Some(event)
 }
 
+/// Remove the cached SessionList (e.g. on sign-out).
+pub fn clear_session_list() {
+    if let Some(path) = session_list_file() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Save a SessionList event in the background. Non-SessionList events are ignored.
 pub fn store_session_list(event: &ApiEvent) {
-    let ApiEvent::SessionList { sessions } = event else { return };
+    let ApiEvent::Sessions { sessions } = event else { return };
     let Some(path) = session_list_file() else { return };
-    let event = ApiEvent::SessionList { sessions: sessions.clone() };
+    let event = ApiEvent::Sessions { sessions: sessions.clone() };
     std::thread::spawn(move || {
         let Ok(bytes) = serde_json::to_vec(&event) else { return };
         let Some(dir) = path.parent() else { return };
