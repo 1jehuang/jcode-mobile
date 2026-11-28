@@ -449,7 +449,7 @@ impl MobileApp {
             rendered_transcript_rows: 0,
             activity_orb: cx.new(|_| inline_orb()),
             status_orb: cx.new(|_| inline_orb()),
-            sidebar_orb: cx.new(|_| inline_orb()),
+            sidebar_orb: cx.new(|_| inline_orb().state(gpui_thinking_orbs::OrbState::Working)),
             auto_send: (!offline).then(|| std::env::var("JCODE_MOBILE_SEND").ok()).flatten(),
             #[cfg(any(test, all(target_os = "android", debug_assertions)))]
             debug_share_probe: Default::default(),
@@ -1199,6 +1199,7 @@ impl MobileApp {
         self.unregister_push(cx);
         if !self.offline {
             self.store.clear();
+            jcode_mobile_core::transcript_cache::clear_session_list();
         }
         self.account = None;
         self.login_token = None;
