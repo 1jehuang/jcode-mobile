@@ -1928,7 +1928,7 @@ impl MobileApp {
         }
         let empty = entries.is_empty() && self.session.notices.is_empty() && !self.session.is_reasoning;
         if empty && self.session.phase == ConnectionPhase::Connected && !self.is_local_chat() {
-            self.ensure_recent_dirs();
+            // session_loop already fetches initial ListSessions on connect/attach.
             self.ensure_computer_stats(cx);
         }
         let recent = if empty && !self.is_local_chat() { self.render_recent_dirs(t, cx) } else { None };
