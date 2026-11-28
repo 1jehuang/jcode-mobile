@@ -715,7 +715,10 @@ impl MobileApp {
             // A completed login can replace an account without going through
             // sign-out. Never clear the newly persisted credentials here.
             self.unregister_push(cx);
-            if !self.offline { ios_system::forget_index(); }
+            if !self.offline {
+                ios_system::forget_index();
+                jcode_mobile_core::transcript_cache::clear_session_list();
+            }
             self.discard_account_workspace(cx);
         }
         self.focus_code = false;
@@ -729,6 +732,12 @@ impl MobileApp {
             c.stop();
         }
         self.session = SessionState::default();
+        if !self.offline
+            && let Some(jcode_mobile_core::jcode_sdk::ApiEvent::Sessions { sessions }) =
+                jcode_mobile_core::transcript_cache::load_session_list()
+        {
+            self.session.session_list = sessions;
+        }
         self.account = Some(account);
         self.account_profile_requested = false;
         self.synced = Default::default();
