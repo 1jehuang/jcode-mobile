@@ -306,11 +306,22 @@ fn run(
     let caching = matches!(config.endpoint, Endpoint::Cloud(_));
     let mut showed_cached = false;
     let emit = move |o: ConnectionOutput| {
-        if caching && let ConnectionOutput::Event(event @ ApiEvent::History { .. }) = &o {
-            crate::transcript_cache::store(event);
+        if caching {
+            match &o {
+                ConnectionOutput::Event(event @ ApiEvent::History { .. }) => {
+                    crate::transcript_cache::store(event);
+                }
+                ConnectionOutput::Event(event @ ApiEvent::SessionList { .. }) => {
+                    crate::transcript_cache::store_session_list(event);
+                }
+                _ => {}
+            }
         }
         emit(o)
     };
+    if caching && let Some(cached_list) = crate::transcript_cache::load_session_list() {
+        emit(ConnectionOutput::Event(cached_list));
+    }
     if caching
         && config.fork_from.is_none()
         && let Some(cached) = target_session.as_deref().and_then(crate::transcript_cache::load)
