@@ -1007,6 +1007,7 @@ impl MobileApp {
             let live = is_open || working || session.can_message();
             let row_selected = is_active || selected;
             let meta = synced_session_meta(session, now_ms);
+            let todo_dots = self.session_todo_dots(&sid);
             let latest = self
                 .synced
                 .commands
@@ -1087,7 +1088,8 @@ impl MobileApp {
                         .text_size(crate::system::fs(10.5))
                         .line_height(relative(1.15))
                         .text_color(t.text_muted)
-                        .when_some(meta, |d, m| d.child(m)),
+                        .when_some(meta, |d, m| d.child(m))
+                        .when_some(todo_dots, |d, dots| d.child(div().flex_1()).child(dots)),
                 );
             // Keep the list dense. Selecting a continuation reveals its preview.
             if let Some(preview) = session.last_message_preview.as_ref().filter(|_| selected) {
