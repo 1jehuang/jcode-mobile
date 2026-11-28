@@ -62,6 +62,12 @@ pub struct SyncedSession {
     pub source: String,
     pub host: Option<String>,
     pub last_message_preview: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub updated_at_ms: Option<i64>,
+    #[serde(default)]
+    pub transcript_bytes: Option<u64>,
 }
 
 /// A read-only account-scoped transcript, in ascending message sequence order.
@@ -200,6 +206,23 @@ impl SyncedSession {
     }
     pub fn label(&self) -> &str {
         self.title.as_deref().unwrap_or(&self.session_id)
+    }
+    pub fn display_title(&self) -> String {
+        if let Some(t) = self.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            return t.to_string();
+        }
+        // `session_<name>_<millis>[_<hex>]` -> "Name", matching sidebar::session_title.
+        self.session_id
+            .strip_prefix("session_")
+            .and_then(|rest| rest.split('_').next())
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                let mut c = name.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_else(|| self.session_id.clone())
     }
 }
 

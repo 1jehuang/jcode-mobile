@@ -251,7 +251,7 @@ impl MobileApp {
             self.stream_motion.reset();
             self.session = SessionState::default();
             self.session.session_id = Some(session.session_id.clone());
-            self.session.session_title = Some(session.label().to_owned());
+            self.session.session_title = Some(session.display_title());
             self.session.phase = ConnectionPhase::Connecting;
             self.synced.chats.entry(tab).or_insert_with(|| LocalChat {
                 session,
@@ -489,7 +489,7 @@ impl MobileApp {
                 chat.session = transcript.session;
                 let busy = chat.session.busy;
                 let uncertain = chat.uncertain;
-                let title = Some(chat.session.label().to_owned());
+                let title = Some(chat.session.display_title());
                 let live = chat.session.live;
                 if let Some(state) = self.local_session_mut(tab) {
                     state.phase = if live {

@@ -666,7 +666,7 @@ impl MobileApp {
     }
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -756,7 +756,7 @@ pub(super) fn created_ms(session_id: &str) -> Option<u64> {
         .find(|v| (1_000_000_000_000..10_000_000_000_000).contains(v))
 }
 
-fn time_ago(created_ms: u64, now_ms: u64) -> String {
+pub(super) fn time_ago(created_ms: u64, now_ms: u64) -> String {
     let seconds = now_ms.saturating_sub(created_ms) / 1_000;
     let minutes = seconds / 60;
     let hours = minutes / 60;
@@ -771,7 +771,7 @@ fn time_ago(created_ms: u64, now_ms: u64) -> String {
     }
 }
 
-fn estimated_tokens(tokens: u64) -> String {
+pub(super) fn estimated_tokens(tokens: u64) -> String {
     match tokens {
         t if t < 1_000 => format!("{t} tok"),
         t if t < 100_000 => format!("{:.1}k tok", t as f64 / 1_000.),
