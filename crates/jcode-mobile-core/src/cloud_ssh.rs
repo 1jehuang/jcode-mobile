@@ -21,6 +21,10 @@ const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
 // A spare is speculative, not a user-visible cold startup. Do not let an
 // abandoned refill keep an evicted master alive for the cold-start allowance.
 const SPARE_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Tighter liveness probe budget for foreground revalidation. Real iOS
+/// `master_revalidated` p95/max is ~256ms, while dead sockets after iOS
+/// background suspension previously blocked for the full 2s spare budget.
+const REVALIDATE_TIMEOUT: Duration = Duration::from_millis(800);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const REMOTE_COMMAND: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec jcode --no-update api --stdio";
 
@@ -217,7 +221,7 @@ impl PreparedSsh {
                     shutdown();
                     Err(failed("Could not start SSH liveness probe"))
                 } else {
-                    match result.recv_timeout(SPARE_OPEN_TIMEOUT.saturating_sub(started.elapsed())) {
+                    match result.recv_timeout(REVALIDATE_TIMEOUT.saturating_sub(started.elapsed())) {
                         Ok(result) => result,
                         Err(_) => {
                             shutdown();
@@ -226,7 +230,7 @@ impl PreparedSsh {
                     }
                 }
             }
-            _ => self.0.ssh.open_prepared_client_timeout(SPARE_OPEN_TIMEOUT),
+            _ => self.0.ssh.open_prepared_client_timeout(REVALIDATE_TIMEOUT),
         };
         match result {
             Ok((client, shutdown)) => {
@@ -1333,8 +1337,8 @@ mod tests {
         server.counts.withhold_pings.store(true, Ordering::Release);
         let started = Instant::now();
         assert!(!prepared.revalidate());
-        assert!(started.elapsed() >= SPARE_OPEN_TIMEOUT);
-        assert!(started.elapsed() < SPARE_OPEN_TIMEOUT + Duration::from_secs(1));
+        assert!(started.elapsed() >= REVALIDATE_TIMEOUT);
+        assert!(started.elapsed() < REVALIDATE_TIMEOUT + Duration::from_secs(1));
         assert!(prepared.0.state.lock().unwrap().spare.is_none());
         wait_until(|| server.counts.closes.load(Ordering::Relaxed) == 1);
         assert!(!prepared.is_closed());

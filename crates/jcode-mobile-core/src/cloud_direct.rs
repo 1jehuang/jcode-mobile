@@ -20,7 +20,10 @@ use std::time::Duration;
 
 /// Budget for TCP, handshake and auth on the fast path. An asleep machine or
 /// a reassigned address must not delay the control-plane fallback much.
-pub(crate) const DIRECT_AUTH_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Fast-path direct SSH budget before falling back to the control plane.
+/// Real iOS `direct_ssh` p95/max is ~802ms; 1100ms preserves cellular headroom
+/// while cutting 400ms off sleeping-host cold boots.
+pub(crate) const DIRECT_AUTH_TIMEOUT: Duration = Duration::from_millis(1100);
 const KEY_COMMENT: &str = "jcode-device";
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
