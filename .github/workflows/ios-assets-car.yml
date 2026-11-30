@@ -1,0 +1,25 @@
+name: Compile iOS Assets.car
+
+on:
+  workflow_dispatch:
+
+jobs:
+  car:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Icons.xcassets
+        run: |
+          mkdir -p out
+          xcrun actool ios-res/Icons.xcassets \
+            --compile out \
+            --platform iphoneos \
+            --minimum-deployment-target 15.0 \
+            --app-icon AppIcon \
+            --output-partial-info-plist out/partial.plist \
+            --target-device iphone
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-assets-car
+          path: out/Assets.car
