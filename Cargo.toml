@@ -8,8 +8,8 @@ license = "MIT"
 
 [workspace.dependencies]
 # Shared GPUI fork, including NativeActivity Android and the Vulkan naming fix.
-gpui = { git = "https://github.com/1jehuang/gpui", rev = "a2b5e92a5d2a8069f4eb0ce47a7bf435c1f4b195" }
-gpui_platform = { git = "https://github.com/1jehuang/gpui", rev = "a2b5e92a5d2a8069f4eb0ce47a7bf435c1f4b195" }
+gpui = { git = "https://github.com/1jehuang/gpui", rev = "4200f9aa598f9ccf5be379effd9b87f4fac2ac3d" }
+gpui_platform = { git = "https://github.com/1jehuang/gpui", rev = "4200f9aa598f9ccf5be379effd9b87f4fac2ac3d" }
 jcode-mobile-core = { path = "crates/jcode-mobile-core" }
 
 [package]
@@ -55,8 +55,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 
 [patch.crates-io]
 # Keep the orb library on the exact GPUI instance the app uses.
-gpui = { git = "https://github.com/1jehuang/gpui", rev = "a2b5e92a5d2a8069f4eb0ce47a7bf435c1f4b195" }
-cgl = { git = "https://github.com/1jehuang/gpui", rev = "a2b5e92a5d2a8069f4eb0ce47a7bf435c1f4b195" }
+gpui = { git = "https://github.com/1jehuang/gpui", rev = "4200f9aa598f9ccf5be379effd9b87f4fac2ac3d" }
+cgl = { git = "https://github.com/1jehuang/gpui", rev = "4200f9aa598f9ccf5be379effd9b87f4fac2ac3d" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
