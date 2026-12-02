@@ -1748,11 +1748,14 @@
     {
       "controls": {
         "debug_selector:literal:start-suggestions": 1,
+        "debug_selector:macro:format:literal:local-session-{i}": 1,
         "debug_selector:macro:format:literal:recent-dir-{i}": 1,
         "debug_selector:macro:format:literal:suggested-session-{i}": 1,
+        "id:dynamic:id": 1,
         "id:literal:start-suggestions": 1,
         "id:tuple:literal:recent-dir": 1,
-        "id:tuple:literal:suggested-session": 1
+        "row:tuple:literal:local-session": 1,
+        "row:tuple:literal:suggested-session": 1
       },
       "coverage": [
         {
@@ -1770,11 +1773,18 @@
             "src/app/recent_dirs.rs::tests::suggestions_allow_missing_metadata_and_empty_lists",
             "src/app/recent_dirs.rs::tests::suggestions_prioritize_live_then_activity_and_hide_ineligible_sessions"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Home screen live computer session rows open the synced local chat.",
+          "tests": [
+            "src/app/synced_chat_more_tests.rs::home_live_computer_row_opens_local_chat"
+          ]
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 2
+        "on_click": 3
       },
       "handler": false,
       "owner": "src/app/recent_dirs.rs::impl:MobileApp::render_recent_dirs_for",

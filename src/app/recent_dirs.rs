@@ -174,57 +174,86 @@ impl MobileApp {
             .chain(std::iter::once(session.session_id.as_deref()))
             .flatten()
             .collect();
-        let sessions = suggested_sessions(list, &open_sessions);
-        if dirs.is_empty() && sessions.is_empty() {
+        let sessions: Vec<_> = suggested_sessions(list, &open_sessions).into_iter()
+            .filter(|s| s.status == "running" || s.user_connected).collect();
+        let local: Vec<_> = self.synced.sessions.iter().filter(|s| s.can_message())
+            .filter(|s| !open_sessions.contains(&s.session_id.as_str())).take(MAX_DIRS).cloned().collect();
+        if dirs.is_empty() && sessions.is_empty() && local.is_empty() && !self.synced.loading {
             return None;
         }
         let mut col = div()
             .id("start-suggestions")
             .debug_selector(|| "start-suggestions".into())
             .min_h_0()
-            .max_h(px(360.))
+            .flex_1()
             .overflow_y_scroll()
             // Only the live panel's list decides whether a pull may begin.
             .when(std::ptr::eq(session, &self.session), |d| d.track_scroll(&self.suggestions_scroll))
             .flex()
             .flex_col()
             .gap(px(6.));
-        if !sessions.is_empty() {
-            col = col.child(super::label("Continue a session", t.text_muted, 11.).pl(px(2.)).pb(px(2.)));
+        let header = |text: &'static str, first: bool| {
+            super::label(text, t.text_muted, 11.).pl(px(2.)).pb(px(2.)).when(!first, |d| d.pt(px(14.)))
+        };
+        let empty_note = |text: &'static str| super::label(text, t.text_muted, 12.5).pl(px(2.)).opacity(0.7);
+        let row = |id: gpui::ElementId, live: bool, title: String, sub: String, icon: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .min_h(px(44.))
+                .px(px(14.))
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(14.))
+                .bg(t.surface)
+                .cursor_pointer()
+                .hover(|d| d.bg(t.surface_elevated))
+                .active(|d| d.bg(t.surface_elevated))
+                .child(div().flex_none().size(px(5.)).rounded_full().bg(if live { t.ok } else { t.text_muted }))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
+                    .child(super::label(title, t.text, 13.5).truncate())
+                    .child(super::label(sub, t.text_muted, 11.).truncate()))
+                .child(svg().path(icon).size(px(13.)).flex_none().text_color(t.text_muted))
+        };
+
+        col = col.child(header("Active on your computers", true));
+        if local.is_empty() {
+            col = col.child(empty_note(if self.synced.loading { "Looking for sessions…" } else { "No active local sessions" }));
+        }
+        for (i, s) in local.into_iter().enumerate() {
+            let (location, _) = crate::labels::cloud_location(s.cwd.as_deref());
+            let host = s.host.clone().filter(|h| !h.trim().is_empty()).unwrap_or_else(|| "computer".into());
+            let sub = format!("{host} · {location}{}", if s.busy { " · Working" } else { "" });
+            let title = s.display_title();
+            col = col.child(
+                row(("local-session", i).into(), true, title.clone(), sub, "icons/laptop.svg")
+                    .debug_selector(move || format!("local-session-{i}"))
+                    .a11y_button(format!("Open {title}"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_local_chat(s.clone(), None, cx))),
+            );
+        }
+
+        col = col.child(header("Active in the cloud", false));
+        if sessions.is_empty() {
+            col = col.child(empty_note("No active cloud sessions"));
         }
         for (i, session) in sessions.into_iter().enumerate() {
             let sid = session.session_id.clone();
-            let live = session.status == "running" || session.user_connected;
-            let action = if live { "Attach" } else { "Resume" };
             let title = super::sidebar::session_title(session);
             let (location, _) = crate::labels::cloud_location(session.working_dir.as_deref());
+            let sub = if session.status == "running" { format!("{location} · Working") } else { location.to_string() };
             col = col.child(
-                div()
-                    .id(("suggested-session", i))
+                row(("suggested-session", i).into(), true, title.to_string(), sub, "icons/cloud.svg")
                     .debug_selector(move || format!("suggested-session-{i}"))
-                    .a11y_button(format!("{action} {title}"))
-                    .flex_none()
-                    .min_h(px(44.))
-                    .px(px(14.))
-                    .py(px(4.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(px(22.))
-                    .bg(t.surface)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.surface_elevated))
-                    .active(|d| d.bg(t.surface_elevated))
-                    .child(div().flex_none().size(px(5.)).rounded_full().bg(if live { t.ok } else { t.text_muted }))
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
-                        .child(super::label(title, t.text, 13.5).truncate())
-                        .child(super::label(location, t.text_muted, 11.).truncate()))
-                    .child(super::label("›", t.text_muted, 16.).flex_none())
+                    .a11y_button(format!("Attach {title}"))
                     .on_click(cx.listener(move |this, _, _, cx| this.drawer_open_session(sid.clone(), cx))),
             );
         }
-        if !dirs.is_empty() {
-            col = col.child(super::label("Recent directories", t.text_muted, 11.).pl(px(2.)).pt(px(16.)).pb(px(2.)));
+        col = col.child(header("Common directories", false));
+        if dirs.is_empty() {
+            col = col.child(empty_note("No directories yet"));
         }
         for (i, dir) in dirs.into_iter().enumerate() {
             let (name, parent) = crate::labels::cloud_location(Some(&dir));
@@ -279,21 +308,23 @@ fn suggested_sessions<'a>(sessions: &'a [SessionInfo], open_sessions: &[&str]) -
     rows
 }
 
-/// Distinct working dirs, newest session first.
+/// Distinct working dirs, most used first, ties broken by recency.
 fn recent_dirs(sessions: &[SessionInfo]) -> Vec<String> {
     let mut rows: Vec<&SessionInfo> = sessions.iter().filter(|s| s.parent_session_id.is_none()).collect();
     rows.sort_by_key(|s| std::cmp::Reverse(super::sidebar::created_ms(&s.session_id).unwrap_or(0)));
-    let mut out: Vec<String> = vec![];
+    // (dir, uses, recency rank)
+    let mut out: Vec<(String, usize, usize)> = vec![];
     for s in rows {
         let Some(d) = s.working_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) else { continue };
-        if !out.iter().any(|o| o.trim_end_matches('/') == d.trim_end_matches('/')) {
-            out.push(d.to_string());
-        }
-        if out.len() == MAX_DIRS {
-            break;
+        if let Some(o) = out.iter_mut().find(|o| o.0.trim_end_matches('/') == d.trim_end_matches('/')) {
+            o.1 += 1;
+        } else {
+            let rank = out.len();
+            out.push((d.to_string(), 1, rank));
         }
     }
-    out
+    out.sort_by_key(|o| (std::cmp::Reverse(o.1), o.2));
+    out.into_iter().take(MAX_DIRS).map(|o| o.0).collect()
 }
 
 #[cfg(test)]

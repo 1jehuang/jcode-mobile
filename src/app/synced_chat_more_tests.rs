@@ -282,6 +282,23 @@ fn composer_sends_local_command_and_receives_synced_answer(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn home_live_computer_row_opens_local_chat(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{mount, tap};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.synced.sessions = vec![live()];
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    tap(cx, "local-session-0");
+    view.read_with(cx, |app, _| {
+        assert!(app.is_local_chat());
+        assert_eq!(app.session.session_id.as_deref(), Some("local-chat"));
+    });
+    view.update(cx, |app, _| app.offline = true);
+}
+
+#[gpui::test]
 fn live_drawer_row_opens_chat_instead_of_cloud_transfer(cx: &mut gpui::TestAppContext) {
     use crate::app::navigation_coverage::{drawer, mount, tap};
     let (view, cx) = mount(cx);

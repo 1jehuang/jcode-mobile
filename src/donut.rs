@@ -284,6 +284,13 @@ pub fn spinning_donut(side: f32, ink: Hsla, started: Instant) -> impl IntoElemen
     InteractiveDonut { side, ink, started }
 }
 
+/// Self-animating donut without touch handling, for screens where overlays
+/// (the drawer) may cover it. Window-level drag listeners ignore occlusion.
+pub fn animated_donut(side: f32, ink: Hsla, started: Instant) -> impl IntoElement {
+    let cache = Rc::new(RefCell::new(DonutCache::default()));
+    div().flex_none().size(px(side)).child(donut_canvas(side, ink, started, 0., 0., cache))
+}
+
 fn donut_canvas(
     side: f32,
     ink: Hsla,

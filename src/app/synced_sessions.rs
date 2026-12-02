@@ -19,10 +19,10 @@ const SESSION_PAGE_SIZE: usize = 5;
 #[derive(Default)]
 pub(super) struct State {
     chats: std::collections::HashMap<u64, chat::LocalChat>,
-    sessions: Vec<SyncedSession>,
+    pub(super) sessions: Vec<SyncedSession>,
     commands: Vec<Command>,
     selected: Option<String>,
-    loading: bool,
+    pub(super) loading: bool,
     submitting: bool,
     /// Only the submitted draft may be cleared by its asynchronous response.
     submitted_draft: Option<(String, String)>,

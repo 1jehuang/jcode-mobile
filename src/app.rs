@@ -242,6 +242,8 @@ pub struct MobileApp {
     /// Start-screen suggestions list, which scrolls inside the pull area.
     suggestions_scroll: ScrollHandle,
     suggestions_shown: bool,
+    /// Home screen fetched synced computer sessions once.
+    home_synced_asked: bool,
     /// Drawer session search field.
     drawer_search: Entity<TextInput>,
     drawer_directory: sidebar::DirectorySelection,
@@ -468,6 +470,7 @@ impl MobileApp {
             drawer_finger: false,
             suggestions_scroll: ScrollHandle::new(),
             suggestions_shown: false,
+            home_synced_asked: false,
             drawer_search,
             drawer_directory: Default::default(),
             synced: Default::default(),
@@ -1943,6 +1946,11 @@ impl MobileApp {
             // session_loop already fetches initial ListSessions on connect/attach.
             self.ensure_computer_stats(cx);
         }
+        if empty && !self.is_local_chat() && !self.home_synced_asked && !cfg!(test) {
+            // The home screen lists live sessions on the user's computers.
+            self.home_synced_asked = true;
+            self.refresh_synced_sessions(cx);
+        }
         let recent = if empty && !self.is_local_chat() { self.render_recent_dirs(t, cx) } else { None };
         self.suggestions_shown = recent.is_some();
         let body = if empty {
@@ -1953,13 +1961,22 @@ impl MobileApp {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .justify_end()
                 .px(px(16.))
                 .pb(px(14.))
                 .gap(px(12.))
                 .pt(px(12.))
-                .child(label(concat!("Jcode Mobile v", env!("CARGO_PKG_VERSION")), t.text_muted, 12.))
-                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.))
+                            .child(crate::donut::animated_donut(88., t.text_strong, self.started))
+                        .child(label(concat!("Jcode Mobile v", env!("CARGO_PKG_VERSION")), t.text_muted, 12.)),
+                )
+                .when(recent.is_none(), |d| d.child(div().flex_1()))
+                .children(recent)
                 .when(!self.feel_reconnect_visible(), |d| d.child(self.connection_status(t)))
                 .when_some(self.session.error_banner.clone(), |d, e| {
                     d.child(banner(&e, t.error, t).id("err-empty").debug_selector(|| "err-empty".into()).on_click(cx.listener(|this, _, _, cx| {
@@ -1969,7 +1986,6 @@ impl MobileApp {
                 })
                 .child(label("What would you like to work on?", t.text, 20.).line_height(crate::system::fs(28.)))
                 .children(self.render_computer_stats(t))
-                .children(recent)
                 .into_any_element()
         } else {
             div()
