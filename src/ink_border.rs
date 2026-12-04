@@ -158,7 +158,7 @@ fn render_icon(path: &str, w: u32, h: u32, scale: f32, color: [u8; 4]) -> Option
 }
 
 const SPIN_FRAMES: usize = 36;
-type SpinKey = (u32, [u8; 4]);
+type SpinKey = (crate::ink::Shape, u32, [u8; 4]);
 
 thread_local! {
     static SPINNERS: RefCell<HashMap<SpinKey, Vec<Arc<RenderImage>>>> = RefCell::default();
@@ -167,6 +167,11 @@ thread_local! {
 /// A tiny turning ink donut: the hero's pen as a busy indicator. Frames are
 /// rendered once per size and colour, then cycled.
 pub fn ink_spinner(side: f32, ink: Hsla) -> impl IntoElement {
+    ink_object_spinner(crate::ink::Shape::Donut, side, ink)
+}
+
+/// A product object (donut, gear, kernel, form tower) turning in ink.
+pub fn ink_object_spinner(shape: crate::ink::Shape, side: f32, ink: Hsla) -> impl IntoElement {
     canvas(|_, _, _| {}, move |bounds, _, window, _| {
         let scale = window.scale_factor().clamp(1., 3.);
         let n = (f32::from(bounds.size.width) * scale).round().clamp(4., 256.) as u32;
@@ -183,8 +188,8 @@ pub fn ink_spinner(side: f32, ink: Hsla) -> impl IntoElement {
         };
         let image = SPINNERS.with(|s| {
             s.borrow_mut()
-                .entry((n, color))
-                .or_insert_with(|| spinner_frames(n, color))[frame]
+                .entry((shape, n, color))
+                .or_insert_with(|| spinner_frames(shape, n, color))[frame]
                 .clone()
         });
         let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
@@ -196,14 +201,12 @@ pub fn ink_spinner(side: f32, ink: Hsla) -> impl IntoElement {
     .size(px(side))
 }
 
-fn spinner_frames(n: u32, color: [u8; 4]) -> Vec<Arc<RenderImage>> {
-    use crate::ink::{q_axis_angle, q_mul, q_norm};
-    let tilt = q_axis_angle(1., 0., 0., 1.05);
+fn spinner_frames(shape: crate::ink::Shape, n: u32, color: [u8; 4]) -> Vec<Arc<RenderImage>> {
     (0..SPIN_FRAMES)
         .map(|i| {
             let a = i as f32 / SPIN_FRAMES as f32 * std::f32::consts::TAU;
-            let orient = q_norm(q_mul(q_axis_angle(0.36, 0.93, 0., a), tilt));
-            let alpha = crate::ink::draw(orient, n as usize, n as usize);
+            let orient = shape.spin(a);
+            let alpha = crate::ink::draw_shape(shape, orient, n as usize, n as usize);
             let mut buf = image::RgbaImage::new(n, n);
             for (px, a) in buf.pixels_mut().zip(alpha) {
                 *px = image::Rgba([color[0], color[1], color[2], (a * color[3] as f32).round() as u8]);

@@ -9,7 +9,7 @@ impl MobileApp {
         let parked = self.parked.iter().find(|p| p.id == id)?;
         let session = &parked.session;
         let status = || Self::connection_status_text_for(session)
-            .map(|text| orb_row(&parked.preview_status_orb, text, t.text_muted));
+            .map(|text| orb_row(crate::ink::Shape::Kernel, text, t.text_muted));
         let empty = session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning;
         let body = if empty {
             div().flex_1().min_h_0().flex().flex_col().justify_end()
@@ -58,7 +58,7 @@ impl MobileApp {
             }
             if let Some(activity) = Self::activity_for(session) {
                 parked.preview_activity_orb.update(cx, |orb, cx| orb.set_state(orb_state(activity), cx));
-                rows.push(orb_row(&parked.preview_activity_orb, activity, t.text_muted).into_any_element());
+                rows.push(orb_row(super::activity_shape(activity), activity, t.text_muted).into_any_element());
             }
             if let Some(error) = &session.error_banner {
                 rows.push(banner(error, t.error, t).into_any_element());

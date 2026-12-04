@@ -1326,13 +1326,26 @@ fn orb_state(activity: &str) -> gpui_thinking_orbs::OrbState {
     }
 }
 
-/// An orb followed by a status line.
-fn orb_row(orb: &Entity<gpui_thinking_orbs::ThinkingOrb>, text: impl Into<SharedString>, color: Hsla) -> gpui::Div {
+/// Which product object turns for an activity: the form tower while
+/// reasoning, the jcode donut while writing, the justrust gear while tools
+/// run, and the kernel for everything else.
+fn activity_shape(activity: &str) -> crate::ink::Shape {
+    use crate::ink::Shape;
+    match activity {
+        "thinking" => Shape::Form,
+        "responding" => Shape::Donut,
+        "running tools" => Shape::Gear,
+        _ => Shape::Kernel,
+    }
+}
+
+/// An ink spinner followed by a status line.
+fn orb_row(shape: crate::ink::Shape, text: impl Into<SharedString>, color: Hsla) -> gpui::Div {
     div()
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(div().flex_none().size(px(20.)).child(orb.clone()))
+        .child(crate::ink_border::ink_object_spinner(shape, 20., color))
         .child(label(text, color, 12.))
 }
 
@@ -1486,7 +1499,7 @@ impl MobileApp {
                     )
                     .when_some(status, |d, s| {
                         let row = if self.signing_in {
-                            orb_row(&self.status_orb, s, t.text_secondary)
+                            orb_row(crate::ink::Shape::Kernel, s, t.text_secondary)
                         } else {
                             div().child(label(s, t.text_secondary, 13.).w_full().min_w_0().whitespace_normal().text_center())
                         };
@@ -1943,7 +1956,7 @@ impl MobileApp {
         if let Some(a) = self.activity() {
             self.activity_orb.update(cx, |o, cx| o.set_state(orb_state(a), cx));
             rows.push(stream_motion::steady_activity(
-                orb_row(&self.activity_orb, a, t.text_muted)
+                orb_row(activity_shape(a), a, t.text_muted)
                     .id("transcript-activity").debug_selector(|| "transcript-activity".into()),
                 self.stream_motion.clone(), self.follow,
             ).into_any_element());
@@ -2319,7 +2332,7 @@ impl MobileApp {
 
     fn connection_status(&self, t: &Theme) -> AnyElement {
         let Some(text) = self.connection_status_text() else { return div().into_any_element(); };
-        orb_row(&self.status_orb, text, t.text_muted)
+        orb_row(crate::ink::Shape::Kernel, text, t.text_muted)
             .id("connection-status").debug_selector(|| "connection-status".into())
             .into_any_element()
     }

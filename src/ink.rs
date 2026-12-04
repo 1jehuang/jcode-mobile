@@ -81,9 +81,96 @@ fn normalize(v: V3) -> V3 {
     [v[0] / l, v[1] / l, v[2] / l]
 }
 
+/// Product objects the pen can draw, all sized to the donut's frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Shape {
+    /// jcode.
+    Donut,
+    /// justrust: the spoked gear.
+    Gear,
+    /// rust-kernel: a core cube inside a box frame.
+    Kernel,
+    /// form lang: the proof tower of stacked slabs.
+    Form,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 4] = [Shape::Donut, Shape::Gear, Shape::Kernel, Shape::Form];
+
+    /// Pose at turn `a` (radians) for a spinner: each object turns the way
+    /// it reads best. The gear turns on its axle, the tower on its base.
+    pub fn spin(self, a: f32) -> Quat {
+        match self {
+            Shape::Donut => q_norm(q_mul(q_axis_angle(0.36, 0.93, 0., a), q_axis_angle(1., 0., 0., 1.05))),
+            Shape::Gear => q_norm(q_mul(q_axis_angle(1., 0., 0., -0.55), q_axis_angle(0., 0., 1., a))),
+            Shape::Kernel => q_norm(q_mul(q_axis_angle(0.355, 0.917, 0.197, a), q_axis_angle(0.707, 0.707, 0., 0.6))),
+            Shape::Form => q_norm(q_mul(q_axis_angle(1., 0., 0., 0.4), q_axis_angle(0., 1., 0., a))),
+        }
+    }
+}
+
+fn round_box(p: V3, b: V3, r: f32) -> f32 {
+    let q = [p[0].abs() - b[0], p[1].abs() - b[1], p[2].abs() - b[2]];
+    let o = [q[0].max(0.), q[1].max(0.), q[2].max(0.)];
+    dot(o, o).sqrt() + q[0].max(q[1]).max(q[2]).min(0.) - r
+}
+
+fn box_frame(p: V3, b: f32, e: f32) -> f32 {
+    let p = [p[0].abs() - b, p[1].abs() - b, p[2].abs() - b];
+    let q = [(p[0] + e).abs() - e, (p[1] + e).abs() - e, (p[2] + e).abs() - e];
+    let edge = |a: V3| {
+        let o = [a[0].max(0.), a[1].max(0.), a[2].max(0.)];
+        dot(o, o).sqrt() + a[0].max(a[1]).max(a[2]).min(0.)
+    };
+    edge([p[0], q[1], q[2]]).min(edge([q[0], p[1], q[2]])).min(edge([q[0], q[1], p[2]]))
+}
+
+/// The website gear (halftone-object.js), scaled into the donut's frame.
+fn gear(p: V3) -> f32 {
+    use std::f32::consts::TAU;
+    const S: f32 = 0.56;
+    let p = [p[0] / S, p[1] / S, p[2] / S];
+    let (teeth, r_out, r_in, tooth, half_t, round, hub, spokes) =
+        (12., 2.05, 1.25, 0.42, 0.5, 0.14, 0.42, 5.);
+    let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+    let a = p[1].atan2(p[0]);
+    let u = (a * teeth / TAU).rem_euclid(1.) - 0.5;
+    let t = ((0.3 - u.abs()) * 6.).clamp(0., 1.);
+    let mut d2 = (r - (r_out + tooth * t)).max(r_in - r);
+    let seg = TAU / spokes;
+    let su = ((a / seg).rem_euclid(1.) - 0.5) * seg;
+    let spoke = ((su.sin() * r).abs() - 0.17).max(r - r_in - 0.05);
+    d2 = d2.min((r - hub).min(spoke));
+    let dz = p[2].abs() - (half_t - round);
+    d2 += round;
+    (d2.max(dz).min(0.) + (d2.max(0.).powi(2) + dz.max(0.).powi(2)).sqrt() - round) * S
+}
+
+fn map_shape(shape: Shape, p: V3) -> f32 {
+    match shape {
+        Shape::Donut => {
+            let qx = (p[0] * p[0] + p[1] * p[1]).sqrt() - 0.95;
+            (qx * qx + p[2] * p[2]).sqrt() - 0.44
+        }
+        Shape::Gear => gear(p),
+        Shape::Kernel => {
+            const S: f32 = 0.66;
+            let q = [p[0] / S, p[1] / S, p[2] / S];
+            (box_frame(q, 1.05, 0.14) - 0.006).min(round_box(q, [0.45; 3], 0.012)) * S
+        }
+        Shape::Form => {
+            let slab = |y: f32, w: f32| round_box([p[0], p[1] - y, p[2]], [w, 0.13, w * 0.8], 0.03);
+            slab(-0.62, 0.95).min(slab(-0.2, 0.72)).min(slab(0.22, 0.5)).min(slab(0.62, 0.28))
+        }
+    }
+}
+
+thread_local! {
+    static SHAPE: std::cell::Cell<Shape> = const { std::cell::Cell::new(Shape::Donut) };
+}
+
 fn map(p: V3) -> f32 {
-    let qx = (p[0] * p[0] + p[1] * p[1]).sqrt() - 0.95;
-    (qx * qx + p[2] * p[2]).sqrt() - 0.44
+    map_shape(SHAPE.with(|s| s.get()), p)
 }
 
 fn calc_normal(p: V3) -> V3 {
@@ -103,6 +190,7 @@ fn q8(v: f32) -> f32 {
 
 /// Pass 1 (`FS_GBUF`). Rows are stored bottom-up, like a GL framebuffer.
 pub fn gbuffer(rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> {
+    let shape = SHAPE.with(|s| s.get());
     let mut out = vec![[0.5, 0.5, 0., 0.]; w * h];
     let light = normalize([-0.48, 0.72, 0.50]);
     let threads = std::thread::available_parallelism()
@@ -112,6 +200,7 @@ pub fn gbuffer(rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> {
     std::thread::scope(|scope| {
         for (chunk_i, chunk) in out.chunks_mut(rows_per * w).enumerate() {
             scope.spawn(move || {
+                SHAPE.with(|s| s.set(shape));
                 for (i, px) in chunk.iter_mut().enumerate() {
                     let (x, y) = (i % w, chunk_i * rows_per + i / w);
                     let uv = [
@@ -376,7 +465,14 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
 
 /// Both passes: ink coverage, rows top-down.
 pub fn draw(orient: Quat, w: usize, h: usize) -> Vec<f32> {
+    draw_shape(Shape::Donut, orient, w, h)
+}
+
+/// `draw` for any product object.
+pub fn draw_shape(shape: Shape, orient: Quat, w: usize, h: usize) -> Vec<f32> {
+    let prev = SHAPE.with(|s| s.replace(shape));
     let g = gbuffer(&q_to_mat3(orient), w, h);
+    SHAPE.with(|s| s.set(prev));
     style(&g, w, h)
 }
 
@@ -567,5 +663,24 @@ mod preview {
             .map(|b| format!("{b:02x}"))
             .collect();
         println!("INKPNG {hex}");
+    }
+}
+
+#[cfg(test)]
+mod shape_preview {
+    /// `INK_SHAPES_DIR=… cargo test ink_shapes -- --ignored` writes one PNG per object.
+    #[test]
+    #[ignore]
+    fn ink_shapes() {
+        let dir = std::env::var("INK_SHAPES_DIR").unwrap_or_else(|_| "/tmp".into());
+        for shape in super::Shape::ALL {
+            let o = shape.spin(0.7);
+            let a = super::draw_shape(shape, o, 160, 160);
+            let img = image::GrayImage::from_fn(160, 160, |x, y| image::Luma([255 - (a[(y * 160 + x) as usize] * 255.) as u8]));
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let hex: String = png.into_inner().iter().map(|b| format!("{b:02x}")).collect();
+            println!("SHAPE {dir}/{shape:?}.png {hex}");
+        }
     }
 }

@@ -715,7 +715,7 @@ pub(super) fn now_ms() -> u64 {
 pub(super) fn session_status_indicator(
     working: bool,
     open: bool,
-    orb: &gpui::Entity<gpui_thinking_orbs::ThinkingOrb>,
+    _orb: &gpui::Entity<gpui_thinking_orbs::ThinkingOrb>,
     t: &Theme,
 ) -> AnyElement {
     if working {
@@ -725,7 +725,7 @@ pub(super) fn session_status_indicator(
             .flex()
             .items_center()
             .justify_center()
-            .child(orb.clone())
+            .child(crate::ink_border::ink_object_spinner(crate::ink::Shape::Gear, 14., t.text))
             .into_any_element()
     } else {
         div()
