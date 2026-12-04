@@ -169,6 +169,9 @@ thread_local! {
     static SHAPE: std::cell::Cell<Shape> = const { std::cell::Cell::new(Shape::Donut) };
 }
 
+/// Radius enclosing every `Shape` (the form tower's corners reach ~1.45).
+const BOUND: f32 = 1.5;
+
 fn map(p: V3) -> f32 {
     map_shape(SHAPE.with(|s| s.get()), p)
 }
@@ -193,9 +196,7 @@ pub fn gbuffer(rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> {
     let shape = SHAPE.with(|s| s.get());
     let mut out = vec![[0.5, 0.5, 0., 0.]; w * h];
     let light = normalize([-0.48, 0.72, 0.50]);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 8);
+    let threads = worker_threads(w * h);
     let rows_per = h.div_ceil(threads).max(1);
     std::thread::scope(|scope| {
         for (chunk_i, chunk) in out.chunks_mut(rows_per * w).enumerate() {
@@ -209,7 +210,15 @@ pub fn gbuffer(rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> {
                     ];
                     let oro = mul_t(rot, [0., 0., 4.836]);
                     let ord = mul_t(rot, normalize([uv[0], uv[1], -2.466]));
-                    let mut t = 1.5f32;
+                    // Every object fits inside radius BOUND: rays that miss
+                    // it are background, and marching starts at its surface.
+                    let b = dot(oro, ord);
+                    let disc = b * b - (dot(oro, oro) - BOUND * BOUND);
+                    if disc < 0. {
+                        continue;
+                    }
+                    let (near, far) = (-b - disc.sqrt(), -b + disc.sqrt());
+                    let mut t = near.max(1.5);
                     let mut hit = false;
                     for _ in 0..64 {
                         let d = map([
@@ -222,7 +231,7 @@ pub fn gbuffer(rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> {
                             break;
                         }
                         t += d;
-                        if t > 8. {
+                        if t > far.min(8.) {
                             break;
                         }
                     }
@@ -254,6 +263,17 @@ pub fn gbuffer(rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> {
         }
     });
     out
+}
+
+/// Small images (spinners) run on the calling thread: spawning workers
+/// costs more than the raymarch itself below about 128x128.
+fn worker_threads(pixels: usize) -> usize {
+    if pixels < 128 * 128 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 8)
 }
 
 fn fract(x: f32) -> f32 {
@@ -346,9 +366,7 @@ fn hair_edge(tex: &Tex, uv: [f32; 2], tx: f32, ty: f32) -> f32 {
 pub fn style(g: &[[f32; 4]], w: usize, h: usize) -> Vec<f32> {
     let tex = Tex { data: g, w, h };
     let mut out = vec![0f32; w * h];
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 8);
+    let threads = worker_threads(w * h);
     let rows_per = h.div_ceil(threads).max(1);
     let tex = &tex;
     std::thread::scope(|scope| {
@@ -681,6 +699,23 @@ mod shape_preview {
             img.write_to(&mut png, image::ImageFormat::Png).unwrap();
             let hex: String = png.into_inner().iter().map(|b| format!("{b:02x}")).collect();
             println!("SHAPE {dir}/{shape:?}.png {hex}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod perf {
+    #[test]
+    #[ignore]
+    fn ink_perf() {
+        for n in [40usize, 60, 160] {
+            for shape in super::Shape::ALL {
+                let t = std::time::Instant::now();
+                for i in 0..36 {
+                    let _ = super::draw_shape(shape, shape.spin(i as f32 * 0.17), n, n);
+                }
+                println!("PERF {n}px {shape:?} 36 frames {:?}", t.elapsed());
+            }
         }
     }
 }

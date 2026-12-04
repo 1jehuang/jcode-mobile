@@ -158,60 +158,124 @@ fn render_icon(path: &str, w: u32, h: u32, scale: f32, color: [u8; 4]) -> Option
 }
 
 const SPIN_FRAMES: usize = 36;
-type SpinKey = (crate::ink::Shape, u32, [u8; 4]);
+const SPIN_PERIOD: f32 = 1.6;
 
-thread_local! {
-    static SPINNERS: RefCell<HashMap<SpinKey, Vec<Arc<RenderImage>>>> = RefCell::default();
+/// Ink coverage for every frame of one object at one pixel size. Rendered
+/// once on a background thread and shared by every colour.
+type Alpha = Arc<Vec<Vec<u8>>>;
+type SpinKey = (crate::ink::Shape, u32, [u8; 4], usize);
+
+#[derive(Default)]
+struct Spinners {
+    /// `None` while a background render is in flight.
+    alpha: HashMap<(crate::ink::Shape, u32), Option<Alpha>>,
+    /// Coloured frames, built lazily from `alpha` as each one is shown.
+    images: HashMap<SpinKey, Arc<RenderImage>>,
+    /// A repaint is already scheduled for the next frame boundary.
+    tick: bool,
 }
 
-/// A tiny turning ink donut: the hero's pen as a busy indicator. Frames are
-/// rendered once per size and colour, then cycled.
+thread_local! {
+    static SPINNERS: RefCell<Spinners> = RefCell::default();
+}
+
+/// A tiny turning ink donut: the hero's pen as a busy indicator.
 pub fn ink_spinner(side: f32, ink: Hsla) -> impl IntoElement {
     ink_object_spinner(crate::ink::Shape::Donut, side, ink)
 }
 
 /// A product object (donut, gear, kernel, form tower) turning in ink.
+///
+/// Cost: each (object, size) is raymarched once off the main thread; frames
+/// are tinted on demand (a few thousand byte writes) and cached. Instead of
+/// requesting every vsync, the window repaints only when the frame index
+/// changes (~22 Hz), and one timer serves every spinner on screen.
 pub fn ink_object_spinner(shape: crate::ink::Shape, side: f32, ink: Hsla) -> impl IntoElement {
-    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+    canvas(|_, _, _| {}, move |bounds, _, window, cx| {
         let scale = window.scale_factor().clamp(1., 3.);
-        let n = (f32::from(bounds.size.width) * scale).round().clamp(4., 256.) as u32;
+        let n = (f32::from(bounds.size.width) * scale).round().clamp(4., 192.) as u32;
         let color = bgra(ink);
         let reduce = crate::system::reduce_motion();
-        let frame = if reduce {
-            0
-        } else {
-            let t = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs_f32();
-            ((t / 1.6).fract() * SPIN_FRAMES as f32) as usize % SPIN_FRAMES
-        };
-        let image = SPINNERS.with(|s| {
-            s.borrow_mut()
-                .entry((shape, n, color))
-                .or_insert_with(|| spinner_frames(shape, n, color))[frame]
-                .clone()
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f32();
+        let phase = (now / SPIN_PERIOD).fract() * SPIN_FRAMES as f32;
+        let frame = if reduce { 0 } else { phase as usize % SPIN_FRAMES };
+        let (image, schedule) = SPINNERS.with(|s| {
+            let mut s = s.borrow_mut();
+            let alpha = match s.alpha.get(&(shape, n)) {
+                Some(Some(a)) => Some(a.clone()),
+                Some(None) => None,
+                None => {
+                    s.alpha.insert((shape, n), None);
+                    render_alpha(shape, n, window, cx);
+                    None
+                }
+            };
+            let image = alpha.map(|alpha| {
+                if s.images.len() > 1024 {
+                    s.images.clear();
+                }
+                s.images
+                    .entry((shape, n, color, frame))
+                    .or_insert_with(|| tint(&alpha[frame], n, color))
+                    .clone()
+            });
+            let schedule = !reduce && !s.tick;
+            if schedule {
+                s.tick = true;
+            }
+            (image, schedule)
         });
-        let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
-        if !reduce {
-            window.request_animation_frame();
+        if let Some(image) = image {
+            let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
+        }
+        if schedule {
+            let wait = (1. - phase.fract()) * SPIN_PERIOD / SPIN_FRAMES as f32;
+            let handle = window.window_handle();
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs_f32(wait.max(0.005)))
+                    .await;
+                SPINNERS.with(|s| s.borrow_mut().tick = false);
+                let _ = handle.update(cx, |_, window, _| window.refresh());
+            })
+            .detach();
         }
     })
     .flex_none()
     .size(px(side))
 }
 
-fn spinner_frames(shape: crate::ink::Shape, n: u32, color: [u8; 4]) -> Vec<Arc<RenderImage>> {
-    (0..SPIN_FRAMES)
-        .map(|i| {
-            let a = i as f32 / SPIN_FRAMES as f32 * std::f32::consts::TAU;
-            let orient = shape.spin(a);
-            let alpha = crate::ink::draw_shape(shape, orient, n as usize, n as usize);
-            let mut buf = image::RgbaImage::new(n, n);
-            for (px, a) in buf.pixels_mut().zip(alpha) {
-                *px = image::Rgba([color[0], color[1], color[2], (a * color[3] as f32).round() as u8]);
-            }
-            Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
-        })
-        .collect()
+/// Raymarch all frames of `shape` at `n` px on the background executor,
+/// then repaint so the spinner appears.
+fn render_alpha(shape: crate::ink::Shape, n: u32, window: &mut Window, cx: &mut gpui::App) {
+    let handle = window.window_handle();
+    let task = cx.background_executor().spawn(async move {
+        let n = n as usize;
+        (0..SPIN_FRAMES)
+            .map(|i| {
+                let a = i as f32 / SPIN_FRAMES as f32 * std::f32::consts::TAU;
+                crate::ink::draw_shape(shape, shape.spin(a), n, n)
+                    .into_iter()
+                    .map(|a| (a.clamp(0., 1.) * 255.).round() as u8)
+                    .collect()
+            })
+            .collect::<Vec<Vec<u8>>>()
+    });
+    cx.spawn(async move |cx| {
+        let frames = Arc::new(task.await);
+        SPINNERS.with(|s| s.borrow_mut().alpha.insert((shape, n), Some(frames)));
+        let _ = handle.update(cx, |_, window, _| window.refresh());
+    })
+    .detach();
+}
+
+fn tint(alpha: &[u8], n: u32, color: [u8; 4]) -> Arc<RenderImage> {
+    let mut buf = image::RgbaImage::new(n, n);
+    for (px, &a) in buf.pixels_mut().zip(alpha) {
+        *px = image::Rgba([color[0], color[1], color[2], ((a as u16 * color[3] as u16 + 127) / 255) as u8]);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
 }
