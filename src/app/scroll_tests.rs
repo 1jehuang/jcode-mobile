@@ -469,11 +469,12 @@ fn scrolled_suggestions_scroll_back_before_pulling(cx: &mut TestAppContext) {
     let (view, cx) = super::navigation_coverage::mount(cx);
     view.update(cx, |app, cx| {
         app.session.session_list = (0..12).map(|i| serde_json::from_value(serde_json::json!({
-            "session_id": format!("session_fixture_{}", 1700000001000u64 + i), "status": "idle",
+            "session_id": format!("session_fixture_{}", 1700000001000u64 + i), "status": "running",
             "title": format!("Fixture {i}"), "working_dir": format!("/dir{i}"),
         })).unwrap()).collect();
         cx.notify();
     });
+    cx.update(|window, cx| { window.draw(cx).clear(cx); });
     cx.update(|window, cx| { window.draw(cx).clear(cx); });
     let list = cx.debug_bounds("start-suggestions").expect("suggestions");
     let range = view.read_with(cx, |app, _| app.suggestions_scroll.max_offset().y);

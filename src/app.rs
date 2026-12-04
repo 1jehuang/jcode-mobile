@@ -117,6 +117,8 @@ pub struct MobileApp {
     screen: Screen,
     /// Active connection-open epoch. Empty history completes it without a transcript.
     open_started: Option<std::time::Instant>,
+    /// The pending open resumes an existing session, so its history is coming.
+    open_resumes: bool,
     /// First frame after launch not yet logged.
     first_frame_pending: bool,
     safe: SafeArea,
@@ -399,6 +401,7 @@ impl MobileApp {
             started: std::time::Instant::now(),
             keyboard_up: false,
             open_started: None,
+            open_resumes: false,
             first_frame_pending: true,
             sim_kb: Default::default(),
             inset_anim: None,
@@ -775,12 +778,14 @@ impl MobileApp {
         config.working_dir = working_dir;
         config.fork_from = fork_from;
         config.max_reconnect_attempts = Some(6);
+        let resumes = resume.is_some();
         let (tx, rx) = unbounded();
         let conn = Connection::start(config, resume, move |o| {
             let _ = tx.unbounded_send(o);
         });
         self.connection = Some(conn);
         self.open_started = Some(std::time::Instant::now());
+        self.open_resumes = resumes;
         self.stream_motion.reset();
         self.follow = true;
         self.pump(self.active_tab, rx, cx);
@@ -1942,10 +1947,6 @@ impl MobileApp {
             );
         }
         let empty = entries.is_empty() && self.session.notices.is_empty() && !self.session.is_reasoning;
-        if empty && self.session.phase == ConnectionPhase::Connected && !self.is_local_chat() {
-            // session_loop already fetches initial ListSessions on connect/attach.
-            self.ensure_computer_stats(cx);
-        }
         if empty && !self.is_local_chat() && !self.home_synced_asked && !cfg!(test) {
             // The home screen lists live sessions on the user's computers.
             self.home_synced_asked = true;
@@ -1953,7 +1954,9 @@ impl MobileApp {
         }
         let recent = if empty && !self.is_local_chat() { self.render_recent_dirs(t, cx) } else { None };
         self.suggestions_shown = recent.is_some();
-        let body = if empty {
+        let body = if empty && self.open_resumes && self.open_started.is_some() {
+            loading_screen("Opening session…", t, self.started).into_any_element()
+        } else if empty {
             // Desktop's fresh session: the question sits just above the composer,
             // with recent cloud dirs as quick nav in the space above it.
             div()
@@ -1985,7 +1988,6 @@ impl MobileApp {
                     })))
                 })
                 .child(label("What would you like to work on?", t.text, 20.).line_height(crate::system::fs(28.)))
-                .children(self.render_computer_stats(t))
                 .into_any_element()
         } else {
             div()
@@ -3555,4 +3557,23 @@ pub(crate) fn version_label() -> &'static str {
         let build = jcode_mobile_core::crash::bundle_version().unwrap_or_else(|| "dev".into());
         format!("Jcode Mobile v{} · build {build}", env!("CARGO_PKG_VERSION"))
     })
+}
+
+/// Full-area loading state: the spinning ink donut over a quiet caption.
+pub(crate) fn loading_screen(
+    caption: &'static str,
+    t: &crate::theme::Theme,
+    started: std::time::Instant,
+) -> impl IntoElement {
+    div()
+        .debug_selector(|| "loading-screen".into())
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(14.))
+        .child(crate::donut::animated_donut(120., t.text_strong, started))
+        .child(label(caption, t.text_muted, 13.))
 }
