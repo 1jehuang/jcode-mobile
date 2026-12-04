@@ -87,6 +87,115 @@ struct DonutCache {
     orientation: Option<(u64, u64)>,
     width: Option<u32>,
     dots: Vec<Dot>,
+    ink: InkCache,
+}
+
+/// The ink drawing is the default, like jcode.sh. `JCODE_DONUT=dots` keeps the
+/// halftone screen (the brand-asset pipeline) available for comparison.
+fn dots_requested() -> bool {
+    static DOTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DOTS.get_or_init(|| std::env::var("JCODE_DONUT").is_ok_and(|v| v == "dots"))
+}
+
+/// The jcode.sh ink engine state: spin, the last frame time, and the
+/// uploaded frame (dropped from the sprite atlas when replaced).
+struct InkCache {
+    spin: crate::ink::Spin,
+    last_tick: Option<Instant>,
+    drawn: Option<(crate::ink::Quat, u32, u32)>,
+    image: Option<std::sync::Arc<gpui::RenderImage>>,
+    samples: Vec<(Instant, f32, f32)>,
+}
+
+impl Default for InkCache {
+    fn default() -> Self {
+        Self {
+            spin: Default::default(),
+            last_tick: None,
+            drawn: None,
+            image: None,
+            samples: Vec::new(),
+        }
+    }
+}
+
+impl InkCache {
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        let now = Instant::now();
+        self.spin
+            .drag(f32::from(to.x - from.x), f32::from(to.y - from.y));
+        self.samples.push((now, f32::from(to.x), f32::from(to.y)));
+        while self.samples.len() > 2 && now.duration_since(self.samples[0].0).as_secs_f32() > 0.09 {
+            self.samples.remove(0);
+        }
+    }
+
+    /// donut.js `endDrag`: fling with the last ~100 ms of motion.
+    fn release(&mut self) {
+        let now = Instant::now();
+        while self.samples.len() > 2 && now.duration_since(self.samples[0].0).as_secs_f32() > 0.1 {
+            self.samples.remove(0);
+        }
+        if let (Some(f), Some(l)) = (self.samples.first(), self.samples.last()) {
+            let el = l.0.duration_since(f.0).as_secs_f32();
+            let st = now.duration_since(l.0).as_secs_f32();
+            if self.samples.len() >= 2 && el > 0.004 && st < 0.08 {
+                self.spin.release((l.1 - f.1) / el, (l.2 - f.2) / el);
+            } else {
+                self.spin.release(0., 0.);
+            }
+        }
+        self.samples.clear();
+    }
+}
+
+fn paint_ink(
+    bounds: Bounds<Pixels>,
+    ink: Hsla,
+    animate: bool,
+    cache: &mut InkCache,
+    window: &mut Window,
+) {
+    let now = Instant::now();
+    if animate {
+        let dt = cache
+            .last_tick
+            .map_or(0., |t| now.duration_since(t).as_secs_f32());
+        cache.spin.tick(dt);
+    }
+    cache.last_tick = Some(now);
+    // donut.js caps the backing scale at 2.
+    let scale = window.scale_factor().clamp(1., 2.);
+    let w = (f32::from(bounds.size.width) * scale)
+        .round()
+        .clamp(1., 1024.) as u32;
+    let h = (f32::from(bounds.size.height) * scale)
+        .round()
+        .clamp(1., 1024.) as u32;
+    let key = (cache.spin.orient, w, h);
+    if cache.drawn != Some(key) || cache.image.is_none() {
+        let alpha = crate::ink::draw(cache.spin.orient, w as usize, h as usize);
+        let rgba = ink.to_rgb();
+        let (r, g, b) = (
+            (rgba.r * 255.) as u8,
+            (rgba.g * 255.) as u8,
+            (rgba.b * 255.) as u8,
+        );
+        let mut buf = image::RgbaImage::new(w, h);
+        for (px, a) in buf.pixels_mut().zip(alpha) {
+            // GPUI sprites are BGRA, straight alpha.
+            *px = image::Rgba([b, g, r, (a * ink.a * 255.).round() as u8]);
+        }
+        let frame = image::Frame::new(buf);
+        let next = std::sync::Arc::new(gpui::RenderImage::new(vec![frame]));
+        if let Some(old) = cache.image.replace(next) {
+            let _ = window.drop_image(old);
+        }
+        cache.drawn = Some(key);
+    }
+    if let Some(image) = cache.image.clone() {
+        let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
+    }
 }
 
 impl DonutCache {
@@ -157,6 +266,7 @@ impl Rotation {
             event.phase,
             gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
         ) {
+            self.cache.borrow_mut().ink.release();
             self.last = None;
         }
     }
@@ -171,6 +281,7 @@ impl Rotation {
             return;
         }
         if let Some(last) = self.last {
+            self.cache.borrow_mut().ink.drag(last, position);
             let scale = std::f64::consts::TAU / side.max(1.) as f64;
             self.spin = angle(
                 self.spin + (f32::from(position.x) as f64 - f32::from(last.x) as f64) * scale,
@@ -241,10 +352,16 @@ fn interactive_donut(
             });
         })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-            up.update(cx, |state, _| state.last = None);
+            up.update(cx, |state, _| {
+                state.cache.borrow_mut().ink.release();
+                state.last = None;
+            });
         })
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-            rotation.update(cx, |state, _| state.last = None);
+            rotation.update(cx, |state, _| {
+                state.cache.borrow_mut().ink.release();
+                state.last = None;
+            });
         })
         .child(donut_canvas(side, ink, started, tilt, spin, cache))
         .child(
@@ -287,8 +404,15 @@ pub fn spinning_donut(side: f32, ink: Hsla, started: Instant) -> impl IntoElemen
 /// Self-animating donut without touch handling, for screens where overlays
 /// (the drawer) may cover it. Window-level drag listeners ignore occlusion.
 pub fn animated_donut(side: f32, ink: Hsla, started: Instant) -> impl IntoElement {
-    let cache = Rc::new(RefCell::new(DonutCache::default()));
-    div().flex_none().size(px(side)).child(donut_canvas(side, ink, started, 0., 0., cache))
+    thread_local! {
+        // Persist spin and the uploaded frame across renders of the home hero.
+        static CACHE: Rc<RefCell<DonutCache>> = Rc::default();
+    }
+    let cache = CACHE.with(Rc::clone);
+    div()
+        .flex_none()
+        .size(px(side))
+        .child(donut_canvas(side, ink, started, 0., 0., cache))
 }
 
 fn donut_canvas(
@@ -309,6 +433,14 @@ fn donut_canvas(
                 spin,
             );
             let w = f32::from(bounds.size.width);
+            if !dots_requested() {
+                let animate = !crate::system::reduce_motion();
+                paint_ink(bounds, ink, animate, &mut cache.borrow_mut().ink, window);
+                if animate {
+                    window.request_animation_frame();
+                }
+                return;
+            }
             let mut cache = cache.borrow_mut();
             cache.prepare(w, tilt, spin);
             let s = w / CELLS;

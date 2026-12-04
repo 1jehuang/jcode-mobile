@@ -11,6 +11,7 @@ mod donut;
 mod donut_field;
 mod gestures;
 mod haptics;
+mod ink;
 mod ios_ext;
 mod labels;
 mod markdown;
@@ -28,8 +29,8 @@ mod text_input;
 mod text_selection;
 mod theme;
 mod tool_output;
-mod transcript_notice;
 mod tool_summary;
+mod transcript_notice;
 mod voice_capture;
 mod voice_demo;
 mod voice_gesture;
@@ -62,7 +63,9 @@ impl gpui::AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         Ok(match path {
             "icons/plus.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/plus.svg"))),
-            "icons/arrow-up.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/arrow-up.svg"))),
+            "icons/arrow-up.svg" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/arrow-up.svg"
+            ))),
             "icons/cloud.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/cloud.svg"))),
             "icons/laptop.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/laptop.svg"))),
             "icons/git-branch.svg" => Some(Cow::Borrowed(include_bytes!(
@@ -89,18 +92,25 @@ impl gpui::AssetSource for Assets {
 #[cfg(all(target_os = "android", debug_assertions))]
 static ANDROID_DEBUG_DEMO: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 #[cfg(all(target_os = "android", debug_assertions))]
-static ANDROID_DEBUG_SHARE_PROBE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static ANDROID_DEBUG_SHARE_PROBE: std::sync::OnceLock<std::path::PathBuf> =
+    std::sync::OnceLock::new();
 
 #[cfg(all(target_os = "android", debug_assertions))]
 pub(crate) fn android_debug_share_probe_path() -> Option<&'static std::path::Path> {
-    ANDROID_DEBUG_SHARE_PROBE.get().map(std::path::PathBuf::as_path)
+    ANDROID_DEBUG_SHARE_PROBE
+        .get()
+        .map(std::path::PathBuf::as_path)
 }
 
 pub(crate) fn android_debug_share_probe_enabled() -> bool {
     #[cfg(all(target_os = "android", debug_assertions))]
-    { return android_debug_share_probe_path().is_some(); }
+    {
+        return android_debug_share_probe_path().is_some();
+    }
     #[cfg(not(all(target_os = "android", debug_assertions)))]
-    { false }
+    {
+        false
+    }
 }
 
 /// Explicit debug opt-in only. Java supplies its own private files directory,
@@ -112,10 +122,13 @@ pub extern "system" fn Java_org_jcode_mobile_JcodeActivity_nativeConfigureDebugS
     _: jni::objects::JClass,
     directory: jni::objects::JString,
 ) {
-    if !android_debug_demo_enabled() { return; }
+    if !android_debug_demo_enabled() {
+        return;
+    }
     if let Ok(directory) = env.get_string(&directory) {
         let directory: String = directory.into();
-        let _ = ANDROID_DEBUG_SHARE_PROBE.set(std::path::PathBuf::from(directory).join("incoming-share-state.json"));
+        let _ = ANDROID_DEBUG_SHARE_PROBE
+            .set(std::path::PathBuf::from(directory).join("incoming-share-state.json"));
     }
 }
 

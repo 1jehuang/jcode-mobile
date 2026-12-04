@@ -2045,6 +2045,23 @@
       "renderer": true
     },
     {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/donut.rs::animated_donut",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink.rs::tests::draws_contour_hatch_and_clear_paper",
+            "src/ink.rs::tests::spin_matches_donut_js_motion"
+          ],
+          "note": "Home hero ink donut has no input handlers. The jcode.sh ink engine output and idle spin are tested on the CPU; on-device paint smoothness is not asserted."
+        }
+      ]
+    },
+    {
       "controls": {},
       "coverage": [
         {

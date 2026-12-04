@@ -68,6 +68,7 @@ impl Theme {
     }
 
     /// Desktop's "Light Neutral" (palettes.rs `light_neutral`).
+    #[allow(dead_code)]
     pub fn light_neutral() -> Self {
         Self {
             background: c(0xf6f6f6),
@@ -92,6 +93,33 @@ impl Theme {
         }
     }
 
+    /// Paper and ink, the jcode.sh palette (STYLE.md "Color"): `--ink` #111,
+    /// `--muted` #666, `--faint` #999, `--rule` #ccc, `--wash` #f4f4f4 on
+    /// white. Grays are ink at lower densities; no hue except for errors.
+    pub fn paper() -> Self {
+        Self {
+            background: c(0xffffff),
+            raised: c(0xffffff),
+            surface: c(0xf4f4f4),
+            surface_elevated: c(0xeeeeee),
+            code_bg: c(0xf4f4f4),
+            inline_code_bg: c(0xf4f4f4),
+            border: c(0xe4e4e4),
+            border_focus: c(0x111111),
+            input_border: c(0xcccccc),
+            accent: c(0x111111),
+            text: c(0x111111),
+            text_strong: c(0x111111),
+            text_secondary: c(0x666666),
+            text_muted: c(0x999999),
+            ok: c(0x111111),
+            warning: c(0x666666),
+            error: c(0xb42332),
+            field: c(0xffffff),
+            selection: rgba(0x1111112e).into(),
+        }
+    }
+
     pub fn get(cx: &App) -> Theme {
         *cx.global::<Theme>()
     }
@@ -99,7 +127,11 @@ impl Theme {
     /// Pure black sets PROMPT_TINT_STRENGTH to 0: prompts are plain USER_BG.
     /// Light Neutral likewise uses plain USER_BG.
     pub fn prompt_background(_distance: usize) -> Hsla {
-        if crate::system::is_light() { c(0xf4f4f4) } else { c(0x121212) }
+        if crate::system::is_light() {
+            c(0xf4f4f4)
+        } else {
+            c(0x121212)
+        }
     }
 }
 
