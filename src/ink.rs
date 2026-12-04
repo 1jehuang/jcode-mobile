@@ -385,20 +385,59 @@ pub fn draw(orient: Quat, w: usize, h: usize) -> Vec<f32> {
 /// hairlines (a fully lit face takes no wash or hatching). `inset` leaves
 /// room for the tremor, which wanders a few pixels off the true edge.
 pub fn outline(w: usize, h: usize, radius: f32, inset: f32) -> Vec<f32> {
+    // Calm single pen stroke for common chrome: one line along the rounded
+    // rect with a gentle, low-frequency wobble and soft pressure. The full
+    // `style` pass (multiple sketch lines) is reserved for the donut.
     let (hw, hh) = (w as f32 / 2. - inset, h as f32 / 2. - inset);
     let r = radius.min(hw).min(hh).max(0.);
-    let mut g = vec![[0.5, 0.5, 0., 0.]; w * h];
+    let mut out = vec![0f32; w * h];
     for y in 0..h {
         for x in 0..w {
-            let px = (x as f32 + 0.5 - w as f32 / 2.).abs() - (hw - r);
-            let py = (y as f32 + 0.5 - h as f32 / 2.).abs() - (hh - r);
-            let out = px.max(0.).hypot(py.max(0.)) + px.max(py).min(0.) - r;
-            if out <= 0. {
-                g[x + y * w] = [0.5, 0.5, 1., 0.3];
-            }
+            let sc = [x as f32 + 0.5, y as f32 + 0.5];
+            let wob = (vnoise([sc[0] * 0.035, sc[1] * 0.035]) - 0.5) * 0.9;
+            let px = (sc[0] - w as f32 / 2.).abs() - (hw - r);
+            let py = (sc[1] - h as f32 / 2.).abs() - (hh - r);
+            let d = px.max(0.).hypot(py.max(0.)) + px.max(py).min(0.) - r + wob;
+            let pressure = 0.8 + 0.2 * vnoise([sc[0] * 0.05 + 5.7, sc[1] * 0.05 + 31.4]);
+            let ink = (1.25 - d.abs()).clamp(0., 1.) * pressure;
+            out[x + y * w] = ink.min(0.9);
         }
     }
-    style(&g, w, h)
+    out
+}
+
+/// The pen applied to a coverage mask (icons): the style pass's tremor and
+/// pressure, scaled to icon size, plus its faint offset hairline and grain.
+pub fn pen(mask: &[f32], w: usize, h: usize, wobble: f32) -> Vec<f32> {
+    let sample = |x: f32, y: f32| -> f32 {
+        let x = (x - 0.5).clamp(0., w as f32 - 1.);
+        let y = (y - 0.5).clamp(0., h as f32 - 1.);
+        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let g = |x: usize, y: usize| mask[x + y * w];
+        mix(mix(g(x0, y0), g(x1, y0), fx), mix(g(x0, y1), g(x1, y1), fx), fy)
+    };
+    let mut out = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let sc = [x as f32 + 0.5, y as f32 + 0.5];
+            let s = |k: f32, ox: f32, oy: f32| [sc[0] * k + ox, sc[1] * k + oy];
+            let t1 = [vnoise(s(0.11, 0., 0.)) - 0.5, vnoise(s(0.11, 17.3, 9.1)) - 0.5];
+            let t2 = [vnoise(s(0.34, 41.2, 3.7)) - 0.5, vnoise(s(0.34, 7.9, 53.1)) - 0.5];
+            let tremor = [
+                (t1[0] * 2.5 + t2[0] * 1.1) * wobble,
+                (t1[1] * 2.5 + t2[1] * 1.1) * wobble,
+            ];
+            let pressure = 0.42 + 1.15 * vnoise(s(0.096, 5.7, 31.4));
+            let grain = hash21([(sc[0] * 0.75).floor(), (sc[1] * 0.75).floor()]);
+            let line = sample(sc[0] + tremor[0], sc[1] + tremor[1]);
+            let hair = sample(sc[0] - tremor[1] + 0.7 * wobble, sc[1] + tremor[0] - 0.6 * wobble) * 0.45;
+            let ink = (line * (0.82 + 0.18 * pressure)).max(hair) * (0.86 + 0.28 * grain);
+            out[x + y * w] = ink.clamp(0., 0.94);
+        }
+    }
+    out
 }
 
 /// Spin state from donut.js: idle spin about (0.36, 0.93) at 0.32 rad/s,

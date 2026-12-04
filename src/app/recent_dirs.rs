@@ -1,7 +1,7 @@
 //! Empty-session quick nav: resume recent/live conversations or start in a
 //! recently used cloud directory.
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px, svg};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use jcode_mobile_core::Request;
 use jcode_mobile_core::jcode_sdk::SessionInfo;
 
@@ -216,7 +216,7 @@ impl MobileApp {
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
                     .child(super::label(title, t.text, 13.5).truncate())
                     .child(super::label(sub, t.text_muted, 11.).truncate()))
-                .child(svg().path(icon).size(px(13.)).flex_none().text_color(t.text_muted))
+                .child(crate::ink_border::ink_icon(icon, 13., 13., t.text_muted))
         };
 
         col = col.child(header("Active on your computers", true));
@@ -271,7 +271,7 @@ impl MobileApp {
                     .rounded(px(12.))
                     .bg(t.surface)
                     .cursor_pointer()
-                    .child(svg().path("icons/cloud.svg").size(px(14.)).flex_none().text_color(t.text_muted))
+                    .child(crate::ink_border::ink_icon("icons/cloud.svg", 14., 14., t.text_muted))
                     .child(
                         div()
                             .flex_1()

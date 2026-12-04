@@ -58,7 +58,7 @@ fn load_fonts(cx: &App) {
 }
 
 /// Bundled SVG icons (shared with jcode-desktop's `assets/icons`).
-struct Assets;
+pub(crate) struct Assets;
 
 impl gpui::AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
@@ -75,6 +75,9 @@ impl gpui::AssetSource for Assets {
             "icons/refresh.svg" => {
                 Some(Cow::Borrowed(include_bytes!("../assets/icons/refresh.svg")))
             }
+            "icons/menu.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/menu.svg"))),
+            "icons/search.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/search.svg"))),
+            "icons/settings.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/settings.svg"))),
             _ => None,
         })
     }
@@ -82,6 +85,9 @@ impl gpui::AssetSource for Assets {
     fn list(&self, _path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
         Ok(vec![
             "icons/plus.svg".into(),
+            "icons/menu.svg".into(),
+            "icons/search.svg".into(),
+            "icons/settings.svg".into(),
             "icons/arrow-up.svg".into(),
             "icons/cloud.svg".into(),
             "icons/git-branch.svg".into(),

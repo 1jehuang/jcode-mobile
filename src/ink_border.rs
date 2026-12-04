@@ -63,3 +63,74 @@ fn paint(bounds: Bounds<Pixels>, radius: f32, ink: Hsla, window: &mut Window) {
     });
     let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
 }
+
+/// `.ink_border(radius, color)`: a card outline in the ink pen.
+pub trait InkBorder: gpui::ParentElement + Styled + Sized {
+    fn ink_border(self, radius: f32, ink: Hsla) -> Self {
+        self.relative().child(ink_frame(radius, ink))
+    }
+}
+
+impl<T: gpui::ParentElement + Styled> InkBorder for T {}
+
+type IconKey = (&'static str, u32, u32, [u8; 4]);
+
+thread_local! {
+    static ICONS: RefCell<HashMap<IconKey, Option<Arc<RenderImage>>>> = RefCell::default();
+}
+
+/// An SVG icon (stroke = currentColor) drawn with the ink pen.
+pub fn ink_icon(path: &'static str, w: f32, h: f32, ink: Hsla) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let scale = window.scale_factor().clamp(1., 3.);
+        let pw = (f32::from(bounds.size.width) * scale).round().clamp(1., 512.) as u32;
+        let ph = (f32::from(bounds.size.height) * scale).round().clamp(1., 512.) as u32;
+        let color = bgra(ink);
+        let image = ICONS.with(|icons| {
+            icons
+                .borrow_mut()
+                .entry((path, pw, ph, color))
+                .or_insert_with(|| render_icon(path, pw, ph, scale, color))
+                .clone()
+        });
+        if let Some(image) = image {
+            let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
+        }
+    })
+    .flex_none()
+    .w(px(w))
+    .h(px(h))
+}
+
+fn bgra(ink: Hsla) -> [u8; 4] {
+    let rgb = ink.to_rgb();
+    [
+        (rgb.b * 255.) as u8,
+        (rgb.g * 255.) as u8,
+        (rgb.r * 255.) as u8,
+        (ink.a * 255.) as u8,
+    ]
+}
+
+fn render_icon(path: &str, w: u32, h: u32, scale: f32, color: [u8; 4]) -> Option<Arc<RenderImage>> {
+    use gpui::AssetSource;
+    let data = crate::Assets.load(path).ok()??;
+    let tree = resvg::usvg::Tree::from_data(&data, &Default::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+    let size = tree.size();
+    let fit = (w as f32 / size.width()).min(h as f32 / size.height());
+    let dx = (w as f32 - size.width() * fit) / 2.;
+    let dy = (h as f32 - size.height() * fit) / 2.;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(fit, fit).post_translate(dx, dy),
+        &mut pixmap.as_mut(),
+    );
+    let mask: Vec<f32> = pixmap.pixels().iter().map(|p| p.alpha() as f32 / 255.).collect();
+    let alpha = crate::ink::pen(&mask, w as usize, h as usize, 0.35 * scale);
+    let mut buf = image::RgbaImage::new(w, h);
+    for (px, a) in buf.pixels_mut().zip(alpha) {
+        *px = image::Rgba([color[0], color[1], color[2], (a * color[3] as f32).round() as u8]);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+}

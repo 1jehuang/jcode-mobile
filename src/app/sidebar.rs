@@ -4,6 +4,7 @@
 //! age, size, edit, and agent metrics). Primary actions (new session, account)
 //! sit at the bottom in the thumb zone. Drag it left to close.
 
+use crate::ink_border::InkBorder;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px, relative};
 use jcode_mobile_core::Request;
 use super::a11y::A11yExt as _;
@@ -237,8 +238,8 @@ impl MobileApp {
                 .items_center()
                 .gap(px(8.))
                 .rounded(px(10.))
-                .bg(t.surface)
-                .child(div().flex_none().text_size(crate::system::fs(13.)).text_color(t.text_muted).child("⌕"))
+                .ink_border(10., t.text_muted)
+                .child(crate::ink_border::ink_icon("icons/search.svg", 14., 14., t.text_muted))
                 .child(div().id("drawer-search-input").debug_selector(|| "drawer-search-input".into()).flex_1().min_w_0().child(self.drawer_search.clone())),
         )
     }
@@ -265,7 +266,7 @@ impl MobileApp {
                     .justify_center()
                     .gap(px(6.))
                     .rounded(px(12.))
-                    .bg(t.surface_elevated)
+                    .ink_border(12., t.text)
                     .cursor_pointer()
                     .active(|el| el.opacity(0.7))
                     .text_size(crate::system::fs(14.))
@@ -288,12 +289,10 @@ impl MobileApp {
                     .items_center()
                     .justify_center()
                     .rounded(px(12.))
-                    .bg(t.surface)
+                    .ink_border(12., t.text_muted)
                     .cursor_pointer()
                     .active(|el| el.opacity(0.7))
-                    .text_size(crate::system::fs(16.))
-                    .text_color(t.text_secondary)
-                    .child("↻")
+                    .child(crate::ink_border::ink_icon("icons/refresh.svg", 17., 17., t.text_secondary))
                     .on_click(cx.listener(|this, _, _, cx| {
                         crate::haptics::play(crate::haptics::Haptic::Light);
                         this.send(|id| Request::ListSessions { id });
@@ -346,7 +345,8 @@ impl MobileApp {
                     .gap(px(8.))
                     .rounded(px(10.))
                     .cursor_pointer()
-                    .bg(if active { t.surface } else { t.raised })
+                    .when(active, |d| d.bg(t.surface))
+                    .ink_border(10., if active { t.text } else { t.text_muted })
                     .active(|el| el.bg(t.surface))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if id != this.active_tab {
@@ -458,7 +458,8 @@ impl MobileApp {
                 .gap(px(1.))
                 .rounded(px(10.))
                 .cursor_pointer()
-                .bg(if selected { t.surface } else { t.raised })
+                .when(selected, |d| d.bg(t.surface))
+                .ink_border(10., if selected { t.text } else { t.text_muted })
                 .active(|el| el.bg(t.surface))
                 .on_click(cx.listener(move |this, _, _, cx| this.drawer_open_session(sid.clone(), cx)))
                 .child(
@@ -556,12 +557,7 @@ impl MobileApp {
                     }))
                     .child(div().flex_none().text_size(px(12.)).text_color(t.text_muted).child(if expanded { "⌄" } else { "›" }))
                     .child(
-                        gpui::svg()
-                            .flex_none()
-                            .path("icons/cloud.svg")
-                            .w(px(13.))
-                            .h(px(8.))
-                            .text_color(t.text_muted),
+                        crate::ink_border::ink_icon("icons/cloud.svg", 13., 8., t.text_muted),
                     )
                     .child(div().flex_none().text_size(crate::system::fs(12.)).text_color(t.text_secondary).child(name))
                     .when_some(parent, |d, parent| {
@@ -678,9 +674,9 @@ impl MobileApp {
             .items_center()
             .gap(px(8.))
             .rounded_full()
-            .bg(t.surface)
+            .ink_border(ROW_MIN / 2., t.text_muted)
             .cursor_pointer()
-            .active(|el| el.bg(t.background))
+            .active(|el| el.bg(t.surface))
             .on_click(cx.listener(|this, _, _, cx| {
                 crate::haptics::play(crate::haptics::Haptic::Light);
                 this.cancel_voice(cx);
@@ -695,7 +691,7 @@ impl MobileApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(t.surface_elevated)
+                    .ink_border(13., t.text_secondary)
                     .text_size(crate::system::fs(13.))
                     .text_color(t.text_strong)
                     .child(initial),
@@ -709,7 +705,7 @@ impl MobileApp {
                     .text_color(t.text_strong)
                     .child(email),
             )
-            .child(div().flex_none().text_size(crate::system::fs(16.)).text_color(t.text_muted).child("⚙"))
+            .child(crate::ink_border::ink_icon("icons/settings.svg", 17., 17., t.text_muted))
     }
 }
 

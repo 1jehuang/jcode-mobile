@@ -1624,9 +1624,18 @@ impl MobileApp {
                     // forgiving touch target, including its long-press area.
                     .child(div().absolute().left_0().right_0()
                         .top(px((44. - g.height) / 2.)).h(px(g.height))
-                        .rounded_full().border_1()
-                        .border_color(if held { t.accent } else { t.border.opacity(outline_weight) })
-                        .bg(bg))
+                        .rounded_full()
+                            .bg(bg)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .when(!held, |d| d.opacity(outline_weight))
+                                    .child(crate::ink_border::ink_frame(
+                                        g.height / 2.,
+                                        if held { t.text } else { t.text_muted },
+                                    )),
+                            ))
                     .child(content)
                     .child(self.feel_tab_hit(id))
                     // The root recognizer owns hold-to-scrub; quick taps switch.
@@ -1661,7 +1670,7 @@ impl MobileApp {
                     .text_color(t.text_secondary)
                     .text_size(crate::system::fs(16.))
                     .cursor_pointer()
-                    .child("≡")
+                    .child(crate::ink_border::ink_icon("icons/menu.svg", 20., 20., t.text_secondary))
                     .on_click(cx.listener(|this, _, window, cx| this.open_drawer(window, cx))),
             )
             .child(strip)
@@ -1679,7 +1688,12 @@ impl MobileApp {
                     .text_color(if connected { t.text_strong } else { t.text_muted })
                     .text_size(crate::system::fs(20.))
                     .cursor_pointer()
-                    .child("+")
+                    .child(crate::ink_border::ink_icon(
+                        "icons/plus.svg",
+                        22.,
+                        22.,
+                        if connected { t.text_strong } else { t.text_muted },
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
             )
     }
@@ -2654,12 +2668,7 @@ impl MobileApp {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(
-                                gpui::svg()
-                                    .flex_none()
-                                    .path("icons/cloud.svg")
-                                    .w(px(14.))
-                                    .h(px(9.))
-                                    .text_color(t.text_secondary),
+                                crate::ink_border::ink_icon("icons/cloud.svg", 14., 9., t.text_secondary),
                             )
                             .child(
                                 div()
@@ -2987,8 +2996,8 @@ fn round_button(id: &'static str, glyph: &'static str, fg: Hsla, enabled: bool, 
                 .size(px(20.)).flex_none().flex().items_center().justify_center()
                 .text_size(px(20.)).line_height(px(20.))
                 .child(match glyph {
-                    "+" => gpui::svg().path("icons/plus.svg").size(px(20.)).text_color(fg).into_any_element(),
-                    "↑" => gpui::svg().path("icons/arrow-up.svg").size(px(20.)).text_color(fg).into_any_element(),
+                    "+" => crate::ink_border::ink_icon("icons/plus.svg", 20., 20., fg).into_any_element(),
+                    "↑" => crate::ink_border::ink_icon("icons/arrow-up.svg", 20., 20., fg).into_any_element(),
                     _ => div().child(glyph).into_any_element(),
                 })))
 }
