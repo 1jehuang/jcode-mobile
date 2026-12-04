@@ -82,7 +82,7 @@ impl MobileApp {
             .h_full()
             .flex()
             .flex_col()
-            .bg(t.raised)
+            .bg(t.background)
             .border_r_1()
             .border_color(t.border)
             .child(self.render_quick_actions(t, cx))

@@ -5,10 +5,11 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use gpui::{Bounds, Hsla, IntoElement, Pixels, RenderImage, Styled, Window, canvas, px};
 
-/// Device pixels left around the stroke for the tremor.
-const INSET: f32 = 6.;
+/// Logical px from the card edge to the stroke centre.
+const STROKE_INSET: f32 = 1.75;
 const MAX_CACHED: usize = 96;
 
+/// (w, h, radius or u32::MAX for a rule, color)
 type Key = (u32, u32, u32, [u8; 4]);
 
 thread_local! {
@@ -18,12 +19,10 @@ thread_local! {
 /// An absolutely positioned ink outline filling its parent. Add it as the
 /// first child of a `relative()` card so content paints above it.
 pub fn ink_frame(radius: f32, ink: Hsla) -> impl IntoElement {
+    let radius = (radius - STROKE_INSET).max(0.);
     canvas(|_, _, _| {}, move |bounds, _, window, _| paint(bounds, radius, ink, window))
         .absolute()
-        .top(px(-INSET / 2.))
-        .left(px(-INSET / 2.))
-        .right(px(-INSET / 2.))
-        .bottom(px(-INSET / 2.))
+        .inset_0()
 }
 
 fn paint(bounds: Bounds<Pixels>, radius: f32, ink: Hsla, window: &mut Window) {
@@ -37,16 +36,21 @@ fn paint(bounds: Bounds<Pixels>, radius: f32, ink: Hsla, window: &mut Window) {
         (rgb.r * 255.) as u8,
         (ink.a * 255.) as u8,
     ];
-    let r = (radius * scale).round() as u32;
+    let r = if radius < 0. { u32::MAX } else { (radius * scale).round() as u32 };
     let key = (w, h, r, color);
     let image = FRAMES.with(|frames| {
         let mut frames = frames.borrow_mut();
         if let Some(image) = frames.get(&key) {
             return image.clone();
         }
-        // The stroke sits INSET/2 logical px outside the card edge.
-        let inset = INSET / 2. * scale;
-        let alpha = crate::ink::outline(w as usize, h as usize, r as f32, inset);
+        // Keep the stroke (plus wobble) inside the card so clipping parents
+        // never cut it off.
+        let inset = STROKE_INSET * scale;
+        let alpha = if r == u32::MAX {
+            crate::ink::rule(w as usize, h as usize)
+        } else {
+            crate::ink::outline(w as usize, h as usize, r as f32, inset)
+        };
         let mut buf = image::RgbaImage::new(w, h);
         for (px, a) in buf.pixels_mut().zip(alpha) {
             // GPUI sprites are BGRA, straight alpha.
@@ -64,10 +68,28 @@ fn paint(bounds: Bounds<Pixels>, radius: f32, ink: Hsla, window: &mut Window) {
     let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
 }
 
+/// A horizontal ink line centred on the parent's top or bottom edge.
+pub fn ink_rule(top: bool, ink: Hsla) -> impl IntoElement {
+    let c = canvas(|_, _, _| {}, move |bounds, _, window, _| paint(bounds, -1., ink, window))
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(4.));
+    if top { c.top_0() } else { c.bottom_0() }
+}
+
 /// `.ink_border(radius, color)`: a card outline in the ink pen.
 pub trait InkBorder: gpui::ParentElement + Styled + Sized {
     fn ink_border(self, radius: f32, ink: Hsla) -> Self {
         self.relative().child(ink_frame(radius, ink))
+    }
+    /// Ink replacement for `border_t_1`.
+    fn ink_top(self, ink: Hsla) -> Self {
+        self.relative().child(ink_rule(true, ink))
+    }
+    /// Ink replacement for `border_b_1`.
+    fn ink_bottom(self, ink: Hsla) -> Self {
+        self.relative().child(ink_rule(false, ink))
     }
 }
 
@@ -133,4 +155,60 @@ fn render_icon(path: &str, w: u32, h: u32, scale: f32, color: [u8; 4]) -> Option
         *px = image::Rgba([color[0], color[1], color[2], (a * color[3] as f32).round() as u8]);
     }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+}
+
+const SPIN_FRAMES: usize = 36;
+type SpinKey = (u32, [u8; 4]);
+
+thread_local! {
+    static SPINNERS: RefCell<HashMap<SpinKey, Vec<Arc<RenderImage>>>> = RefCell::default();
+}
+
+/// A tiny turning ink donut: the hero's pen as a busy indicator. Frames are
+/// rendered once per size and colour, then cycled.
+pub fn ink_spinner(side: f32, ink: Hsla) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let scale = window.scale_factor().clamp(1., 3.);
+        let n = (f32::from(bounds.size.width) * scale).round().clamp(4., 256.) as u32;
+        let color = bgra(ink);
+        let reduce = crate::system::reduce_motion();
+        let frame = if reduce {
+            0
+        } else {
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f32();
+            ((t / 1.6).fract() * SPIN_FRAMES as f32) as usize % SPIN_FRAMES
+        };
+        let image = SPINNERS.with(|s| {
+            s.borrow_mut()
+                .entry((n, color))
+                .or_insert_with(|| spinner_frames(n, color))[frame]
+                .clone()
+        });
+        let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
+        if !reduce {
+            window.request_animation_frame();
+        }
+    })
+    .flex_none()
+    .size(px(side))
+}
+
+fn spinner_frames(n: u32, color: [u8; 4]) -> Vec<Arc<RenderImage>> {
+    use crate::ink::{q_axis_angle, q_mul, q_norm};
+    let tilt = q_axis_angle(1., 0., 0., 1.05);
+    (0..SPIN_FRAMES)
+        .map(|i| {
+            let a = i as f32 / SPIN_FRAMES as f32 * std::f32::consts::TAU;
+            let orient = q_norm(q_mul(q_axis_angle(0.36, 0.93, 0., a), tilt));
+            let alpha = crate::ink::draw(orient, n as usize, n as usize);
+            let mut buf = image::RgbaImage::new(n, n);
+            for (px, a) in buf.pixels_mut().zip(alpha) {
+                *px = image::Rgba([color[0], color[1], color[2], (a * color[3] as f32).round() as u8]);
+            }
+            Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
+        })
+        .collect()
 }

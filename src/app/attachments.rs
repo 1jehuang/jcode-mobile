@@ -18,6 +18,7 @@ use jcode_mobile_core::{LocalIntent, Request, SessionImage};
 use super::a11y::A11yExt as _;
 use super::{MobileApp, outline_button};
 use crate::haptics::{self, Haptic};
+use crate::ink_border::InkBorder;
 use crate::media::{self, Event, Source};
 use crate::theme::Theme;
 
@@ -219,7 +220,7 @@ impl MobileApp {
                 };
                 div()
                     .debug_selector({ let id = image.id; move || format!("image-placeholder-{id}") })
-                    .size(px(side)).flex_none().rounded(px(8.)).bg(t.surface_elevated)
+                    .size(px(side)).flex_none().rounded(px(8.)).ink_border(8., t.text_muted)
                     .flex().items_center().justify_center().p(px(if compact { 2. } else { 6. }))
                     .text_size(crate::system::fs(if compact { 14. } else { 11. })).text_color(t.text_muted)
                     .child(text)
@@ -276,7 +277,7 @@ impl MobileApp {
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .bg(t.surface)
+                            .child(crate::ink_border::ink_frame(999., t.text_muted))
                             .text_color(t.text_strong)
                             .text_size(crate::system::fs(11.))
                             .child("×"),
@@ -298,7 +299,7 @@ impl MobileApp {
                         .items_center()
                         .justify_center()
                         .rounded(px(8.))
-                        .bg(t.surface_elevated)
+                        .ink_border(8., t.text_muted)
                         .text_size(crate::system::fs(11.))
                         .text_color(t.text_muted)
                         .child("Attaching…")

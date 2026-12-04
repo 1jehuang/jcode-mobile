@@ -1,6 +1,7 @@
 // The home stats card is hidden for now; keep the model and its tests.
 #![allow(dead_code)]
 //! Read-only cloud inventory. No credential contents enter the UI or transcript.
+use crate::ink_border::InkBorder;
 use super::*;
 use crate::haptics::{self, Haptic};
 use gpui::svg;
@@ -201,7 +202,7 @@ impl MobileApp {
             .gap(px(8.))
             .p(px(12.))
             .rounded(px(14.))
-            .bg(t.surface)
+            .ink_border(14., t.text_muted)
             .child(
                 div()
                     .flex()

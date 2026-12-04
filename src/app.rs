@@ -1,6 +1,7 @@
 //! Root view: owns the Jcode account, the live Cloud connection, and session
 //! state, and switches between the sign-in, chat and settings screens.
 
+use crate::ink_border::InkBorder;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -1006,10 +1007,9 @@ impl MobileApp {
                 div()
                     .flex()
                     .flex_col()
-                    .bg(t.surface_elevated)
+                    .bg(t.background)
                     .rounded_t(px(18.))
-                    .border_t_1()
-                    .border_color(t.border)
+                    .ink_top(t.text_muted)
                     .pt(px(8.))
                     .pb(px(16.))
                     .child(
@@ -1261,7 +1261,7 @@ fn pill(id: &'static str, text: impl Into<SharedString>, t: &Theme) -> gpui::Sta
         .flex()
         .items_center()
         .rounded_full()
-        .bg(t.surface)
+        .ink_border(999., t.text_muted)
         .text_size(crate::system::fs(10.5))
         .text_color(t.text_secondary)
         .whitespace_nowrap()
@@ -1286,8 +1286,11 @@ fn outline_button(
         .items_center()
         .justify_center()
         .rounded_full()
-        .border_1()
-        .border_color(if enabled { t.border_focus } else { t.input_border })
+        .ink_border(999., if enabled {
+            t.border_focus
+        } else {
+            t.input_border
+        })
         .text_color(if enabled { t.text_strong } else { t.text_muted })
         .text_size(crate::system::fs(14.))
         .when(enabled, |d| d.cursor_pointer().active(|s| s.bg(t.surface)))
@@ -1574,13 +1577,10 @@ impl MobileApp {
                 .and_then(|s| s.session_title.clone())
                 .unwrap_or_else(|| "New session".into())
                 .into();
-            let dot = match s.map(|s| &s.phase) {
-                Some(ConnectionPhase::Connected) if s.is_some_and(|s| s.is_processing) => t.accent,
-                Some(ConnectionPhase::Connected) => t.ok,
-                Some(ConnectionPhase::Failed { .. }) => t.error,
-                Some(ConnectionPhase::Disconnected) | None => t.text_muted,
-                _ => t.warning,
-            };
+            // Busy tabs show the ink spinner; idle ones show only the title.
+            let busy = s.is_some_and(|s| {
+                matches!(s.phase, ConnectionPhase::Connected) && s.is_processing
+            });
             let pad = (visible / 12.).min(6.);
             // Focused tab lifts slightly off the bar; others sit flush with it.
             let held = self.feel.g.tab_scrub().is_some_and(|(origin, dx)| {
@@ -1599,7 +1599,9 @@ impl MobileApp {
                 .items_center()
                 .gap(px((visible / 12.).min(6.)))
                 .overflow_hidden()
-                .when(visible > 14., |d| d.child(div().flex_none().size(px(7.)).rounded_full().bg(dot)))
+                .when(visible > 14. && busy, |d| {
+                    d.child(crate::ink_border::ink_spinner(13., t.text))
+                })
                 .when(visible > 40., |d| {
                     d.child(
                         label(title.clone(), if focused { t.text_strong } else { t.text_secondary }, 12.)
@@ -2060,8 +2062,7 @@ impl MobileApp {
                             .items_center()
                             .justify_center()
                             .bg(t.background)
-                            .border_1()
-                            .border_color(t.border_focus)
+                            .child(crate::ink_border::ink_frame(999., t.border_focus))
                             .text_color(t.text_strong)
                             .cursor_pointer()
                             .active(|s| s.bg(t.surface))
@@ -2081,10 +2082,23 @@ impl MobileApp {
             .flex()
             .flex_col()
             .size_full()
-            .when(!empty && !self.feel_reconnect_visible() && !matches!(self.session.phase, ConnectionPhase::Connected | ConnectionPhase::Failed { .. }), |d| {
-                d.child(div().px(px(14.)).py(px(6.)).border_b_1().border_color(t.border)
-                    .child(self.connection_status(t)))
-            })
+            .when(
+                !empty
+                    && !self.feel_reconnect_visible()
+                    && !matches!(
+                        self.session.phase,
+                        ConnectionPhase::Connected | ConnectionPhase::Failed { .. }
+                    ),
+                |d| {
+                    d.child(
+                        div()
+                            .px(px(14.))
+                            .py(px(6.))
+                            .ink_bottom(t.text_muted)
+                            .child(self.connection_status(t)),
+                    )
+                },
+            )
             .when(!empty, |d| d.children(self.pinned_todos(t, cx)))
             .child(body)
             .child(self.render_composer(t, window, cx))
@@ -2166,12 +2180,37 @@ impl MobileApp {
         let blockers: Vec<_> = board.blockers().map(|(x, r)| format!("✋ {}: {r}", x.content)).collect();
 
         let lane_view = |lane: &todos::Lane, named: bool| {
-            div().flex().flex_col().gap(px(4.))
-                .when(named, |d| d.child(div().flex().items_center().gap(px(6.)).min_w_0()
-                    .child(label(lane.name.clone().unwrap_or_else(|| "other".into()), lane_c, 12.).font_weight(gpui::FontWeight::BOLD))
-                    .when_some(lane.owner.clone(), |d, o| d.child(
-                        div().px(px(5.)).rounded(px(4.)).bg(t.surface_elevated).child(label(o, meta_c, 10.))))
-                    .child(pips(lane.items.iter().collect()))))
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .when(named, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(
+                                label(
+                                    lane.name.clone().unwrap_or_else(|| "other".into()),
+                                    lane_c,
+                                    12.,
+                                )
+                                .font_weight(gpui::FontWeight::BOLD),
+                            )
+                            .when_some(lane.owner.clone(), |d, o| {
+                                d.child(
+                                    div()
+                                        .px(px(5.))
+                                        .rounded(px(4.))
+                                        .ink_border(4., t.text_muted)
+                                        .child(label(o, meta_c, 10.)),
+                                )
+                            })
+                            .child(pips(lane.items.iter().collect())),
+                    )
+                })
                 .children(lane.items.iter().map(|x| item_row(x)))
         };
         let body = if expanded {
@@ -2180,13 +2219,43 @@ impl MobileApp {
                     let named = p.lanes.iter().any(|l| l.name.is_some());
                     let n_done = p.items().filter(|x| todos::mark(x).finished()).count();
                     let n = p.items().count();
-                    let lc = if Some(i) == current { active_c } else if p.done() { done_c } else { dim_c };
-                    div().flex().flex_col().gap(px(6.))
-                        .when_some(p.number.filter(|_| staged), |d, num| d.child(
-                            div().flex().items_center().gap(px(8.)).pb(px(2.)).border_b_1().border_color(t.border)
-                                .child(label(format!("Phase {num}"), lc, 12.).font_weight(gpui::FontWeight::BOLD))
-                                .child(label(if p.done() { "✓".into() } else { format!("{n_done}/{n}") }, lc, 11.))
-                                .when(Some(i) == current, |d| d.child(label("current", active_c, 10.)))))
+                    let lc = if Some(i) == current {
+                        active_c
+                    } else if p.done() {
+                        done_c
+                    } else {
+                        dim_c
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .when_some(p.number.filter(|_| staged), |d, num| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .pb(px(2.))
+                                    .ink_bottom(t.text_muted)
+                                    .child(
+                                        label(format!("Phase {num}"), lc, 12.)
+                                            .font_weight(gpui::FontWeight::BOLD),
+                                    )
+                                    .child(label(
+                                        if p.done() {
+                                            "✓".into()
+                                        } else {
+                                            format!("{n_done}/{n}")
+                                        },
+                                        lc,
+                                        11.,
+                                    ))
+                                    .when(Some(i) == current, |d| {
+                                        d.child(label("current", active_c, 10.))
+                                    }),
+                            )
+                        })
                         .children(p.lanes.iter().map(|l| lane_view(l, named)))
                 }))
                 .children(board.goals.iter().map(|(g, f)| {
@@ -2203,15 +2272,34 @@ impl MobileApp {
                 }))
                 .into_any_element()
         };
-        Some(div().id("pinned-todos").debug_selector(|| "pinned-todos".into()).a11y_button("Todo list")
-            .mx(px(14.)).my(px(6.)).px(px(12.)).py(px(9.)).rounded(px(12.))
-            .bg(t.surface).border_1().border_color(t.border).cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| { this.todos_expanded = !this.todos_expanded; cx.notify(); }))
-            .when_some(intention, |d, i| d.child(label(i, meta_c, 11.).truncate().pb(px(4.))))
-            .child(header)
-            .when(!all_done || expanded, |d| d.child(body))
-            .children(blockers.into_iter().map(|b| label(b, warn_c, 11.).pt(px(4.))))
-            .into_any_element())
+        Some(
+            div()
+                .id("pinned-todos")
+                .debug_selector(|| "pinned-todos".into())
+                .a11y_button("Todo list")
+                .mx(px(14.))
+                .my(px(6.))
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(px(12.))
+                .ink_border(12., t.text_muted)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.todos_expanded = !this.todos_expanded;
+                    cx.notify();
+                }))
+                .when_some(intention, |d, i| {
+                    d.child(label(i, meta_c, 11.).truncate().pb(px(4.)))
+                })
+                .child(header)
+                .when(!all_done || expanded, |d| d.child(body))
+                .children(
+                    blockers
+                        .into_iter()
+                        .map(|b| label(b, warn_c, 11.).pt(px(4.))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Provisioning/connecting line shown on an empty session.
@@ -2572,7 +2660,6 @@ impl MobileApp {
                     .min_h(px(52.))
                     .relative()
                     .rounded(px(26.))
-                    .bg(t.field)
                     .child(self.composer_recorder())
                     .child(crate::ink_border::ink_frame(26., if focused { t.text } else { t.text_muted }))
                     .child(round_button("attach-photo", "+", t.text_secondary, !preview, t)
@@ -2763,10 +2850,9 @@ impl MobileApp {
                     .flex()
                     .flex_col()
                     .max_h(px(520.))
-                    .bg(t.surface_elevated)
+                    .bg(t.background)
                     .rounded_t(px(18.))
-                    .border_t_1()
-                    .border_color(t.border)
+                    .ink_top(t.text_muted)
                     .pt(px(8.))
                     .pb(px(12.))
                     .child(
@@ -2844,7 +2930,7 @@ impl MobileApp {
                     .items_center()
                     .h(px(48.))
                     .px(px(14.))
-                    .bg(t.raised)
+                    .bg(t.background)
                     .child(
                         div()
                             .id("back").debug_selector(|| "back".into()).a11y_button("Back")
@@ -2987,19 +3073,33 @@ fn round_button(id: &'static str, glyph: &'static str, fg: Hsla, enabled: bool, 
         // Keep a 44-point touch target, but inset the painted circle. Fixed
         // vector geometry avoids font baseline drift and accessibility scaling
         // making the two actions appear different sizes.
-        .child(div()
-            .debug_selector(move || format!("{id}-circle"))
-            .size(px(36.)).flex_none().flex().items_center().justify_center()
-            .rounded_full().bg(t.surface_elevated)
-            .child(div()
-                .debug_selector(move || format!("{id}-icon"))
-                .size(px(20.)).flex_none().flex().items_center().justify_center()
-                .text_size(px(20.)).line_height(px(20.))
-                .child(match glyph {
-                    "+" => crate::ink_border::ink_icon("icons/plus.svg", 20., 20., fg).into_any_element(),
-                    "↑" => crate::ink_border::ink_icon("icons/arrow-up.svg", 20., 20., fg).into_any_element(),
-                    _ => div().child(glyph).into_any_element(),
-                })))
+        .child(
+            div()
+                .debug_selector(move || format!("{id}-circle"))
+                .size(px(36.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .ink_border(999., t.text_muted)
+                .child(
+                    div()
+                        .debug_selector(move || format!("{id}-icon"))
+                        .size(px(20.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(20.))
+                        .line_height(px(20.))
+                        .child(match glyph {
+                            "+" => crate::ink_border::ink_icon("icons/plus.svg", 20., 20., fg).into_any_element(),
+                            "↑" => crate::ink_border::ink_icon("icons/arrow-up.svg", 20., 20., fg).into_any_element(),
+                            _ => div().child(glyph).into_any_element(),
+                        }),
+                ),
+        )
 }
 
 /// Thin overlay thumb showing transcript position. Hidden when nothing scrolls.
@@ -3022,8 +3122,7 @@ fn banner(msg: &str, tint: Hsla, t: &Theme) -> gpui::Div {
         .py(px(8.))
         .rounded(px(6.))
         .bg(with_alpha(tint, 0.06))
-        .border_1()
-        .border_color(with_alpha(tint, 0.3))
+        .ink_border(6., with_alpha(tint, 0.3))
         .overflow_hidden()
         .child(label("✗", tint, 12.).absolute().left(px(10.)).top(px(8.)))
         // Use block layout, not a flex text item: native GPUI can otherwise

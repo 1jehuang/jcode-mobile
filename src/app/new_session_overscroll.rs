@@ -1,5 +1,6 @@
 //! The virtual new-session slot beyond the last session.
 
+use crate::ink_border::InkBorder;
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use super::{MobileApp, a11y::A11yExt as _};
@@ -50,8 +51,7 @@ impl MobileApp {
                     .size(px(diameter))
                     .rounded_full()
                     .bg(if ready { t.accent } else { t.surface })
-                    .border_1()
-                    .border_color(t.accent)
+                    .ink_border(999., t.accent)
                     .flex()
                     .items_center()
                     .justify_center()

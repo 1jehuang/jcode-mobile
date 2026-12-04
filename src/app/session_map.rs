@@ -318,7 +318,7 @@ impl MobileApp {
             let (x2, _) = at(l.size.0 - PAD + 8., top);
             layer = layer
                 .child(div().absolute().left(px(x)).top(px(y)).w(px((x2 - x).max(0.))).h(px(ph + 16. * k))
-                    .rounded(px(14.)).bg(t.raised).opacity(p * 0.6))
+                    .rounded(px(14.)).child(crate::ink_border::ink_frame(14., t.text_muted)).opacity(p * 0.6))
                 .child(label(format!("{}", row + 1), t.text_muted, 10.).absolute().left(px(x - 14.)).top(px(y + 4.)).opacity(p));
         }
         for &(id, x, y) in &l.panels {
@@ -342,8 +342,7 @@ impl MobileApp {
                     .left(px(left)).top(px(top)).w(px(w)).h(px(h))
                     .opacity(alpha)
                     .rounded(px(lerp(0., 10., p)))
-                    .border_1()
-                    .border_color(if focused { t.accent } else { t.border })
+                    .child(crate::ink_border::ink_frame(0., if focused { t.accent } else { t.border }))
                     .bg(if focused { t.raised } else { t.surface })
                     .overflow_hidden()
                     .p(px(7.))
@@ -373,7 +372,7 @@ impl MobileApp {
                     .left(px(x)).top(px(y)).w(px(ADD_W * k)).h(px(ph))
                     .opacity(p)
                     .rounded(px(10.))
-                    .border_1().border_color(t.border)
+                    .child(crate::ink_border::ink_frame(10., t.text_muted))
                     .flex().items_center().justify_center()
                     .cursor_pointer()
                     .child(label("+", t.text_muted, 20.))
@@ -394,7 +393,7 @@ impl MobileApp {
         let (cx_, cy_) = self.map.camera;
         let mut inset = div()
             .absolute().right(px(12.)).bottom(px(12.)).w(px(w + 8.)).h(px(h + 8.)).p(px(4.))
-            .rounded(px(8.)).bg(t.raised).border_1().border_color(t.border).opacity(p)
+            .rounded(px(8.)).child(crate::ink_border::ink_frame(8., t.text_muted)).opacity(p)
             .child(div().relative().size_full()
                 .children(l.panels.iter().map(|&(id, x, y)| {
                     div().absolute().left(px(x * s)).top(px(y * s)).w(px(l.panel.0 * s)).h(px(l.panel.1 * s))
@@ -403,7 +402,7 @@ impl MobileApp {
                 .child(div().absolute()
                     .left(px(cx_.max(0.) * s)).top(px(cy_.max(0.) * s))
                     .w(px((screen.0 * s).min(w))).h(px((screen.1 * s).min(h)))
-                    .rounded(px(2.)).border_1().border_color(t.text_strong.opacity(0.7))));
+                    .rounded(px(2.)).child(crate::ink_border::ink_frame(2., t.text_strong.opacity(0.7)))));
         inset = inset.debug_selector(|| "map-inset".into());
         inset.into_any_element()
     }

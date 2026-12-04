@@ -1,4 +1,5 @@
 //! Dedicated right-edge pull tab. Git panel gesture handling. Git reads never enter the conversation.
+use crate::ink_border::InkBorder;
 use super::*;
 use gpui::{Animation, AnimationExt as _, Bounds, Pixels, Point, Transformation, percentage, svg};
 use jcode_mobile_core::git_info::{self, GitSnapshot};
@@ -869,8 +870,7 @@ impl MobileApp {
             .flex()
             .items_center()
             .gap(px(7.))
-            .border_b_1()
-            .border_color(t.border)
+            .ink_bottom(t.text_muted)
             .child(svg().path("icons/git-branch.svg").size(px(16.)).flex_none().text_color(ref_color()))
             .child(
                 label(
@@ -960,8 +960,7 @@ impl MobileApp {
             .flex()
             .flex_col()
             .rounded(px(16.))
-            .border_1()
-            .border_color(t.border)
+            .ink_border(16., t.text_muted)
             .bg(card_fill(t))
             .shadow_lg()
             .overflow_hidden()

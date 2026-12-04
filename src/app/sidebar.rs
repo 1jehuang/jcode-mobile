@@ -154,7 +154,7 @@ impl MobileApp {
             .w(px(width))
             .flex()
             .flex_col()
-            .bg(t.raised)
+            .bg(t.background)
             .border_r_1()
             .border_color(t.border)
             .pt(px(self.drawer_insets.0))
@@ -253,8 +253,7 @@ impl MobileApp {
             .gap(px(8.))
             .px(px(10.))
             .pt(px(4.))
-            .border_t_1()
-            .border_color(t.border)
+            .ink_top(t.text_muted)
             .child(
                 div()
                     .id("drawer-new-thread").a11y_text_button()

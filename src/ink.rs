@@ -406,6 +406,22 @@ pub fn outline(w: usize, h: usize, radius: f32, inset: f32) -> Vec<f32> {
     out
 }
 
+/// A calm horizontal pen line across the middle of a `w`x`h` strip.
+pub fn rule(w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0f32; w * h];
+    let mid = h as f32 / 2.;
+    for y in 0..h {
+        for x in 0..w {
+            let sc = [x as f32 + 0.5, y as f32 + 0.5];
+            let wob = (vnoise([sc[0] * 0.035, 3.1]) - 0.5) * 0.9;
+            let d = sc[1] - mid + wob;
+            let pressure = 0.8 + 0.2 * vnoise([sc[0] * 0.05 + 5.7, 31.4]);
+            out[x + y * w] = ((1.25 - d.abs()).clamp(0., 1.) * pressure).min(0.9);
+        }
+    }
+    out
+}
+
 /// The pen applied to a coverage mask (icons): the style pass's tremor and
 /// pressure, scaled to icon size, plus its faint offset hairline and grain.
 pub fn pen(mask: &[f32], w: usize, h: usize, wobble: f32) -> Vec<f32> {

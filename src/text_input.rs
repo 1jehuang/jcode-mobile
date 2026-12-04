@@ -2,6 +2,7 @@
 //! touch: tap focuses and places the caret, the platform input handler (IME on
 //! desktop, the software keyboard on iOS) inserts text.
 
+use crate::ink_border::InkBorder;
 use std::ops::Range;
 
 use gpui::{
@@ -848,8 +849,10 @@ impl Render for TextInput {
                     .py(px(11.))
                     .rounded(px(22.))
                     .bg(theme.field)
+                    // Transparent border keeps the pre-ink geometry.
                     .border_1()
-                    .border_color(if focused {
+                    .border_color(gpui::transparent_black())
+                    .ink_border(22., if focused {
                         theme.border_focus
                     } else {
                         theme.input_border

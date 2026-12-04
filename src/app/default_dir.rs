@@ -1,5 +1,6 @@
 //! Default directory for new mobile sessions (Settings → "New sessions start in").
 
+use crate::ink_border::InkBorder;
 use gpui::{AnyElement, Context, div, prelude::*, px};
 use jcode_mobile_core::PrefsStore;
 
@@ -48,7 +49,7 @@ impl MobileApp {
         let current = self.session.working_dir.clone().filter(|d| Some(d.trim_end_matches('/')) != self.prefs.default_dir.as_deref());
         let chip = |id: &'static str, text: &'static str| {
             div().id(id).debug_selector(move || id.into()).px(px(10.)).py(px(6.)).rounded(px(10.))
-                .bg(t.surface).cursor_pointer().child(super::label(text, t.text_strong, 12.))
+                .ink_border(10., t.text_muted).cursor_pointer().child(super::label(text, t.text_strong, 12.))
         };
         let help = if invalid {
             ("Use an absolute path, like /home/you/project.", t.error)
@@ -65,7 +66,7 @@ impl MobileApp {
             .child(
                 div()
                     .flex().items_center().gap(px(8.)).pl(px(12.)).pr(px(4.)).min_h(px(40.))
-                    .rounded(px(12.)).bg(t.field).border_1().border_color(if invalid { t.error } else { t.input_border })
+                    .rounded(px(12.)).ink_border(12., if invalid { t.error } else { t.input_border })
                     .child(div().id("default-dir-input").debug_selector(|| "default-dir-input".into()).flex_1().min_w_0()
                         .child(self.default_dir_input.clone()))
                     .when(dirty && !invalid, |d| d.child(chip("default-dir-save", "Save").on_click(cx.listener(|this, _, window, cx| {

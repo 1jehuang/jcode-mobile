@@ -1,5 +1,6 @@
 //! Faithful, inert neighboring session panels. Message and composer rendering
 //! is shared with the active panel, using the parked tab's own draft and tools.
+use crate::ink_border::InkBorder;
 use super::*;
 
 impl MobileApp {
@@ -76,14 +77,14 @@ impl MobileApp {
                         .px(px(14.)).py(px(12.)).children(rows.finish())))
                 .when(show_jump, |d| d.child(div().absolute().right(px(14.)).bottom(px(8.))
                     .size(px(44.)).rounded_full().flex().items_center().justify_center()
-                    .bg(t.background).border_1().border_color(t.border_focus)
+                    .bg(t.background).child(crate::ink_border::ink_frame(999., t.border_focus))
                     .text_color(t.text_strong).child("↓")))
                 .into_any_element()
         };
         Some(div().id(("panel-preview", id)).debug_selector(move || format!("panel-preview-{id}"))
             .relative().size_full().flex().flex_col()
             .when(!empty && !matches!(session.phase, ConnectionPhase::Connected | ConnectionPhase::Failed { .. }), |d| {
-                d.child(div().px(px(14.)).py(px(6.)).border_b_1().border_color(t.border).children(status()))
+                d.child(div().px(px(14.)).py(px(6.)).ink_bottom(t.text_muted).children(status()))
             })
             .child(div().relative().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(body))
             .child(div().id("preview-composer").debug_selector(|| "preview-composer".into())
