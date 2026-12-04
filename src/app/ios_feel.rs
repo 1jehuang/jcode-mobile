@@ -44,6 +44,8 @@ struct Recorded {
     screen: Option<Bounds<Pixels>>,
     sheet: Option<Bounds<Pixels>>,
     transcript: Option<Bounds<Pixels>>,
+    /// The composer's input line: the only place a voice swipe may start.
+    composer: Option<Bounds<Pixels>>,
     hits: Vec<(Target, Bounds<Pixels>)>,
 }
 
@@ -60,6 +62,8 @@ pub(super) struct Feel {
     pub voice_wheel_at: Option<Instant>,
     voice_phased: bool,
     pub(super) voice_pan_ended: bool,
+    /// Where the current pan began (phased touch platforms).
+    voice_pan_start: Option<Point<Pixels>>,
     rec: Rc<RefCell<Recorded>>,
     menu: Option<MsgMenu>,
     menu_anim: f32,
@@ -149,6 +153,22 @@ impl MobileApp {
         (logical + painted).max(0.)
     }
 
+    /// Voice starts only from a swipe up that began on the input line, so
+    /// scrolling the transcript never opens dictation.
+    fn voice_pan_on_composer(&self, event: &ScrollWheelEvent) -> bool {
+        let start = self.feel.voice_pan_start.unwrap_or(event.position);
+        self.feel
+            .rec
+            .borrow()
+            .composer
+            .is_some_and(|b| b.contains(&start))
+    }
+
+    /// Records the composer input line's bounds for `voice_pan_on_composer`.
+    pub(super) fn composer_recorder(&self) -> impl IntoElement {
+        recorder(self.feel.rec.clone(), |r, b| r.composer = Some(b))
+    }
+
     fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
         let delta = event.delta.pixel_delta(px(20.));
         cfg!(any(target_os = "ios", target_os = "android", target_os = "linux"))
@@ -157,7 +177,7 @@ impl MobileApp {
             && !matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
             && !self.feel.voice_pan_ended
             && self.feel.g.refreshing.is_none()
-            && self.feel.g.transcript.is_some_and(|b| b.contains(&event.position))
+            && self.voice_pan_on_composer(event)
             && delta.y < px(0.) && delta.y.abs() >= delta.x.abs()
             && self.voice_distance_to_bottom() < -f(delta.y) + 0.5
     }
@@ -166,12 +186,14 @@ impl MobileApp {
     /// post-release fling. Explicit touch phases never use an idle timeout.
     fn feel_voice_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) -> bool {
         if event.touch_phase == TouchPhase::Started {
+            self.feel.voice_pan_start = Some(event.position);
             self.feel.voice_pan_ended = false;
             self.feel.voice_phased = true;
         }
         let tracking = self.feel.voice_wheel_at.is_some();
         if event.touch_phase == TouchPhase::Cancelled {
             self.feel.voice_pan_ended = true;
+            self.feel.voice_pan_start = None;
             if tracking {
                 self.cancel_voice_animated(cx);
                 cx.notify();
@@ -179,7 +201,10 @@ impl MobileApp {
             return tracking;
         }
         let ended = event.touch_phase == TouchPhase::Ended;
-        if ended { self.feel.voice_pan_ended = true; }
+        if ended {
+            self.feel.voice_pan_ended = true;
+            self.feel.voice_pan_start = None;
+        }
         let delta = event.delta.pixel_delta(px(20.));
         let now = Instant::now();
         let dt = self.feel.voice_wheel_at.map_or(0., |at| now.duration_since(at).as_secs_f32());

@@ -2559,6 +2559,7 @@ impl MobileApp {
                     .relative()
                     .rounded(px(26.))
                     .bg(t.field)
+                    .child(self.composer_recorder())
                     .child(crate::ink_border::ink_frame(26., if focused { t.text } else { t.text_muted }))
                     .child(round_button("attach-photo", "+", t.text_secondary, !preview, t)
                         .a11y_button("Attach photo")

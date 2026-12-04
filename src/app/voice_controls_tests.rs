@@ -110,6 +110,12 @@ fn supported_preview_accepts_only_deliberate_bottom_overscroll(cx: &mut TestAppC
         app.feel.g.transcript = Some(gpui::Bounds::new(
             point(px(0.), px(0.)), gpui::size(px(390.), px(600.)),
         ));
+        // A swipe that starts on the transcript, not the input line, is ignored.
+        app.feel.rec.borrow_mut().composer = Some(gpui::Bounds::new(
+            point(px(0.), px(700.)), gpui::size(px(390.), px(52.)),
+        ));
+        assert!(!app.voice_wheel_eligible(&wheel(-80., TouchPhase::Moved)));
+        app.feel.rec.borrow_mut().composer = app.feel.g.transcript;
         assert!(app.voice_wheel_eligible(&wheel(-80., TouchPhase::Moved)));
         assert!(!app.voice_wheel_eligible(&wheel(80., TouchPhase::Moved)));
         assert!(!app.voice_wheel_eligible(&wheel(-80., TouchPhase::Ended)));
@@ -257,7 +263,7 @@ fn native_touch_pan_enters_voice_and_release_finishes_mocked_capture(cx: &mut Te
     for _ in 0..3 {
         cx.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
     }
-    let at = view.read_with(cx, |app, _| app.feel.g.transcript.unwrap().center());
+    let at = view.read_with(cx, |app, _| app.feel.rec.borrow().composer.unwrap().center());
     view.update(cx, |app, _| app.offline = false);
     let dispatch = |cx: &mut gpui::VisualTestContext, phase, position| {
         cx.update(|window, cx| {

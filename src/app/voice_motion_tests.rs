@@ -77,6 +77,7 @@ fn voice_bottom_handoff_uses_only_same_event_residual_travel(cx: &mut TestAppCon
         app.follow = false;
         app.transcript_scroll.set_offset(point(px(0.), -max + px(20.)));
         let at = app.feel.g.transcript.unwrap().center();
+        app.feel.rec.borrow_mut().composer = app.feel.g.transcript;
         let wheel = |dy| ScrollWheelEvent {
             position: at,
             delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
