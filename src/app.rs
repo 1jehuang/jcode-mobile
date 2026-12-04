@@ -1987,7 +1987,6 @@ impl MobileApp {
                         this.reconnect(cx);
                     })))
                 })
-                .child(label("What would you like to work on?", t.text, 20.).line_height(crate::system::fs(28.)))
                 .into_any_element()
         } else {
             div()
@@ -2557,10 +2556,10 @@ impl MobileApp {
                     .gap(px(4.))
                     .px(px(4.))
                     .min_h(px(52.))
+                    .relative()
                     .rounded(px(26.))
                     .bg(t.field)
-                    .border_1()
-                    .border_color(if focused { t.border_focus } else { t.input_border })
+                    .child(crate::ink_border::ink_frame(26., if focused { t.text } else { t.text_muted }))
                     .child(round_button("attach-photo", "+", t.text_secondary, !preview, t)
                         .a11y_button("Attach photo")
                         .when(!preview, |d| d.on_click(cx.listener(|this, _, _, cx| this.toggle_attach_menu(cx)))))

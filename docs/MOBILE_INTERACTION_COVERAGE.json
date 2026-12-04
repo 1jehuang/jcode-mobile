@@ -2049,6 +2049,22 @@
       "handler": false,
       "events": {},
       "controls": {},
+      "owner": "src/ink_border.rs::ink_frame",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink.rs::tests::draws_contour_hatch_and_clear_paper"
+          ],
+          "note": "Decorative ink card outline with no input handlers. The shared ink style pass is tested on the CPU; outline pixels are not asserted."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
       "owner": "src/donut.rs::animated_donut",
       "coverage": [
         {
