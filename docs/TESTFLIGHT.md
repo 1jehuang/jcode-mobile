@@ -234,3 +234,8 @@ The reported bouncing thinking/transcript rendering was observed by the user on 
 - Uploaded at **01:34:36 Pacific** (`2026-11-08T09:34:36Z`), upload state `COMPLETE`. Apple build ID: `82d19f0d-99ec-4317-9bd0-0ce74140b5f7`.
 - Verified Apple processing `VALID`, internal `IN_BETA_TESTING`, automatic notifications enabled. External state remains `READY_FOR_BETA_SUBMISSION`, not external approval.
 - Published en-US TestFlight notes explaining gestures and status placement, requesting physical-iPhone validation, and explicitly disclosing that **iPhone Nari credentials still require device provisioning**. No personal desktop key is embedded and automatic phone credential provisioning is not implemented. Physical iOS voice runtime remains untested.
+
+## Build 1796425580, uploaded December 4, 2026 (Pacific)
+
+- Source: jcode-mobile `e9862c7` (ink product-object spinners, cached frames), jcode `f54fe43`. Built on the cloud VM, signed Apple Distribution.
+- Upload processed to COMPLETE, added to Public Beta (https://testflight.apple.com/join/ZHSYwcyf) with notes. Beta review: WAITING_FOR_REVIEW at upload time.
