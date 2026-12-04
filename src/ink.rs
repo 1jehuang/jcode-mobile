@@ -380,6 +380,27 @@ pub fn draw(orient: Quat, w: usize, h: usize) -> Vec<f32> {
     style(&g, w, h)
 }
 
+/// The same pen on a flat card: a lit, camera-facing rounded rectangle in
+/// the G-buffer, so the style pass draws only its trembling contour and
+/// hairlines (a fully lit face takes no wash or hatching). `inset` leaves
+/// room for the tremor, which wanders a few pixels off the true edge.
+pub fn outline(w: usize, h: usize, radius: f32, inset: f32) -> Vec<f32> {
+    let (hw, hh) = (w as f32 / 2. - inset, h as f32 / 2. - inset);
+    let r = radius.min(hw).min(hh).max(0.);
+    let mut g = vec![[0.5, 0.5, 0., 0.]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let px = (x as f32 + 0.5 - w as f32 / 2.).abs() - (hw - r);
+            let py = (y as f32 + 0.5 - h as f32 / 2.).abs() - (hh - r);
+            let out = px.max(0.).hypot(py.max(0.)) + px.max(py).min(0.) - r;
+            if out <= 0. {
+                g[x + y * w] = [0.5, 0.5, 1., 0.3];
+            }
+        }
+    }
+    style(&g, w, h)
+}
+
 /// Spin state from donut.js: idle spin about (0.36, 0.93) at 0.32 rad/s,
 /// 0.011 rad of trackball rotation per pixel dragged, fling decay 0.32^dt.
 #[derive(Clone, Copy)]
