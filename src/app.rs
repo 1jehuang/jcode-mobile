@@ -1973,7 +1973,7 @@ impl MobileApp {
                         .items_center()
                         .gap(px(6.))
                             .child(crate::donut::animated_donut(88., t.text_strong, self.started))
-                        .child(label(concat!("Jcode Mobile v", env!("CARGO_PKG_VERSION")), t.text_muted, 12.)),
+                        .child(label(crate::app::version_label(), t.text_muted, 12.)),
                 )
                 .when(recent.is_none(), |d| d.child(div().flex_1()))
                 .children(recent)
@@ -3545,4 +3545,14 @@ mod monkey_tests {
             }
         }
     }
+}
+
+/// "Jcode Mobile v0.1.0 · build 1793919915": the build number is the
+/// CFBundleVersion TestFlight lists, so installs are told apart on screen.
+pub(crate) fn version_label() -> &'static str {
+    static LABEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LABEL.get_or_init(|| {
+        let build = jcode_mobile_core::crash::bundle_version().unwrap_or_else(|| "dev".into());
+        format!("Jcode Mobile v{} · build {build}", env!("CARGO_PKG_VERSION"))
+    })
 }
