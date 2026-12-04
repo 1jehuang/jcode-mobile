@@ -12,6 +12,7 @@ mod donut_field;
 mod gestures;
 mod haptics;
 mod ink;
+mod spin_math;
 mod ink_border;
 mod ios_ext;
 mod labels;

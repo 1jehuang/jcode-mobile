@@ -157,8 +157,7 @@ fn render_icon(path: &str, w: u32, h: u32, scale: f32, color: [u8; 4]) -> Option
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
-const SPIN_FRAMES: usize = 36;
-const SPIN_PERIOD: f32 = 1.6;
+const SPIN_FRAMES: usize = crate::spin_math::FRAMES as usize;
 
 /// Ink coverage for every frame of one object at one pixel size. Rendered
 /// once on a background thread and shared by every colour.
@@ -196,12 +195,11 @@ pub fn ink_object_spinner(shape: crate::ink::Shape, side: f32, ink: Hsla) -> imp
         let n = (f32::from(bounds.size.width) * scale).round().clamp(4., 192.) as u32;
         let color = bgra(ink);
         let reduce = crate::system::reduce_motion();
-        let now = std::time::SystemTime::now()
+        let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs_f32();
-        let phase = (now / SPIN_PERIOD).fract() * SPIN_FRAMES as f32;
-        let frame = if reduce { 0 } else { phase as usize % SPIN_FRAMES };
+            .as_millis() as u64;
+        let frame = if reduce { 0 } else { crate::spin_math::frame_at(ms) as usize };
         let (image, schedule) = SPINNERS.with(|s| {
             let mut s = s.borrow_mut();
             let alpha = match s.alpha.get(&(shape, n)) {
@@ -232,11 +230,11 @@ pub fn ink_object_spinner(shape: crate::ink::Shape, side: f32, ink: Hsla) -> imp
             let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
         }
         if schedule {
-            let wait = (1. - phase.fract()) * SPIN_PERIOD / SPIN_FRAMES as f32;
+            let wait = crate::spin_math::wait_ms(ms);
             let handle = window.window_handle();
             cx.spawn(async move |cx| {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_secs_f32(wait.max(0.005)))
+                    .timer(std::time::Duration::from_millis(wait))
                     .await;
                 SPINNERS.with(|s| s.borrow_mut().tick = false);
                 let _ = handle.update(cx, |_, window, _| window.refresh());
@@ -259,7 +257,7 @@ fn render_alpha(shape: crate::ink::Shape, n: u32, window: &mut Window, cx: &mut 
                 let a = i as f32 / SPIN_FRAMES as f32 * std::f32::consts::TAU;
                 crate::ink::draw_shape(shape, shape.spin(a), n, n)
                     .into_iter()
-                    .map(|a| (a.clamp(0., 1.) * 255.).round() as u8)
+                    .map(crate::spin_math::quantize)
                     .collect()
             })
             .collect::<Vec<Vec<u8>>>()
@@ -275,7 +273,7 @@ fn render_alpha(shape: crate::ink::Shape, n: u32, window: &mut Window, cx: &mut 
 fn tint(alpha: &[u8], n: u32, color: [u8; 4]) -> Arc<RenderImage> {
     let mut buf = image::RgbaImage::new(n, n);
     for (px, &a) in buf.pixels_mut().zip(alpha) {
-        *px = image::Rgba([color[0], color[1], color[2], ((a as u16 * color[3] as u16 + 127) / 255) as u8]);
+        *px = image::Rgba([color[0], color[1], color[2], crate::spin_math::tint(a, color[3])]);
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
 }

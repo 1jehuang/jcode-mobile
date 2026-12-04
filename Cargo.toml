@@ -62,3 +62,6 @@ cgl = { git = "https://github.com/1jehuang/gpui", rev = "4200f9aa598f9ccf5be379e
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 syn = { version = "2", features = ["full", "visit"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(verus_keep_ghost)'] }
