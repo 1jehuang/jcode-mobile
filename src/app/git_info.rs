@@ -339,6 +339,8 @@ pub(super) struct GitState {
     pull: f32,
     moved: bool,
     loading: bool,
+    /// Throttle automatic composer summaries, including failed inspections.
+    last_inspection: Option<std::time::Instant>,
     snapshot: Option<GitSnapshot>,
     error: Option<String>,
     context: Option<(u64, Option<String>, Option<String>)>,
@@ -701,9 +703,14 @@ impl MobileApp {
     }
 
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        self.refresh_git_with(false, cx);
+    }
+
+    fn refresh_git_with(&mut self, keep_snapshot: bool, cx: &mut Context<Self>) {
         let context = self.git_context();
         self.git_info.context = Some(context.clone());
-        self.git_info.snapshot = None;
+        if !keep_snapshot { self.git_info.snapshot = None; }
+        self.git_info.last_inspection = Some(std::time::Instant::now());
         self.git_info.error = None;
         self.git_info.loading = false;
         static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -729,6 +736,43 @@ impl MobileApp {
             .ok();
         })
         .detach();
+    }
+
+    /// Read-only, background summary for the current cloud repository. Never
+    /// inspect a computer-local path on the cloud host. Failed reads back off
+    /// too, and cached data stays visible during refresh instead of flickering.
+    pub(super) fn tick_git_summary(&mut self, cx: &mut Context<Self>) {
+        if self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
+            self.git_info = GitState::default();
+        }
+        if self.offline || self.is_local_chat() || self.git_info.loading
+            || self.account.is_none() || self.session.working_dir.is_none()
+            || self.session.phase != ConnectionPhase::Connected
+        {
+            return;
+        }
+        if self.git_info.last_inspection.is_none_or(|at| at.elapsed().as_secs() >= 30) {
+            self.refresh_git_with(true, cx);
+        }
+    }
+
+    /// Compact branch/worktree status next to the directory. Unknown and
+    /// non-repository states are omitted, never presented as a clean tree.
+    pub(super) fn render_git_summary(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let snapshot = self.git_info.snapshot.as_ref()?;
+        if self.is_local_chat() || self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
+            return None;
+        }
+        let text = summary_label(snapshot);
+        Some(div().id("composer-git-status").debug_selector(|| "composer-git-status".into())
+            .flex_shrink_1().min_w_0().max_w(px(150.)).truncate()
+            .text_size(crate::system::fs(10.5)).text_color(t.text_muted)
+            .cursor_pointer().a11y_button(format!("Git status: {text}"))
+            .child(text).on_click(cx.listener(|this, _, _, cx| {
+                this.open_git(cx);
+                cx.stop_propagation();
+            }))
+            .into_any_element())
     }
 
     /// Shared by service completion and deterministic fake-result tests.
@@ -1003,4 +1047,13 @@ impl MobileApp {
             .child(card)
             .into_any_element()
     }
+}
+
+fn summary_label(snapshot: &GitSnapshot) -> String {
+    let changed = snapshot.status.lines().filter(|line| status_columns(line).is_some()).count();
+    let state = if changed == 0 { "clean".to_string() } else { format!("{changed} changed") };
+    let mut text = format!("{} · {state}", snapshot.branch);
+    if snapshot.ahead > 0 { text.push_str(&format!(" ↑{}", snapshot.ahead)); }
+    if snapshot.behind > 0 { text.push_str(&format!(" ↓{}", snapshot.behind)); }
+    text
 }

@@ -12,6 +12,120 @@ struct Events {
     finished: Option<Result<String, String>>,
 }
 
+// Relay sessions accept 60 seconds of audio / 120 seconds wall time. Rotate
+// without restarting the microphone. The previous session finalizes concurrently
+// with the next handshake, so neither operation creates a hole in captured PCM.
+const SEGMENT_SAMPLES: usize = 55 * 16_000;
+const SEGMENT_WALL_TIME: std::time::Duration = std::time::Duration::from_secs(55);
+
+#[derive(Default)]
+struct SegmentRevisions(Vec<String>);
+
+impl SegmentRevisions {
+    fn replace(&mut self, index: usize, text: String) -> String {
+        self.0.resize_with(self.0.len().max(index + 1), String::new);
+        self.0[index] = text;
+        self.0
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Each sample belongs to exactly one relay session. Native capture retains its
+/// original full WAV/PCM until stop, independently of this bounded transport.
+async fn transcribe_segments<F, Fut>(
+    mut pcm: tokio::sync::mpsc::Receiver<Vec<i16>>,
+    cancel: Arc<AtomicBool>,
+    mut transcribe: F,
+) -> Result<String, String>
+where
+    F: FnMut(usize, tokio::sync::mpsc::Receiver<Vec<i16>>) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>> + Send + 'static,
+{
+    let mut workers = tokio::task::JoinSet::new();
+    let mut results: Vec<Option<String>> = Vec::new();
+    let mut sender: Option<tokio::sync::mpsc::Sender<Vec<i16>>> = None;
+    let mut remaining = 0;
+    let mut deadline = tokio::time::Instant::now();
+    let cancelled = async {
+        while !cancel.load(Ordering::Acquire) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::pin!(cancelled);
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut cancelled => return Err("Microphone recording was cancelled".into()),
+            result = workers.join_next(), if !workers.is_empty() => {
+                let (index, text) = result.ok_or("Voice segment disappeared")?
+                    .map_err(|_| "Voice networking stopped unexpectedly")?;
+                results[index] = Some(text?);
+            }
+            _ = tokio::time::sleep_until(deadline), if sender.is_some() => {
+                sender.take(); // Commit this session, not the recording.
+            }
+            chunk = pcm.recv() => {
+                let Some(chunk) = chunk else { break; };
+                if chunk.is_empty() || chunk.len() > jcode_voice::NARI_PCM_CHUNK_SAMPLES {
+                    return Err("Microphone returned invalid PCM audio".into());
+                }
+                let mut offset = 0;
+                while offset < chunk.len() {
+                    if sender.is_none() {
+                        let index = results.len();
+                        // Five-minute native capture needs at most six audio
+                        // segments. Bound pathological wall-time rotations too.
+                        if index >= 12 {
+                            return Err("Voice recording exceeded its session limit".into());
+                        }
+                        let (tx, rx) = tokio::sync::mpsc::channel(400);
+                        let task = transcribe(index, rx);
+                        workers.spawn(async move { (index, task.await) });
+                        results.push(None);
+                        sender = Some(tx);
+                        remaining = SEGMENT_SAMPLES;
+                        deadline = tokio::time::Instant::now() + SEGMENT_WALL_TIME;
+                    }
+                    let count = remaining.min(chunk.len() - offset);
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancelled => return Err("Microphone recording was cancelled".into()),
+                        result = sender.as_ref().unwrap().send(chunk[offset..offset + count].to_vec()) => {
+                            result.map_err(|_| "Live transcription audio stream closed unexpectedly".to_string())?;
+                        }
+                    }
+                    remaining -= count;
+                    offset += count;
+                    if remaining == 0 {
+                        sender.take();
+                    }
+                }
+            }
+        }
+    }
+    sender.take();
+    while !workers.is_empty() {
+        let result = tokio::select! {
+            biased;
+            _ = &mut cancelled => return Err("Microphone recording was cancelled".into()),
+            result = workers.join_next() => result.ok_or("Voice segment disappeared")?,
+        };
+        let (index, text) = result.map_err(|_| "Voice networking stopped unexpectedly")?;
+        results[index] = Some(text?);
+    }
+    Ok(results
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
 pub struct Recording {
     capture: Option<crate::voice_capture::Recording>,
     commit_guard: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
@@ -46,23 +160,39 @@ impl Recording {
                         .build()
                         .map_err(|_| "Unable to start voice networking.".to_string())?;
                     runtime.block_on(async move {
-                        let session = jcode_voice::NariSession::connect_relay(
-                            &relay,
-                            &account.api_key,
-                            thread_cancel,
-                        )
-                        .await
-                        .map_err(cloud_voice_error)?;
-                        session
-                            .run(rx, |event| {
-                                if let jcode_voice::NariEvent::Transcript(text) = event {
-                                    if let Ok(mut events) = thread_events.lock() {
-                                        events.transcript = Some(text);
+                        let revisions = Arc::new(Mutex::new(SegmentRevisions::default()));
+                        transcribe_segments(rx, thread_cancel.clone(), move |index, audio| {
+                            let relay = relay.clone();
+                            let key = account.api_key.clone();
+                            let cancel = thread_cancel.clone();
+                            let revisions = revisions.clone();
+                            let events = thread_events.clone();
+                            async move {
+                                let publish = |text| {
+                                    if let Ok(mut revisions) = revisions.lock() {
+                                        let aggregate = revisions.replace(index, text);
+                                        if let Ok(mut events) = events.lock() {
+                                            events.transcript = Some(aggregate);
+                                        }
                                     }
-                                }
-                            })
-                            .await
-                            .map_err(cloud_voice_error)
+                                };
+                                let session =
+                                    jcode_voice::NariSession::connect_relay(&relay, &key, cancel)
+                                        .await
+                                        .map_err(cloud_voice_error)?;
+                                let text = session
+                                    .run(audio, |event| {
+                                        if let jcode_voice::NariEvent::Transcript(text) = event {
+                                            publish(text);
+                                        }
+                                    })
+                                    .await
+                                    .map_err(cloud_voice_error)?;
+                                publish(text.clone());
+                                Ok(text)
+                            }
+                        })
+                        .await
                     })
                 })();
                 if let Ok(mut events) = final_events.lock() {
@@ -234,6 +364,181 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_pcm(samples: usize) -> tokio::sync::mpsc::Receiver<Vec<i16>> {
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tokio::spawn(async move {
+            let mut remaining = samples;
+            while remaining > 0 {
+                let count = remaining.min(800);
+                if tx.send(vec![1; count]).await.is_err() {
+                    break;
+                }
+                remaining -= count;
+            }
+        });
+        rx
+    }
+
+    #[tokio::test]
+    async fn rollover_does_not_wait_for_previous_finalization_or_restart_capture() {
+        let next_started = Arc::new(tokio::sync::Notify::new());
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            transcribe_segments(
+                synthetic_pcm(SEGMENT_SAMPLES + 800),
+                Arc::new(AtomicBool::new(false)),
+                move |index, mut audio| {
+                    let next_started = next_started.clone();
+                    async move {
+                        while audio.recv().await.is_some() {
+                            if index == 1 {
+                                next_started.notify_one();
+                            }
+                        }
+                        if index == 0 {
+                            // Waiting for this final before starting the next relay
+                            // would deadlock. There is still only one PCM producer.
+                            next_started.notified().await;
+                        }
+                        Ok(format!("segment{index}"))
+                    }
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result, "segment0 segment1");
+    }
+
+    #[tokio::test]
+    async fn five_minute_audio_rotates_without_missing_or_duplicating_samples() {
+        let original: Vec<i16> = (0..300 * 16_000 - 17).map(|i| i as i16).collect();
+        let expected = original.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(400);
+        let producer = tokio::spawn(async move {
+            // Deliberately cross sample-budget boundaries inside native reads.
+            for chunk in original.chunks(799) {
+                tx.send(chunk.to_vec()).await.unwrap();
+            }
+        });
+        let captured = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
+        let output = captured.clone();
+        let result = transcribe_segments(
+            rx,
+            Arc::new(AtomicBool::new(false)),
+            move |index, mut audio| {
+                let captured = captured.clone();
+                async move {
+                    let mut samples = Vec::new();
+                    while let Some(chunk) = audio.recv().await {
+                        samples.extend(chunk);
+                    }
+                    assert!(samples.len() <= SEGMENT_SAMPLES);
+                    assert!(samples.len() * 2 < 60 * 32_000);
+                    captured.lock().unwrap().insert(index, samples);
+                    // Complete earlier segments after later ones.
+                    tokio::time::sleep(std::time::Duration::from_millis((6 - index) as u64 * 5))
+                        .await;
+                    Ok(format!("segment{index}"))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        producer.await.unwrap();
+        assert_eq!(
+            result,
+            "segment0 segment1 segment2 segment3 segment4 segment5"
+        );
+        let captured = output.lock().unwrap();
+        assert_eq!(captured.len(), 6);
+        let actual: Vec<i16> = captured.values().flatten().copied().collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn segment_revisions_correct_and_retract_without_erasing_other_segments() {
+        let mut revisions = SegmentRevisions::default();
+        assert_eq!(revisions.replace(0, "first guess".into()), "first guess");
+        assert_eq!(revisions.replace(1, "second".into()), "first guess second");
+        assert_eq!(revisions.replace(0, "corrected".into()), "corrected second");
+        assert_eq!(revisions.replace(1, "".into()), "corrected");
+        assert_eq!(revisions.replace(2, "third".into()), "corrected third");
+        assert_eq!(
+            revisions.replace(1, "second final".into()),
+            "corrected second final third"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wall_rotation_commits_without_waiting_for_more_microphone_audio() {
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(vec![1; 800]).await.unwrap();
+        let (committed, mut commits) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(transcribe_segments(
+            rx,
+            Arc::new(AtomicBool::new(false)),
+            move |index, mut audio| {
+                let committed = committed.clone();
+                async move {
+                    while audio.recv().await.is_some() {}
+                    committed.send(index).unwrap();
+                    Ok(format!("segment{index}"))
+                }
+            },
+        ));
+        tokio::task::yield_now().await;
+        tokio::time::advance(SEGMENT_WALL_TIME).await;
+        assert_eq!(commits.recv().await, Some(0));
+        // Recording is still open. Audio after a long pause starts a new relay.
+        assert!(!task.is_finished());
+        tx.send(vec![2; 800]).await.unwrap();
+        drop(tx);
+        assert_eq!(task.await.unwrap().unwrap(), "segment0 segment1");
+    }
+
+    #[tokio::test]
+    async fn segment_failure_cannot_return_a_successful_truncated_prefix() {
+        let result = transcribe_segments(
+            synthetic_pcm(SEGMENT_SAMPLES + 800),
+            Arc::new(AtomicBool::new(false)),
+            |index, mut audio| async move {
+                while audio.recv().await.is_some() {}
+                if index == 0 {
+                    Ok("successful prefix".into())
+                } else {
+                    Err("segment finalization failed".into())
+                }
+            },
+        )
+        .await;
+        assert_eq!(result, Err("segment finalization failed".into()));
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_pending_segment_finalization() {
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(vec![1; 800]).await.unwrap();
+        drop(tx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn(transcribe_segments(
+            rx,
+            cancel.clone(),
+            |_, mut audio| async move {
+                while audio.recv().await.is_some() {}
+                std::future::pending::<Result<String, String>>().await
+            },
+        ));
+        tokio::task::yield_now().await;
+        cancel.store(true, Ordering::Release);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.unwrap_err().contains("cancelled"));
+    }
 
     #[test]
     fn cloud_errors_do_not_request_a_phone_provider_key() {

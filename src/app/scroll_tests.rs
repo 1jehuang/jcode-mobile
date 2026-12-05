@@ -118,6 +118,48 @@ fn tail_anchor_materializes_cached_bottom_on_first_jump_and_append(cx: &mut Test
 }
 
 #[gpui::test]
+fn overscrolled_reader_materializes_clamped_viewport(cx: &mut TestAppContext) {
+    use super::navigation_coverage::{draw, mount};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.follow = false;
+        app.session.transcript = (0..40).map(|id| TranscriptEntry {
+            id, role: Role::Assistant,
+            text: format!("Message {id}\n\n{}", "Measured paragraph.\n\n".repeat(4)),
+            reasoning: String::new(), tool_calls: vec![],
+            is_streaming: false, is_queued: false,
+        }).collect();
+        cx.notify();
+    });
+    draw(cx);
+    for (delta, selector) in [(100_000., "entry-0"), (-100_000., "entry-39")] {
+        let at = view.read_with(cx, |app, _| app.transcript_scroll.bounds().center());
+        cx.simulate_event(ScrollWheelEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+            touch_phase: TouchPhase::Moved,
+            modifiers: Modifiers::default(),
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(selector).is_some(),
+            "native scroll clamps overshoot before paint, so {selector} must not remain a spacer");
+        if delta > 0. {
+            view.read_with(cx, |app, _| assert!(!app.follow));
+        }
+    }
+    // Downward wheel input may re-enable follow. Also exercise the same
+    // native overshoot with follow explicitly released, as during navigation.
+    view.update(cx, |app, cx| {
+        app.follow = false;
+        app.transcript_scroll.set_offset(point(px(0.), px(-100_000.)));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("entry-39").is_some());
+}
+
+#[gpui::test]
 fn phone_sign_in_offers_apple_and_google_before_email_code(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(|window, cx| {

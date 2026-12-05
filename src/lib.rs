@@ -18,6 +18,7 @@ mod ios_ext;
 mod labels;
 mod markdown;
 mod media;
+mod composer_clipboard;
 mod notify;
 mod perf;
 mod scroll_follow;

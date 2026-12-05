@@ -138,6 +138,9 @@ fn install_surface(view: &Entity<MobileApp>, cx: &mut VisualTestContext, surface
         app.drawer_t = if app.drawer_open { 1. } else { 0. };
         app.drawer_drag = 0.;
         app.drawer_drag_last = None;
+        app.drawer_pull = None;
+        app.drawer_pull_last = None;
+        app.pan_origin = None;
         app.feel = Default::default();
         app.swipe = Default::default();
         app.account = if matches!(surface, Surface::Email | Surface::Code) {
