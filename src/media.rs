@@ -24,6 +24,11 @@ pub enum Source {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// Native composer edit-menu commands, deferred out of UIKit callbacks.
+    #[cfg(target_os = "ios")]
+    ComposerPaste,
+    #[cfg(target_os = "ios")]
+    ComposerSelectAll,
     Image(SessionImage),
     /// Every chosen photo was delivered.
     Done,

@@ -1110,7 +1110,7 @@ impl MobileApp {
         });
         cx.subscribe(&input, |this, _, ev, cx| match ev {
             TextInputEvent::Submit => this.commit_rename(cx),
-            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
         })
         .detach();
         self.feel.g.cancel();

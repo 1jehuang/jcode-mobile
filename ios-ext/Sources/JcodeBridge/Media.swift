@@ -11,6 +11,7 @@ import PhotosUI
 import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
+import ObjectiveC.runtime
 
 /// status 0: one image (bytes, len, media type). Called once per image.
 /// status 1: finished, every image was delivered.
@@ -65,7 +66,89 @@ private func encode(_ image: UIImage) -> Data? {
         let ratio = lastBytes > 0 ? sqrt(Double(maxPhotoBytes) / Double(lastBytes)) : 0.72
         side = max(320, (side * CGFloat(min(0.82, max(0.55, ratio)))).rounded())
     }
-    return current.jpegData(compressionQuality: 0.45)
+    guard let data = current.jpegData(compressionQuality: 0.45), data.count <= maxPhotoBytes else { return nil }
+    return data
+}
+
+// GPUI's UITextInteraction owns the gestures, caret and selection handles.
+// Customize its UITextInput menu rather than adding competing recognizers or
+// replacing the keyboard responder. Only the composer opts into this policy.
+private var composerMenuEnabled = false
+private var composerEditCallback: ComposerEditCallback?
+private var composerMenuInstalled = false
+public typealias ComposerEditCallback = @convention(c) (Int32) -> Void
+
+private func installComposerMenu() {
+    guard !composerMenuInstalled, let cls = NSClassFromString("GPUIView") else { return }
+    let canSelector = NSSelectorFromString("canPerformAction:withSender:")
+    guard let canMethod = class_getInstanceMethod(cls, canSelector),
+          let pasteMethod = class_getInstanceMethod(cls, NSSelectorFromString("paste:")) else { return }
+    typealias CanPerform = @convention(c) (AnyObject, Selector, Selector, AnyObject?) -> Bool
+    typealias Paste = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+    let originalCan = unsafeBitCast(method_getImplementation(canMethod), to: CanPerform.self)
+    let originalPaste = unsafeBitCast(method_getImplementation(pasteMethod), to: Paste.self)
+    let canBlock: @convention(block) (AnyObject, Selector, AnyObject?) -> Bool = { view, action, sender in
+        if composerMenuEnabled {
+            return action == NSSelectorFromString("paste:") || action == NSSelectorFromString("selectAll:")
+        }
+        return originalCan(view, canSelector, action, sender)
+    }
+    class_replaceMethod(cls, canSelector, imp_implementationWithBlock(canBlock), method_getTypeEncoding(canMethod))
+    let pasteSelector = NSSelectorFromString("paste:")
+    let pasteBlock: @convention(block) (AnyObject, AnyObject?) -> Void = { view, sender in
+        if composerMenuEnabled { composerEditCallback?(0) }
+        else { originalPaste(view, pasteSelector, sender) }
+    }
+    class_replaceMethod(cls, pasteSelector, imp_implementationWithBlock(pasteBlock), method_getTypeEncoding(pasteMethod))
+
+    // UITextInput's iOS 16+ menu hook. Discard suggested actions, including
+    // Look Up, Translate, AutoFill, Copy and Cut. Both requested actions remain
+    // present even for an empty draft or clipboard.
+    let menuSelector = NSSelectorFromString("editMenuForTextRange:suggestedActions:")
+    let menuBlock: @convention(block) (AnyObject, AnyObject, NSArray) -> UIMenu? = { _, _, _ in
+        guard composerMenuEnabled else { return nil }
+        return UIMenu(children: [
+            UIAction(title: "Paste") { _ in composerEditCallback?(0) },
+            UIAction(title: "Select All") { _ in composerEditCallback?(1) },
+        ])
+    }
+    class_addMethod(cls, menuSelector, imp_implementationWithBlock(menuBlock), "@@:@@")
+    composerMenuInstalled = true
+}
+
+/// Configure on the main thread while rendering the focused input. Does not
+/// inspect the clipboard until the user explicitly chooses Paste.
+@_cdecl("jcode_composer_menu")
+public func jcode_composer_menu(_ enabled: Int32, _ callback: ComposerEditCallback?) {
+    installComposerMenu()
+    composerMenuEnabled = enabled != 0
+    composerEditCallback = callback
+}
+
+public typealias ClipboardCallback = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, Int) -> Void
+
+/// Synchronous, main-thread clipboard read. The callback must copy bytes before
+/// returning. Kind 0 is bounded JPEG, kind 1 is UTF-8 text. Prefer images over
+/// accompanying strings (for example a copied photo's URL).
+@_cdecl("jcode_clipboard_read")
+public func jcode_clipboard_read(_ context: UnsafeMutableRawPointer?, _ callback: ClipboardCallback?) -> Int32 {
+    guard let callback else { return 0 }
+    let board = UIPasteboard.general
+    let data: Data
+    let kind: Int32
+    if board.hasImages {
+        guard let image = board.image, let encoded = encode(image) else { return 0 }
+        data = encoded
+        kind = 0
+    } else {
+        guard let text = board.string else { return 0 }
+        data = Data(text.utf8)
+        kind = 1
+    }
+    data.withUnsafeBytes { raw in
+        callback(context, kind, raw.bindMemory(to: UInt8.self).baseAddress, data.count)
+    }
+    return 1
 }
 
 /// The same bounded JPEG encoding, for the inline camera (InlineCamera.swift).

@@ -299,6 +299,7 @@ impl MobileApp {
             let mut t = TextInput::new("Message…", cx);
             t.bare = true;
             t.max_lines = 6;
+            t.composer_menu = true;
             t.config = TextInputConfiguration {
                 autocorrect: true,
                 autocapitalize: Autocapitalize::Sentences,
@@ -311,13 +312,14 @@ impl MobileApp {
         for input in [&email, &code] {
             cx.subscribe(input, |this, _, ev, cx| match ev {
                 TextInputEvent::Submit => this.sign_in_step(cx),
-                TextInputEvent::Changed => cx.notify(),
+                TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
             })
             .detach();
         }
         cx.subscribe(&composer, |this, _, ev, cx| match ev {
             TextInputEvent::Submit => this.send_draft(cx),
             TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::PastedImage(image) => this.paste_photo(image.clone(), cx),
         })
         .detach();
         let drawer_search = cx.new(|cx| {
@@ -338,7 +340,7 @@ impl MobileApp {
         let transfer_input = cx.new(|cx| TextInput::new("What should Jcode do next?", cx));
         cx.subscribe(&transfer_input, |this, _, event, cx| match event {
             TextInputEvent::Submit => this.continue_synced_in_cloud(cx),
-            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
         }).detach();
         let dir_input = cx.new(|cx| {
             let mut t = TextInput::new("/home/ec2-user/src/app", cx);
@@ -355,7 +357,7 @@ impl MobileApp {
                 let dir = input.read(cx).text().to_string();
                 this.change_dir(dir, cx)
             }
-            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
         })
         .detach();
 
@@ -378,7 +380,7 @@ impl MobileApp {
                 let dir = input.read(cx).text().to_string();
                 this.set_default_dir(&dir, cx);
             }
-            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
         })
         .detach();
 

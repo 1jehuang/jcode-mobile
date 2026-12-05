@@ -99,19 +99,13 @@ impl MobileApp {
 
     pub(super) fn on_media(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            #[cfg(target_os = "ios")]
+            Event::ComposerPaste => { self.composer.update(cx, |input, cx| input.paste_clipboard(cx)); }
+            #[cfg(target_os = "ios")]
+            Event::ComposerSelectAll => { self.composer.update(cx, |input, cx| input.select_all_text(cx)); }
             Event::Image(image) => {
                 let Some(tab) = self.attach.target else { return };
-                let pending = if tab == self.active_tab {
-                    Some(&mut self.attach.pending)
-                } else {
-                    self.parked.iter_mut().find(|p| p.id == tab).map(|p| &mut p.attachments)
-                };
-                if let Some(pending) = pending
-                    && pending.len() < MAX_ATTACHMENTS
-                    && !pending.iter().any(|p| p.id == image.id)
-                {
-                    pending.push(image);
-                }
+                self.add_photo_to_tab(tab, image);
             }
             Event::Done | Event::Cancelled => {
                 self.attach.target = None;
@@ -122,6 +116,31 @@ impl MobileApp {
                 self.attach.camera = false;
                 self.toast("Photo unavailable. For camera access, check Settings.");
             }
+        }
+        cx.notify();
+    }
+
+    fn add_photo_to_tab(&mut self, tab: u64, image: SessionImage) {
+        let pending = if tab == self.active_tab {
+            Some(&mut self.attach.pending)
+        } else {
+            self.parked.iter_mut().find(|p| p.id == tab).map(|p| &mut p.attachments)
+        };
+        if let Some(pending) = pending
+            && pending.len() < MAX_ATTACHMENTS
+            && !pending.iter().any(|p| p.id == image.id)
+        {
+            pending.push(image);
+        }
+    }
+
+    pub(super) fn paste_photo(&mut self, image: SessionImage, cx: &mut Context<Self>) {
+        if self.attach.pending.len() >= MAX_ATTACHMENTS {
+            self.toast("Up to 4 photos per message");
+        } else {
+            // Clipboard reads are synchronous, unlike pickers. Never steal an
+            // in-flight picker's target, which may belong to a parked tab.
+            self.add_photo_to_tab(self.active_tab, image);
         }
         cx.notify();
     }

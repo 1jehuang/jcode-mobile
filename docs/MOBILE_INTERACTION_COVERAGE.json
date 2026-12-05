@@ -1,6 +1,40 @@
 {
   "entries": [
     {
+      "owner": "src/text_input.rs::impl:TextInput::render_edit_menu",
+      "renderer": true, "handler": false,
+      "events": {"on_click": 1, "on_mouse_down": 1},
+      "controls": {"debug_selector:dynamic:id": 1, "debug_selector:literal:composer-edit-menu": 1, "id:dynamic:id": 1, "id:literal:composer-edit-menu": 1},
+      "coverage_scope": "partial",
+      "coverage": [
+        {"kind": "hit_tested", "tests": ["src/app/attachment_tests.rs::composer_paste_menu_inserts_clipboard_text_at_caret_and_selects_all", "src/app/attachment_tests.rs::composer_paste_menu_attaches_bounded_clipboard_image_and_enforces_four_photo_cap", "src/app/attachment_tests.rs::composer_paste_menu_long_press_opens_same_two_items_even_with_empty_clipboard"], "note": "Linux GPUI touch-emulated double tap opens the rendered two-item toolbar. Tests assert its exact production item list and both hit regions, tap Paste with clipboard text and images, check Unicode caret insertion and Select All, and enforce four bounded draft photos. This does not execute UIKit."}
+      ]
+    },
+    {
+      "owner": "src/text_input.rs::impl:Element for TextElement::paint",
+      "renderer": false, "handler": false, "events": {"on_mouse_event": 1}, "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {"kind": "hit_tested", "tests": ["src/app/attachment_tests.rs::composer_paste_menu_long_press_opens_same_two_items_even_with_empty_clipboard"], "note": "Headless GPUI dispatches a LongPressEvent at the real composer bounds and checks the same two-item menu. iOS uses UITextInteraction instead, so native gesture recognition is separate device acceptance."}
+      ]
+    },
+    {
+      "owner": "src/composer_clipboard.rs::native::on_edit",
+      "renderer": false, "handler": true, "events": {}, "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {"kind": "platform_device_required", "tests": [], "note": "Requires the release-container Swift/iOS cross-build and physical iPhone acceptance: UIKit must show only Paste and Select All after double tap or long press and deliver the selected native action through the media channel. Linux tests exercise the resulting Rust editor and attachment behavior, not this C callback."}
+      ]
+    },
+    {
+      "owner": "src/composer_clipboard.rs::native::on_read",
+      "renderer": false, "handler": true, "events": {}, "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {"kind": "platform_device_required", "tests": [], "note": "The synchronous Swift UIPasteboard callback and its pointer lifetime require an iOS build and real-device text/image clipboard acceptance. Native image output is capped at the same 240KiB budget as camera photos. Linux codec budget and menu workflows are separately tested, not claimed as UIKit execution."}
+      ]
+    },
+    {
       "owner": "src/app.rs::impl:MobileApp::render_live_notice",
       "renderer": true, "handler": false, "events": {}, "controls": {},
       "coverage_scope": "partial",
