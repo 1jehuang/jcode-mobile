@@ -28,7 +28,10 @@ Custom/paired computer connections retain their existing behavior.
 The `--require-serverless-context` flag also acts as a companion version guard:
 older binaries reject it before opening a relay that could drop conversation
 history. A context-capable relay must verify the gateway's context capability
-before submitting a turn. Upgrade the companion and shared runtime together.
+before submitting a turn. It also requires `turns.cancel.v1`: explicit Stop is
+forwarded using a unique turn token and clears the stopped turn's recovery
+checkpoint. Disconnecting the phone alone does not cancel a durable cloud turn.
+Upgrade the companion and shared runtime together.
 
 The companion CLI must wait for serverless authentication before opening the API
 bridge. Gateway-backed turns attach a reverse workspace worker before inference.
@@ -41,8 +44,10 @@ continuation runner is separate and must not be migrated to cloud implicitly.
 This is not yet a VM-free mobile connection. SSH, the harness protocol relay,
 legacy session metadata/transcript synchronization, and the workspace still use
 the account's VM. This change does not destroy VMs, move files, migrate historical
-sessions between accounts, or implement the future kernel-backed pool. Removing
-the relay requires a directly authenticated mobile harness endpoint on the shared
+sessions between accounts, or implement the future kernel-backed pool. Existing
+sessions with explicit model/account pins that the gateway cannot represent are
+blocked without changing those pins or silently billing a different account.
+Removing the relay requires a directly authenticated mobile harness endpoint on the shared
 runtime, with session discovery, streaming, cancellation, attachments, and model
 selection parity. Do not replace that requirement with a fabricated hostname or
 a silent local fallback.
