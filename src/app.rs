@@ -1870,6 +1870,7 @@ impl MobileApp {
 
     /// Chat panel that slides with a horizontal swipe and settles into the neighbor tab.
     fn render_chat(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.tick_git_summary(cx);
         let width = self.content_width();
         let now = std::time::Instant::now();
         // Trackpads without touch phases: a pause ends the gesture.
@@ -2867,6 +2868,7 @@ impl MobileApp {
                                     .text_color(t.text_secondary)
                                     .child(name),
                             )
+                            .children(if preview { None } else { self.render_git_summary(t, cx) })
                             .when_some(parent, |d, p| {
                                 d.child(
                                     div()
