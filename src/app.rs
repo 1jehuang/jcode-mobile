@@ -1980,16 +1980,24 @@ impl MobileApp {
             }
             top = top.zip(height).map(|(top, height)| top + height + px(14.));
         }
-        for notice in &self.session.notices {
-            rows.push(self.render_live_notice(notice, &self.expanded_tools, t, cx));
-        }
+        let notices: Vec<_> = self.session.notices.iter()
+            .map(|notice| self.render_live_notice(notice, &self.expanded_tools, t, cx)).collect();
         if let Some(a) = self.activity() {
             self.activity_orb.update(cx, |o, cx| o.set_state(orb_state(a), cx));
+            // Live notices ("Interrupted") share the activity row's steady
+            // group. Left in the eased content they bounced down and back up
+            // on every streamed chunk while the spinner below held still.
             rows.push(stream_motion::steady_activity(
-                orb_row(activity_shape(a), a, t.text_muted)
-                    .id("transcript-activity").debug_selector(|| "transcript-activity".into()),
+                div().w_full().min_w_0().flex().flex_col().gap(px(14.))
+                    .children(notices)
+                    .child(orb_row(activity_shape(a), a, t.text_muted)
+                        .id("transcript-activity").debug_selector(|| "transcript-activity".into())),
                 self.stream_motion.clone(), self.follow,
             ).into_any_element());
+        } else {
+            for notice in notices {
+                rows.push(notice);
+            }
         }
         if let Some(err) = self.session.error_banner.clone() {
             rows.push(

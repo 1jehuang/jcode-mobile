@@ -394,3 +394,45 @@ fn replacement_and_cancellation_flush_the_actual_row_without_hidden_tail(cx: &mu
         assert!(row.bottom() <= app.transcript_scroll.bounds().bottom());
     });
 }
+
+/// Live notices ("Interrupted") sit between the transcript and the steady
+/// activity row. They must not ride the paint-only follow easing, or every
+/// streamed chunk bounces them over the spinner and back.
+#[gpui::test]
+fn interrupted_notice_stays_put_across_follow_animation_frames(cx: &mut TestAppContext) {
+    cx.update(init);
+    let now = Instant::now();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut app = fixture(window, cx, now);
+        event(&mut app, text(&"Earlier streamed paragraph with wrapping words.\n\n".repeat(60)));
+        app.session.notices.push(jcode_mobile_core::session::Notice {
+            id: 9_000, kind: jcode_mobile_core::session::NoticeKind::Info, message: "Interrupted".into(),
+        });
+        app.session.is_processing = true;
+        app.session.is_reasoning = true;
+        app
+    });
+    cx.simulate_resize(size(px(390.), px(844.)));
+    view.update(cx, |app, cx| { app.stream_test_now = Some(now + Duration::from_secs(1)); cx.notify(); });
+    cx.update(|window, cx| { window.draw(cx).clear(cx); });
+    let notice = cx.debug_bounds("live-notice-9000").unwrap();
+    let activity = cx.debug_bounds("transcript-activity").unwrap();
+    assert!(notice.bottom() <= activity.top());
+    let mut moved = false;
+    for chunk in 0..3u64 {
+        let start = now + Duration::from_secs(2 + chunk);
+        view.update(cx, |app, cx| {
+            app.stream_test_now = Some(start);
+            event(app, text("A newly streamed paragraph long enough to wrap on a phone screen.\n\n"));
+            cx.notify();
+        });
+        for millis in [0, 16, 33, 50, 83, 120, 400] {
+            view.update(cx, |app, cx| { app.stream_test_now = Some(start + Duration::from_millis(millis)); cx.notify(); });
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            moved |= view.read_with(cx, |app, _| app.stream_motion.shift() > px(0.));
+            assert_eq!(cx.debug_bounds("live-notice-9000").unwrap(), notice, "notice jittered {millis}ms into chunk {chunk}");
+            assert_eq!(cx.debug_bounds("transcript-activity").unwrap(), activity, "activity jittered {millis}ms into chunk {chunk}");
+        }
+    }
+    assert!(moved || crate::system::reduce_motion(), "fixture must exercise the follow easing");
+}
