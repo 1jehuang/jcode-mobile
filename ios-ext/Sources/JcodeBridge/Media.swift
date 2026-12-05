@@ -68,6 +68,9 @@ private func encode(_ image: UIImage) -> Data? {
     return current.jpegData(compressionQuality: 0.45)
 }
 
+/// The same bounded JPEG encoding, for the inline camera (InlineCamera.swift).
+func encodePhoto(_ image: UIImage) -> Data? { encode(image) }
+
 /// Hardware-subsampled decode from a photo-library file URL via ImageIO.
 /// Avoids decoding a full 12-48 MP HEIC/JPEG bitmap into RAM.
 private func encode(fileURL: URL) -> Data? {

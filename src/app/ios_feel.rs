@@ -169,6 +169,20 @@ impl MobileApp {
         recorder(self.feel.rec.clone(), |r, b| r.composer = Some(b))
     }
 
+    /// Left edge and width of the screen in window coordinates, once laid out.
+    pub(super) fn screen_span(&self) -> Option<(f32, f32)> {
+        self.feel.rec.borrow().screen.map(|b| (f(b.origin.x), f(b.size.width)))
+    }
+
+    /// A pan that began on the composer's input line, with the chat in front.
+    pub(super) fn pan_opens_camera(&self, at: Point<Pixels>) -> bool {
+        let start = self.pan_origin.unwrap_or(at);
+        self.account.is_some()
+            && self.scene().menus
+            && !self.feel.voice_gesture.active()
+            && self.feel.rec.borrow().composer.is_some_and(|b| b.contains(&start))
+    }
+
     fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
         let delta = event.delta.pixel_delta(px(20.));
         cfg!(any(target_os = "ios", target_os = "android", target_os = "linux"))
@@ -250,7 +264,7 @@ impl MobileApp {
         // drawer can stop it, so gate the transcript's pull-to-refresh and
         // message long-press here. Otherwise a downward pan over the sidebar
         // with the chat at its top drags the transcript beneath it.
-        let drawer = self.drawer_open || self.drawer_t > 0.;
+        let drawer = self.drawer_open || self.drawer_t > 0. || self.drawer_pull.is_some();
         Scene {
             pushed: self.screen == Screen::Settings,
             sheet_open: self.model_picker && chat,
@@ -743,6 +757,7 @@ impl MobileApp {
                                 TouchPhase::Cancelled if this.swipe_engaged() => {
                                     this.swipe.touch_phase(TouchPhase::Cancelled);
                                     this.swipe.cancel(this.content_width(), std::time::Instant::now());
+                                    this.cancel_drawer_pull(cx);
                                     cx.notify();
                                 }
                                 _ => {}

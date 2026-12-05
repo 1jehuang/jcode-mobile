@@ -44,6 +44,8 @@ mod transcript_layout;
 mod stream_presentation;
 mod stream_motion;
 #[cfg(test)]
+mod zone_swipe_tests;
+#[cfg(test)]
 mod transcript_notice_tests;
 #[cfg(test)]
 mod synced_render_tests;
@@ -242,6 +244,12 @@ pub struct MobileApp {
     /// Drawer touch phases seen, and whether a finger is on the drawer now.
     drawer_phased: bool,
     drawer_finger: bool,
+    /// Pull-to-open from the left zone of the chat: rightward travel (px)
+    /// and its last event. See `sidebar.rs`.
+    drawer_pull: Option<f32>,
+    drawer_pull_last: Option<std::time::Instant>,
+    /// Window position where the current chat pan began (phased touch platforms).
+    pan_origin: Option<gpui::Point<gpui::Pixels>>,
     /// Start-screen suggestions list, which scrolls inside the pull area.
     suggestions_scroll: ScrollHandle,
     suggestions_shown: bool,
@@ -472,6 +480,9 @@ impl MobileApp {
             drawer_drag_last: None,
             drawer_phased: false,
             drawer_finger: false,
+            drawer_pull: None,
+            drawer_pull_last: None,
+            pan_origin: None,
             suggestions_scroll: ScrollHandle::new(),
             suggestions_shown: false,
             home_synced_asked: false,
@@ -880,6 +891,7 @@ impl MobileApp {
         self.open_started = None;
         self.scroll_perf_started = None;
         self.cancel_voice(cx);
+        self.close_camera();
         let draft = self.composer.read(cx).save_draft();
         let preview_composer = cx.new(|cx| {
             let mut input = TextInput::new("Message…", cx);
@@ -1786,6 +1798,12 @@ impl MobileApp {
 
     /// A lift reported without a scroll end still ends the drag.
     pub(crate) fn finish_panel_lift(&mut self, cx: &mut Context<Self>) {
+        self.pan_origin = None;
+        if self.drawer_pull.is_some() {
+            self.swipe.touch_phase(gpui::TouchPhase::Ended);
+            self.end_drawer_pull(cx);
+            return;
+        }
         if self.swipe.finger_down() {
             self.swipe.touch_phase(gpui::TouchPhase::Ended);
             if self.swipe.active {
@@ -1795,7 +1813,7 @@ impl MobileApp {
     }
 
     fn swipe_engaged(&self) -> bool {
-        self.swipe.active || self.swipe.finger_down()
+        self.swipe.active || self.swipe.finger_down() || self.drawer_pull.is_some()
     }
 
     /// Both the active viewport and the inert neighbor shield own the same
@@ -1803,7 +1821,16 @@ impl MobileApp {
     fn panel_wheel(&mut self, ev: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
         let _perf = crate::perf::span("panel.scroll_input");
         let coasting = self.swipe.touch_phase(ev.touch_phase);
+        if ev.touch_phase == gpui::TouchPhase::Started {
+            self.pan_origin = Some(ev.position);
+        }
+        // A pan that began in the left zone owns the drawer until it ends.
+        if self.drawer_pull.is_some() {
+            self.drawer_pull_wheel(ev, cx);
+            return;
+        }
         if ev.touch_phase == gpui::TouchPhase::Cancelled {
+            self.pan_origin = None;
             self.swipe.cancel(self.content_width(), std::time::Instant::now());
             cx.notify();
             return;
@@ -1815,10 +1842,28 @@ impl MobileApp {
             return;
         }
         let d = ev.delta.pixel_delta(px(20.));
+        let was_active = self.swipe.active;
         if self.swipe.feed(f32::from(d.x), f32::from(d.y), std::time::Instant::now()) {
+            // A rightward pan that began on the input line goes straight to
+            // the camera (upward is voice).
+            if !was_active && self.swipe.dx > 0. && self.pan_opens_camera(ev.position) {
+                self.swipe.restart_spent();
+                self.pan_origin = None;
+                self.open_camera(cx);
+                return;
+            }
+            // Left 30% of the screen pulls the session drawer open. The rest
+            // keeps paging between tabs.
+            if !was_active && self.swipe.dx > 0. && self.pull_opens_drawer(ev.position) {
+                let travel = self.swipe.dx;
+                self.swipe.restart_spent();
+                self.begin_drawer_pull(travel, ev.touch_phase == gpui::TouchPhase::Ended, cx);
+                return;
+            }
             cx.notify();
         }
         if ev.touch_phase == gpui::TouchPhase::Ended {
+            self.pan_origin = None;
             self.end_swipe_with(!coasting, cx);
         }
     }
@@ -1833,6 +1878,7 @@ impl MobileApp {
             && self.swipe.last_event.is_some_and(|e| now.duration_since(e) > crate::swipe::IDLE_END) {
             self.end_swipe(cx);
         }
+        self.settle_idle_drawer_pull(now, window, cx);
         let (prev, next) = self.tab_neighbors();
         let (offset, settling) = self.swipe.panel_offset(width, prev.is_some(), next.is_some(), now);
         let neighbor = if offset < 0. { next } else if offset > 0. { prev } else { None };
@@ -2152,6 +2198,7 @@ impl MobileApp {
             )
             .when(!empty, |d| d.children(self.pinned_todos(t, cx)))
             .child(body)
+            .children(self.render_camera_pane(self.camera_unobstructed(), cx))
             .child(self.render_composer(t, window, cx))
             .into_any_element();
         self.feel_voice_surface(content, t, cx)
@@ -3217,6 +3264,7 @@ impl Render for MobileApp {
         self.system_tick(window, cx);
         self.sync_spinner_tick(cx);
         self.feel_prepare_voice(window, cx);
+        self.park_camera_off_chat();
         if std::mem::take(&mut self.blur_on_render) {
             window.blur(cx);
             window.dismiss_virtual_keyboard();
