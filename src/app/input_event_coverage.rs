@@ -217,6 +217,8 @@ fn composer_pointer_caret_unicode_keyboard_edit_and_focus_transfer(cx: &mut Test
     view.read_with(cx, |app, cx| {
         assert_eq!(app.composer.read(cx).text(), "👩🏽‍💻Z")
     });
+    // The row under the input is hidden while the keyboard is up.
+    cx.update(|window, cx| window.blur(cx));
     settle_keyboard(&view, cx);
     tap(cx, "location");
     tap(cx, "dir-input");

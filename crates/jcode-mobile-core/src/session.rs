@@ -371,6 +371,8 @@ pub struct SessionState {
     pub auth_method: Option<String>,
     /// OAuth account the daemon's account router picked for this session.
     pub account_label: Option<String>,
+    /// Masked email supplied by the serving daemon, never the Cloud login.
+    pub account_masked_email: Option<String>,
     /// Session directory on the cloud VM.
     pub working_dir: Option<String>,
     pub server_version: Option<String>,
@@ -412,6 +414,7 @@ impl Default for SessionState {
             reasoning_effort: None,
             auth_method: None,
             account_label: None,
+            account_masked_email: None,
             server_version: None,
             token_input: 0,
             token_output: 0,
@@ -594,6 +597,7 @@ impl SessionState {
             Attached { session } => {
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     self.todo_state = None;
+                    self.account_masked_email = None;
                 }
                 if let Some(t) = session.title.clone() {
                     self.session_title = Some(t.clone());
@@ -737,12 +741,17 @@ impl SessionState {
                 self.alert(format!("Error: {message}"));
                 self.error_banner = Some(message);
             }
-            RuntimeInfo { provider, model, reasoning_effort, auth_method, account_label, routes, .. } => {
+            RuntimeInfo { provider, model, reasoning_effort, auth_method, account_label, account_masked_email, routes, .. } => {
                 if !routes.is_empty() {
                     self.routes = routes;
                 }
                 // Identity events are authoritative snapshots: an absent
                 // account means the route has none (API key, or no OAuth).
+                self.account_masked_email = if auth_method.as_deref() == Some("api_key") {
+                    None
+                } else {
+                    account_masked_email
+                };
                 self.auth_method = auth_method;
                 self.account_label = account_label;
                 if provider.is_some() {
@@ -755,7 +764,12 @@ impl SessionState {
                     self.reasoning_effort = reasoning_effort;
                 }
             }
-            ModelInfo { provider, model, reasoning_effort, auth_method, account_label, .. } => {
+            ModelInfo { provider, model, reasoning_effort, auth_method, account_label, account_masked_email, .. } => {
+                self.account_masked_email = if auth_method.as_deref() == Some("api_key") {
+                    None
+                } else {
+                    account_masked_email
+                };
                 self.auth_method = auth_method;
                 self.account_label = account_label;
                 if provider.is_some() {
@@ -1052,6 +1066,43 @@ fn fill_name(t: &mut ToolCall, name: String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn labels_masked_identity_tracks_serving_account_and_clears_for_old_servers() {
+        let mut state = super::SessionState::default();
+        for event_type in ["runtime_info", "model_info"] {
+            let mut value = serde_json::to_value(jcode_sdk::ApiEvent::ModelInfo {
+                session_id: "s".into(), provider: Some("anthropic".into()), model: Some("m".into()),
+                reasoning_effort: None, auth_method: Some("oauth".into()),
+                account_label: Some("otter".into()),
+                account_masked_email: Some("j***1@example.com".into()),
+            }).unwrap();
+            value["ev"] = serde_json::json!(event_type);
+            value["routes"] = serde_json::json!([]);
+            let event = serde_json::from_value(value.clone()).unwrap();
+            ev(&mut state, event);
+            assert_eq!(state.account_masked_email.as_deref(), Some("j***1@example.com"));
+            value["account_masked_email"] = serde_json::json!("w***k@example.com");
+            ev(&mut state, serde_json::from_value(value.clone()).unwrap());
+            assert_eq!(state.account_masked_email.as_deref(), Some("w***k@example.com"));
+            value.as_object_mut().unwrap().remove("account_masked_email");
+            ev(&mut state, serde_json::from_value(value.clone()).unwrap());
+            assert!(state.account_masked_email.is_none());
+            value["account_masked_email"] = serde_json::json!("j***1@example.com");
+            value["auth_method"] = serde_json::json!("api_key");
+            ev(&mut state, serde_json::from_value(value).unwrap());
+            assert!(state.account_masked_email.is_none());
+        }
+    }
+
+    #[test]
+    fn labels_masked_identity_clears_on_session_change() {
+        let mut state = SessionState::default();
+        state.session_id = Some("previous".into());
+        state.account_masked_email = Some("p***s@example.com".into());
+        attach_running(&mut state);
+        assert!(state.account_masked_email.is_none());
+    }
+
     #[test]
     fn synced_wire_preserves_flattened_tools_and_sequence_gaps() {
         // Matches desktop wire_messages_keep_visible_text_and_skip_hidden:

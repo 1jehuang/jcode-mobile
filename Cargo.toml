@@ -60,6 +60,7 @@ gpui = { git = "https://github.com/1jehuang/gpui", rev = "4200f9aa598f9ccf5be379
 cgl = { git = "https://github.com/1jehuang/gpui", rev = "4200f9aa598f9ccf5be379effd9b87f4fac2ac3d" }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 gpui = { workspace = true, features = ["test-support"] }
 syn = { version = "2", features = ["full", "visit"] }
 

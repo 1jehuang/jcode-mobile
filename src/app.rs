@@ -44,6 +44,8 @@ mod transcript_layout;
 mod stream_presentation;
 mod stream_motion;
 #[cfg(test)]
+mod zone_swipe_tests;
+#[cfg(test)]
 mod transcript_notice_tests;
 #[cfg(test)]
 mod synced_render_tests;
@@ -65,6 +67,8 @@ mod account_coverage;
 mod composer_coverage;
 #[cfg(test)]
 mod navigation_coverage;
+#[cfg(test)]
+mod jump_status_tests;
 #[cfg(test)]
 mod lifecycle_coverage;
 #[cfg(test)]
@@ -242,6 +246,12 @@ pub struct MobileApp {
     /// Drawer touch phases seen, and whether a finger is on the drawer now.
     drawer_phased: bool,
     drawer_finger: bool,
+    /// Pull-to-open from the left zone of the chat: rightward travel (px)
+    /// and its last event. See `sidebar.rs`.
+    drawer_pull: Option<f32>,
+    drawer_pull_last: Option<std::time::Instant>,
+    /// Window position where the current chat pan began (phased touch platforms).
+    pan_origin: Option<gpui::Point<gpui::Pixels>>,
     /// Start-screen suggestions list, which scrolls inside the pull area.
     suggestions_scroll: ScrollHandle,
     suggestions_shown: bool,
@@ -289,6 +299,7 @@ impl MobileApp {
             let mut t = TextInput::new("Message…", cx);
             t.bare = true;
             t.max_lines = 6;
+            t.composer_menu = true;
             t.config = TextInputConfiguration {
                 autocorrect: true,
                 autocapitalize: Autocapitalize::Sentences,
@@ -301,13 +312,14 @@ impl MobileApp {
         for input in [&email, &code] {
             cx.subscribe(input, |this, _, ev, cx| match ev {
                 TextInputEvent::Submit => this.sign_in_step(cx),
-                TextInputEvent::Changed => cx.notify(),
+                TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
             })
             .detach();
         }
         cx.subscribe(&composer, |this, _, ev, cx| match ev {
             TextInputEvent::Submit => this.send_draft(cx),
             TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::PastedImage(image) => this.paste_photo(image.clone(), cx),
         })
         .detach();
         let drawer_search = cx.new(|cx| {
@@ -328,7 +340,7 @@ impl MobileApp {
         let transfer_input = cx.new(|cx| TextInput::new("What should Jcode do next?", cx));
         cx.subscribe(&transfer_input, |this, _, event, cx| match event {
             TextInputEvent::Submit => this.continue_synced_in_cloud(cx),
-            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
         }).detach();
         let dir_input = cx.new(|cx| {
             let mut t = TextInput::new("/home/ec2-user/src/app", cx);
@@ -345,7 +357,7 @@ impl MobileApp {
                 let dir = input.read(cx).text().to_string();
                 this.change_dir(dir, cx)
             }
-            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
         })
         .detach();
 
@@ -368,7 +380,7 @@ impl MobileApp {
                 let dir = input.read(cx).text().to_string();
                 this.set_default_dir(&dir, cx);
             }
-            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
         })
         .detach();
 
@@ -472,6 +484,9 @@ impl MobileApp {
             drawer_drag_last: None,
             drawer_phased: false,
             drawer_finger: false,
+            drawer_pull: None,
+            drawer_pull_last: None,
+            pan_origin: None,
             suggestions_scroll: ScrollHandle::new(),
             suggestions_shown: false,
             home_synced_asked: false,
@@ -880,6 +895,7 @@ impl MobileApp {
         self.open_started = None;
         self.scroll_perf_started = None;
         self.cancel_voice(cx);
+        self.close_camera();
         let draft = self.composer.read(cx).save_draft();
         let preview_composer = cx.new(|cx| {
             let mut input = TextInput::new("Message…", cx);
@@ -1786,6 +1802,12 @@ impl MobileApp {
 
     /// A lift reported without a scroll end still ends the drag.
     pub(crate) fn finish_panel_lift(&mut self, cx: &mut Context<Self>) {
+        self.pan_origin = None;
+        if self.drawer_pull.is_some() {
+            self.swipe.touch_phase(gpui::TouchPhase::Ended);
+            self.end_drawer_pull(cx);
+            return;
+        }
         if self.swipe.finger_down() {
             self.swipe.touch_phase(gpui::TouchPhase::Ended);
             if self.swipe.active {
@@ -1795,7 +1817,7 @@ impl MobileApp {
     }
 
     fn swipe_engaged(&self) -> bool {
-        self.swipe.active || self.swipe.finger_down()
+        self.swipe.active || self.swipe.finger_down() || self.drawer_pull.is_some()
     }
 
     /// Both the active viewport and the inert neighbor shield own the same
@@ -1803,7 +1825,16 @@ impl MobileApp {
     fn panel_wheel(&mut self, ev: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
         let _perf = crate::perf::span("panel.scroll_input");
         let coasting = self.swipe.touch_phase(ev.touch_phase);
+        if ev.touch_phase == gpui::TouchPhase::Started {
+            self.pan_origin = Some(ev.position);
+        }
+        // A pan that began in the left zone owns the drawer until it ends.
+        if self.drawer_pull.is_some() {
+            self.drawer_pull_wheel(ev, cx);
+            return;
+        }
         if ev.touch_phase == gpui::TouchPhase::Cancelled {
+            self.pan_origin = None;
             self.swipe.cancel(self.content_width(), std::time::Instant::now());
             cx.notify();
             return;
@@ -1815,16 +1846,35 @@ impl MobileApp {
             return;
         }
         let d = ev.delta.pixel_delta(px(20.));
+        let was_active = self.swipe.active;
         if self.swipe.feed(f32::from(d.x), f32::from(d.y), std::time::Instant::now()) {
+            // A rightward pan that began on the input line goes straight to
+            // the camera (upward is voice).
+            if !was_active && self.swipe.dx > 0. && self.pan_opens_camera(ev.position) {
+                self.swipe.restart_spent();
+                self.pan_origin = None;
+                self.open_camera(cx);
+                return;
+            }
+            // Left 30% of the screen pulls the session drawer open. The rest
+            // keeps paging between tabs.
+            if !was_active && self.swipe.dx > 0. && self.pull_opens_drawer(ev.position) {
+                let travel = self.swipe.dx;
+                self.swipe.restart_spent();
+                self.begin_drawer_pull(travel, ev.touch_phase == gpui::TouchPhase::Ended, cx);
+                return;
+            }
             cx.notify();
         }
         if ev.touch_phase == gpui::TouchPhase::Ended {
+            self.pan_origin = None;
             self.end_swipe_with(!coasting, cx);
         }
     }
 
     /// Chat panel that slides with a horizontal swipe and settles into the neighbor tab.
     fn render_chat(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.tick_git_summary(cx);
         let width = self.content_width();
         let now = std::time::Instant::now();
         // Trackpads without touch phases: a pause ends the gesture.
@@ -1833,6 +1883,7 @@ impl MobileApp {
             && self.swipe.last_event.is_some_and(|e| now.duration_since(e) > crate::swipe::IDLE_END) {
             self.end_swipe(cx);
         }
+        self.settle_idle_drawer_pull(now, window, cx);
         let (prev, next) = self.tab_neighbors();
         let (offset, settling) = self.swipe.panel_offset(width, prev.is_some(), next.is_some(), now);
         let neighbor = if offset < 0. { next } else if offset > 0. { prev } else { None };
@@ -1911,7 +1962,11 @@ impl MobileApp {
         // drift behind, then catch up on later orb/animation frames. GPUI applies
         // this request after measuring the new content, before painting it.
         let max = self.transcript_scroll.max_offset().y;
-        let off = -self.transcript_scroll.offset().y;
+        // Wheel input can temporarily put the native handle beyond either
+        // boundary. GPUI clamps it during prepaint, after we build the rows.
+        // Cull against that clamped destination, not the unbounded overshoot,
+        // or the first frame at the boundary contains only hidden spacers.
+        let off = (-self.transcript_scroll.offset().y).clamp(px(0.), max);
         if self.follow {
             self.transcript_scroll.scroll_to_bottom();
         }
@@ -1980,16 +2035,24 @@ impl MobileApp {
             }
             top = top.zip(height).map(|(top, height)| top + height + px(14.));
         }
-        for notice in &self.session.notices {
-            rows.push(self.render_live_notice(notice, &self.expanded_tools, t, cx));
-        }
+        let notices: Vec<_> = self.session.notices.iter()
+            .map(|notice| self.render_live_notice(notice, &self.expanded_tools, t, cx)).collect();
         if let Some(a) = self.activity() {
             self.activity_orb.update(cx, |o, cx| o.set_state(orb_state(a), cx));
+            // Live notices ("Interrupted") share the activity row's steady
+            // group. Left in the eased content they bounced down and back up
+            // on every streamed chunk while the spinner below held still.
             rows.push(stream_motion::steady_activity(
-                orb_row(activity_shape(a), a, t.text_muted)
-                    .id("transcript-activity").debug_selector(|| "transcript-activity".into()),
+                div().w_full().min_w_0().flex().flex_col().gap(px(14.))
+                    .children(notices)
+                    .child(orb_row(activity_shape(a), a, t.text_muted)
+                        .id("transcript-activity").debug_selector(|| "transcript-activity".into())),
                 self.stream_motion.clone(), self.follow,
             ).into_any_element());
+        } else {
+            for notice in notices {
+                rows.push(notice);
+            }
         }
         if let Some(err) = self.session.error_banner.clone() {
             rows.push(
@@ -2094,28 +2157,36 @@ impl MobileApp {
                 .when_some(transcript_scrollbar(viewport, max, off, t), |d, bar| d.child(bar))
                 .when(!at_bottom && max > px(0.), |d| {
                     d.child(
-                        div()
-                            .id("jump").debug_selector(|| "jump".into()).a11y_button("Jump to latest")
-                            .absolute()
-                            .right(px(14.))
-                            .bottom(px(8.))
-                            .size(px(44.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(t.background)
-                            .child(crate::ink_border::ink_frame(999., t.border_focus))
-                            .text_color(t.text_strong)
-                            .cursor_pointer()
-                            .active(|s| s.bg(t.surface))
-                            .child("↓")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.stream_motion.reset();
-                                this.follow = true;
-                                // The next layout anchors to the current tail.
-                                cx.notify()
-                            })),
+                        div().absolute().left(px(14.)).right(px(14.)).bottom(px(8.))
+                            .flex().justify_center()
+                            .child(
+                                div()
+                                    .id("jump").debug_selector(|| "jump".into()).a11y_button("Jump to latest")
+                                    .relative()
+                                    .min_h(px(44.))
+                                    .max_w_full().min_w_0()
+                                    .px(px(16.)).gap(px(8.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(t.background)
+                                    .child(crate::ink_border::ink_frame(999., t.border_focus))
+                                    .text_color(t.text_strong)
+                                    .cursor_pointer()
+                                    .active(|s| s.bg(t.surface))
+                                    .text_size(crate::system::fs(12.))
+                                    .child(div().flex_none().child("↓"))
+                                    // The arrow replaces orb_row's spinner here: this
+                                    // overlay has no animation clock or layout easing.
+                                    .child(div().min_w_0().truncate().child(self.jump_status_text()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.stream_motion.reset();
+                                        this.follow = true;
+                                        // The next layout anchors to the current tail.
+                                        cx.notify()
+                                    })),
+                            ),
                     )
                 })
                 .into_any_element()
@@ -2144,6 +2215,7 @@ impl MobileApp {
             )
             .when(!empty, |d| d.children(self.pinned_todos(t, cx)))
             .child(body)
+            .children(self.render_camera_pane(self.camera_unobstructed(), cx))
             .child(self.render_composer(t, window, cx))
             .into_any_element();
         self.feel_voice_surface(content, t, cx)
@@ -2369,6 +2441,31 @@ impl MobileApp {
 
     fn activity(&self) -> Option<&'static str> {
         Self::activity_for(&self.session)
+    }
+
+    /// Same activity precedence and tool headline as the transcript rows.
+    /// Keep this purely data driven so a settled pill never schedules a frame.
+    fn jump_status_text(&self) -> String {
+        match self.activity() {
+            None => "Latest".into(),
+            Some("thinking") => "Thinking".into(),
+            Some("running tools") => {
+                let call = self.session.transcript.last().and_then(|entry| {
+                    entry.tool_calls.iter().find(|call| {
+                        matches!(call.status, ToolStatus::StreamingInput | ToolStatus::Running)
+                    })
+                });
+                match call {
+                    Some(call) => match crate::tool_summary::cached_headline(&call.input) {
+                        Some(description) => format!("{} · {description}", call.name),
+                        None => call.name.clone(),
+                    },
+                    None => "Running tools".into(),
+                }
+            }
+            Some("responding") => "Responding".into(),
+            Some(_) => "Working".into(),
+        }
     }
 
     fn activity_for(session: &SessionState) -> Option<&'static str> {
@@ -2641,23 +2738,7 @@ impl MobileApp {
             .reasoning_effort
             .clone()
             .filter(|e| !e.trim().is_empty() && model_raw.is_some());
-        // The daemon's resolved credential wins; guessing from routes is
-        // ambiguous when one model has both an OAuth and an API-key route.
-        let api_method = session.auth_method.clone().or_else(|| {
-            session
-                .routes
-                .iter()
-                .find(|r| {
-                    Some(&r.model) == model_raw.as_ref()
-                        && session.provider_name.as_deref().is_some_and(|p| r.provider.eq_ignore_ascii_case(p))
-                })
-                .map(|r| r.api_method.clone())
-        });
-        let account = crate::labels::routed_account_label(
-            session.provider_name.as_deref(),
-            api_method.as_deref(),
-            session.account_label.as_deref(),
-        );
+        let account = crate::labels::routed_account_label(session.account_masked_email.as_deref());
         let open_picker = cx.listener(|this, _, window, cx| {
             window.blur(cx);
             if !this.model_picker { haptics::play(Haptic::Light); }
@@ -2728,7 +2809,9 @@ impl MobileApp {
                             .when(ready && has_text, |d| d.on_click(cx.listener(|this, _, _, cx| this.send_draft(cx))))
                     }),
             )
-            .when(local, |d| d.child(label(
+            // With the keyboard up, nothing sits under the input line: the
+            // model, effort, provider and directory return when it closes.
+            .when(local && !self.keyboard_up, |d| d.child(label(
                 if moving_to_cloud {
                     "Moving session to cloud…"
                 } else if cloud_failover {
@@ -2746,7 +2829,7 @@ impl MobileApp {
                 outline_button("local-delivery-checked", "I checked the computer. Allow another message", true, t)
                     .on_click(cx.listener(|this, _, _, cx| this.acknowledge_local_delivery(cx)))
             ))
-            .when(!local, |d| d.child(
+            .when(!local && !self.keyboard_up, |d| d.child(
                 div()
                     .id("chat-metadata")
                     .debug_selector(move || if preview { "preview-chat-metadata" } else { "chat-metadata" }.into())
@@ -2810,6 +2893,7 @@ impl MobileApp {
                                     .text_color(t.text_secondary)
                                     .child(name),
                             )
+                            .children(if preview { None } else { self.render_git_summary(t, cx) })
                             .when_some(parent, |d, p| {
                                 d.child(
                                     div()
@@ -3209,6 +3293,7 @@ impl Render for MobileApp {
         self.system_tick(window, cx);
         self.sync_spinner_tick(cx);
         self.feel_prepare_voice(window, cx);
+        self.park_camera_off_chat();
         if std::mem::take(&mut self.blur_on_render) {
             window.blur(cx);
             window.dismiss_virtual_keyboard();

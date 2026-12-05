@@ -7,6 +7,105 @@ fn photo() -> SessionImage {
     SessionImage::new("image/jpeg", vec![1, 2, 3])
 }
 
+fn composer_edit_menu(cx: &mut gpui::VisualTestContext) {
+    // First focus reserves space for the preview keyboard and moves the
+    // composer. Dispatch the GPUI double-tap result at its settled position.
+    // The portable recognizer uses wall time, so drawing this full app twice
+    // between raw taps can exceed its interval on a loaded parallel runner.
+    tap(cx, "composer-input");
+    crate::app::navigation_coverage::draw(cx);
+    let position = cx.debug_bounds("composer-input").unwrap().center();
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(false));
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left, position, modifiers: Default::default(),
+        click_count: 2, first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left, position, modifiers: Default::default(), click_count: 2,
+    });
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(true));
+    crate::app::navigation_coverage::draw(cx);
+    assert!(cx.debug_bounds("composer-edit-menu").is_some(), "double tap opens edit menu");
+    // This is the exact item list consumed by the renderer, not a second test
+    // menu. Hit-test both real controls as well as asserting no extra items.
+    assert_eq!(crate::text_input::COMPOSER_EDIT_ITEMS, [
+        ("composer-paste", "Paste"), ("composer-select-all", "Select All"),
+    ]);
+    for (selector, _) in crate::text_input::COMPOSER_EDIT_ITEMS {
+        assert!(cx.debug_bounds(selector).is_some());
+    }
+}
+
+#[gpui::test]
+fn composer_paste_menu_inserts_clipboard_text_at_caret_and_selects_all(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (view, cx) = mount(cx);
+    let composer = view.read_with(cx, |app, _| app.composer.clone());
+    composer.update(cx, |input, cx| input.set_text("before after", cx));
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("🦀\ntext ".into())));
+    composer_edit_menu(cx);
+    cx.update(|window, cx| composer.update(cx, |input, cx| {
+        input.set_selected_text_range(7..7, window, cx);
+    }));
+    tap(cx, "composer-paste");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "before 🦀\ntext after");
+        assert!(app.attach.pending.is_empty());
+    });
+    crate::app::navigation_coverage::draw(cx);
+    assert!(cx.debug_bounds("composer-edit-menu").is_none());
+    composer_edit_menu(cx);
+    tap(cx, "composer-select-all");
+    composer.read_with(cx, |input, _| assert_eq!(input.selected_text(), input.text()));
+}
+
+#[gpui::test]
+fn composer_paste_menu_attaches_bounded_clipboard_image_and_enforces_four_photo_cap(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    for index in 0..5 {
+        let pixels = image::RgbImage::from_pixel(1600, 16, image::Rgb([index * 40, 45, 90]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(pixels).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner());
+        let mut clipboard = gpui::ClipboardItem::new_image(&image);
+        // Images take priority over accompanying filenames/URLs.
+        clipboard.entries.push("do not paste this filename".to_string().into());
+        cx.update(|_, cx| cx.write_to_clipboard(clipboard));
+        composer_edit_menu(cx);
+        tap(cx, "composer-paste");
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.attach.pending.len(), (index as usize + 1).min(MAX_ATTACHMENTS));
+            assert!(app.composer.read(cx).text().is_empty());
+            for photo in &app.attach.pending {
+                assert_eq!(photo.media_type, "image/jpeg");
+                assert!(photo.bytes.len() <= crate::composer_clipboard::MAX_PHOTO_BYTES);
+                let decoded = image::load_from_memory(&photo.bytes).unwrap();
+                assert!(decoded.width() <= 1440 && decoded.height() <= 1440);
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn composer_paste_menu_long_press_opens_same_two_items_even_with_empty_clipboard(cx: &mut TestAppContext) {
+    let (_, cx) = mount(cx);
+    tap(cx, "composer-input");
+    crate::app::navigation_coverage::draw(cx);
+    let bounds = cx.debug_bounds("composer-input").unwrap();
+    // The touch target includes the input's padding, not just painted glyphs.
+    let position = gpui::point(bounds.center().x, bounds.origin.y + px(2.));
+    cx.simulate_event(gpui::LongPressEvent {
+        phase: gpui::TouchPhase::Started, start_position: position, position,
+    });
+    crate::app::navigation_coverage::draw(cx);
+    assert!(cx.debug_bounds("composer-edit-menu").is_some());
+    assert!(cx.debug_bounds("composer-paste").is_some());
+    assert!(cx.debug_bounds("composer-select-all").is_some());
+    tap(cx, "composer-paste");
+    crate::app::navigation_coverage::draw(cx);
+    assert!(cx.debug_bounds("composer-edit-menu").is_none());
+}
+
 #[gpui::test]
 fn photo_only_send_attaches_to_prompt_and_clears_draft(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
