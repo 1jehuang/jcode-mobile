@@ -25,13 +25,26 @@ Other relay bounds are 128 KiB per message, 2,400 messages per direction, 4 MiB 
 
 Still unknown: the reported recording's build, duration, timestamps, provider response, actual deployed relay version, and whether the report also describes an independent recognition-quality issue. Device logs or an authorized read-only incident trace are needed to tie that report to this deterministic failure path.
 
-## Mobile mitigation and scope
+## Mobile fix: continuous capture with relay-session segmentation
 
-Live capture now stops at 55 seconds, leaving five seconds of audio-budget headroom for native stop latency and queued tails. The UI finalization timer and each native capture worker use the same policy. AVAudioRecorder also receives that duration directly. Non-streaming local capture keeps its 300-second ceiling. Existing stop/commit ordering and provisional-draft error handling are unchanged.
+The initial `5ce9972` mitigation imposed a 55-second recording cap. That does not meet the long-speech requirement and is superseded by the follow-up. Native capture and the UI timer are restored to their original 300-second safety ceiling, byte-for-byte identical to the initial source. No microphone restart or stop occurs at a relay boundary.
 
-This is a bounded-recording mitigation, not support for arbitrarily long dictation, not a mathematical bound on arbitrary scheduling stalls, and not a fix for a recognition-quality issue. Native/device runtime acceptance is still required. Uninterrupted recordings longer than a minute require a coordinator decision on backend policy (including audio, wall, wire, and message budgets) or lossless multi-session segmentation. The shared crate also needs explicit relay-limit error classification. Neither external repository was edited.
+`src/voice_stream.rs` now partitions one continuous recording into sessions at 880,000 samples (55 seconds of mono 16 kHz PCM) or 55 seconds of session wall time. Reads crossing an audio boundary are split exactly once, without overlap or dropped samples. Previous finalization runs concurrently with the next connection. Both stages have bounded PCM queues, and native capture still retains the original full WAV/PCM for the recording's lifetime. Audio remains ephemeral, not persisted after the existing stop/drop lifecycle.
+
+Per-session transcript revisions are accumulated in capture order. Corrections or retractions replace only that session's text. Authoritative final results are joined in capture order even when they finish out of order. The recording only succeeds after all sessions succeed. Any session failure returns an error rather than a successful truncated prefix. Existing UI behavior preserves available provisional text as an unsent review draft. Cancellation interrupts queue backpressure and all pending finalizations.
+
+This supports the existing five-minute recording duration without changing backend policy. Session starts still count against account quotas (normally six per five-minute recording). Each segment is capped below the relay's 60-second audio allowance and rotated well before its 120-second wall deadline. Network stalls can still produce an explicit failure rather than a successful partial result. The shared transport's existing connection I/O bound is 15 seconds and finalization bound is 20 seconds. No additional provider-side maximum duration was established from these sources, so none is assumed. Native/device runtime and speech-recognition quality across session boundaries still require acceptance testing. There is no overlap/deduplication heuristic. The shared crate's distinct relay-limit error classification remains an external follow-up. Neither external repository was edited.
 
 ## Validation
+
+### Continuous long-recording follow-up
+
+- `PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH justrust test --lib -- voice --skip cancel_dictation`: **107 passed, 0 failed**, hosted receipt `20261205-063320943-117529`. The known pre-existing cancel-dictation failure remains explicitly excluded.
+- New regressions feed almost 300 seconds of synthetic PCM through the actual session router, prove exact sample identity across six sessions and irregular boundary-spanning reads, ordered finals despite out-of-order completion, aggregate corrections/retractions, wall-time rotation with paused virtual time, no wait for prior finalization, rejection of a successful prefix when a later segment fails, and interruptible finalization cancellation.
+- No synthetic audio was sent to production. Session recognizers in these routing tests are injected local futures. Existing production `NariSession` handles each real session unchanged. Physical-device recognition quality at boundaries, microphone runtime, and the inaccessible historical incident remain unverified.
+- Net changes to `src/voice_capture.rs` and `src/app/voice.rs` relative to `db39449` are empty, so neither a 55-second microphone cap nor composer/rendering edits remain.
+
+### Initial mitigation, superseded
 
 - `PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH justrust test --lib -- voice_capture`: 22 passed, 0 failed, hosted receipt `20261205-062629373-92082`. Includes new `live_capture_leaves_pcm_tail_room_below_cloud_relay_budget`, exercising 55 seconds of PCM plus a stop tail in irregular native-sized reads, final partial-frame flushing, exact byte preservation, and the offline five-minute ceiling.
 - Offline backend: `PATH=$HOME/.local/node22/bin:$PATH node --test --test-name-pattern='audio byte budget|session deadline|wall' test/voice-realtime.test.mjs`: 2 passed, 0 failed.
