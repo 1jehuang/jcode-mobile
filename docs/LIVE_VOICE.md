@@ -8,7 +8,7 @@ Nari sends full aggregate transcript revisions, including corrections and retrac
 
 Mobile uses the account's Jcode bearer credential only against that account's HTTPS cloud API, upgraded to `wss` at `/voice/realtime`. The server owns `NARI_API_KEY`, authenticates and authorizes requests, and relays the bounded Nari protocol. No provider key is loaded or embedded on the phone, and there is no direct-provider fallback. Desktop's independent direct Nari configuration remains unchanged. Cloud rollout and a server-owned Nari credential are prerequisites, source changes alone do not activate the deployed endpoint.
 
-The initial cloud pilot limits each session to 60 seconds of audio and 120 seconds of wall time, with account-wide start limits. These server limits are deliberately stricter than the native capture safety ceiling of five minutes. Exceeding a relay limit is an error, not an authoritative successful final result.
+The initial cloud pilot limits each session to 60 seconds of audio and 120 seconds of wall time, with account-wide start limits. Live recordings now automatically stop and finalize at 55 seconds, both in the UI and independently in native capture, leaving room for stop latency and buffered PCM tails. Non-streaming local capture retains its five-minute safety ceiling. Exceeding a relay limit is an error, not an authoritative successful final result. This bounds individual recordings, it does not implement multi-session long dictation. Longer uninterrupted dictation needs a coordinated relay-policy change or lossless session segmentation.
 
 ## Waveform and gestures
 

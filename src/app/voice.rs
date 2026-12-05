@@ -596,9 +596,10 @@ impl MobileApp {
             let _ = this.update(cx, |this, cx| {
                 this.voice_started(generation, tab, result, cx)
             });
-            // Bound capture even when the user never taps stop.
+            // Finalize before the cloud's 60-second audio budget. Native capture
+            // independently enforces this ceiling if UI scheduling is delayed.
             cx.background_executor()
-                .timer(Duration::from_secs(5 * 60))
+                .timer(crate::voice_capture::LIVE_RECORDING_DURATION)
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.voice.generation == generation

@@ -5,6 +5,55 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// The cloud relay accepts only 60 seconds of PCM, not the five-minute local
+/// recording ceiling. Leave room for native stop latency and buffered PCM tails.
+/// This is a per-recording limit, not support for multi-session dictation.
+pub const LIVE_RECORDING_DURATION: std::time::Duration = std::time::Duration::from_secs(55);
+
+fn capture_duration(streaming: bool) -> std::time::Duration {
+    if streaming {
+        LIVE_RECORDING_DURATION
+    } else {
+        std::time::Duration::from_secs(300)
+    }
+}
+
+#[cfg(test)]
+mod relay_budget_tests {
+    use super::*;
+
+    #[test]
+    fn live_capture_leaves_pcm_tail_room_below_cloud_relay_budget() {
+        // Production relay voice_realtime.js: VOICE_LIMITS.audioBytes.
+        const RELAY_AUDIO_BYTES: usize = 60 * 32_000;
+        let duration = capture_duration(true);
+        assert_eq!(duration, LIVE_RECORDING_DURATION);
+        assert_eq!(duration.as_secs(), 55);
+        assert_eq!(capture_duration(false).as_secs(), 300);
+
+        let pcm_bytes = duration.as_secs() as usize * 32_000;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1200);
+        let mut stream = PcmStream::new(Some(tx));
+        // Exercise irregular native reads and the final partial-frame flush,
+        // including a stop tail, rather than just comparing duration constants.
+        let audio = vec![0u8; pcm_bytes + 4096];
+        for read in audio.chunks(4093) {
+            stream.push(read).unwrap();
+        }
+        stream.finish().unwrap();
+        let mut received_bytes = 0;
+        while let Ok(samples) = rx.try_recv() {
+            received_bytes += samples.len() * 2;
+        }
+        assert_eq!(received_bytes, audio.len());
+        assert!(received_bytes < RELAY_AUDIO_BYTES);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+}
+
 #[derive(Default)]
 struct Live {
     requested: AtomicBool,
@@ -479,6 +528,7 @@ mod imp {
         }
     }
     pub(super) fn start(pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>) -> Result<Worker, String> {
+        let duration = capture_duration(pcm.is_some());
         RESERVED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| "Another microphone recording is active".to_owned())?;
         let reservation = Reservation;
@@ -505,7 +555,7 @@ mod imp {
                         Ok(true) => break,
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
-                    if start.elapsed() >= Duration::from_secs(300) { break; }
+                    if start.elapsed() >= duration { break; }
                     let bytes = crate::android_services::audio_read()?;
                     if audio.len() + bytes.len() > 9_600_000 { break; }
                     stream.push(&bytes)?;
@@ -709,6 +759,7 @@ mod imp {
     pub(super) fn start(
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
     ) -> Result<Worker, String> {
+        let duration = super::capture_duration(pcm.is_some());
         RESERVED
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| {
@@ -732,7 +783,7 @@ mod imp {
                         Ok(observers) => observers,
                         Err(error) => { let _ = ready_tx.send(Err(error)); return Ok(Vec::new()); }
                     };
-                    let capture = unsafe { Capture::start(&interrupted) };
+                    let capture = unsafe { Capture::start(&interrupted, duration) };
                     let mut capture = match capture {
                         Ok(capture) => capture,
                         Err(error) => {
@@ -755,7 +806,7 @@ mod imp {
                             Err(mpsc::RecvTimeoutError::Disconnected) => break false,
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                         }
-                        if started.elapsed() >= Duration::from_secs(300) { break true; }
+                        if started.elapsed() >= duration { break true; }
                         if let Some(recorder) = capture.recorder.as_ref() {
                             unsafe {
                                 let _: () = msg_send![&**recorder, updateMeters];
@@ -881,7 +932,7 @@ mod imp {
     }
     impl Capture {
         // SAFETY: called only on the recording worker inside an autorelease pool.
-        unsafe fn start(interrupted: &AtomicBool) -> Result<Self, String> {
+        unsafe fn start(interrupted: &AtomicBool, duration: Duration) -> Result<Self, String> {
             unsafe {
                 let session_cls = class(c"AVAudioSession")?;
                 let session: Retained<AnyObject> = msg_send![session_cls, sharedInstance];
@@ -984,7 +1035,7 @@ mod imp {
                     return Err("Recording interrupted during setup".into());
                 }
                 let _: () = msg_send![&**recorder, setMeteringEnabled: Bool::YES];
-                let ok: Bool = msg_send![&**recorder, recordForDuration: 300.0f64];
+                let ok: Bool = msg_send![&**recorder, recordForDuration: duration.as_secs_f64()];
                 if !ok.as_bool() {
                     return Err("iOS could not start microphone recording".into());
                 }
@@ -1033,6 +1084,7 @@ mod imp {
         time::{Duration, Instant},
     };
 
+    #[cfg(test)]
     const MAX_DURATION: Duration = Duration::from_secs(300);
     const MAX_PCM: usize = 10 * 1024 * 1024 - 44;
 
@@ -1154,7 +1206,8 @@ mod imp {
             "--rate=16000",
             "--channels=1",
         ]);
-        start_command_stream(command, MAX_DURATION, MAX_PCM, pcm)
+        let duration = super::capture_duration(pcm.is_some());
+        start_command_stream(command, duration, MAX_PCM, pcm)
     }
 
     #[cfg(test)]
