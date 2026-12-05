@@ -68,6 +68,8 @@ mod composer_coverage;
 #[cfg(test)]
 mod navigation_coverage;
 #[cfg(test)]
+mod jump_status_tests;
+#[cfg(test)]
 mod lifecycle_coverage;
 #[cfg(test)]
 mod journey_fuzz;
@@ -2153,28 +2155,36 @@ impl MobileApp {
                 .when_some(transcript_scrollbar(viewport, max, off, t), |d, bar| d.child(bar))
                 .when(!at_bottom && max > px(0.), |d| {
                     d.child(
-                        div()
-                            .id("jump").debug_selector(|| "jump".into()).a11y_button("Jump to latest")
-                            .absolute()
-                            .right(px(14.))
-                            .bottom(px(8.))
-                            .size(px(44.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(t.background)
-                            .child(crate::ink_border::ink_frame(999., t.border_focus))
-                            .text_color(t.text_strong)
-                            .cursor_pointer()
-                            .active(|s| s.bg(t.surface))
-                            .child("↓")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.stream_motion.reset();
-                                this.follow = true;
-                                // The next layout anchors to the current tail.
-                                cx.notify()
-                            })),
+                        div().absolute().left(px(14.)).right(px(14.)).bottom(px(8.))
+                            .flex().justify_center()
+                            .child(
+                                div()
+                                    .id("jump").debug_selector(|| "jump".into()).a11y_button("Jump to latest")
+                                    .relative()
+                                    .min_h(px(44.))
+                                    .max_w_full().min_w_0()
+                                    .px(px(16.)).gap(px(8.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(t.background)
+                                    .child(crate::ink_border::ink_frame(999., t.border_focus))
+                                    .text_color(t.text_strong)
+                                    .cursor_pointer()
+                                    .active(|s| s.bg(t.surface))
+                                    .text_size(crate::system::fs(12.))
+                                    .child(div().flex_none().child("↓"))
+                                    // The arrow replaces orb_row's spinner here: this
+                                    // overlay has no animation clock or layout easing.
+                                    .child(div().min_w_0().truncate().child(self.jump_status_text()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.stream_motion.reset();
+                                        this.follow = true;
+                                        // The next layout anchors to the current tail.
+                                        cx.notify()
+                                    })),
+                            ),
                     )
                 })
                 .into_any_element()
@@ -2429,6 +2439,31 @@ impl MobileApp {
 
     fn activity(&self) -> Option<&'static str> {
         Self::activity_for(&self.session)
+    }
+
+    /// Same activity precedence and tool headline as the transcript rows.
+    /// Keep this purely data driven so a settled pill never schedules a frame.
+    fn jump_status_text(&self) -> String {
+        match self.activity() {
+            None => "Latest".into(),
+            Some("thinking") => "Thinking".into(),
+            Some("running tools") => {
+                let call = self.session.transcript.last().and_then(|entry| {
+                    entry.tool_calls.iter().find(|call| {
+                        matches!(call.status, ToolStatus::StreamingInput | ToolStatus::Running)
+                    })
+                });
+                match call {
+                    Some(call) => match crate::tool_summary::cached_headline(&call.input) {
+                        Some(description) => format!("{} · {description}", call.name),
+                        None => call.name.clone(),
+                    },
+                    None => "Running tools".into(),
+                }
+            }
+            Some("responding") => "Responding".into(),
+            Some(_) => "Working".into(),
+        }
     }
 
     fn activity_for(session: &SessionState) -> Option<&'static str> {
