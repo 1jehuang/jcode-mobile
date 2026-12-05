@@ -1958,7 +1958,11 @@ impl MobileApp {
         // drift behind, then catch up on later orb/animation frames. GPUI applies
         // this request after measuring the new content, before painting it.
         let max = self.transcript_scroll.max_offset().y;
-        let off = -self.transcript_scroll.offset().y;
+        // Wheel input can temporarily put the native handle beyond either
+        // boundary. GPUI clamps it during prepaint, after we build the rows.
+        // Cull against that clamped destination, not the unbounded overshoot,
+        // or the first frame at the boundary contains only hidden spacers.
+        let off = (-self.transcript_scroll.offset().y).clamp(px(0.), max);
         if self.follow {
             self.transcript_scroll.scroll_to_bottom();
         }
