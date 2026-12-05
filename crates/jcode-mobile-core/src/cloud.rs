@@ -278,11 +278,28 @@ impl AccountStore {
         let base = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
         Self::new(base.join("jcode-mobile").join("account.json"))
     }
+    /// True when a stored account exists but the platform store refused to
+    /// read it yet (iOS Keychain before first unlock, e.g. an app prewarmed
+    /// by iOS right after an update). Callers should retry instead of
+    /// treating this as signed out.
+    pub fn temporarily_unavailable(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        {
+            keychain::locked()
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            false
+        }
+    }
     pub fn load(&self) -> Option<Account> {
         #[cfg(target_os = "ios")]
         {
             if let Some(a) = keychain::load() {
                 return Some(a);
+            }
+            if keychain::locked() {
+                return None;
             }
             // One-time migration from the pre-Keychain file store.
             let a = self.load_file()?;
@@ -365,20 +382,56 @@ impl AccountStore {
 #[cfg(target_os = "ios")]
 mod keychain {
     use super::Account;
+    use security_framework::access_control::{ProtectionMode, SecAccessControl};
     use security_framework::passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
+        PasswordOptions, delete_generic_password, get_generic_password,
+        set_generic_password_options,
     };
 
     const SERVICE: &str = "sh.jcode.mobile";
     const ACCOUNT: &str = "account";
 
+    /// errSecInteractionNotAllowed: protected data is not available yet.
+    const INTERACTION_NOT_ALLOWED: i32 = -25308;
+
+    fn read() -> Result<Vec<u8>, i32> {
+        get_generic_password(SERVICE, ACCOUNT).map_err(|e| e.code())
+    }
+    pub fn locked() -> bool {
+        matches!(read(), Err(INTERACTION_NOT_ALLOWED))
+    }
     pub fn load() -> Option<Account> {
-        let bytes = get_generic_password(SERVICE, ACCOUNT).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        let bytes = read().ok()?;
+        let account: Account = serde_json::from_slice(&bytes).ok()?;
+        // Items written before this fix used the default WhenUnlocked class,
+        // which iOS hides from prewarmed launches after an app update.
+        // Rewrite once so later launches can read it after first unlock.
+        let marker = dirs::data_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("jcode-mobile")
+            .join("keychain-after-first-unlock");
+        if !marker.exists() && write(&bytes).is_ok() {
+            let _ = std::fs::create_dir_all(marker.parent().unwrap());
+            let _ = std::fs::write(&marker, b"1");
+        }
+        Some(account)
     }
     pub fn save(account: &Account) -> std::io::Result<()> {
         let bytes = serde_json::to_vec(account).map_err(std::io::Error::other)?;
-        set_generic_password(SERVICE, ACCOUNT, &bytes).map_err(|e| std::io::Error::other(e.to_string()))
+        write(&bytes)
+    }
+    fn write(bytes: &[u8]) -> std::io::Result<()> {
+        let mut options = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
+        let access = SecAccessControl::create_with_protection(
+            Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+            0,
+        )
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        options.set_access_control(access);
+        // Accessibility cannot be changed by SecItemUpdate, so replace the item.
+        let _ = delete_generic_password(SERVICE, ACCOUNT);
+        set_generic_password_options(bytes, options)
+            .map_err(|e| std::io::Error::other(e.to_string()))
     }
     pub fn clear() {
         let _ = delete_generic_password(SERVICE, ACCOUNT);

@@ -500,6 +500,11 @@ impl MobileApp {
         if let Ok(draft) = std::env::var("JCODE_MOBILE_DRAFT") {
             app.composer.update(cx, |c, cx| c.set_text(draft, cx));
         }
+        if account.is_none() && !offline && app.store.temporarily_unavailable() {
+            // Prewarmed before first unlock (common right after an update):
+            // the saved login exists but is unreadable for now. Retry.
+            app.retry_locked_account(cx);
+        }
         if let Some(account) = account {
             app.connect(account, cx);
             // Dev hook: JCODE_MOBILE_TABS=N opens N session tabs.
@@ -706,6 +711,31 @@ impl MobileApp {
                 .await;
             this.update(cx, |this, cx| this.complete_browser_sign_in(&cancel, result, cx))
             .ok();
+        })
+        .detach();
+    }
+
+    fn retry_locked_account(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let done = this
+                    .update(cx, |this, cx| {
+                        if this.account.is_some() || this.signing_in {
+                            return true;
+                        }
+                        if let Some(account) = this.store.load() {
+                            this.connect(account, cx);
+                            cx.notify();
+                            return true;
+                        }
+                        !this.store.temporarily_unavailable()
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
         })
         .detach();
     }
