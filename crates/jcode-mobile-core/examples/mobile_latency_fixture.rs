@@ -252,7 +252,7 @@ impl server::Handler for Harness {
             session.eof(channel)?;
             return session.close(channel);
         }
-        if command.len() > 4096 || !command.ends_with(b"jcode --no-update api --stdio") {
+        if command.len() > 4096 || !command.ends_with(b"jcode --no-update --serverless api --stdio") {
             session.channel_failure(channel)?;
             return session.close(channel);
         }

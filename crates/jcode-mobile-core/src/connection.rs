@@ -14,13 +14,16 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[path = "cloud_runtime.rs"]
+mod cloud_runtime;
+
 /// Opens a fresh transport for each (re)connect attempt.
 pub type TransportFactory = Arc<dyn Fn() -> jcode_sdk::Result<Box<dyn Transport>> + Send + Sync>;
 
 /// Where a connection goes.
 #[derive(Clone)]
 pub enum Endpoint {
-    /// The user's Jcode Cloud host, woken on demand, over in-process SSH.
+    /// The cloud workspace over pinned SSH, relaying agent turns to serverless.
     Cloud(crate::cloud::Account),
     /// Any transport carrying harness API frames (tests, future gateways).
     Custom(TransportFactory),
@@ -371,6 +374,18 @@ fn run(
                 })
                 .map_err(classify)?
             };
+            Ok((client, session, stream))
+        }).and_then(|(client, session, stream)| {
+            if matches!(config.endpoint, Endpoint::Cloud(_)) {
+                // Do not trust a launch flag alone. Old companion binaries or a
+                // restored local route must not run a queued prompt on the VM.
+                let frame = client.request(jcode_sdk::ApiRequest::GetRuntimeInfo {
+                    session_id: session.session_id.clone(),
+                }).map_err(classify)?;
+                cloud_runtime::require_serverless(&frame.event, &session.session_id)
+                    .map_err(Failure::Fatal)?;
+                emit(ConnectionOutput::Event(frame.event));
+            }
             Ok((client, session, stream))
         });
         if inbox.lock().unwrap().stopped {

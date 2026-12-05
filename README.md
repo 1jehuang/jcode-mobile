@@ -16,6 +16,8 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - Multiple sessions, session tabs, and a sidebar.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.
+  Cloud inference uses the shared serverless runtime through a workspace relay.
+  See [the runtime boundary and rollout requirements](docs/CLOUD_RUNTIME.md).
 - Mobile session synchronization and continuation.
 - iOS integrations for notifications, sharing, deep links, and extensions.
 - A desktop preview for iterating on the mobile interface.

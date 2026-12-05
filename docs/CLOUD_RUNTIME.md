@@ -1,0 +1,60 @@
+# Mobile cloud runtime boundary
+
+Mobile cloud inference must run in the shared Jcode serverless runtime, not in
+an account's persistent cloud VM. The VM is an interim workspace execution
+environment while the replacement kernel-backed environments are developed.
+
+## Transitional connection
+
+```mermaid
+flowchart LR
+    Phone[Mobile app] -->|Pinned SSH, harness frames| Relay[Cloud workspace protocol relay]
+    Relay -->|HTTPS, tenant grant| Runtime[Shared serverless agent runtime]
+    Runtime -->|Tenant BYOK| Model[Model provider]
+    Runtime -->|Reverse execution protocol| Worker[Cloud workspace worker]
+    Worker --> Files[Workspace files and tools]
+```
+
+`cloud_ssh::REMOTE_COMMAND` explicitly launches
+`jcode --no-update --serverless api --stdio`. The flag is mandatory regardless
+of the machine's configuration defaults. There is no retry using a local
+inference command if serverless authentication or startup fails. Before marking
+a cloud connection ready or sending queued messages, mobile checks the attached
+session's `RuntimeInfo` and requires provider `serverless`. An older companion,
+missing identity, another session's identity, or a local provider fails closed.
+Custom/paired computer connections retain their existing behavior.
+
+The companion CLI must wait for serverless authentication before opening the API
+bridge. Gateway-backed turns attach a reverse workspace worker before inference.
+Queued mobile create, message, and local-to-cloud transfer commands must likewise
+invoke `jcode --serverless run`, never plain `jcode run`. The computer-local
+continuation runner is separate and must not be migrated to cloud implicitly.
+
+## What this does not claim
+
+This is not yet a VM-free mobile connection. SSH, the harness protocol relay,
+legacy session metadata/transcript synchronization, and the workspace still use
+the account's VM. This change does not destroy VMs, move files, migrate historical
+sessions between accounts, or implement the future kernel-backed pool. Removing
+the relay requires a directly authenticated mobile harness endpoint on the shared
+runtime, with session discovery, streaming, cancellation, attachments, and model
+selection parity. Do not replace that requirement with a fabricated hostname or
+a silent local fallback.
+
+Mobile and the companion CLI changes must be deployed together. Building the
+mobile core does not update the companion on existing cloud machines, and a Git
+commit does not publish a TestFlight or Android build. Old companions must report
+an upgrade/error rather than run inference on the VM.
+
+## Regression checks
+
+- `justrust check -p jcode-mobile-core`
+- `justrust test -p jcode-mobile-core --lib`
+- Launcher tests run the actual production shell command against an isolated fake
+  executable and verify both the explicit flag and failure exit propagation.
+- Pinned local SSH fixtures exercise independent API channels with the same
+  serverless launcher. They are not proof of a deployed inference round trip.
+- Runtime identity tests reject local providers, absent identity, and wrong
+  session identity, even if the model display name says "serverless".
+- Companion tests cover queued cloud command routing, serverless API startup,
+  and reverse execution worker readiness and lifetime.

@@ -26,7 +26,10 @@ const SPARE_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
 /// background suspension previously blocked for the full 2s spare budget.
 const REVALIDATE_TIMEOUT: Duration = Duration::from_millis(800);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const REMOTE_COMMAND: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec jcode --no-update api --stdio";
+// This is a protocol relay and execution environment, not the inference host.
+// Explicit opt-in is required even when the VM's default is still local. Never
+// append a local fallback: gateway/auth failures must reach the mobile client.
+const REMOTE_COMMAND: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec jcode --no-update --serverless api --stdio";
 
 /// An ephemeral Ed25519 key suitable for registering with the Cloud control plane.
 #[derive(Clone)]
@@ -662,7 +665,7 @@ impl CloudSsh {
             .map_err(|_| "Machine inspection failed or timed out".to_string())?
     }
 
-    /// Open a fresh, independently attached `jcode api --stdio` channel.
+    /// Open a fresh, independently attached serverless API relay channel.
     /// Channel creation, exec and API hello share a 15-second deadline, allowing
     /// cold process startup. Channel establishment itself is capped at two
     /// seconds to detect a stale peer. Authentication and attach are separate.
@@ -839,6 +842,10 @@ impl Transport for ApiTransport {
         Ok((Box::new(BufReader::new(reader)), Box::new(writer)))
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "cloud_serverless_tests.rs"]
+mod serverless_launch_tests;
 
 #[cfg(test)]
 mod tests {
