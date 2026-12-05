@@ -140,34 +140,40 @@
   ]
 },
 {
-  "renderer": true,
-  "handler": false,
-  "events": {
-    "on_click": 3
-  },
-  "controls": {
-    "debug_selector:macro:format:literal:{}attachment-{i}": 1,
-    "id:tuple:literal:attachment": 1,
-    "outline_button:literal:attach-camera": 1,
-    "outline_button:literal:attach-library": 1
-  },
-  "owner": "src/app/attachments.rs::impl:MobileApp::render_attachment_tray",
-  "coverage_scope": "partial",
-  "coverage": [
-    {
-      "kind": "hit_tested",
-      "tests": [
-        "src/app/attachment_tests.rs::attachment_menu_and_remove_work_through_controls"
-      ],
-      "note": "Drawn attach button toggles source choices and tapping the photo removes it. Native source choices are not automated."
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 3
+      },
+      "controls": {
+        "debug_selector:literal:attaching-photo-indicator": 1,
+        "debug_selector:macro:format:literal:{}attachment-{i}": 1,
+        "id:tuple:literal:attachment": 1,
+        "outline_button:literal:attach-camera": 1,
+        "outline_button:literal:attach-library": 1
+      },
+      "owner": "src/app/attachments.rs::impl:MobileApp::render_attachment_tray",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::attachment_menu_and_remove_work_through_controls"
+          ],
+          "note": "Drawn attach button toggles source choices and tapping the photo removes it. Native source choices are not automated."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Camera permission, native capture, Photos selection, swipe cancellation and real model delivery require iPhone acceptance. Computer-synced message photo transport is tested separately from the native picker."
+        },
+        {
+          "kind": "gap",
+          "tests": [],
+          "note": "The Attaching indicator visibility and disappearance during asynchronous picker/decode completion, cancellation and tab changes have no focused visual evidence recorded here. Native picker timing and permission paths require device checks."
+        }
+      ]
     },
-    {
-      "kind": "platform_device_required",
-      "tests": [],
-      "note": "Camera permission, native capture, Photos selection, swipe cancellation and real model delivery require iPhone acceptance. Computer-synced message photo transport is tested separately from the native picker."
-    }
-  ]
-},
 {
   "renderer": true,
   "handler": false,
@@ -339,9 +345,9 @@
         "id:literal:err": 1,
         "id:literal:err-empty": 1,
         "id:literal:jump": 1,
-        "id:tuple:literal:transcript": 1,
         "id:literal:transcript-activity": 1,
-        "id:tuple:literal:entry": 1
+        "id:tuple:literal:entry": 1,
+        "id:tuple:literal:transcript": 1
       },
       "coverage": [
         {
@@ -367,6 +373,26 @@
             "src/app/performance_tests.rs::windowed_transcript_preserves_geometry_scrolling_edits_and_resize"
           ],
           "note": "Rendered windowed transcript compares non-windowed reference bounds and scroll extent after modeled offsets, edits, resize and a large jump. Direct offsets are not native scrolling acceptance."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/jump_status_tests.rs::jump_status_idle_centered_and_tap_repins"
+          ],
+          "note": "Offline scrolled-up transcript fixture checks the centered 44pt-minimum jump pill, stable settled bounds and a real tap restoring follow/bottom position and hiding the pill."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/jump_status_tests.rs::jump_status_running_tool_name_and_description",
+            "src/app/jump_status_tests.rs::jump_status_reasoning_takes_precedence"
+          ],
+          "note": "Seeded tool inputs assert command/path/intent summaries, completion removes stale status, and reasoning wins over running tools. Rendered pill bounds stay inset and centered at 320/390/844pt, including long Unicode input. These are fixture geometry and state assertions, not live stream/device pixels."
+        },
+        {
+          "kind": "gap",
+          "tests": [],
+          "note": "Jump status accessibility announcements, all tool/state fallback combinations, real streaming timing and native keyboard/safe-area transitions remain unverified and require focused/device checks."
         }
       ],
       "coverage_scope": "partial",
@@ -2741,13 +2767,207 @@
         ],
         "note": "Use current, Reset and Save are raw-touch tapped on a settled Settings screen, with visibility toggling verified after each. Precedence of explicit, resume and fork over the default, and rejection of relative paths, are asserted directly. prefs.json persistence is covered by jcode-mobile-core prefs tests. Physical iPhone keyboard Done submission is not exercised headlessly."
       }]
+    },
+    {
+      "controls": {
+        "debug_selector:literal:loading-screen": 1
+      },
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "Loading caption, centered donut geometry and transition out of loading have no focused evidence recorded here. Verify narrow/rotated viewports, Reduce Motion and VoiceOver announcements on a device.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/app.rs::loading_screen",
+      "renderer": true
+    },
+    {
+      "controls": {
+        "debug_selector:literal:camera-close": 1,
+        "debug_selector:literal:camera-pane": 1,
+        "id:literal:camera-close": 1,
+        "id:literal:camera-pane": 1
+      },
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "Camera close hit target and show/hide frame routing have no focused regression recorded here. Exercise close and cancellation during tab/modal changes. Native viewfinder overlap, permission denial, capture and camera teardown require an iPhone/native bridge.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {
+        "on_click": 1
+      },
+      "handler": false,
+      "owner": "src/app/attachments.rs::impl:MobileApp::render_camera_pane",
+      "renderer": true
+    },
+    {
+      "controls": {
+        "debug_selector:literal:composer-git-status": 1,
+        "id:literal:composer-git-status": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Offline fixture seeds a long branch snapshot, checks badge bounds at 390pt and taps the badge to open Git without opening the directory picker.",
+          "tests": [
+            "src/app/git_info_tests.rs::composer_git_badge_fits_next_to_repo_and_opens_only_git"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Pure summary-label assertions distinguish clean/changed and ahead/behind counts. A seeded directory change clears the old snapshot and hides its badge. No real Git process or network inspection runs.",
+          "tests": [
+            "src/app/git_info_tests.rs::composer_git_summary_is_honest_about_clean_and_changed_worktrees",
+            "src/app/git_info_tests.rs::composer_git_summary_discards_previous_directory"
+          ]
+        },
+        {
+          "kind": "gap",
+          "note": "Automatic refresh/backoff timing, every missing/non-repository/local-session branch, accessibility activation and all viewport combinations lack focused evidence here. Real authenticated cloud inspection requires an authorized service run.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {
+        "on_click": 1
+      },
+      "handler": false,
+      "owner": "src/app/git_info.rs::impl:MobileApp::render_git_summary",
+      "renderer": true
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "Composer bounds recording has no focused evidence assigned to this helper. Verify relayout after keyboard/rotation and that pans starting inside versus outside the composer choose the correct camera/voice route, including native gesture arbitration on device.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/app/ios_feel.rs::impl:MobileApp::composer_recorder",
+      "renderer": true
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "Working gear, open idle dot and closed transparent-dot transitions have no focused visual evidence recorded here. Verify live working-to-idle updates, theme contrast, Reduce Motion and noninteractive accessibility behavior on device.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/app/sidebar.rs::session_status_indicator",
+      "renderer": true
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "SVG loading failure, scale-dependent ink icon rasterization, tint/cache reuse and clipping have no focused renderer evidence recorded here. Inspect icons on native high-density displays in both themes.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/ink_border.rs::ink_icon",
+      "renderer": true
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "Background alpha generation, first-frame availability, tint/cache eviction and repaint scheduling have no focused renderer evidence recorded here. Verify reduced-motion freeze, resume after backgrounding and multiple visible spinners on native hardware.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/ink_border.rs::ink_object_spinner",
+      "renderer": true
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "Top/bottom ink-rule positioning, clipping and scale/theme changes have no focused renderer evidence recorded here. Inspect rules during resizing on native high-density displays.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/ink_border.rs::ink_rule",
+      "renderer": true
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "Donut spinner delegation has no focused rendered evidence recorded here. Verify busy-to-idle removal and reduced-motion/static presentation on device rather than inferring rendering coverage from clock math tests.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/ink_border.rs::ink_spinner",
+      "renderer": true
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "Asynchronous alpha-frame generation and return-to-window completion have no focused regression recorded here. Exercise simultaneous requests, background/resume and window teardown during rendering on native hardware.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/ink_border.rs::render_alpha",
+      "renderer": true
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "gap",
+          "note": "SVG asset failure, aspect-fit rasterization, alpha conversion and output image appearance have no focused renderer evidence recorded here. Validate missing/invalid assets and native display scales without treating nearby ink math tests as pixel acceptance.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/ink_border.rs::render_icon",
+      "renderer": true
     }
   ],
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 185,
-    "event_site_count": 116,
-    "owner_count": 73
+    "control_site_count": 248,
+    "event_site_count": 139,
+    "owner_count": 111
   }
 }
