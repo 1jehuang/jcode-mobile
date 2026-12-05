@@ -42,7 +42,7 @@ fn cloud_bridge_explicitly_selects_serverless_even_on_local_default_vm() {
     assert!(result.status.success());
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "--no-update\n--serverless\napi\n--stdio\n"
+        "--no-update\n--serverless\napi\n--stdio\n--require-serverless-context\n"
     );
     assert!(result.stderr.is_empty());
 }
@@ -53,7 +53,7 @@ fn serverless_launch_failure_never_retries_with_local_inference() {
     assert_eq!(result.status.code(), Some(73));
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "--no-update\n--serverless\napi\n--stdio\n",
+        "--no-update\n--serverless\napi\n--stdio\n--require-serverless-context\n",
         "gateway failure must not execute another local jcode command"
     );
 }

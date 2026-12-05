@@ -16,13 +16,19 @@ flowchart LR
 ```
 
 `cloud_ssh::REMOTE_COMMAND` explicitly launches
-`jcode --no-update --serverless api --stdio`. The flag is mandatory regardless
+`jcode --no-update --serverless api --stdio --require-serverless-context`.
+The flag is mandatory regardless
 of the machine's configuration defaults. There is no retry using a local
 inference command if serverless authentication or startup fails. Before marking
 a cloud connection ready or sending queued messages, mobile checks the attached
 session's `RuntimeInfo` and requires provider `serverless`. An older companion,
 missing identity, another session's identity, or a local provider fails closed.
 Custom/paired computer connections retain their existing behavior.
+
+The `--require-serverless-context` flag also acts as a companion version guard:
+older binaries reject it before opening a relay that could drop conversation
+history. A context-capable relay must verify the gateway's context capability
+before submitting a turn. Upgrade the companion and shared runtime together.
 
 The companion CLI must wait for serverless authentication before opening the API
 bridge. Gateway-backed turns attach a reverse workspace worker before inference.

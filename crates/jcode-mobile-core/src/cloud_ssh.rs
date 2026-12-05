@@ -29,7 +29,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 // This is a protocol relay and execution environment, not the inference host.
 // Explicit opt-in is required even when the VM's default is still local. Never
 // append a local fallback: gateway/auth failures must reach the mobile client.
-const REMOTE_COMMAND: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec jcode --no-update --serverless api --stdio";
+const REMOTE_COMMAND: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec jcode --no-update --serverless api --stdio --require-serverless-context";
 
 /// An ephemeral Ed25519 key suitable for registering with the Cloud control plane.
 #[derive(Clone)]
