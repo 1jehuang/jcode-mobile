@@ -244,3 +244,9 @@ The reported bouncing thinking/transcript rendering was observed by the user on 
 
 - Source: jcode-mobile `8cea2f7` (iOS login survives app updates: Keychain item AfterFirstUnlockThisDeviceOnly, retry while locked), jcode `f54fe43`. Built on the cloud VM, signed Apple Distribution.
 - Upload COMPLETE, added to Public Beta with notes. Beta review: WAITING_FOR_REVIEW at upload time.
+
+## Build 1796450277, uploaded December 5, 2026 (UTC)
+
+- Source: jcode-mobile `ca7c2e0` (same tree as the built commit `3ce39a9` plus the docs-only record of build 1796429913), jcode `f54fe43`. Built on the cloud VM, signed Apple Distribution. IPA SHA-256 `cde84de44e9f105931e70b3db967bd33f6db42302f0e7c945be3868fe38a23c4`.
+- Left 30% of the chat pulls the session drawer open while the rest pages tabs, a rightward swipe on the input line opens an inline camera above the composer, the row under the input line hides while the keyboard is up, and live notices no longer jitter while streaming.
+- Upload processed to COMPLETE, Apple build ID `f6443e69-651e-4339-a03f-5facf30c59de`, added to Public Beta with notes. Beta review: WAITING_FOR_REVIEW at upload time. The inline camera and both gestures are not accepted on a physical iPhone.
