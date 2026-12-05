@@ -2736,23 +2736,7 @@ impl MobileApp {
             .reasoning_effort
             .clone()
             .filter(|e| !e.trim().is_empty() && model_raw.is_some());
-        // The daemon's resolved credential wins; guessing from routes is
-        // ambiguous when one model has both an OAuth and an API-key route.
-        let api_method = session.auth_method.clone().or_else(|| {
-            session
-                .routes
-                .iter()
-                .find(|r| {
-                    Some(&r.model) == model_raw.as_ref()
-                        && session.provider_name.as_deref().is_some_and(|p| r.provider.eq_ignore_ascii_case(p))
-                })
-                .map(|r| r.api_method.clone())
-        });
-        let account = crate::labels::routed_account_label(
-            session.provider_name.as_deref(),
-            api_method.as_deref(),
-            session.account_label.as_deref(),
-        );
+        let account = crate::labels::routed_account_label(session.account_masked_email.as_deref());
         let open_picker = cx.listener(|this, _, window, cx| {
             window.blur(cx);
             if !this.model_picker { haptics::play(Haptic::Light); }
