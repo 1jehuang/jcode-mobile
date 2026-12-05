@@ -239,3 +239,8 @@ The reported bouncing thinking/transcript rendering was observed by the user on 
 
 - Source: jcode-mobile `e9862c7` (ink product-object spinners, cached frames), jcode `f54fe43`. Built on the cloud VM, signed Apple Distribution.
 - Upload processed to COMPLETE, added to Public Beta (https://testflight.apple.com/join/ZHSYwcyf) with notes. Beta review: WAITING_FOR_REVIEW at upload time.
+
+## Build 1796429913, uploaded December 4, 2026 (Pacific)
+
+- Source: jcode-mobile `8cea2f7` (iOS login survives app updates: Keychain item AfterFirstUnlockThisDeviceOnly, retry while locked), jcode `f54fe43`. Built on the cloud VM, signed Apple Distribution.
+- Upload COMPLETE, added to Public Beta with notes. Beta review: WAITING_FOR_REVIEW at upload time.
