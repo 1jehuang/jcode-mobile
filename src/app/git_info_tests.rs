@@ -1,4 +1,52 @@
 use super::*;
+
+#[test]
+fn composer_git_summary_is_honest_about_clean_and_changed_worktrees() {
+    let mut s = GitSnapshot { branch: "main".into(), ..Default::default() };
+    assert_eq!(summary_label(&s), "main · clean");
+    s.status = " M src/a.rs\n?? new.txt\nR  a -> b".into();
+    s.ahead = 2;
+    s.behind = 1;
+    assert_eq!(summary_label(&s), "main · 3 changed ↑2 ↓1");
+}
+
+#[gpui::test]
+fn composer_git_badge_fits_next_to_repo_and_opens_only_git(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, tap};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.git_info.context = Some(app.git_context());
+        app.git_info.snapshot = Some(GitSnapshot {
+            branch: "feature/a-long-branch-name-that-must-truncate".into(),
+            status: " M file.rs".into(), ..Default::default()
+        });
+        cx.notify();
+    });
+    draw(cx);
+    let badge = cx.debug_bounds("composer-git-status").expect("Git summary beside the repo");
+    assert!(badge.left() >= px(0.) && badge.right() <= px(390.));
+    assert!(badge.size.width > px(0.) && badge.size.width <= px(150.));
+    tap(cx, "composer-git-status");
+    view.read_with(cx, |app, _| {
+        assert!(app.git_info.open);
+        assert!(!app.dir_picker, "Git status tap also opened the directory picker");
+    });
+}
+
+#[gpui::test]
+fn composer_git_summary_discards_previous_directory(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.git_info.context = Some(app.git_context());
+        app.git_info.snapshot = Some(GitSnapshot { branch: "old-repo".into(), ..Default::default() });
+        app.session.working_dir = Some("/different/repo".into());
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("composer-git-status").is_none(), "showed another repo's Git state");
+    view.read_with(cx, |app, _| assert!(app.git_info.snapshot.is_none()));
+}
 use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, point, size};
 
 #[test]
