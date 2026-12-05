@@ -57,7 +57,26 @@ mobile core does not update the companion on existing cloud machines, and a Git
 commit does not publish a TestFlight or Android build. Old companions must report
 an upgrade/error rather than run inference on the VM.
 
+## Rollout compatibility gate
+
+Before publishing a mobile build, run:
+
+```sh
+python3 scripts/cloud-runtime-readiness.py
+python3 scripts/cloud-runtime-readiness.py --companion /path/to/candidate/jcode
+```
+
+This performs only a public health GET and, optionally, a local CLI help check.
+It never wakes a VM, starts a session, uploads credentials, or runs inference.
+A nonzero exit blocks rollout when the gateway lacks native context or explicit
+Stop support, or the companion lacks the guarded launcher flag. A successful
+result proves protocol compatibility, not a deployed mobile inference round trip.
+Upgrade the shared runtime first, then cloud companions, then the mobile app.
+Retain existing VMs and session state throughout this transition.
+
 ## Regression checks
+
+- `python3 scripts/cloud-runtime-readiness-test.py`
 
 - `justrust check -p jcode-mobile-core`
 - `justrust test -p jcode-mobile-core --lib`

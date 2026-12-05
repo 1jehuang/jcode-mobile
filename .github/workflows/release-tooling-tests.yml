@@ -3,6 +3,7 @@ name: Mobile release tooling tests
 on:
   push:
     paths:
+      - 'scripts/cloud-runtime-readiness*.py'
       - 'scripts/asc.py'
       - 'scripts/asc_public_beta.py'
       - 'scripts/post_discord_release.py'
@@ -12,6 +13,7 @@ on:
       - '.github/workflows/release-tooling-tests.yml'
   pull_request:
     paths:
+      - 'scripts/cloud-runtime-readiness*.py'
       - 'scripts/asc.py'
       - 'scripts/asc_public_beta.py'
       - 'scripts/post_discord_release.py'
@@ -34,6 +36,8 @@ jobs:
           python-version: '3.12'
       - name: Install ASC client dependency
         run: python3 -m pip install cryptography
+      - name: Test cloud runtime rollout compatibility gate offline
+        run: python3 scripts/cloud-runtime-readiness-test.py
       - name: Test release formatting and delivery safety offline
         run: python3 -m unittest discover -s scripts -p 'test_*release.py' -v
       - name: Test TestFlight notes and distribution integration offline
