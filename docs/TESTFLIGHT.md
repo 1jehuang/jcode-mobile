@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1796452647, transcript and composer polish, December 5, 2026 (UTC)
+
+- **Public Beta available.** Signed build from frozen mobile source `7064f1ede0ed572167cdc3c536af8eff6acf648b`, pushed to main. Apple upload reached `COMPLETE`; exact Apple build ID `3c2180de-77cb-4a16-9c83-2c32803c7d73`. Exact-build release verification succeeded at `2026-12-05T06:44:07Z`, checking `VALID`, unexpired, external `IN_BETA_TESTING`, enabled Public Beta link and exact group membership. Release-specific notes read back from Apple. Availability-gated Discord notification posted as message `1578663189023957073`. The initial review API response was `WAITING_FOR_REVIEW`, not the final availability result. No production backend or daemon was activated or restarted.
+- Fixes unclamped transcript culling during overscroll, adds a centered jump-to-latest activity/tool-description pill, and shows cached Git branch/worktree status beside the repository. Composer supports text/image paste and a Paste / Select All menu. Live voice now rotates relay sessions before their 60-second audio limit while retaining the five-minute recording path and ordered accumulated text.
+- Masked serving-account identity is implemented end-to-end in upstream `31c67291f97505faeabae2012f57e82385aa0b18` and the pinned mobile SDK. The matching daemon and harness must be rolled out separately before the email appears. Older runtimes show `Account`. Cloud login email is never substituted and the raw-email telemetry gate is unchanged.
+- Frozen-candidate acceptance passed **564 app tests, 0 failed, 16 ignored**, single-threaded to avoid known wall-clock gesture-test interference (receipt `20261205-063913223-120594`), plus all **174 mobile-core tests**. The 69 focused combined app checks also passed. Native paste bridge source exactly matches the successful arm64-apple-ios Swift cross-compilation. Final integrated interaction inventory passed 4 tests with 1 ignored. Physical iPhone menu, gesture and speech-recognition quality acceptance is not claimed.
+- Signed IPA SHA-256 `ee7bed3f169f2b82410790326a67091bf6fdcc61550701bca0201ed733956dbf`. ZIP CRC, four bundle IDs/build numbers, three embedded profiles, camera/microphone permissions and native camera/clipboard bridge symbols verified. Existing Apple signing setup and target cache reused. Build-only lockfile resolution and exact source/build/verification receipts are archived privately under `~/.appstoreconnect/builds/1796452647/`. The original checkout's unrelated lockfile changes were preserved.
+
 ## Build 1794827452, composer alignment and shared transcript rendering, November 16, 2026
 
 - **Public Beta available.** User explicitly requested a new TestFlight build after refining the composer buttons. Independent Apple verification at `2026-11-16T11:23:09Z` confirmed processing `VALID`, unexpired, internal/external `IN_BETA_TESTING`, automatic notifications enabled, public link enabled, and exact build membership in the paginated Public Beta relationship list. Apple build ID `9d083fc5-d466-4510-a1e7-e8e74bb545c5`. Release-specific test notes verified present.
@@ -244,3 +252,9 @@ The reported bouncing thinking/transcript rendering was observed by the user on 
 
 - Source: jcode-mobile `8cea2f7` (iOS login survives app updates: Keychain item AfterFirstUnlockThisDeviceOnly, retry while locked), jcode `f54fe43`. Built on the cloud VM, signed Apple Distribution.
 - Upload COMPLETE, added to Public Beta with notes. Beta review: WAITING_FOR_REVIEW at upload time.
+
+## Build 1796450277, uploaded December 5, 2026 (UTC)
+
+- Source: jcode-mobile `ca7c2e0` (same tree as the built commit `3ce39a9` plus the docs-only record of build 1796429913), jcode `f54fe43`. Built on the cloud VM, signed Apple Distribution. IPA SHA-256 `cde84de44e9f105931e70b3db967bd33f6db42302f0e7c945be3868fe38a23c4`.
+- Left 30% of the chat pulls the session drawer open while the rest pages tabs, a rightward swipe on the input line opens an inline camera above the composer, the row under the input line hides while the keyboard is up, and live notices no longer jitter while streaming.
+- Upload processed to COMPLETE, Apple build ID `f6443e69-651e-4339-a03f-5facf30c59de`, added to Public Beta with notes. Beta review: WAITING_FOR_REVIEW at upload time. The inline camera and both gestures are not accepted on a physical iPhone.

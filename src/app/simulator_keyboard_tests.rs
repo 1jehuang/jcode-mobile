@@ -44,10 +44,13 @@ fn simulator_keyboard_local_long_draft_keeps_routing_label_visible(cx: &mut Test
     cx.update(|window, cx| window.focus(&composer.focus_handle(cx), cx));
     settle(&view, cx);
     let keyboard = cx.debug_bounds("sim-keyboard").unwrap();
-    let location = cx.debug_bounds("local-chat-location").unwrap();
-    let state = view.read_with(cx, |app, cx| (app.device, app.safe.top, app.safe.bottom, app.kb_lift, app.composer.read(cx).max_lines, app.composer.read(cx).visible_lines));
-    let input = cx.debug_bounds("composer-input");
-    assert!(location.bottom() <= keyboard.top(), "local routing label clipped: {location:?}, {keyboard:?}, {input:?}, {state:?}");
+    // Nothing sits under the input line while the keyboard is up.
+    assert!(cx.debug_bounds("local-chat-location").is_none(), "local routing label shows with the keyboard up");
+    let input = cx.debug_bounds("composer-input").unwrap();
+    assert!(input.bottom() <= keyboard.top(), "editor occluded: {input:?}, {keyboard:?}");
+    cx.update(|window, cx| window.blur(cx));
+    settle(&view, cx);
+    assert!(cx.debug_bounds("local-chat-location").is_some(), "local routing label did not return with the keyboard down");
 }
 
 #[gpui::test]
@@ -254,6 +257,9 @@ fn simulator_keyboard_narrow_model_selection_with_composer_focused(cx: &mut Test
         cx.notify();
     });
     tap(cx, "composer-input");
+    settle(&view, cx);
+    assert!(cx.debug_bounds("pill-model").is_none(), "model pill shows under the input with the keyboard up");
+    cx.update(|window, cx| window.blur(cx));
     settle(&view, cx);
     tap(cx, "pill-model");
     view.update(cx, |app, cx| {

@@ -35,6 +35,8 @@ pub(super) struct State {
     pub(super) pending: Vec<SessionImage>,
     /// The camera / library choice is showing.
     pub(super) menu: bool,
+    /// The inline viewfinder is open above the transcript.
+    pub(super) camera: bool,
     /// Tab that opened the system picker.
     target: Option<u64>,
     thumbs: Thumbs,
@@ -97,25 +99,48 @@ impl MobileApp {
 
     pub(super) fn on_media(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            #[cfg(target_os = "ios")]
+            Event::ComposerPaste => { self.composer.update(cx, |input, cx| input.paste_clipboard(cx)); }
+            #[cfg(target_os = "ios")]
+            Event::ComposerSelectAll => { self.composer.update(cx, |input, cx| input.select_all_text(cx)); }
             Event::Image(image) => {
                 let Some(tab) = self.attach.target else { return };
-                let pending = if tab == self.active_tab {
-                    Some(&mut self.attach.pending)
-                } else {
-                    self.parked.iter_mut().find(|p| p.id == tab).map(|p| &mut p.attachments)
-                };
-                if let Some(pending) = pending
-                    && pending.len() < MAX_ATTACHMENTS
-                    && !pending.iter().any(|p| p.id == image.id)
-                {
-                    pending.push(image);
-                }
+                self.add_photo_to_tab(tab, image);
             }
-            Event::Done | Event::Cancelled => self.attach.target = None,
+            Event::Done | Event::Cancelled => {
+                self.attach.target = None;
+                self.attach.camera = false;
+            }
             Event::Unavailable => {
                 self.attach.target = None;
+                self.attach.camera = false;
                 self.toast("Photo unavailable. For camera access, check Settings.");
             }
+        }
+        cx.notify();
+    }
+
+    fn add_photo_to_tab(&mut self, tab: u64, image: SessionImage) {
+        let pending = if tab == self.active_tab {
+            Some(&mut self.attach.pending)
+        } else {
+            self.parked.iter_mut().find(|p| p.id == tab).map(|p| &mut p.attachments)
+        };
+        if let Some(pending) = pending
+            && pending.len() < MAX_ATTACHMENTS
+            && !pending.iter().any(|p| p.id == image.id)
+        {
+            pending.push(image);
+        }
+    }
+
+    pub(super) fn paste_photo(&mut self, image: SessionImage, cx: &mut Context<Self>) {
+        if self.attach.pending.len() >= MAX_ATTACHMENTS {
+            self.toast("Up to 4 photos per message");
+        } else {
+            // Clipboard reads are synchronous, unlike pickers. Never steal an
+            // in-flight picker's target, which may belong to a parked tab.
+            self.add_photo_to_tab(self.active_tab, image);
         }
         cx.notify();
     }
@@ -143,6 +168,129 @@ impl MobileApp {
         cx.notify();
     }
 
+    /// Straight to the camera, as a viewfinder sharing the screen with the
+    /// chat. Falls back to the system camera where there is no inline one.
+    pub(super) fn open_camera(&mut self, cx: &mut Context<Self>) {
+        if self.attach.camera {
+            return;
+        }
+        haptics::play(Haptic::Light);
+        self.attach.menu = false;
+        if self.attach.pending.len() >= MAX_ATTACHMENTS {
+            self.toast("Up to 4 photos per message");
+        } else if self.attach.target.is_some() {
+            self.toast("Still attaching previous photo…");
+        } else if media::camera_open() {
+            self.attach.target = Some(self.active_tab);
+            self.attach.camera = true;
+            // The keyboard would leave no room for both camera and chat.
+            self.blur_on_render = true;
+        } else {
+            self.pick_photo(Source::Camera, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_camera(&mut self) {
+        if std::mem::take(&mut self.attach.camera) {
+            self.attach.target = None;
+            media::camera_close();
+        }
+    }
+
+    /// Nothing is drawn over the chat, so the native viewfinder may show.
+    pub(super) fn camera_unobstructed(&self) -> bool {
+        self.screen == super::Screen::Chat
+            && !self.drawer_open
+            && self.drawer_t <= 0.
+            && self.drawer_pull.is_none()
+            && !self.model_picker
+            && !self.dir_picker
+            && self.tab_menu.is_none()
+            && !self.git_info.open
+            && !self.map.visible()
+    }
+
+    /// Off the chat screen the pane is not laid out, so nothing would move
+    /// the native view away. Hide it until the chat returns.
+    pub(super) fn park_camera_off_chat(&self) {
+        if self.attach.camera && self.screen != super::Screen::Chat {
+            media::camera_frame(0., 0., 0., 0.);
+        }
+    }
+
+    /// Slot the native viewfinder is laid over. The transcript and composer
+    /// keep the rest of the screen. `show` is false while an overlay covers
+    /// the chat, since the native view would otherwise float above it.
+    pub(super) fn render_camera_pane(&self, show: bool, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        if !self.attach.camera {
+            return None;
+        }
+        let height = (self.content_width() * 0.85).clamp(160., 340.);
+        Some(
+            div()
+                .id("camera-pane")
+                .debug_selector(|| "camera-pane".into())
+                .relative()
+                .flex_none()
+                .mx(px(12.))
+                .mt(px(4.))
+                .mb(px(6.))
+                .h(px(height))
+                .rounded(px(14.))
+                .overflow_hidden()
+                .bg(gpui::black())
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(crate::system::fs(12.))
+                .text_color(gpui::white().opacity(0.6))
+                .child("Camera")
+                .child(
+                    gpui::canvas(
+                        move |b: gpui::Bounds<gpui::Pixels>, _, _| {
+                            if show {
+                                media::camera_frame(
+                                    f32::from(b.origin.x),
+                                    f32::from(b.origin.y),
+                                    f32::from(b.size.width),
+                                    f32::from(b.size.height),
+                                );
+                            } else {
+                                media::camera_frame(0., 0., 0., 0.);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                // Only reachable where no native viewfinder covers the slot.
+                .child(
+                    div()
+                        .id("camera-close")
+                        .debug_selector(|| "camera-close".into())
+                        .absolute()
+                        .top(px(4.))
+                        .left(px(4.))
+                        .size(px(44.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(crate::system::fs(18.))
+                        .text_color(gpui::white())
+                        .cursor_pointer()
+                        .a11y_button("Close camera")
+                        .child("×")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            haptics::play(Haptic::Light);
+                            this.close_camera();
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.attach.pending.len() {
             haptics::play(Haptic::Light);
@@ -153,6 +301,7 @@ impl MobileApp {
 
     /// Forget every photo, including decoded thumbnails (sign-out).
     pub(super) fn clear_attachments(&mut self) {
+        self.close_camera();
         self.attach = State::default();
     }
 

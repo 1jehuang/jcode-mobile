@@ -16,6 +16,11 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::Theme;
 
+pub(crate) const COMPOSER_EDIT_ITEMS: [(&str, &str); 2] = [
+    ("composer-paste", "Paste"),
+    ("composer-select-all", "Select All"),
+];
+
 actions!(
     text_input,
     [
@@ -44,6 +49,7 @@ pub fn bind_keys(cx: &mut App) {
 pub enum TextInputEvent {
     Submit,
     Changed,
+    PastedImage(jcode_mobile_core::SessionImage),
 }
 
 /// Persistent composer state, independent of focus, layout and IME composition.
@@ -72,6 +78,9 @@ pub struct TextInput {
     pub secure: bool,
     /// Selection-only viewer. Never edits content or requests the keyboard.
     pub read_only: bool,
+    /// Composer-only edit policy. Other inputs retain their platform defaults.
+    pub composer_menu: bool,
+    edit_menu_open: bool,
     selection_anchor: Option<usize>,
     /// No own chrome: the parent draws the outline (desktop composer).
     pub bare: bool,
@@ -97,6 +106,8 @@ impl TextInput {
             visible_lines: None,
             secure: false,
             read_only: false,
+            composer_menu: false,
+            edit_menu_open: false,
             selection_anchor: None,
             bare: false,
             config: gpui::TextInputConfiguration::default(),
@@ -176,6 +187,7 @@ impl TextInput {
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.selected_range = 0..self.content.len();
+        self.edit_menu_open = false;
         cx.notify();
     }
 
@@ -221,8 +233,7 @@ impl TextInput {
         self.move_to(self.content.len(), cx);
     }
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected_range = 0..self.content.len();
-        cx.notify();
+        self.select_all_text(cx);
     }
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only {
@@ -249,17 +260,39 @@ impl TextInput {
             cx.emit(TextInputEvent::Submit);
         }
     }
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            // Composer drafts may contain code whose line breaks are semantic.
-            // Single-line fields still flatten paste, including CRLF and old-Mac CR.
-            if self.max_lines > 1 {
-                self.replace_text_in_range(None, &text, window, cx);
-            } else {
-                let text = text.replace("\r\n", "\n").replace(['\r', '\n'], " ");
-                self.replace_text_in_range(None, &text, window, cx);
-            }
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(cx);
+    }
+
+    pub(crate) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.edit_menu_open = false;
+        if self.read_only {
+            return;
         }
+        let content = if self.composer_menu {
+            crate::composer_clipboard::read(cx)
+        } else {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .map(crate::composer_clipboard::Content::Text)
+        };
+        match content {
+            Some(crate::composer_clipboard::Content::Image(image)) => {
+                cx.emit(TextInputEvent::PastedImage(image));
+            }
+            Some(crate::composer_clipboard::Content::Text(text)) => {
+                // Code drafts retain semantic newlines. Single-line fields
+                // still flatten paste, including CRLF and old-Mac CR.
+                if self.max_lines > 1 {
+                    self.replace_content(None, &text, cx);
+                } else {
+                    let text = text.replace("\r\n", "\n").replace(['\r', '\n'], " ");
+                    self.replace_content(None, &text, cx);
+                }
+            }
+            None => {}
+        }
+        cx.notify();
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() && !self.secure {
@@ -283,6 +316,67 @@ impl TextInput {
         let i = self.index_for_position(e.position);
         self.selection_anchor = Some(i);
         self.move_to(i, cx);
+        self.edit_menu_open = !cfg!(target_os = "ios") && self.composer_menu && e.click_count >= 2;
+        if self.edit_menu_open {
+            self.selection_anchor = None;
+        }
+        cx.notify();
+    }
+
+    fn replace_content(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        let range = range_utf16.as_ref()
+            .map(|r| self.range_from_utf16(r))
+            .or(self.marked_range.clone())
+            .unwrap_or(self.selected_range.clone());
+        self.content =
+            (self.content[..range.start].to_owned() + new_text + &self.content[range.end..]).into();
+        let caret = range.start + new_text.len();
+        self.selected_range = caret..caret;
+        self.marked_range = None;
+        cx.emit(TextInputEvent::Changed);
+        cx.notify();
+    }
+
+    fn render_edit_menu(&self, theme: &Theme, cx: &Context<Self>) -> gpui::AnyElement {
+        div()
+            .id("composer-edit-menu")
+            .debug_selector(|| "composer-edit-menu".into())
+            .role(gpui::Role::Menu)
+            .aria_label("Composer edit menu")
+            .flex()
+            .gap(px(12.))
+            .pb(px(8.))
+            // Keep the caret and keyboard when interacting with the toolbar.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(COMPOSER_EDIT_ITEMS.into_iter().map(|(id, title)| {
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .role(gpui::Role::MenuItem)
+                    .aria_label(title)
+                    .cursor_pointer()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .bg(theme.field)
+                    .child(title)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if id == "composer-paste" {
+                            this.paste_clipboard(cx);
+                        } else {
+                            this.select_all_text(cx);
+                        }
+                    }))
+            }))
+            .into_any_element()
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -415,21 +509,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
-            return;
-        }
-        let range = range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        self.content =
-            (self.content[..range.start].to_owned() + new_text + &self.content[range.end..]).into();
-        let caret = range.start + new_text.len();
-        self.selected_range = caret..caret;
-        self.marked_range = None;
-        cx.emit(TextInputEvent::Changed);
-        cx.notify();
+        self.replace_content(range_utf16, new_text, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -747,6 +827,29 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if !cfg!(target_os = "ios") && self.input.read(cx).composer_menu {
+            let input = self.input.clone();
+            let padding = px(if input.read(cx).bare { 10. } else { 11. });
+            let press_bounds = Bounds::new(
+                bounds.origin - point(px(0.), padding),
+                size(bounds.size.width, bounds.size.height + padding * 2.),
+            );
+            window.on_mouse_event(move |event: &gpui::LongPressEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble
+                    && event.phase == gpui::TouchPhase::Started
+                    && press_bounds.contains(&event.start_position)
+                {
+                    input.update(cx, |input, cx| {
+                        input.edit_menu_open = true;
+                        input.selection_anchor = None;
+                        window.focus(&input.focus_handle, cx);
+                        cx.notify();
+                    });
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        }
         let focus = self.input.read(cx).focus_handle.clone();
         window.handle_input(
             &focus,
@@ -792,6 +895,10 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let focused = self.focus_handle.is_focused(window);
+        if focused || self.composer_menu {
+            crate::composer_clipboard::configure_native_menu(focused && self.composer_menu && !self.read_only);
+        }
+        let menu_open = self.edit_menu_open && focused && self.composer_menu && !self.read_only;
         let input = cx.entity().downgrade();
         div()
             .id(("text-input", cx.entity_id()))
@@ -844,6 +951,7 @@ impl Render for TextInput {
                 cx.listener(|this, _, _, _| this.selection_anchor = None),
             )
             .w_full()
+            .flex().flex_col()
             .when(!self.bare, |d| {
                 d.px(px(16.))
                     .py(px(11.))
@@ -863,6 +971,7 @@ impl Render for TextInput {
             .line_height(crate::system::fs(LINE_HEIGHT))
             .text_color(theme.text)
             .overflow_hidden()
+            .when(menu_open, |d| d.child(self.render_edit_menu(&theme, cx)))
             .child(TextElement { input: cx.entity() })
     }
 }
@@ -1055,6 +1164,7 @@ mod ios_keyboard_tests {
                 events.set(match event {
                     TextInputEvent::Changed => (changed + 1, submitted),
                     TextInputEvent::Submit => (changed, submitted + 1),
+                    TextInputEvent::PastedImage(_) => (changed, submitted),
                 });
             })
             .detach();

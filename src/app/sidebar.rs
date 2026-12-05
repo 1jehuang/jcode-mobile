@@ -24,6 +24,11 @@ const TAB_ROW_MIN: f32 = 32.;
 const GROUP_ROW_MIN: f32 = 28.;
 /// Drag-to-close travel (share of drawer width) that commits the close.
 const CLOSE_SHARE: f32 = 0.3;
+/// Share of the screen, from the left edge, where a rightward pan pulls the
+/// drawer open. Pans starting in the remaining 70% page between tabs.
+pub(super) const PULL_ZONE_SHARE: f32 = 0.3;
+/// Pull-to-open travel (share of drawer width) that commits the open.
+const OPEN_SHARE: f32 = 0.25;
 
 #[derive(Default)]
 pub(super) enum DirectorySelection {
@@ -45,15 +50,105 @@ impl DirectorySelection {
 
 impl MobileApp {
     pub(super) fn open_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+        self.show_drawer(cx);
+    }
+
+    fn show_drawer(&mut self, cx: &mut Context<Self>) {
         if !self.drawer_open {
             crate::haptics::play(crate::haptics::Haptic::Light);
         }
-        window.blur(cx);
         self.drawer_open = true;
         self.drawer_last = std::time::Instant::now();
         self.send(|id| Request::ListSessions { id });
         self.refresh_synced_sessions(cx);
         cx.notify();
+    }
+
+    fn drawer_width(&self) -> f32 {
+        let screen = self.screen_span().map_or_else(|| self.content_width(), |(_, w)| w);
+        (screen * WIDTH_SHARE).min(MAX_WIDTH).max(1.)
+    }
+
+    /// Whether a rightward pan at window `at` belongs to the drawer: phone
+    /// layout, drawer closed, and the pan began in the left zone.
+    pub(super) fn pull_opens_drawer(&self, at: gpui::Point<gpui::Pixels>) -> bool {
+        let (left, width) = self.screen_span().unwrap_or((0., self.content_width()));
+        let docked = width >= super::ios_system::WIDE_MIN && self.account.is_some();
+        let origin = f32::from(self.pan_origin.unwrap_or(at).x);
+        self.screen == Screen::Chat
+            && !docked
+            && !self.drawer_open
+            && in_pull_zone(origin - left, width)
+    }
+
+    pub(super) fn begin_drawer_pull(&mut self, travel: f32, ended: bool, cx: &mut Context<Self>) {
+        self.drawer_pull = Some(travel.clamp(0., self.drawer_width()));
+        self.drawer_pull_last = Some(std::time::Instant::now());
+        self.drawer_last = std::time::Instant::now();
+        if ended {
+            self.end_drawer_pull(cx);
+        }
+        cx.notify();
+    }
+
+    /// Finger-follow for a pull-to-open that `panel_wheel` handed over.
+    pub(super) fn drawer_pull_wheel(&mut self, ev: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+        let Some(pull) = self.drawer_pull else { return };
+        if ev.touch_phase == gpui::TouchPhase::Cancelled {
+            self.cancel_drawer_pull(cx);
+            return;
+        }
+        let ended = ev.touch_phase == gpui::TouchPhase::Ended;
+        // Momentum after the lift never moves the drawer: the release decided.
+        if ended || !self.swipe.coasting() {
+            let dx = f32::from(ev.delta.pixel_delta(px(20.)).x);
+            self.drawer_pull = Some((pull + dx).clamp(0., self.drawer_width()));
+            self.drawer_pull_last = Some(std::time::Instant::now());
+        }
+        if ended {
+            self.end_drawer_pull(cx);
+        }
+        cx.notify();
+    }
+
+    /// Release of a pull-to-open: past the threshold opens, else slides back.
+    pub(super) fn end_drawer_pull(&mut self, cx: &mut Context<Self>) {
+        let Some(pull) = self.drawer_pull.take() else { return };
+        self.drawer_pull_last = None;
+        self.pan_origin = None;
+        let width = self.drawer_width();
+        // Continue the slide from where the finger left it.
+        self.drawer_t = (self.drawer_t + pull / width).clamp(0., 1.);
+        self.drawer_last = std::time::Instant::now();
+        if should_open_drawer(pull, width) {
+            // No window here: drop keyboard focus on the next frame instead.
+            self.blur_on_render = true;
+            self.show_drawer(cx);
+        }
+        cx.notify();
+    }
+
+    /// Abandon a pull without opening. The drawer eases back from where it was.
+    pub(super) fn cancel_drawer_pull(&mut self, cx: &mut Context<Self>) {
+        let Some(pull) = self.drawer_pull.take() else { return };
+        self.drawer_pull_last = None;
+        self.pan_origin = None;
+        self.drawer_t = (self.drawer_t + pull / self.drawer_width()).clamp(0., 1.);
+        self.drawer_last = std::time::Instant::now();
+        cx.notify();
+    }
+
+    /// Trackpads without touch phases: a pause ends the pull.
+    pub(super) fn settle_idle_drawer_pull(&mut self, now: std::time::Instant, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawer_pull.is_none() || self.swipe.finger_down() {
+            return;
+        }
+        if self.drawer_pull_last.is_some_and(|e| now.duration_since(e) > crate::swipe::IDLE_END) {
+            self.end_drawer_pull(cx);
+        } else {
+            window.request_animation_frame();
+        }
     }
 
     pub(super) fn close_drawer(&mut self, cx: &mut Context<Self>) {
@@ -112,7 +207,7 @@ impl MobileApp {
     /// The drawer and its scrim, laid over `content`. Nothing when fully closed.
     pub(super) fn render_drawer(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.drawer_progress(window);
-        if p <= 0. {
+        if p <= 0. && self.drawer_pull.is_none_or(|pull| pull <= 0.) {
             return None;
         }
         let screen_w = self.device.map_or_else(|| f32::from(window.viewport_size().width), |(w, _)| w);
@@ -128,7 +223,8 @@ impl MobileApp {
             }
         }
         let drag = self.drawer_drag.clamp(-width, 0.);
-        let p = (p + drag / width).clamp(0., 1.);
+        let pull = self.drawer_pull.unwrap_or(0.).clamp(0., width);
+        let p = (p + (drag + pull) / width).clamp(0., 1.);
         let x = -width * (1. - p);
         let scrim = div()
             .id("drawer-scrim")
@@ -136,7 +232,13 @@ impl MobileApp {
             .absolute()
             .inset_0()
             .bg(gpui::black().opacity(0.45 * p))
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                cx.stop_propagation();
+                // The pull that revealed this scrim keeps following the finger.
+                if this.drawer_pull.is_some() {
+                    this.panel_wheel(ev, cx);
+                }
+            }))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -165,6 +267,12 @@ impl MobileApp {
                 // Consume every remaining wheel event, including at list edges and
                 // over fixed controls, so the transcript beneath cannot handle it.
                 cx.stop_propagation();
+                // An opening pull slides the drawer under the finger. It still
+                // belongs to that pull, not to drag-to-close.
+                if this.drawer_pull.is_some() {
+                    this.panel_wheel(ev, cx);
+                    return;
+                }
                 match ev.touch_phase {
                     gpui::TouchPhase::Started => {
                         this.drawer_phased = true;
@@ -762,6 +870,15 @@ fn activity_ms(s: &SessionInfo) -> u64 {
 
 fn should_close_drawer(drag: f32, width: f32) -> bool {
     drag < -width * CLOSE_SHARE
+}
+
+fn should_open_drawer(pull: f32, width: f32) -> bool {
+    pull >= width * OPEN_SHARE
+}
+
+/// `x` is measured from the screen's left edge.
+pub(super) fn in_pull_zone(x: f32, width: f32) -> bool {
+    width > 0. && x >= 0. && x < width * PULL_ZONE_SHARE
 }
 
 fn matches_query(s: &SessionInfo, q: &str) -> bool {
