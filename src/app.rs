@@ -2783,7 +2783,9 @@ impl MobileApp {
                             .when(ready && has_text, |d| d.on_click(cx.listener(|this, _, _, cx| this.send_draft(cx))))
                     }),
             )
-            .when(local, |d| d.child(label(
+            // With the keyboard up, nothing sits under the input line: the
+            // model, effort, provider and directory return when it closes.
+            .when(local && !self.keyboard_up, |d| d.child(label(
                 if moving_to_cloud {
                     "Moving session to cloud…"
                 } else if cloud_failover {
@@ -2801,7 +2803,7 @@ impl MobileApp {
                 outline_button("local-delivery-checked", "I checked the computer. Allow another message", true, t)
                     .on_click(cx.listener(|this, _, _, cx| this.acknowledge_local_delivery(cx)))
             ))
-            .when(!local, |d| d.child(
+            .when(!local && !self.keyboard_up, |d| d.child(
                 div()
                     .id("chat-metadata")
                     .debug_selector(move || if preview { "preview-chat-metadata" } else { "chat-metadata" }.into())
