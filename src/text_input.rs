@@ -829,10 +829,15 @@ impl Element for TextElement {
     ) {
         if !cfg!(target_os = "ios") && self.input.read(cx).composer_menu {
             let input = self.input.clone();
+            let padding = px(if input.read(cx).bare { 10. } else { 11. });
+            let press_bounds = Bounds::new(
+                bounds.origin - point(px(0.), padding),
+                size(bounds.size.width, bounds.size.height + padding * 2.),
+            );
             window.on_mouse_event(move |event: &gpui::LongPressEvent, phase, window, cx| {
                 if phase == gpui::DispatchPhase::Bubble
                     && event.phase == gpui::TouchPhase::Started
-                    && bounds.contains(&event.start_position)
+                    && press_bounds.contains(&event.start_position)
                 {
                     input.update(cx, |input, cx| {
                         input.edit_menu_open = true;

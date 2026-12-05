@@ -81,7 +81,9 @@ fn composer_paste_menu_long_press_opens_same_two_items_even_with_empty_clipboard
     let (_, cx) = mount(cx);
     tap(cx, "composer-input");
     crate::app::navigation_coverage::draw(cx);
-    let position = cx.debug_bounds("composer-input").unwrap().center();
+    let bounds = cx.debug_bounds("composer-input").unwrap();
+    // The touch target includes the input's padding, not just painted glyphs.
+    let position = gpui::point(bounds.center().x, bounds.origin.y + px(2.));
     cx.simulate_event(gpui::LongPressEvent {
         phase: gpui::TouchPhase::Started, start_position: position, position,
     });
