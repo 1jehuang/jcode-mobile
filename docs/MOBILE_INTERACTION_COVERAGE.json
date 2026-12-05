@@ -7,7 +7,7 @@
       "controls": {"debug_selector:dynamic:id": 1, "debug_selector:literal:composer-edit-menu": 1, "id:dynamic:id": 1, "id:literal:composer-edit-menu": 1},
       "coverage_scope": "partial",
       "coverage": [
-        {"kind": "hit_tested", "tests": ["src/app/attachment_tests.rs::composer_paste_menu_inserts_clipboard_text_at_caret_and_selects_all", "src/app/attachment_tests.rs::composer_paste_menu_attaches_bounded_clipboard_image_and_enforces_four_photo_cap", "src/app/attachment_tests.rs::composer_paste_menu_long_press_opens_same_two_items_even_with_empty_clipboard"], "note": "Linux GPUI touch-emulated double tap opens the rendered two-item toolbar. Tests assert its exact production item list and both hit regions, tap Paste with clipboard text and images, check Unicode caret insertion and Select All, and enforce four bounded draft photos. This does not execute UIKit."}
+        {"kind": "hit_tested", "tests": ["src/app/attachment_tests.rs::composer_paste_menu_inserts_clipboard_text_at_caret_and_selects_all", "src/app/attachment_tests.rs::composer_paste_menu_attaches_bounded_clipboard_image_and_enforces_four_photo_cap", "src/app/attachment_tests.rs::composer_paste_menu_long_press_opens_same_two_items_even_with_empty_clipboard"], "note": "Linux GPUI receives a double-tap-count pointer event at the settled composer bounds and opens the rendered two-item toolbar. Tests assert its exact production item list and both hit regions, touch-tap Paste with clipboard text and images, check Unicode caret insertion and Select All, and enforce four bounded draft photos. Portable tap timing and UIKit recognition are not proven by this fixture."}
       ]
     },
     {

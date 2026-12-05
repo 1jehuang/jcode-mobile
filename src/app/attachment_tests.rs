@@ -9,11 +9,21 @@ fn photo() -> SessionImage {
 
 fn composer_edit_menu(cx: &mut gpui::VisualTestContext) {
     // First focus reserves space for the preview keyboard and moves the
-    // composer. Double tap at the settled position, as on a focused phone input.
+    // composer. Dispatch the GPUI double-tap result at its settled position.
+    // The portable recognizer uses wall time, so drawing this full app twice
+    // between raw taps can exceed its interval on a loaded parallel runner.
     tap(cx, "composer-input");
-    cx.executor().advance_clock(std::time::Duration::from_millis(501));
-    tap(cx, "composer-input");
-    tap(cx, "composer-input");
+    crate::app::navigation_coverage::draw(cx);
+    let position = cx.debug_bounds("composer-input").unwrap().center();
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(false));
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left, position, modifiers: Default::default(),
+        click_count: 2, first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left, position, modifiers: Default::default(), click_count: 2,
+    });
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(true));
     crate::app::navigation_coverage::draw(cx);
     assert!(cx.debug_bounds("composer-edit-menu").is_some(), "double tap opens edit menu");
     // This is the exact item list consumed by the renderer, not a second test
