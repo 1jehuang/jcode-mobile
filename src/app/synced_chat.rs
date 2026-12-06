@@ -570,7 +570,9 @@ impl MobileApp {
             return;
         }
         #[cfg(any(test, all(target_os = "android", debug_assertions)))]
-        { self.debug_share_probe.submitted_count += 1; }
+        {
+            self.debug_share_probe.submitted_count += 1;
+        }
         chat.submitting = true;
         chat.submission_closed = false;
         chat.submitted_images = images.clone();
@@ -631,7 +633,11 @@ impl MobileApp {
                     }
                     self.feel_sent();
                     self.follow = true;
-                } else if let Some(p) = self.parked.iter_mut().find(|p| p.id == tab && !submission_closed) {
+                } else if let Some(p) = self
+                    .parked
+                    .iter_mut()
+                    .find(|p| p.id == tab && !submission_closed)
+                {
                     if p.preview_composer.read(cx).text().trim() == submitted {
                         p.draft = Default::default();
                         p.preview_composer

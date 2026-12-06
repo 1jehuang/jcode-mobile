@@ -133,7 +133,9 @@ pub(super) fn key_visible(
     (if prompt == 0 { 1 } else { prompt.ilog10() + 1 }).hash(&mut hash);
     let activity = crate::transcript_notice::for_entry(entry).is_some();
     if activity {
-        expanded.contains(&crate::transcript_notice::expansion_key(entry.id)).hash(&mut hash);
+        expanded
+            .contains(&crate::transcript_notice::expansion_key(entry.id))
+            .hash(&mut hash);
     }
     if entry.role == Role::Assistant {
         for call in &entry.tool_calls {
@@ -177,7 +179,8 @@ pub(super) fn key_visible(
         density: 1f32.to_bits(),
         // Limit cross-identity reuse to settled prose. Other row types can
         // depend on identity-specific expansion or asynchronous resources.
-        shareable: !activity && matches!(entry.role, Role::User | Role::Assistant)
+        shareable: !activity
+            && matches!(entry.role, Role::User | Role::Assistant)
             && entry.tool_calls.is_empty()
             && entry.reasoning.is_empty()
             && !entry.is_streaming,
@@ -519,14 +522,24 @@ mod tests {
         expanded.insert(crate::transcript_notice::expansion_key(entry.id));
         let open = key(0, &entry, 0, &expanded, 292.);
         assert_ne!(collapsed, open);
-        assert_eq!(heights.get(open), None, "expanded activity requires fresh measurement");
+        assert_eq!(
+            heights.get(open),
+            None,
+            "expanded activity requires fresh measurement"
+        );
         heights.record(open, px(200.));
         entry.id += 1;
-        assert_eq!(heights.get(key(0, &entry, 0, &expanded, 292.)), None,
-            "identical notices must not reuse another row's disclosure geometry");
+        assert_eq!(
+            heights.get(key(0, &entry, 0, &expanded, 292.)),
+            None,
+            "identical notices must not reuse another row's disclosure geometry"
+        );
         entry.id -= 1;
-        assert_eq!(heights.get(collapsed), None,
-            "collapsing after expansion requires fresh measurement");
+        assert_eq!(
+            heights.get(collapsed),
+            None,
+            "collapsing after expansion requires fresh measurement"
+        );
     }
 
     #[test]

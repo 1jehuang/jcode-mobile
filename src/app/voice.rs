@@ -91,7 +91,11 @@ impl VoiceState {
     }
 
     #[cfg(test)]
-    pub(super) fn seed_live_preview_for_test(&mut self, original: crate::text_input::InputDraft, text: &str) {
+    pub(super) fn seed_live_preview_for_test(
+        &mut self,
+        original: crate::text_input::InputDraft,
+        text: &str,
+    ) {
         self.live = LiveDictation {
             original: Some(original),
             base: String::new(),
@@ -225,7 +229,12 @@ impl MobileApp {
             cx.notify();
             return;
         }
-        if cfg!(any(target_os = "ios", target_os = "android", target_os = "linux")) && self.scene_allows_voice() {
+        if cfg!(any(
+            target_os = "ios",
+            target_os = "android",
+            target_os = "linux"
+        )) && self.scene_allows_voice()
+        {
             self.begin_voice(true, cx);
         }
     }
@@ -313,7 +322,9 @@ impl MobileApp {
     fn send_voice_text(&mut self, text: &str) -> bool {
         // Local chat uses the command queue, not the SSH protocol. Keep voice
         // auto-send results as drafts for explicit composer submission.
-        if self.is_local_chat() { return false; }
+        if self.is_local_chat() {
+            return false;
+        }
         if self.session.phase != ConnectionPhase::Connected || self.session.session_id.is_none() {
             return false;
         }
@@ -380,13 +391,25 @@ impl MobileApp {
     }
 
     /// Deliver finished segments strictly in the order they were spoken.
-    fn voice_segment_done(&mut self, id: u64, result: Result<String, String>, cx: &mut Context<Self>) {
+    fn voice_segment_done(
+        &mut self,
+        id: u64,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(segment) = self.voice.segments.iter_mut().find(|s| s.id == id) else {
             return;
         };
         segment.result = Some(result);
-        while self.voice.segments.front().is_some_and(|s| s.result.is_some()) {
-            let Some(segment) = self.voice.segments.pop_front() else { break };
+        while self
+            .voice
+            .segments
+            .front()
+            .is_some_and(|s| s.result.is_some())
+        {
+            let Some(segment) = self.voice.segments.pop_front() else {
+                break;
+            };
             if segment.tab == self.active_tab {
                 self.deliver_voice_segment(segment, cx);
             }
@@ -398,15 +421,17 @@ impl MobileApp {
     fn deliver_voice_segment(&mut self, segment: Segment, cx: &mut Context<Self>) {
         let append = |this: &mut Self, text: &str, cx: &mut Context<Self>| {
             let draft = jcode_mobile_core::voice::append(this.composer.read(cx).text(), text);
-            this.composer.update(cx, |input, cx| input.set_text(draft, cx));
+            this.composer
+                .update(cx, |input, cx| input.set_text(draft, cx));
         };
         match segment.result {
             Some(Ok(text)) if !text.trim().is_empty() => {
                 // Same as a single pulled message: auto-send wins when connected.
                 if !self.send_voice_text(&text) {
                     append(self, text.trim(), cx);
-                    self.voice.error =
-                        Some("Connection changed. Voice text saved to your draft, not sent.".into());
+                    self.voice.error = Some(
+                        "Connection changed. Voice text saved to your draft, not sent.".into(),
+                    );
                 }
             }
             result => {
@@ -429,7 +454,9 @@ impl MobileApp {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         for segment in self.voice.segments.drain(..) {
-            segment.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            segment
+                .cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         self.restore_voice_draft(cx);
         self.voice.live = LiveDictation::default();

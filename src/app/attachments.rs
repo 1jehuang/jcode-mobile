@@ -6,19 +6,19 @@
 //!
 //! Thumbnails are decoded off the main thread into small bitmaps. Rows keep a
 //! fixed size while one is loading, so decoding never moves the transcript.
+use crate::ink_border::InkBorder;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
-use gpui::{AnyElement, Context, RenderImage, prelude::*, div, px};
+use gpui::{AnyElement, Context, RenderImage, div, prelude::*, px};
 use jcode_mobile_core::{LocalIntent, Request, SessionImage};
 
 use super::a11y::A11yExt as _;
 use super::{MobileApp, outline_button};
 use crate::haptics::{self, Haptic};
-use crate::ink_border::InkBorder;
 use crate::media::{self, Event, Source};
 use crate::theme::Theme;
 
@@ -56,7 +56,9 @@ struct Thumbs(Rc<RefCell<HashMap<u64, Thumb>>>);
 
 /// A small BGRA bitmap for `bytes`, or `None` when they are not an image.
 pub(super) fn thumbnail(bytes: &[u8], max: u32) -> Option<RenderImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(128 * 1024 * 1024);
     limits.max_image_width = Some(8192);
@@ -81,7 +83,11 @@ pub(super) fn thumbnail(bytes: &[u8], max: u32) -> Option<RenderImage> {
 /// The text sent for a photo with no caption. The server drops an empty
 /// prompt from history, which would also drop its photos.
 pub(super) fn caption(count: usize) -> String {
-    if count == 1 { "Photo attached.".into() } else { format!("{count} photos attached.") }
+    if count == 1 {
+        "Photo attached.".into()
+    } else {
+        format!("{count} photos attached.")
+    }
 }
 
 impl MobileApp {
@@ -89,7 +95,10 @@ impl MobileApp {
         let mut rx = media::install();
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
-                if this.update(cx, |this, cx| this.on_media(event, cx)).is_err() {
+                if this
+                    .update(cx, |this, cx| this.on_media(event, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -100,11 +109,19 @@ impl MobileApp {
     pub(super) fn on_media(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             #[cfg(target_os = "ios")]
-            Event::ComposerPaste => { self.composer.update(cx, |input, cx| input.paste_clipboard(cx)); }
+            Event::ComposerPaste => {
+                self.composer
+                    .update(cx, |input, cx| input.paste_clipboard(cx));
+            }
             #[cfg(target_os = "ios")]
-            Event::ComposerSelectAll => { self.composer.update(cx, |input, cx| input.select_all_text(cx)); }
+            Event::ComposerSelectAll => {
+                self.composer
+                    .update(cx, |input, cx| input.select_all_text(cx));
+            }
             Event::Image(image) => {
-                let Some(tab) = self.attach.target else { return };
+                let Some(tab) = self.attach.target else {
+                    return;
+                };
                 self.add_photo_to_tab(tab, image);
             }
             Event::Done | Event::Cancelled => {
@@ -124,7 +141,10 @@ impl MobileApp {
         let pending = if tab == self.active_tab {
             Some(&mut self.attach.pending)
         } else {
-            self.parked.iter_mut().find(|p| p.id == tab).map(|p| &mut p.attachments)
+            self.parked
+                .iter_mut()
+                .find(|p| p.id == tab)
+                .map(|p| &mut p.attachments)
         };
         if let Some(pending) = pending
             && pending.len() < MAX_ATTACHMENTS
@@ -222,7 +242,11 @@ impl MobileApp {
     /// Slot the native viewfinder is laid over. The transcript and composer
     /// keep the rest of the screen. `show` is false while an overlay covers
     /// the chat, since the native view would otherwise float above it.
-    pub(super) fn render_camera_pane(&self, show: bool, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn render_camera_pane(
+        &self,
+        show: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         if !self.attach.camera {
             return None;
         }
@@ -308,7 +332,9 @@ impl MobileApp {
     /// Adds the prompt locally and sends it, queued when a turn is running.
     pub(super) fn send_prompt(&mut self, text: String, images: Vec<SessionImage>) {
         #[cfg(any(test, all(target_os = "android", debug_assertions)))]
-        { self.debug_share_probe.submitted_count += 1; }
+        {
+            self.debug_share_probe.submitted_count += 1;
+        }
         let queued = self.session.is_processing;
         self.session.apply_intent(if queued {
             LocalIntent::UserQueuedInterrupt(text.clone())
@@ -319,9 +345,22 @@ impl MobileApp {
         self.sync_turn_keepalive();
         match (queued, images.is_empty()) {
             (false, true) => self.send(|id| Request::Message { id, content: text }),
-            (false, false) => self.send(|id| Request::MessageWithImages { id, content: text, images }),
-            (true, true) => self.send(|id| Request::SoftInterrupt { id, content: text, urgent: false }),
-            (true, false) => self.send(|id| Request::SoftInterruptWithImages { id, content: text, images, urgent: false }),
+            (false, false) => self.send(|id| Request::MessageWithImages {
+                id,
+                content: text,
+                images,
+            }),
+            (true, true) => self.send(|id| Request::SoftInterrupt {
+                id,
+                content: text,
+                urgent: false,
+            }),
+            (true, false) => self.send(|id| Request::SoftInterruptWithImages {
+                id,
+                content: text,
+                images,
+                urgent: false,
+            }),
         }
     }
 
@@ -343,7 +382,10 @@ impl MobileApp {
         let (id, bytes, thumbs) = (image.id, image.bytes.clone(), self.attach.thumbs.clone());
         let decode = cx.background_spawn(async move { thumbnail(&bytes, THUMB_PX) });
         cx.spawn(async move |this, cx| {
-            let decoded = decode.await.map(|image| Thumb::Ready(Arc::new(image))).unwrap_or(Thumb::Unavailable);
+            let decoded = decode
+                .await
+                .map(|image| Thumb::Ready(Arc::new(image)))
+                .unwrap_or(Thumb::Unavailable);
             thumbs.0.borrow_mut().insert(id, decoded);
             let _ = this.update(cx, |_, cx| cx.notify());
         })
@@ -351,7 +393,13 @@ impl MobileApp {
         Thumb::Loading
     }
 
-    fn photo(&self, image: &SessionImage, side: f32, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn photo(
+        &self,
+        image: &SessionImage,
+        side: f32,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match self.thumb(image, cx) {
             Thumb::Ready(data) => gpui::img(gpui::ImageSource::Render(data))
                 .size(px(side))
@@ -368,10 +416,20 @@ impl MobileApp {
                     (_, false) => "Loading image…",
                 };
                 div()
-                    .debug_selector({ let id = image.id; move || format!("image-placeholder-{id}") })
-                    .size(px(side)).flex_none().rounded(px(8.)).ink_border(8., t.text_muted)
-                    .flex().items_center().justify_center().p(px(if compact { 2. } else { 6. }))
-                    .text_size(crate::system::fs(if compact { 14. } else { 11. })).text_color(t.text_muted)
+                    .debug_selector({
+                        let id = image.id;
+                        move || format!("image-placeholder-{id}")
+                    })
+                    .size(px(side))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .ink_border(8., t.text_muted)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(if compact { 2. } else { 6. }))
+                    .text_size(crate::system::fs(if compact { 14. } else { 11. }))
+                    .text_color(t.text_muted)
                     .child(text)
                     .into_any_element()
             }
@@ -379,29 +437,60 @@ impl MobileApp {
     }
 
     /// The photos of a sent prompt, shown above its text.
-    pub(super) fn render_prompt_photos(&self, images: &[SessionImage], t: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_prompt_photos(
+        &self,
+        images: &[SessionImage],
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         if images.is_empty() {
             return None;
         }
-        Some(div().flex().flex_wrap().gap(px(4.)).pt(px(4.)).children(
-            images.iter().map(|image| self.photo(image, PROMPT_PHOTO, t, cx)).collect::<Vec<_>>(),
-        ))
+        Some(
+            div().flex().flex_wrap().gap(px(4.)).pt(px(4.)).children(
+                images
+                    .iter()
+                    .map(|image| self.photo(image, PROMPT_PHOTO, t, cx))
+                    .collect::<Vec<_>>(),
+            ),
+        )
     }
 
     /// Generated and tool-result images, with a readable inline preview.
-    pub(super) fn render_assistant_photos(&self, images: &[SessionImage], t: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_assistant_photos(
+        &self,
+        images: &[SessionImage],
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         if images.is_empty() {
             return None;
         }
         let first = images[0].id;
-        Some(div().debug_selector(move || format!("assistant-image-{first}"))
-            .flex().flex_wrap().gap(px(6.)).pt(px(4.)).children(
-            images.iter().map(|image| self.photo(image, 240., t, cx)).collect::<Vec<_>>(),
-        ))
+        Some(
+            div()
+                .debug_selector(move || format!("assistant-image-{first}"))
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .pt(px(4.))
+                .children(
+                    images
+                        .iter()
+                        .map(|image| self.photo(image, 240., t, cx))
+                        .collect::<Vec<_>>(),
+                ),
+        )
     }
 
     /// Rows above the composer field: the source choice and the draft's photos.
-    pub(super) fn render_attachment_tray(&self, pending: &[SessionImage], preview: bool, t: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_attachment_tray(
+        &self,
+        pending: &[SessionImage],
+        preview: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let menu = self.attach.menu && !preview;
         let attaching = !preview && self.attach.target == Some(self.active_tab);
         if !menu && !attaching && pending.is_empty() {
@@ -409,35 +498,44 @@ impl MobileApp {
         }
         let mut tray = div().flex().flex_col().gap(px(8.)).px(px(4.));
         if !pending.is_empty() || attaching {
-            let mut chips = pending.iter().enumerate().map(|(i, image)| {
-                div()
-                    .id(("attachment", i))
-                    .debug_selector(move || format!("{}attachment-{i}", if preview { "preview-" } else { "" }))
-                    .relative()
-                    .flex_none()
-                    .child(self.photo(image, DRAFT_PHOTO, t, cx))
-                    .child(
+            let mut chips =
+                pending
+                    .iter()
+                    .enumerate()
+                    .map(|(i, image)| {
                         div()
-                            .absolute()
-                            .top(px(2.))
-                            .right(px(2.))
-                            .size(px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .child(crate::ink_border::ink_frame(999., t.text_muted))
-                            .text_color(t.text_strong)
-                            .text_size(crate::system::fs(11.))
-                            .child("×"),
-                    )
-                    .when(!preview, |d| {
-                        d.cursor_pointer()
-                            .a11y_button(format!("Remove photo {}", i + 1))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(i, cx)))
+                            .id(("attachment", i))
+                            .debug_selector(move || {
+                                format!("{}attachment-{i}", if preview { "preview-" } else { "" })
+                            })
+                            .relative()
+                            .flex_none()
+                            .child(self.photo(image, DRAFT_PHOTO, t, cx))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(2.))
+                                    .right(px(2.))
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .child(crate::ink_border::ink_frame(999., t.text_muted))
+                                    .text_color(t.text_strong)
+                                    .text_size(crate::system::fs(11.))
+                                    .child("×"),
+                            )
+                            .when(!preview, |d| {
+                                d.cursor_pointer()
+                                    .a11y_button(format!("Remove photo {}", i + 1))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_attachment(i, cx)
+                                    }))
+                            })
+                            .into_any_element()
                     })
-                    .into_any_element()
-            }).collect::<Vec<_>>();
+                    .collect::<Vec<_>>();
             if attaching {
                 chips.push(
                     div()
@@ -462,10 +560,16 @@ impl MobileApp {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(outline_button("attach-camera", "Take Photo", true, t)
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_photo(Source::Camera, cx))))
-                    .child(outline_button("attach-library", "Photo Library", true, t)
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_photo(Source::Library, cx)))),
+                    .child(
+                        outline_button("attach-camera", "Take Photo", true, t).on_click(
+                            cx.listener(|this, _, _, cx| this.pick_photo(Source::Camera, cx)),
+                        ),
+                    )
+                    .child(
+                        outline_button("attach-library", "Photo Library", true, t).on_click(
+                            cx.listener(|this, _, _, cx| this.pick_photo(Source::Library, cx)),
+                        ),
+                    ),
             );
         }
         Some(tray)

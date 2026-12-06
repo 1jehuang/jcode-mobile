@@ -11,9 +11,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Bounds, Context, DispatchPhase, Entity, LongPressEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent, TouchDragEvent, TouchPhase, Window,
-    canvas, div, prelude::*, px,
+    AnyElement, Bounds, Context, DispatchPhase, Entity, LongPressEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent, TouchDragEvent,
+    TouchPhase, Window, canvas, div, prelude::*, px,
 };
 use jcode_mobile_core::{ConnectionPhase, Request};
 
@@ -82,8 +82,16 @@ fn f(p: Pixels) -> f32 {
 }
 
 /// Invisible absolute layer that records its bounds each frame.
-fn recorder(rec: Rc<RefCell<Recorded>>, put: fn(&mut Recorded, Bounds<Pixels>)) -> impl IntoElement {
-    canvas(move |b, _, _| put(&mut rec.borrow_mut(), b), |_, _, _, _| {}).absolute().inset_0()
+fn recorder(
+    rec: Rc<RefCell<Recorded>>,
+    put: fn(&mut Recorded, Bounds<Pixels>),
+) -> impl IntoElement {
+    canvas(
+        move |b, _, _| put(&mut rec.borrow_mut(), b),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 impl MobileApp {
@@ -125,7 +133,11 @@ impl MobileApp {
         true
     }
 
-    fn apply_voice_gesture(&mut self, actions: Vec<crate::voice_gesture::Action>, cx: &mut Context<Self>) {
+    fn apply_voice_gesture(
+        &mut self,
+        actions: Vec<crate::voice_gesture::Action>,
+        cx: &mut Context<Self>,
+    ) {
         use crate::voice_gesture::Action as VoiceAction;
         for action in actions {
             match action {
@@ -149,7 +161,11 @@ impl MobileApp {
 
     fn voice_distance_to_bottom(&self) -> f32 {
         let logical = f(self.transcript_scroll.max_offset().y + self.transcript_scroll.offset().y);
-        let painted = if self.follow { f(self.stream_motion.shift()) } else { 0. };
+        let painted = if self.follow {
+            f(self.stream_motion.shift())
+        } else {
+            0.
+        };
         (logical + painted).max(0.)
     }
 
@@ -171,7 +187,11 @@ impl MobileApp {
 
     /// Left edge and width of the screen in window coordinates, once laid out.
     pub(super) fn screen_span(&self) -> Option<(f32, f32)> {
-        self.feel.rec.borrow().screen.map(|b| (f(b.origin.x), f(b.size.width)))
+        self.feel
+            .rec
+            .borrow()
+            .screen
+            .map(|b| (f(b.origin.x), f(b.size.width)))
     }
 
     /// A pan that began on the composer's input line, with the chat in front.
@@ -180,19 +200,28 @@ impl MobileApp {
         self.account.is_some()
             && self.scene().menus
             && !self.feel.voice_gesture.active()
-            && self.feel.rec.borrow().composer.is_some_and(|b| b.contains(&start))
+            && self
+                .feel
+                .rec
+                .borrow()
+                .composer
+                .is_some_and(|b| b.contains(&start))
     }
 
     fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
         let delta = event.delta.pixel_delta(px(20.));
-        cfg!(any(target_os = "ios", target_os = "android", target_os = "linux"))
-            && self.scene_allows_voice()
+        cfg!(any(
+            target_os = "ios",
+            target_os = "android",
+            target_os = "linux"
+        )) && self.scene_allows_voice()
             && self.scene().menus
             && !matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
             && !self.feel.voice_pan_ended
             && self.feel.g.refreshing.is_none()
             && self.voice_pan_on_composer(event)
-            && delta.y < px(0.) && delta.y.abs() >= delta.x.abs()
+            && delta.y < px(0.)
+            && delta.y.abs() >= delta.x.abs()
             && self.voice_distance_to_bottom() < -f(delta.y) + 0.5
     }
 
@@ -221,16 +250,24 @@ impl MobileApp {
         }
         let delta = event.delta.pixel_delta(px(20.));
         let now = Instant::now();
-        let dt = self.feel.voice_wheel_at.map_or(0., |at| now.duration_since(at).as_secs_f32());
+        let dt = self
+            .feel
+            .voice_wheel_at
+            .map_or(0., |at| now.duration_since(at).as_secs_f32());
         let mut dy = f(delta.y);
         if !tracking {
-            if !self.voice_wheel_eligible(event) { return false; }
+            if !self.voice_wheel_eligible(event) {
+                return false;
+            }
             let remaining = self.voice_distance_to_bottom();
             if remaining > 0. {
                 // The same event reaches the latest text and uncovers the mic.
                 // Only the excess is voice travel, never the ordinary scroll.
                 let offset = self.transcript_scroll.offset();
-                self.transcript_scroll.set_offset(gpui::point(offset.x, -self.transcript_scroll.max_offset().y));
+                self.transcript_scroll.set_offset(gpui::point(
+                    offset.x,
+                    -self.transcript_scroll.max_offset().y,
+                ));
                 dy = (dy + remaining).min(0.);
             }
             self.stream_motion.reset();
@@ -239,16 +276,26 @@ impl MobileApp {
             // Keep a settling displacement when the finger grabs it again.
             self.feel.voice_gesture.dismiss();
         }
-        if !tracking || ended { self.feel.voice_frame_at = Some(now); }
+        if !tracking || ended {
+            self.feel.voice_frame_at = Some(now);
+        }
         self.feel.voice_wheel_at = if ended { None } else { Some(now) };
         let actions = self.feel.voice_gesture.feed_timed(dy, ended, dt);
         self.apply_voice_gesture(actions, cx);
         true
     }
 
-    pub(super) fn focused_rename_input(&self, window: &Window, cx: &gpui::App) -> Option<Entity<TextInput>> {
-        self.feel.rename.as_ref().map(|(_, input)| input)
-            .filter(|input| input.read(cx).is_focused(window)).cloned()
+    pub(super) fn focused_rename_input(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<Entity<TextInput>> {
+        self.feel
+            .rename
+            .as_ref()
+            .map(|(_, input)| input)
+            .filter(|input| input.read(cx).is_focused(window))
+            .cloned()
     }
 
     fn scene(&self) -> Scene {
@@ -299,7 +346,9 @@ impl MobileApp {
             .iter()
             .filter(|(t, b)| match t {
                 // Messages scrolled under the header are not pressable.
-                Target::Message(_) => clip.is_some_and(|c| c.contains(&b.center()) || c.intersects(b)),
+                Target::Message(_) => {
+                    clip.is_some_and(|c| c.contains(&b.center()) || c.intersects(b))
+                }
                 Target::Tab(_) => true,
             })
             .map(|(t, b)| {
@@ -321,19 +370,32 @@ impl MobileApp {
     /// Wrap one transcript entry so long press / right click finds it.
     pub(super) fn feel_hit(&self, target: Target, el: AnyElement) -> AnyElement {
         let rec = self.feel.rec.clone();
-        let pressed = matches!(&self.feel.menu, Some(m) if Target::Message(m.entry) == target && !m.closing);
+        let pressed =
+            matches!(&self.feel.menu, Some(m) if Target::Message(m.entry) == target && !m.closing);
         div()
             .relative()
             .child(el)
             .when(pressed, |d| d.opacity(0.75))
-            .child(canvas(move |b, _, _| rec.borrow_mut().hits.push((target, b)), |_, _, _, _| {}).absolute().inset_0())
+            .child(
+                canvas(
+                    move |b, _, _| rec.borrow_mut().hits.push((target, b)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .into_any_element()
     }
 
     /// Recorder for a tab (add as a child of the tab element).
     pub(super) fn feel_tab_hit(&self, id: u64) -> impl IntoElement {
         let rec = self.feel.rec.clone();
-        canvas(move |b, _, _| rec.borrow_mut().hits.push((Target::Tab(id), b)), |_, _, _, _| {}).absolute().inset_0()
+        canvas(
+            move |b, _, _| rec.borrow_mut().hits.push((Target::Tab(id), b)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Recorder for the model sheet panel.
@@ -384,7 +446,9 @@ impl MobileApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(recorder(self.feel.rec.clone(), |r, b| r.transcript = Some(b)))
+            .child(recorder(self.feel.rec.clone(), |r, b| {
+                r.transcript = Some(b)
+            }))
             .when(show, |d| {
                 d.child(
                     div()
@@ -392,7 +456,9 @@ impl MobileApp {
                         .left_0()
                         .right_0()
                         .top(px((pull - 34.).max(0.) / 2.))
-                        .when(dictate, |d| d.top_auto().bottom(px((pull - 34.).max(0.) / 2.)))
+                        .when(dictate, |d| {
+                            d.top_auto().bottom(px((pull - 34.).max(0.) / 2.))
+                        })
                         .h(px(34.))
                         .flex()
                         .items_center()
@@ -406,7 +472,11 @@ impl MobileApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(crate::ink_border::ink_object_spinner(crate::ink::Shape::Kernel, 22., t.text)),
+                                .child(crate::ink_border::ink_object_spinner(
+                                    crate::ink::Shape::Kernel,
+                                    22.,
+                                    t.text,
+                                )),
                         )
                         .child(label(
                             if dictate && armed {
@@ -415,7 +485,9 @@ impl MobileApp {
                                 "Scroll past latest to dictate"
                             } else if finished {
                                 "Connected"
-                            } else if refreshing && matches!(self.session.phase, ConnectionPhase::Failed { .. }) {
+                            } else if refreshing
+                                && matches!(self.session.phase, ConnectionPhase::Failed { .. })
+                            {
                                 "Couldn't reconnect"
                             } else if refreshing {
                                 "Reconnecting…"
@@ -429,61 +501,132 @@ impl MobileApp {
                         )),
                 )
             })
-            .child(div().relative().top(px(if voice_visible { 0. } else if dictate { -pull } else { pull })).flex_1().min_h_0().flex().flex_col().child(body))
+            .child(
+                div()
+                    .relative()
+                    .top(px(if voice_visible {
+                        0.
+                    } else if dictate {
+                        -pull
+                    } else {
+                        pull
+                    }))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
             .into_any_element()
     }
 
     /// Reveal the mic beyond the entire chat surface, including the input line.
     /// Translate instead of resizing so scroll layout and anchoring stay stable.
-    pub(super) fn feel_voice_surface(&self, content: AnyElement, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn feel_voice_surface(
+        &self,
+        content: AnyElement,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use crate::voice_visual::{self, Phase};
         let pull = self.feel.voice_gesture.pull;
-        let visible = self.feel.voice_gesture.active() || pull > 0.5 || self.voice.sending()
+        let visible = self.feel.voice_gesture.active()
+            || pull > 0.5
+            || self.voice.sending()
             || (self.voice.auto_send && (self.voice.busy || self.voice.recording.is_some()));
-        let phase = if self.voice.has_error() { Phase::Error }
-            else if self.voice.locked { Phase::Locked }
-            else if self.voice.starting { Phase::Preparing }
-            else if self.voice.busy { Phase::Transcribing }
-            else if self.voice.recording.is_some() { Phase::Recording }
-            else if self.voice.sending() && !self.feel.voice_gesture.held() { Phase::Transcribing }
-            else { Phase::Pulling };
-        let height = if visible { voice_visual::reveal_height(pull, phase) } else { 0. };
+        let phase = if self.voice.has_error() {
+            Phase::Error
+        } else if self.voice.locked {
+            Phase::Locked
+        } else if self.voice.starting {
+            Phase::Preparing
+        } else if self.voice.busy {
+            Phase::Transcribing
+        } else if self.voice.recording.is_some() {
+            Phase::Recording
+        } else if self.voice.sending() && !self.feel.voice_gesture.held() {
+            Phase::Transcribing
+        } else {
+            Phase::Pulling
+        };
+        let height = if visible {
+            voice_visual::reveal_height(pull, phase)
+        } else {
+            0.
+        };
         let elapsed = self.voice.began.map_or(0., |at| at.elapsed().as_secs_f32());
-        let indicator = voice_visual::render_live(pull, phase, elapsed, crate::system::reduce_motion(), t, self.voice.levels());
-        let indicator = if self.voice.auto_send && (self.voice.starting || self.voice.recording.is_some()) {
-            div().id("stop-dictation").debug_selector(|| "stop-dictation".into())
-                .role(gpui::Role::Button)
-                .aria_label(format!("{}. Tap microphone to stop recording and send", phase.label()))
-                .w(px(voice_visual::LIVE_WIDTH)).h_full().cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.feel.voice_gesture.dismiss();
-                    this.feel.voice_frame_at = Some(Instant::now());
-                    this.feel.voice_wheel_at = None;
-                    this.feel.voice_pan_ended = true;
-                    this.finish_overscroll_voice(cx);
-                }))
-                .child(indicator).into_any_element()
-        } else { indicator };
-        div().relative().size_full().overflow_hidden()
-            .child(div().relative().top(px(-height)).size_full().child(content))
-            .when(visible, |d| d.child(
-                div().absolute().left_0().right_0().bottom_0().h(px(height))
-                    .flex().justify_center()
+        let indicator = voice_visual::render_live(
+            pull,
+            phase,
+            elapsed,
+            crate::system::reduce_motion(),
+            t,
+            self.voice.levels(),
+        );
+        let indicator =
+            if self.voice.auto_send && (self.voice.starting || self.voice.recording.is_some()) {
+                div()
+                    .id("stop-dictation")
+                    .debug_selector(|| "stop-dictation".into())
+                    .role(gpui::Role::Button)
+                    .aria_label(format!(
+                        "{}. Tap microphone to stop recording and send",
+                        phase.label()
+                    ))
+                    .w(px(voice_visual::LIVE_WIDTH))
+                    .h_full()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.feel.voice_gesture.dismiss();
+                        this.feel.voice_frame_at = Some(Instant::now());
+                        this.feel.voice_wheel_at = None;
+                        this.feel.voice_pan_ended = true;
+                        this.finish_overscroll_voice(cx);
+                    }))
                     .child(indicator)
-            ))
+                    .into_any_element()
+            } else {
+                indicator
+            };
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(div().relative().top(px(-height)).size_full().child(content))
+            .when(visible, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(height))
+                        .flex()
+                        .justify_center()
+                        .child(indicator),
+                )
+            })
             .into_any_element()
     }
 
     fn feel_apply(&mut self, a: Action, window: &mut Window, cx: &mut Context<Self>) {
         match a {
             Action::Back => {
-                self.screen = if self.account.is_some() { Screen::Chat } else { Screen::SignIn };
+                self.screen = if self.account.is_some() {
+                    Screen::Chat
+                } else {
+                    Screen::SignIn
+                };
             }
             Action::DismissSheet => self.model_picker = false,
             Action::Refresh => self.reconnect(cx),
             Action::Dictate => self.start_overscroll_voice(cx),
             Action::Menu(Target::Message(entry), at) => {
-                self.feel.menu = Some(MsgMenu { entry, at, closing: false });
+                self.feel.menu = Some(MsgMenu {
+                    entry,
+                    at,
+                    closing: false,
+                });
                 self.feel.menu_anim = 0.;
             }
             Action::Menu(Target::Tab(id), _) => {
@@ -504,31 +647,48 @@ impl MobileApp {
     fn step_voice_motion(&mut self, dt: f32, reduce_motion: bool) -> bool {
         let rest = if self.feel.voice_gesture.held() {
             0.
-        } else if self.voice.auto_send && self.voice.locked && (self.voice.starting || self.voice.recording.is_some()) {
+        } else if self.voice.auto_send
+            && self.voice.locked
+            && (self.voice.starting || self.voice.recording.is_some())
+        {
             crate::voice_gesture::LOCK_REST
         } else if (self.voice.auto_send && self.voice.busy) || self.voice.sending() {
             crate::voice_visual::PROCESSING_REST
-        } else { 0. };
+        } else {
+            0.
+        };
         let retargeted = self.feel.voice_rest != rest;
         self.feel.voice_rest = rest;
         self.feel.voice_gesture.rest_at(rest);
         if reduce_motion {
             self.feel.voice_gesture.snap_to_target();
             false
-        } else { self.feel.voice_gesture.tick(if retargeted { 0. } else { dt }) }
+        } else {
+            self.feel
+                .voice_gesture
+                .tick(if retargeted { 0. } else { dt })
+        }
     }
 
     /// Run before render_chat, so the last settling step is painted too. Advancing
     /// after building body would leave the displayed chat one frame behind state.
     pub(super) fn feel_prepare_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let dt = self.feel.voice_frame_at.map_or(0., |at| now.duration_since(at).as_secs_f32());
+        let dt = self
+            .feel
+            .voice_frame_at
+            .map_or(0., |at| now.duration_since(at).as_secs_f32());
         self.feel.voice_frame_at = Some(now);
         if (self.feel.voice_gesture.active() || self.voice.auto_send) && !self.scene().menus {
             self.cancel_voice(cx);
         }
         let wheel_timer = !self.feel.voice_phased && self.feel.voice_wheel_at.is_some();
-        if wheel_timer && self.feel.voice_wheel_at.is_some_and(|at| now.duration_since(at).as_secs_f32() > 0.18) {
+        if wheel_timer
+            && self
+                .feel
+                .voice_wheel_at
+                .is_some_and(|at| now.duration_since(at).as_secs_f32() > 0.18)
+        {
             self.feel.voice_wheel_at = None;
             let actions = self.feel.voice_gesture.release();
             self.apply_voice_gesture(actions, cx);
@@ -536,14 +696,21 @@ impl MobileApp {
         // Held input redraws on input events. Capture callbacks redraw on state
         // changes. A settled mic must not rebuild the entire transcript at 120 Hz.
         if self.step_voice_motion(dt, crate::system::reduce_motion())
-            || (wheel_timer && self.feel.voice_wheel_at.is_some()) {
+            || (wheel_timer && self.feel.voice_wheel_at.is_some())
+        {
             window.request_animation_frame();
         }
     }
 
     /// Per-frame: advance gestures, run finished actions, and wrap `body`
     /// with the edge-swipe stack and overlays. Call with the screen body.
-    pub(super) fn feel_wrap(&mut self, body: AnyElement, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn feel_wrap(
+        &mut self,
+        body: AnyElement,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.sync_gestures();
         {
             let mut r = self.feel.rec.borrow_mut();
@@ -553,7 +720,9 @@ impl MobileApp {
         }
         if self.feel.g.refreshing.is_some() {
             match self.session.phase {
-                ConnectionPhase::Connected | ConnectionPhase::Failed { .. } => self.feel.g.refresh_done(),
+                ConnectionPhase::Connected | ConnectionPhase::Failed { .. } => {
+                    self.feel.g.refresh_done()
+                }
                 _ => {}
             }
         }
@@ -562,19 +731,29 @@ impl MobileApp {
             self.feel_apply(a, window, cx);
         }
         let now = Instant::now();
-        let dt = self.feel.last.map_or(0., |l| now.duration_since(l).as_secs_f32().min(0.05));
+        let dt = self
+            .feel
+            .last
+            .map_or(0., |l| now.duration_since(l).as_secs_f32().min(0.05));
         self.feel.last = Some(now);
         let menu_target = match &self.feel.menu {
             Some(m) if !m.closing => 1.,
             _ => 0.,
         };
-        self.feel.menu_anim = crate::gestures::approach(self.feel.menu_anim * 100., menu_target * 100., dt, 22.) / 100.;
+        self.feel.menu_anim =
+            crate::gestures::approach(self.feel.menu_anim * 100., menu_target * 100., dt, 22.)
+                / 100.;
         if self.feel.menu_anim * 100. != menu_target * 100. {
             anim = true;
         } else if menu_target == 0. {
             self.feel.menu = None;
         }
-        if self.feel.toast.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f32() > 1.6) {
+        if self
+            .feel
+            .toast
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() > 1.6)
+        {
             self.feel.toast = None;
         }
         if self.feel.toast.is_some() || self.feel.g.refreshing.is_some() {
@@ -596,7 +775,11 @@ impl MobileApp {
         }
 
         let w = self.feel.g.screen.size.width;
-        let w = if f(w) > 1. { f(w) } else { self.screen_width(window) };
+        let w = if f(w) > 1. {
+            f(w)
+        } else {
+            self.screen_width(window)
+        };
         let edge = self.feel.g.edge_x;
         let body = if self.screen == Screen::Settings && edge > 0.5 {
             // Previous screen peeks in underneath with a parallax shift.
@@ -606,8 +789,21 @@ impl MobileApp {
                 .relative()
                 .size_full()
                 .overflow_hidden()
-                .child(div().absolute().top_0().bottom_0().w(px(w)).left(px(-(1. - frac) * w * 0.3)).child(under))
-                .child(div().absolute().inset_0().bg(gpui::black().opacity(0.3 * (1. - frac))))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(w))
+                        .left(px(-(1. - frac) * w * 0.3))
+                        .child(under),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(gpui::black().opacity(0.3 * (1. - frac))),
+                )
                 .child(
                     div()
                         .absolute()
@@ -638,10 +834,17 @@ impl MobileApp {
                     }
                     let (p, b) = (e.position, e.button);
                     h.update(cx, |this, cx| {
-                        if b == MouseButton::Left && this.feel.menu.is_none()
-                            && this.feel.selection.is_none() && this.feel.rename.is_none()
-                            && this.git_down(p) { return; }
-                        if this.git_info.open { return; }
+                        if b == MouseButton::Left
+                            && this.feel.menu.is_none()
+                            && this.feel.selection.is_none()
+                            && this.feel.rename.is_none()
+                            && this.git_down(p)
+                        {
+                            return;
+                        }
+                        if this.git_info.open {
+                            return;
+                        }
                         this.sync_gestures();
                         match b {
                             MouseButton::Left => this.feel.g.down(p, false),
@@ -658,14 +861,20 @@ impl MobileApp {
                 });
                 let h = this.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture || e.pressed_button != Some(MouseButton::Left) {
+                    if phase != DispatchPhase::Capture
+                        || e.pressed_button != Some(MouseButton::Left)
+                    {
                         return;
                     }
                     let p = e.position;
                     let active = h
                         .update(cx, |this, cx| {
-                            if this.git_move(p, cx) { return true; }
-                            if this.git_info.open { return false; }
+                            if this.git_move(p, cx) {
+                                return true;
+                            }
+                            if this.git_info.open {
+                                return false;
+                            }
                             this.feel.g.moved(p);
                             this.feel_scrub_tabs(cx);
                             let d = this.feel.g.dragging();
@@ -684,12 +893,18 @@ impl MobileApp {
                     if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
                         return;
                     }
-                    let swallow = h.update(cx, |this, cx| {
-                        this.finish_panel_lift(cx);
-                        if this.git_up(false, cx) { return true; }
-                        if this.git_info.open { return false; }
-                        this.feel_up(window, cx)
-                    }).unwrap_or(false);
+                    let swallow = h
+                        .update(cx, |this, cx| {
+                            this.finish_panel_lift(cx);
+                            if this.git_up(false, cx) {
+                                return true;
+                            }
+                            if this.git_info.open {
+                                return false;
+                            }
+                            this.feel_up(window, cx)
+                        })
+                        .unwrap_or(false);
                     if swallow {
                         cx.stop_propagation();
                     }
@@ -710,7 +925,9 @@ impl MobileApp {
                             // Finish the tab swipe here so it never stays parked
                             // between two sessions.
                             this.finish_panel_touch(e, cx);
-                            if this.git_info.open { return false; }
+                            if this.git_info.open {
+                                return false;
+                            }
                             this.sync_gestures();
                             this.feel.g.scroll_event(p, e.touch_phase);
                             if this.feel_voice_wheel(e, cx) {
@@ -756,18 +973,25 @@ impl MobileApp {
                                 TouchPhase::Ended => this.finish_panel_lift(cx),
                                 TouchPhase::Cancelled if this.swipe_engaged() => {
                                     this.swipe.touch_phase(TouchPhase::Cancelled);
-                                    this.swipe.cancel(this.content_width(), std::time::Instant::now());
+                                    this.swipe
+                                        .cancel(this.content_width(), std::time::Instant::now());
                                     this.cancel_drawer_pull(cx);
                                     cx.notify();
                                 }
                                 _ => {}
                             }
-                            if this.git_info.open { return false; }
+                            if this.git_info.open {
+                                return false;
+                            }
                             // Modal controls can overlap the recorded Git handle.
                             // Do not claim their raw touch before hit testing reaches
                             // the overlay (notably selection's top-right Done button).
-                            if this.feel.selection.is_some() || this.feel.rename.is_some()
-                                || this.feel.menu.is_some() { return false; }
+                            if this.feel.selection.is_some()
+                                || this.feel.rename.is_some()
+                                || this.feel.menu.is_some()
+                            {
+                                return false;
+                            }
                             if e.phase == TouchPhase::Started && this.git_down(e.start_position) {
                                 this.git_move(e.position, cx);
                                 return true;
@@ -833,14 +1057,18 @@ impl MobileApp {
                         .update(cx, |this, cx| {
                             this.sync_gestures();
                             if e.phase != TouchPhase::Started {
-                                if this.feel.g.tab_scrub().is_none() { return false; }
+                                if this.feel.g.tab_scrub().is_none() {
+                                    return false;
+                                }
                                 match e.phase {
                                     TouchPhase::Moved => {
                                         this.feel.g.moved(e.position);
                                         this.feel_scrub_tabs(cx);
                                     }
                                     TouchPhase::Cancelled => this.feel.g.cancel(),
-                                    _ => { this.feel_up(window, cx); }
+                                    _ => {
+                                        this.feel_up(window, cx);
+                                    }
                                 }
                                 cx.notify();
                                 return true;
@@ -852,7 +1080,9 @@ impl MobileApp {
                                 }
                                 None => {
                                     let armed = this.feel.g.tab_scrub().is_some();
-                                    if armed { cx.notify(); }
+                                    if armed {
+                                        cx.notify();
+                                    }
                                     armed
                                 }
                             }
@@ -875,44 +1105,80 @@ impl MobileApp {
             .flex_col()
             .child(body)
             .child(listen)
-            .when(self.feel.g.tab_scrub().is_some(), |d| d.child(
-                div().id("tab-hold-feedback")
-                    .debug_selector(|| "tab-hold-feedback".into())
-                    .absolute().left_0().right_0().top(px(self.safe.top + 52.))
-                    .flex().justify_center()
-                    .child(div().px(px(12.)).py(px(7.)).rounded_full()
-                        .bg(t.surface_elevated).border_1().border_color(t.accent)
-                        .child(label(if self.feel.g.tab_options_ready() {
-                            "Slide to browse · release for options"
-                        } else {
-                            "Slide to browse · release to select"
-                        }, t.text_strong, 12.)))
-            ))
-            .when(self.feel.menu.is_some(), |d| d.child(self.render_msg_menu(t, cx)))
-            .when(self.feel.selection.is_some(), |d| d.child(self.render_text_selection(t, cx)))
-            .when(self.feel.rename.is_some(), |d| d.child(self.render_rename(t, cx)))
+            .when(self.feel.g.tab_scrub().is_some(), |d| {
+                d.child(
+                    div()
+                        .id("tab-hold-feedback")
+                        .debug_selector(|| "tab-hold-feedback".into())
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(self.safe.top + 52.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px(px(12.))
+                                .py(px(7.))
+                                .rounded_full()
+                                .bg(t.surface_elevated)
+                                .border_1()
+                                .border_color(t.accent)
+                                .child(label(
+                                    if self.feel.g.tab_options_ready() {
+                                        "Slide to browse · release for options"
+                                    } else {
+                                        "Slide to browse · release to select"
+                                    },
+                                    t.text_strong,
+                                    12.,
+                                )),
+                        ),
+                )
+            })
+            .when(self.feel.menu.is_some(), |d| {
+                d.child(self.render_msg_menu(t, cx))
+            })
+            .when(self.feel.selection.is_some(), |d| {
+                d.child(self.render_text_selection(t, cx))
+            })
+            .when(self.feel.rename.is_some(), |d| {
+                d.child(self.render_rename(t, cx))
+            })
             .when_some(self.feel.toast.clone(), |d, (msg, at)| {
                 let age = at.elapsed().as_secs_f32();
                 let o = (age / 0.15).min(1.) * ((1.6 - age) / 0.3).clamp(0., 1.);
                 d.child(
-                    div().absolute().left_0().right_0().top(px(60.)).flex().justify_center().opacity(o).child(
-                        div()
-                            .px(px(14.))
-                            .py(px(7.))
-                            .rounded_full()
-                            .bg(t.surface_elevated)
-                            .border_1()
-                            .border_color(t.border)
-                            .child(label(msg, t.text_strong, 12.)),
-                    ),
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(60.))
+                        .flex()
+                        .justify_center()
+                        .opacity(o)
+                        .child(
+                            div()
+                                .px(px(14.))
+                                .py(px(7.))
+                                .rounded_full()
+                                .bg(t.surface_elevated)
+                                .border_1()
+                                .border_color(t.border)
+                                .child(label(msg, t.text_strong, 12.)),
+                        ),
                 )
             })
             .into_any_element()
     }
 
     fn feel_scrub_tabs(&mut self, cx: &mut Context<Self>) {
-        let Some((origin, dx)) = self.feel.g.tab_scrub() else { return };
-        let Some(index) = self.tab_order.iter().position(|id| *id == origin) else { return };
+        let Some((origin, dx)) = self.feel.g.tab_scrub() else {
+            return;
+        };
+        let Some(index) = self.tab_order.iter().position(|id| *id == origin) else {
+            return;
+        };
         let index = crate::tabs::scrub_index(index, self.tab_order.len(), dx);
         let id = self.tab_order[index];
         if id != self.active_tab {
@@ -952,17 +1218,24 @@ impl MobileApp {
     }
 
     fn entry_text(&self, entry: u64) -> Option<String> {
-        self.session.transcript.iter().find(|e| e.id == entry).map(|e| e.text.clone())
+        self.session
+            .transcript
+            .iter()
+            .find(|e| e.id == entry)
+            .map(|e| e.text.clone())
     }
 
     fn can_fork_message_session(&self) -> bool {
-        self.account.is_some() && !self.offline
+        self.account.is_some()
+            && !self.offline
             && self.session.session_id.is_some()
             && !self.session_is_local_chat(&self.session)
     }
 
     fn render_msg_menu(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(m) = &self.feel.menu else { return div().into_any_element() };
+        let Some(m) = &self.feel.menu else {
+            return div().into_any_element();
+        };
         let entry = m.entry;
         let a = self.feel.menu_anim.clamp(0., 1.);
         let screen = self.feel.g.screen;
@@ -971,7 +1244,11 @@ impl MobileApp {
         let sy = f(m.at.y - screen.origin.y);
         let left = (sx - mw / 2.).clamp(12., (f(screen.size.width) - mw - 12.).max(12.));
         let below = sy + 14. + mh < f(screen.size.height) - 40.;
-        let top = if below { sy + 14. } else { (sy - 14. - mh).max(60.) };
+        let top = if below {
+            sy + 14.
+        } else {
+            (sy - 14. - mh).max(60.)
+        };
         let can_fork = self.can_fork_message_session();
         let source_tab = self.active_tab;
         let row = |id: &'static str, text: &'static str, glyph: &'static str, enabled: bool| {
@@ -985,7 +1262,11 @@ impl MobileApp {
                 .justify_between()
                 .rounded(px(9.))
                 .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(t.surface)))
-                .child(label(text, if enabled { t.text_strong } else { t.text_muted }, 14.))
+                .child(label(
+                    text,
+                    if enabled { t.text_strong } else { t.text_muted },
+                    14.,
+                ))
                 .child(label(glyph, t.text_secondary, 14.))
         };
         div()
@@ -1015,93 +1296,140 @@ impl MobileApp {
                     .border_1()
                     .border_color(t.border)
                     .shadow_lg()
-                    .child(row("msg-select", "Select and copy passage", "↔", true).on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(text) = this.entry_text(entry) {
-                            window.blur(cx);
-                            window.dismiss_virtual_keyboard();
-                            if crate::text_selection::present(&text) {
+                    .child(
+                        row("msg-select", "Select and copy passage", "↔", true).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                if let Some(text) = this.entry_text(entry) {
+                                    window.blur(cx);
+                                    window.dismiss_virtual_keyboard();
+                                    if crate::text_selection::present(&text) {
+                                        this.close_menu(cx);
+                                        return;
+                                    }
+                                    let input = cx.new(|cx| {
+                                        let mut input = TextInput::new("", cx);
+                                        input.set_text(text, cx);
+                                        input.read_only = true;
+                                        input.bare = true;
+                                        input.max_lines = usize::MAX;
+                                        input.select_all_text(cx);
+                                        input
+                                    });
+                                    use gpui::Focusable as _;
+                                    window.blur(cx);
+                                    window.dismiss_virtual_keyboard();
+                                    window.focus(&input.focus_handle(cx), cx);
+                                    this.feel.selection = Some(input);
+                                }
                                 this.close_menu(cx);
-                                return;
-                            }
-                            let input = cx.new(|cx| {
-                                let mut input = TextInput::new("", cx);
-                                input.set_text(text, cx);
-                                input.read_only = true;
-                                input.bare = true;
-                                input.max_lines = usize::MAX;
-                                input.select_all_text(cx);
-                                input
-                            });
-                            use gpui::Focusable as _;
-                            window.blur(cx);
-                            window.dismiss_virtual_keyboard();
-                            window.focus(&input.focus_handle(cx), cx);
-                            this.feel.selection = Some(input);
-                        }
-                        this.close_menu(cx);
-                    })))
-                    .child(row("msg-fork", "Fork session", "⑂", can_fork).when(can_fork, |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            // A queued click must not fork a different session
-                            // if navigation happened after this menu was drawn.
-                            if this.active_tab == source_tab && this.can_fork_message_session() {
-                                this.fork_tab(source_tab, cx);
-                            }
-                            this.close_menu(cx)
-                        }))
-                    })),
+                            }),
+                        ),
+                    )
+                    .child(
+                        row("msg-fork", "Fork session", "⑂", can_fork).when(can_fork, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                // A queued click must not fork a different session
+                                // if navigation happened after this menu was drawn.
+                                if this.active_tab == source_tab && this.can_fork_message_session()
+                                {
+                                    this.fork_tab(source_tab, cx);
+                                }
+                                this.close_menu(cx)
+                            }))
+                        }),
+                    ),
             )
             .into_any_element()
     }
 
     fn render_text_selection(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(input) = &self.feel.selection else { return div().into_any_element() };
+        let Some(input) = &self.feel.selection else {
+            return div().into_any_element();
+        };
         let button = |id: &'static str, text: &'static str| {
-            div().id(id).debug_selector(move || id.into()).px(px(12.)).h(px(44.)).flex().items_center()
-                .cursor_pointer().child(label(text, t.text_strong, 14.))
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .px(px(12.))
+                .h(px(44.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .child(label(text, t.text_strong, 14.))
         };
         div()
             .occlude()
-            .absolute().inset_0().p(px(16.)).pt(px(60.)).pb(px(32.))
-            .bg(t.background).flex().flex_col().gap(px(8.))
+            .absolute()
+            .inset_0()
+            .p(px(16.))
+            .pt(px(60.))
+            .pb(px(32.))
+            .bg(t.background)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
             .child(
-                div().flex().items_center().justify_between()
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .child(label("Select text", t.text_strong, 16.))
-                    .child(button("selection-done", "Done").on_click(cx.listener(|this, _, window, cx| {
-                        this.feel.selection = None;
-                        window.blur(cx);
-                        window.dismiss_virtual_keyboard();
-                        cx.notify();
-                    }))),
+                    .child(button("selection-done", "Done").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.feel.selection = None;
+                            window.blur(cx);
+                            window.dismiss_virtual_keyboard();
+                            cx.notify();
+                        },
+                    ))),
             )
             .child(
-                div().id("selection-scroll").debug_selector(|| "selection-scroll".into()).flex_1().min_h_0().overflow_y_scroll()
+                div()
+                    .id("selection-scroll")
+                    .debug_selector(|| "selection-scroll".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .child(input.clone()),
             )
             .child(
-                div().flex().justify_between()
-                    .child(button("selection-all", "Select all").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(input) = &this.feel.selection {
-                            input.update(cx, |input, cx| input.select_all_text(cx));
-                        }
-                    })))
-                    .child(button("selection-copy", "Copy").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(input) = &this.feel.selection {
-                            let text = input.read(cx).selected_text().to_string();
-                            if !text.is_empty() {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                                this.toast("Copied");
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(button("selection-all", "Select all").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(input) = &this.feel.selection {
+                                input.update(cx, |input, cx| input.select_all_text(cx));
                             }
-                        }
-                    }))),
+                        },
+                    )))
+                    .child(button("selection-copy", "Copy").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(input) = &this.feel.selection {
+                                let text = input.read(cx).selected_text().to_string();
+                                if !text.is_empty() {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                                    this.toast("Copied");
+                                }
+                            }
+                        },
+                    ))),
             )
             .into_any_element()
     }
 
     /// Tab sheet "Rename": inline title editor.
     pub(super) fn feel_rename_tab(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.tab_session(id).is_some_and(|s| self.session_is_local_chat(s)) { return; }
-        let current = self.tab_session(id).and_then(|s| s.session_title.clone()).unwrap_or_default();
+        if self
+            .tab_session(id)
+            .is_some_and(|s| self.session_is_local_chat(s))
+        {
+            return;
+        }
+        let current = self
+            .tab_session(id)
+            .and_then(|s| s.session_title.clone())
+            .unwrap_or_default();
         let input = cx.new(|cx| {
             let mut t = TextInput::new("Session name", cx);
             t.set_text(current, cx);
@@ -1125,7 +1453,9 @@ impl MobileApp {
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some((id, input)) = self.feel.rename.take() else { return };
+        let Some((id, input)) = self.feel.rename.take() else {
+            return;
+        };
         self.feel.focus_rename = false;
         // Submit is an entity event without a Window. Finish its keyboard
         // dismissal in feel_wrap, including native iOS keyboard presentation.
@@ -1153,15 +1483,26 @@ impl MobileApp {
 
     /// Fork the source conversation into an independent session in a new tab.
     pub(super) fn fork_tab(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.tab_session(id).is_some_and(|s| self.session_is_local_chat(s)) { return; }
+        if self
+            .tab_session(id)
+            .is_some_and(|s| self.session_is_local_chat(s))
+        {
+            return;
+        }
         if self.account.is_none() || self.offline {
             return;
         }
-        let Some(sid) = self.tab_session(id).and_then(|s| s.session_id.clone()) else { return };
+        let Some(sid) = self.tab_session(id).and_then(|s| s.session_id.clone()) else {
+            return;
+        };
         self.tab_menu = None;
         let new = self.next_tab;
         self.next_tab += 1;
-        let at = self.tab_order.iter().position(|t| *t == id).map_or(self.tab_order.len(), |i| i + 1);
+        let at = self
+            .tab_order
+            .iter()
+            .position(|t| *t == id)
+            .map_or(self.tab_order.len(), |i| i + 1);
         self.tab_order.insert(at, new);
         let title = self.tab_session(id).and_then(|s| s.session_title.clone());
         self.park_active(cx);
@@ -1174,7 +1515,9 @@ impl MobileApp {
     }
 
     fn render_rename(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some((_, input)) = &self.feel.rename else { return div().into_any_element() };
+        let Some((_, input)) = &self.feel.rename else {
+            return div().into_any_element();
+        };
         let button = |id: &'static str, text: &'static str, strong: bool| {
             div()
                 .id(id)
@@ -1224,18 +1567,24 @@ impl MobileApp {
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(button("rename-cancel", "Cancel", false).on_click(cx.listener(|this, _, window, cx| {
-                                this.feel.rename = None;
-                                this.feel.focus_rename = false;
-                                window.blur(cx);
-                                window.dismiss_virtual_keyboard();
-                                cx.notify()
-                            })))
-                            .child(button("rename-save", "Save", true).on_click(cx.listener(|this, _, window, cx| {
-                                this.commit_rename(cx);
-                                window.blur(cx);
-                                window.dismiss_virtual_keyboard();
-                            }))),
+                            .child(
+                                button("rename-cancel", "Cancel", false).on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.feel.rename = None;
+                                        this.feel.focus_rename = false;
+                                        window.blur(cx);
+                                        window.dismiss_virtual_keyboard();
+                                        cx.notify()
+                                    },
+                                )),
+                            )
+                            .child(button("rename-save", "Save", true).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.commit_rename(cx);
+                                    window.blur(cx);
+                                    window.dismiss_virtual_keyboard();
+                                },
+                            ))),
                     ),
             )
             .into_any_element()

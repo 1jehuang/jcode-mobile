@@ -1,9 +1,9 @@
 //! Synced browsing, live computer chat and explicit cloud continuation.
-#[path = "synced_chat.rs"]
-mod chat;
 #[cfg(test)]
 #[path = "synced_account_isolation_tests.rs"]
 mod account_isolation_tests;
+#[path = "synced_chat.rs"]
+mod chat;
 use super::a11y::A11yExt as _;
 use super::{MobileApp, Screen};
 use crate::haptics::{self, Haptic};
@@ -95,14 +95,23 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn resolved_laptop_notification_never_opens_cloud_or_sends_inline_reply(cx: &mut gpui::TestAppContext) {
+    fn resolved_laptop_notification_never_opens_cloud_or_sends_inline_reply(
+        cx: &mut gpui::TestAppContext,
+    ) {
         cx.update(super::super::init);
         let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
         view.update(cx, |app, cx| {
             let tab = app.active_tab;
-            app.composer.update(cx, |input, cx| input.set_text("cloud draft", cx));
-            app.drawer_search.update(cx, |input, cx| input.set_text("unrelated filter", cx));
-            app.apply_external_sessions("local-work".into(), Some("reply from push".into()), State::fixture().sessions, cx);
+            app.composer
+                .update(cx, |input, cx| input.set_text("cloud draft", cx));
+            app.drawer_search
+                .update(cx, |input, cx| input.set_text("unrelated filter", cx));
+            app.apply_external_sessions(
+                "local-work".into(),
+                Some("reply from push".into()),
+                State::fixture().sessions,
+                cx,
+            );
             let local_tab = app.active_tab;
             assert_ne!(local_tab, tab);
             assert_eq!(app.tab_order, [tab, local_tab]);
@@ -118,19 +127,30 @@ mod tests {
             assert_eq!(app.tab_order, [tab, local_tab]);
             assert!(app.connection.is_none());
             assert!(app.auto_send.is_none());
-            assert_eq!(app.composer.read(cx).text(), "reply from push", "a second notification must not overwrite the local draft");
+            assert_eq!(
+                app.composer.read(cx).text(),
+                "reply from push",
+                "a second notification must not overwrite the local draft"
+            );
             app.focus_tab(tab, cx);
             assert_eq!(app.composer.read(cx).text(), "cloud draft");
         });
     }
 
     #[gpui::test]
-    fn resolved_cloud_notification_keeps_existing_tab_opening_behavior(cx: &mut gpui::TestAppContext) {
+    fn resolved_cloud_notification_keeps_existing_tab_opening_behavior(
+        cx: &mut gpui::TestAppContext,
+    ) {
         cx.update(super::super::init);
         let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
         view.update(cx, |app, cx| {
             let mut sessions = State::fixture().sessions;
-            sessions.push(serde_json::from_value(serde_json::json!({"session_id":"cloud-work","source":"cloud"})).unwrap());
+            sessions.push(
+                serde_json::from_value(
+                    serde_json::json!({"session_id":"cloud-work","source":"cloud"}),
+                )
+                .unwrap(),
+            );
             app.apply_external_sessions("cloud-work".into(), None, sessions, cx);
             assert_eq!(app.tab_order.len(), 2);
             assert!(!app.drawer_open);
@@ -445,7 +465,8 @@ mod tests {
             "live": true,
             "busy": false,
             "transcript_bytes": 48_000
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(s.display_title(), "Fox");
         assert_eq!(
             synced_session_meta(&s, 1_764_000_180_000).as_deref(),
@@ -459,7 +480,8 @@ mod tests {
             "host": "desktop",
             "live": true,
             "busy": true
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(titled.display_title(), "Fix sidebar");
         assert_eq!(
             synced_session_meta(&titled, 1_764_000_180_000).as_deref(),
@@ -471,8 +493,15 @@ mod tests {
 impl MobileApp {
     /// Resolve unknown notification/deep-link targets before opening SSH. A
     /// laptop session ID is not an attachable session on the cloud machine.
-    pub(super) fn open_external_session(&mut self, id: String, reply: Option<String>, cx: &mut Context<Self>) {
-        let Some(account) = self.account.clone() else { return };
+    pub(super) fn open_external_session(
+        &mut self,
+        id: String,
+        reply: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.account.clone() else {
+            return;
+        };
         self.synced.external_open += 1;
         if self.route_known_local_chat(&id, reply.clone(), cx) {
             self.synced.external_loading = false;
@@ -483,7 +512,10 @@ impl MobileApp {
             return;
         }
         let already_open = self.session.session_id.as_deref() == Some(&id)
-            || self.parked.iter().any(|p| p.session.session_id.as_deref() == Some(&id));
+            || self
+                .parked
+                .iter()
+                .any(|p| p.session.session_id.as_deref() == Some(&id));
         if self.offline || already_open {
             self.synced.external_loading = false;
             self.synced.external_retry = None;
@@ -503,11 +535,17 @@ impl MobileApp {
         self.synced.error = None;
         let request_account = account.clone();
         let request_id = id.clone();
-        let task = cx.background_spawn(async move { mobile_sync::lookup(&request_account, &request_id) });
+        let task =
+            cx.background_spawn(async move { mobile_sync::lookup(&request_account, &request_id) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.auth_generation != auth_generation || !same_account(this.account.as_ref(), &account) || this.synced.external_open != generation { return; }
+                if this.auth_generation != auth_generation
+                    || !same_account(this.account.as_ref(), &account)
+                    || this.synced.external_open != generation
+                {
+                    return;
+                }
                 this.synced.external_loading = false;
                 if !this.external_lookup_origin_current(origin_tab, &origin_session) {
                     this.synced.external_retry = None;
@@ -528,7 +566,8 @@ impl MobileApp {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -536,9 +575,20 @@ impl MobileApp {
         self.active_tab == tab && &self.session.session_id == session
     }
 
-    fn apply_external_sessions(&mut self, id: String, reply: Option<String>, sessions: Vec<SyncedSession>, cx: &mut Context<Self>) {
-        let local = sessions.iter().find(|s| s.session_id == id && s.can_transfer()).cloned();
-        let cloud = sessions.iter().any(|s| s.session_id == id && s.source == "cloud");
+    fn apply_external_sessions(
+        &mut self,
+        id: String,
+        reply: Option<String>,
+        sessions: Vec<SyncedSession>,
+        cx: &mut Context<Self>,
+    ) {
+        let local = sessions
+            .iter()
+            .find(|s| s.session_id == id && s.can_transfer())
+            .cloned();
+        let cloud = sessions
+            .iter()
+            .any(|s| s.session_id == id && s.source == "cloud");
         self.synced.replace_sessions(sessions);
         if let Some(session) = local {
             self.open_local_chat(session, reply, cx);
@@ -559,25 +609,38 @@ impl MobileApp {
         self.synced.transcript = None;
         self.synced.transcript_loading = false;
         self.synced.error = None;
-        if self.offline { return; }
-        let Some(account) = self.account.clone() else { return };
+        if self.offline {
+            return;
+        }
+        let Some(account) = self.account.clone() else {
+            return;
+        };
         self.synced.transcript_loading = true;
         let request_account = account.clone();
-        let task = cx.background_spawn(async move { mobile_sync::transcript(&request_account, &id) });
+        let task =
+            cx.background_spawn(async move { mobile_sync::transcript(&request_account, &id) });
         let selected = self.synced.selected.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.auth_generation != auth_generation || !same_account(this.account.as_ref(), &account) || this.synced.selected != selected
-                    || this.synced.transcript_generation != generation { return; }
+                if this.auth_generation != auth_generation
+                    || !same_account(this.account.as_ref(), &account)
+                    || this.synced.selected != selected
+                    || this.synced.transcript_generation != generation
+                {
+                    return;
+                }
                 this.synced.transcript_loading = false;
                 match result {
                     Ok(transcript) => this.synced.transcript = Some(transcript),
-                    Err(e) => this.synced.error = Some(format!("Could not load synced conversation: {e}")),
+                    Err(e) => {
+                        this.synced.error = Some(format!("Could not load synced conversation: {e}"))
+                    }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn refresh_synced_sessions(&mut self, cx: &mut Context<Self>) {
@@ -645,7 +708,10 @@ impl MobileApp {
             return;
         }
         self.synced.submitting = true;
-        self.synced.submitted_draft = Some((session.session_id.clone(), self.transfer_input.read(cx).text().to_string()));
+        self.synced.submitted_draft = Some((
+            session.session_id.clone(),
+            self.transfer_input.read(cx).text().to_string(),
+        ));
         let generation = self.auth_generation;
         haptics::play(Haptic::Light);
         self.synced.error = None;
@@ -691,9 +757,10 @@ impl MobileApp {
         self.synced.error = None;
         self.session.error_banner = None;
         let request_account = account.clone();
-        let task = cx.background_spawn(async move {
-            mobile_sync::transfer(&request_account, &session, &text)
-        });
+        let task =
+            cx.background_spawn(
+                async move { mobile_sync::transfer(&request_account, &session, &text) },
+            );
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -716,7 +783,9 @@ impl MobileApp {
         result: Result<(Vec<SyncedSession>, Vec<Command>), String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.synced_request_current(account, generation) { return; }
+        if !self.synced_request_current(account, generation) {
+            return;
+        }
         self.synced.loading = false;
         match result {
             Ok((sessions, commands)) => {
@@ -725,18 +794,36 @@ impl MobileApp {
                 // receipt ID. Another client may submit the same source. Only
                 // the exact known command may release the duplicate guard.
                 if self.synced.uncertain_submission {
-                    let reconciled = self.synced.uncertain_command.as_ref().is_some_and(|(id, source)| {
-                        commands.iter().any(|c| &c.command_id == id && c.kind == "transfer"
-                            && c.session_id.as_ref() == Some(source) && (c.status == "failed" || c.destination(source).is_ok()))
-                    });
+                    let reconciled =
+                        self.synced
+                            .uncertain_command
+                            .as_ref()
+                            .is_some_and(|(id, source)| {
+                                commands.iter().any(|c| {
+                                    &c.command_id == id
+                                        && c.kind == "transfer"
+                                        && c.session_id.as_ref() == Some(source)
+                                        && (c.status == "failed" || c.destination(source).is_ok())
+                                })
+                            });
                     self.synced.uncertain_submission = !reconciled;
-                    if reconciled { self.synced.submitted_draft = None; self.synced.uncertain_command = None; }
-                    else { self.synced.error = Some("Could not confirm whether cloud continuation was accepted. Retry refresh, not submission.".into()); }
+                    if reconciled {
+                        self.synced.submitted_draft = None;
+                        self.synced.uncertain_command = None;
+                    } else {
+                        self.synced.error = Some("Could not confirm whether cloud continuation was accepted. Retry refresh, not submission.".into());
+                    }
                 }
                 self.synced.commands = commands;
-                if let Some(command) = self.synced.commands.iter().find(|c| {
-                    c.kind == "transfer" && matches!(c.status.as_str(), "queued" | "running")
-                }).cloned() {
+                if let Some(command) = self
+                    .synced
+                    .commands
+                    .iter()
+                    .find(|c| {
+                        c.kind == "transfer" && matches!(c.status.as_str(), "queued" | "running")
+                    })
+                    .cloned()
+                {
                     self.poll_transfer(command, account.clone(), cx);
                 }
             }
@@ -752,7 +839,9 @@ impl MobileApp {
         result: Result<Command, String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.synced_request_current(account, generation) { return; }
+        if !self.synced_request_current(account, generation) {
+            return;
+        }
         self.synced.submitting = false;
         let submitted_draft = self.synced.submitted_draft.take();
         match result {
@@ -761,7 +850,8 @@ impl MobileApp {
                     if self.synced.selected.as_deref() == Some(source.as_str())
                         && self.transfer_input.read(cx).text() == *text
                     {
-                        self.transfer_input.update(cx, |input, cx| input.set_text("", cx));
+                        self.transfer_input
+                            .update(cx, |input, cx| input.set_text("", cx));
                     }
                     if self.session.session_id.as_deref() == Some(source.as_str())
                         && self.composer.read(cx).text().trim() == text.trim()
@@ -801,17 +891,22 @@ impl MobileApp {
         }
         let result = match result {
             Ok(command) => {
-                if command.command_id != id || command.kind != "transfer"
+                if command.command_id != id
+                    || command.kind != "transfer"
                     || command.session_id.as_deref() != Some(source)
                 {
                     self.synced.polling = None;
                     self.synced.uncertain_submission = true;
                     self.synced.uncertain_command = Some((id.into(), source.into()));
-                    self.synced.error = Some("Cloud continuation returned a different command, session or kind".into());
+                    self.synced.error = Some(
+                        "Cloud continuation returned a different command, session or kind".into(),
+                    );
                     cx.notify();
                     return true;
                 }
-                self.synced.commands.retain(|c| c.command_id != command.command_id);
+                self.synced
+                    .commands
+                    .retain(|c| c.command_id != command.command_id);
                 self.synced.commands.insert(0, command.clone());
                 command.destination(source)
             }
@@ -846,8 +941,15 @@ impl MobileApp {
                 self.synced.polling = None;
                 // A malformed terminal response is not evidence that the
                 // transfer failed. Keep duplicate submissions blocked.
-                self.synced.uncertain_submission = self.synced.commands.first().is_some_and(|c| c.status != "failed");
-                self.synced.uncertain_command = self.synced.uncertain_submission.then(|| (id.into(), source.into()));
+                self.synced.uncertain_submission = self
+                    .synced
+                    .commands
+                    .first()
+                    .is_some_and(|c| c.status != "failed");
+                self.synced.uncertain_command = self
+                    .synced
+                    .uncertain_submission
+                    .then(|| (id.into(), source.into()));
                 haptics::play(Haptic::Error);
                 self.synced.error = Some(error);
                 cx.notify();
@@ -953,7 +1055,12 @@ impl MobileApp {
                 .id("drawer-local-status")
                 .debug_selector(|| "drawer-local-status".into())
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some((id, reply)) = this.synced.external_retry.clone().filter(|_| !this.synced.external_loading) {
+                    if let Some((id, reply)) = this
+                        .synced
+                        .external_retry
+                        .clone()
+                        .filter(|_| !this.synced.external_loading)
+                    {
                         this.open_external_session(id, reply, cx);
                     }
                 }))
@@ -1039,7 +1146,13 @@ impl MobileApp {
                 .on_click(cx.listener({
                     let sid = sid.clone();
                     move |this, _, _, cx| {
-                        if let Some(session) = this.synced.sessions.iter().find(|s| s.session_id == sid && s.can_transfer()).cloned() {
+                        if let Some(session) = this
+                            .synced
+                            .sessions
+                            .iter()
+                            .find(|s| s.session_id == sid && s.can_transfer())
+                            .cloned()
+                        {
                             this.open_local_chat(session, None, cx);
                             return;
                         }
@@ -1074,7 +1187,11 @@ impl MobileApp {
                                 .truncate()
                                 .text_size(crate::system::fs(13.))
                                 .line_height(relative(1.2))
-                                .text_color(if live || row_selected { t.text_strong } else { t.text })
+                                .text_color(if live || row_selected {
+                                    t.text_strong
+                                } else {
+                                    t.text
+                                })
                                 .child(session.display_title()),
                         ),
                 )
@@ -1135,8 +1252,12 @@ impl MobileApp {
                     );
             }
             if selected {
-                row = row.child(div().text_size(crate::system::fs(12.)).text_color(t.text_muted)
-                    .child("Synced conversation · read-only on this phone"));
+                row = row.child(
+                    div()
+                        .text_size(crate::system::fs(12.))
+                        .text_color(t.text_muted)
+                        .child("Synced conversation · read-only on this phone"),
+                );
                 // Transcript content belongs in the shared chat viewport, not
                 // flattened into the narrow session drawer. The row opens that
                 // read-only view, while continuation stays an explicit action.

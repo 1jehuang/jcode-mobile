@@ -17,17 +17,35 @@ const FOLD: usize = 5;
 /// The pinned todo card's palette, so both overlays read as one family:
 /// purple for refs, blue for local-only work.
 fn rgb8(r: u8, g: u8, b: u8) -> Hsla {
-    gpui::Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: 1. }.into()
+    gpui::Rgba {
+        r: r as f32 / 255.,
+        g: g as f32 / 255.,
+        b: b as f32 / 255.,
+        a: 1.,
+    }
+    .into()
 }
 fn ref_color() -> Hsla {
-    if crate::system::is_light() { rgb8(118, 82, 190) } else { rgb8(190, 165, 235) }
+    if crate::system::is_light() {
+        rgb8(118, 82, 190)
+    } else {
+        rgb8(190, 165, 235)
+    }
 }
 fn local_color() -> Hsla {
-    if crate::system::is_light() { rgb8(36, 98, 210) } else { rgb8(110, 160, 245) }
+    if crate::system::is_light() {
+        rgb8(36, 98, 210)
+    } else {
+        rgb8(110, 160, 245)
+    }
 }
 /// Opaque card fill, lifted off the transcript in both appearances.
 fn card_fill(t: &Theme) -> Hsla {
-    if crate::system::is_light() { gpui::white() } else { t.surface }
+    if crate::system::is_light() {
+        gpui::white()
+    } else {
+        t.surface
+    }
 }
 
 /// Fixed row height, scaled with Dynamic Type, so the commit graph's rail
@@ -64,7 +82,9 @@ fn git_section(
                 .h(px(24.))
                 .gap(px(6.))
                 .child(label(title, t.text_muted, 10.5).font_weight(gpui::FontWeight::BOLD))
-                .when_some(count, |d, n| d.child(label(n.to_string(), t.text_muted, 10.5)))
+                .when_some(count, |d, n| {
+                    d.child(label(n.to_string(), t.text_muted, 10.5))
+                })
                 .child(div().flex_1())
                 .children(summary),
         )
@@ -78,7 +98,10 @@ fn git_row() -> gpui::Div {
 /// untracked reads as U, any unmerged pair as a red `!`.
 fn status_badge(code: &str, t: &Theme) -> (&'static str, Hsla) {
     let bytes = code.as_bytes();
-    let (x, y) = (bytes.first().copied().unwrap_or(b' '), bytes.get(1).copied().unwrap_or(b' '));
+    let (x, y) = (
+        bytes.first().copied().unwrap_or(b' '),
+        bytes.get(1).copied().unwrap_or(b' '),
+    );
     if x == b'U' || y == b'U' || (x == y && matches!(x, b'A' | b'D')) {
         return ("!", t.error);
     }
@@ -107,7 +130,12 @@ fn split_path(path: &str) -> (&str, &str) {
 fn diff_totals(stats: &str) -> (u64, u64) {
     stats.lines().fold((0, 0), |(a, r), line| {
         let mut columns = line.split('\t');
-        let mut next = || columns.next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+        let mut next = || {
+            columns
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
         (a.saturating_add(next()), r.saturating_add(next()))
     })
 }
@@ -117,8 +145,16 @@ fn stat_cells(stat: Option<(&str, &str)>) -> (String, String) {
     match stat {
         Some(("-", _)) => ("bin".into(), String::new()),
         Some((a, r)) => (
-            if a == "0" { String::new() } else { format!("+{a}") },
-            if r == "0" { String::new() } else { format!("−{r}") },
+            if a == "0" {
+                String::new()
+            } else {
+                format!("+{a}")
+            },
+            if r == "0" {
+                String::new()
+            } else {
+                format!("−{r}")
+            },
         ),
         None => (String::new(), String::new()),
     }
@@ -386,7 +422,12 @@ impl MobileApp {
 
     /// Changed files: a status badge, the file name bright with its directory
     /// muted, and right-aligned `+`/`−` columns sized to the widest value.
-    fn render_git_changes(&self, snapshot: &GitSnapshot, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_git_changes(
+        &self,
+        snapshot: &GitSnapshot,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let files: Vec<_> = snapshot.status.lines().filter_map(status_columns).collect();
         let (added, removed) = diff_totals(&snapshot.diff_stat);
         let totals = (!snapshot.diff_stat.is_empty()).then(|| {
@@ -397,7 +438,13 @@ impl MobileApp {
                 .child(label(format!("−{removed}"), t.error, 10.5))
                 .into_any_element()
         });
-        let mut section = git_section("git-overview", "CHANGES", Some(files.len()).filter(|n| *n > 0), totals, t);
+        let mut section = git_section(
+            "git-overview",
+            "CHANGES",
+            Some(files.len()).filter(|n| *n > 0),
+            totals,
+            t,
+        );
         if files.is_empty() {
             return section
                 .child(
@@ -412,13 +459,29 @@ impl MobileApp {
             .iter()
             .map(|(code, path)| {
                 let lookup = path.rsplit_once(" -> ").map_or(*path, |(_, new)| new);
-                (*code, *path, stat_cells(file_stat(lookup, &snapshot.diff_stat)))
+                (
+                    *code,
+                    *path,
+                    stat_cells(file_stat(lookup, &snapshot.diff_stat)),
+                )
             })
             .collect();
         // Shared column widths keep every row's numbers on one vertical line.
-        let plus_w = rows.iter().map(|(_, _, (a, _))| a.chars().count()).max().unwrap_or(0);
-        let minus_w = rows.iter().map(|(_, _, (_, r))| r.chars().count()).max().unwrap_or(0);
-        let limit = if self.git_info.show_all_files { rows.len() } else { FOLD };
+        let plus_w = rows
+            .iter()
+            .map(|(_, _, (a, _))| a.chars().count())
+            .max()
+            .unwrap_or(0);
+        let minus_w = rows
+            .iter()
+            .map(|(_, _, (_, r))| r.chars().count())
+            .max()
+            .unwrap_or(0);
+        let limit = if self.git_info.show_all_files {
+            rows.len()
+        } else {
+            FOLD
+        };
         for (code, path, (plus, minus)) in rows.iter().take(limit) {
             let (badge, tint) = status_badge(code, t);
             let (dir, name) = split_path(path);
@@ -446,11 +509,15 @@ impl MobileApp {
                             .gap(px(6.))
                             .overflow_hidden()
                             .child(
-                                label(name.to_owned(), if deleted { t.text_muted } else { t.text }, 12.5)
-                                    .when(deleted, |d| d.line_through())
-                                    .flex_none()
-                                    .max_w_full()
-                                    .truncate(),
+                                label(
+                                    name.to_owned(),
+                                    if deleted { t.text_muted } else { t.text },
+                                    12.5,
+                                )
+                                .when(deleted, |d| d.line_through())
+                                .flex_none()
+                                .max_w_full()
+                                .truncate(),
                             )
                             .when(!dir.is_empty(), |d| {
                                 d.child(
@@ -465,14 +532,23 @@ impl MobileApp {
                     )
                     .when(plus_w > 0, |d| {
                         d.child(
-                            label(plus.clone(), if plus == "bin" { t.text_muted } else { t.ok }, 11.)
-                                .flex_none()
-                                .w(mono_width(plus_w, 11.))
-                                .text_right(),
+                            label(
+                                plus.clone(),
+                                if plus == "bin" { t.text_muted } else { t.ok },
+                                11.,
+                            )
+                            .flex_none()
+                            .w(mono_width(plus_w, 11.))
+                            .text_right(),
                         )
                     })
                     .when(minus_w > 0, |d| {
-                        d.child(label(minus.clone(), t.error, 11.).flex_none().w(mono_width(minus_w, 11.)).text_right())
+                        d.child(
+                            label(minus.clone(), t.error, 11.)
+                                .flex_none()
+                                .w(mono_width(minus_w, 11.))
+                                .text_right(),
+                        )
                     }),
             );
         }
@@ -493,18 +569,35 @@ impl MobileApp {
 
     /// Recent commits as a timeline: a continuous rail with one node per
     /// commit. Local commits the upstream lacks are blue.
-    fn render_git_commits(&self, snapshot: &GitSnapshot, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let commits: Vec<_> = snapshot.recent_commits.lines().filter(|l| !l.trim().is_empty()).collect();
+    fn render_git_commits(
+        &self,
+        snapshot: &GitSnapshot,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let commits: Vec<_> = snapshot
+            .recent_commits
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .collect();
         let summary = (snapshot.ahead > 0).then(|| {
             label(format!("{} unpushed", snapshot.ahead), local_color(), 10.5).into_any_element()
         });
         let mut section = git_section("git-commits", "COMMITS", None, summary, t);
         if commits.is_empty() {
             return section
-                .child(git_row().h(px(row_height())).child(label("No commits yet", t.text_muted, 12.)))
+                .child(git_row().h(px(row_height())).child(label(
+                    "No commits yet",
+                    t.text_muted,
+                    12.,
+                )))
                 .into_any_element();
         }
-        let limit = if self.git_info.show_all_commits { commits.len() } else { FOLD };
+        let limit = if self.git_info.show_all_commits {
+            commits.len()
+        } else {
+            FOLD
+        };
         let shown = commits.len().min(limit);
         let h = row_height();
         let rail = t.border_focus;
@@ -512,11 +605,24 @@ impl MobileApp {
             let (hash, subject, age) = commit_columns(line);
             let local = (i as u32) < snapshot.ahead;
             let head = i == 0;
-            let node = if local { local_color() } else if head { t.text_secondary } else { t.text_muted };
+            let node = if local {
+                local_color()
+            } else if head {
+                t.text_secondary
+            } else {
+                t.text_muted
+            };
             // The rail continues below the node while older history exists.
             let more_below = i + 1 < shown || commits.len() > shown;
             let segment = |top: bool, color: Hsla| {
-                div().absolute().when(top, |d| d.top_0()).when(!top, |d| d.bottom_0()).h(px(h / 2.)).left(px(8.)).w(px(2.)).bg(color)
+                div()
+                    .absolute()
+                    .when(top, |d| d.top_0())
+                    .when(!top, |d| d.bottom_0())
+                    .h(px(h / 2.))
+                    .left(px(8.))
+                    .w(px(2.))
+                    .bg(color)
             };
             section = section.child(
                 git_row()
@@ -530,9 +636,18 @@ impl MobileApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(i > 0, |d| d.child(segment(true, if local { local_color() } else { rail })))
+                            .when(i > 0, |d| {
+                                d.child(segment(true, if local { local_color() } else { rail }))
+                            })
                             .when(more_below, |d| {
-                                d.child(segment(false, if (i as u32 + 1) < snapshot.ahead { local_color() } else { rail }))
+                                d.child(segment(
+                                    false,
+                                    if (i as u32 + 1) < snapshot.ahead {
+                                        local_color()
+                                    } else {
+                                        rail
+                                    },
+                                ))
                             })
                             .child(
                                 div()
@@ -543,8 +658,24 @@ impl MobileApp {
                                     .bg(if head { node } else { card_fill(t) }),
                             ),
                     )
-                    .child(label(hash.chars().take(7).collect::<String>(), if local { local_color() } else { ref_color() }, 11.).flex_none())
-                    .child(label(subject.to_owned(), if head { t.text } else { t.text_secondary }, 12.5).flex_1().min_w_0().truncate())
+                    .child(
+                        label(
+                            hash.chars().take(7).collect::<String>(),
+                            if local { local_color() } else { ref_color() },
+                            11.,
+                        )
+                        .flex_none(),
+                    )
+                    .child(
+                        label(
+                            subject.to_owned(),
+                            if head { t.text } else { t.text_secondary },
+                            12.5,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
                     .child(label(compact_age(age), t.text_muted, 10.5).flex_none()),
             );
         }
@@ -583,7 +714,11 @@ impl MobileApp {
             .pl(px(26.))
             .cursor_pointer()
             .child(label(
-                if expanded { "Show fewer ▴".to_string() } else { format!("{hidden} more {noun} ▾") },
+                if expanded {
+                    "Show fewer ▴".to_string()
+                } else {
+                    format!("{hidden} more {noun} ▾")
+                },
                 t.text_muted,
                 11.,
             ))
@@ -595,20 +730,37 @@ impl MobileApp {
 
     /// Placeholder rows shaped like the loaded widget, breathing gently.
     fn render_git_skeleton(&self, t: &Theme) -> AnyElement {
-        let block = |title: &'static str, widths: &[f32]| {
-            div()
-                .px(px(14.))
-                .pt(px(10.))
-                .flex()
-                .flex_col()
-                .child(git_row().h(px(24.)).child(label(title, t.text_muted, 10.5).font_weight(gpui::FontWeight::BOLD)))
-                .children(widths.iter().map(|w| {
-                    git_row()
-                        .h(px(row_height()))
-                        .child(div().flex_none().size(px(16.)).rounded(px(4.)).bg(t.border_focus))
-                        .child(div().flex_1().child(div().h(px(9.)).w(gpui::relative(*w)).rounded(px(3.)).bg(t.border_focus)))
-                }))
-        };
+        let block =
+            |title: &'static str, widths: &[f32]| {
+                div()
+                    .px(px(14.))
+                    .pt(px(10.))
+                    .flex()
+                    .flex_col()
+                    .child(git_row().h(px(24.)).child(
+                        label(title, t.text_muted, 10.5).font_weight(gpui::FontWeight::BOLD),
+                    ))
+                    .children(widths.iter().map(|w| {
+                        git_row()
+                            .h(px(row_height()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(16.))
+                                    .rounded(px(4.))
+                                    .bg(t.border_focus),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    div()
+                                        .h(px(9.))
+                                        .w(gpui::relative(*w))
+                                        .rounded(px(3.))
+                                        .bg(t.border_focus),
+                                ),
+                            )
+                    }))
+            };
         let body = div()
             .debug_selector(|| "git-loading".into())
             .flex()
@@ -628,7 +780,6 @@ impl MobileApp {
         )
         .into_any_element()
     }
-
 
     fn git_context(&self) -> (u64, Option<String>, Option<String>) {
         (
@@ -849,8 +1000,17 @@ impl MobileApp {
                     .bg(if armed { t.surface } else { t.background })
                     .text_color(t.text_muted)
                     .text_size(crate::system::fs(11.))
-                    .when(pull > 24., |d| d.child(if armed { "Release" } else { "Git" }))
-                    .child(div().flex_none().w(px(3.)).h(px(24.)).rounded_full().bg(t.border_focus)),
+                    .when(pull > 24., |d| {
+                        d.child(if armed { "Release" } else { "Git" })
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(3.))
+                            .h(px(24.))
+                            .rounded_full()
+                            .bg(t.border_focus),
+                    ),
             )
             .child(
                 gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
@@ -891,10 +1051,15 @@ impl MobileApp {
                 .child(label(text, color, 11.).font_weight(gpui::FontWeight::BOLD))
         };
 
-        let refresh_icon = svg()
-            .path("icons/refresh.svg")
-            .size(px(17.))
-            .text_color(if state.loading { t.text_muted } else { t.text_secondary });
+        let refresh_icon =
+            svg()
+                .path("icons/refresh.svg")
+                .size(px(17.))
+                .text_color(if state.loading {
+                    t.text_muted
+                } else {
+                    t.text_secondary
+                });
         let refresh_icon = if state.loading && !calm {
             refresh_icon
                 .with_animation(
@@ -915,43 +1080,59 @@ impl MobileApp {
             .items_center()
             .gap(px(7.))
             .ink_bottom(t.text_muted)
-            .child(svg().path("icons/git-branch.svg").size(px(16.)).flex_none().text_color(ref_color()))
+            .child(
+                svg()
+                    .path("icons/git-branch.svg")
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(ref_color()),
+            )
             .child(
                 label(
                     snapshot.map_or_else(|| "Git".to_owned(), |s| s.branch.clone()),
-                    if snapshot.is_some() { ref_color() } else { t.text_secondary },
+                    if snapshot.is_some() {
+                        ref_color()
+                    } else {
+                        t.text_secondary
+                    },
                     14.,
                 )
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .min_w_0()
                 .truncate(),
             )
-            .when_some(snapshot.filter(|s| s.ahead > 0), |d, s| d.child(chip(format!("↑{}", s.ahead), local_color())))
-            .when_some(snapshot.filter(|s| s.behind > 0), |d, s| d.child(chip(format!("↓{}", s.behind), t.warning)))
+            .when_some(snapshot.filter(|s| s.ahead > 0), |d, s| {
+                d.child(chip(format!("↑{}", s.ahead), local_color()))
+            })
+            .when_some(snapshot.filter(|s| s.behind > 0), |d, s| {
+                d.child(chip(format!("↓{}", s.behind), t.warning))
+            })
             .child(div().flex_1())
             .child(
                 icon_button(
-                    div().id("refresh-git").debug_selector(|| "refresh-git".into()),
+                    div()
+                        .id("refresh-git")
+                        .debug_selector(|| "refresh-git".into()),
                     "Refresh Git information",
                 )
-                    .when(!state.loading, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.refresh_git(cx);
-                            cx.notify();
-                        }))
-                    })
-                    .child(refresh_icon),
+                .when(!state.loading, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_git(cx);
+                        cx.notify();
+                    }))
+                })
+                .child(refresh_icon),
             )
             .child(
                 icon_button(
                     div().id("close-git").debug_selector(|| "close-git".into()),
                     "Close Git information",
                 )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.git_info.open = false;
-                        cx.notify();
-                    }))
-                    .child(label("✕", t.text_secondary, 15.)),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.git_info.open = false;
+                    cx.notify();
+                }))
+                .child(label("✕", t.text_secondary, 15.)),
             );
 
         let body = div()
@@ -1026,11 +1207,18 @@ impl MobileApp {
         let (scrim, card) = if calm {
             (scrim.into_any_element(), card.into_any_element())
         } else {
-            let enter = || Animation::new(std::time::Duration::from_millis(240)).with_easing(gpui::ease_out_quint());
+            let enter = || {
+                Animation::new(std::time::Duration::from_millis(240))
+                    .with_easing(gpui::ease_out_quint())
+            };
             (
-                scrim.with_animation("git-scrim-in", enter(), |d, p| d.opacity(p)).into_any_element(),
-                card.with_animation("git-card-in", enter(), |d, p| d.top(px(-10. * (1. - p))).opacity(p))
+                scrim
+                    .with_animation("git-scrim-in", enter(), |d, p| d.opacity(p))
                     .into_any_element(),
+                card.with_animation("git-card-in", enter(), |d, p| {
+                    d.top(px(-10. * (1. - p))).opacity(p)
+                })
+                .into_any_element(),
             )
         };
         // Below the 48px header, inset from the edges, never past ~3/4 height

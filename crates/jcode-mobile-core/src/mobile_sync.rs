@@ -208,7 +208,12 @@ impl SyncedSession {
         self.title.as_deref().unwrap_or(&self.session_id)
     }
     pub fn display_title(&self) -> String {
-        if let Some(t) = self.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        if let Some(t) = self
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
             return t.to_string();
         }
         // `session_<name>_<millis>[_<hex>]` -> "Name", matching sidebar::session_title.
@@ -379,13 +384,17 @@ pub fn list(account: &Account) -> Result<Vec<SyncedSession>, String> {
 pub fn transfer(account: &Account, session: &SyncedSession, text: &str) -> Result<Command, String> {
     let body = serde_json::to_value(transfer_body(session, text)?).map_err(|e| e.to_string())?;
     let value = request(account, "transfer", "/mobile/commands", Some(body))?;
-    let command: Command = serde_json::from_value(value["command"].clone()).map_err(|e| e.to_string())?;
+    let command: Command =
+        serde_json::from_value(value["command"].clone()).map_err(|e| e.to_string())?;
     validate_command_id(&command.command_id)?;
     // A receipt for another operation must never clear this draft or navigate.
     if command.kind != "transfer" || command.session_id.as_deref() != Some(&session.session_id) {
         return Err("Transfer command returned a different session or kind".into());
     }
-    if !matches!(command.status.as_str(), "queued" | "running" | "done" | "failed") {
+    if !matches!(
+        command.status.as_str(),
+        "queued" | "running" | "done" | "failed"
+    ) {
         return Err("Unknown cloud command status".into());
     }
     Ok(command)
@@ -402,7 +411,11 @@ pub fn validate_message_images(images: &[crate::SessionImage]) -> Result<(), Str
     }
     let mut total = 0usize;
     for image in images {
-        if !matches!(image.media_type.as_str(), "image/jpeg" | "image/png" | "image/webp" | "image/gif") || image.bytes.is_empty() {
+        if !matches!(
+            image.media_type.as_str(),
+            "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+        ) || image.bytes.is_empty()
+        {
             return Err("Choose a readable JPEG, PNG, WebP or GIF photo".into());
         }
         total = total.saturating_add(image.bytes.len());
@@ -450,9 +463,15 @@ pub fn message_with_images(
 }
 
 fn validate_command_id(id: &str) -> Result<(), String> {
-    if id.len() != 36 || !id.bytes().enumerate().all(|(index, byte)| {
-        if matches!(index, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() }
-    }) {
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+    {
         return Err("Invalid command id".into());
     }
     Ok(())
@@ -461,7 +480,8 @@ fn validate_command_id(id: &str) -> Result<(), String> {
 pub fn command(account: &Account, id: &str) -> Result<Command, String> {
     validate_command_id(id)?;
     let value = request(account, "command", &format!("/mobile/commands/{id}"), None)?;
-    let command: Command = serde_json::from_value(value["command"].clone()).map_err(|e| e.to_string())?;
+    let command: Command =
+        serde_json::from_value(value["command"].clone()).map_err(|e| e.to_string())?;
     if command.command_id != id {
         return Err("Mobile sync returned a different command".into());
     }
@@ -479,13 +499,43 @@ mod tests {
     #[test]
     fn durable_request_outcomes_distinguish_lists_and_failures() {
         for (operation, status, body, expected) in [
-            ("list", 200, serde_json::json!({"sessions":[]}), "success_empty"),
-            ("list", 200, serde_json::json!({"sessions":[{"session_id":"private-id","source":"local"}]}), "success_nonempty"),
-            ("commands", 200, serde_json::json!({"commands":[]}), "success_empty"),
-            ("commands", 200, serde_json::json!({"commands":[{}]}), "success_nonempty"),
-            ("list", 200, serde_json::json!({"sessions":null}), "invalid_response"),
+            (
+                "list",
+                200,
+                serde_json::json!({"sessions":[]}),
+                "success_empty",
+            ),
+            (
+                "list",
+                200,
+                serde_json::json!({"sessions":[{"session_id":"private-id","source":"local"}]}),
+                "success_nonempty",
+            ),
+            (
+                "commands",
+                200,
+                serde_json::json!({"commands":[]}),
+                "success_empty",
+            ),
+            (
+                "commands",
+                200,
+                serde_json::json!({"commands":[{}]}),
+                "success_nonempty",
+            ),
+            (
+                "list",
+                200,
+                serde_json::json!({"sessions":null}),
+                "invalid_response",
+            ),
             ("lookup", 200, serde_json::json!({}), "success"),
-            ("list", 401, serde_json::json!({"error":{"message":"private error"}}), "unauthorized"),
+            (
+                "list",
+                401,
+                serde_json::json!({"error":{"message":"private error"}}),
+                "unauthorized",
+            ),
             ("list", 403, serde_json::json!({}), "forbidden"),
             ("list", 404, serde_json::json!({}), "session_missing"),
             ("list", 413, serde_json::json!({}), "payload_too_large"),
@@ -493,10 +543,19 @@ mod tests {
             ("list", 500, serde_json::json!({}), "server_error"),
             ("list", 503, serde_json::json!({}), "server_error"),
             ("list", 400, serde_json::json!({}), "http_error"),
-            ("list", 404, serde_json::json!({"error":{"code":"not_found","message":"no route for private-path"}}), "unavailable"),
+            (
+                "list",
+                404,
+                serde_json::json!({"error":{"code":"not_found","message":"no route for private-path"}}),
+                "unavailable",
+            ),
         ] {
             let (account, server) = mock_response(status, body);
-            let mut timing = RequestTiming { operation, started: Instant::now(), outcome: "transport_error" };
+            let mut timing = RequestTiming {
+                operation,
+                started: Instant::now(),
+                outcome: "transport_error",
+            };
             let result = request_timed(&account, "/mobile/sessions", None, &mut timing);
             assert_eq!(timing.outcome, expected);
             assert_eq!(result.is_err(), status >= 400);
@@ -508,34 +567,51 @@ mod tests {
     fn request_timing_covers_transport_and_invalid_json_errors() {
         use std::io::{Read, Write};
         for (status, expected) in [
-            (200, "invalid_json"), (401, "unauthorized"), (403, "forbidden"),
-            (404, "session_missing"), (413, "payload_too_large"),
-            (429, "rate_limited"), (500, "server_error"), (503, "server_error"),
+            (200, "invalid_json"),
+            (401, "unauthorized"),
+            (403, "forbidden"),
+            (404, "session_missing"),
+            (413, "payload_too_large"),
+            (429, "rate_limited"),
+            (500, "server_error"),
+            (503, "server_error"),
         ] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let account = Account {
-            given_name: None, name: None, email: None,
-            api_base: format!("http://{}", listener.local_addr().unwrap()),
-            api_key: "private-key".into(),
-        };
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                assert_eq!(stream.read(&mut byte).unwrap(), 1);
-                bytes.push(byte[0]);
-            }
-            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnot").unwrap();
-        });
-        let mut timing = RequestTiming { operation: "list", started: Instant::now(), outcome: "transport_error" };
-        assert!(request_timed(&account, "/mobile/sessions", None, &mut timing).is_err());
-        assert_eq!(timing.outcome, expected);
-        server.join().unwrap();
-        timing.outcome = "transport_error";
-        assert!(request_timed(&account, "/mobile/sessions", None, &mut timing).is_err());
-        assert_eq!(timing.outcome, "transport_error");
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let account = Account {
+                given_name: None,
+                name: None,
+                email: None,
+                api_base: format!("http://{}", listener.local_addr().unwrap()),
+                api_key: "private-key".into(),
+            };
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                    bytes.push(byte[0]);
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Test\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnot"
+                )
+                .unwrap();
+            });
+            let mut timing = RequestTiming {
+                operation: "list",
+                started: Instant::now(),
+                outcome: "transport_error",
+            };
+            assert!(request_timed(&account, "/mobile/sessions", None, &mut timing).is_err());
+            assert_eq!(timing.outcome, expected);
+            server.join().unwrap();
+            timing.outcome = "transport_error";
+            assert!(request_timed(&account, "/mobile/sessions", None, &mut timing).is_err());
+            assert_eq!(timing.outcome, "transport_error");
         }
     }
 
@@ -544,9 +620,20 @@ mod tests {
         let image = crate::SessionImage::new("image/jpeg", vec![1; 240 * 1024]);
         assert!(validate_message_images(&vec![image.clone(); 4]).is_ok());
         assert!(validate_message_images(&vec![image; 5]).is_err());
-        assert!(validate_message_images(&[crate::SessionImage::new("image/jpeg", vec![1; 1024 * 1024 + 1])]).is_err());
-        assert!(validate_message_images(&[crate::SessionImage::new("image/jpeg", vec![])]).is_err());
-        assert!(validate_message_images(&[crate::SessionImage::new("application/pdf", vec![1])]).is_err());
+        assert!(
+            validate_message_images(&[crate::SessionImage::new(
+                "image/jpeg",
+                vec![1; 1024 * 1024 + 1]
+            )])
+            .is_err()
+        );
+        assert!(
+            validate_message_images(&[crate::SessionImage::new("image/jpeg", vec![])]).is_err()
+        );
+        assert!(
+            validate_message_images(&[crate::SessionImage::new("application/pdf", vec![1])])
+                .is_err()
+        );
     }
     #[test]
     fn photo_message_posts_base64_to_existing_computer_session() {
@@ -844,23 +931,36 @@ mod tests {
         let id = "12345678-1234-1234-1234-123456789abc";
         let source: SyncedSession = serde_json::from_value(serde_json::json!({
             "session_id":"local-1", "source":"local"
-        })).unwrap();
+        }))
+        .unwrap();
         for (kind, session_id, command_id) in [
             ("message", "local-1", id),
             ("transfer", "other-local", id),
             ("transfer", "local-1", "not-pollable"),
         ] {
-            let (account, server) = mock_response(202, serde_json::json!({"command":{
-                "command_id":command_id, "kind":kind, "session_id":session_id, "status":"queued"
-            }}));
-            assert!(transfer(&account, &source, "next").is_err(), "accepted {kind}/{session_id}/{command_id}");
+            let (account, server) = mock_response(
+                202,
+                serde_json::json!({"command":{
+                    "command_id":command_id, "kind":kind, "session_id":session_id, "status":"queued"
+                }}),
+            );
+            assert!(
+                transfer(&account, &source, "next").is_err(),
+                "accepted {kind}/{session_id}/{command_id}"
+            );
             server.join().unwrap();
         }
-        let (account, server) = mock_response(200, serde_json::json!({"command":{
-            "command_id":"87654321-4321-4321-4321-cba987654321", "kind":"transfer",
-            "session_id":"local-1", "status":"done", "result_session_id":"cloud-new"
-        }}));
-        assert!(command(&account, id).is_err(), "receipt for another command must not acknowledge this request");
+        let (account, server) = mock_response(
+            200,
+            serde_json::json!({"command":{
+                "command_id":"87654321-4321-4321-4321-cba987654321", "kind":"transfer",
+                "session_id":"local-1", "status":"done", "result_session_id":"cloud-new"
+            }}),
+        );
+        assert!(
+            command(&account, id).is_err(),
+            "receipt for another command must not acknowledge this request"
+        );
         server.join().unwrap();
     }
 
@@ -875,8 +975,12 @@ mod tests {
             let command: Command = serde_json::from_value(serde_json::json!({
                 "command_id":"fixture", "kind":kind, "session_id":source,
                 "status":"done", "result_session_id":destination
-            })).unwrap();
-            assert!(command.destination("local").is_err(), "accepted {kind}/{source}/{destination}");
+            }))
+            .unwrap();
+            assert!(
+                command.destination("local").is_err(),
+                "accepted {kind}/{source}/{destination}"
+            );
         }
     }
 

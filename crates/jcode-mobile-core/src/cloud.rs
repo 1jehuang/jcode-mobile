@@ -20,7 +20,10 @@ struct WarmTarget<T> {
 
 impl<T: Clone> WarmTarget<T> {
     fn for_account(&mut self, account: &Account, now: Instant) -> Option<T> {
-        if self.account.api_key != account.api_key || self.account.api_base != account.api_base || self.expires <= now {
+        if self.account.api_key != account.api_key
+            || self.account.api_base != account.api_base
+            || self.expires <= now
+        {
             return None;
         }
         // Five minutes of inactivity, not five minutes since authentication.
@@ -72,15 +75,23 @@ fn lock_with_cancellation<'a, T>(
 ) -> jcode_sdk::Result<std::sync::MutexGuard<'a, T>> {
     loop {
         if cancelled() {
-            return Err(jcode_sdk::Error::new(jcode_sdk::ErrorKind::Cancelled, "Connection cancelled"));
+            return Err(jcode_sdk::Error::new(
+                jcode_sdk::ErrorKind::Cancelled,
+                "Connection cancelled",
+            ));
         }
         match mutex.try_lock() {
             Ok(guard) => return Ok(guard),
-            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
             Err(std::sync::TryLockError::Poisoned(error)) => {
                 // Match the existing fail-closed poisoned-lock behavior.
                 drop(error.into_inner());
-                return Err(jcode_sdk::Error::new(jcode_sdk::ErrorKind::Disconnected, "Connection coordinator unavailable"));
+                return Err(jcode_sdk::Error::new(
+                    jcode_sdk::ErrorKind::Disconnected,
+                    "Connection coordinator unavailable",
+                ));
             }
         }
     }
@@ -159,7 +170,8 @@ pub fn reset_in_memory_cache_for_benchmark() {
 }
 
 pub use jcode_sdk::cloud::{
-    Account, CloudClient, DEFAULT_API_BASE, DeviceLogin, PushDevice, PushEnvironment, push_token_hex,
+    Account, CloudClient, DEFAULT_API_BASE, DeviceLogin, PushDevice, PushEnvironment,
+    push_token_hex,
 };
 
 /// Kept for API stability: the browser sign-in handle.
@@ -185,7 +197,9 @@ fn client_for(account: &Account) -> CloudClient {
 
 /// Refresh the saved account identity from the authenticated profile.
 pub fn refresh_account_profile(account: &Account) -> Result<Account, String> {
-    client_for(account).refresh_account_profile(account).map_err(|e| e.message)
+    client_for(account)
+        .refresh_account_profile(account)
+        .map_err(|e| e.message)
 }
 
 /// A dedicated pinned connection for read-only inspection. No API server is started.
@@ -199,7 +213,9 @@ const INSPECTION_CONNECT: Duration = Duration::from_secs(10);
 pub(crate) fn inspection_ssh(account: &Account) -> Result<crate::cloud_ssh::CloudSsh, String> {
     let cached = {
         let mut cache = warm_target().lock().unwrap();
-        cache.as_mut().and_then(|entry| entry.for_account(account, Instant::now()))
+        cache
+            .as_mut()
+            .and_then(|entry| entry.for_account(account, Instant::now()))
     };
     if let Some(ssh) = cached.filter(|ssh| !ssh.is_closed()) {
         return Ok(ssh.master().clone());
@@ -207,7 +223,11 @@ pub(crate) fn inspection_ssh(account: &Account) -> Result<crate::cloud_ssh::Clou
     if let Some(state) = crate::cloud_direct::load_or_create(account)
         && let (Some(target), Some(key)) = (state.target(), state.key())
     {
-        match crate::cloud_ssh::CloudSsh::connect_timeout(target, key, crate::cloud_direct::DIRECT_AUTH_TIMEOUT) {
+        match crate::cloud_ssh::CloudSsh::connect_timeout(
+            target,
+            key,
+            crate::cloud_direct::DIRECT_AUTH_TIMEOUT,
+        ) {
             Ok(ssh) => return Ok(cache_master(account, ssh).master().clone()),
             Err(error) if error.kind == jcode_sdk::ErrorKind::HostKeyMismatch => {
                 crate::cloud_direct::forget_target(account);
@@ -221,12 +241,16 @@ pub(crate) fn inspection_ssh(account: &Account) -> Result<crate::cloud_ssh::Clou
     let mut cloud = client_for(account);
     cloud.poll_interval = Duration::from_millis(250);
     let deadline = Instant::now() + INSPECTION_CONNECT;
-    let ssh = match wait_for_host_or_direct(&cloud, account, &key, &|_| {}, &|| Instant::now() >= deadline)
-        .map_err(|_| unreachable())?
+    let ssh = match wait_for_host_or_direct(&cloud, account, &key, &|_| {}, &|| {
+        Instant::now() >= deadline
+    })
+    .map_err(|_| unreachable())?
     {
         HostWait::Direct(ssh) => ssh,
-        HostWait::Ready(target) => crate::cloud_ssh::CloudSsh::connect_timeout(target, key, INSPECTION_CONNECT)
-            .map_err(|_| "Could not securely connect for machine inspection".to_string())?,
+        HostWait::Ready(target) => {
+            crate::cloud_ssh::CloudSsh::connect_timeout(target, key, INSPECTION_CONNECT)
+                .map_err(|_| "Could not securely connect for machine inspection".to_string())?
+        }
     };
     Ok(cache_master(account, ssh).master().clone())
 }
@@ -234,7 +258,10 @@ pub(crate) fn inspection_ssh(account: &Account) -> Result<crate::cloud_ssh::Clou
 /// Drop a cached master that an inspection found dead, so a retry reconnects.
 pub(crate) fn forget_inspection_ssh(dead: &crate::cloud_ssh::CloudSsh) {
     let mut cache = warm_target().lock().unwrap();
-    if cache.as_ref().is_some_and(|entry| entry.ssh.master().same_connection(dead)) {
+    if cache
+        .as_ref()
+        .is_some_and(|entry| entry.ssh.master().same_connection(dead))
+    {
         *cache = None;
     }
 }
@@ -249,7 +276,8 @@ pub trait AndroidAccountStorage: Send + Sync + 'static {
 }
 
 #[cfg(any(target_os = "android", test))]
-static ANDROID_ACCOUNT_STORAGE: std::sync::OnceLock<std::sync::Arc<dyn AndroidAccountStorage>> = std::sync::OnceLock::new();
+static ANDROID_ACCOUNT_STORAGE: std::sync::OnceLock<std::sync::Arc<dyn AndroidAccountStorage>> =
+    std::sync::OnceLock::new();
 
 /// Install once during Android bootstrap, before any account prewarming.
 #[cfg(any(target_os = "android", test))]
@@ -259,9 +287,15 @@ pub fn install_android_account_storage(store: std::sync::Arc<dyn AndroidAccountS
 
 #[cfg(any(target_os = "android", test))]
 fn android_account_storage() -> std::io::Result<&'static dyn AndroidAccountStorage> {
-    ANDROID_ACCOUNT_STORAGE.get().map(|store| store.as_ref()).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotConnected, "Android secure account storage is not initialized")
-    })
+    ANDROID_ACCOUNT_STORAGE
+        .get()
+        .map(|store| store.as_ref())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "Android secure account storage is not initialized",
+            )
+        })
 }
 
 /// Persistent accounts use Keychain on iOS, a Keystore-backed provider on
@@ -441,7 +475,9 @@ mod keychain {
 /// Dev convenience: reuse the desktop/CLI account file
 /// (`~/.config/jcode/jcode-subscription.env`) when no mobile account exists.
 pub fn account_from_jcode_config() -> Option<Account> {
-    let path = dirs::config_dir()?.join("jcode").join("jcode-subscription.env");
+    let path = dirs::config_dir()?
+        .join("jcode")
+        .join("jcode-subscription.env");
     let text = std::fs::read_to_string(path).ok()?;
     let get = |key: &str| {
         text.lines().find_map(|l| {
@@ -469,7 +505,9 @@ pub fn start_login(email: &str) -> Result<String, String> {
 }
 
 pub fn verify_login(token: &str, code: &str) -> Result<Account, String> {
-    client().verify_email_login(token, code).map_err(|e| e.message)
+    client()
+        .verify_email_login(token, code)
+        .map_err(|e| e.message)
 }
 
 /// Browser sign-in: jcode.sh/account offers "Continue with Google" (and email).
@@ -497,7 +535,12 @@ fn wait_for_browser_login(
     dismissed: &dyn Fn() -> bool,
 ) -> Result<Account, String> {
     let mut login = start.clone();
-    let deadline = Instant::now() + Duration::from_secs(if login.expires_in > 0 { login.expires_in } else { 900 });
+    let deadline = Instant::now()
+        + Duration::from_secs(if login.expires_in > 0 {
+            login.expires_in
+        } else {
+            900
+        });
     loop {
         let until = Instant::now() + Duration::from_secs(login.interval.max(2));
         while Instant::now() < until {
@@ -510,7 +553,10 @@ fn wait_for_browser_login(
             return Err("Sign-in expired. Try again.".into());
         }
         let last = dismissed();
-        if let Some(account) = client.poll_device_login(&mut login).map_err(|e| e.message)? {
+        if let Some(account) = client
+            .poll_device_login(&mut login)
+            .map_err(|e| e.message)?
+        {
             return Ok(account);
         }
         if last {
@@ -537,7 +583,10 @@ pub fn google_login_url_at(api_base: &str, start: &DeviceStart) -> String {
         .map(|(_, query)| query.split('#').next().unwrap_or(""))
         .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("flow=")))
         .filter(|flow| {
-            (16..=128).contains(&flow.len()) && flow.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            (16..=128).contains(&flow.len())
+                && flow
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         });
     match flow {
         Some(flow) => format!(
@@ -588,7 +637,10 @@ pub fn connect(
     let connect_started = Instant::now();
     let check_cancelled = || {
         if cancelled() {
-            Err(jcode_sdk::Error::new(jcode_sdk::ErrorKind::Cancelled, "Connection cancelled"))
+            Err(jcode_sdk::Error::new(
+                jcode_sdk::ErrorKind::Cancelled,
+                "Connection cancelled",
+            ))
         } else {
             Ok(())
         }
@@ -596,7 +648,9 @@ pub fn connect(
     check_cancelled()?;
     let cached = {
         let mut cache = warm_target().lock().unwrap();
-        cache.as_mut().and_then(|entry| entry.for_account(account, Instant::now()))
+        cache
+            .as_mut()
+            .and_then(|entry| entry.for_account(account, Instant::now()))
     };
     if let Some(ssh) = cached {
         progress("Opening your Jcode session…");
@@ -612,7 +666,11 @@ pub fn connect(
             // But a socket that died while the app was suspended also just
             // times out. Prove the master before keeping it, or every retry
             // would wait out the full open timeout on a dead connection.
-            Err(error) if !ssh.is_closed() && error.kind != jcode_sdk::ErrorKind::Disconnected && ssh.revalidate() => {
+            Err(error)
+                if !ssh.is_closed()
+                    && error.kind != jcode_sdk::ErrorKind::Disconnected
+                    && ssh.revalidate() =>
+            {
                 return Err(error);
             }
             // A dead master must go back through the authenticated control
@@ -633,9 +691,12 @@ pub fn connect(
                 Ok(opening)
             },
             |opening| {
-                *prewarm_failed |= take_overlapping_prewarm_failure(opening, account, connect_started);
+                *prewarm_failed |=
+                    take_overlapping_prewarm_failure(opening, account, connect_started);
                 let mut cache = warm_target().lock().unwrap();
-                cache.as_mut().and_then(|entry| entry.for_account(account, Instant::now()))
+                cache
+                    .as_mut()
+                    .and_then(|entry| entry.for_account(account, Instant::now()))
             },
             |ssh| {
                 progress("Opening your Jcode session…");
@@ -645,7 +706,11 @@ pub fn connect(
                         Ok(Some(client))
                     }
                     Err(error) if error.kind == jcode_sdk::ErrorKind::StartupFailed => Err(error),
-                    Err(error) if !ssh.is_closed() && error.kind != jcode_sdk::ErrorKind::Disconnected && ssh.revalidate() => {
+                    Err(error)
+                        if !ssh.is_closed()
+                            && error.kind != jcode_sdk::ErrorKind::Disconnected
+                            && ssh.revalidate() =>
+                    {
                         Err(error)
                     }
                     Err(_) => {
@@ -670,7 +735,11 @@ pub fn connect(
     {
         progress("Connecting to your Jcode Cloud machine…");
         let direct_started = Instant::now();
-        match crate::cloud_ssh::CloudSsh::connect_timeout(target, key, crate::cloud_direct::DIRECT_AUTH_TIMEOUT) {
+        match crate::cloud_ssh::CloudSsh::connect_timeout(
+            target,
+            key,
+            crate::cloud_direct::DIRECT_AUTH_TIMEOUT,
+        ) {
             Ok(ssh) => {
                 crate::timing::stage("direct ssh", direct_started.elapsed());
                 let ssh = cache_master(account, ssh);
@@ -762,18 +831,35 @@ fn wait_for_host_or_direct(
     static PROBE_BUSY: OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> = OnceLock::new();
     static REQUEST_BUSY: OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> = OnceLock::new();
     let poll_interval = cloud.poll_interval;
-    let (cloud, account_for_request, public_key) = (cloud.clone(), account.clone(), key.public_openssh().to_owned());
+    let (cloud, account_for_request, public_key) = (
+        cloud.clone(),
+        account.clone(),
+        key.public_openssh().to_owned(),
+    );
     let result = schedule_host_readiness(
-        move || crate::timing::timed("control plane request", || {
-            cloud.request_host_connect(&account_for_request, &public_key)
-        }),
-        device_key.map(|key| move |target: jcode_sdk::cloud::CloudTarget| {
-            crate::timing::timed("wake direct ssh probe", || {
-                crate::cloud_ssh::CloudSsh::connect_timeout(target, key.clone(), Duration::from_millis(1200)).ok()
+        move || {
+            crate::timing::timed("control plane request", || {
+                cloud.request_host_connect(&account_for_request, &public_key)
             })
+        },
+        device_key.map(|key| {
+            move |target: jcode_sdk::cloud::CloudTarget| {
+                crate::timing::timed("wake direct ssh probe", || {
+                    crate::cloud_ssh::CloudSsh::connect_timeout(
+                        target,
+                        key.clone(),
+                        Duration::from_millis(1200),
+                    )
+                    .ok()
+                })
+            }
         }),
-        PROBE_BUSY.get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).clone(),
-        REQUEST_BUSY.get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).clone(),
+        PROBE_BUSY
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+            .clone(),
+        REQUEST_BUSY
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+            .clone(),
         poll_interval,
         deadline,
         progress,
@@ -835,7 +921,10 @@ where
     let mut last = String::new();
     loop {
         if cancelled() {
-            return Err(jcode_sdk::Error::new(jcode_sdk::ErrorKind::Cancelled, "Connection cancelled"));
+            return Err(jcode_sdk::Error::new(
+                jcode_sdk::ErrorKind::Cancelled,
+                "Connection cancelled",
+            ));
         }
         if let Some(receive) = &pending {
             match receive.try_recv() {
@@ -846,7 +935,9 @@ where
         }
         // A failed control-plane request must not mask a still-running pinned
         // SSH fast path. Let that bounded probe finish before surfacing it.
-        if pending.is_none() && let Some(error) = request_error.take() {
+        if pending.is_none()
+            && let Some(error) = request_error.take()
+        {
             return Err(error);
         }
         if Instant::now() >= deadline {
@@ -866,15 +957,26 @@ where
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     pending_request = None;
                     completed = Some(Err(jcode_sdk::Error::new(
-                        jcode_sdk::ErrorKind::Disconnected, "Cloud readiness worker stopped",
+                        jcode_sdk::ErrorKind::Disconnected,
+                        "Cloud readiness worker stopped",
                     )));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        if completed.is_none() && pending_request.is_none() && request_error.is_none()
-            && request.is_some() && Instant::now() >= next_request
-            && request_busy.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok()
+        if completed.is_none()
+            && pending_request.is_none()
+            && request_error.is_none()
+            && request.is_some()
+            && Instant::now() >= next_request
+            && request_busy
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+                .is_ok()
         {
             let permit = ReadinessPermit(request_busy.clone());
             if let Some(started) = poll_started.take() {
@@ -887,12 +989,18 @@ where
                     // The HTTP request retains its original transport timeout.
                     // Losing this race drops only its receiver, not ownership
                     // of another account's state or the global worker permit.
-                    std::thread::Builder::new().name("jcode-readiness-request".into()).spawn(move || {
-                        let reply = owned_request();
-                        let _ = send.send((reply, owned_request, permit));
-                    }).map_err(|_| jcode_sdk::Error::new(
-                        jcode_sdk::ErrorKind::Disconnected, "Could not start cloud readiness worker",
-                    ))?;
+                    std::thread::Builder::new()
+                        .name("jcode-readiness-request".into())
+                        .spawn(move || {
+                            let reply = owned_request();
+                            let _ = send.send((reply, owned_request, permit));
+                        })
+                        .map_err(|_| {
+                            jcode_sdk::Error::new(
+                                jcode_sdk::ErrorKind::Disconnected,
+                                "Could not start cloud readiness worker",
+                            )
+                        })?;
                     pending_request = Some(receive);
                 }
                 #[cfg(test)]
@@ -904,7 +1012,10 @@ where
         }
         if let Some(reply) = completed {
             if cancelled() {
-                return Err(jcode_sdk::Error::new(jcode_sdk::ErrorKind::Cancelled, "Connection cancelled"));
+                return Err(jcode_sdk::Error::new(
+                    jcode_sdk::ErrorKind::Cancelled,
+                    "Connection cancelled",
+                ));
             }
             let reply = match reply {
                 Ok(reply) => reply,
@@ -916,7 +1027,10 @@ where
             if reply.ready {
                 return jcode_sdk::cloud::CloudTarget::from_reply(&reply).map(HostWait::Ready);
             }
-            let message = reply.message.clone().unwrap_or_else(|| format!("Jcode Cloud machine is {}…", reply.state));
+            let message = reply
+                .message
+                .clone()
+                .unwrap_or_else(|| format!("Jcode Cloud machine is {}…", reply.state));
             if message != last {
                 progress(&message);
                 last = message;
@@ -924,7 +1038,14 @@ where
             if pending.is_none()
                 && let Some(probe) = &probe
                 && let Ok(target) = jcode_sdk::cloud::CloudTarget::from_reply(&reply)
-                && probe_busy.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok()
+                && probe_busy
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_ok()
             {
                 let permit = ReadinessPermit(probe_busy.clone());
                 let probe = probe.clone();
@@ -933,12 +1054,16 @@ where
                         let (send, receive) = std::sync::mpsc::sync_channel(1);
                         // Spawn failure loses only the speculative fast path.
                         // Dropping the closure releases its permit in that case.
-                        if std::thread::Builder::new().name("jcode-readiness-probe".into()).spawn(move || {
-                            let result = probe(target.clone()).map(|ssh| (target, ssh));
-                            // Receiver drop disposes of a late SSH master and
-                            // its permit without caching or remembering it.
-                            let _ = send.send((result, permit));
-                        }).is_ok() {
+                        if std::thread::Builder::new()
+                            .name("jcode-readiness-probe".into())
+                            .spawn(move || {
+                                let result = probe(target.clone()).map(|ssh| (target, ssh));
+                                // Receiver drop disposes of a late SSH master and
+                                // its permit without caching or remembering it.
+                                let _ = send.send((result, permit));
+                            })
+                            .is_ok()
+                        {
                             pending = Some(receive);
                         }
                     }
@@ -957,7 +1082,9 @@ where
         }
         // Neither a slow HTTP response nor SSH authentication blocks the other
         // winner or foreground cancellation. No network I/O holds this loop.
-        std::thread::sleep(Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())));
+        std::thread::sleep(
+            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
 
@@ -971,44 +1098,60 @@ mod startup_tests;
 /// never wakes a sleeping machine. Safe to call often (app start, foreground).
 pub fn prewarm(account: &Account) {
     let account = account.clone();
-    let _ = std::thread::Builder::new().name("jcode-cloud-prewarm".into()).spawn(move || {
-        let cached = {
-            let mut cache = warm_target().lock().unwrap();
-            cache.as_mut().and_then(|entry| entry.for_account(&account, Instant::now()))
-        };
-        if let Some(ssh) = cached.filter(|s| !s.is_closed()) {
-            // Foregrounding after suspension leaves sockets that look open
-            // but are dead. Prove the master now, not when the user taps a
-            // session (which would otherwise wait 2s and then go cold).
-            if ssh.revalidate() {
+    let _ = std::thread::Builder::new()
+        .name("jcode-cloud-prewarm".into())
+        .spawn(move || {
+            let cached = {
+                let mut cache = warm_target().lock().unwrap();
+                cache
+                    .as_mut()
+                    .and_then(|entry| entry.for_account(&account, Instant::now()))
+            };
+            if let Some(ssh) = cached.filter(|s| !s.is_closed()) {
+                // Foregrounding after suspension leaves sockets that look open
+                // but are dead. Prove the master now, not when the user taps a
+                // session (which would otherwise wait 2s and then go cold).
+                if ssh.revalidate() {
+                    return;
+                }
+                forget_master(&ssh);
+            }
+            // A real connect in progress already does this work.
+            let Ok(mut opening) = COLD_CONNECT.try_lock() else {
                 return;
-            }
-            forget_master(&ssh);
-        }
-        // A real connect in progress already does this work.
-        let Ok(mut opening) = COLD_CONNECT.try_lock() else { return };
-        *opening = None;
-        let started = Instant::now();
-        if let Some(state) = crate::cloud_direct::load_or_create(&account)
-            && let (Some(target), Some(key)) = (state.target(), state.key())
-        {
-            match crate::cloud_ssh::CloudSsh::connect_timeout(target, key, crate::cloud_direct::DIRECT_AUTH_TIMEOUT) {
-                Ok(ssh) => {
-                    crate::timing::stage("prewarm direct ssh", started.elapsed());
-                    cache_master(&account, ssh).refill();
+            };
+            *opening = None;
+            let started = Instant::now();
+            if let Some(state) = crate::cloud_direct::load_or_create(&account)
+                && let (Some(target), Some(key)) = (state.target(), state.key())
+            {
+                match crate::cloud_ssh::CloudSsh::connect_timeout(
+                    target,
+                    key,
+                    crate::cloud_direct::DIRECT_AUTH_TIMEOUT,
+                ) {
+                    Ok(ssh) => {
+                        crate::timing::stage("prewarm direct ssh", started.elapsed());
+                        cache_master(&account, ssh).refill();
+                    }
+                    Err(_) => {
+                        // A foreground opener waiting on this lock must not repeat
+                        // the exact speculative attempt before using the control
+                        // plane. Later independent calls retain the normal retry.
+                        *opening = Some(FailedPrewarm {
+                            account,
+                            finished: Instant::now(),
+                        });
+                    }
                 }
-                Err(_) => {
-                    // A foreground opener waiting on this lock must not repeat
-                    // the exact speculative attempt before using the control
-                    // plane. Later independent calls retain the normal retry.
-                    *opening = Some(FailedPrewarm { account, finished: Instant::now() });
-                }
             }
-        }
-    });
+        });
 }
 
-fn cache_master(account: &Account, master: crate::cloud_ssh::CloudSsh) -> crate::cloud_ssh::PreparedSsh {
+fn cache_master(
+    account: &Account,
+    master: crate::cloud_ssh::CloudSsh,
+) -> crate::cloud_ssh::PreparedSsh {
     let ssh = crate::cloud_ssh::PreparedSsh::new(master);
     let expires = Instant::now() + TARGET_TTL;
     let identity = std::sync::Arc::new(());
@@ -1027,7 +1170,11 @@ fn cache_master(account: &Account, master: crate::cloud_ssh::CloudSsh) -> crate:
         let mut deadline = expires;
         loop {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            let next = expire_idle_master(&mut warm_target().lock().unwrap(), &identity, Instant::now());
+            let next = expire_idle_master(
+                &mut warm_target().lock().unwrap(),
+                &identity,
+                Instant::now(),
+            );
             let Some(next) = next else { break };
             deadline = next;
         }
@@ -1037,17 +1184,23 @@ fn cache_master(account: &Account, master: crate::cloud_ssh::CloudSsh) -> crate:
 
 /// Register this phone's APNs token with the account.
 pub fn register_push(account: &Account, device: &PushDevice) -> Result<(), String> {
-    client_for(account).register_push_device(account, device).map_err(|e| e.to_string())
+    client_for(account)
+        .register_push_device(account, device)
+        .map_err(|e| e.to_string())
 }
 
 /// Forget this phone's APNs token (sign-out).
 pub fn unregister_push(account: &Account, token_hex: &str) -> Result<(), String> {
-    client_for(account).unregister_push_device(account, token_hex).map_err(|e| e.to_string())
+    client_for(account)
+        .unregister_push_device(account, token_hex)
+        .map_err(|e| e.to_string())
 }
 
 /// Reset the server-side unread badge counter.
 pub fn reset_badge(account: &Account) -> Result<(), String> {
-    client_for(account).reset_push_badge(account).map_err(|e| e.to_string())
+    client_for(account)
+        .reset_push_badge(account)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1057,7 +1210,8 @@ mod tests {
     fn prewarm_fixture_account() -> Account {
         serde_json::from_value(serde_json::json!({
             "api_key": "fixture-only", "api_base": "http://127.0.0.1:1"
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -1065,16 +1219,43 @@ mod tests {
         let account = prewarm_fixture_account();
         let started = Instant::now();
         let finished = started + Duration::from_millis(10);
-        let marker = || Some(FailedPrewarm { account: account.clone(), finished });
+        let marker = || {
+            Some(FailedPrewarm {
+                account: account.clone(),
+                finished,
+            })
+        };
         let mut failure = marker();
-        assert!(take_overlapping_prewarm_failure(&mut failure, &account, started));
-        assert!(!take_overlapping_prewarm_failure(&mut failure, &account, started));
-        assert!(!take_overlapping_prewarm_failure(&mut marker(), &account, finished + Duration::from_nanos(1)));
+        assert!(take_overlapping_prewarm_failure(
+            &mut failure,
+            &account,
+            started
+        ));
+        assert!(!take_overlapping_prewarm_failure(
+            &mut failure,
+            &account,
+            started
+        ));
+        assert!(!take_overlapping_prewarm_failure(
+            &mut marker(),
+            &account,
+            finished + Duration::from_nanos(1)
+        ));
         for other in [
-            Account { api_key: "other-fixture".into(), ..account.clone() },
-            Account { api_base: "http://127.0.0.1:2".into(), ..account.clone() },
+            Account {
+                api_key: "other-fixture".into(),
+                ..account.clone()
+            },
+            Account {
+                api_base: "http://127.0.0.1:2".into(),
+                ..account.clone()
+            },
         ] {
-            assert!(!take_overlapping_prewarm_failure(&mut marker(), &other, started));
+            assert!(!take_overlapping_prewarm_failure(
+                &mut marker(),
+                &other,
+                started
+            ));
         }
     }
 
@@ -1082,7 +1263,10 @@ mod tests {
     /// prewarm holds the same serialization lock as a foreground opener.
     #[test]
     fn overlapping_failed_prewarm_avoids_duplicate_probe_fixture() {
-        use std::sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}};
+        use std::sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
         fn run(share_failure: bool) -> (usize, Duration) {
             let state = Arc::new(Mutex::new(None));
             let entered = Arc::new(Barrier::new(2));
@@ -1090,22 +1274,31 @@ mod tests {
             let probes = Arc::new(AtomicUsize::new(0));
             let account = prewarm_fixture_account();
             let worker = {
-                let (state, entered, release, probes, account) =
-                    (state.clone(), entered.clone(), release.clone(), probes.clone(), account.clone());
+                let (state, entered, release, probes, account) = (
+                    state.clone(),
+                    entered.clone(),
+                    release.clone(),
+                    probes.clone(),
+                    account.clone(),
+                );
                 std::thread::spawn(move || {
                     let mut guard = state.lock().unwrap();
                     entered.wait();
                     release.wait();
                     probes.fetch_add(1, Ordering::Relaxed);
                     std::thread::sleep(Duration::from_millis(80));
-                    *guard = Some(FailedPrewarm { account, finished: Instant::now() });
+                    *guard = Some(FailedPrewarm {
+                        account,
+                        finished: Instant::now(),
+                    });
                 })
             };
             entered.wait();
             let started = Instant::now();
             release.wait();
             let mut guard = state.lock().unwrap();
-            let shared = share_failure && take_overlapping_prewarm_failure(&mut guard, &account, started);
+            let shared =
+                share_failure && take_overlapping_prewarm_failure(&mut guard, &account, started);
             if !shared {
                 probes.fetch_add(1, Ordering::Relaxed);
                 std::thread::sleep(Duration::from_millis(80));
@@ -1121,7 +1314,11 @@ mod tests {
         assert_eq!(after_probes, 1);
         // Exact counts, not scheduler-sensitive timing thresholds, establish
         // removal of one complete 80ms simulated authentication attempt.
-        eprintln!("prewarm_overlap_fixture before_ms={:.2} after_ms={:.2} before_probes={before_probes} after_probes={after_probes}", before.as_secs_f64() * 1000.0, after.as_secs_f64() * 1000.0);
+        eprintln!(
+            "prewarm_overlap_fixture before_ms={:.2} after_ms={:.2} before_probes={before_probes} after_probes={after_probes}",
+            before.as_secs_f64() * 1000.0,
+            after.as_secs_f64() * 1000.0
+        );
     }
 
     /// Uses real account credentials without printing them. Unlike SSH fixture
@@ -1130,7 +1327,8 @@ mod tests {
     #[test]
     #[ignore = "contacts the real cloud using the locally saved account"]
     fn benchmark_real_cloud_startup() {
-        let account = AccountStore::default_location().load()
+        let account = AccountStore::default_location()
+            .load()
             .or_else(account_from_jcode_config)
             .expect("a saved Jcode account is required");
         clear_warm_target();
@@ -1138,27 +1336,45 @@ mod tests {
             let started = Instant::now();
             let client = connect(
                 &account,
-                &|stage| eprintln!(
-                    "cloud_startup {pass} elapsed_ms={} stage={stage}",
-                    started.elapsed().as_millis(),
-                ),
+                &|stage| {
+                    eprintln!(
+                        "cloud_startup {pass} elapsed_ms={} stage={stage}",
+                        started.elapsed().as_millis(),
+                    )
+                },
                 &|| false,
-            ).unwrap_or_else(|error| {
+            )
+            .unwrap_or_else(|error| {
                 // Error messages can include server details. Keep the receipt
                 // limited to a fixed error kind and timing.
                 panic!(
                     "cloud_startup {pass} failed after {}ms: {:?}",
-                    started.elapsed().as_millis(), error.kind,
+                    started.elapsed().as_millis(),
+                    error.kind,
                 )
             });
-            eprintln!("cloud_startup {pass} hello_ms={}", started.elapsed().as_millis());
+            eprintln!(
+                "cloud_startup {pass} hello_ms={}",
+                started.elapsed().as_millis()
+            );
             client.ping().expect("cloud API ping");
-            eprintln!("cloud_startup {pass} ping_ms={}", started.elapsed().as_millis());
+            eprintln!(
+                "cloud_startup {pass} ping_ms={}",
+                started.elapsed().as_millis()
+            );
             let sessions = client.list_sessions_limited(1).expect("cloud session list");
-            eprintln!("cloud_startup {pass} list_ms={}", started.elapsed().as_millis());
+            eprintln!(
+                "cloud_startup {pass} list_ms={}",
+                started.elapsed().as_millis()
+            );
             if let Some(session) = sessions.first() {
-                client.attach_session(&session.session_id).expect("attach existing cloud session");
-                eprintln!("cloud_startup {pass} attached_ms={}", started.elapsed().as_millis());
+                client
+                    .attach_session(&session.session_id)
+                    .expect("attach existing cloud session");
+                eprintln!(
+                    "cloud_startup {pass} attached_ms={}",
+                    started.elapsed().as_millis()
+                );
             }
         }
         clear_warm_target();
@@ -1202,9 +1418,20 @@ mod tests {
 
     #[test]
     fn warm_master_is_scoped_to_credentials_endpoint_and_expiry() {
-        let account = Account { given_name: None, name: None, api_key: "key-a".into(), email: None, api_base: DEFAULT_API_BASE.into() };
+        let account = Account {
+            given_name: None,
+            name: None,
+            api_key: "key-a".into(),
+            email: None,
+            api_base: DEFAULT_API_BASE.into(),
+        };
         let now = Instant::now();
-        let mut entry = WarmTarget { account: account.clone(), ssh: 7, expires: now + TARGET_TTL, identity: std::sync::Arc::new(()) };
+        let mut entry = WarmTarget {
+            account: account.clone(),
+            ssh: 7,
+            expires: now + TARGET_TTL,
+            identity: std::sync::Arc::new(()),
+        };
         assert_eq!(entry.for_account(&account, now), Some(7));
         let mut profile_updated = account.clone();
         profile_updated.given_name = Some("Jeremy".into());
@@ -1221,9 +1448,18 @@ mod tests {
 
     #[test]
     fn cancelled_connection_does_not_contact_cloud() {
-        let account =
-            Account { given_name: None, name: None, api_key: "unused".into(), email: None, api_base: "http://127.0.0.1:1".into() };
-        let result = connect(&account, &|_| panic!("cancelled connection reported progress"), &|| true);
+        let account = Account {
+            given_name: None,
+            name: None,
+            api_key: "unused".into(),
+            email: None,
+            api_base: "http://127.0.0.1:1".into(),
+        };
+        let result = connect(
+            &account,
+            &|_| panic!("cancelled connection reported progress"),
+            &|| true,
+        );
         assert!(matches!(result, Err(e) if e.kind == jcode_sdk::ErrorKind::Cancelled));
     }
 
@@ -1240,7 +1476,14 @@ mod tests {
         };
         assert_eq!(client_for(&account).client_name, "jcode-cli");
         assert_eq!(client_for(&account).api_base, account.api_base);
-        assert_eq!(CLIENT_NAME, if cfg!(target_os = "android") { "jcode-android" } else { "jcode-ios" });
+        assert_eq!(
+            CLIENT_NAME,
+            if cfg!(target_os = "android") {
+                "jcode-android"
+            } else {
+                "jcode-ios"
+            }
+        );
     }
 
     #[test]
@@ -1251,14 +1494,19 @@ mod tests {
             interval: 3,
             expires_in: 600,
         };
-        let direct = google_login_url(&start("https://jcode.sh/account?flow=AbC_def-0123456789xyz"));
+        let direct = google_login_url(&start(
+            "https://jcode.sh/account?flow=AbC_def-0123456789xyz",
+        ));
         assert_eq!(
             direct,
             "https://api.jcode.sh/v1/browser/login/google/start?return=%2Faccount&flow=AbC_def-0123456789xyz"
         );
         assert!(!direct.contains("secret-device-code"));
         assert_eq!(
-            google_login_url_at("https://dev.example/v1/", &start("https://jcode.sh/account?x=1&flow=AbC_def-0123456789xyz#top")),
+            google_login_url_at(
+                "https://dev.example/v1/",
+                &start("https://jcode.sh/account?x=1&flow=AbC_def-0123456789xyz#top")
+            ),
             "https://dev.example/v1/browser/login/google/start?return=%2Faccount&flow=AbC_def-0123456789xyz"
         );
         // No usable flow id: keep the server's own link rather than guess.
@@ -1280,7 +1528,9 @@ mod tests {
         let server = std::thread::spawn(move || {
             for (status, reply) in replies {
                 let (mut stream, _) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
@@ -1289,9 +1539,13 @@ mod tests {
                 loop {
                     line.clear();
                     assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                    if line == "\r\n" { break; }
+                    if line == "\r\n" {
+                        break;
+                    }
                     if let Some((name, value)) = line.split_once(':') {
-                        if name.eq_ignore_ascii_case("content-length") { length = value.trim().parse().unwrap(); }
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap();
+                        }
                     }
                 }
                 let mut body = vec![0; length];
@@ -1302,23 +1556,49 @@ mod tests {
         (api_base, server)
     }
 
-    const PENDING: (u16, &str) = (428, r#"{"error":{"code":"authorization_pending","message":"user has not approved yet"}}"#);
+    const PENDING: (u16, &str) = (
+        428,
+        r#"{"error":{"code":"authorization_pending","message":"user has not approved yet"}}"#,
+    );
 
     #[test]
     fn browser_login_stops_after_one_more_poll_once_the_sheet_is_dismissed() {
-        let start = DeviceStart { device_code: "d".into(), verification_uri_complete: "u".into(), interval: 2, expires_in: 600 };
+        let start = DeviceStart {
+            device_code: "d".into(),
+            verification_uri_complete: "u".into(),
+            interval: 2,
+            expires_in: 600,
+        };
         // Dismissed and still pending: exactly one poll, then a silent stop.
         let (api_base, server) = canned_server(vec![PENDING]);
-        let result = wait_for_browser_login(&client().with_api_base(api_base), &start, &|| false, &|| true);
+        let result = wait_for_browser_login(
+            &client().with_api_base(api_base),
+            &start,
+            &|| false,
+            &|| true,
+        );
         assert_eq!(result.unwrap_err(), "");
         server.join().unwrap();
         // Approval that landed just before the dismissal still signs in.
-        let (api_base, server) = canned_server(vec![(200, r#"{"api_key":"key-1","email":"a@b.c"}"#)]);
-        let account = wait_for_browser_login(&client().with_api_base(api_base.clone()), &start, &|| false, &|| true).unwrap();
-        assert_eq!((account.api_key.as_str(), account.email.as_deref()), ("key-1", Some("a@b.c")));
+        let (api_base, server) =
+            canned_server(vec![(200, r#"{"api_key":"key-1","email":"a@b.c"}"#)]);
+        let account = wait_for_browser_login(
+            &client().with_api_base(api_base.clone()),
+            &start,
+            &|| false,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(
+            (account.api_key.as_str(), account.email.as_deref()),
+            ("key-1", Some("a@b.c"))
+        );
         server.join().unwrap();
         // Cancel never reaches the network.
-        let result = wait_for_browser_login(&client().with_api_base(api_base), &start, &|| true, &|| false);
+        let result =
+            wait_for_browser_login(&client().with_api_base(api_base), &start, &|| true, &|| {
+                false
+            });
         assert_eq!(result.unwrap_err(), "");
     }
 
@@ -1352,7 +1632,11 @@ mod tests {
                 let mut length = None;
                 loop {
                     line.clear();
-                    assert_ne!(reader.read_line(&mut line).unwrap(), 0, "incomplete headers");
+                    assert_ne!(
+                        reader.read_line(&mut line).unwrap(),
+                        0,
+                        "incomplete headers"
+                    );
                     if line == "\r\n" {
                         break;
                     }
