@@ -171,7 +171,10 @@ fn classify(e: jcode_sdk::Error) -> Failure {
     record_error(&e.kind);
     match e.kind {
         ErrorKind::Cancelled => Failure::Stopped,
-        ErrorKind::CloudAuth | ErrorKind::CloudNotEntitled | ErrorKind::HostKeyMismatch => {
+        // Deterministic launch errors need an update or configuration fix,
+        // not another connection attempt. Transient EOF stays Disconnected.
+        ErrorKind::CloudAuth | ErrorKind::CloudNotEntitled | ErrorKind::HostKeyMismatch
+        | ErrorKind::StartupFailed | ErrorKind::LaunchFailed | ErrorKind::JcodeNotFound => {
             Failure::Fatal(e.message)
         }
         _ => Failure::Retry(e.message),
@@ -827,13 +830,14 @@ mod tests {
     #[test]
     fn error_diagnostics_use_only_kind_and_preserve_retry_policy() {
         let private = "private server address and user content";
-        for kind in [ErrorKind::Timeout, ErrorKind::Transport, ErrorKind::Protocol, ErrorKind::Disconnected] {
+        for kind in [ErrorKind::Timeout, ErrorKind::Transport, ErrorKind::Protocol, ErrorKind::Disconnected, ErrorKind::StartupTimeout] {
             let label = error_event(&kind);
             assert!(label.starts_with("connection error "));
             assert!(!label.contains(private));
             assert!(matches!(classify(jcode_sdk::Error::new(kind, private)), Failure::Retry(message) if message == private));
         }
-        for kind in [ErrorKind::CloudAuth, ErrorKind::CloudNotEntitled, ErrorKind::HostKeyMismatch] {
+        for kind in [ErrorKind::CloudAuth, ErrorKind::CloudNotEntitled, ErrorKind::HostKeyMismatch,
+            ErrorKind::StartupFailed, ErrorKind::LaunchFailed, ErrorKind::JcodeNotFound] {
             assert!(matches!(classify(jcode_sdk::Error::new(kind, private)), Failure::Fatal(message) if message == private));
         }
         assert!(matches!(classify(jcode_sdk::Error::new(ErrorKind::Cancelled, private)), Failure::Stopped));
