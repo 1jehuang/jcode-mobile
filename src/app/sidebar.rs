@@ -39,13 +39,67 @@ pub(super) enum DirectorySelection {
 }
 
 impl DirectorySelection {
-    fn expanded(&self, dir: &Option<String>, first: bool) -> bool {
+    pub(super) fn expanded(&self, dir: &Option<String>, first: bool) -> bool {
         match self {
             Self::Automatic => first,
             Self::Expanded(selected) => selected == dir,
             Self::Collapsed => false,
         }
     }
+}
+
+pub(super) fn directory_header(
+    header_selector: String,
+    expanded: bool,
+    name: String,
+    parent: Option<String>,
+    icon: &'static str,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(gpui::SharedString::from(header_selector.clone()))
+        .debug_selector(move || header_selector.clone())
+        .a11y_button(if expanded {
+            "Collapse directory"
+        } else {
+            "Expand directory"
+        })
+        .flex_none()
+        .h(px(GROUP_ROW_MIN))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pl(px(14.))
+        .pt(px(3.))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(t.text_muted)
+                .child(if expanded { "⌄" } else { "›" }),
+        )
+        .child(crate::ink_border::ink_icon(icon, 13., 8., t.text_muted))
+        .child(
+            div()
+                .flex_none()
+                .text_size(crate::system::fs(12.))
+                .text_color(t.text_secondary)
+                .child(name),
+        )
+        .when_some(parent, |d, parent| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(crate::system::fs(11.))
+                    .text_color(t.text_muted)
+                    .child(parent),
+            )
+        })
+        .child(div().flex_1())
 }
 
 impl MobileApp {
@@ -639,20 +693,7 @@ impl MobileApp {
             let sessions_selector = format!("drawer-directory-sessions-{}", dir.as_deref().unwrap_or(""));
             let expanded = searching || self.drawer_directory.expanded(&dir, index == 0);
             directories = directories.child(
-                div()
-                    .id(gpui::SharedString::from(format!("drawer-directory-{}", dir.as_deref().unwrap_or(""))))
-                    .debug_selector(move || header_selector.clone())
-                    .a11y_button(if expanded { "Collapse directory" } else { "Expand directory" })
-                    .flex_none()
-                    .h(px(GROUP_ROW_MIN))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .pl(px(14.))
-                    .pt(px(3.))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .cursor_pointer()
+                directory_header(header_selector, expanded, name, parent, "icons/cloud.svg", t)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         crate::haptics::play(crate::haptics::Haptic::Selection);
                         this.drawer_directory = if expanded {
@@ -662,15 +703,6 @@ impl MobileApp {
                         };
                         cx.notify();
                     }))
-                    .child(div().flex_none().text_size(px(12.)).text_color(t.text_muted).child(if expanded { "⌄" } else { "›" }))
-                    .child(
-                        crate::ink_border::ink_icon("icons/cloud.svg", 13., 8., t.text_muted),
-                    )
-                    .child(div().flex_none().text_size(crate::system::fs(12.)).text_color(t.text_secondary).child(name))
-                    .when_some(parent, |d, parent| {
-                        d.child(div().min_w_0().truncate().text_size(crate::system::fs(11.)).text_color(t.text_muted).child(parent))
-                    })
-                    .child(div().flex_1())
                     .child(
                         // Compact directory action, with a wide horizontal target.
                         div()

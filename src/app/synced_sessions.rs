@@ -7,6 +7,7 @@ mod chat;
 use super::a11y::A11yExt as _;
 use super::{MobileApp, Screen};
 use crate::haptics::{self, Haptic};
+use crate::ink_border::InkBorder;
 use crate::theme::Theme;
 use gpui::{Context, SharedString, div, prelude::*, px, relative};
 use jcode_mobile_core::{
@@ -32,6 +33,7 @@ pub(super) struct State {
     error: Option<String>,
     /// Additional pages explicitly requested in the drawer.
     visible_pages: usize,
+    directory: super::sidebar::DirectorySelection,
     external_open: u64,
     external_loading: bool,
     external_retry: Option<(String, Option<String>)>,
@@ -305,6 +307,30 @@ mod tests {
         assert_eq!(state.visible_limit(), 10);
         state.visible_pages = usize::MAX;
         assert_eq!(state.visible_limit(), usize::MAX);
+    }
+
+    #[gpui::test]
+    fn synced_directory_headers_switch_and_collapse(cx: &mut gpui::TestAppContext) {
+        use super::super::navigation_coverage::{draw, mount, tap};
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.drawer_open = true;
+            app.drawer_t = 1.;
+            app.synced.sessions = serde_json::from_value(serde_json::json!([
+                {"session_id":"one","source":"local","cwd":"/work/a"},
+                {"session_id":"two","source":"local","cwd":"/work/b"}
+            ]))
+            .unwrap();
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("drawer-local-session-one").is_some());
+        assert!(cx.debug_bounds("drawer-local-session-two").is_none());
+        tap(cx, "drawer-local-directory-/work/b");
+        assert!(cx.debug_bounds("drawer-local-session-one").is_none());
+        assert!(cx.debug_bounds("drawer-local-session-two").is_some());
+        tap(cx, "drawer-local-directory-/work/b");
+        assert!(cx.debug_bounds("drawer-local-session-two").is_none());
     }
 
     #[gpui::test]
@@ -1105,144 +1131,190 @@ impl MobileApp {
         } else {
             matching.len()
         };
-        for session in matching.iter().take(limit) {
-            let sid = session.session_id.clone();
-            let selected = self.synced.selected.as_ref() == Some(&sid) && !session.can_message();
-            let is_active = current == Some(sid.as_str());
-            let is_open = is_active || open.contains(&sid.as_str());
-            let working = session.can_message() && session.busy;
-            let live = is_open || working || session.can_message();
-            let row_selected = is_active || selected;
-            let meta = synced_session_meta(session, now_ms);
-            let todo_dots = self.session_todo_dots(&sid);
-            let latest = self
-                .synced
-                .commands
-                .iter()
-                .find(|c| c.kind == "transfer" && c.session_id.as_ref() == Some(&sid));
-            let destination = latest.and_then(|c| c.destination(&sid).ok().flatten());
-            let pending = (selected
-                && (self.synced.submitting || self.synced.uncertain_submission))
-                || latest.is_some_and(|c| matches!(c.status.as_str(), "queued" | "running"));
-            let mut row = div()
-                .id(SharedString::from(format!("drawer-local-session-{sid}")))
-                .debug_selector({
-                    let sid = sid.clone();
-                    move || format!("drawer-local-session-{sid}")
-                })
-                .mx(px(8.))
-                .flex_none()
-                .min_h(px(super::sidebar::SESSION_ROW_MIN))
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(1.))
-                .rounded(px(10.))
-                .bg(if row_selected { t.surface } else { t.raised })
-                .active(|el| el.bg(t.surface))
-                .cursor_pointer()
-                .px(px(10.))
-                .py(px(3.))
-                .on_click(cx.listener({
-                    let sid = sid.clone();
-                    move |this, _, _, cx| {
-                        if let Some(session) = this
-                            .synced
-                            .sessions
-                            .iter()
-                            .find(|s| s.session_id == sid && s.can_transfer())
-                            .cloned()
-                        {
-                            this.open_local_chat(session, None, cx);
-                            return;
-                        }
-                        if this.synced.selected.as_ref() != Some(&sid) {
-                            this.synced.selected = Some(sid.clone());
-                            haptics::play(Haptic::Selection);
-                            this.transfer_input
-                                .update(cx, |input, cx| input.set_text("", cx));
-                            this.load_synced_transcript(sid.clone(), cx);
-                            cx.notify();
-                        }
-                    }
-                }))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(super::sidebar::session_status_indicator(
-                            working,
-                            is_open || session.can_message(),
-                            &self.sidebar_orb,
-                            t,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(crate::system::fs(13.))
-                                .line_height(relative(1.2))
-                                .text_color(if live || row_selected {
-                                    t.text_strong
-                                } else {
-                                    t.text
-                                })
-                                .child(session.display_title()),
-                        ),
+        // Keep the stable refresh order within each directory. Group before
+        // paging so even directories with older sessions remain discoverable.
+        let mut groups: Vec<(Option<String>, Vec<&SyncedSession>)> = Vec::new();
+        for session in matching {
+            let cwd = session
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty());
+            if let Some((_, rows)) = groups.iter_mut().find(|(key, _)| key.as_deref() == cwd) {
+                rows.push(session);
+            } else {
+                groups.push((cwd.map(str::to_owned), vec![session]));
+            }
+        }
+        for (index, (dir, sessions)) in groups.into_iter().enumerate() {
+            let expanded = !query.is_empty() || self.synced.directory.expanded(&dir, index == 0);
+            let (name, parent) = match dir.as_deref() {
+                None => ("Unknown directory".into(), None),
+                Some("/") => ("/".into(), None),
+                path => crate::labels::cloud_location(path),
+            };
+            section = section.child(
+                super::sidebar::directory_header(
+                    format!("drawer-local-directory-{}", dir.as_deref().unwrap_or("")),
+                    expanded,
+                    name,
+                    parent,
+                    "icons/laptop.svg",
+                    t,
                 )
-                .child(
-                    div()
-                        .pl(px(12.))
-                        .flex()
-                        .gap(px(6.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(crate::system::fs(10.5))
-                        .line_height(relative(1.15))
-                        .text_color(t.text_muted)
-                        .when_some(meta, |d, m| d.child(m))
-                        .when_some(todo_dots, |d, dots| d.child(div().flex_1()).child(dots)),
-                );
-            // Keep the list dense. Selecting a continuation reveals its preview.
-            if let Some(preview) = session.last_message_preview.as_ref().filter(|_| selected) {
-                row = row.child(
-                    div()
-                        .max_h(px(60.))
-                        .overflow_hidden()
-                        .text_size(crate::system::fs(12.))
-                        .text_color(t.text_secondary)
-                        .child(preview.clone()),
-                );
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    haptics::play(Haptic::Selection);
+                    this.synced.directory = if expanded {
+                        super::sidebar::DirectorySelection::Collapsed
+                    } else {
+                        super::sidebar::DirectorySelection::Expanded(dir.clone())
+                    };
+                    this.synced.visible_pages = 0;
+                    cx.notify();
+                })),
+            );
+            if !expanded {
+                continue;
             }
-            if let Some(destination) = destination {
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("open-transfer-{sid}")))
-                        .debug_selector({
-                            let sid = sid.clone();
-                            move || format!("open-transfer-{sid}")
-                        })
-                        .a11y_text_button()
-                        .min_h(px(28.))
-                        .text_size(crate::system::fs(12.))
-                        .cursor_pointer()
-                        .text_color(t.accent)
-                        .child("Open cloud continuation")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.screen = Screen::Chat;
-                            this.drawer_open_session(destination.clone(), cx);
-                        })),
-                );
-            }
-            if let Some(command) = latest.filter(|c| c.status == "failed") {
-                row =
-                    row.child(
+            for session in sessions.iter().take(limit) {
+                let sid = session.session_id.clone();
+                let selected =
+                    self.synced.selected.as_ref() == Some(&sid) && !session.can_message();
+                let is_active = current == Some(sid.as_str());
+                let is_open = is_active || open.contains(&sid.as_str());
+                let working = session.can_message() && session.busy;
+                let live = is_open || working || session.can_message();
+                let row_selected = is_active || selected;
+                let meta = synced_session_meta(session, now_ms);
+                let todo_dots = self.session_todo_dots(&sid);
+                let latest = self
+                    .synced
+                    .commands
+                    .iter()
+                    .find(|c| c.kind == "transfer" && c.session_id.as_ref() == Some(&sid));
+                let destination = latest.and_then(|c| c.destination(&sid).ok().flatten());
+                let pending = (selected
+                    && (self.synced.submitting || self.synced.uncertain_submission))
+                    || latest.is_some_and(|c| matches!(c.status.as_str(), "queued" | "running"));
+                let mut row = div()
+                    .id(SharedString::from(format!("drawer-local-session-{sid}")))
+                    .debug_selector({
+                        let sid = sid.clone();
+                        move || format!("drawer-local-session-{sid}")
+                    })
+                    .mx(px(8.))
+                    .flex_none()
+                    .min_h(px(super::sidebar::SESSION_ROW_MIN))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(1.))
+                    .rounded(px(10.))
+                    .when(row_selected, |d| d.bg(t.surface))
+                    .ink_border(10., if row_selected { t.text } else { t.text_muted })
+                    .active(|el| el.bg(t.surface))
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(3.))
+                    .on_click(cx.listener({
+                        let sid = sid.clone();
+                        move |this, _, _, cx| {
+                            if let Some(session) = this
+                                .synced
+                                .sessions
+                                .iter()
+                                .find(|s| s.session_id == sid && s.can_transfer())
+                                .cloned()
+                            {
+                                this.open_local_chat(session, None, cx);
+                                return;
+                            }
+                            if this.synced.selected.as_ref() != Some(&sid) {
+                                this.synced.selected = Some(sid.clone());
+                                haptics::play(Haptic::Selection);
+                                this.transfer_input
+                                    .update(cx, |input, cx| input.set_text("", cx));
+                                this.load_synced_transcript(sid.clone(), cx);
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(super::sidebar::session_status_indicator(
+                                working,
+                                is_open || session.can_message(),
+                                &self.sidebar_orb,
+                                t,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(crate::system::fs(13.))
+                                    .line_height(relative(1.2))
+                                    .text_color(if live || row_selected {
+                                        t.text_strong
+                                    } else {
+                                        t.text
+                                    })
+                                    .child(session.display_title()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl(px(12.))
+                            .flex()
+                            .gap(px(6.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(crate::system::fs(10.5))
+                            .line_height(relative(1.15))
+                            .text_color(t.text_muted)
+                            .when_some(meta, |d, m| d.child(m))
+                            .when_some(todo_dots, |d, dots| d.child(div().flex_1()).child(dots)),
+                    );
+                // Keep the list dense. Selecting a continuation reveals its preview.
+                if let Some(preview) = session.last_message_preview.as_ref().filter(|_| selected) {
+                    row = row.child(
+                        div()
+                            .max_h(px(60.))
+                            .overflow_hidden()
+                            .text_size(crate::system::fs(12.))
+                            .text_color(t.text_secondary)
+                            .child(preview.clone()),
+                    );
+                }
+                if let Some(destination) = destination {
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("open-transfer-{sid}")))
+                            .debug_selector({
+                                let sid = sid.clone();
+                                move || format!("open-transfer-{sid}")
+                            })
+                            .a11y_text_button()
+                            .min_h(px(28.))
+                            .text_size(crate::system::fs(12.))
+                            .cursor_pointer()
+                            .text_color(t.accent)
+                            .child("Open cloud continuation")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.screen = Screen::Chat;
+                                this.drawer_open_session(destination.clone(), cx);
+                            })),
+                    );
+                }
+                if let Some(command) = latest.filter(|c| c.status == "failed") {
+                    row = row.child(
                         div()
                             .text_size(crate::system::fs(12.))
                             .text_color(t.error)
@@ -1250,78 +1322,79 @@ impl MobileApp {
                                 "Cloud continuation failed. You can retry.".into()
                             })),
                     );
-            }
-            if selected {
-                row = row.child(
-                    div()
-                        .text_size(crate::system::fs(12.))
-                        .text_color(t.text_muted)
-                        .child("Synced conversation · read-only on this phone"),
-                );
-                // Transcript content belongs in the shared chat viewport, not
-                // flattened into the narrow session drawer. The row opens that
-                // read-only view, while continuation stays an explicit action.
-                row = row.child(div().text_size(crate::system::fs(12.)).text_color(t.text_secondary).child("Creates a new cloud session from synced text. Local files and running tools are not moved. The original stays intact."))
+                }
+                if selected {
+                    row = row.child(
+                        div()
+                            .text_size(crate::system::fs(12.))
+                            .text_color(t.text_muted)
+                            .child("Synced conversation · read-only on this phone"),
+                    );
+                    // Transcript content belongs in the shared chat viewport, not
+                    // flattened into the narrow session drawer. The row opens that
+                    // read-only view, while continuation stays an explicit action.
+                    row = row.child(div().text_size(crate::system::fs(12.)).text_color(t.text_secondary).child("Creates a new cloud session from synced text. Local files and running tools are not moved. The original stays intact."))
                     .child(self.transfer_input.clone());
-            }
-            if selected || pending {
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("transfer-{sid}")))
-                        .debug_selector({
-                            let sid = sid.clone();
-                            move || format!("transfer-{sid}")
-                        })
-                        .a11y_text_button()
-                        .min_h(px(if selected { 44. } else { 26. }))
-                        .text_size(crate::system::fs(12.))
-                        .cursor_pointer()
-                        .text_color(if pending { t.text_muted } else { t.accent })
-                        .child(if pending {
-                            "Continuing in cloud…"
-                        } else {
-                            "Continue in cloud"
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            if pending || this.synced.loading {
-                                return;
-                            }
-                            if this.synced.selected.as_ref() == Some(&sid) {
-                                this.continue_synced_in_cloud(cx);
+                }
+                if selected || pending {
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("transfer-{sid}")))
+                            .debug_selector({
+                                let sid = sid.clone();
+                                move || format!("transfer-{sid}")
+                            })
+                            .a11y_text_button()
+                            .min_h(px(if selected { 44. } else { 26. }))
+                            .text_size(crate::system::fs(12.))
+                            .cursor_pointer()
+                            .text_color(if pending { t.text_muted } else { t.accent })
+                            .child(if pending {
+                                "Continuing in cloud…"
                             } else {
-                                this.synced.selected = Some(sid.clone());
-                                haptics::play(Haptic::Selection);
-                                this.transfer_input
-                                    .update(cx, |input, cx| input.set_text("", cx));
-                            }
+                                "Continue in cloud"
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if pending || this.synced.loading {
+                                    return;
+                                }
+                                if this.synced.selected.as_ref() == Some(&sid) {
+                                    this.continue_synced_in_cloud(cx);
+                                } else {
+                                    this.synced.selected = Some(sid.clone());
+                                    haptics::play(Haptic::Selection);
+                                    this.transfer_input
+                                        .update(cx, |input, cx| input.set_text("", cx));
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                section = section.child(row);
+            }
+            if sessions.len() > limit {
+                section = section.child(
+                    div()
+                        .id("drawer-local-see-more")
+                        .a11y_text_button()
+                        .debug_selector(|| "drawer-local-see-more".into())
+                        .mx(px(8.))
+                        .px(px(22.))
+                        .min_h(px(44.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(crate::system::fs(12.))
+                        .text_color(t.accent)
+                        .child(format!("See more ({})", sessions.len() - limit))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.synced.visible_pages = this.synced.visible_pages.saturating_add(1);
+                            haptics::play(Haptic::Selection);
                             cx.notify();
                         })),
                 );
             }
-            section = section.child(row);
-        }
-        if matching.len() > limit {
-            section = section.child(
-                div()
-                    .id("drawer-local-see-more")
-                    .a11y_text_button()
-                    .debug_selector(|| "drawer-local-see-more".into())
-                    .mx(px(8.))
-                    .px(px(22.))
-                    .min_h(px(44.))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(crate::system::fs(12.))
-                    .text_color(t.accent)
-                    .child(format!("See more ({})", matching.len() - limit))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.synced.visible_pages = this.synced.visible_pages.saturating_add(1);
-                        haptics::play(Haptic::Selection);
-                        cx.notify();
-                    })),
-            );
         }
         section
     }
