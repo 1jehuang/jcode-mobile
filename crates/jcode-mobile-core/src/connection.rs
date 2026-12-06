@@ -280,6 +280,26 @@ const RUNTIME_INFO_FALLBACK: Duration = Duration::from_secs(8);
 /// Newest sessions fetched for the sidebar.
 const SESSION_LIST_LIMIT: u32 = 80;
 
+#[derive(Clone, Copy)]
+enum StartupStage {
+    Attach,
+    Create,
+    Fork,
+    ValidateRuntime,
+}
+
+fn startup_progress(cloud: bool, stage: StartupStage, emit: &dyn Fn(ConnectionOutput)) {
+    if cloud {
+        let message = match stage {
+            StartupStage::Attach => "Reopening your Jcode session…",
+            StartupStage::Create => "Creating your Jcode session…",
+            StartupStage::Fork => "Forking your Jcode session…",
+            StartupStage::ValidateRuntime => "Checking the Jcode serverless runtime…",
+        };
+        emit(ConnectionOutput::Phase(ConnectionPhase::Provisioning { message: message.into() }));
+    }
+}
+
 /// Resume exactly the requested session, or create one only for a fresh start.
 fn attach(client: &JcodeClient, resume: Option<&str>, working_dir: Option<String>) -> jcode_sdk::Result<jcode_sdk::SessionInfo> {
     if let Some(id) = resume {
@@ -345,7 +365,9 @@ fn run(
             if let Some(source) = fork_from.as_deref() {
                 // Attach exactly the requested source. Never fall back to a new
                 // empty session when the source no longer exists.
+                startup_progress(caching, StartupStage::Attach, &emit);
                 client.attach_session(source).map_err(classify)?;
+                startup_progress(caching, StartupStage::Fork, &emit);
                 let fork = crate::timing::timed("session fork", || client.fork_session(source)).map_err(|e| {
                     record_error(&e.kind);
                     // A lost response may still have created a fork. Do not
@@ -355,6 +377,7 @@ fn run(
                 target_session = Some(fork.session_id);
                 fork_from = None;
                 let stream = client.events(target_session.as_deref());
+                startup_progress(caching, StartupStage::Attach, &emit);
                 let session = client.attach_session(target_session.as_deref().unwrap()).map_err(classify)?;
                 return Ok((client, session, stream));
             }
@@ -365,6 +388,7 @@ fn run(
             // latter truncates a turn joined during attach. A new session has
             // no id yet, so subscribe to this connection until create returns.
             let stream = client.events(target_session.as_deref());
+            startup_progress(caching, if target_session.is_some() { StartupStage::Attach } else { StartupStage::Create }, &emit);
             let session = if config.fork_from.is_some() {
                 // A fork must never silently become a blank conversation.
                 client.attach_session(target_session.as_deref().unwrap()).map_err(classify)?
@@ -379,11 +403,15 @@ fn run(
             if matches!(config.endpoint, Endpoint::Cloud(_)) {
                 // Do not trust a launch flag alone. Old companion binaries or a
                 // restored local route must not run a queued prompt on the VM.
-                let frame = client.request(jcode_sdk::ApiRequest::GetRuntimeInfo {
-                    session_id: session.session_id.clone(),
-                }).map_err(classify)?;
-                cloud_runtime::require_serverless(&frame.event, &session.session_id)
-                    .map_err(Failure::Fatal)?;
+                startup_progress(caching, StartupStage::ValidateRuntime, &emit);
+                let frame = crate::timing::timed("session runtime validation", || {
+                    let frame = client.request(jcode_sdk::ApiRequest::GetRuntimeInfo {
+                        session_id: session.session_id.clone(),
+                    }).map_err(classify)?;
+                    cloud_runtime::require_serverless(&frame.event, &session.session_id)
+                        .map_err(Failure::Fatal)?;
+                    Ok(frame)
+                })?;
                 emit(ConnectionOutput::Event(frame.event));
             }
             Ok((client, session, stream))
@@ -780,6 +808,23 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     #[test]
+    fn startup_progress_is_stage_specific_and_cloud_only() {
+        for (stage, expected) in [
+            (StartupStage::Attach, "Reopening your Jcode session…"),
+            (StartupStage::Create, "Creating your Jcode session…"),
+            (StartupStage::Fork, "Forking your Jcode session…"),
+            (StartupStage::ValidateRuntime, "Checking the Jcode serverless runtime…"),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            startup_progress(false, stage, &|output| tx.send(output).unwrap());
+            assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+            startup_progress(true, stage, &|output| tx.send(output).unwrap());
+            assert!(matches!(rx.try_recv().unwrap(),
+                ConnectionOutput::Phase(ConnectionPhase::Provisioning { message }) if message == expected));
+        }
+    }
+
+    #[test]
     fn error_diagnostics_use_only_kind_and_preserve_retry_policy() {
         let private = "private server address and user content";
         for kind in [ErrorKind::Timeout, ErrorKind::Transport, ErrorKind::Protocol, ErrorKind::Disconnected] {
@@ -1104,6 +1149,8 @@ mod tests {
         let mut status_seen = false;
         let mut history_released = false;
         while let Ok(o) = rx.recv_timeout(Duration::from_secs(5)) {
+            assert!(!matches!(&o, ConnectionOutput::Phase(ConnectionPhase::Provisioning { .. })),
+                "custom endpoints must not emit cloud provisioning progress");
             let history = matches!(&o, ConnectionOutput::Event(ApiEvent::History { .. }));
             runtime_seen |= matches!(&o, ConnectionOutput::Event(ApiEvent::RuntimeInfo { .. }));
             status_seen |= matches!(&o, ConnectionOutput::Event(ApiEvent::SessionStatus { .. }));
