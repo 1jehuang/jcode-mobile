@@ -181,6 +181,7 @@ impl PreparedSsh {
                         Ok(Ok(client)) if !client.is_closed() && !self.0.ssh.is_closed() => {
                             Some(Ok(client))
                         }
+                        Ok(Err(error)) if error.kind == ErrorKind::StartupFailed => Some(Err(error)),
                         _ => None,
                     }
                 });
@@ -345,6 +346,7 @@ enum Command {
 
 struct ApiChannel {
     incoming: mpsc::Receiver<Vec<u8>>,
+    startup_failed: Arc<AtomicBool>,
     outgoing: tokio::sync::mpsc::UnboundedSender<Outgoing>,
 }
 
@@ -577,8 +579,9 @@ impl CloudSsh {
                                         Ok(Ok(channel)) => {
                                             let (incoming, rx) = mpsc::channel();
                                             let (outgoing, tx) = tokio::sync::mpsc::unbounded_channel();
-                                            if reply.send(Ok(ApiChannel { incoming: rx, outgoing })).is_ok() {
-                                                pump_channel(channel, incoming, tx).await;
+                                            let startup_failed = Arc::new(AtomicBool::new(false));
+                                            if reply.send(Ok(ApiChannel { incoming: rx, startup_failed: startup_failed.clone(), outgoing })).is_ok() {
+                                                pump_channel(channel, incoming, tx, startup_failed).await;
                                             } else {
                                                 let _ = channel.close().await;
                                             }
@@ -702,6 +705,7 @@ impl CloudSsh {
                 return Err(Error::new(ErrorKind::Disconnected, "SSH master closed"));
             }
         };
+        let startup_failed = channel.startup_failed.clone();
         let transport = ApiTransport {
             channel,
             master: self.clone(),
@@ -731,7 +735,15 @@ impl CloudSsh {
             })
             .map_err(|e| failed(e.to_string()))?;
         match connected.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(result) => result.map(|client| (client, shutdown)),
+            Ok(result) => result
+                .map(|client| (client, shutdown))
+                .map_err(|error| {
+                    if startup_failed.load(Ordering::Acquire) {
+                        Error::new(ErrorKind::StartupFailed, CLOUD_LAUNCH_FAILED)
+                    } else {
+                        error
+                    }
+                }),
             Err(error) => {
                 shutdown();
                 match error {
@@ -743,20 +755,48 @@ impl CloudSsh {
     }
 }
 
+// Never forward arbitrary remote stderr into the UI or logs. It can contain
+// credentials. A rejected launcher is actionable and must not trigger cloud
+// reprovisioning and six exponential reconnect delays.
+const CLOUD_LAUNCH_FAILED: &str = "Jcode could not start the cloud session. The cloud companion may need an update or serverless sign-in. Update Jcode on the cloud workspace and reconnect.";
+
 async fn pump_channel(
     mut channel: russh::Channel<russh::client::Msg>,
     incoming: mpsc::Sender<Vec<u8>>,
     mut outgoing: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
+    startup_failed: Arc<AtomicBool>,
 ) {
+    let mut eof_deadline = None;
     loop {
         tokio::select! {
             event = channel.wait() => match event {
                 Some(russh::ChannelMsg::Data { data }) => {
                     if incoming.send(data.to_vec()).is_err() { break; }
                 }
-                Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close | russh::ChannelMsg::Failure) | None => break,
+                Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
+                    if exit_status != 0 {
+                        startup_failed.store(true, Ordering::Release);
+                    }
+                    if eof_deadline.is_some() { break; }
+                }
+                Some(russh::ChannelMsg::Failure | russh::ChannelMsg::ExitSignal { .. }) => {
+                    startup_failed.store(true, Ordering::Release);
+                    break;
+                }
+                // OpenSSH may send EOF before exit-status. Keep the SDK reader
+                // alive briefly so it observes the status before stream closure.
+                Some(russh::ChannelMsg::Eof) => {
+                    eof_deadline.get_or_insert(tokio::time::Instant::now() + Duration::from_millis(250));
+                }
+                Some(russh::ChannelMsg::Close) | None => break,
                 Some(_) => {}
             },
+            _ = async {
+                match eof_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => break,
             output = outgoing.recv() => match output {
                 Some(Outgoing::Data(bytes)) => {
                     if channel.data(&bytes[..]).await.is_err() { break; }
@@ -864,6 +904,7 @@ mod tests {
         pings: AtomicUsize,
         closes: AtomicUsize,
         withhold_pings: AtomicBool,
+        launch_behavior: AtomicUsize,
     }
 
     struct Harness {
@@ -951,6 +992,15 @@ mod tests {
             }
             assert_eq!(command, REMOTE_COMMAND.as_bytes());
             self.counts.execs.fetch_add(1, Ordering::Relaxed);
+            let behavior = self.counts.launch_behavior.load(Ordering::Acquire);
+            if behavior != 0 {
+                // Arbitrary remote diagnostics must not escape into the UI.
+                session.extended_data(channel, 1, b"secret-token launch error".to_vec())?;
+                if behavior == 2 { session.eof(channel)?; }
+                session.exit_status_request(channel, if behavior == 3 { 0 } else { 2 })?;
+                session.eof(channel)?;
+                return session.close(channel);
+            }
             session.channel_success(channel)
         }
 
@@ -1148,6 +1198,36 @@ mod tests {
                 .expect("SSH master leaked");
             self.thread.join().unwrap();
         }
+    }
+
+    #[test]
+    fn rejected_cloud_launcher_fails_fast_without_exposing_stderr() {
+        for behavior in [1, 2] {
+            let (server, target, key) = Server::start(false, Duration::ZERO);
+            server.counts.launch_behavior.store(behavior, Ordering::Release);
+            let master = CloudSsh::connect(target, key).unwrap();
+            let started = Instant::now();
+            let error = master.open_client().err().expect("launcher must fail");
+            assert_eq!(error.kind, ErrorKind::StartupFailed, "behavior {behavior}");
+            assert_eq!(error.message, CLOUD_LAUNCH_FAILED);
+            assert!(!error.message.contains("secret-token"));
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert!(!master.is_closed());
+            assert_eq!(server.counts.authenticated.load(Ordering::Relaxed), 1);
+            drop(master);
+            server.finish();
+        }
+    }
+
+    #[test]
+    fn clean_api_stream_closure_remains_a_transient_disconnect() {
+        let (server, target, key) = Server::start(false, Duration::ZERO);
+        server.counts.launch_behavior.store(3, Ordering::Release);
+        let master = CloudSsh::connect(target, key).unwrap();
+        let error = master.open_client().err().expect("no hello");
+        assert_eq!(error.kind, ErrorKind::Disconnected);
+        drop(master);
+        server.finish();
     }
 
     #[test]

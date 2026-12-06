@@ -605,6 +605,7 @@ pub fn connect(
                 check_cancelled()?;
                 return Ok(client);
             }
+            Err(error) if error.kind == jcode_sdk::ErrorKind::StartupFailed => return Err(error),
             // An API startup timeout does not mean SSH authentication is stale.
             // Keep the master so a retry does not register another key and
             // repeat cloud provisioning on an otherwise healthy connection.
@@ -643,6 +644,7 @@ pub fn connect(
                         check_cancelled()?;
                         Ok(Some(client))
                     }
+                    Err(error) if error.kind == jcode_sdk::ErrorKind::StartupFailed => Err(error),
                     Err(error) if !ssh.is_closed() && error.kind != jcode_sdk::ErrorKind::Disconnected && ssh.revalidate() => {
                         Err(error)
                     }
@@ -681,6 +683,7 @@ pub fn connect(
                         check_cancelled()?;
                         return Ok(client);
                     }
+                    Err(error) if error.kind == jcode_sdk::ErrorKind::StartupFailed => return Err(error),
                     Err(_) => forget_master(&ssh),
                 }
                 // Another opener may have replaced this failed master during

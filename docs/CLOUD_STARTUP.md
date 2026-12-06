@@ -1,5 +1,30 @@
 # Cloud startup latency, November 6, 2026
 
+## December 5: rejected companion launcher was retried as a dead connection
+
+A fresh build of `startup_stages` reproduced a failed launch against the saved
+cloud account. SSH authenticated in about 529 ms, but the API stream closed
+before hello. Mobile discarded that authenticated master, repeated control-plane
+provisioning, and failed again after about 4 seconds. Read-only, host-key-pinned
+SSH confirmed that the deployed companion reported `v0.99.1-dev` and rejected
+`--serverless`. The older diagnostic executable connected successfully because
+it predated the guarded serverless launcher, so it was not a valid baseline for
+the current app. No inference was submitted by these diagnostics.
+
+The SSH channel pump now preserves a nonzero process exit or launch failure as
+`StartupFailed`, rather than losing it as a generic stream closure. It briefly
+allows exit-status to follow EOF and never exposes remote stderr, which may
+contain credentials. Cloud connect propagates that error without throwing away
+SSH and reprovisioning. The connection loop treats explicit startup failures as
+terminal instead of adding six exponential retries. A clean stream closure or
+network disconnect remains retryable. Attach/create and runtime validation also
+have distinct progress messages instead of retaining the API-opening label.
+
+This is not a companion update or a mobile release. Existing cloud companions
+must support the guarded serverless command, and a new mobile build must ship
+the retry fix. A compatible public runtime health check alone does not establish
+companion compatibility or physical-phone startup latency.
+
 ## Why a four-second estimate was not a launch-time guarantee
 
 The mobile connection has separate control-plane wake/key registration, TCP/SSH authentication, remote API process startup/hello, and session create/attach stages. The previous two-second deadline covered channel open, remote exec, and API hello together. If a waking or loaded machine took longer, the app discarded successful SSH authentication, retried cloud setup, and added exponential reconnect backoff. With six retries, the backoff alone can add 61 seconds (1 + 2 + 4 + 8 + 16 + 30), excluding all network and startup work.
