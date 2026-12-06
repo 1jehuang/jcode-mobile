@@ -136,29 +136,18 @@ pub fn account_label(provider: Option<&str>, api_method: Option<&str>) -> String
     }
 }
 
-/// The account pill with the router's pick: `Anthropic · work`. The routed
-/// account replaces the generic `OAuth`, since naming the account implies it.
-/// API-key routes and sessions without a label read exactly as before.
-pub fn routed_account_label(provider: Option<&str>, api_method: Option<&str>, account: Option<&str>) -> String {
-    let base = account_label(provider, api_method);
-    let Some(account) = account.map(str::trim).filter(|a| !a.is_empty()) else {
-        return base;
-    };
-    let account = short_account(account);
-    match base.strip_suffix(" · OAuth") {
-        Some(p) => format!("{p} · {account}"),
-        None if base == "OAuth" || base == "Accounts" => account,
-        None if base.ends_with(" · API key") || base == "API key" => base,
-        None => format!("{base} · {account}"),
-    }
-}
-
-/// Emails read as their local part so the pill stays narrow on a phone.
-fn short_account(account: &str) -> String {
-    match account.split_once('@') {
-        Some((local, _)) if !local.is_empty() => local.to_string(),
-        _ => account.to_string(),
-    }
+/// Only the daemon-masked identity of the account actually serving this session.
+/// Never use account nicknames or the unrelated Jcode Cloud login email.
+pub fn routed_account_label(masked_email: Option<&str>) -> String {
+    masked_email
+        .map(str::trim)
+        .filter(|email| {
+            let Some((local, domain)) = email.split_once('@') else { return false };
+            local.contains('*') && !domain.is_empty() && !domain.contains('@')
+                && !email.chars().any(char::is_whitespace)
+        })
+        .unwrap_or("Account")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -176,12 +165,14 @@ mod tests {
     }
 
     #[test]
-    fn routed_account_names_the_account() {
-        assert_eq!(routed_account_label(Some("claude"), Some("oauth"), Some("work")), "Anthropic · work");
-        assert_eq!(routed_account_label(Some("claude"), Some("oauth"), Some("jer@x.com")), "Anthropic · jer");
-        assert_eq!(routed_account_label(Some("openai"), Some("api_key"), Some("work")), "OpenAI · API key");
-        assert_eq!(routed_account_label(Some("claude"), Some("oauth"), None), "Anthropic · OAuth");
-        assert_eq!(routed_account_label(None, None, Some("work")), "work");
+    fn routed_account_shows_only_masked_email() {
+        assert_eq!(routed_account_label(Some("j***1@example.com")), "j***1@example.com");
+        assert_eq!(routed_account_label(Some(" a*@example.com ")), "a*@example.com");
+        assert_eq!(routed_account_label(Some("é***界@example.com")), "é***界@example.com");
+        for unavailable in [None, Some(""), Some("otter"), Some("jer@example.com"),
+            Some("j***1@"), Some("j***1@bad@domain"), Some("j***1@bad domain")] {
+            assert_eq!(routed_account_label(unavailable), "Account");
+        }
     }
 }
 

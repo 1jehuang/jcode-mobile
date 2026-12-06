@@ -242,7 +242,7 @@ impl AppleLinkPanel {
         for input in [&email, &code] {
             cx.subscribe(input, |this, _, ev, cx| match ev {
                 TextInputEvent::Submit => this.submit(cx),
-                TextInputEvent::Changed => cx.notify(),
+                TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
             })
             .detach();
         }
