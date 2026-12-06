@@ -25,6 +25,12 @@ must support the guarded serverless command, and a new mobile build must ship
 the retry fix. A compatible public runtime health check alone does not establish
 companion compatibility or physical-phone startup latency.
 
+Validation: hosted core tests passed 180 tests with 4 intentionally ignored
+(`20261205-201007613-2397178`). The rebuilt live probe stopped with the sanitized
+`StartupFailed` error in about 0.8 seconds, with one authentication and no
+control-plane fallback. This measures rejection latency, not successful session
+startup. No deployed companion or app binary was replaced.
+
 ## Why a four-second estimate was not a launch-time guarantee
 
 The mobile connection has separate control-plane wake/key registration, TCP/SSH authentication, remote API process startup/hello, and session create/attach stages. The previous two-second deadline covered channel open, remote exec, and API hello together. If a waking or loaded machine took longer, the app discarded successful SSH authentication, retried cloud setup, and added exponential reconnect backoff. With six retries, the backoff alone can add 61 seconds (1 + 2 + 4 + 8 + 16 + 30), excluding all network and startup work.
