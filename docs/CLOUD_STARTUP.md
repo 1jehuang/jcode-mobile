@@ -31,6 +31,35 @@ Validation: hosted core tests passed 180 tests with 4 intentionally ignored
 control-plane fallback. This measures rejection latency, not successful session
 startup. No deployed companion or app binary was replaced.
 
+### Follow-through: companion repaired on the saved account's cloud host
+
+The previous paragraph records the initial source-only validation. Follow-up
+work built a portable companion using hosted `justrust zigbuild --remote
+--profile selfdev -p jcode --bin jcode --target
+x86_64-unknown-linux-gnu.2.17 --features linux-compat-vendored-openssl`
+(`20261205-201557642-2420079`). The packaging script verified the AL2023 ABI and
+the rollout check verified both guarded help and shared-runtime capabilities.
+The candidate answered a real serverless hello before activation. A dependency
+bundle was also tried, but rejected before activation because its explicit
+dynamic-loader wrapper broke child-daemon spawning. The portable ELF does not
+have that problem.
+
+The account host's existing managed runtime updater checksum-verified package
+`d2ac5ed118d1d9bf9938553c63453a6aef06960c2362ec9f138275afd05f1ec6` and
+selected `v1.4.1-dev` with `push` followed by `activate-live`. The old package
+remains recorded as the previous release. No daemon restart/reload or inference
+request was performed. This updates that account host, not the fleet image.
+
+The freshly rebuilt mobile startup probe then passed three cold connections
+through the real launcher: API hello in 909/917/887 ms, and existing-session
+attachment in 1236/1212/1188 ms total. An additional read-only protocol check
+verified `hello_ok`, `attached`, and matching-session `runtime_info` with
+provider `serverless`. No new session or prompt was created by these checks.
+These are real mobile-core transport measurements from Linux, not physical
+iPhone launch-time measurements. The server-side incompatibility is repaired
+for existing app builds too. The clearer progress and fail-fast retry changes
+still require a future mobile build to ship.
+
 ## Why a four-second estimate was not a launch-time guarantee
 
 The mobile connection has separate control-plane wake/key registration, TCP/SSH authentication, remote API process startup/hello, and session create/attach stages. The previous two-second deadline covered channel open, remote exec, and API hello together. If a waking or loaded machine took longer, the app discarded successful SSH authentication, retried cloud setup, and added exponential reconnect backoff. With six retries, the backoff alone can add 61 seconds (1 + 2 + 4 + 8 + 16 + 30), excluding all network and startup work.
