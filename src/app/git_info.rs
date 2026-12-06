@@ -1,15 +1,15 @@
-//! Dedicated right-edge pull tab. Git panel gesture handling. Git reads never enter the conversation.
+//! Directory-row Git status and read-only details. Git reads never enter the conversation.
 use crate::ink_border::InkBorder;
 use super::*;
-use gpui::{Animation, AnimationExt as _, Bounds, Pixels, Point, Transformation, percentage, svg};
+use gpui::{Animation, AnimationExt as _, Pixels, Transformation, percentage, svg};
 use jcode_mobile_core::git_info::{self, GitSnapshot};
-use std::{cell::Cell, rc::Rc};
+
 
 #[cfg(test)]
 #[path = "git_info_tests.rs"]
 mod tests;
 
-const TRIGGER: f32 = 48.;
+
 
 /// Folded section length. Longer lists expand in place.
 const FOLD: usize = 5;
@@ -370,10 +370,6 @@ mod lifecycle_tests {
 #[derive(Default)]
 pub(super) struct GitState {
     pub open: bool,
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    origin: Option<Point<Pixels>>,
-    pull: f32,
-    moved: bool,
     loading: bool,
     /// Throttle automatic composer summaries, including failed inspections.
     last_inspection: Option<std::time::Instant>,
@@ -789,63 +785,6 @@ impl MobileApp {
         )
     }
 
-    pub(super) fn git_down(&mut self, point: Point<Pixels>) -> bool {
-        if self.screen != Screen::Chat
-            || self.drawer_open
-            || self.model_picker
-            || self.dir_picker
-            || self.tab_menu.is_some()
-            || self.git_info.open
-        {
-            return false;
-        }
-        if !self
-            .git_info
-            .bounds
-            .get()
-            .is_some_and(|b| b.contains(&point))
-        {
-            return false;
-        }
-        self.feel.g.cancel();
-        self.git_info.origin = Some(point);
-        self.git_info.pull = 0.;
-        self.git_info.moved = false;
-        true
-    }
-
-    pub(super) fn git_move(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let Some(origin) = self.git_info.origin else {
-            return false;
-        };
-        let dx = f32::from(point.x - origin.x).abs();
-        let dy = f32::from(point.y - origin.y);
-        self.git_info.moved |= dx > 6. || dy.abs() > 6.;
-        // Pulled leftward out of the right edge. Mostly vertical drags are
-        // scrolling, not a pull.
-        let left = -f32::from(point.x - origin.x);
-        self.git_info.pull = if dy.abs() > left.max(12.) {
-            0.
-        } else {
-            left.clamp(0., 96.)
-        };
-        cx.notify();
-        true
-    }
-
-    pub(super) fn git_up(&mut self, cancelled: bool, cx: &mut Context<Self>) -> bool {
-        if self.git_info.origin.take().is_none() {
-            return false;
-        }
-        let open = !cancelled && (self.git_info.pull >= TRIGGER || !self.git_info.moved);
-        self.git_info.pull = 0.;
-        if open {
-            self.open_git(cx);
-        }
-        cx.notify();
-        true
-    }
-
     fn open_git(&mut self, cx: &mut Context<Self>) {
         self.git_info.open = true;
         haptics::play(Haptic::Light);
@@ -954,74 +893,6 @@ impl MobileApp {
         cx.notify();
     }
 
-    pub(super) fn render_git_handle(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        // Session changes invalidate both cached content and in-flight responses.
-        if self
-            .git_info
-            .context
-            .as_ref()
-            .is_some_and(|c| *c != self.git_context())
-        {
-            self.git_info = GitState::default();
-        }
-        let bounds = self.git_info.bounds.clone();
-        let pull = self.git_info.pull;
-        let armed = pull >= TRIGGER;
-        // Edge tab: a slim grip tucked against the right edge. Pulling it left
-        // slides it out; release past TRIGGER (or tap) opens the Git panel.
-        // The touch target stays 28x72 even though only the grip is visible.
-        div()
-            .id("git-pull-handle")
-            .debug_selector(|| "git-pull-handle".into())
-            .a11y_button("Show Git information. Pull left from the edge or activate.")
-            .absolute()
-            .right_0()
-            .top(px(132.))
-            .h(px(72.))
-            .w(px(28. + pull))
-            .flex()
-            .justify_end()
-            .items_center()
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.open_git(cx)))
-            .child(
-                div()
-                    .h(px(56.))
-                    .w(px(10. + pull))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.))
-                    .overflow_hidden()
-                    .rounded_l(px(8.))
-                    .border_1()
-                    .border_r_0()
-                    .border_color(if armed { t.border_focus } else { t.border })
-                    .bg(if armed { t.surface } else { t.background })
-                    .text_color(t.text_muted)
-                    .text_size(crate::system::fs(11.))
-                    .when(pull > 24., |d| {
-                        d.child(if armed { "Release" } else { "Git" })
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(3.))
-                            .h(px(24.))
-                            .rounded_full()
-                            .bg(t.border_focus),
-                    ),
-            )
-            .child(
-                gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
-            .into_any_element()
-    }
-
-    /// The Git widget: a card that drops in below the header over a dimmed
-    /// transcript. Tapping the dimmed area, or ✕, dismisses it.
     pub(super) fn render_git_panel(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.git_info;
         let snapshot = state.snapshot.as_ref();

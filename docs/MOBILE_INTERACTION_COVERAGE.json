@@ -1282,34 +1282,6 @@
     },
     {
       "controls": {
-        "debug_selector:literal:git-pull-handle": 1,
-        "id:literal:git-pull-handle": 1
-      },
-      "coverage": [
-        {
-          "kind": "hit_tested",
-          "note": "Rendered Git handle supports raw touch pull and tap; short/horizontal/cancelled pulls remain inert and context changes dismiss stale content.",
-          "tests": [
-            "src/app/git_info_tests.rs::raw_touch_pull_opens_git_without_reconnecting_or_recording",
-            "src/app/git_info_tests.rs::git_pull_threshold_cancel_and_session_invalidation"
-          ]
-        },
-        {
-          "kind": "platform_device_required",
-          "note": "Device touch arbitration and a real authenticated repository inspection are not exercised.",
-          "tests": []
-        }
-      ],
-      "coverage_scope": "partial",
-      "events": {
-        "on_click": 1
-      },
-      "handler": false,
-      "owner": "src/app/git_info.rs::impl:MobileApp::render_git_handle",
-      "renderer": true
-    },
-    {
-      "controls": {
         "debug_selector:literal:close-git": 1,
         "debug_selector:literal:git-dismiss": 1,
         "debug_selector:literal:git-info-panel": 1,
@@ -1325,7 +1297,6 @@
           "kind": "hit_tested",
           "note": "Header metadata touches under the scrim only dismiss Git, touches on the card stay inside it, and close-git, refresh-git and a scrim tap below the card are reached offline. Wheel containment at panel boundaries is exercised.",
           "tests": [
-            "src/app/git_info_tests.rs::git_pull_threshold_cancel_and_session_invalidation",
             "src/app/git_info.rs::lifecycle_tests::git_overlay_wheel_at_boundaries_never_scrolls_or_releases_transcript",
             "src/app/modal_ownership_coverage.rs::git_overlay_owns_metadata_header_and_controls"
           ]

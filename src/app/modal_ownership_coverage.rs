@@ -120,7 +120,8 @@ fn git_overlay_owns_metadata_header_and_controls(cx: &mut TestAppContext) {
                 .update(cx, |input, cx| input.set_text("Preserved draft", cx));
             cx.notify();
         });
-        tap(cx, "git-pull-handle");
+        view.update(cx, |app, cx| { app.seed_git_demo("git-clean"); app.git_info.open = false; cx.notify(); });
+        tap(cx, "composer-git-status");
         for underlying in ["pill-account", "location", "menu", "new-session"] {
             draw(cx);
             let target = cx.debug_bounds(underlying).unwrap().center();
@@ -141,7 +142,8 @@ fn git_overlay_owns_metadata_header_and_controls(cx: &mut TestAppContext) {
                 );
             });
             if !view.read_with(cx, |app, _| app.git_info.open) {
-                tap(cx, "git-pull-handle");
+                view.update(cx, |app, cx| { app.seed_git_demo("git-clean"); app.git_info.open = false; cx.notify(); });
+        tap(cx, "composer-git-status");
             }
         }
         draw(cx);
@@ -162,7 +164,8 @@ fn git_overlay_owns_metadata_header_and_controls(cx: &mut TestAppContext) {
             assert!(!app.git_info.open);
         });
         // Tapping the dimmed transcript below the card also dismisses.
-        tap(cx, "git-pull-handle");
+        view.update(cx, |app, cx| { app.seed_git_demo("git-clean"); app.git_info.open = false; cx.notify(); });
+        tap(cx, "composer-git-status");
         draw(cx);
         let card = cx.debug_bounds("git-overlay").unwrap();
         touch(cx, gpui::point(px(width / 2.), card.bottom() + px(24.)));

@@ -2337,7 +2337,6 @@ impl MobileApp {
             .relative()
             .child(self.render_header(t, cx))
             .child(panels)
-            .child(self.render_git_handle(t, cx))
             .when(self.git_info.open, |d| {
                 d.child(self.render_git_panel(t, cx))
             })

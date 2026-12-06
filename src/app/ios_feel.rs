@@ -834,14 +834,6 @@ impl MobileApp {
                     }
                     let (p, b) = (e.position, e.button);
                     h.update(cx, |this, cx| {
-                        if b == MouseButton::Left
-                            && this.feel.menu.is_none()
-                            && this.feel.selection.is_none()
-                            && this.feel.rename.is_none()
-                            && this.git_down(p)
-                        {
-                            return;
-                        }
                         if this.git_info.open {
                             return;
                         }
@@ -869,9 +861,6 @@ impl MobileApp {
                     let p = e.position;
                     let active = h
                         .update(cx, |this, cx| {
-                            if this.git_move(p, cx) {
-                                return true;
-                            }
                             if this.git_info.open {
                                 return false;
                             }
@@ -896,9 +885,6 @@ impl MobileApp {
                     let swallow = h
                         .update(cx, |this, cx| {
                             this.finish_panel_lift(cx);
-                            if this.git_up(false, cx) {
-                                return true;
-                            }
                             if this.git_info.open {
                                 return false;
                             }
@@ -991,16 +977,6 @@ impl MobileApp {
                                 || this.feel.menu.is_some()
                             {
                                 return false;
-                            }
-                            if e.phase == TouchPhase::Started && this.git_down(e.start_position) {
-                                this.git_move(e.position, cx);
-                                return true;
-                            }
-                            if this.git_move(e.position, cx) {
-                                if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                                    this.git_up(e.phase == TouchPhase::Cancelled, cx);
-                                }
-                                return true;
                             }
                             // Onboarding owns its hero drag, not the chat gesture stack.
                             if this.screen == Screen::SignIn {
