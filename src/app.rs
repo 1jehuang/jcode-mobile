@@ -144,6 +144,7 @@ pub struct MobileApp {
     blur_on_render: bool,
     sign_in_error: Option<String>,
     /// Account deletion: 0 idle, 1 armed (second tap confirms), 2 in flight.
+    gesture_guide_open: bool,
     delete_step: u8,
     delete_error: Option<String>,
     /// Browser (Google) sign-in in flight; set to true to cancel polling.
@@ -419,6 +420,7 @@ impl MobileApp {
             blur_on_render: false,
             // Dev hook: JCODE_MOBILE_ERROR=text shows a sign-in error banner.
             sign_in_error: std::env::var("JCODE_MOBILE_ERROR").ok(),
+            gesture_guide_open: false,
             delete_step: 0,
             delete_error: None,
             browser_login: None,
@@ -1491,6 +1493,27 @@ struct ParkedTab {
     follow: bool,
 }
 
+/// A read-only map: exploring it never starts capture or changes sessions.
+fn gesture_map(t: &Theme) -> gpui::Div {
+    let zone = |arrow, title, color: Hsla| div().relative().flex().flex_col()
+        .items_center().justify_center().min_w_0().p(px(6.)).rounded(px(12.))
+        .bg(color.opacity(0.13)).child(crate::ink_border::ink_frame(12., color))
+        .child(label(arrow, color, 21.)).child(label(title, t.text_strong, 12.));
+    div().relative().flex().flex_col().gap(px(8.)).p(px(12.)).rounded(px(18.))
+        .bg(t.raised).child(crate::ink_border::ink_frame(18., t.border_focus))
+        .child(label("Chat gesture map", t.text_strong, 14.))
+        .child(label("Start in the colored area. Follow the arrow.", t.text_secondary, 12.))
+        .child(div().flex().gap(px(4.)).h(px(124.))
+            .child(zone("→", "Sessions", t.ok).w(gpui::relative(0.30)))
+            .child(zone("← →", "Switch tabs", t.warning).flex_1()
+                .child(label("← Past last: new session", t.text_secondary, 10.))))
+        .child(label("Message box", t.text_secondary, 11.))
+        .child(div().relative().flex().flex_wrap().justify_center().gap(px(10.)).p(px(10.))
+            .rounded(px(18.)).bg(t.selection).child(crate::ink_border::ink_frame(18., t.border_focus))
+            .child(label("↑ Voice", t.text_strong, 13.)).child(label("→ Camera", t.text_strong, 13.)))
+        .child(label("Voice: at the newest message, pull up and speak. Slide back down to send, or pull farther and lift to lock. Tap × to discard.", t.text_secondary, 12.))
+}
+
 fn label(text: impl Into<SharedString>, color: Hsla, size: f32) -> gpui::Div {
     div()
         .text_size(crate::system::fs(size))
@@ -1936,12 +1959,13 @@ impl MobileApp {
             // Label lives only in the exposed part, so overlaps never hide it.
             let content = div()
                 .absolute()
-                .top_0()
-                .bottom_0()
+                .top(px((44. - g.height) / 2.))
+                .h(px(g.height))
                 .left(px(exp_left - g.left))
-                .w(px((visible - 2.).max(0.)))
+                .w(px(visible))
                 .px(px(pad))
                 .flex()
+                .justify_center()
                 .items_center()
                 .gap(px((visible / 12.).min(6.)))
                 .overflow_hidden()
@@ -4058,6 +4082,14 @@ impl MobileApp {
                         .flex_col()
                         .gap(px(14.))
                         .p(px(16.))
+                        .child(outline_button("gesture-guide", if self.gesture_guide_open { "Hide gesture guide" } else { "Show gesture guide" }, true, t)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.gesture_guide_open = !this.gesture_guide_open;
+                                cx.notify();
+                            })))
+                        .when(self.gesture_guide_open, |d| d.child(
+                            gesture_map(t)
+                        ))
                         .child(div().flex().flex_col().gap(px(8.)).children(info.into_iter().map(|(k, v)| {
                             div()
                                 .flex()
