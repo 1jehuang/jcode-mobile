@@ -10,10 +10,12 @@ scripts/mobile-simulator.sh --install
 
 Open **Jcode Mobile Simulator** from your app launcher or Desktop, or run
 `jcode-mobile-simulator` in a terminal. It starts the same native phone preview
-as `touch-preview.sh`. App-menu launches open the existing release preview
-without rebuilding, so battery build restrictions and hosted outages do not
-prevent opening an already-built app. Run `jcode-mobile-simulator --rebuild`
-to rebuild current source before opening. If no release executable exists,
+as `touch-preview.sh`. Every launch checks whether `src/`, `crates/`, `assets/`
+or the Cargo manifests are newer than the release executable. If they are, it
+rebuilds first so the preview does not drift from the real app. If that rebuild
+fails (battery build restrictions, hosted outage), it opens the older build and
+shows an "out of date" notification. `--rebuild` always rebuilds, and
+`--no-rebuild` opens the existing build without checking. If no release executable exists,
 the first launch builds it and can take longer. Build and runtime
 output is saved to `${XDG_STATE_HOME:-$HOME/.local/state}/jcode-mobile/simulator.log`.
 Startup failures show a desktop notification when `notify-send` is available.

@@ -59,11 +59,23 @@ ENTRY
   --rebuild)
     shift
     ;;
+  --no-rebuild)
+    shift
+    set -- --no-build "$@"
+    ;;
   '')
-    # An app-menu click should open the app, not require a build service.
-    # Rebuilding current source remains explicit via --rebuild.
-    if [[ -x "${CARGO_TARGET_DIR:-$ROOT/target}/release/jcode-mobile" ]]; then
-      set -- --no-build
+    # Open the existing binary only when it is current with the source tree.
+    # A stale binary silently drifts from the real app, so rebuild it first and
+    # fall back to the old binary only if that build fails (battery, outage).
+    binary="${CARGO_TARGET_DIR:-$ROOT/target}/release/jcode-mobile"
+    if [[ -x "$binary" ]]; then
+      if [[ -z "$(find "$ROOT/src" "$ROOT/crates" "$ROOT/assets" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" \
+            -newer "$binary" -type f -not -path '*/target/*' -print -quit 2>/dev/null)" ]]; then
+        set -- --no-build
+      else
+        FALLBACK_BINARY=1
+        stale_stamp="$(stat -c %Y "$binary")"
+      fi
     fi
     ;;
 esac
@@ -84,6 +96,11 @@ fi
 # GUI launchers have no terminal. Keep build/runtime failures discoverable.
 if "$ROOT/scripts/touch-preview.sh" "$@" > "$log" 2>&1; then
   exit 0
+elif [[ "${FALLBACK_BINARY:-}" == 1 && "$(stat -c %Y "$binary" 2>/dev/null)" == "$stale_stamp" ]]; then
+  # Build failed before replacing the binary. Better an old preview than none.
+  notify --urgency=critical 'Jcode Mobile Simulator is out of date' \
+    "Rebuild failed (see $log). Opening the older build, which may differ from the app."
+  exec "$ROOT/scripts/touch-preview.sh" --no-build >> "$log" 2>&1
 else
   status=$?
   notify --urgency=critical 'Jcode Mobile Simulator could not start' "See $log"
