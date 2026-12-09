@@ -1,5 +1,11 @@
 # TestFlight release record
 
+## Build 1796813801, session gestures, tabs and images, December 9, 2026 (UTC)
+
+- Apple confirmed external `IN_BETA_TESTING` at 11:06:32 UTC for build ID `c9091b40-815f-415b-a7d8-0ba89e1d17a4`. Exact build membership in Public Beta, enabled public link and release notes were verified. No production App Store submission or Discord announcement.
+- Mobile source `c10e4d4d8c3a770156cd0e6b788bd6c78c3731ee`. Signed IPA SHA-256 `be3d34623a3c6f987ffb8db6975d0cc80898d11f721274a00e8aa8165e25305b`. Receipt: `~/.appstoreconnect/builds/1796813801/availability.json`.
+- Fresh vertical gestures after session paging no longer inherit horizontal momentum. Crowded headers retain readable, tappable tabs in a scrollable strip. Draft, sent and generated images open fitted to the screen with pinch and button zoom. Hosted app/core tests: 750 passed, 20 ignored. The interaction inventory passed separately with the documentation-only ledger update `b55cdb0`. Physical iPhone gesture acceptance was not performed.
+
 ## Build 1796452647, transcript and composer polish, December 5, 2026 (UTC)
 
 - **Public Beta available.** Signed build from frozen mobile source `7064f1ede0ed572167cdc3c536af8eff6acf648b`, pushed to main. Apple upload reached `COMPLETE`; exact Apple build ID `3c2180de-77cb-4a16-9c83-2c32803c7d73`. Exact-build release verification succeeded at `2026-12-05T06:44:07Z`, checking `VALID`, unexpired, external `IN_BETA_TESTING`, enabled Public Beta link and exact group membership. Release-specific notes read back from Apple. Availability-gated Discord notification posted as message `1578663189023957073`. The initial review API response was `WAITING_FOR_REVIEW`, not the final availability result. No production backend or daemon was activated or restarted.
