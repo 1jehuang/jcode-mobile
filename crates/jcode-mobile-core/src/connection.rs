@@ -87,6 +87,8 @@ pub enum Request {
     Clear { id: u64 },
     /// Refresh the account's session list (answered with `ApiEvent::Sessions`).
     ListSessions { id: u64 },
+    /// Account router usage (answered with a `usage` `RuntimeCommandResult`).
+    AccountUsage { id: u64 },
 }
 
 enum Command {
@@ -738,6 +740,7 @@ impl Request {
             Request::RenameSession { .. } => "rename",
             Request::Clear { .. } => "clear",
             Request::ListSessions { .. } => "list_sessions",
+            Request::AccountUsage { .. } => "account_usage",
         }
     }
 }
@@ -755,6 +758,7 @@ fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent
             | Request::SoftInterrupt { .. }
             | Request::SoftInterruptWithImages { .. }
     );
+    let usage_request = matches!(request, Request::AccountUsage { .. });
     let wire = |images: Vec<SessionImage>| images.iter().map(SessionImage::wire).collect::<Vec<_>>();
     let result = match request {
         Request::Message { content, .. } => client.send_message(sid, &content, vec![], None).map(|_| None),
@@ -784,6 +788,13 @@ fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent
             .map(|message| Some(ApiEvent::Compacted { session_id: s(), message })),
         Request::RenameSession { title, .. } => client.rename_session(sid, title).map(|_| None),
         Request::Clear { .. } => client.clear(sid).map(|_| None),
+        Request::AccountUsage { .. } => client
+            .request(A::RuntimeCommand {
+                session_id: s(),
+                command: jcode_sdk::RuntimeCommand::Usage,
+                args: vec![],
+            })
+            .map(|f| Some(f.event)),
         Request::ListSessions { .. } => client
             .list_sessions_limited(SESSION_LIST_LIMIT)
             .map(|sessions| Some(ApiEvent::Sessions { sessions })),
@@ -792,6 +803,8 @@ fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent
         record_error(&e.kind);
     }
     match result {
+        // An optional usage lookup must never replace the turn error (or trigger another lookup).
+        Ok(Some(ApiEvent::Error { .. })) | Err(_) if usage_request => None,
         Ok(event) => event,
         Err(e) if e.kind == ErrorKind::Disconnected && !user_input => None,
         Err(e) if user_input => Some(ApiEvent::Error {

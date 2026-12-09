@@ -381,6 +381,10 @@ pub struct SessionState {
     pub status_detail: Option<String>,
     pub server_phase: Option<String>,
     pub error_banner: Option<String>,
+    /// Account router usage, fetched after a rate/usage limit error.
+    pub account_usage: Vec<crate::account_usage::AccountUsageRow>,
+    /// Set when the shell should request `usage` from the daemon. Take it.
+    pub account_usage_wanted: bool,
     pub notices: Vec<Notice>,
     pub pending_interrupts: Vec<String>,
     /// System notifications for the shell to post (drain after `apply`).
@@ -421,6 +425,8 @@ impl Default for SessionState {
             status_detail: None,
             server_phase: None,
             error_banner: None,
+            account_usage: vec![],
+            account_usage_wanted: false,
             notices: vec![],
             pending_interrupts: vec![],
             alerts: vec![],
@@ -500,6 +506,7 @@ impl SessionState {
                 self.transcript.push(e);
                 self.is_processing = true;
                 self.error_banner = None;
+                self.account_usage.clear();
             }
             LocalIntent::UserQueuedInterrupt(text) => {
                 let mut e = self.entry(Role::User, text.clone());
@@ -514,7 +521,10 @@ impl SessionState {
                 self.transcript.retain(|e| !e.is_queued);
                 self.pending_interrupts.clear();
             }
-            LocalIntent::DismissError => self.error_banner = None,
+            LocalIntent::DismissError => {
+                self.error_banner = None;
+                self.account_usage.clear();
+            }
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
                 self.transcript.clear();
@@ -554,6 +564,23 @@ impl SessionState {
             }
             ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. } => {}
         }
+    }
+
+    /// Rate limits show the account router so the user can see what is left.
+    fn want_usage_for(&mut self, message: &str) {
+        if crate::account_usage::is_rate_limit(message) {
+            self.account_usage_wanted = true;
+        } else {
+            self.account_usage.clear();
+        }
+    }
+
+    /// The account the router picked for this session, for highlighting.
+    pub fn is_active_account(&self, row: &crate::account_usage::AccountUsageRow) -> bool {
+        let provider = self.provider_name.as_deref().unwrap_or_default().to_ascii_lowercase();
+        let same_provider = provider.contains(row.provider) || (row.provider == "anthropic" && provider.contains("claude"));
+        same_provider && self.auth_method.as_deref() != Some("api_key") && (self.account_label.as_deref() == Some(row.label.as_str())
+            || self.account_masked_email.as_deref() == Some(row.name.as_str()))
     }
 
     fn alert(&mut self, body: impl Into<String>) {
@@ -731,15 +758,22 @@ impl SessionState {
                 match reason {
                     TurnStopReason::Interrupted => self.notice(NoticeKind::Info, "Interrupted"),
                     _ => {
-                        self.error_banner =
-                            Some(if message.is_empty() { "The turn stopped".into() } else { message })
+                        let message = if message.is_empty() { "The turn stopped".into() } else { message };
+                        self.want_usage_for(&message);
+                        self.error_banner = Some(message)
                     }
                 }
             }
             Error { message, .. } => {
                 self.turn_over();
                 self.alert(format!("Error: {message}"));
+                self.want_usage_for(&message);
                 self.error_banner = Some(message);
+            }
+            RuntimeCommandResult { command: jcode_sdk::RuntimeCommand::Usage, data, session_id, .. }
+                if self.session_id.as_deref() == Some(session_id.as_str()) && self.error_banner.as_deref().is_some_and(crate::account_usage::is_rate_limit) =>
+            {
+                self.account_usage = crate::account_usage::parse(&data);
             }
             RuntimeInfo { provider, model, reasoning_effort, auth_method, account_label, account_masked_email, routes, .. } => {
                 if !routes.is_empty() {

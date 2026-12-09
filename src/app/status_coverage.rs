@@ -147,3 +147,29 @@ fn settings_actions_stay_inside_narrow_phone_width(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn rate_limit_renders_account_router_only_for_the_failed_turn(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let s = &mut app.session;
+        s.session_id = Some("router".into());
+        let event = |value| ConnectionOutput::Event(serde_json::from_value(value).unwrap());
+        s.apply(event(json!({"ev":"error","code":"internal","message":"429 Too Many Requests"})));
+        assert!(s.account_usage_wanted);
+        s.apply(event(json!({"ev":"runtime_command_result","command":"usage","session_id":"router","message":"", "data":{"anthropic":[{"label":"solo","email":"private@example.test","seven_day_ratio":1.0}]}})));
+        assert_eq!(s.account_usage[0].name, "p***@example.test");
+        assert_eq!(s.account_usage[0].windows[0].left_pct, 0);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("account-router").is_some());
+    view.update(cx, |app, cx| {
+        app.session.apply_intent(LocalIntent::DismissError);
+        app.session.error_banner = Some("Connection reset".into());
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("account-router").is_none());
+}

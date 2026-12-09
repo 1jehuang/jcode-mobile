@@ -3516,7 +3516,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "jcode-applet-types"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "serde",
  "serde_json",
@@ -3527,21 +3527,22 @@ name = "jcode-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-env 0.1.0",
+ "jcode-sys 0.1.0",
  "libc",
  "rand 0.9.5",
  "unicode-properties",
  "unicode-segmentation",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "jcode-core"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "chrono",
- "jcode-env",
- "jcode-sys",
+ "jcode-env 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
+ "jcode-sys 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
  "libc",
  "rand 0.9.5",
  "unicode-properties",
@@ -3551,7 +3552,15 @@ dependencies = [
 [[package]]
 name = "jcode-env"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+dependencies = [
+ "dirs 5.0.1",
+ "tokio",
+]
+
+[[package]]
+name = "jcode-env"
+version = "0.1.0"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "dirs 5.0.1",
  "tokio",
@@ -3560,10 +3569,10 @@ dependencies = [
 [[package]]
 name = "jcode-harness-api"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "jcode-applet-types",
- "jcode-env",
+ "jcode-env 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
  "jcode-session-types",
  "jcode-side-panel-types",
  "jcode-todo-policy",
@@ -3578,6 +3587,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "jcode-core 0.1.0",
+ "jcode-env 0.1.0",
  "jcode-storage 0.1.0",
  "serde_json",
  "tokio",
@@ -3586,12 +3596,12 @@ dependencies = [
 [[package]]
 name = "jcode-logging"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "chrono",
- "jcode-core 0.1.0 (git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18)",
- "jcode-env",
- "jcode-storage 0.1.0 (git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18)",
+ "jcode-core 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
+ "jcode-env 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
+ "jcode-storage 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
  "serde_json",
  "tokio",
 ]
@@ -3599,7 +3609,7 @@ dependencies = [
 [[package]]
 name = "jcode-message-types"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "chrono",
  "serde",
@@ -3625,6 +3635,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
  "objc2-user-notifications",
+ "resvg",
  "serde_json",
  "syn 2.0.119",
  "tokio",
@@ -3657,6 +3668,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "jcode-core 0.1.0",
+ "jcode-env 0.1.0",
  "jcode-logging 0.1.0",
  "jcode-provider-metadata 0.1.0",
  "jcode-storage 0.1.0",
@@ -3672,7 +3684,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-metadata"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "url",
 ]
@@ -3680,15 +3692,15 @@ dependencies = [
 [[package]]
 name = "jcode-sdk"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "anyhow",
  "jcode-applet-types",
- "jcode-env",
+ "jcode-env 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
  "jcode-harness-api",
- "jcode-logging 0.1.0 (git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18)",
- "jcode-provider-metadata 0.1.0 (git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18)",
- "jcode-sys",
+ "jcode-logging 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
+ "jcode-provider-metadata 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
+ "jcode-sys 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
  "jcode-todo-policy",
  "jcode-transport",
  "jsonschema",
@@ -3708,7 +3720,7 @@ dependencies = [
 [[package]]
 name = "jcode-session-types"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "chrono",
  "jcode-message-types",
@@ -3719,7 +3731,7 @@ dependencies = [
 [[package]]
 name = "jcode-side-panel-types"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "serde",
 ]
@@ -3729,9 +3741,9 @@ name = "jcode-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs 5.0.1",
  "jcode-core 0.1.0",
- "libc",
+ "jcode-env 0.1.0",
+ "jcode-sys 0.1.0",
  "rand 0.9.5",
  "serde",
  "serde_json",
@@ -3740,13 +3752,13 @@ dependencies = [
 [[package]]
 name = "jcode-storage"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "anyhow",
  "dirs 5.0.1",
- "jcode-core 0.1.0 (git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18)",
- "jcode-env",
- "jcode-sys",
+ "jcode-core 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
+ "jcode-env 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
+ "jcode-sys 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
  "libc",
  "rand 0.9.5",
  "serde",
@@ -3756,7 +3768,15 @@ dependencies = [
 [[package]]
 name = "jcode-sys"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "jcode-sys"
+version = "0.1.0"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
@@ -3765,7 +3785,7 @@ dependencies = [
 [[package]]
 name = "jcode-task-types"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "chrono",
  "serde",
@@ -3775,11 +3795,11 @@ dependencies = [
 [[package]]
 name = "jcode-todo-policy"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "chrono",
- "jcode-logging 0.1.0 (git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18)",
- "jcode-storage 0.1.0 (git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18)",
+ "jcode-logging 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
+ "jcode-storage 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
  "jcode-task-types",
  "serde",
  "serde_json",
@@ -3788,10 +3808,10 @@ dependencies = [
 [[package]]
 name = "jcode-transport"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "hex",
- "jcode-sys",
+ "jcode-sys 0.1.0 (git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef)",
  "sha2 0.10.9",
  "tokio",
  "windows-sys 0.59.0",
@@ -3800,7 +3820,7 @@ dependencies = [
 [[package]]
 name = "jcode-usage-types"
 version = "0.1.0"
-source = "git+https://github.com/1jehuang/jcode?rev=31c67291f97505faeabae2012f57e82385aa0b18#31c67291f97505faeabae2012f57e82385aa0b18"
+source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
 dependencies = [
  "serde",
  "serde_json",
@@ -3812,7 +3832,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures",
+ "jcode-env 0.1.0",
  "jcode-provider-env",
+ "jcode-sys 0.1.0",
  "regex",
  "rustls",
  "serde_json",

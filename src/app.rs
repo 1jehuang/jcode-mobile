@@ -1270,6 +1270,11 @@ impl MobileApp {
                                 for o in batch {
                                     p.session.apply(o);
                                 }
+                                if std::mem::take(&mut p.session.account_usage_wanted)
+                                    && let Some(connection) = &p.connection
+                                {
+                                    connection.send(|id| Request::AccountUsage { id });
+                                }
                                 for a in p.session.alerts.drain(..) {
                                     crate::notify::post(&a);
                                 }
@@ -1284,6 +1289,9 @@ impl MobileApp {
                             this.session.apply(o);
                         }
                         ios_feel::turn_haptic(was, &this.session);
+                        if std::mem::take(&mut this.session.account_usage_wanted) {
+                            this.send(|id| Request::AccountUsage { id });
+                        }
                         for a in this.session.alerts.drain(..) {
                             crate::notify::post(&a);
                         }
@@ -2543,9 +2551,13 @@ impl MobileApp {
                     }))
                     .into_any_element(),
             );
+            if jcode_mobile_core::account_usage::is_rate_limit(&err) {
+                rows.push(account_router_card(&self.session, t).into_any_element());
+            }
         }
         let empty =
-            entries.is_empty() && self.session.notices.is_empty() && !self.session.is_reasoning;
+            entries.is_empty() && self.session.notices.is_empty() && !self.session.is_reasoning
+                && !self.session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
         if empty && !self.is_local_chat() && !self.home_synced_asked && !cfg!(test) {
             // The home screen lists live sessions on the user's computers.
             self.home_synced_asked = true;
@@ -4279,6 +4291,84 @@ fn transcript_scrollbar(
             .rounded_full()
             .bg(t.text_muted.opacity(0.45)),
     )
+}
+
+/// The TUI's account router block: every routed account with what is left,
+/// so a rate limit shows at a glance whether another account can carry on.
+fn account_router_card(session: &SessionState, t: &Theme) -> gpui::Div {
+    use jcode_mobile_core::account_usage::AccountStatus;
+    let pct_color = |left: u8| match left {
+        0 => t.error,
+        1..=20 => t.warning,
+        _ => t.ok,
+    };
+    let bar = |left: u8| {
+        div()
+            .w(px(36.))
+            .h(px(3.))
+            .rounded(px(2.))
+            .bg(with_alpha(t.text_muted, 0.25))
+            .child(div().h_full().rounded(px(2.)).w(px(36. * (100 - left) as f32 / 100.)).bg(pct_color(left)))
+    };
+    let mut card = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(6.))
+        .ink_border(6., with_alpha(t.text_muted, 0.3))
+        .debug_selector(|| "account-router".into())
+        .child(label("Account router", t.text_muted, 11.));
+    if session.account_usage.is_empty() {
+        card = card.child(label("No account usage reported yet", t.text_muted, 11.));
+    }
+    for row in &session.account_usage {
+        let dot = match row.status() {
+            AccountStatus::Available => t.ok,
+            AccountStatus::Unknown => t.warning,
+            AccountStatus::Exhausted => t.error,
+        };
+        let active = session.is_active_account(row);
+        let mut windows = div().flex().flex_wrap().items_center().gap_x(px(8.)).gap_y(px(2.)).pl(px(14.));
+        for w in &row.windows {
+            windows = windows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(label(w.label.clone(), t.text_muted, 11.))
+                    .child(bar(w.left_pct))
+                    .child(label(format!("{}% left", w.left_pct), pct_color(w.left_pct), 11.)),
+            );
+        }
+        if let Some(n) = row.banked_resets {
+            windows = windows.child(label(format!("↻ {n} reset{}", if n == 1 { "" } else { "s" }), t.ok, 11.));
+        }
+        if row.error.is_some() || row.windows.is_empty() {
+            let note = row.error.clone().unwrap_or_else(|| "usage unknown".into());
+            windows = windows.child(label(note, t.text_muted, 11.).whitespace_normal());
+        }
+        card = card.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().size(px(7.)).rounded_full().bg(dot))
+                        .child(label(row.provider, if active { t.text_strong } else { t.text_muted }, 12.))
+                        .child(label(row.name.clone(), if active { t.text_strong } else { t.text }, 12.))
+                        .when(active, |d| d.child(label("· this session", t.accent, 11.))),
+                )
+                .child(windows),
+        );
+    }
+    card
 }
 
 fn banner(msg: &str, tint: Hsla, t: &Theme) -> gpui::Div {
