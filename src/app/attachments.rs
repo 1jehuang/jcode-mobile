@@ -40,6 +40,14 @@ pub(super) struct State {
     /// Tab that opened the system picker.
     target: Option<u64>,
     thumbs: Thumbs,
+    viewer: Option<Viewer>,
+}
+
+struct Viewer {
+    token: Rc<()>,
+    tab: u64,
+    image: Thumb,
+    zoom: f32,
 }
 
 /// Decoded thumbnails retain loading and failure separately, so broken media
@@ -403,6 +411,7 @@ impl MobileApp {
         match self.thumb(image, cx) {
             Thumb::Ready(data) => gpui::img(gpui::ImageSource::Render(data))
                 .size(px(side))
+                .max_w_full()
                 .flex_none()
                 .rounded(px(8.))
                 .object_fit(gpui::ObjectFit::Contain)
@@ -421,6 +430,7 @@ impl MobileApp {
                         move || format!("image-placeholder-{id}")
                     })
                     .size(px(side))
+                    .max_w_full()
                     .flex_none()
                     .rounded(px(8.))
                     .ink_border(8., t.text_muted)
@@ -434,6 +444,158 @@ impl MobileApp {
                     .into_any_element()
             }
         }
+    }
+
+    fn transcript_photo(
+        &self,
+        image: &SessionImage,
+        side: f32,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bytes = image.bytes.clone();
+        div()
+            .id(("open-photo", image.id))
+            .debug_selector({
+                let id = image.id;
+                move || format!("open-photo-{id}")
+            })
+            .w(px(side))
+            .max_w_full()
+            .overflow_hidden()
+            .cursor_pointer()
+            .a11y_button("Open image")
+            .child(self.photo(image, side, t, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                window.blur(cx);
+                window.dismiss_virtual_keyboard();
+                let token = Rc::new(());
+                this.attach.viewer = Some(Viewer {
+                    token: token.clone(),
+                    tab: this.active_tab,
+                    image: Thumb::Loading,
+                    zoom: 1.0,
+                });
+                let bytes = bytes.clone();
+                let task = cx.background_spawn(async move { thumbnail(&bytes, 2048) });
+                cx.spawn(async move |this, cx| {
+                    let decoded = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(view) = this
+                            .attach
+                            .viewer
+                            .as_mut()
+                            .filter(|v| Rc::ptr_eq(&v.token, &token))
+                        {
+                            view.image = decoded
+                                .map(|i| Thumb::Ready(Arc::new(i)))
+                                .unwrap_or(Thumb::Unavailable);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn close_image(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.attach.viewer.take() else {
+            return false;
+        };
+        if let Thumb::Ready(img) = view.image {
+            cx.drop_image(img, None);
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn image_viewer(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.attach.viewer.as_ref()?;
+        if view.tab != self.active_tab || !matches!(self.screen, super::Screen::Chat) {
+            self.close_image(cx);
+            return None;
+        }
+        let zoom = view.zoom;
+        let mut panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(8.))
+            .gap(px(8.))
+            .bg(t.background);
+        match &view.image {
+            Thumb::Ready(data) => {
+                let img = gpui::img(gpui::ImageSource::Render(data.clone()))
+                    .object_fit(gpui::ObjectFit::Contain);
+                panel = panel
+                    .child(
+                        div()
+                            .id("viewer-scroll")
+                            .debug_selector(|| "viewer-viewport".into())
+                            .min_h_0()
+                            .flex_1()
+                            .w_full()
+                            .overflow_scroll()
+                            .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, _, cx| {
+                                cx.stop_propagation();
+                                if event.phase == gpui::TouchPhase::Moved && event.delta.is_finite()
+                                {
+                                    if let Some(view) = &mut this.attach.viewer {
+                                        view.zoom =
+                                            (view.zoom * (1.0 + event.delta)).clamp(1.0, 6.0);
+                                        cx.notify();
+                                    }
+                                }
+                            }))
+                            .child(
+                                img.debug_selector(|| "viewer-bitmap".into())
+                                    .w(gpui::relative(zoom))
+                                    .h(gpui::relative(zoom))
+                                    .flex_none(),
+                            ),
+                    )
+                    .child(
+                        outline_button(
+                            "viewer-zoom",
+                            if zoom > 1.0 {
+                                "Fit to screen"
+                            } else {
+                                "View detail"
+                            },
+                            true,
+                            t,
+                        )
+                        .a11y_text_button()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(view) = &mut this.attach.viewer {
+                                view.zoom = if view.zoom > 1.0 { 1.0 } else { 2.0 };
+                                cx.notify();
+                            }
+                        })),
+                    );
+            }
+            state => {
+                panel = panel.child(div().flex_1().child(if matches!(state, Thumb::Loading) {
+                    "Loading image…"
+                } else {
+                    "Image unavailable"
+                }))
+            }
+        }
+        Some(
+            panel
+                .child(
+                    outline_button("viewer-close", "Close image", true, t)
+                        .a11y_text_button()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_image(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The photos of a sent prompt, shown above its text.
@@ -450,7 +612,7 @@ impl MobileApp {
             div().flex().flex_wrap().gap(px(4.)).pt(px(4.)).children(
                 images
                     .iter()
-                    .map(|image| self.photo(image, PROMPT_PHOTO, t, cx))
+                    .map(|image| self.transcript_photo(image, PROMPT_PHOTO, t, cx))
                     .collect::<Vec<_>>(),
             ),
         )
@@ -477,7 +639,7 @@ impl MobileApp {
                 .children(
                     images
                         .iter()
-                        .map(|image| self.photo(image, 240., t, cx))
+                        .map(|image| self.transcript_photo(image, 240., t, cx))
                         .collect::<Vec<_>>(),
                 ),
         )
@@ -498,44 +660,41 @@ impl MobileApp {
         }
         let mut tray = div().flex().flex_col().gap(px(8.)).px(px(4.));
         if !pending.is_empty() || attaching {
-            let mut chips =
-                pending
-                    .iter()
-                    .enumerate()
-                    .map(|(i, image)| {
-                        div()
-                            .id(("attachment", i))
-                            .debug_selector(move || {
-                                format!("{}attachment-{i}", if preview { "preview-" } else { "" })
-                            })
-                            .relative()
-                            .flex_none()
-                            .child(self.photo(image, DRAFT_PHOTO, t, cx))
-                            .child(
+            let mut chips = pending
+                .iter()
+                .enumerate()
+                .map(|(i, image)| {
+                    let thumbnail = if preview {
+                        self.photo(image, DRAFT_PHOTO, t, cx)
+                    } else {
+                        self.transcript_photo(image, DRAFT_PHOTO, t, cx)
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .child(thumbnail)
+                        .when(!preview, |d| {
+                            d.child(
                                 div()
-                                    .absolute()
-                                    .top(px(2.))
-                                    .right(px(2.))
-                                    .size(px(18.))
+                                    .id(("remove-attachment", i))
+                                    .debug_selector(move || format!("attachment-{i}"))
+                                    .size(px(44.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded_full()
-                                    .child(crate::ink_border::ink_frame(999., t.text_muted))
                                     .text_color(t.text_strong)
-                                    .text_size(crate::system::fs(11.))
-                                    .child("×"),
-                            )
-                            .when(!preview, |d| {
-                                d.cursor_pointer()
+                                    .child("×")
+                                    .cursor_pointer()
                                     .a11y_button(format!("Remove photo {}", i + 1))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_attachment(i, cx)
-                                    }))
-                            })
-                            .into_any_element()
-                    })
-                    .collect::<Vec<_>>();
+                                    })),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
             if attaching {
                 chips.push(
                     div()

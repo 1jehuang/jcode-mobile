@@ -184,6 +184,19 @@ fn assistant_image_only_row_has_a_visible_inline_preview(cx: &mut TestAppContext
         assert!(app.attach.thumbs.0.borrow().get(&id).is_some_and(|thumb| matches!(thumb, Thumb::Ready(_))),
             "generated PNG must decode into a render image, not stay a placeholder");
     });
+    tap(cx, Box::leak(format!("open-photo-{id}").into_boxed_str()));
+    cx.run_until_parked();
+    crate::app::navigation_coverage::draw(cx);
+    let fitted = cx.debug_bounds("viewer-bitmap").unwrap().size;
+    assert_eq!(fitted, cx.debug_bounds("viewer-viewport").unwrap().size);
+    assert!(fitted.height > px(0.));
+    tap(cx, "viewer-zoom");
+    crate::app::navigation_coverage::draw(cx);
+    let enlarged = cx.debug_bounds("viewer-bitmap").unwrap().size;
+    assert!(enlarged.width > fitted.width && enlarged.height > fitted.height);
+    view.read_with(cx, |app, _| assert_eq!(app.attach.viewer.as_ref().unwrap().zoom, 2.0));
+    tap(cx, "viewer-close");
+    view.read_with(cx, |app, _| assert!(app.attach.viewer.is_none()));
 }
 
 #[gpui::test]
