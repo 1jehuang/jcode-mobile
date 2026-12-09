@@ -68,6 +68,14 @@ class PublicBetaTests(unittest.TestCase):
         self.run_beta(['123', '--notes', 'Build fixes'])
         self.assertEqual(announce.call_args.args[2], 'private-test-webhook')
 
+    @patch('asc_public_beta.load_webhook')
+    @patch('testflight_release.announce')
+    def test_no_discord_publishes_without_loading_webhook(self, announce, load):
+        self.run_beta(['123', '--notes', 'Build fixes', '--no-discord'])
+        self.assertTrue(any(req[1].endswith('/relationships/builds') for req in self.requests))
+        load.assert_not_called()
+        announce.assert_not_called()
+
     def test_insecure_config_fails_before_apple_changes(self):
         self.config.parent.mkdir()
         self.config.write_text('private-test-webhook', encoding='utf-8')

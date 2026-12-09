@@ -40,14 +40,16 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--notes', help='Release-specific What to Test text')
     source.add_argument('--notes-file', type=Path, help='UTF-8 release notes attached to this build')
-    parser.add_argument('--announce-discord', action='store_true', help='Announce when available, requires webhook')
+    discord = parser.add_mutually_exclusive_group()
+    discord.add_argument('--no-discord', action='store_true', help='Publish only to TestFlight, ignoring all Discord configuration')
+    discord.add_argument('--announce-discord', action='store_true', help='Announce when available, requires webhook')
     parser.add_argument('--announcement-state-dir', help='Persistent shared Discord receipt directory')
     args = parser.parse_args(argv)
     notes = args.notes_file.read_text(encoding='utf-8') if args.notes_file else args.notes
     if notes is not None and (not notes.strip() or len(notes) > 4000):
         parser.error('Release notes must contain 1 to 4000 characters')
     try:
-        webhook = load_webhook()
+        webhook = None if args.no_discord else load_webhook()
     except ValueError as error:
         parser.error(str(error))
     if args.announce_discord and not webhook:
