@@ -176,6 +176,8 @@ pub struct MobileApp {
     /// Animated tab geometry per id, eased toward the desktop layout.
     tab_motion: std::collections::HashMap<u64, crate::tabs::TabGeometry>,
     tab_track_width: f32,
+    tab_strip_scroll: ScrollHandle,
+    tab_strip_anchor: Option<(u64, usize, u32)>,
     last_frame: std::time::Instant,
     transcript_scroll: ScrollHandle,
     todos_expanded: bool,
@@ -445,6 +447,8 @@ impl MobileApp {
             tab_order: vec![0],
             tab_motion: Default::default(),
             tab_track_width: 0.0,
+            tab_strip_scroll: ScrollHandle::new(),
+            tab_strip_anchor: None,
             last_frame: std::time::Instant::now(),
             transcript_scroll: ScrollHandle::new(),
             todos_expanded: false,
@@ -1874,14 +1878,14 @@ impl MobileApp {
             .into_any_element()
     }
 
-    /// Desktop's live tabs (live_tabs.rs): ≡, a centered strip of session
-    /// tabs that shrink and then overlap like folder tabs to fit, and +.
+    /// Fixed menu and add controls flank a horizontally scrollable session strip.
     fn render_header(&mut self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::tabs;
         // Phone width minus side buttons and padding.
         let width = self.content_width();
-        let track = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
+        let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
         let count = self.tab_order.len();
+        let track = tabs::strip_width(viewport, count);
         let selected = self
             .tab_order
             .iter()
@@ -1896,6 +1900,15 @@ impl MobileApp {
         } else {
             tabs::layout(track, count, selected)
         };
+        // Reveal a newly selected session, but never fight manual strip scrolling.
+        let anchor = (self.active_tab, count, viewport.to_bits());
+        if self.tab_strip_anchor != Some(anchor) {
+            if let Some(tab) = targets.get(selected) {
+                let x = (tab.left + tab.width / 2. - viewport / 2.).clamp(0., track - viewport);
+                self.tab_strip_scroll.set_offset(gpui::point(px(-x), px(0.)));
+            }
+            self.tab_strip_anchor = Some(anchor);
+        }
         // Ease toward targets; snap on first sight or track change.
         let now = std::time::Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
@@ -1939,7 +1952,7 @@ impl MobileApp {
             // Derive the outline from animated geometry so cancellation and
             // tap-driven switches fade with the size, rather than jumping.
             let outline_weight = ((g.height - (tabs::TAB_HEIGHT - 2.0)) / 2.0).clamp(0.0, 1.0);
-            let (exp_left, visible) = tabs::exposed(&geometry, pos, &order);
+            let visible = g.width;
             let s = self.tab_session(id);
             let title: SharedString = s
                 .and_then(|s| s.session_title.clone())
@@ -1964,12 +1977,12 @@ impl MobileApp {
             } else {
                 t.background
             };
-            // Label lives only in the exposed part, so overlaps never hide it.
+            // Keep inactive labels and outlines visible against the header.
             let content = div()
                 .absolute()
                 .top(px((44. - g.height) / 2.))
                 .h(px(g.height))
-                .left(px(exp_left - g.left))
+                .left_0()
                 .w(px(visible))
                 .px(px(pad))
                 .flex()
@@ -2023,7 +2036,7 @@ impl MobileApp {
                                 div()
                                     .absolute()
                                     .inset_0()
-                                    .when(!held, |d| d.opacity(outline_weight))
+                                    .when(!held, |d| d.opacity(0.45 + 0.55 * outline_weight))
                                     .child(crate::ink_border::ink_frame(
                                         g.height / 2.,
                                         if held { t.text } else { t.text_muted },
@@ -2076,7 +2089,9 @@ impl MobileApp {
                     ))
                     .on_click(cx.listener(|this, _, window, cx| this.open_drawer(window, cx))),
             )
-            .child(strip)
+            .child(div().id("session-tab-viewport").debug_selector(|| "session-tab-viewport".into())
+                .w(px(viewport)).h(px(44.)).flex_none().overflow_x_scroll()
+                .track_scroll(&self.tab_strip_scroll).child(strip))
             .child(
                 div()
                     .id("new-session")

@@ -1,7 +1,4 @@
-//! Live session tabs, ported from jcode-desktop `live_tabs.rs` (`TabLayout::new`,
-//! `geometry`, `paint_order`, `exposed_in`). One row, so no workspace groups.
-//! The focused tab is up to 208px or 55% of the track; the rest are 12px
-//! narrower and overlap like folder tabs once the track is crowded.
+//! A centered row of session tabs. Crowded rows scroll instead of hiding labels.
 
 pub const TAB_GAP: f32 = 6.0;
 pub const TAB_HEIGHT: f32 = 28.0;
@@ -29,24 +26,22 @@ struct TabLayout {
     step: f32,
 }
 
+/// Keep labels readable and each cell independently tappable on compact phones.
+/// Only the tab viewport scrolls; the menu and new-session controls stay put.
+pub fn strip_width(viewport: f32, count: usize) -> f32 {
+    viewport.max(count as f32 * 80. + count.saturating_sub(1) as f32 * TAB_GAP)
+}
+
 impl TabLayout {
     fn new(available: f32, count: usize) -> Self {
-        let available = available.max(0.0);
         let count = count.max(1);
-        let active_width = if count == 1 {
-            available.min(ACTIVE_MAX)
-        } else {
-            (available * 0.55).min(ACTIVE_MAX)
-        }
-        .floor();
-        let inactive_width = (active_width - 12.0).max(active_width * 0.9).floor();
-        let step = if count == 1 {
-            0.0
-        } else {
-            ((available - active_width) / (count - 1) as f32).min(inactive_width + TAB_GAP)
-        };
+        let cells = (available - TAB_GAP * (count - 1) as f32).max(0.);
+        let extra = if count == 1 { 0. } else { 8_f32.min(cells / count as f32 * 0.1) };
+        let inactive_width = ((cells - extra) / count as f32).clamp(0., ACTIVE_MAX - extra);
+        let active_width = inactive_width + extra;
+        let step = inactive_width + TAB_GAP;
         let used = active_width + step * (count - 1) as f32;
-        Self { start: (available - used) / 2.0, active_width, inactive_width, step }
+        Self { start: (available - used).max(0.) / 2., active_width, inactive_width, step }
     }
 
     fn geometry(self, position: usize, selected: usize) -> TabGeometry {
@@ -94,23 +89,6 @@ pub fn paint_order(count: usize, selected: usize) -> Vec<usize> {
     (0..selected).chain((selected + 1..count).rev()).chain(std::iter::once(selected)).collect()
 }
 
-/// The part of a tab not covered by tabs painted above it: (left, width).
-pub fn exposed(tabs: &[TabGeometry], position: usize, order: &[usize]) -> (f32, f32) {
-    let tab = tabs[position];
-    let (mut left, mut right) = (tab.left, tab.left + tab.width);
-    for other in order.iter().copied().skip_while(|&i| i != position).skip(1).map(|i| tabs[i]) {
-        if other.left >= right || other.left + other.width <= left {
-            continue;
-        }
-        if other.left > left {
-            right = right.min(other.left);
-        } else {
-            left = left.max(other.left + other.width).min(right);
-        }
-    }
-    (left, (right - left).max(0.0))
-}
-
 /// Critically damped-ish easing toward targets; returns true while moving.
 pub fn step_toward(current: &mut TabGeometry, target: TabGeometry, dt: f32) -> bool {
     if crate::system::reduce_motion() {
@@ -152,8 +130,9 @@ mod tests {
 
     #[test]
     fn swipe_morph_transfers_size_and_stays_bounded_in_both_directions() {
-        for width in [40., 240., 500.] {
+        for viewport in [40., 240., 500.] {
             for count in 2_usize..20 {
+                let width = strip_width(viewport, count);
                 for selected in 0..count {
                     for destination in [selected.saturating_sub(1), (selected + 1).min(count - 1)] {
                         let from = layout(width, count, selected);
@@ -181,21 +160,16 @@ mod tests {
     }
 
     #[test]
-    fn crowded_tabs_shrink_overlap_and_stay_in_bounds() {
-        for n in 2..40 {
-            for sel in 0..n {
-                let g = layout(290.0, n, sel);
-                for t in &g {
-                    assert!(t.left >= -0.01 && t.left + t.width <= 290.01, "{n} {sel} {t:?}");
+    fn crowded_tabs_preserve_readable_labels_and_separate_hit_targets() {
+        for viewport in [200., 270., 390., 700.] {
+            for n in 2..40 {
+                let track = strip_width(viewport, n);
+                for sel in 0..n {
+                    let g = layout(track, n, sel);
+                    assert!(g.iter().all(|t| t.width >= 76. && t.left >= -0.01 && t.left + t.width <= track + 0.01));
+                    assert!(g.windows(2).all(|w| w[1].left - w[0].left - w[0].width >= TAB_GAP - 0.01));
                 }
-                let order = paint_order(n, sel);
-                assert!((exposed(&g, sel, &order).1 - g[sel].width).abs() < 0.01);
             }
         }
-        // Few tabs keep a gap, many overlap.
-        let g = layout(500.0, 2, 0);
-        assert!(g[1].left >= g[0].left + g[0].width);
-        let g = layout(290.0, 8, 0);
-        assert!(g[1].left < g[0].left + g[0].width);
     }
 }

@@ -392,7 +392,12 @@ impl MobileApp {
     pub(super) fn feel_tab_hit(&self, id: u64) -> impl IntoElement {
         let rec = self.feel.rec.clone();
         canvas(
-            move |b, _, _| rec.borrow_mut().hits.push((Target::Tab(id), b)),
+            move |b, window, _| {
+                let clip = window.content_mask().bounds;
+                if b.intersects(&clip) {
+                    rec.borrow_mut().hits.push((Target::Tab(id), b.intersect(&clip)));
+                }
+            },
             |_, _, _, _| {},
         )
         .absolute()

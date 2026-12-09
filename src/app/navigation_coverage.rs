@@ -421,3 +421,27 @@ fn model_picker_unavailable_route_is_inert_and_available_route_selects(cx: &mut 
         assert!(app.connection.is_none());
     });
 }
+
+#[gpui::test]
+fn crowded_header_shows_and_switches_neighbor_tabs(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(720.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 720.));
+        for _ in 0..8 { app.new_tab(cx); }
+    });
+    draw(cx);
+    let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
+    for id in ["tab-7", "tab-8"] {
+        let tab = cx.debug_bounds(id).unwrap();
+        assert!(viewport.contains(&tab.center()), "{id}: {tab:?} outside {viewport:?}");
+        assert!(tab.size.width >= px(76.));
+    }
+    tap(cx, "tab-7");
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 7));
+    view.update(cx, |app, cx| app.focus_tab(0, cx));
+    draw(cx);
+    assert!(viewport.contains(&cx.debug_bounds("tab-1").unwrap().center()));
+    tap(cx, "tab-1");
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 1));
+}
