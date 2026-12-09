@@ -1,6 +1,118 @@
 {
   "entries": [
     {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:account-router": 1
+      },
+      "owner": "src/app.rs::account_router_card",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/status_coverage.rs::rate_limit_renders_account_router_only_for_the_failed_turn"
+          ],
+          "note": "The fixture checks router visibility for a failed turn, not live provider routing."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/app.rs::gesture_map",
+      "coverage": [
+        {
+          "kind": "gap",
+          "tests": [],
+          "note": "The gesture guide text and layout have no dedicated visual or device accessibility assertions."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "events": {
+        "on_click": 2,
+        "on_pinch": 1
+      },
+      "controls": {
+        "debug_selector:literal:viewer-bitmap": 1,
+        "debug_selector:literal:viewer-viewport": 1,
+        "id:literal:viewer-scroll": 1,
+        "outline_button:literal:viewer-close": 1,
+        "outline_button:literal:viewer-zoom": 1
+      },
+      "owner": "src/app/attachments.rs::impl:MobileApp::image_viewer",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview"
+          ],
+          "note": "A generated image opens fitted to the viewport. Tapping View detail enlarges both bitmap dimensions, then Close dismisses the viewer."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Physical-device pinch zoom, panning enlarged photos, keyboard dismissal and screen-reader activation require separate acceptance."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:dynamic:block": 1,
+        "id:tuple:literal:open-photo": 1
+      },
+      "owner": "src/app/attachments.rs::impl:MobileApp::transcript_photo",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview"
+          ],
+          "note": "Tapping the generated assistant image opens its decoded bitmap in the viewer."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Physical-device pinch zoom, panning enlarged photos, keyboard dismissal and screen-reader activation require separate acceptance."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:dynamic:header_selector": 1,
+        "id:dynamic:header_selector": 1
+      },
+      "owner": "src/app/sidebar.rs::directory_header",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/navigation_coverage.rs::drawer_directory_groups_and_search_hit_test"
+          ],
+          "note": "Tapping a directory header expands and collapses its session group in the rendered drawer."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
       "owner": "src/text_input.rs::impl:TextInput::render_edit_menu",
       "renderer": true, "handler": false,
       "events": {"on_click": 1, "on_mouse_down": 1},
@@ -181,8 +293,8 @@
       },
       "controls": {
         "debug_selector:literal:attaching-photo-indicator": 1,
-        "debug_selector:macro:format:literal:{}attachment-{i}": 1,
-        "id:tuple:literal:attachment": 1,
+        "debug_selector:macro:format:literal:attachment-{i}": 1,
+        "id:tuple:literal:remove-attachment": 1,
         "outline_button:literal:attach-camera": 1,
         "outline_button:literal:attach-library": 1
       },
@@ -465,7 +577,7 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:if": 4,
+        "debug_selector:dynamic:block": 4,
         "debug_selector:literal:composer-connection-status": 1,
         "debug_selector:literal:local-chat-location": 1,
         "debug_selector:literal:voice-status": 1,
@@ -568,13 +680,22 @@
       "controls": {
         "debug_selector:literal:menu": 1,
         "debug_selector:literal:new-session": 1,
+        "debug_selector:literal:session-tab-viewport": 1,
         "debug_selector:macro:format:literal:tab-{id}": 1,
         "id:literal:menu": 1,
         "id:literal:new-session": 1,
+        "id:literal:session-tab-viewport": 1,
         "id:literal:session-tabs": 1,
         "id:tuple:literal:tab": 1
       },
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/navigation_coverage.rs::crowded_header_shows_and_switches_neighbor_tabs"
+          ],
+          "note": "At 320 points with nine tabs, a neighboring tab remains visible and tapping it switches sessions at either end of the strip."
+        },
         {
           "kind": "hit_tested",
           "note": "Rendered header menu/tab controls, raw held-tab scrubbing and the new-session button are exercised. New-session is inert without an account, creates a new tab when signed in, and parks/restores the original draft.",
@@ -638,6 +759,7 @@
         "id:literal:settings": 1,
         "outline_button:literal:clear": 1,
         "outline_button:literal:delete-account": 1,
+        "outline_button:literal:gesture-guide": 1,
         "outline_button:literal:new": 1,
         "outline_button:literal:sign-out": 1
       },
@@ -662,11 +784,16 @@
           "tests": [
             "src/app/status_coverage.rs::settings_actions_stay_inside_narrow_phone_width"
           ]
+        },
+        {
+          "kind": "gap",
+          "tests": [],
+          "note": "Opening and dismissing the gesture guide is not asserted by the existing settings flows."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 5
+        "on_click": 6
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_settings",
@@ -674,7 +801,7 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:if": 1,
+        "debug_selector:dynamic:block": 1,
         "debug_selector:literal:google": 1,
         "debug_selector:literal:use-other-email": 1,
         "id:dynamic:if": 1,
@@ -1963,14 +2090,12 @@
     {
       "controls": {
         "debug_selector:dynamic:block": 2,
-        "debug_selector:dynamic:header_selector": 1,
         "debug_selector:dynamic:sessions_selector": 1,
         "debug_selector:literal:drawer-overview": 1,
         "debug_selector:literal:drawer-sessions": 1,
         "id:literal:drawer-overview": 1,
         "id:literal:drawer-sessions": 1,
         "id:macro:format:literal:drawer-directory-sessions-{}": 1,
-        "id:macro:format:literal:drawer-directory-{}": 1,
         "id:macro:format:literal:drawer-new-in-{}": 1,
         "id:macro:format:literal:drawer-session-{}": 1,
         "row:dynamic:s": 2
@@ -2069,7 +2194,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 5
+        "on_click": 6
       },
       "handler": false,
       "owner": "src/app/synced_sessions.rs::impl:MobileApp::render_synced_sessions",
