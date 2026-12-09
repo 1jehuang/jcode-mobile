@@ -322,6 +322,38 @@ Third output line".into(),
     }
 
     #[gpui::test]
+    fn destination_ignores_horizontal_fling_then_scrolls_vertically(cx: &mut TestAppContext) {
+        use gpui::TouchPhase::{Started, Moved, Ended};
+        let (view, cx) = mount(cx);
+        prepare_destination(&view, cx);
+        park_and_preview(&view, cx);
+        let at = point(px(160.), px(280.));
+        let wheel = |phase, dx, dy, cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: at, delta: gpui::ScrollDelta::Pixels(point(px(dx), px(dy))),
+                modifiers: Modifiers::default(), touch_phase: phase,
+            });
+            draw(cx);
+        };
+        wheel(Started, 40., 0., cx);
+        wheel(Ended, 0., 0., cx);
+        view.update(cx, |app, cx| {
+            assert_eq!(app.active_tab, 0);
+            // Finish only the visual landing, not the gesture or its momentum state.
+            app.swipe.panel_offset(390., false, true, std::time::Instant::now() + crate::swipe::SETTLE);
+            cx.notify();
+        });
+        draw(cx);
+        wheel(Moved, 48., 0., cx);
+        view.read_with(cx, |app, _| assert_eq!(app.transcript_scroll.offset().y, px(-180.),
+            "the previous tab's horizontal fling must not scroll destination history"));
+        wheel(Started, 0., 24., cx);
+        wheel(Moved, 0., 36., cx);
+        view.read_with(cx, |app, _| assert_eq!(app.transcript_scroll.offset().y, px(-120.),
+            "the next vertical gesture must scroll the destination immediately"));
+    }
+
+    #[gpui::test]
     fn lift_outside_the_panel_never_leaves_the_swipe_parked_between_sessions(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
         prepare_destination(&view, cx);

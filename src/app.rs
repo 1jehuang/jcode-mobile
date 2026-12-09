@@ -2626,6 +2626,8 @@ impl MobileApp {
                         .id(("transcript", self.active_tab))
                         .size_full()
                         .overflow_y_scroll()
+                        // Session paging owns horizontal deltas, including its fling.
+                        .restrict_scroll_to_axis()
                         .track_scroll(&self.transcript_scroll)
                         .on_scroll_wheel(cx.listener(
                             |this, ev: &gpui::ScrollWheelEvent, window, cx| {
