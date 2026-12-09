@@ -2209,6 +2209,9 @@ impl MobileApp {
         let coasting = self.swipe.touch_phase(ev.touch_phase);
         if ev.touch_phase == gpui::TouchPhase::Started {
             self.pan_origin = Some(ev.position);
+            if self.swipe.finish_settle() {
+                cx.notify();
+            }
         }
         // A pan that began in the left zone owns the drawer until it ends.
         if self.drawer_pull.is_some() {

@@ -78,6 +78,13 @@ impl Swipe {
         }
     }
 
+    /// A new finger owns the active panel immediately, even if it lands on
+    /// the outgoing preview before the previous release animation finishes.
+    pub fn finish_settle(&mut self) -> bool {
+        let landing = self.switch_settle.take().is_some();
+        self.settle.take().is_some() || landing
+    }
+
     pub fn coasting(&self) -> bool {
         self.phased && !self.finger
     }
@@ -298,6 +305,24 @@ impl Swipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_vertical_pan_drops_preview_after_switch_or_snap_back() {
+        let now = Instant::now();
+        for dx in [-COMMIT, COMMIT, COMMIT - 1.] {
+            let mut swipe = Swipe::default();
+            swipe.touch_phase(gpui::TouchPhase::Started);
+            assert!(swipe.feed(dx, 0., now));
+            swipe.touch_phase(gpui::TouchPhase::Ended);
+            swipe.release(390., true, true, now);
+            assert!(swipe.panel_offset_with_motion(390., true, true, now, false).1);
+            swipe.touch_phase(gpui::TouchPhase::Started);
+            assert!(swipe.finish_settle());
+            assert!(!swipe.feed(0., -45., now));
+            assert_eq!(swipe.panel_offset_with_motion(390., true, true, now, false), (0., false));
+            assert!(!swipe.finish_settle());
+        }
+    }
 
     #[test]
     fn committed_panel_lands_from_its_exact_neighbor_position_both_directions() {
