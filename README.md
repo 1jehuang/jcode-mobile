@@ -13,7 +13,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 ## What's here
 
 - Chat transcripts with Markdown rendering and tool-call summaries.
-- Multiple sessions, session tabs, and a sidebar.
+- On startup, session tabs include live sessions reported by your linked computers and non-archived cloud chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.
   Cloud inference uses the shared serverless runtime through a workspace relay.

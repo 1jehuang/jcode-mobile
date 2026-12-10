@@ -199,7 +199,7 @@ impl MobileApp {
     #[cfg(any(test, target_os = "android"))]
     pub(super) fn turn_keepalive_busy(&self) -> bool {
         !self.offline && self.account.is_some()
-            && (self.session.is_processing || self.parked.iter().any(|p| p.session.is_processing))
+            && (self.session.is_processing || self.parked.iter().any(|p| !p.lazy_startup && p.session.is_processing))
     }
 
     pub(super) fn sync_turn_keepalive(&self) {
@@ -214,7 +214,7 @@ impl MobileApp {
         // discovery rows are never evidence that this process owns a busy turn.
         self.sync_turn_keepalive();
         let local: Vec<_> = std::iter::once(&self.session)
-            .chain(self.parked.iter().map(|p| &p.session))
+            .chain(self.parked.iter().filter(|p| !p.lazy_startup).map(|p| &p.session))
             .filter_map(ios_ext::local_agent)
             .collect();
         let now = std::time::SystemTime::now()

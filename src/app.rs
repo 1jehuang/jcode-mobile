@@ -73,6 +73,8 @@ mod recent_dirs;
 mod scroll_tests;
 mod session_map;
 mod sidebar;
+mod startup_tabs;
+mod startup_cloud;
 #[cfg(test)]
 mod simulator_keyboard_tests;
 #[cfg(test)]
@@ -171,6 +173,8 @@ pub struct MobileApp {
     next_tab: u64,
     /// Background tabs, in tab order alongside the active one (see `tab_order`).
     parked: Vec<ParkedTab>,
+    startup_dismissed: std::collections::HashSet<String>,
+    startup_cloud_seeded: bool,
     /// Tab ids in display order (includes `active_tab`).
     tab_order: Vec<u64>,
     /// Animated tab geometry per id, eased toward the desktop layout.
@@ -444,6 +448,8 @@ impl MobileApp {
             active_tab: 0,
             next_tab: 1,
             parked: Vec::new(),
+            startup_dismissed: Default::default(),
+            startup_cloud_seeded: false,
             tab_order: vec![0],
             tab_motion: Default::default(),
             tab_track_width: 0.0,
@@ -888,7 +894,8 @@ impl MobileApp {
         self.transfer_input
             .update(cx, |input, cx| input.set_text("", cx));
         self.register_push(cx);
-        self.start_connection(None, cx);
+        self.begin_startup_local(cx);
+        self.open_cloud_connection(None, None, None, true, cx);
         self.screen = Screen::Chat;
         cx.notify();
     }
@@ -914,8 +921,24 @@ impl MobileApp {
         fork_from: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.open_cloud_connection(resume, working_dir, fork_from, false, cx);
+    }
+
+    fn open_cloud_connection(
+        &mut self,
+        resume: Option<String>,
+        working_dir: Option<String>,
+        fork_from: Option<String>,
+        startup: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_local_chat() {
             return;
+        }
+        // Reserve the requested identity before asynchronous discovery or a
+        // second navigation can open a duplicate of the in-flight resume.
+        if self.session.session_id.is_none() && resume.is_some() {
+            self.session.session_id.clone_from(&resume);
         }
         self.cancel_voice(cx);
         if self.offline {
@@ -927,11 +950,12 @@ impl MobileApp {
         };
         let working_dir =
             self.new_session_dir(resume.as_deref(), working_dir, fork_from.as_deref());
-        if working_dir.is_some() && self.session.working_dir.is_none() {
+        if !startup && working_dir.is_some() && self.session.working_dir.is_none() {
             // Show the location label before the server confirms it.
             self.session.working_dir = working_dir.clone();
         }
         let mut config = Config::cloud(account);
+        config.restore_recent_on_startup = startup;
         config.working_dir = working_dir;
         config.fork_from = fork_from;
         config.max_reconnect_attempts = Some(6);
@@ -1031,6 +1055,7 @@ impl MobileApp {
             input
         });
         self.parked.push(ParkedTab {
+            lazy_startup: false,
             id: self.active_tab,
             connection: self.connection.take(),
             session: std::mem::take(&mut self.session),
@@ -1056,6 +1081,13 @@ impl MobileApp {
         };
         self.park_active(cx);
         let p = self.parked.swap_remove(i);
+        self.activate_parked(p, cx);
+        crate::haptics::play(crate::haptics::Haptic::Selection);
+        cx.notify();
+    }
+
+    fn activate_parked(&mut self, p: ParkedTab, cx: &mut Context<Self>) {
+        let lazy = p.lazy_startup;
         self.active_tab = p.id;
         self.connection = p.connection;
         self.session = p.session;
@@ -1066,8 +1098,14 @@ impl MobileApp {
         self.attach.pending = p.attachments;
         self.composer
             .update(cx, |input, cx| input.restore_draft(p.draft, cx));
-        crate::haptics::play(crate::haptics::Haptic::Selection);
-        cx.notify();
+        if lazy {
+            self.stream_motion.reset();
+            if self.is_local_chat() {
+                self.activate_startup_local(cx);
+            } else if let Some(sid) = self.session.session_id.clone() {
+                self.start_connection(Some(sid), cx);
+            }
+        }
     }
 
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1078,6 +1116,9 @@ impl MobileApp {
             return;
         };
         haptics::play(Haptic::Rigid);
+        if let Some(sid) = self.tab_session(id).and_then(|s| s.session_id.clone()) {
+            self.startup_dismissed.insert(sid);
+        }
         self.tab_order.remove(pos);
         self.forget_local_chat(id);
         self.tab_motion.remove(&id);
@@ -1090,17 +1131,8 @@ impl MobileApp {
             let next = self.tab_order[pos.min(self.tab_order.len() - 1)];
             let i = self.parked.iter().position(|p| p.id == next).unwrap();
             let p = self.parked.swap_remove(i);
-            self.active_tab = p.id;
-            self.connection = p.connection;
-            self.session = p.session;
-            self.transcript_scroll = p.scroll;
-            self.expanded_tools = p.expanded_tools;
-            self.follow = p.follow;
-            self.auto_send = p.auto_send;
-            self.attach.pending = p.attachments;
             self.attach.menu = false;
-            self.composer
-                .update(cx, |input, cx| input.restore_draft(p.draft, cx));
+            self.activate_parked(p, cx);
         } else if let Some(i) = self.parked.iter().position(|p| p.id == id) {
             if let Some(c) = self.parked.swap_remove(i).connection {
                 c.stop();
@@ -1269,6 +1301,13 @@ impl MobileApp {
                         if this.auth_generation != auth_generation {
                             return false;
                         }
+                        // Apply the whole batch first: Attached can arrive with the
+                        // catalog, and the foreground session must not seed itself.
+                        let catalog = if this.startup_cloud_seeded {
+                            None
+                        } else {
+                            batch.iter().rev().find_map(ConnectionOutput::live_sessions).map(<[_]>::to_vec)
+                        };
                         if tab != this.active_tab {
                             if let Some(p) = this.parked.iter_mut().find(|p| p.id == tab) {
                                 for o in batch {
@@ -1282,6 +1321,9 @@ impl MobileApp {
                                 for a in p.session.alerts.drain(..) {
                                     crate::notify::post(&a);
                                 }
+                                if let Some(sessions) = catalog {
+                                    this.seed_startup_cloud(&sessions, cx);
+                                }
                             }
                             this.sync_live_activity();
                             cx.notify();
@@ -1291,6 +1333,9 @@ impl MobileApp {
                         for o in batch {
                             this.retire_open_latency_for(&o);
                             this.session.apply(o);
+                        }
+                        if let Some(sessions) = catalog {
+                            this.seed_startup_cloud(&sessions, cx);
                         }
                         ios_feel::turn_haptic(was, &this.session);
                         if std::mem::take(&mut this.session.account_usage_wanted) {
@@ -1302,7 +1347,7 @@ impl MobileApp {
                         #[cfg(not(target_os = "android"))]
                         {
                             let busy = this.session.is_processing
-                                || this.parked.iter().any(|p| p.session.is_processing);
+                                || this.parked.iter().any(|p| !p.lazy_startup && p.session.is_processing);
                             crate::notify::keep_alive(busy);
                         }
                         this.sync_live_activity();
@@ -1490,6 +1535,7 @@ impl MobileApp {
 
 /// A background session tab: its own connection and transcript.
 struct ParkedTab {
+    lazy_startup: bool,
     attachments: Vec<jcode_mobile_core::SessionImage>,
     id: u64,
     connection: Option<Connection>,
