@@ -24,6 +24,8 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 
 Some capabilities require a configured account, a compatible Jcode server, or platform-specific provisioning. See the focused guides below for setup details and limitations.
 
+Startup uses the signed-in account's live catalogs, not cached sidebar entries. It resumes the newest eligible cloud chat, or opens a fresh chat if there isn't one. Local computers must have mobile sync enabled and be reporting live presence. To include live sessions older than the sync service's normal 500-row history window, the `subscription-api` Worker must support `include_live=1` (backend commit `daa63e1`). Older Workers still return the normal list.
+
 ## Development
 
 ### Requirements
