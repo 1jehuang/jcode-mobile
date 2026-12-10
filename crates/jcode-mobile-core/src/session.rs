@@ -112,6 +112,17 @@ pub enum ConnectionPhase {
 pub enum ConnectionOutput {
     Phase(ConnectionPhase),
     Event(ApiEvent),
+    /// Disk replay can paint the sidebar but cannot authorize startup discovery.
+    CachedSessions(Vec<jcode_sdk::SessionInfo>),
+}
+
+impl ConnectionOutput {
+    pub fn live_sessions(&self) -> Option<&[jcode_sdk::SessionInfo]> {
+        match self {
+            Self::Event(ApiEvent::Sessions { sessions }) => Some(sessions),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,6 +555,7 @@ impl SessionState {
         match output {
             ConnectionOutput::Phase(p) => self.apply_phase(p),
             ConnectionOutput::Event(e) => self.apply_event(e),
+            ConnectionOutput::CachedSessions(sessions) => self.apply_event(ApiEvent::Sessions { sessions }),
         }
     }
 
@@ -1100,6 +1112,19 @@ fn fill_name(t: &mut ToolCall, name: String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cached_sessions_update_sidebar_but_never_seed_startup() {
+        let sessions = vec![serde_json::from_value(serde_json::json!({"session_id":"cached", "status":"idle"})).unwrap()];
+        let replay = ConnectionOutput::CachedSessions(sessions.clone());
+        assert!(replay.live_sessions().is_none());
+        let mut state = SessionState::default();
+        state.apply(replay);
+        assert_eq!(state.session_list, sessions);
+        let live = ConnectionOutput::Event(ApiEvent::Sessions { sessions: vec![] });
+        assert_eq!(live.live_sessions(), Some([].as_slice()));
+        state.apply(live);
+        assert!(state.session_list.is_empty());
+    }
     #[test]
     fn labels_masked_identity_tracks_serving_account_and_clears_for_old_servers() {
         let mut state = super::SessionState::default();

@@ -282,9 +282,6 @@ fn open(config: &Config, inbox: &Mutex<Inbox>, emit: &dyn Fn(ConnectionOutput)) 
 /// How long to wait for the RuntimeInfo attach pushes before asking for it.
 const RUNTIME_INFO_FALLBACK: Duration = Duration::from_secs(8);
 
-/// Newest sessions fetched for the sidebar.
-const SESSION_LIST_LIMIT: u32 = 80;
-
 #[derive(Clone, Copy)]
 enum StartupStage {
     Attach,
@@ -347,8 +344,8 @@ fn run(
         }
         emit(o)
     };
-    if caching && let Some(cached_list) = crate::transcript_cache::load_session_list() {
-        emit(ConnectionOutput::Event(cached_list));
+    if caching && let Some(ApiEvent::Sessions { sessions }) = crate::transcript_cache::load_session_list() {
+        emit(ConnectionOutput::CachedSessions(sessions));
     }
     if caching
         && config.fork_from.is_none()
@@ -507,7 +504,8 @@ fn session_loop(
         jcode_sdk::ApiRequest::GetHistory { session_id: sid.into() },
         jcode_sdk::ApiRequest::ListSessions {
             include_archived: false,
-            limit: Some(SESSION_LIST_LIMIT),
+            // Startup discovers every session active in the last day, not just the first page.
+            limit: None,
         },
         jcode_sdk::ApiRequest::ListModels { session_id: sid.into() },
     ] {
@@ -796,7 +794,7 @@ fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent
             })
             .map(|f| Some(f.event)),
         Request::ListSessions { .. } => client
-            .list_sessions_limited(SESSION_LIST_LIMIT)
+            .list_sessions()
             .map(|sessions| Some(ApiEvent::Sessions { sessions })),
     };
     if let Err(e) = &result {
