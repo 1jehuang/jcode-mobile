@@ -377,7 +377,12 @@ fn request_timed(
 }
 
 pub fn list(account: &Account) -> Result<Vec<SyncedSession>, String> {
-    let value = request(account, "list", "/mobile/sessions?limit=500", None)?;
+    let value = request(
+        account,
+        "list",
+        "/mobile/sessions?limit=500&include_live=1",
+        None,
+    )?;
     serde_json::from_value(value["sessions"].clone()).map_err(|e| e.to_string())
 }
 
@@ -884,7 +889,7 @@ mod tests {
             request
                 .join()
                 .unwrap()
-                .starts_with("GET /v1/mobile/sessions?limit=500 HTTP/1.1")
+                .starts_with("GET /v1/mobile/sessions?limit=500&include_live=1 HTTP/1.1")
         );
         let (account, request) = mock_response(
             402,
