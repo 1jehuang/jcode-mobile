@@ -114,12 +114,14 @@ pub enum ConnectionOutput {
     Event(ApiEvent),
     /// Disk replay can paint the sidebar but cannot authorize startup discovery.
     CachedSessions(Vec<jcode_sdk::SessionInfo>),
+    /// Complete live catalog from implicit startup, delivered after its attach.
+    StartupSessions(Vec<jcode_sdk::SessionInfo>),
 }
 
 impl ConnectionOutput {
     pub fn live_sessions(&self) -> Option<&[jcode_sdk::SessionInfo]> {
         match self {
-            Self::Event(ApiEvent::Sessions { sessions }) => Some(sessions),
+            Self::StartupSessions(sessions) => Some(sessions),
             _ => None,
         }
     }
@@ -555,7 +557,9 @@ impl SessionState {
         match output {
             ConnectionOutput::Phase(p) => self.apply_phase(p),
             ConnectionOutput::Event(e) => self.apply_event(e),
-            ConnectionOutput::CachedSessions(sessions) => self.apply_event(ApiEvent::Sessions { sessions }),
+            ConnectionOutput::CachedSessions(sessions) | ConnectionOutput::StartupSessions(sessions) => {
+                self.apply_event(ApiEvent::Sessions { sessions })
+            }
         }
     }
 
@@ -1121,9 +1125,13 @@ mod tests {
         state.apply(replay);
         assert_eq!(state.session_list, sessions);
         let live = ConnectionOutput::Event(ApiEvent::Sessions { sessions: vec![] });
-        assert_eq!(live.live_sessions(), Some([].as_slice()));
+        assert!(live.live_sessions().is_none());
         state.apply(live);
         assert!(state.session_list.is_empty());
+        let startup = ConnectionOutput::StartupSessions(sessions.clone());
+        assert_eq!(startup.live_sessions(), Some(sessions.as_slice()));
+        state.apply(startup);
+        assert_eq!(state.session_list, sessions);
     }
     #[test]
     fn labels_masked_identity_tracks_serving_account_and_clears_for_old_servers() {

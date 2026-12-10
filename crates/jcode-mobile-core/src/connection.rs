@@ -285,6 +285,8 @@ fn open(config: &Config, inbox: &Mutex<Inbox>, emit: &dyn Fn(ConnectionOutput)) 
 /// How long to wait for the RuntimeInfo attach pushes before asking for it.
 const RUNTIME_INFO_FALLBACK: Duration = Duration::from_secs(8);
 
+const SESSION_LIST_LIMIT: u32 = 80;
+
 #[derive(Clone, Copy)]
 enum StartupStage {
     Attach,
@@ -342,6 +344,11 @@ fn run(
                 ConnectionOutput::Event(event @ ApiEvent::Sessions { .. }) => {
                     crate::transcript_cache::store_session_list(event);
                 }
+                ConnectionOutput::StartupSessions(sessions) => {
+                    crate::transcript_cache::store_session_list(&ApiEvent::Sessions {
+                        sessions: sessions.iter().take(SESSION_LIST_LIMIT as usize).cloned().collect(),
+                    });
+                }
                 _ => {}
             }
         }
@@ -362,10 +369,10 @@ fn run(
     let mut fork_from = config.fork_from.clone();
     let inbox = Mutex::new(Inbox { rx: commands, queued: vec![], stopped: false, woken: false });
     let mut attempt: u32 = 0;
+    let mut startup_catalog = None;
     loop {
         let started = std::time::Instant::now();
         phase(if attempt == 0 { ConnectionPhase::Connecting } else { ConnectionPhase::Reconnecting { attempt } });
-        let mut startup_catalog = None;
         let outcome = open(&config, &inbox, &emit).map_err(classify).and_then(|client| {
             crate::timing::stage("session connect", started.elapsed());
             if let Some(source) = fork_from.as_deref() {
@@ -447,8 +454,8 @@ fn run(
                 let busy = session_is_busy(&session.status);
                 emit(ConnectionOutput::Event(ApiEvent::Attached { session }));
                 let catalog_loaded = startup_catalog.is_some();
-                if let Some(sessions) = startup_catalog {
-                    emit(ConnectionOutput::Event(ApiEvent::Sessions { sessions }));
+                if let Some(sessions) = startup_catalog.take() {
+                    emit(ConnectionOutput::StartupSessions(sessions));
                 }
                 if session_loop(&client, &sid, busy, &stream, &inbox, &emit, started, std::mem::take(&mut showed_cached), catalog_loaded) {
                     break;
@@ -520,8 +527,7 @@ fn session_loop(
         jcode_sdk::ApiRequest::GetHistory { session_id: sid.into() },
         jcode_sdk::ApiRequest::ListSessions {
             include_archived: false,
-            // Startup discovers every session active in the last day, not just the first page.
-            limit: None,
+            limit: Some(SESSION_LIST_LIMIT),
         },
         jcode_sdk::ApiRequest::ListModels { session_id: sid.into() },
     ] {
@@ -813,7 +819,7 @@ fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent
             })
             .map(|f| Some(f.event)),
         Request::ListSessions { .. } => client
-            .list_sessions()
+            .list_sessions_limited(SESSION_LIST_LIMIT)
             .map(|sessions| Some(ApiEvent::Sessions { sessions })),
     };
     if let Err(e) = &result {
