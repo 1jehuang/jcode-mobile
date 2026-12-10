@@ -44,6 +44,8 @@ pub struct Config {
     pub max_reconnect_attempts: Option<u32>,
     pub base_backoff: Duration,
     pub working_dir: Option<String>,
+    /// Only the implicit startup connection may pick an existing cloud conversation.
+    pub restore_recent_on_startup: bool,
     /// Create an independent fork of this session on the first connection.
     /// Once created, reconnects attach to the fork rather than forking again.
     pub fork_from: Option<String>,
@@ -62,6 +64,7 @@ impl Config {
             max_reconnect_attempts: None,
             base_backoff: Duration::from_secs(1),
             working_dir: None,
+            restore_recent_on_startup: false,
             fork_from: None,
         }
     }
@@ -362,6 +365,7 @@ fn run(
     loop {
         let started = std::time::Instant::now();
         phase(if attempt == 0 { ConnectionPhase::Connecting } else { ConnectionPhase::Reconnecting { attempt } });
+        let mut startup_catalog = None;
         let outcome = open(&config, &inbox, &emit).map_err(classify).and_then(|client| {
             crate::timing::stage("session connect", started.elapsed());
             if let Some(source) = fork_from.as_deref() {
@@ -382,6 +386,13 @@ fn run(
                 startup_progress(caching, StartupStage::Attach, &emit);
                 let session = client.attach_session(target_session.as_deref().unwrap()).map_err(classify)?;
                 return Ok((client, session, stream));
+            }
+            if config.restore_recent_on_startup && target_session.is_none() {
+                let sessions = crate::timing::timed("startup sessions", || client.list_sessions()).map_err(classify)?;
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                target_session = crate::startup_sessions::recent(&sessions, now).first().map(|s| s.session_id.clone());
+                startup_catalog = Some(sessions);
             }
             // Subscribe before the attach request. The SDK does not replay
             // pushes, and the reader can receive RuntimeInfo or live content
@@ -435,7 +446,11 @@ fn run(
                 }));
                 let busy = session_is_busy(&session.status);
                 emit(ConnectionOutput::Event(ApiEvent::Attached { session }));
-                if session_loop(&client, &sid, busy, &stream, &inbox, &emit, started, std::mem::take(&mut showed_cached)) {
+                let catalog_loaded = startup_catalog.is_some();
+                if let Some(sessions) = startup_catalog {
+                    emit(ConnectionOutput::Event(ApiEvent::Sessions { sessions }));
+                }
+                if session_loop(&client, &sid, busy, &stream, &inbox, &emit, started, std::mem::take(&mut showed_cached), catalog_loaded) {
                     break;
                 }
                 crate::timing::stage("session lost after", started.elapsed());
@@ -490,6 +505,7 @@ fn session_loop(
     emit: &dyn Fn(ConnectionOutput),
     started: std::time::Instant,
     showed_cached: bool,
+    catalog_loaded: bool,
 ) -> bool {
     let (results, outcomes) = mpsc::channel::<ApiEvent>();
     let (snapshots, initial) = mpsc::channel();
@@ -509,6 +525,9 @@ fn session_loop(
         },
         jcode_sdk::ApiRequest::ListModels { session_id: sid.into() },
     ] {
+        if catalog_loaded && matches!(req, jcode_sdk::ApiRequest::ListSessions { .. }) {
+            continue;
+        }
         let (client, snapshots) = (client.clone(), snapshots.clone());
         let label = format!("initial {}", snapshot_name(&req));
         std::thread::spawn(move || {
@@ -875,6 +894,58 @@ mod tests {
         // Round-trip through the real frame type so the fake stays honest.
         let frame: ServerFrame = serde_json::from_value(v).unwrap();
         writeln!(w, "{}", serde_json::to_string(&frame).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn startup_catalog_selects_before_create_and_follows_attached() {
+        for existing in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (shutdown, socket) = mpsc::channel();
+            let server = std::thread::spawn(move || {
+                let (s, _) = listener.accept().unwrap();
+                shutdown.send(s.try_clone().unwrap()).unwrap();
+                let mut w = s.try_clone().unwrap();
+                let mut listed = false;
+                for line in BufReader::new(s).lines().map_while(Result::ok) {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let id = req["id"].as_u64();
+                    match req["req"].as_str().unwrap() {
+                        "hello" => reply(&mut w, id, json!({"ev":"hello_ok","version":API_VERSION_MAJOR,"server":"fake"})),
+                        "list_sessions" => {
+                            assert!(!listed && req["limit"].is_null());
+                            listed = true;
+                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+                            let rows = if existing { json!([{ "session_id":"recent", "status":"idle", "updated_at_ms": now }]) } else { json!([]) };
+                            reply(&mut w, id, json!({"ev":"sessions","sessions":rows}));
+                        }
+                        action @ ("attach_session" | "create_session") => {
+                            assert!(listed);
+                            assert_eq!(action, if existing { "attach_session" } else { "create_session" });
+                            if existing { assert_eq!(req["session_id"], "recent"); }
+                            reply(&mut w, id, json!({"ev":"attached","session":{"session_id": if existing { "recent" } else { "fresh" },"status":"idle"}}));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let mut config = Config::custom(Arc::new(move || Ok(Box::new(Tcp(TcpStream::connect(addr).unwrap())))));
+            config.restore_recent_on_startup = true;
+            let (conn, rx) = Connection::start_with_channel(config, None);
+            let mut attached = false;
+            loop {
+                let output = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                attached |= matches!(output, ConnectionOutput::Event(ApiEvent::Attached { .. }));
+                if let Some(rows) = output.live_sessions() {
+                    assert!(attached);
+                    assert_eq!(rows.len(), usize::from(existing));
+                    break;
+                }
+            }
+            conn.stop();
+            socket.recv().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
+            server.join().unwrap();
+        }
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub mod mobile_sync;
 pub mod prefs;
 pub mod routes;
 pub mod session;
+pub mod startup_sessions;
 pub mod timing;
 pub mod todos;
 pub mod transcript_cache;
