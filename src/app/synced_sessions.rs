@@ -19,6 +19,7 @@ const SESSION_PAGE_SIZE: usize = 5;
 
 #[derive(Default)]
 pub(super) struct State {
+    startup_list_pending: bool,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
     pub(super) sessions: Vec<SyncedSession>,
     commands: Vec<Command>,
@@ -669,6 +670,11 @@ impl MobileApp {
         .detach();
     }
 
+    pub(super) fn begin_startup_local(&mut self, cx: &mut Context<Self>) {
+        self.synced.startup_list_pending = true;
+        self.refresh_synced_sessions(cx);
+    }
+
     pub(super) fn refresh_synced_sessions(&mut self, cx: &mut Context<Self>) {
         if self.offline {
             return;
@@ -686,7 +692,7 @@ impl MobileApp {
         let task = cx.background_spawn(async move {
             Ok::<_, String>((
                 mobile_sync::list(&request_account)?,
-                mobile_sync::commands(&request_account)?,
+                mobile_sync::commands(&request_account),
             ))
         });
         cx.spawn(async move |this, cx| {
@@ -806,7 +812,7 @@ impl MobileApp {
         &mut self,
         account: &Account,
         generation: u64,
-        result: Result<(Vec<SyncedSession>, Vec<Command>), String>,
+        result: Result<(Vec<SyncedSession>, Result<Vec<Command>, String>), String>,
         cx: &mut Context<Self>,
     ) {
         if !self.synced_request_current(account, generation) {
@@ -815,7 +821,20 @@ impl MobileApp {
         self.synced.loading = false;
         match result {
             Ok((sessions, commands)) => {
+                if std::mem::take(&mut self.synced.startup_list_pending) {
+                    for session in sessions.iter().filter(|s| s.can_message()) {
+                        self.seed_startup_local(session, cx);
+                    }
+                }
                 self.synced.replace_sessions(sessions);
+                let commands = match commands {
+                    Ok(commands) => commands,
+                    Err(error) => {
+                        self.synced.error = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                };
                 // A command list cannot correlate a lost POST with an unknown
                 // receipt ID. Another client may submit the same source. Only
                 // the exact known command may release the duplicate guard.

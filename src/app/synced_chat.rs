@@ -71,7 +71,63 @@ pub(super) struct LocalChat {
     submission_closed: bool,
 }
 
+impl LocalChat {
+    fn new(session: SyncedSession) -> Self {
+        Self {
+            session,
+            submitting: false,
+            pending: None,
+            uncertain: false,
+            delivery_error: None,
+            poll_generation: 0,
+            submitted_images: Vec::new(),
+            submission_closed: false,
+        }
+    }
+}
+
 impl MobileApp {
+    pub(super) fn seed_startup_local(&mut self, session: &SyncedSession, cx: &mut Context<Self>) {
+        let mut state = SessionState::default();
+        state.session_id = Some(session.session_id.clone());
+        state.session_title = Some(session.display_title());
+        state.working_dir = session.cwd.clone();
+        state.is_processing = session.busy;
+        state.phase = ConnectionPhase::Connecting;
+        // An unresolved send can retain ownership even after its tab closes.
+        if self
+            .synced
+            .chats
+            .values()
+            .any(|chat| chat.session.session_id == session.session_id)
+        {
+            return;
+        }
+        // Cloud and computer lists can arrive in either order. An unopened
+        // placeholder has no transport to tear down. Never take ownership of
+        // an already attached cloud connection or replace its conversation.
+        let placeholder = self
+            .parked
+            .iter_mut()
+            .find(|p| p.lazy_startup && p.session.session_id.as_ref() == Some(&session.session_id));
+        let tab = if let Some(p) = placeholder {
+            p.session = state;
+            Some(p.id)
+        } else {
+            self.seed_startup_tab(state, cx)
+        };
+        if let Some(tab) = tab {
+            self.synced
+                .chats
+                .entry(tab)
+                .or_insert_with(|| LocalChat::new(session.clone()));
+        }
+    }
+
+    pub(in crate::app) fn activate_startup_local(&mut self, cx: &mut Context<Self>) {
+        self.reconnect_local_chat(cx);
+    }
+
     pub(in crate::app) fn forget_local_chat(&mut self, tab: u64) {
         if let Some(chat) = self.synced.chats.get_mut(&tab) {
             // Closing UI is not a delivery acknowledgement. Keep unresolved
@@ -228,6 +284,8 @@ impl MobileApp {
                 self.tab_order.contains(tab) && chat.session.session_id == session.session_id
             })
             .map(|(tab, _)| *tab);
+        let activates_on_focus =
+            existing.is_some_and(|tab| self.parked.iter().any(|p| p.id == tab && p.lazy_startup));
         if let Some(tab) = existing {
             if tab != self.active_tab {
                 self.focus_tab(tab, cx);
@@ -253,16 +311,10 @@ impl MobileApp {
             self.session.session_id = Some(session.session_id.clone());
             self.session.session_title = Some(session.display_title());
             self.session.phase = ConnectionPhase::Connecting;
-            self.synced.chats.entry(tab).or_insert_with(|| LocalChat {
-                session,
-                submitting: false,
-                pending: None,
-                uncertain: false,
-                delivery_error: None,
-                poll_generation: 0,
-                submitted_images: Vec::new(),
-                submission_closed: false,
-            });
+            self.synced
+                .chats
+                .entry(tab)
+                .or_insert_with(|| LocalChat::new(session));
             // Closing an in-flight tab is not proof of delivery. Its retained
             // command owns the submitted photos until an actual acknowledgement.
             if let Some(chat) = self.synced.chats.get(&tab) {
@@ -272,7 +324,9 @@ impl MobileApp {
         // Existing tabs may have been opened while offline, or their old
         // polling generation may have ended. Opening is also a read-only
         // reconnect, never a resend of a retained command.
-        self.reconnect_local_chat(cx);
+        if !activates_on_focus {
+            self.reconnect_local_chat(cx);
+        }
         // A notification reply is a draft, never an automatic command.
         if let Some(reply) = reply {
             if self.composer.read(cx).text().is_empty() {

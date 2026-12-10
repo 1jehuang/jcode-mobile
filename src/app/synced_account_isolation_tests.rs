@@ -38,14 +38,27 @@ fn uncertain_submission_needs_positive_reconciliation(cx: &mut TestAppContext) {
         app.synced = State::fixture();
         app.synced.uncertain_submission = true;
         app.synced.submitted_draft = Some(("local-work".into(), "draft".into()));
-        app.complete_synced_refresh(&expected, app.auth_generation, Ok((vec![], vec![])), cx);
+        app.complete_synced_refresh(&expected, app.auth_generation, Ok((vec![], Ok(vec![]))), cx);
         assert!(app.synced.uncertain_submission);
         app.complete_synced_refresh(&expected, app.auth_generation, Err("offline".into()), cx);
         assert!(app.synced.uncertain_submission);
-        app.complete_synced_refresh(&expected, app.auth_generation, Ok((vec![], vec![command()])), cx);
-        assert!(app.synced.uncertain_submission, "a same-source command from another client cannot identify our lost POST");
+        app.complete_synced_refresh(
+            &expected,
+            app.auth_generation,
+            Ok((vec![], Ok(vec![command()]))),
+            cx,
+        );
+        assert!(
+            app.synced.uncertain_submission,
+            "a same-source command from another client cannot identify our lost POST"
+        );
         app.synced.uncertain_command = Some(("same-poll".into(), "local-work".into()));
-        app.complete_synced_refresh(&expected, app.auth_generation, Ok((vec![], vec![command()])), cx);
+        app.complete_synced_refresh(
+            &expected,
+            app.auth_generation,
+            Ok((vec![], Ok(vec![command()]))),
+            cx,
+        );
         assert!(!app.synced.uncertain_submission);
     });
 }
@@ -62,11 +75,28 @@ fn invalid_poll_stays_blocked_until_valid_matching_refresh(cx: &mut TestAppConte
             let mut invalid = command();
             invalid.status = status.into();
             invalid.result_session_id = None;
-            assert!(app.complete_transfer_poll(&expected, app.auth_generation, "same-poll", "local-work", Ok(invalid), cx));
+            assert!(app.complete_transfer_poll(
+                &expected,
+                app.auth_generation,
+                "same-poll",
+                "local-work",
+                Ok(invalid),
+                cx
+            ));
             assert!(app.synced.uncertain_submission);
-            app.complete_synced_refresh(&expected, app.auth_generation, Ok((vec![], vec![])), cx);
+            app.complete_synced_refresh(
+                &expected,
+                app.auth_generation,
+                Ok((vec![], Ok(vec![]))),
+                cx,
+            );
             assert!(app.synced.uncertain_submission);
-            app.complete_synced_refresh(&expected, app.auth_generation, Ok((vec![], vec![command()])), cx);
+            app.complete_synced_refresh(
+                &expected,
+                app.auth_generation,
+                Ok((vec![], Ok(vec![command()]))),
+                cx,
+            );
             assert!(!app.synced.uncertain_submission);
         }
     });
@@ -84,7 +114,7 @@ fn same_account_aba_refresh_cannot_replace_new_login_inventory(cx: &mut TestAppC
         app.synced = State::fixture();
         app.synced.loading = true;
         app.synced.uncertain_submission = true;
-        app.complete_synced_refresh(&expected, old, Ok((vec![], vec![])), cx);
+        app.complete_synced_refresh(&expected, old, Ok((vec![], Ok(vec![]))), cx);
         assert!(
             app.synced.loading,
             "old refresh cleared replacement login's pending request"
@@ -96,7 +126,7 @@ fn same_account_aba_refresh_cannot_replace_new_login_inventory(cx: &mut TestAppC
         assert!(app.synced.uncertain_submission);
         app.complete_synced_refresh(&expected, old, Err("old refresh error".into()), cx);
         assert!(app.synced.error.is_none());
-        app.complete_synced_refresh(&expected, app.auth_generation, Ok((vec![], vec![])), cx);
+        app.complete_synced_refresh(&expected, app.auth_generation, Ok((vec![], Ok(vec![]))), cx);
         assert!(!app.synced.loading && app.synced.uncertain_submission);
         assert!(app.synced.sessions.is_empty());
     });
@@ -116,7 +146,8 @@ fn same_account_aba_transfer_cannot_clear_new_login_draft_or_install_old_command
         app.adopt_account(expected.clone(), cx);
         app.synced = State::fixture();
         app.synced.submitting = true;
-        app.synced.submitted_draft = Some(("local-work".into(), "new login continuation draft".into()));
+        app.synced.submitted_draft =
+            Some(("local-work".into(), "new login continuation draft".into()));
         app.transfer_input.update(cx, |input, cx| {
             input.set_text("new login continuation draft", cx)
         });
@@ -157,12 +188,16 @@ fn transfer_response_preserves_edited_or_other_session_drafts(cx: &mut TestAppCo
     view.update(cx, |app, cx| {
         let expected = account();
         app.adopt_account(expected.clone(), cx);
-        for (selected, draft) in [("local-work", "edited draft"), ("other-local", "original draft")] {
+        for (selected, draft) in [
+            ("local-work", "edited draft"),
+            ("other-local", "original draft"),
+        ] {
             app.synced = State::fixture();
             app.synced.submitting = true;
             app.synced.selected = Some(selected.into());
             app.synced.submitted_draft = Some(("local-work".into(), "original draft".into()));
-            app.transfer_input.update(cx, |input, cx| input.set_text(draft, cx));
+            app.transfer_input
+                .update(cx, |input, cx| input.set_text(draft, cx));
             app.complete_synced_transfer(&expected, app.auth_generation, Ok(command()), cx);
             assert_eq!(app.transfer_input.read(cx).text(), draft);
             assert!(!app.synced.submitting);
@@ -185,19 +220,41 @@ fn transfer_poll_rejects_unrelated_response_and_never_hijacks_another_tab(cx: &m
                 "kind" => response.kind = "message".into(),
                 _ => response.session_id = Some("other-source".into()),
             }
-            assert!(app.complete_transfer_poll(&expected, app.auth_generation, "same-poll", "local-work", Ok(response), cx));
+            assert!(app.complete_transfer_poll(
+                &expected,
+                app.auth_generation,
+                "same-poll",
+                "local-work",
+                Ok(response),
+                cx
+            ));
             assert!(app.synced.polling.is_none());
             assert!(app.synced.error.is_some());
-            assert!(!app.synced.commands.iter().any(|c| c.command_id == "same-poll" || c.command_id == "wrong-id"));
+            assert!(
+                !app.synced
+                    .commands
+                    .iter()
+                    .any(|c| c.command_id == "same-poll" || c.command_id == "wrong-id")
+            );
         }
         app.synced = State::fixture();
         app.synced.polling = Some("same-poll".into());
         app.drawer_open = true;
         app.session.session_id = Some("unrelated-cloud-tab".into());
         let tab = app.active_tab;
-        assert!(app.complete_transfer_poll(&expected, app.auth_generation, "same-poll", "local-work", Ok(command()), cx));
+        assert!(app.complete_transfer_poll(
+            &expected,
+            app.auth_generation,
+            "same-poll",
+            "local-work",
+            Ok(command()),
+            cx
+        ));
         assert_eq!(app.active_tab, tab);
-        assert_eq!(app.session.session_id.as_deref(), Some("unrelated-cloud-tab"));
+        assert_eq!(
+            app.session.session_id.as_deref(),
+            Some("unrelated-cloud-tab")
+        );
     });
 }
 
