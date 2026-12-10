@@ -591,50 +591,32 @@ fn drawn_parked_pending_send_keeps_new_draft_and_replaces_transcript_in_order(
 }
 
 #[gpui::test]
-fn startup_local_seeds_only_first_live_list_and_claims_cloud_placeholder(
-    cx: &mut gpui::TestAppContext,
-) {
+fn startup_local_ignores_previous_login_and_preserves_active_cloud(cx: &mut gpui::TestAppContext) {
     cx.update(app::init);
     let (view, cx) = cx.add_window_view(fixture_app);
     view.update(cx, |app, cx| {
         let account = app.account.clone().unwrap();
-        let generation = app.auth_generation;
-        app.begin_startup_local(cx);
-        app.complete_synced_refresh(&account, generation, Err("temporary".into()), cx);
+        let old = app.auth_generation;
+        app.adopt_account(account.clone(), cx);
         let active = app.active_tab;
-        let local = live();
-        let mut cloud = SessionState::default();
-        cloud.session_id = Some(local.session_id.clone());
-        let parked = app.seed_startup_tab(cloud, cx).unwrap();
-        let mut archive = live();
-        archive.session_id = "archive".into();
-        archive.live = false;
-        let mut remote = live();
-        remote.source = "cloud".into();
-        remote.session_id = "remote".into();
+        app.session.session_id = Some("cloud-in-use".into());
+        let mut overlap = live();
+        overlap.session_id = "cloud-in-use".into();
+        app.complete_synced_refresh(&account, old, Ok((vec![live()], Ok(vec![]))), cx);
+        assert!(app.synced.startup_list_pending);
+        assert_eq!(app.tab_order, [active]);
         app.complete_synced_refresh(
             &account,
-            generation,
-            Ok((
-                vec![remote, archive, local.clone(), local],
-                Err("commands unavailable".into()),
-            )),
+            app.auth_generation,
+            Ok((vec![overlap, live(), live()], Ok(vec![]))),
             cx,
         );
-        assert_eq!(app.tab_order, [active, parked]);
+        assert!(!app.is_local_chat());
         assert_eq!(app.active_tab, active);
-        assert_eq!(app.synced.chats[&parked].poll_generation, 0);
-        let mut later = live();
-        later.session_id = "later".into();
-        app.complete_synced_refresh(&account, generation, Ok((vec![later], Ok(vec![]))), cx);
-        assert_eq!(app.tab_order, [active, parked]);
-        app.offline = false;
-        assert!(app.route_known_local_chat("local-chat", Some("draft only".into()), cx));
-        assert_eq!(app.active_tab, parked);
-        assert_eq!(app.synced.chats[&parked].poll_generation, 1);
-        assert!(app.connection.is_none() && app.auto_send.is_none());
-        assert_eq!(app.composer.read(cx).text(), "draft only");
-        app.offline = true;
-        app.synced.chats.get_mut(&parked).unwrap().poll_generation += 1;
+        assert_eq!(app.tab_order.len(), 2);
+        let mut cloud = SessionState::default();
+        cloud.session_id = Some("local-chat".into());
+        assert!(app.seed_startup_tab(cloud, cx).is_none());
+        assert_eq!(app.synced.chats.len(), 1);
     });
 }
