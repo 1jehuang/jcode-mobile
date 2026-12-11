@@ -747,16 +747,26 @@ impl MobileApp {
         use jcode_mobile_core::todos::{self, Mark};
         let state = std::iter::once(&self.session)
             .chain(self.parked.iter().map(|p| &p.session))
-            .find(|s| s.session_id.as_deref() == Some(session_id))?;
-        let fallback;
-        let snapshot = match &state.todo_state {
-            Some(s) => s,
-            None => {
-                fallback = todos::from_transcript(&state.transcript);
-                &fallback
-            }
+            .find(|s| s.session_id.as_deref() == Some(session_id));
+        let synced = || {
+            self.synced
+                .sessions
+                .iter()
+                .find(|s| s.session_id == session_id)
+                .and_then(|s| s.todo_snapshot())
         };
-        let board = todos::board(snapshot);
+        // Loaded sessions win. Otherwise use the list the computer synced.
+        let snapshot = match state {
+            Some(st) => match &st.todo_state {
+                Some(s) => Some(s.clone()),
+                None => {
+                    let t = todos::from_transcript(&st.transcript);
+                    if t.todos.is_empty() { synced().or(Some(t)) } else { Some(t) }
+                }
+            },
+            None => synced(),
+        }?;
+        let board = todos::board(&snapshot);
         if board.is_empty() {
             return None;
         }

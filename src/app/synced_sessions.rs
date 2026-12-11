@@ -492,9 +492,14 @@ mod tests {
             "live": true,
             "busy": false,
             "transcript_bytes": 48_000,
-            "edit_stats": { "added": 12, "removed": 3 }
+            "edit_stats": { "added": 12, "removed": 3 },
+            "todos": [
+                { "id": "a", "content": "x", "status": "completed", "priority": "high" },
+                { "id": "b", "content": "y", "status": "pending", "priority": "high" }
+            ]
         }))
         .unwrap();
+        assert_eq!(s.todo_snapshot().unwrap().todos.len(), 2);
         assert_eq!(s.display_title(), "Fox");
         let e = s.edit_stats.unwrap();
         assert_eq!((e.added, e.removed, e.approximate), (12, 3, false));

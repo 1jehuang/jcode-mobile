@@ -71,6 +71,18 @@ pub struct SyncedSession {
     /// Cumulative built-in edit counters reported by the computer.
     #[serde(default)]
     pub edit_stats: Option<SyncedEditStats>,
+    /// The computer's todo list for this session (raw todo items).
+    #[serde(default)]
+    pub todos: Option<serde_json::Value>,
+}
+
+impl SyncedSession {
+    /// Todo snapshot reported by the computer, if any.
+    pub fn todo_snapshot(&self) -> Option<jcode_sdk::todo::TodoSnapshot> {
+        let todos = self.todos.as_ref().filter(|t| t.is_array())?;
+        let wrapped = serde_json::json!({ "todos": todos });
+        crate::todos::deserialize_optional_snapshot(wrapped).ok().flatten()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
