@@ -491,10 +491,13 @@ mod tests {
             "host": "laptop",
             "live": true,
             "busy": false,
-            "transcript_bytes": 48_000
+            "transcript_bytes": 48_000,
+            "edit_stats": { "added": 12, "removed": 3 }
         }))
         .unwrap();
         assert_eq!(s.display_title(), "Fox");
+        let e = s.edit_stats.unwrap();
+        assert_eq!((e.added, e.removed, e.approximate), (12, 3, false));
         assert_eq!(
             synced_session_meta(&s, 1_764_000_180_000).as_deref(),
             Some("3m ago · 12.0k tok · laptop · Live")
@@ -1205,6 +1208,7 @@ impl MobileApp {
                 let live = is_open || working || session.can_message();
                 let row_selected = is_active || selected;
                 let meta = synced_session_meta(session, now_ms);
+                let edits = session.edit_stats.filter(|e| e.added + e.removed > 0);
                 let todo_dots = self.session_todo_dots(&sid);
                 let latest = self
                     .synced
@@ -1298,6 +1302,10 @@ impl MobileApp {
                             .line_height(relative(1.15))
                             .text_color(t.text_muted)
                             .when_some(meta, |d, m| d.child(m))
+                            .when_some(edits, |d, e| {
+                                d.child(div().text_color(t.ok).child(format!("+{}", e.added)))
+                                    .child(div().text_color(t.error).child(format!("−{}", e.removed)))
+                            })
                             .when_some(todo_dots, |d, dots| d.child(div().flex_1()).child(dots)),
                     );
                 // Keep the list dense. Selecting a continuation reveals its preview.

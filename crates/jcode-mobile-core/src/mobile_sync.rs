@@ -68,6 +68,17 @@ pub struct SyncedSession {
     pub updated_at_ms: Option<i64>,
     #[serde(default)]
     pub transcript_bytes: Option<u64>,
+    /// Cumulative built-in edit counters reported by the computer.
+    #[serde(default)]
+    pub edit_stats: Option<SyncedEditStats>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct SyncedEditStats {
+    pub added: u64,
+    pub removed: u64,
+    #[serde(default)]
+    pub approximate: bool,
 }
 
 /// A read-only account-scoped transcript, in ascending message sequence order.
