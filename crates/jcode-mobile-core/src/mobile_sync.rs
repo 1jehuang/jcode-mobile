@@ -435,26 +435,20 @@ pub fn message(account: &Account, session: &SyncedSession, text: &str) -> Result
 /// Keep base64 command data below the synced store's per-row budget.
 pub fn validate_message_images(images: &[crate::SessionImage]) -> Result<(), String> {
     if images.len() > 4 {
-        return Err("Attach up to four photos per message".into());
+        return Err("Attach up to four photos or videos per message".into());
     }
     let mut total = 0usize;
     for image in images {
-        if !matches!(
-            image.media_type.as_str(),
-            "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-        ) || image.bytes.is_empty()
-        {
-            return Err("Choose a readable JPEG, PNG, WebP or GIF photo".into());
-        }
+        image.validate_attachment()?;
         total = total.saturating_add(image.bytes.len());
         if total > 1024 * 1024 {
-            return Err("Photos are too large for computer sync. Choose smaller photos or fewer attachments.".into());
+            return Err("Computer sync allows 1 MiB of attachments per message.".into());
         }
     }
     Ok(())
 }
 
-/// Submit photos to the existing computer session, never a cloud continuation.
+/// Submit attachments to the existing computer session, never a cloud continuation.
 pub fn message_with_images(
     account: &Account,
     session: &SyncedSession,
@@ -663,6 +657,25 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn synced_videos_share_the_photo_count_and_decoded_byte_budget() {
+        use crate::SessionImage;
+        let video = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
+        let photo = SessionImage::new("image/jpeg", vec![1; 1024 * 1024 - 4]);
+        assert!(validate_message_images(&[photo.clone(), video.clone()]).is_ok());
+        assert!(
+            validate_message_images(&[photo, video.clone(), video.clone()])
+                .unwrap_err()
+                .contains("1 MiB")
+        );
+        assert!(validate_message_images(&vec![video.clone(); 4]).is_ok());
+        assert!(validate_message_images(&vec![video; 5]).is_err());
+        assert!(
+            validate_message_images(&[SessionImage::new("video/mp4", b"not video".to_vec())])
+                .is_err()
+        );
+    }
+
     #[test]
     fn photo_message_posts_base64_to_existing_computer_session() {
         let session: SyncedSession = serde_json::from_value(serde_json::json!({

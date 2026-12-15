@@ -75,7 +75,7 @@ impl Config {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Message { id: u64, content: String },
-    /// A prompt with attached photos. Base64 encoding happens on the wire.
+    /// A prompt with attached photos or videos. Base64 encoding happens on the wire.
     MessageWithImages { id: u64, content: String, images: Vec<SessionImage> },
     Cancel { id: u64 },
     SoftInterrupt { id: u64, content: String, urgent: bool },
@@ -773,6 +773,19 @@ impl Request {
 fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent> {
     use jcode_sdk::ApiRequest as A;
     let s = || sid.to_string();
+    // Core callers can bypass the picker. Reject invalid clips before base64 allocation.
+    if let Request::MessageWithImages { images, .. }
+    | Request::SoftInterruptWithImages { images, .. } = &request
+        && let Err(message) = images
+            .iter()
+            .filter(|i| i.is_video())
+            .try_for_each(SessionImage::validate_attachment)
+    {
+        return Some(ApiEvent::Error {
+            code: jcode_sdk::api::ErrorCode::InvalidRequest,
+            message: message.into(),
+        });
+    }
     // User-authored input must never vanish silently when the link drops.
     let user_input = matches!(
         request,
@@ -900,6 +913,99 @@ mod tests {
         // Round-trip through the real frame type so the fake stays honest.
         let frame: ServerFrame = serde_json::from_value(v).unwrap();
         writeln!(w, "{}", serde_json::to_string(&frame).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn video_and_photo_reach_direct_and_queued_sdk_requests_unchanged() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
+            for expected in ["hello", "send_message", "soft_interrupt"] {
+                let req: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                assert_eq!(req["req"], expected);
+                if expected == "hello" {
+                    reply(
+                        &mut socket,
+                        req["id"].as_u64(),
+                        json!({"ev":"hello_ok", "version":API_VERSION_MAJOR, "server":"fixture"}),
+                    );
+                    continue;
+                }
+                assert_eq!(req["session_id"], "chat");
+                assert_eq!(
+                    req["images"],
+                    json!([
+                        ["video/mp4", "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy"],
+                        ["image/png", "AQID"]
+                    ])
+                );
+                if expected == "soft_interrupt" {
+                    reply(
+                        &mut socket,
+                        req["id"].as_u64(),
+                        json!({"ev":"message_accepted", "session_id":"chat"}),
+                    );
+                }
+            }
+        });
+        let client = JcodeClient::connect_with(
+            Box::new(Tcp(stream)),
+            ConnectOptions {
+                ensure_runtime: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let images = vec![
+            SessionImage::new("video/mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec()),
+            SessionImage::new("image/png", vec![1, 2, 3]),
+        ];
+        assert!(matches!(
+            execute(
+                &client,
+                "chat",
+                Request::MessageWithImages {
+                    id: 0,
+                    content: "must not send".into(),
+                    images: vec![SessionImage::new("video/mp4", vec![0])],
+                }
+            ),
+            Some(ApiEvent::Error {
+                code: jcode_sdk::api::ErrorCode::InvalidRequest,
+                ..
+            })
+        ));
+        assert!(
+            execute(
+                &client,
+                "chat",
+                Request::MessageWithImages {
+                    id: 1,
+                    content: "watch".into(),
+                    images: images.clone(),
+                }
+            )
+            .is_none()
+        );
+        assert!(
+            execute(
+                &client,
+                "chat",
+                Request::SoftInterruptWithImages {
+                    id: 2,
+                    content: "compare".into(),
+                    images,
+                    urgent: false,
+                }
+            )
+            .is_none()
+        );
+        server.join().unwrap();
     }
 
     #[test]

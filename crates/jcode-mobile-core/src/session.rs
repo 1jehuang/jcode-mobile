@@ -174,7 +174,7 @@ enum AssistantPhase {
     Tools,
 }
 
-/// An inline prompt or assistant image: encoded bytes plus their media type.
+/// An image or video attachment. The SDK calls both `images` on the wire.
 /// `id` is a content hash, stable across clones, for UI decode caches.
 #[derive(Clone, PartialEq)]
 pub struct SessionImage {
@@ -190,8 +190,11 @@ impl std::fmt::Debug for SessionImage {
     }
 }
 
-/// Largest attachment accepted or decoded, to bound memory on the phone.
+/// Bound reads and decoding on the phone. Computer sync has a smaller total.
 pub const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_VIDEO_BYTES: usize = 16 * 1024 * 1024;
+pub const VIDEO_TOO_LARGE: &str = "Video exceeds 16 MiB. Trim it first.";
+pub const INVALID_VIDEO: &str = "Choose a readable MP4, MOV or WebM video.";
 
 impl SessionImage {
     pub fn new(media_type: impl Into<String>, bytes: Vec<u8>) -> Self {
@@ -201,7 +204,45 @@ impl SessionImage {
         Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes) }
     }
 
-    /// `(media type, base64)` as the harness API carries images.
+    pub fn is_video(&self) -> bool {
+        self.media_type.starts_with("video/")
+    }
+
+    pub fn byte_limit(media_type: &str) -> usize {
+        if media_type.starts_with("video/") {
+            MAX_VIDEO_BYTES
+        } else {
+            MAX_IMAGE_BYTES
+        }
+    }
+
+    /// Match the server's container checks without transcoding the original clip.
+    pub fn validate_attachment(&self) -> Result<(), &'static str> {
+        let bytes = self.bytes.as_slice();
+        if self.is_video() && bytes.len() > MAX_VIDEO_BYTES {
+            return Err(VIDEO_TOO_LARGE);
+        }
+        match self.media_type.as_str() {
+            "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+                if !bytes.is_empty() && bytes.len() <= MAX_IMAGE_BYTES =>
+            {
+                Ok(())
+            }
+            "video/mp4" | "video/quicktime"
+                if matches!(
+                    bytes.get(4..8),
+                    Some(b"ftyp" | b"moov" | b"wide" | b"mdat" | b"free")
+                ) =>
+            {
+                Ok(())
+            }
+            "video/webm" if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) => Ok(()),
+            _ if self.is_video() => Err(INVALID_VIDEO),
+            _ => Err("Choose a readable JPEG, PNG, WebP or GIF photo."),
+        }
+    }
+
+    /// `(media type, base64)` as the harness API carries attachments.
     pub fn wire(&self) -> (String, String) {
         use base64::Engine as _;
         (self.media_type.clone(), base64::engine::general_purpose::STANDARD.encode(&*self.bytes))
@@ -209,11 +250,15 @@ impl SessionImage {
 
     fn from_wire(media_type: &str, data: &str) -> Option<Self> {
         use base64::Engine as _;
-        if data.len() / 4 * 3 > MAX_IMAGE_BYTES {
+        if data.len() > Self::byte_limit(media_type).div_ceil(3) * 4 {
             return None;
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?;
-        Some(Self::new(media_type, bytes))
+        let attachment = Self::new(media_type, bytes);
+        if attachment.is_video() {
+            attachment.validate_attachment().ok()?;
+        }
+        Some(attachment)
     }
 }
 
@@ -1884,6 +1929,29 @@ mod tests {
 
     fn photo(tag: u8) -> SessionImage {
         SessionImage::new("image/jpeg", vec![0xff, 0xd8, tag])
+    }
+
+    #[test]
+    fn video_limits_container_headers_and_history_round_trip() {
+        let mp4 = b"\0\0\0\x18ftypisom\0\0\0\0isommp42";
+        for (mime, bytes) in [
+            ("video/mp4", mp4.as_slice()),
+            ("video/quicktime", b"\0\0\0\x18ftypqt  ".as_slice()),
+            ("video/webm", &[0x1a, 0x45, 0xdf, 0xa3]),
+        ] {
+            let clip = SessionImage::new(mime, bytes.to_vec());
+            assert!(clip.is_video());
+            assert!(clip.validate_attachment().is_ok());
+            assert_eq!(SessionImage::from_wire(mime, &clip.wire().1), Some(clip));
+        }
+        assert!(SessionImage::from_wire("video/webm", "AQID").is_none());
+        assert!(SessionImage::from_wire("video/mp4", "data:video/mp4;base64,AAAA").is_none());
+        let mut bytes = mp4.to_vec();
+        bytes.resize(MAX_VIDEO_BYTES, 0);
+        let mut clip = SessionImage::new("video/mp4", bytes);
+        assert!(clip.validate_attachment().is_ok());
+        std::sync::Arc::make_mut(&mut clip.bytes).push(0);
+        assert_eq!(clip.validate_attachment(), Err(VIDEO_TOO_LARGE));
     }
 
     fn generated(tag: u8, boundary: Option<usize>) -> jcode_sdk::api::RenderedImage {
