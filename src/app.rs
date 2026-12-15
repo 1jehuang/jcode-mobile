@@ -1420,7 +1420,7 @@ impl MobileApp {
         }
         let images = std::mem::take(&mut self.attach.pending);
         if text.is_empty() {
-            text = attachments::caption(images.len());
+            text = attachments::caption(&images);
         }
         self.send_prompt(text, images);
         self.attach.menu = false;
@@ -3730,7 +3730,7 @@ impl MobileApp {
                     ))
                     .child(
                         round_button("attach-photo", "+", t.text_secondary, !preview, t)
-                            .a11y_button("Attach photo")
+                            .a11y_button("Attach photo or video")
                             .when(!preview, |d| {
                                 d.on_click(
                                     cx.listener(|this, _, _, cx| this.toggle_attach_menu(cx)),

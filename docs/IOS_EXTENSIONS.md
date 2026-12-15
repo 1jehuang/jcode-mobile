@@ -19,28 +19,30 @@ The Swift sources are a SwiftPM package in `ios-ext/`, built by
 `NO_IOS_EXT=1` skips it. Bundle IDs and provisioning profiles for the
 extensions come from `scripts/asc_extensions.py`.
 
-## Composer photos
+## Composer photos and videos
 
-The composer `+` opens **Take Photo** and **Photo Library**. Up to four
-photos can be attached, removed from the draft, and sent with or without text.
+The composer `+` opens **Take Photo**, **Photos & Videos** and **Video File**.
+Attach or remove up to four photos and videos and send with or without text.
 Camera permission is requested only when taking a photo. The library uses
 PHPicker, so it does not request access to the user's whole photo library.
 The Swift bridge in `Sources/JcodeBridge/Media.swift` normalizes orientation,
-scales the longest side to at most 2048 pixels and starts JPEG encoding at quality
-0.82, reducing quality or dimensions as needed to stay under 240 KiB per photo.
+scales the longest side to at most 1440 pixels and starts JPEG encoding at quality
+0.78, reducing quality or dimensions as needed to stay under 240 KiB per photo.
 Four photos fit within the computer-sync command payload budget.
-Rust copies the callback bytes immediately and sends them through the existing
-SDK image payload. Thumbnails are decoded off the UI thread.
+Videos are never converted to JPEG. Choose an MP4 or MOV in Photos, or select a
+clip in Files, including WebM. Clips must be at most 16 MiB each. Rust copies
+the original bytes and sends the MIME type and standard base64 through the SDK
+`images` field. The composer displays the video format, not a playable preview.
 
-Draft photos stay with their tab. Sent photos are restored from cloud history
-prompt anchors and included when retrying a cloud prompt. Computer-synced chats
-send the same selected photos through account-scoped mobile commands to the
-existing live computer session.
-`JCODE_MOBILE_ATTACH=/path/to/photo.jpg` supplies a desktop preview picker result.
+Draft attachments stay with their tab. Computer-synced chats send the same media
+through account-scoped mobile commands to the existing live computer session.
+Computer sync enforces **1 MiB decoded total** across all four slots. Video
+requires a compatible sync service, computer daemon and model.
+`JCODE_MOBILE_ATTACH=/path/to/clip.mp4` supplies a desktop preview picker result.
 
 Device acceptance still required: allow/deny camera, capture/retake/cancel,
 library multi-select and swipe dismissal, background/foreground while picking,
-and send a photo to a vision-capable model. The simulator has no camera.
+and send a photo and video to a compatible model. The simulator has no camera.
 
 ## Deep links: `jcode://`
 

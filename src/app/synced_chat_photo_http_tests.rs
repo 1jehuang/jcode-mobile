@@ -1,6 +1,22 @@
 use super::*;
 #[gpui::test]
 fn photo_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppContext) {
+    check_local_attachment(cx, photo(1), "Photo attached.", "image/jpeg", "AQ==");
+}
+
+#[gpui::test]
+fn video_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppContext) {
+    let video = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
+    check_local_attachment(cx, video, "Video attached.", "video/webm", "GkXfow==");
+}
+
+fn check_local_attachment(
+    cx: &mut gpui::TestAppContext,
+    attachment: SessionImage,
+    caption: &'static str,
+    mime: &'static str,
+    data: &'static str,
+) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -38,7 +54,7 @@ fn photo_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppCo
         let body: serde_json::Value = serde_json::from_slice(&bytes[end..]).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"kind":"message","session_id":"local-chat","text":"Photo attached.","images":[{"media_type":"image/jpeg","data":"AQ=="}]})
+            serde_json::json!({"kind":"message","session_id":"local-chat","text":caption,"images":[{"media_type":mime,"data":data}]})
         );
         let body = serde_json::json!({"command":{"command_id":"12345678-1234-1234-1234-123456789abc","kind":"message","session_id":"local-chat","status":"queued"}}).to_string();
         write!(socket, "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
@@ -50,7 +66,7 @@ fn photo_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppCo
         app.account.as_mut().unwrap().api_key = "photo-fixture".into();
         app.open_local_chat(live(), None, cx);
         app.apply_local_poll(app.active_tab, snapshot(true, false, "Existing"), None);
-        app.attach.pending.push(photo(1));
+        app.attach.pending.push(attachment.clone());
         app.offline = false;
         app.send_local_draft(cx);
         app.attach.pending.push(photo(2));
@@ -59,7 +75,7 @@ fn photo_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppCo
     view.update(cx, |app, _| {
         let tab = app.active_tab;
         assert!(app.synced.chats[&tab].pending.is_some());
-        assert_eq!(app.attach.pending, vec![photo(1), photo(2)]);
+        assert_eq!(app.attach.pending, vec![attachment, photo(2)]);
         app.apply_local_poll(
             tab,
             snapshot(true, false, "Computer answer"),

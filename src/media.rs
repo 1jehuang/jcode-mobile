@@ -1,25 +1,28 @@
-//! Photo attachments from the camera or the photo library.
+//! Photo and video attachments from the camera, photo library or files.
 //!
 //! UIKit owns both pickers, so `JcodeBridge.framework` (ios-ext/, Media.swift)
-//! presents them and hands back JPEGs that are already rotated upright and
-//! scaled down. The bridge is loaded with `dlopen`, so an older bundle without
+//! presents them and hands back upright scaled JPEGs or original video bytes.
+//! The bridge is loaded with `dlopen`, so an older bundle without
 //! the media symbols degrades to "unavailable" instead of failing to launch.
 //!
 //! Android uses the system document picker and external camera, delivering
-//! bounded, upright JPEGs through the JNI service bridge. Temporary camera
+//! bounded JPEGs and videos through the JNI service bridge. Temporary camera
 //! output is removed after delivery or cancellation.
 //!
-//! The desktop preview has no picker. `JCODE_MOBILE_ATTACH=<image file>` makes
+//! The desktop preview has no picker. `JCODE_MOBILE_ATTACH=<media file>` makes
 //! either source deliver that file, for working on the composer from Linux.
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use jcode_mobile_core::SessionImage;
+use jcode_mobile_core::session::VIDEO_TOO_LARGE;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Camera,
     Library,
+    #[cfg(target_os = "ios")]
+    Files,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -29,12 +32,26 @@ pub enum Event {
     ComposerPaste,
     #[cfg(target_os = "ios")]
     ComposerSelectAll,
-    Image(SessionImage),
-    /// Every chosen photo was delivered.
+    Attachment(SessionImage),
+    /// One pick failed. Keep accepting other items until the terminal event.
+    Rejected(&'static str),
+    /// Every chosen attachment was processed.
     Done,
     Cancelled,
     /// No camera, permission denied, or nothing readable was chosen.
     Unavailable,
+}
+
+/// Shared status codes from Media.swift and AndroidServices.java.
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+pub(crate) fn picker_status(status: i32) -> Event {
+    match status {
+        1 => Event::Done,
+        2 => Event::Cancelled,
+        4 => Event::Rejected(VIDEO_TOO_LARGE),
+        5 => Event::Rejected(jcode_mobile_core::session::INVALID_VIDEO),
+        _ => Event::Unavailable,
+    }
 }
 
 static TX: Mutex<Option<UnboundedSender<Event>>> = Mutex::new(None);
@@ -52,7 +69,7 @@ pub(crate) fn emit(event: Event) {
     }
 }
 
-/// Presents the picker for `source`, allowing up to `limit` photos. Returns
+/// Presents the picker for `source`, allowing up to `limit` items. Returns
 /// false when nothing could be presented. No event follows in that case.
 pub fn pick(source: Source, limit: usize) -> bool {
     imp::pick(source, limit.max(1))
@@ -173,29 +190,32 @@ mod imp {
     }
 
     extern "C" fn on_media(status: i32, bytes: *const u8, len: usize, media_type: *const c_char) {
-        emit(match status {
-            0 => {
-                if bytes.is_null() || len == 0 || len > jcode_mobile_core::session::MAX_IMAGE_BYTES {
-                    return;
-                }
-                // SAFETY: Swift keeps `bytes[..len]` alive for this call. Copy now.
-                let data = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
-                let media_type = if media_type.is_null() {
-                    "image/jpeg".into()
-                } else {
-                    unsafe { CStr::from_ptr(media_type) }.to_string_lossy().into_owned()
-                };
-                Event::Image(SessionImage::new(media_type, data))
-            }
-            1 => Event::Done,
-            2 => Event::Cancelled,
-            _ => Event::Unavailable,
-        });
+        if status != 0 {
+            return emit(super::picker_status(status));
+        }
+        let media_type = if media_type.is_null() {
+            "image/jpeg".into()
+        } else {
+            // SAFETY: the bridge passes a C string valid for this call.
+            unsafe { CStr::from_ptr(media_type) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        if bytes.is_null() || len == 0 || len > SessionImage::byte_limit(&media_type) {
+            return emit(Event::Rejected("Could not attach this file."));
+        }
+        // SAFETY: Swift keeps `bytes[..len]` alive for this call. Copy now.
+        let data = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
+        emit(Event::Attachment(SessionImage::new(media_type, data)));
     }
 
     pub(super) fn pick(source: Source, limit: usize) -> bool {
         let Some(pick) = picker() else { return false };
-        let source = if source == Source::Camera { 0 } else { 1 };
+        let source = match source {
+            Source::Camera => 0,
+            Source::Library => 1,
+            Source::Files => 2,
+        };
         // SAFETY: called on the main thread, as UIKit presentation requires.
         unsafe { pick(source, limit.min(i32::MAX as usize) as i32, Some(on_media)) == 1 }
     }
@@ -226,21 +246,46 @@ mod imp {
     pub(super) fn camera_frame(_: [f32; 4]) {}
     pub(super) fn camera_close() {}
 
-    pub(super) fn pick(_: Source, _: usize) -> bool {
-        let Some(path) = std::env::var_os("JCODE_MOBILE_ATTACH") else { return false };
-        let path = std::path::PathBuf::from(path);
-        let media_type = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+    pub(super) fn read_file(path: &std::path::Path) -> Event {
+        use std::io::Read;
+        let media_type = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("mp4" | "m4v") => "video/mp4",
+            Some("webm") => "video/webm",
+            Some("mov") => "video/quicktime",
             Some("png") => "image/png",
             Some("webp") => "image/webp",
             Some("gif") => "image/gif",
-            _ => "image/jpeg",
+            Some("jpg" | "jpeg") => "image/jpeg",
+            _ => return Event::Rejected("Choose a photo or an MP4, MOV or WebM video."),
         };
-        match std::fs::read(&path) {
-            Ok(bytes) if !bytes.is_empty() && bytes.len() <= jcode_mobile_core::session::MAX_IMAGE_BYTES => {
-                emit(Event::Image(SessionImage::new(media_type, bytes)));
-                emit(Event::Done);
+        let limit = SessionImage::byte_limit(media_type);
+        let mut bytes = Vec::new();
+        let Ok(file) = std::fs::File::open(path) else {
+            return Event::Unavailable;
+        };
+        match file.take(limit as u64 + 1).read_to_end(&mut bytes) {
+            Ok(n) if n > limit && media_type.starts_with("video/") => {
+                Event::Rejected(super::VIDEO_TOO_LARGE)
             }
-            _ => emit(Event::Unavailable),
+            Ok(n) if n > 0 && n <= limit => Event::Attachment(SessionImage::new(media_type, bytes)),
+            _ => Event::Unavailable,
+        }
+    }
+
+    pub(super) fn pick(_: Source, _: usize) -> bool {
+        let Some(path) = std::env::var_os("JCODE_MOBILE_ATTACH") else {
+            return false;
+        };
+        let result = read_file(std::path::Path::new(&path));
+        let done = !matches!(result, Event::Unavailable);
+        emit(result);
+        if done {
+            emit(Event::Done);
         }
         true
     }
@@ -256,5 +301,26 @@ mod tests {
         assert_eq!(format(" IMAGE/PNG "), Some(gpui::ImageFormat::Png));
         assert_eq!(format("image/heic"), None);
         assert_eq!(format("application/pdf"), None);
+        assert_eq!(format("video/mp4"), None);
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn preview_picker_returns_original_video_and_rejects_oversize_files() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("jcode-video-{}.MOV", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        let bytes = b"\0\0\0\x18ftypqt  \0\0\0\0qt  qt  ";
+        file.write_all(bytes).unwrap();
+        let result = imp::read_file(&path);
+        file.set_len(jcode_mobile_core::session::MAX_VIDEO_BYTES as u64 + 1)
+            .unwrap();
+        let oversized = imp::read_file(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            result,
+            Event::Attachment(SessionImage::new("video/quicktime", bytes.to_vec()))
+        );
+        assert_eq!(oversized, Event::Rejected(VIDEO_TOO_LARGE));
     }
 }

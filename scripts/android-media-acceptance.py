@@ -205,7 +205,7 @@ class Acceptance:
                  "-d", "file://" + remote)
         time.sleep(2)
         _, _, words = self.open_plus("gallery-attachment-menu")
-        self.tap_phrase(words, "Photo Library")
+        self.tap_phrase(words, "Videos")
         time.sleep(2)
         self.capture("documents-picker")
         xml = self.xml("documents-picker")
