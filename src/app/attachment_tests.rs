@@ -7,6 +7,71 @@ fn photo() -> SessionImage {
     SessionImage::new("image/jpeg", vec![1, 2, 3])
 }
 
+fn video() -> SessionImage {
+    SessionImage::new("video/mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec())
+}
+
+#[gpui::test]
+fn video_picker_keeps_valid_items_and_sends_without_image_decoding(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let id = video().id;
+    let badge = Box::leak(format!("video-{id}").into_boxed_str());
+    let viewer = Box::leak(format!("open-photo-{id}").into_boxed_str());
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("videos".into());
+        app.session.is_processing = false;
+        app.attach.target = Some(app.active_tab);
+        app.on_media(media::picker_status(4), cx);
+        app.on_media(
+            Event::Attachment(SessionImage::new("video/mp4", vec![0])),
+            cx,
+        );
+        assert!(app.attach.pending.is_empty());
+        app.on_media(Event::Attachment(video()), cx);
+        app.on_media(media::picker_status(1), cx);
+        assert_eq!(app.attach.pending, vec![video()]);
+        assert!(app.attach.target.is_none());
+    });
+    crate::app::navigation_coverage::draw(cx);
+    assert!(cx.debug_bounds(badge).is_some());
+    assert!(cx.debug_bounds(viewer).is_none());
+    view.read_with(cx, |app, _| {
+        assert!(!app.attach.thumbs.0.borrow().contains_key(&id))
+    });
+    tap(cx, "send");
+    view.read_with(cx, |app, _| {
+        let prompt = app.session.transcript.last().unwrap();
+        assert_eq!(prompt.text, "Video attached.");
+        assert_eq!(app.session.images_for(prompt.id), &[video()]);
+        assert!(app.attach.pending.is_empty());
+        assert!(!app.attach.thumbs.0.borrow().contains_key(&id));
+    });
+}
+
+#[gpui::test]
+fn mixed_video_draft_supports_removal_and_busy_send(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.attach.pending = vec![video(), photo()];
+        cx.notify();
+    });
+    tap(cx, "attachment-0");
+    view.update(cx, |app, cx| {
+        assert_eq!(app.attach.pending, vec![photo()]);
+        app.attach.pending.push(video());
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("busy".into());
+        app.session.is_processing = true;
+        app.send_draft(cx);
+        let prompt = app.session.transcript.last().unwrap();
+        assert!(prompt.is_queued);
+        assert_eq!(prompt.text, "Photos and videos attached.");
+        assert_eq!(app.session.images_for(prompt.id), &[photo(), video()]);
+        assert!(app.attach.pending.is_empty());
+    });
+}
+
 fn composer_edit_menu(cx: &mut gpui::VisualTestContext) {
     // First focus reserves space for the preview keyboard and moves the
     // composer. Dispatch the GPUI double-tap result at its settled position.
@@ -145,11 +210,11 @@ fn late_picker_result_stays_with_parked_tab_and_signout_drops_it(cx: &mut TestAp
         app.attach.target = Some(app.active_tab);
         app.park_active(cx);
         app.active_tab = 42;
-        app.on_media(Event::Image(photo()), cx);
+        app.on_media(Event::Attachment(photo()), cx);
         assert!(app.attach.pending.is_empty());
         assert_eq!(app.parked.last().unwrap().attachments, vec![photo()]);
         app.clear_attachments();
-        app.on_media(Event::Image(photo()), cx);
+        app.on_media(Event::Attachment(photo()), cx);
         assert!(app.attach.pending.is_empty());
     });
 }

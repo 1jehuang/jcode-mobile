@@ -590,7 +590,7 @@ impl MobileApp {
             return;
         }
         let text = if submitted.is_empty() {
-            crate::app::attachments::caption(images.len())
+            crate::app::attachments::caption(&images)
         } else {
             submitted.clone()
         };
@@ -610,7 +610,7 @@ impl MobileApp {
             }
             if !images.is_empty() {
                 self.session.error_banner = Some(
-                    "Send a text message to move this session to the cloud first, then attach photos."
+                    "Move this session to the cloud with a text message before attaching media."
                         .into(),
                 );
                 cx.notify();

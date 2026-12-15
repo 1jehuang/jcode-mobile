@@ -1,4 +1,4 @@
-//! Photos attached to the draft, and the thumbnails shown for them.
+//! Draft media, photo thumbnails and video badges.
 //!
 //! Attachments belong to a tab, like its draft text: they are parked with it
 //! and never follow the user into another conversation. A picker that returns
@@ -22,7 +22,7 @@ use crate::haptics::{self, Haptic};
 use crate::media::{self, Event, Source};
 use crate::theme::Theme;
 
-/// Each photo is roughly a megabyte on the wire after base64.
+/// Photos and videos share the four attachment slots.
 pub(super) const MAX_ATTACHMENTS: usize = 4;
 const THUMB_PX: u32 = 384;
 const MAX_THUMBS: usize = 64;
@@ -31,7 +31,7 @@ const DRAFT_PHOTO: f32 = 56.;
 
 #[derive(Default)]
 pub(super) struct State {
-    /// Photos on the active tab's draft.
+    /// Attachments on the active tab's draft.
     pub(super) pending: Vec<SessionImage>,
     /// The camera / library choice is showing.
     pub(super) menu: bool,
@@ -88,13 +88,15 @@ pub(super) fn thumbnail(bytes: &[u8], max: u32) -> Option<RenderImage> {
     Some(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
-/// The text sent for a photo with no caption. The server drops an empty
-/// prompt from history, which would also drop its photos.
-pub(super) fn caption(count: usize) -> String {
-    if count == 1 {
-        "Photo attached.".into()
-    } else {
-        format!("{count} photos attached.")
+/// The server drops empty prompts from history, including their attachments.
+pub(super) fn caption(items: &[SessionImage]) -> String {
+    let count = items.len();
+    match items.iter().filter(|item| item.is_video()).count() {
+        0 if count == 1 => "Photo attached.".into(),
+        0 => format!("{count} photos attached."),
+        1 if count == 1 => "Video attached.".into(),
+        videos if videos == count => format!("{count} videos attached."),
+        _ => "Photos and videos attached.".into(),
     }
 }
 
@@ -126,11 +128,16 @@ impl MobileApp {
                 self.composer
                     .update(cx, |input, cx| input.select_all_text(cx));
             }
-            Event::Image(image) => {
+            Event::Attachment(item) => {
                 let Some(tab) = self.attach.target else {
                     return;
                 };
-                self.add_photo_to_tab(tab, image);
+                self.add_attachment_to_tab(tab, item);
+            }
+            Event::Rejected(message) => {
+                if self.attach.target.is_some() {
+                    self.toast(message);
+                }
             }
             Event::Done | Event::Cancelled => {
                 self.attach.target = None;
@@ -139,13 +146,20 @@ impl MobileApp {
             Event::Unavailable => {
                 self.attach.target = None;
                 self.attach.camera = false;
-                self.toast("Photo unavailable. For camera access, check Settings.");
+                self.toast("Media unavailable. For camera access, check Settings.");
             }
         }
         cx.notify();
     }
 
-    fn add_photo_to_tab(&mut self, tab: u64, image: SessionImage) {
+    fn add_attachment_to_tab(&mut self, tab: u64, item: SessionImage) {
+        if let Err(error) = item.validate_attachment() {
+            self.toast(error);
+            return;
+        }
+        let synced = self
+            .tab_session(tab)
+            .is_some_and(|session| self.session_is_local_chat(session));
         let pending = if tab == self.active_tab {
             Some(&mut self.attach.pending)
         } else {
@@ -156,19 +170,25 @@ impl MobileApp {
         };
         if let Some(pending) = pending
             && pending.len() < MAX_ATTACHMENTS
-            && !pending.iter().any(|p| p.id == image.id)
+            && !pending.iter().any(|p| p.id == item.id)
         {
-            pending.push(image);
+            pending.push(item);
+            if synced
+                && let Err(error) = jcode_mobile_core::mobile_sync::validate_message_images(pending)
+            {
+                pending.pop();
+                self.toast(&error);
+            }
         }
     }
 
     pub(super) fn paste_photo(&mut self, image: SessionImage, cx: &mut Context<Self>) {
         if self.attach.pending.len() >= MAX_ATTACHMENTS {
-            self.toast("Up to 4 photos per message");
+            self.toast("Up to 4 attachments per message");
         } else {
             // Clipboard reads are synchronous, unlike pickers. Never steal an
             // in-flight picker's target, which may belong to a parked tab.
-            self.add_photo_to_tab(self.active_tab, image);
+            self.add_attachment_to_tab(self.active_tab, image);
         }
         cx.notify();
     }
@@ -179,18 +199,18 @@ impl MobileApp {
         cx.notify();
     }
 
-    pub(super) fn pick_photo(&mut self, source: Source, cx: &mut Context<Self>) {
+    pub(super) fn pick_media(&mut self, source: Source, cx: &mut Context<Self>) {
         self.attach.menu = false;
         let room = MAX_ATTACHMENTS.saturating_sub(self.attach.pending.len());
         if room == 0 {
-            self.toast("Up to 4 photos per message");
+            self.toast("Up to 4 attachments per message");
         } else if self.attach.target.is_some() {
-            self.toast("Still attaching previous photo…");
+            self.toast("Still attaching previous selection…");
         } else {
             self.attach.target = Some(self.active_tab);
             if !media::pick(source, room) {
                 self.attach.target = None;
-                self.toast("Photos are not available here");
+                self.toast("Media picker unavailable here");
             }
         }
         cx.notify();
@@ -205,16 +225,16 @@ impl MobileApp {
         haptics::play(Haptic::Light);
         self.attach.menu = false;
         if self.attach.pending.len() >= MAX_ATTACHMENTS {
-            self.toast("Up to 4 photos per message");
+            self.toast("Up to 4 attachments per message");
         } else if self.attach.target.is_some() {
-            self.toast("Still attaching previous photo…");
+            self.toast("Still attaching previous selection…");
         } else if media::camera_open() {
             self.attach.target = Some(self.active_tab);
             self.attach.camera = true;
             // The keyboard would leave no room for both camera and chat.
             self.blur_on_render = true;
         } else {
-            self.pick_photo(Source::Camera, cx);
+            self.pick_media(Source::Camera, cx);
         }
         cx.notify();
     }
@@ -408,6 +428,31 @@ impl MobileApp {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if image.is_video() {
+            let id = image.id;
+            let format = match image.media_type.as_str() {
+                "video/mp4" => "MP4",
+                "video/quicktime" => "MOV",
+                "video/webm" => "WebM",
+                _ => "",
+            };
+            return div()
+                .debug_selector(move || format!("video-{id}"))
+                .size(px(side))
+                .max_w_full()
+                .flex_none()
+                .rounded(px(8.))
+                .ink_border(8., t.text_muted)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .text_size(crate::system::fs(11.))
+                .text_color(t.text_strong)
+                .child("Video")
+                .child(super::label(format, t.text_muted, 10.))
+                .into_any_element();
+        }
         match self.thumb(image, cx) {
             Thumb::Ready(data) => gpui::img(gpui::ImageSource::Render(data))
                 .size(px(side))
@@ -453,6 +498,10 @@ impl MobileApp {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if image.is_video() {
+            // Video chips are not image-viewer controls.
+            return self.photo(image, side, t, cx);
+        }
         let bytes = image.bytes.clone();
         div()
             .id(("open-photo", image.id))
@@ -686,7 +735,11 @@ impl MobileApp {
                                     .text_color(t.text_strong)
                                     .child("×")
                                     .cursor_pointer()
-                                    .a11y_button(format!("Remove photo {}", i + 1))
+                                    .a11y_button(format!(
+                                        "Remove {} {}",
+                                        if image.is_video() { "video" } else { "photo" },
+                                        i + 1
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_attachment(i, cx)
                                     })),
@@ -715,21 +768,33 @@ impl MobileApp {
             tray = tray.child(div().flex().flex_wrap().gap(px(8.)).children(chips));
         }
         if menu {
-            tray = tray.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        outline_button("attach-camera", "Take Photo", true, t).on_click(
-                            cx.listener(|this, _, _, cx| this.pick_photo(Source::Camera, cx)),
+            let choices = div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    outline_button("attach-camera", "Take Photo", true, t)
+                        .a11y_text_button()
+                        .when(cfg!(target_os = "ios"), |d| d.w(px(94.)).flex_none())
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.pick_media(Source::Camera, cx)),
                         ),
-                    )
-                    .child(
-                        outline_button("attach-library", "Photo Library", true, t).on_click(
-                            cx.listener(|this, _, _, cx| this.pick_photo(Source::Library, cx)),
+                )
+                .child(
+                    outline_button("attach-library", "Photos & Videos", true, t)
+                        .a11y_text_button()
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.pick_media(Source::Library, cx)),
                         ),
-                    ),
+                );
+            #[cfg(target_os = "ios")]
+            let choices = choices.child(
+                outline_button("attach-video-file", "Video File", true, t)
+                    .w(px(88.))
+                    .flex_none()
+                    .a11y_text_button()
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_media(Source::Files, cx))),
             );
+            tray = tray.child(choices);
         }
         Some(tray)
     }

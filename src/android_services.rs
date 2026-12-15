@@ -154,28 +154,28 @@ pub fn audio_stop() {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeMedia(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JObject,
     status: i32,
     bytes: JByteArray,
+    media_type: JString,
 ) {
-    use crate::media::{Event, emit};
-    match status {
-        0 => match env.get_array_length(&bytes) {
-            Ok(n) if n > 0 && n as usize <= jcode_mobile_core::session::MAX_IMAGE_BYTES => {
-                if let Ok(data) = env.convert_byte_array(&bytes) {
-                    emit(Event::Image(jcode_mobile_core::SessionImage::new(
-                        "image/jpeg",
-                        data,
-                    )));
-                }
-            }
-            _ => emit(Event::Unavailable),
-        },
-        1 => emit(Event::Done),
-        2 => emit(Event::Cancelled),
-        _ => emit(Event::Unavailable),
+    use crate::media::{Event, emit, picker_status};
+    use jcode_mobile_core::SessionImage;
+    if status != 0 {
+        return emit(picker_status(status));
     }
+    if let Ok(mime) = env.get_string(&media_type) {
+        let mime: String = mime.into();
+        if let Ok(len) = env.get_array_length(&bytes)
+            && len > 0
+            && len as usize <= SessionImage::byte_limit(&mime)
+            && let Ok(data) = env.convert_byte_array(&bytes)
+        {
+            return emit(Event::Attachment(SessionImage::new(mime, data)));
+        }
+    }
+    emit(Event::Rejected("Could not attach this file."));
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeResume(

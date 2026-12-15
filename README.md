@@ -13,6 +13,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 ## What's here
 
 - Chat transcripts with Markdown rendering and tool-call summaries.
+- Photos and videos from **+ → Photos & Videos**. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
 - On startup, session tabs include live sessions reported by your linked computers and non-archived cloud chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.
