@@ -137,13 +137,15 @@ fn transcript_notice_machine_envelopes_preserve_complete_markdown() {
         "#parser from owl: hello\nall detail",
         "broadcast from fox: hello",
         "⚠️ File activity: /workspace/文件.rs - moss previously read this file: read lines 1-1000\nMore details",
+        "Agent Release checks completed their work.\n\nFinal response:\nOK",
         "Agent fox finished their work and is ready for more.\n\nLane plan:\ncomplete\n\nFinal response:\n**Passed**",
         "🐝 **Swarm await finished**\n\nMember statuses:\nfox completed",
     ] {
         let notice = parse(text, false).expect(text);
         assert_eq!(notice.detail, text);
         assert!(!notice.initially_expanded);
-        assert!(!is_prompt(&entry(Role::User, text)));
+        assert!(!is_prompt(&entry(Role::System, text)));
+        assert!(is_prompt(&entry(Role::User, text)), "UI must not reinterpret explicit user entries");
         assert!(for_entry(&entry(Role::Assistant, text)).is_none());
     }
 }
@@ -208,7 +210,7 @@ fn transcript_notice_native_live_rows_keep_images_and_use_same_disclosure(cx: &m
     let (view, cx) = cx.add_window_view(lifecycle_coverage::fixture_app);
     view.update(cx, |app, cx| {
         app.session.transcript = vec![entry(
-            Role::User,
+            Role::System,
             "DM from fox: Tests pass\n\n**Validation**\n\n- all good",
         )];
         app.session.images.insert(

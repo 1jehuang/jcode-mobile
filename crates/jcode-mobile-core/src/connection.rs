@@ -113,6 +113,10 @@ pub struct Connection {
     next_id: Arc<Mutex<u64>>,
 }
 
+pub(crate) fn interrupt_client_id(id: u64) -> String {
+    format!("ios-{id}")
+}
+
 impl Connection {
     /// Starts the connection thread. `on_output` is called from that thread
     /// for each phase change and event (use it to wake the UI).
@@ -127,7 +131,9 @@ impl Connection {
             .name("jcode-connection".into())
             .spawn(move || run(config, resume_session_id, rx, on_output))
             .expect("spawn connection thread");
-        Connection { commands: tx, next_id: Arc::new(Mutex::new(1)) }
+        // Different phones and replacement connections share the receipt stream.
+        let next_id = rand::random::<u64>() >> 1;
+        Connection { commands: tx, next_id: Arc::new(Mutex::new(next_id)) }
     }
 
     /// Like `start` but returns a channel instead of a callback.
@@ -802,10 +808,10 @@ fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent
             client.send_message(sid, &content, wire(images), None).map(|_| None)
         }
         Request::SoftInterruptWithImages { id, content, images, urgent } => client
-            .soft_interrupt_with_id(sid, &content, wire(images), urgent, Some(&format!("ios-{id}")))
+            .soft_interrupt_with_id(sid, &content, wire(images), urgent, Some(&interrupt_client_id(id)))
             .map(|_| None),
         Request::SoftInterrupt { id, content, urgent } => client
-            .soft_interrupt_with_id(sid, &content, vec![], urgent, Some(&format!("ios-{id}")))
+            .soft_interrupt_with_id(sid, &content, vec![], urgent, Some(&interrupt_client_id(id)))
             .map(|_| None),
         Request::Cancel { .. } => client.cancel(sid).map(|_| None),
         Request::CancelSoftInterrupts { .. } => client.cancel_soft_interrupts(sid).map(|_| None),
@@ -945,6 +951,7 @@ mod tests {
                     ])
                 );
                 if expected == "soft_interrupt" {
+                    assert_eq!(req["client_id"], "ios-2");
                     reply(
                         &mut socket,
                         req["id"].as_u64(),

@@ -2,7 +2,8 @@
 //! Driven by the harness API's `ApiEvent` (via jcode-sdk), so the app shares
 //! one protocol with every other jcode client.
 
-use jcode_sdk::{ApiEvent, HistoryMessage, TurnStopReason};
+use jcode_sdk::{ApiEvent, HistoryMessage, TurnStopReason, transcript};
+pub use jcode_sdk::transcript::user_prompt_text;
 use std::collections::{HashMap, HashSet};
 
 /// These indexes only reconcile live/optimistic entries with a snapshot.
@@ -12,7 +13,8 @@ fn history_tail_indexes(messages: &[HistoryMessage], has_tail: bool) -> (HashSet
         return Default::default();
     }
     (
-        messages.iter().filter(|m| m.role == "user").map(|m| m.content.as_str()).collect(),
+        messages.iter().filter(|m| history_role(&m.role, &m.content) == Some(Role::User))
+            .map(|m| m.content.as_str()).collect(),
         messages.iter().filter(|m| m.role == "assistant").map(|m| m.content.as_str()).collect(),
         messages.iter().filter_map(|m| m.tool.as_ref()).map(|t| t.id.as_str()).collect(),
     )
@@ -97,21 +99,6 @@ fn notification_preview(text: &str, limit: usize) -> String {
     format!("{}…", prefix[..end].trim_end_matches([' ', '·']))
 }
 
-/// The user-facing prompt for compact transcript and notification previews.
-/// A reminder suffix is model-only, including when the closing tag is missing.
-/// Some older snapshots also send automatic continuations with the user role.
-pub fn user_prompt_text(text: &str) -> Option<&str> {
-    let text = match text.split_once("<system-reminder>") {
-        Some((prefix, _)) if prefix.trim().is_empty() => return None,
-        Some((prefix, _)) => prefix.trim_end(),
-        None => text,
-    };
-    let text = text.trim().strip_prefix("<transcription>")
-        .and_then(|t| t.strip_suffix("</transcription>")).unwrap_or(text);
-    (!text.trim_start().starts_with("[Scheduled task]") && !jcode_sdk::todo::is_auto_poke_message(text))
-        .then_some(text)
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionPhase {
     Disconnected,
@@ -147,6 +134,16 @@ pub enum Role {
     User,
     Assistant,
     System,
+}
+
+/// Resolve legacy envelopes in the SDK before projecting either history source.
+fn history_role(role: &str, text: &str) -> Option<Role> {
+    match transcript::history_role(role, text) {
+        role if transcript::is_human(role) => Some(Role::User),
+        "assistant" => Some(Role::Assistant),
+        "system" | "background_task" | "file_activity" | "swarm" => Some(Role::System),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -288,6 +285,13 @@ pub struct TranscriptEntry {
     pub is_queued: bool,
 }
 
+impl TranscriptEntry {
+    /// Only delivered human input starts a new prompt or notification boundary.
+    pub fn is_prompt(&self) -> bool {
+        self.role == Role::User && !self.is_queued
+    }
+}
+
 /// Decode synced metadata into the same prose/tool phases as cloud history.
 /// Old snapshots retain visible summaries rather than guessed tool identities.
 pub fn synced_transcript_entries(
@@ -310,11 +314,13 @@ fn synced_snapshot(
         let structured = message.display_text.is_some()
             || !message.tool_calls.is_empty() || !message.tool_results.is_empty();
         let role = match message.role.as_str() {
-            "user" => Role::User,
-            "assistant" => Role::Assistant,
             "tool" if !message.images.is_empty() => Role::Assistant,
-            "system" | "tool" => Role::System,
-            _ => continue,
+            "tool" => Role::System,
+            role => {
+                let text = message.display_text.as_deref().unwrap_or(&message.content);
+                let Some(role) = history_role(role, text) else { continue };
+                role
+            }
         };
         let legacy_output = message.role == "tool" && !structured;
         let mut text = message.display_text.unwrap_or_else(|| {
@@ -460,6 +466,9 @@ pub struct SessionState {
     pub account_usage_wanted: bool,
     pub notices: Vec<Notice>,
     pub pending_interrupts: Vec<String>,
+    /// Optimistic transcript entry to the opaque client ID on its request.
+    interrupt_receipts: HashMap<u64, String>,
+    soft_interrupt_ids: bool,
     /// System notifications for the shell to post (drain after `apply`).
     pub alerts: Vec<Alert>,
     /// Server todo state (`GetTodoState`), the TUI's pinned card source.
@@ -502,6 +511,8 @@ impl Default for SessionState {
             account_usage_wanted: false,
             notices: vec![],
             pending_interrupts: vec![],
+            interrupt_receipts: HashMap::new(),
+            soft_interrupt_ids: false,
             alerts: vec![],
             todo_state: None,
             next_id: 1,
@@ -543,6 +554,13 @@ impl SessionState {
 
     pub fn images_for(&self, entry: u64) -> &[SessionImage] {
         self.images.get(&entry).map_or(&[], Vec::as_slice)
+    }
+
+    /// Bind the newly queued row before dispatch. Repeated prompts are distinct.
+    pub fn bind_queued_interrupt(&mut self, request_id: u64) {
+        if let Some(row) = self.transcript.last().filter(|e| e.is_queued) {
+            self.interrupt_receipts.insert(row.id, crate::connection::interrupt_client_id(request_id));
+        }
     }
 
     pub fn has_pending_interrupts(&self) -> bool {
@@ -593,6 +611,7 @@ impl SessionState {
                 }
                 self.transcript.retain(|e| !e.is_queued);
                 self.pending_interrupts.clear();
+                self.interrupt_receipts.clear();
             }
             LocalIntent::DismissError => {
                 self.error_banner = None;
@@ -601,6 +620,8 @@ impl SessionState {
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
                 self.transcript.clear();
+                self.pending_interrupts.clear();
+                self.interrupt_receipts.clear();
                 self.images.clear();
                 self.is_processing = false;
                 self.is_reasoning = false;
@@ -674,7 +695,7 @@ impl SessionState {
         self.transcript
             .iter()
             .rev()
-            .take_while(|e| e.role != Role::User || e.is_queued)
+            .take_while(|e| !e.is_prompt())
             .find(|e| e.role == Role::Assistant && !e.text.trim().is_empty())
             .map(|e| e.text.clone())
             .unwrap_or_else(|| "Finished without a text response".into())
@@ -691,7 +712,10 @@ impl SessionState {
     fn apply_event(&mut self, event: ApiEvent) {
         use ApiEvent::*;
         match event {
-            HelloOk { server, .. } => self.server_version = Some(server),
+            HelloOk { server, capabilities, .. } => {
+                self.server_version = Some(server);
+                self.soft_interrupt_ids = capabilities.iter().any(|cap| cap == "soft_interrupt_ids");
+            }
             TodoState { session_id, state } => {
                 if self.session_id.as_deref().is_none_or(|s| s == session_id) {
                     self.todo_state = Some(state);
@@ -699,6 +723,9 @@ impl SessionState {
             }
             Attached { session } => {
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
+                    if self.session_id.is_some() {
+                        self.apply_intent(LocalIntent::CancelledQueuedInterrupts);
+                    }
                     self.todo_state = None;
                     self.account_masked_email = None;
                 }
@@ -810,23 +837,30 @@ impl SessionState {
                 _ => {}
             },
             MessageAccepted { .. } => self.is_processing = true,
-            SoftInterruptInjected { client_ids, display_role, .. } => {
-                for _ in 0..client_ids.len().max(1) {
-                    self.resolve_pending_interrupt(display_role.as_deref());
+            SoftInterruptInjected { session_id, client_ids, display_role, .. } => {
+                if self.session_id.as_deref().is_some_and(|id| id != session_id)
+                    || !transcript::confirms_input(display_role.as_deref()) {
+                    return;
+                }
+                // A capable server's ID-less injection belongs to another client.
+                if client_ids.is_empty() && !self.soft_interrupt_ids {
+                    self.resolve_pending_interrupt(None);
+                }
+                for id in client_ids {
+                    self.resolve_pending_interrupt(Some(&id));
                 }
             }
-            SoftInterruptsCancelled { .. } => {
-                self.transcript.retain(|e| !e.is_queued);
-                self.pending_interrupts.clear();
-            }
-            TurnDone { .. } => {
+            SoftInterruptsCancelled { .. } => self.apply_intent(LocalIntent::CancelledQueuedInterrupts),
+            TurnDone { pending_soft_interrupts, .. } => {
                 let was_busy = self.is_processing;
                 self.turn_over();
                 if was_busy {
                     let preview = self.last_reply_preview();
                     self.alert(preview);
                 }
-                self.drain_pending_interrupts();
+                if pending_soft_interrupts.unwrap_or(0) == 0 {
+                    self.drain_pending_interrupts();
+                }
             }
             TurnStopped { reason, message, .. } => {
                 self.turn_over();
@@ -945,8 +979,17 @@ impl SessionState {
     }
 
     fn apply_history(&mut self, session_id: String, messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
+        if self.session_id.as_ref().is_some_and(|id| id != &session_id) {
+            self.apply_intent(LocalIntent::CancelledQueuedInterrupts);
+        }
         self.session_id = Some(session_id);
-        self.pending_interrupts.clear();
+        // A snapshot racing a queued send is not a receipt, even if an older
+        // prompt has the same text. Preserve its local row, ID and media.
+        let queued: Vec<_> = if self.pending_interrupts.is_empty() {
+            Vec::new()
+        } else {
+            self.transcript.extract_if(.., |e| e.is_queued).collect()
+        };
 
         // Keep trailing optimistic user messages the server has not seen yet,
         // and, while a turn runs, the output streamed live since the last
@@ -1024,12 +1067,7 @@ impl SessionState {
                 }
                 continue;
             }
-            let role = match m.role.as_str() {
-                "user" => Role::User,
-                "assistant" => Role::Assistant,
-                "system" => Role::System,
-                _ => continue,
-            };
+            let Some(role) = history_role(&m.role, &m.content) else { continue };
             if m.content.is_empty() {
                 continue;
             }
@@ -1086,12 +1124,13 @@ impl SessionState {
             }
         }
         self.history_len = transcript.len();
-        for e in &tail {
+        for e in tail.iter().chain(&queued) {
             if let Some(photos) = local_images.remove(&e.id) {
                 self.images.insert(e.id, photos);
             }
         }
         transcript.extend(tail);
+        transcript.extend(queued);
         self.transcript = transcript;
     }
 
@@ -1105,25 +1144,24 @@ impl SessionState {
             .find(|t| t.id == id)
     }
 
-    /// Soft interrupts are injected in the order they were queued.
-    fn resolve_pending_interrupt(&mut self, display_role: Option<&str>) {
-        if !self.pending_interrupts.is_empty() {
-            self.pending_interrupts.remove(0);
-        }
-        if let Some(i) = self.transcript.iter().position(|e| e.is_queued) {
-            let mut e = self.transcript.remove(i);
-            e.is_queued = false;
-            if display_role == Some("system") {
-                e.role = Role::System;
-            }
-            // Injected mid-turn: it belongs before the reply now streaming.
-            self.finish_streaming();
-            self.transcript.push(e);
-        }
+    /// Match by client ID, or FIFO for an ID-less legacy server only.
+    fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) {
+        let Some((n, (index, _))) = self.transcript.iter().enumerate()
+            .filter(|(_, e)| e.is_queued).enumerate().find(|(_, (_, row))| {
+                client_id.is_none_or(|id| self.interrupt_receipts.get(&row.id).is_some_and(|expected| expected == id))
+            }) else { return };
+        let mut e = self.transcript.remove(index);
+        self.interrupt_receipts.remove(&e.id);
+        if n < self.pending_interrupts.len() { self.pending_interrupts.remove(n); }
+        e.is_queued = false;
+        // Injected mid-turn: it belongs before the reply now streaming.
+        self.finish_streaming();
+        self.transcript.push(e);
     }
 
     fn drain_pending_interrupts(&mut self) {
         self.pending_interrupts.clear();
+        self.interrupt_receipts.clear();
         for e in &mut self.transcript {
             e.is_queued = false;
         }
@@ -1291,6 +1329,40 @@ mod tests {
         assert_eq!(entries[0].tool_calls[0].output, "current output");
         assert_eq!(entries[0].tool_calls[0].status, super::ToolStatus::Succeeded);
         assert_eq!(entries[1].text, "Final answer");
+    }
+
+    #[test]
+    fn synced_and_sdk_history_use_the_same_daemon_delivery_semantics() {
+        let report = "Agent QA Worker completed their work.\n\nFinal response:\nAll good";
+        let rows = [
+            ("user", "Please verify", Role::User),
+            ("user", report, Role::System),
+            ("system", "DM from fox: done", Role::System),
+            ("background_task", "worker report", Role::System),
+            ("file_activity", "edit", Role::System),
+            ("swarm", "another update", Role::System),
+            ("user", "Agent fox stopped.", Role::User),
+            ("user", "<system-reminder>model only", Role::System),
+            ("assistant", report, Role::Assistant),
+            ("jarvis_user", "voice", Role::User),
+        ];
+        let synced = synced_transcript_entries(rows.iter().enumerate().map(|(seq, (role, text, _))| {
+            serde_json::from_value(serde_json::json!({
+                "seq":seq, "role":role, "text":"flattened", "display_text":text
+            })).unwrap()
+        }).collect());
+        let messages: Vec<_> = rows.iter().map(|(role, text, _)| hm(role, text)).collect();
+        let (prompts, _, _) = history_tail_indexes(&messages, true);
+        assert!(!prompts.contains(report));
+        assert!(prompts.contains("voice"));
+        let mut state = SessionState::default();
+        state.apply_history(sid(), messages, vec![]);
+        for entries in [&synced, &state.transcript] {
+            assert_eq!(entries.len(), rows.len());
+            for (entry, (_, text, role)) in entries.iter().zip(rows) {
+                assert_eq!((entry.text.as_str(), entry.role), (text, role));
+            }
+        }
     }
 
     #[test]
@@ -1553,6 +1625,20 @@ mod tests {
         s.apply_intent(LocalIntent::UserSentMessage("second".into()));
         ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
         assert_eq!(s.alerts[1].body, "Finished without a text response");
+    }
+
+    #[test]
+    fn notifications_ignore_machine_deliveries_but_stop_at_voice_prompts() {
+        let mut s = SessionState::default();
+        let mut history = vec![hm("user", "first"), hm("assistant", "Current result"),
+            hm("user", "DM from fox: ready"), hm("background_task", "ready")];
+        for expected in ["Current result", "Finished without a text response"] {
+            s.apply_history(sid(), history.clone(), vec![]);
+            s.is_processing = true;
+            ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+            assert_eq!(s.alerts.last().unwrap().body, expected);
+            history.push(hm("jarvis_user", "follow up"));
+        }
     }
 
     #[test]
@@ -1906,22 +1992,55 @@ mod tests {
         assert_eq!(s.session_id.as_deref(), Some("s"));
     }
 
+    fn injected(session: &str, ids: &[&str], role: Option<&str>) -> E {
+        E::SoftInterruptInjected {
+            session_id: session.into(), client_ids: ids.iter().map(|id| (*id).into()).collect(),
+            point: "remote".into(), tools_skipped: None, display_role: role.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn hosted_notices_do_not_consume_voice_or_typed_queue_even_after_history_refresh() {
+        let mut s = SessionState { session_id: Some(sid()), is_processing: true, ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "new".into(), capabilities: vec!["soft_interrupt_ids".into()] });
+        for (id, text) in [(11, "<transcription>\nSpoken\n</transcription>"), (12, "Typed")] {
+            s.apply_intent(LocalIntent::UserQueuedInterrupt(text.into()));
+            s.bind_queued_interrupt(id);
+        }
+        let first = s.transcript[0].id;
+        s.images.insert(first, vec![photo(1)]);
+        for role in ["system", "background_task", "file_activity", "swarm", "future_event"] {
+            ev(&mut s, injected("s", &["ios-11"], Some(role)));
+        }
+        ev(&mut s, injected("other", &["ios-11"], None));
+        ev(&mut s, injected("s", &["ios-99"], None));
+        ev(&mut s, injected("s", &[], None));
+        s.apply_history(sid(), vec![hm("user", "Typed"), hm("assistant", "working")], vec![]);
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: Some(2) });
+        assert_eq!(s.pending_interrupts.len(), 2);
+        assert_eq!(s.transcript.iter().filter(|e| e.is_queued).count(), 2);
+        assert_eq!(s.images_for(first), [photo(1)]);
+        ev(&mut s, injected("s", &["ios-12", "ios-12"], None));
+        assert_eq!(s.pending_interrupts.len(), 1);
+        assert_eq!(user_prompt_text(&s.pending_interrupts[0]), Some("Spoken"));
+        ev(&mut s, injected("s", &["ios-11"], Some("jarvis_user")));
+        assert!(!s.has_pending_interrupts());
+        assert!(s.interrupt_receipts.is_empty());
+        assert_eq!(s.transcript.last().unwrap().id, first);
+        assert!(s.transcript.last().unwrap().is_prompt());
+        assert_eq!(s.images_for(first), [photo(1)]);
+    }
+
     #[test]
     fn queued_interrupt_resolves_on_injection() {
         let mut s = SessionState::default();
         s.apply_intent(LocalIntent::UserQueuedInterrupt("stop".into()));
+        s.bind_queued_interrupt(1);
+        ev(&mut s, injected("s", &[], Some("system")));
         assert!(s.has_pending_interrupts());
-        ev(
-            &mut s,
-            E::SoftInterruptInjected {
-                session_id: sid(),
-                client_ids: vec!["q1".into()],
-                point: "x".into(),
-                tools_skipped: None,
-                display_role: None,
-            },
-        );
+        ev(&mut s, injected("s", &[], None));
         assert!(!s.has_pending_interrupts());
+        assert!(s.interrupt_receipts.is_empty());
         assert!(!s.transcript[0].is_queued);
     }
 

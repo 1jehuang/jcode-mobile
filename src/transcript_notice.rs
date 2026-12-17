@@ -1,5 +1,8 @@
-//! Conservative recognition of reserved machine envelopes, never substring matching.
-use jcode_mobile_core::{Role, TranscriptEntry};
+//! Presentation only. The daemon and SDK own display roles and envelope decoding.
+use jcode_mobile_core::{
+    Role, TranscriptEntry,
+    jcode_sdk::transcript::{self, Delivery},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Notice<'a> {
@@ -32,34 +35,99 @@ pub(crate) fn token_badge(tokens: usize) -> String {
 }
 
 pub(crate) fn for_entry(entry: &TranscriptEntry) -> Option<Notice<'_>> {
-    if entry.role == Role::Assistant {
-        return None;
-    }
-    parse(&entry.text, entry.role == Role::System)
+    (entry.role == Role::System)
+        .then(|| parse(&entry.text, true))
+        .flatten()
 }
 
 pub(crate) fn is_prompt(entry: &TranscriptEntry) -> bool {
-    entry.role == Role::User && for_entry(entry).is_none()
+    entry.is_prompt()
 }
 
+/// Live notices are already typed. Older raw SDK values use the shared
+/// decoder too, never a second mobile set of role/worker heuristics.
 pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
-    // Do not trim the start: quoted/indented examples are ordinary prose.
+    let delivery = transcript::delivery(text);
+    let first = |s: &str| s.lines().next().unwrap_or_default().to_owned();
     let mut detail = text;
-    let mut summary = None;
     let mut initially_expanded = false;
-    if let Some(rest) = text.strip_prefix("\u{200b}\u{200b}") {
-        let (state, rest) = rest.split_once("\u{200b}\u{200b}")?;
-        initially_expanded = match state {
-            "swarm-tldr:collapsed" => false,
-            "swarm-tldr:expanded" => true,
-            _ => return None,
-        };
-        let (tldr, body) = rest.split_once('\n').unwrap_or((rest, ""));
-        summary = Some(tldr);
-        detail = if body.is_empty() { tldr } else { body };
-    }
-    let header = detail.lines().next().unwrap_or("").trim_end_matches('\r');
-    let mut kind = None;
+    let (title, glyph) = match delivery {
+        Some(Delivery::Direct { sender, body } | Delivery::Broadcast { sender, body }) => {
+            (format!("{sender} · {}", first(body)), "✉")
+        }
+        Some(Delivery::Channel {
+            channel,
+            sender,
+            body,
+        }) => (format!("#{channel} · {sender} · {}", first(body)), "✉"),
+        Some(Delivery::Report(report)) => {
+            let status = report.outcome.unwrap_or("done");
+            (
+                format!("{} · {status}", report.sender),
+                if matches!(status, "failed" | "crashed") {
+                    "✗"
+                } else {
+                    "◇"
+                },
+            )
+        }
+        Some(Delivery::Collapsible {
+            expanded,
+            summary,
+            body,
+        }) => {
+            detail = if body.is_empty() { summary } else { body };
+            initially_expanded = expanded;
+            (
+                if summary.is_empty() {
+                    "Agent message".to_owned()
+                } else {
+                    summary.to_owned()
+                },
+                "✉",
+            )
+        }
+        Some(Delivery::Await) => ("Swarm wait finished".into(), "◇"),
+        Some(Delivery::Restored) => ("Session restored after server reload".into(), "↻"),
+        Some(Delivery::Scheduled) => ("Scheduled task".into(), "◌"),
+        Some(Delivery::Background) => task_title(text).unwrap_or_else(|| (first(text), "◌")),
+        Some(Delivery::FileActivity) => {
+            let header = text.lines().next().unwrap_or_default();
+            let path = header
+                .split_once("File activity: ")
+                .map_or(header, |(_, path)| path);
+            let path = path.split('—').next().unwrap_or(path).trim();
+            let file = path.rsplit('/').next().unwrap_or(path);
+            let title = header.split_once(" — intent: ").map_or_else(
+                || file.to_owned(),
+                |(_, intent)| format!("{file} · {intent}"),
+            );
+            (title, "▤")
+        }
+        None if system => {
+            let summary = jcode_mobile_core::jcode_sdk::todo::auto_poke_display_summary(text);
+            let title = summary.map(str::to_owned).unwrap_or_else(|| first(text));
+            (
+                if title.is_empty() {
+                    "Notification".to_owned()
+                } else {
+                    title
+                },
+                "ⓘ",
+            )
+        }
+        None => return None,
+    };
+    Some(Notice {
+        title,
+        detail,
+        glyph,
+        initially_expanded,
+    })
+}
+
+fn task_title(detail: &str) -> Option<(String, &'static str)> {
+    let header = detail.lines().next()?;
     for (prefix, glyph) in [
         ("**Background task progress** `", "◌"),
         ("**Background task stalled** `", "!"),
@@ -96,109 +164,8 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
             } else {
                 glyph
             };
-            kind = Some((headline, glyph));
-            break;
+            return Some((headline, glyph));
         }
     }
-    if kind.is_none() {
-        for prefix in ["DM from ", "Cross-swarm DM from ", "broadcast from "] {
-            if let Some(rest) = header.strip_prefix(prefix)
-                && let Some((sender, body)) = rest.split_once(": ")
-                && !sender.trim().is_empty()
-                && (prefix == "Cross-swarm DM from " || !sender.contains(char::is_whitespace))
-            {
-                kind = Some((format!("{sender} · {body}"), "✉"));
-                break;
-            }
-        }
-    }
-    if kind.is_none()
-        && let Some(rest) = header.strip_prefix('#')
-        && let Some((head, body)) = rest.split_once(": ")
-        && let Some((channel, sender)) = head.split_once(" from ")
-        && !channel.is_empty()
-        && !channel.contains(char::is_whitespace)
-        && !sender.is_empty()
-        && !sender.contains(char::is_whitespace)
-    {
-        kind = Some((format!("#{channel} · {sender} · {body}"), "✉"));
-    }
-    if kind.is_none() && header == "🐝 **Swarm await finished**" {
-        kind = Some(("Swarm await finished".into(), "◇"));
-    }
-    if kind.is_none()
-        && (header.starts_with("⚠ File activity: ") || header.starts_with("⚠️ File activity: "))
-    {
-        let path = header
-            .split_once("File activity: ")
-            .map(|(_, rest)| rest)
-            .unwrap_or(header);
-        let path = path.split(['\n', '—']).next().unwrap_or(path).trim();
-        let file = path.rsplit('/').next().unwrap_or(path);
-        let intent = header.split_once(" — intent: ").map(|(_, intent)| intent);
-        let title = match intent {
-            Some(intent) => format!("{file} · {intent}"),
-            None => file.to_string(),
-        };
-        kind = Some((title, "▤"));
-    }
-    if kind.is_none()
-        && header.starts_with("Agent ")
-        && [
-            " finished their work and is ready for more.",
-            " finished with status failed.",
-            " stopped.",
-            " crashed while working.",
-            " completed their work.",
-        ]
-        .iter()
-        .any(|suffix| header.ends_with(suffix))
-        && detail.contains("\n\nLane plan:\n")
-        && detail.contains("\n\nFinal response:\n")
-    {
-        let rest = header.strip_prefix("Agent ").unwrap_or(header);
-        let name = rest.split_whitespace().next().unwrap_or("agent");
-        let status = if header.ends_with(" finished with status failed.")
-            || header.ends_with(" crashed while working.")
-        {
-            "failed"
-        } else if header.ends_with(" stopped.") {
-            "stopped"
-        } else {
-            "done"
-        };
-        kind = Some((
-            format!("{name} · {status}"),
-            if status == "failed" { "✗" } else { "◇" },
-        ));
-    }
-    if kind.is_none() && summary.is_some() {
-        kind = Some(("Agent message".into(), "✉"));
-    }
-    if kind.is_none()
-        && header.starts_with(
-            "[auto] Your session was interrupted by a server reload while a tool was running.",
-        )
-    {
-        kind = Some(("Session restored after server reload".into(), "↻"));
-    }
-    if kind.is_none() && system {
-        kind = Some((
-            if header.is_empty() {
-                "Notification".into()
-            } else {
-                header.to_string()
-            },
-            "ⓘ",
-        ));
-    }
-    let (title, glyph) = kind?;
-    Some(Notice {
-        title: summary
-            .filter(|s| !s.is_empty())
-            .map_or(title, str::to_string),
-        detail,
-        glyph,
-        initially_expanded,
-    })
+    None
 }

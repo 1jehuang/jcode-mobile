@@ -124,18 +124,15 @@ fn pinned_prompt_ignores_queued_notices_and_auto_continuations(cx: &mut TestAppC
         app.session.phase = ConnectionPhase::Connected;
         let mut queued = entry(5, Role::User, "Not sent yet");
         queued.is_queued = true;
-        app.session.transcript = vec![
-            entry(1, Role::User, "Investigate the failing test"),
-            entry(2, Role::User, "DM from fox: ready"),
-            entry(3, Role::User, "[Scheduled task]\ncheck later"),
-            entry(
-                4,
-                Role::User,
-                jcode_mobile_core::jcode_sdk::todo::build_auto_poke_message(1),
-            ),
-            queued,
-            long_answer(6),
-        ];
+        let auto = jcode_mobile_core::jcode_sdk::todo::build_auto_poke_message(1);
+        let messages = serde_json::from_value(serde_json::json!([
+            {"seq":1,"role":"jarvis_user","text":"Investigate the failing test"},
+            {"seq":2,"role":"user","text":"DM from fox: ready"},
+            {"seq":3,"role":"user","text":"[Scheduled task]\ncheck later"},
+            {"seq":4,"role":"user","text":auto}
+        ])).unwrap();
+        app.session.apply_synced_messages(messages);
+        app.session.transcript.extend([queued, long_answer(6)]);
         cx.notify();
     });
     draw_measured(&view, cx);
