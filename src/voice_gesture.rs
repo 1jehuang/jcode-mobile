@@ -3,8 +3,6 @@
 
 pub const START: f32 = 32.0;
 pub const STOP: f32 = 16.0;
-pub const LOCK: f32 = 96.0;
-pub const LOCK_REST: f32 = 64.0;
 pub const MAX_PULL: f32 = 160.0;
 const MAX_RAW: f32 = MAX_PULL * 1024.0;
 // Exact critical damping reaches visual rest in about 400 ms.
@@ -18,7 +16,6 @@ const VELOCITY_EPSILON: f32 = 0.5;
 pub enum Action {
     Start,
     Finish,
-    Lock,
     Cancel,
 }
 
@@ -28,7 +25,6 @@ pub enum State {
     Idle,
     Pulling,
     Recording,
-    Locked,
     /// Capture startup failed. Ignore travel until release so the rest of the
     /// drag cannot become a second recording.
     Finished,
@@ -70,6 +66,11 @@ impl VoiceGesture {
     /// Track a bounded, filtered visible velocity when a sensible event interval
     /// is supplied. Invalid deltas never acquire finger ownership.
     pub fn feed_timed(&mut self, dy: f32, ended: bool, dt: f32) -> Vec<Action> {
+        // A stationary lift (including a repeated end) must not grab the
+        // settling reveal and start another recording from its displacement.
+        if ended && dy == 0.0 {
+            return self.release();
+        }
         let mut actions = Vec::new();
         if self.state != State::Finished && dy.is_finite() {
             if !self.held {
@@ -111,38 +112,21 @@ impl VoiceGesture {
         actions
     }
 
-    /// Lock only on release at LOCK or deeper. Already-locked capture survives
-    /// future grabs. Repeated release emits no duplicate actions
-    /// and does not overwrite a caller's subsequent rest target.
+    /// Lifting finishes the current segment at any depth. A reverse-to-stop
+    /// already finished it, and a repeated release must not reset the spring.
     pub fn release(&mut self) -> Vec<Action> {
         if !self.held && self.state != State::Finished {
             return Vec::new();
         }
-        let action = if self.state == State::Recording {
-            if self.pull >= LOCK {
-                self.state = State::Locked;
-                Some(Action::Lock)
-            } else {
-                Some(Action::Finish)
-            }
-        } else {
-            None
-        };
-        self.held = false;
-        self.raw = 0.0;
-        if self.state == State::Locked {
-            self.target = LOCK_REST;
-        } else {
-            self.state = State::Idle;
-            self.target = 0.0;
-        }
+        let action = (self.state == State::Recording).then_some(Action::Finish);
+        self.dismiss();
         action.into_iter().collect()
     }
 
     /// Cancel capture, never transcribe/send. Unlike dismiss this reports the
     /// capture cancellation, but both preserve visual position and momentum.
     pub fn cancel(&mut self) -> Option<Action> {
-        let recording = matches!(self.state, State::Recording | State::Locked);
+        let recording = self.state == State::Recording;
         self.dismiss();
         recording.then_some(Action::Cancel)
     }
@@ -240,41 +224,29 @@ mod tests {
 
     #[test]
     fn unchanged_thresholds_without_position_jumps() {
-        assert_eq!((START, STOP, LOCK), (32.0, 16.0, 96.0));
+        assert_eq!((START, STOP), (32.0, 16.0));
         let mut g = VoiceGesture::default();
         assert!(g.feed(-39.99, false).is_empty());
         assert_eq!(g.feed(-0.01, false), vec![Action::Start]);
         assert_close(g.pull, START);
         assert!(g.feed(-200.0, false).is_empty());
         assert_eq!(g.state, State::Recording);
-        assert_close(g.pull, LOCK);
+        assert_close(g.pull, 96.0);
         assert!(g.held());
         assert!(!g.tick(1.0));
-        assert_close(g.pull, LOCK);
+        assert_close(g.pull, 96.0);
     }
 
     #[test]
-    fn released_lock_stays_sticky_and_tracks_future_grabs() {
+    fn repeated_lift_does_not_rearm_from_a_settling_reveal() {
         let mut g = VoiceGesture::default();
         assert_eq!(g.feed(-240.0, false), vec![Action::Start]);
-        assert_eq!(g.state, State::Recording);
-        assert_eq!(g.release(), vec![Action::Lock]);
-        assert!(g.feed(0.0, false).is_empty());
-        for delta in [-100.0, 200.0, 500.0, -20.0] {
-            let expected = rubber((g.raw - delta).clamp(0.0, MAX_RAW));
-            assert!(g.feed(delta, false).is_empty());
-            assert_eq!(g.pull, expected);
-            assert!(!g.tick(0.016));
-            assert_eq!(g.pull, expected);
-            assert_eq!(g.state, State::Locked);
-        }
-        let before = g.pull;
-        assert!(g.release().is_empty());
-        assert_eq!(g.pull, before);
-        assert!(!g.held());
-        assert_eq!(g.target, LOCK_REST);
+        assert_eq!(g.feed(0.0, true), vec![Action::Finish]);
         g.rest_at(50.0);
+        assert!(g.feed(0.0, true).is_empty());
         assert!(g.release().is_empty());
+        assert_eq!(g.state, State::Idle);
+        assert!(!g.held());
         assert_eq!(g.target, 50.0);
     }
 
@@ -283,7 +255,7 @@ mod tests {
         let mut g = VoiceGesture::default();
         for _ in 0..4 {
             assert_eq!(g.feed(-1000.0, false), vec![Action::Start]);
-            assert!(g.pull > LOCK);
+            assert!(g.pull > 100.0);
             assert_eq!(g.state, State::Recording);
             assert_eq!(g.feed(1000.0, false), vec![Action::Finish]);
             assert_eq!(g.state, State::Pulling);
@@ -310,21 +282,21 @@ mod tests {
         }
         g.raw = inverse(START);
         assert_eq!(g.feed(0.0, false), vec![Action::Start]);
-        // Releasing mid-segment still finishes, and a deep release still locks.
+        // Releasing mid-segment finishes at either depth.
         assert_eq!(g.release(), vec![Action::Finish]);
         // A regrab starts from the visible pull, so reverse past it fully.
         assert_eq!(g.feed(-1000.0, false), vec![Action::Start]);
         assert_eq!(g.feed(2000.0, false), vec![Action::Finish]);
         assert_eq!(g.feed(-1000.0, false), vec![Action::Start]);
-        assert_eq!(g.release(), vec![Action::Lock]);
+        assert_eq!(g.release(), vec![Action::Finish]);
     }
 
     #[test]
-    fn deep_crossing_then_release_below_lock_finishes() {
+    fn deep_pull_then_release_between_stop_and_start_finishes() {
         let mut g = VoiceGesture::default();
         assert_eq!(g.feed(-1000.0, false), vec![Action::Start]);
-        assert!(g.feed(900.0, false).is_empty());
-        assert!((STOP..LOCK).contains(&g.pull));
+        assert!(g.feed(970.0, false).is_empty());
+        assert!((STOP..START).contains(&g.pull));
         assert_eq!(g.state, State::Recording);
         assert_eq!(g.release(), vec![Action::Finish]);
         assert_eq!(g.state, State::Idle);
@@ -332,34 +304,17 @@ mod tests {
     }
 
     #[test]
-    fn release_lock_boundary_and_shallow_release() {
-        for (pull, expected) in [
-            (LOCK, Action::Lock),
-            (LOCK - 0.001, Action::Finish),
-            (START, Action::Finish),
-        ] {
+    fn lift_finishes_once_from_start_through_maximum_travel() {
+        for raw in [40.0, 80.0, 239.99, 240.0, 240.01, 1000.0, f32::MAX] {
             let mut g = VoiceGesture::default();
-            assert_eq!(g.feed(-inverse(pull), false), vec![Action::Start]);
+            assert_eq!(g.feed(-raw, false), vec![Action::Start]);
             assert_eq!(g.state, State::Recording);
             let before = g.pull;
-            assert_eq!(g.release(), vec![expected]);
+            assert_eq!(g.release(), vec![Action::Finish]);
             assert_eq!(g.pull, before);
-            assert_eq!(
-                g.state,
-                if expected == Action::Lock {
-                    State::Locked
-                } else {
-                    State::Idle
-                }
-            );
-            assert_eq!(
-                g.target,
-                if expected == Action::Lock {
-                    LOCK_REST
-                } else {
-                    0.0
-                }
-            );
+            assert_eq!(g.state, State::Idle);
+            assert!(!g.held());
+            assert_eq!(g.target, 0.0);
             assert!(g.release().is_empty());
         }
     }
@@ -382,7 +337,7 @@ mod tests {
             for _ in 0..frames {
                 let old = g.pull;
                 g.tick(1.0 / hz as f32);
-                assert!((LOCK_REST..=old).contains(&g.pull));
+                assert!((0.0..=old).contains(&g.pull));
             }
             g
         }
@@ -394,8 +349,8 @@ mod tests {
                 assert!((reference.velocity - actual.velocity).abs() < 0.01);
             }
         }
-        assert!(sample(60, 18).pull > LOCK_REST);
-        assert_eq!(sample(60, 30).pull, LOCK_REST);
+        assert!(sample(60, 18).pull > 0.0);
+        assert_eq!(sample(60, 30).pull, 0.0);
     }
 
     #[test]
@@ -429,7 +384,7 @@ mod tests {
         let before = (g.pull, g.velocity);
         g.rest_at(20.0);
         assert_eq!((g.pull, g.velocity), before);
-        assert_eq!(g.state, State::Locked);
+        assert_eq!(g.state, State::Idle);
         assert!(!g.held());
         g.abort();
         assert_eq!((g.pull, g.velocity), before);
@@ -473,6 +428,7 @@ mod tests {
             assert!(!g.held());
             assert_eq!(g.raw, 0.0);
             assert_eq!(g.cancel(), None);
+            assert!(g.feed(0.0, true).is_empty());
             g.dismiss();
             assert_eq!((g.pull, g.velocity), before);
             for _ in 0..60 {
@@ -501,11 +457,11 @@ mod tests {
             assert_eq!(g.pull, before);
         }
         g.tick(f32::MAX);
-        assert!(g.pull > LOCK_REST && g.pull < before);
+        assert!(g.pull > 0.0 && g.pull < before);
         for _ in 0..60 {
             g.tick(1.0 / 60.0);
         }
-        assert_eq!(g.pull, LOCK_REST);
+        assert_eq!(g.pull, 0.0);
         g.pull = f32::NAN;
         g.tick(0.016);
         assert!(g.pull.is_finite());
@@ -516,12 +472,12 @@ mod tests {
         let mut g = VoiceGesture::default();
         g.feed(-240.0, false);
         g.snap_to_target();
-        assert_eq!(g.pull, LOCK);
+        assert_eq!(g.pull, 96.0);
         assert!(g.held());
         g.release();
         g.snap_to_target();
-        assert_eq!(g.pull, LOCK_REST);
-        assert_eq!(g.state, State::Locked);
+        assert_eq!(g.pull, 0.0);
+        assert_eq!(g.state, State::Idle);
         g.abort();
         g.snap_to_target();
         assert_eq!(g.pull, 0.0);

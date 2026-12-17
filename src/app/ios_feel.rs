@@ -146,10 +146,6 @@ impl MobileApp {
                     haptics::play(Haptic::Light);
                     self.start_overscroll_voice(cx);
                 }
-                VoiceAction::Lock => {
-                    haptics::play(Haptic::Medium);
-                    self.lock_overscroll_voice(cx);
-                }
                 VoiceAction::Finish => {
                     haptics::play(Haptic::Light);
                     self.finish_overscroll_voice(cx);
@@ -227,7 +223,8 @@ impl MobileApp {
     }
 
     /// Capture only the deliberate overscroll, not ordinary scrolling or the
-    /// post-release fling. Explicit touch phases never use an idle timeout.
+    /// post-release fling. GPUI ends a touch pan here before any momentum,
+    /// not in TouchDragEvent. Explicit touch phases never use an idle timeout.
     fn feel_voice_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) -> bool {
         if event.touch_phase == TouchPhase::Started {
             self.feel.voice_pan_start = Some(event.position);
@@ -317,7 +314,7 @@ impl MobileApp {
             pushed: self.screen == Screen::Settings,
             sheet_open: self.model_picker && chat,
             at_top: at_top && !self.dir_picker && !drawer && !map,
-            // Voice has its own held/locked lifecycle, separate from reconnect.
+            // Voice has its own press-and-release lifecycle, separate from reconnect.
             dictate: false,
             menus: chat
                 && !drawer
@@ -526,6 +523,12 @@ impl MobileApp {
             .into_any_element()
     }
 
+    fn can_stop_overscroll_voice(&self) -> bool {
+        self.voice.auto_send
+            && !self.voice.stop_requested
+            && (self.voice.starting || self.voice.recording.is_some())
+    }
+
     /// Reveal the mic beyond the entire chat surface, including the input line.
     /// Translate instead of resizing so scroll layout and anchoring stay stable.
     pub(super) fn feel_voice_surface(
@@ -542,13 +545,11 @@ impl MobileApp {
             || (self.voice.auto_send && (self.voice.busy || self.voice.recording.is_some()));
         let phase = if self.voice.has_error() {
             Phase::Error
-        } else if self.voice.locked {
-            Phase::Locked
-        } else if self.voice.starting {
+        } else if self.voice.auto_send && self.voice.starting {
             Phase::Preparing
-        } else if self.voice.busy {
+        } else if self.voice.auto_send && self.voice.busy {
             Phase::Transcribing
-        } else if self.voice.recording.is_some() {
+        } else if self.voice.auto_send && self.voice.recording.is_some() {
             Phase::Recording
         } else if self.voice.sending() && !self.feel.voice_gesture.held() {
             Phase::Transcribing
@@ -570,23 +571,28 @@ impl MobileApp {
             self.voice.levels(),
         );
         let indicator =
-            if self.voice.auto_send && (self.voice.starting || self.voice.recording.is_some()) {
+            if self.can_stop_overscroll_voice() {
                 div()
                     .id("stop-dictation")
                     .debug_selector(|| "stop-dictation".into())
                     .role(gpui::Role::Button)
                     .aria_label(format!(
-                        "{}. Tap microphone to stop recording and send",
+                        "{}. Release or tap microphone to stop and send",
                         phase.label()
                     ))
                     .w(px(voice_visual::LIVE_WIDTH))
                     .h_full()
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
+                        // The finger may already have lifted since the last draw.
+                        if !this.can_stop_overscroll_voice() {
+                            return;
+                        }
                         this.feel.voice_gesture.dismiss();
                         this.feel.voice_frame_at = Some(Instant::now());
                         this.feel.voice_wheel_at = None;
                         this.feel.voice_pan_ended = true;
+                        this.feel.voice_pan_start = None;
                         this.finish_overscroll_voice(cx);
                     }))
                     .child(indicator)
@@ -653,11 +659,6 @@ impl MobileApp {
     fn step_voice_motion(&mut self, dt: f32, reduce_motion: bool) -> bool {
         let rest = if self.feel.voice_gesture.held() {
             0.
-        } else if self.voice.auto_send
-            && self.voice.locked
-            && (self.voice.starting || self.voice.recording.is_some())
-        {
-            crate::voice_gesture::LOCK_REST
         } else if (self.voice.auto_send && self.voice.busy) || self.voice.sending() {
             crate::voice_visual::PROCESSING_REST
         } else {

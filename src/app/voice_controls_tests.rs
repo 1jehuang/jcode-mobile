@@ -14,22 +14,14 @@ fn wheel(dy: f32, touch_phase: TouchPhase) -> ScrollWheelEvent {
     }
 }
 
-fn seed_startup(app: &mut MobileApp, locked: bool) {
+fn seed_startup(app: &mut MobileApp, distance: f32) {
     app.screen = Screen::Chat;
-    let actions = app
-        .feel
-        .voice_gesture
-        .feed(if locked { -240. } else { -80. }, false);
-    assert_eq!(actions.first(), Some(&VoiceAction::Start));
-    assert_eq!(actions, vec![VoiceAction::Start], "held pulls must not lock or emit a lock haptic action");
-    if locked {
-        assert_eq!(app.feel.voice_gesture.release(), vec![VoiceAction::Lock]);
-    }
+    assert_eq!(app.feel.voice_gesture.feed(-distance, false), vec![VoiceAction::Start]);
+    app.feel.voice_pan_ended = false;
     app.feel.voice_wheel_at = Some(Instant::now());
     app.voice.starting = true;
     app.voice.busy = true;
     app.voice.auto_send = true;
-    app.voice.locked = locked;
 }
 
 #[gpui::test]
@@ -156,7 +148,7 @@ fn voice_phases_reuse_controls_without_resizing_chat(cx: &mut TestAppContext) {
     let send = cx.debug_bounds("send").expect("existing composer send button");
     let transcript = view.read_with(cx, |app, _| app.feel.g.transcript.unwrap());
 
-    for phase in ["pulling", "preparing", "locked preparing", "transcribing", "cancelled"] {
+    for phase in ["pulling", "preparing", "released preparing", "transcribing", "cancelled"] {
         view.update(cx, |app, cx| {
             match phase {
                 "pulling" => {
@@ -165,20 +157,18 @@ fn voice_phases_reuse_controls_without_resizing_chat(cx: &mut TestAppContext) {
                 }
                 "preparing" => {
                     app.feel.voice_gesture.reset();
-                    seed_startup(app, false);
+                    seed_startup(app, 400.);
+                    app.feel.voice_phased = true;
                 }
-                "locked preparing" => {
-                    app.feel.voice_gesture.reset();
-                    seed_startup(app, true);
-                    app.feel.voice_wheel_at = None;
+                "released preparing" => {
+                    assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
+                    assert!(app.voice.stop_requested);
                 }
                 "transcribing" => {
-                    app.feel.voice_gesture.reset();
-                    app.feel.voice_wheel_at = None;
                     app.voice.starting = false;
                     app.voice.busy = true;
                     app.voice.auto_send = true;
-                    app.voice.locked = false;
+                    app.voice.stop_requested = false;
                 }
                 "cancelled" => {} // Click the rendered replacement send control below.
                 _ => unreachable!(),
@@ -190,7 +180,7 @@ fn voice_phases_reuse_controls_without_resizing_chat(cx: &mut TestAppContext) {
             cx.simulate_click(cancel.center(), Modifiers::default());
         }
         // Recorded transcript bounds lag layout by a frame. Check settled sizes,
-        // not absolute y: the pull and lock reveal intentionally move the chat.
+        // not absolute y: the pull and processing reveal intentionally move the chat.
         for _ in 0..3 {
             cx.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
         }
@@ -205,13 +195,13 @@ fn voice_phases_reuse_controls_without_resizing_chat(cx: &mut TestAppContext) {
             assert!(app.session.transcript.is_empty());
             assert_eq!(app.composer.read(cx).text(), "Keep this draft");
             if phase == "cancelled" {
-                assert!(!app.voice.starting && !app.voice.busy && !app.voice.auto_send && !app.voice.locked);
+                assert!(!app.voice.starting && !app.voice.busy && !app.voice.auto_send && !app.voice.stop_requested);
                 assert!(app.voice.status().is_none());
                 assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
                 assert!(app.feel.voice_wheel_at.is_none());
             }
         });
-        if matches!(phase, "preparing" | "locked preparing" | "transcribing") {
+        if matches!(phase, "preparing" | "released preparing" | "transcribing") {
             let cancel = cx.debug_bounds("cancel-dictation").expect("reuse send button for cancellation");
             assert_eq!(cancel.size, send.size, "{phase}: cancel replaces existing round send control");
             assert!(cancel.left() >= current.left() && cancel.right() <= current.right());
@@ -221,31 +211,35 @@ fn voice_phases_reuse_controls_without_resizing_chat(cx: &mut TestAppContext) {
             assert!(cx.debug_bounds("cancel-dictation").is_none());
             assert_eq!(cx.debug_bounds("send").unwrap().size, send.size);
         }
-        if phase == "locked preparing" {
-            let stop = cx.debug_bounds("stop-dictation").expect("locked MIC reveal is the stop control");
+        if phase == "preparing" {
+            let stop = cx.debug_bounds("stop-dictation").expect("active mic offers manual stop");
             assert!(stop.top() >= current.bottom() - px(1.), "stop belongs below composer, not in a new composer row");
             assert!(cx.debug_bounds("voice-overscroll-mic").is_some());
+        } else {
+            assert!(cx.debug_bounds("stop-dictation").is_none(), "{phase}: no redundant stop");
         }
     }
 }
 
 #[gpui::test]
-fn locked_voice_has_a_rendered_stop_and_send_control(cx: &mut TestAppContext) {
+fn active_voice_has_a_rendered_stop_and_send_control(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
     cx.simulate_resize(gpui::size(px(390.), px(844.)));
     view.update(cx, |app, cx| {
-        seed_startup(app, true);
-        app.feel.voice_wheel_at = None;
+        seed_startup(app, 400.);
+        app.feel.voice_phased = true;
         app.composer.update(cx, |input, cx| input.set_text("Keep this draft", cx));
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let stop = cx.debug_bounds("stop-dictation").expect("locked recording needs a stop control");
+    let stop = cx.debug_bounds("stop-dictation").expect("active capture offers manual stop");
     cx.simulate_click(stop.center(), Modifiers::default());
-    view.read_with(cx, |app, cx| {
+    view.update(cx, |app, cx| {
         assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
-        assert!(!app.voice.locked);
+        assert!(app.feel.voice_pan_ended && app.feel.voice_wheel_at.is_none());
+        assert!(!app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
+        assert!(app.voice.stop_requested);
         assert!(app.voice.starting && app.voice.auto_send);
         assert!(app.voice.status().unwrap().contains("Finishing microphone startup"));
         assert_eq!(app.composer.read(cx).text(), "Keep this draft");
@@ -257,6 +251,13 @@ fn locked_voice_has_a_rendered_stop_and_send_control(cx: &mut TestAppContext) {
 #[gpui::test]
 fn native_touch_pan_enters_voice_and_release_finishes_mocked_capture(cx: &mut TestAppContext) {
     cx.update(init);
+    for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+        native_voice_pan(cx, terminal);
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "linux"))]
+fn native_voice_pan(cx: &mut TestAppContext, terminal: TouchPhase) {
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
     cx.simulate_resize(gpui::size(px(390.), px(844.)));
     // Recorded gesture bounds lag layout by one frame after resizing.
@@ -288,15 +289,27 @@ fn native_touch_pan_enters_voice_and_release_finishes_mocked_capture(cx: &mut Te
         // The real touchscreen pan has acquired voice routing below the start
         // threshold. Seed capture now, so tests never access real audio/network.
         app.offline = true;
-        seed_startup(app, false);
+        seed_startup(app, 80.);
     });
-    dispatch(cx, TouchPhase::Ended, moved);
+    let deep = at - point(px(0.), px(400.));
+    dispatch(cx, TouchPhase::Moved, deep);
+    view.read_with(cx, |app, _| {
+        assert!(app.feel.voice_gesture.pull > 100.);
+        assert!(!app.voice.stop_requested);
+    });
+    dispatch(cx, terminal, deep);
     view.read_with(cx, |app, _| {
         assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
         assert!(app.feel.voice_pan_ended && app.feel.voice_wheel_at.is_none());
-        assert!(app.voice.status().unwrap().contains("Finishing microphone startup"));
+        if terminal == TouchPhase::Ended {
+            assert!(app.voice.stop_requested && app.voice.starting && app.voice.auto_send);
+        } else {
+            assert!(!app.voice.stop_requested && !app.voice.starting && !app.voice.auto_send);
+            assert!(app.voice.status().is_none());
+        }
         assert!(app.session.transcript.is_empty());
     });
+    assert!(cx.debug_bounds("stop-dictation").is_none());
 }
 
 #[gpui::test]
@@ -313,7 +326,7 @@ fn reverse_during_startup_then_pull_again_keeps_the_same_capture(cx: &mut TestAp
         )
     });
     view.update(cx, |app, cx| {
-        seed_startup(app, false);
+        seed_startup(app, 80.);
         app.composer
             .update(cx, |input, cx| input.set_text("Unrelated draft", cx));
         assert!(app.feel_voice_wheel(&wheel(80., TouchPhase::Moved), cx));
@@ -331,7 +344,7 @@ fn reverse_during_startup_then_pull_again_keeps_the_same_capture(cx: &mut TestAp
         assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
         assert!(app.feel.voice_wheel_at.is_none() && app.feel.voice_pan_ended);
         assert!(!app.feel_voice_wheel(&wheel(-240., TouchPhase::Moved), cx));
-        assert!(!app.voice.locked);
+        assert!(app.voice.stop_requested);
         assert!(app.session.transcript.is_empty());
         assert_eq!(app.composer.read(cx).text(), "Unrelated draft");
     });
@@ -356,19 +369,26 @@ fn one_held_finger_sends_each_pulled_message_in_order(cx: &mut TestAppContext) {
             app.voice.recording = Some(Recording::test_delayed(delay, Ok(text)));
             app.voice.auto_send = true;
             assert_eq!(app.feel.voice_gesture.feed(-400., false), vec![VoiceAction::Start]);
-            assert!(app.feel.voice_gesture.pull > crate::voice_gesture::LOCK);
-            let actions = app.feel.voice_gesture.feed(400., false);
-            assert_eq!(actions, vec![VoiceAction::Finish]);
-            app.apply_voice_gesture(actions, cx);
+            assert!(app.feel.voice_gesture.pull > 100.);
+            // Reverse for the first two messages, lift directly for the last.
+            if i < 2 {
+                assert!(app.feel_voice_wheel(&wheel(400., TouchPhase::Moved), cx));
+                assert!(app.feel.voice_gesture.held());
+                assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Pulling);
+            } else {
+                assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
+                assert!(!app.feel.voice_gesture.held());
+                assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
+                assert!(app.feel.voice_wheel_at.is_none() && app.feel.voice_pan_ended);
+            }
             assert!(app.voice.recording.is_none(), "segment {i} must leave the mic free");
             assert!(!app.voice.busy && !app.voice.auto_send);
-            assert!(app.feel.voice_gesture.held());
-            assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Pulling);
             assert!(app.voice.sending());
         }
         assert!(app.voice.status().unwrap().contains("sending voice message"));
-        let actions = app.feel.voice_gesture.release();
-        assert!(actions.is_empty());
+        assert!(!app.feel_voice_wheel(&wheel(-240., TouchPhase::Moved), cx));
+        assert!(!app.feel_voice_wheel(&wheel(-80., TouchPhase::Ended), cx));
+        assert!(app.feel.voice_gesture.release().is_empty());
     });
     cx.run_until_parked();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -402,7 +422,15 @@ fn cancel_discards_every_queued_voice_message(cx: &mut TestAppContext) {
             app.apply_voice_gesture(actions, cx);
         }
         assert!(app.voice.sending());
-        app.cancel_voice_animated(cx);
+        // A cancelled deep pull discards both the current recording and the
+        // queued segments. A subsequent lift must not revive them.
+        app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok("three".into())));
+        app.voice.auto_send = true;
+        app.feel.voice_wheel_at = Some(Instant::now());
+        assert_eq!(app.feel.voice_gesture.feed(-400., false), vec![VoiceAction::Start]);
+        assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Cancelled), cx));
+        assert!(app.voice.recording.is_none() && !app.voice.auto_send);
+        assert!(!app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
         assert!(!app.voice.sending());
     });
     std::thread::sleep(Duration::from_millis(80));
@@ -442,27 +470,28 @@ fn failed_queued_segment_keeps_its_live_preview_for_review(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn deep_pull_release_uses_current_position_not_the_maximum_pull(cx: &mut TestAppContext) {
+fn voice_release_finishes_at_every_depth(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
-    // Both paths cross LOCK while held. End-event travel determines whether
-    // release locks or finishes, including reversing below LOCK in that event.
-    for (release_delta, locks) in [(0., true), (300., false)] {
+    // Include a final upward delta, a stationary deep lift and reversals on
+    // the terminal event, including a reversal all the way through STOP.
+    for (distance, release_delta) in [
+        (40., 0.), (80., -420.), (240., 0.), (500., 0.),
+        (500., 260.), (500., 470.), (500., 500.),
+    ] {
         view.update(cx, |app, cx| {
             app.cancel_voice(cx);
-            app.feel.voice_pan_ended = false;
-            seed_startup(app, false);
-            assert!(app.feel_voice_wheel(&wheel(-420., TouchPhase::Moved), cx));
+            seed_startup(app, distance);
             assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Recording);
-            assert!(!app.voice.locked && !app.voice.stop_requested);
+            assert!(!app.voice.stop_requested);
             assert!(app.feel_voice_wheel(&wheel(release_delta, TouchPhase::Ended), cx));
-            assert_eq!(app.voice.locked, locks);
-            assert_eq!(app.voice.stop_requested, !locks);
-            assert_eq!(app.feel.voice_gesture.state,
-                if locks { VoiceGestureState::Locked } else { VoiceGestureState::Idle });
+            assert!(app.voice.stop_requested);
+            assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
             assert!(!app.feel.voice_gesture.held());
             assert!(app.feel.voice_wheel_at.is_none() && app.feel.voice_pan_ended);
             assert!(app.voice.starting && app.voice.busy && app.voice.auto_send);
+            assert!(!app.can_stop_overscroll_voice());
+            assert!(!app.feel_voice_wheel(&wheel(release_delta, TouchPhase::Ended), cx));
             assert!(app.feel.voice_gesture.release().is_empty());
             assert!(app.offline && app.voice.recording.is_none());
             assert!(app.session.transcript.is_empty());
@@ -484,10 +513,10 @@ fn cancelled_startup_discards_capture_without_transcript(cx: &mut TestAppContext
         )
     });
     view.update(cx, |app, cx| {
-        seed_startup(app, false);
+        seed_startup(app, 400.);
         assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Cancelled), cx));
         assert!(
-            !app.voice.busy && !app.voice.starting && !app.voice.auto_send && !app.voice.locked
+            !app.voice.busy && !app.voice.starting && !app.voice.auto_send && !app.voice.stop_requested
         );
         assert!(app.voice.recording.is_none());
         assert!(app.voice.status().is_none());
@@ -495,41 +524,29 @@ fn cancelled_startup_discards_capture_without_transcript(cx: &mut TestAppContext
         assert!(app.feel.voice_wheel_at.is_none());
         assert!(app.feel.voice_pan_ended);
         assert!(!app.feel_voice_wheel(&wheel(-240., TouchPhase::Moved), cx));
+        assert!(!app.feel_voice_wheel(&wheel(-240., TouchPhase::Ended), cx));
         assert!(app.session.transcript.is_empty());
         assert!(app.composer.read(cx).text().is_empty());
     });
 }
 
 #[gpui::test]
-fn locked_release_keeps_capture_but_releases_wheel_ownership(cx: &mut TestAppContext) {
+fn unrelated_voice_wheel_end_does_not_stop_tap_dictation(cx: &mut TestAppContext) {
+    use crate::voice_stream::Recording;
     cx.update(init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        MobileApp::new_offline(
-            SafeArea {
-                top: 20.,
-                bottom: 0.,
-            },
-            window,
-            cx,
-        )
-    });
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
     view.update(cx, |app, cx| {
-        seed_startup(app, false);
-        assert!(app.feel_voice_wheel(&wheel(-320., TouchPhase::Moved), cx));
-        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Recording);
-        assert!(app.feel.voice_gesture.held());
-        assert!(!app.voice.locked && !app.voice.stop_requested);
-        assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
-        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Locked);
-        assert!(app.voice.locked && app.voice.starting && app.voice.busy);
-        assert!(app.voice.status().unwrap().contains("Preparing microphone"));
-        assert!(app.feel.voice_wheel_at.is_none());
-        assert!(app.feel.voice_pan_ended);
-        assert!(!app.feel_voice_wheel(&wheel(-80., TouchPhase::Moved), cx));
-        assert!(!app.feel_voice_wheel(&wheel(80., TouchPhase::Started), cx));
-        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Locked);
+        app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok("draft".into())));
+        assert!(!app.voice.auto_send && !app.can_stop_overscroll_voice());
+        for phase in [TouchPhase::Ended, TouchPhase::Cancelled] {
+            assert!(!app.feel_voice_wheel(&wheel(-400., phase), cx));
+            assert!(app.voice.recording.is_some());
+            assert!(!app.voice.sending() && !app.voice.stop_requested);
+        }
+        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
         assert!(app.feel.voice_wheel_at.is_none());
         assert!(app.session.transcript.is_empty());
+        app.cancel_voice(cx);
     });
 }
 
@@ -547,13 +564,13 @@ fn explicitly_phased_held_voice_does_not_idle_timeout(cx: &mut TestAppContext) {
         )
     });
     view.update(cx, |app, cx| {
-        seed_startup(app, false);
+        seed_startup(app, 80.);
         assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Started), cx));
         assert!(app.feel.voice_phased);
         assert!(!app.feel.voice_pan_ended);
         assert!(app.feel_voice_wheel(&wheel(-320., TouchPhase::Moved), cx));
-        assert!(app.feel.voice_gesture.pull >= crate::voice_gesture::LOCK);
-        assert!(!app.voice.locked && !app.voice.stop_requested);
+        assert!(app.feel.voice_gesture.pull > 100.);
+        assert!(!app.voice.stop_requested);
         app.feel.voice_wheel_at = Some(Instant::now() - Duration::from_secs(2));
     });
     // Render invokes feel_wrap's actual wheel fallback, not a synthetic timer.
@@ -565,24 +582,14 @@ fn explicitly_phased_held_voice_does_not_idle_timeout(cx: &mut TestAppContext) {
         assert!(app.voice.status().unwrap().contains("Preparing microphone"));
         assert!(app.session.transcript.is_empty());
         assert!(app.feel.voice_gesture.held());
-        assert!(!app.voice.locked && !app.voice.stop_requested,
-            "a stationary deep trackpad hold must not finish or lock");
+        assert!(!app.voice.stop_requested, "a stationary deep hold must not finish");
     });
     view.update(cx, |app, cx| {
-        // The same finger gesture can reverse after a speaking pause.
-        assert!(app.feel_voice_wheel(&wheel(400., TouchPhase::Moved), cx));
-        assert!(app.voice.stop_requested && !app.voice.locked);
-        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Pulling);
+        // No extra movement is needed after the pause.
         assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
-        assert!(app.feel.voice_wheel_at.is_none());
-        app.cancel_voice_animated(cx);
-        seed_startup(app, false);
-        assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Started), cx));
-        assert!(app.feel_voice_wheel(&wheel(-320., TouchPhase::Moved), cx));
-        assert!(!app.voice.locked);
-        assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
-        assert!(app.voice.locked && !app.voice.stop_requested);
-        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Locked);
+        assert!(app.voice.stop_requested);
+        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
+        assert!(app.feel.voice_wheel_at.is_none() && app.feel.voice_pan_ended);
     });
 }
 
@@ -593,7 +600,7 @@ fn navigation_discards_pending_quick_transcription_after_release(cx: &mut TestAp
         MobileApp::new_offline(SafeArea { top: 20., bottom: 0. }, window, cx)
     });
     view.update(cx, |app, cx| {
-        seed_startup(app, false);
+        seed_startup(app, 80.);
         assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
         assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
         assert!(app.voice.auto_send && app.voice.busy);

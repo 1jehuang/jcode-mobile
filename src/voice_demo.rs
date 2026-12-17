@@ -17,7 +17,7 @@ struct VoiceDemo {
     raw: f32,
     cycle: i32,
     phase: Phase,
-    /// A reverse-to-stop sent this cycle's message while the finger stays down.
+    /// The recognizer finished this cycle's message by reversal or release.
     sent: bool,
 }
 
@@ -77,7 +77,7 @@ impl VoiceDemo {
     fn step(&mut self, elapsed: f32, dt: f32) {
         let cycle = (elapsed / 9.) as i32;
         let local = elapsed % 9.;
-        let locking = cycle % 2 == 1;
+        let deep_pull = cycle % 2 == 1;
         if cycle != self.cycle {
             self.gesture.reset();
             self.raw = 0.;
@@ -90,47 +90,38 @@ impl VoiceDemo {
             0.
         } else if local < 2.2 {
             ((local - 0.7) / 1.5 * 52.).min(52.)
-        } else if locking && local < 3.5 {
+        } else if deep_pull && local < 3.5 {
             52. + (local - 2.2) / 1.3 * 48.
-        } else if !locking && local < 4.8 {
+        } else if deep_pull {
+            100.
+        } else if local < 4.8 {
             52.
-        } else if !locking && local < 5.8 {
+        } else if local < 5.8 {
             52. * (5.8 - local)
         } else {
             0.
         };
-        if local < if locking { 3.5 } else { 5.8 } {
+        let release_at = if deep_pull { 6.3 } else { 5.8 };
+        let actions = if local < release_at {
             let raw = visible / (1. - visible / 160.);
             let actions = self.gesture.feed(self.raw - raw, false);
-            self.sent |= actions.contains(&crate::voice_gesture::Action::Finish);
             self.raw = raw;
-        } else if locking && local < 6.3 {
-            self.gesture.release();
-        } else if locking {
-            // The mic itself stops capture in the real UI without resetting travel.
-            self.gesture.dismiss();
+            actions
         } else {
-            self.gesture.release();
-        }
-        let sending = local >= if locking { 6.3 } else { 5.55 };
-        self.phase = if sending && local < 8.1 {
+            self.gesture.release()
+        };
+        self.sent |= actions.contains(&crate::voice_gesture::Action::Finish);
+        self.phase = if self.sent && local < 8.1 {
             Phase::Transcribing
-        } else if sending {
-            Phase::Pulling
         } else {
             match self.gesture.state {
-                State::Locked => Phase::Locked,
                 State::Recording if local < 2.05 => Phase::Preparing,
                 State::Recording => Phase::Recording,
-                State::Finished => Phase::Transcribing,
-                State::Pulling if self.sent => Phase::Transcribing,
+                State::Finished => Phase::Error,
                 State::Idle | State::Pulling => Phase::Pulling,
             }
         };
-        let rest = if self.gesture.held() { 0. }
-            else if self.phase == Phase::Locked { crate::voice_gesture::LOCK_REST }
-            else if self.phase == Phase::Transcribing { voice_visual::PROCESSING_REST }
-            else { 0. };
+        let rest = if self.phase == Phase::Transcribing { voice_visual::PROCESSING_REST } else { 0. };
         self.gesture.rest_at(rest);
         self.gesture.tick(dt);
     }
@@ -144,7 +135,7 @@ impl Render for VoiceDemo {
             window.request_animation_frame();
         }
         let t = Theme::pure_black();
-        let locked_cycle = self.cycle % 2 == 1;
+        let deep_pull = self.cycle % 2 == 1;
         div().size_full().flex().flex_col().bg(t.background)
             .font_family(theme::FONT).text_color(t.text)
             .child(div().pt(px(52.)).px(px(24.)).pb(px(22.)).border_b_1().border_color(t.border)
@@ -153,13 +144,13 @@ impl Render for VoiceDemo {
                     .child("Interaction preview • simulated audio")))
             .child(div().flex_1().min_h_0().flex().flex_col().justify_end().px(px(24.)).pb(px(26.))
                 .child(div().text_size(px(10.)).text_color(t.text_muted)
-                    .child(if locked_cycle { "02 / HANDS-FREE CAPTURE" } else { "01 / SHORT PULL TO TALK" }))
+                    .child(if deep_pull { "02 / RELEASE TO SEND" } else { "01 / SHORT PULL TO TALK" }))
                 .child(div().mt(px(16.)).text_size(px(22.)).text_color(t.text_strong)
-                    .child(if locked_cycle { "Pull farther.\nKeep your flow." } else { "A little pull.\nA whole thought." }))
+                    .child(if deep_pull { "Hold to speak.\nLet go to send." } else { "A little pull.\nA whole thought." }))
                 .child(div().mt(px(20.)).p(px(14.)).rounded_lg().bg(t.surface)
-                    .text_size(px(12.)).child(if locked_cycle {
-                        "Release while deeply pulled to lock. Move back down before releasing to finish instead."
-                    } else { "Pull past START to speak. Reverse to STOP or release to send." }))
+                    .text_size(px(12.)).child(if deep_pull {
+                        "Once recording starts, lift your finger to send, no matter how far you pulled."
+                    } else { "Move back down to send without lifting. Pull up again to record another message." }))
                 .child(div().mt(px(16.)).text_size(px(10.)).text_color(t.text_muted)
                     .child("Rhythmic activity preview, not measured audio.\nNo microphone access. No network requests."))
                 .child(div().mt(px(20.)).text_size(px(11.)).text_color(t.ok)
@@ -227,6 +218,7 @@ mod tests {
     fn same(actual: &VoiceDemo, expected: &VoiceDemo) {
         assert_eq!(actual.cycle, expected.cycle);
         assert_eq!(actual.phase, expected.phase);
+        assert_eq!(actual.sent, expected.sent);
         assert_eq!(actual.gesture.state, expected.gesture.state);
         assert!((actual.gesture.pull - expected.gesture.pull).abs() < 0.001);
         assert!((actual.raw - expected.raw).abs() < 0.001);
@@ -246,11 +238,12 @@ mod tests {
     }
 
     #[test]
-    fn voice_demo_suspend_reconstructs_current_cycle_not_stale_lock() {
+    fn voice_demo_suspend_reconstructs_current_cycle() {
         for elapsed in [18., 19.7, 23.6, 27., 30.45, 33.2, 35.5, 262_144.] {
             let mut resumed = VoiceDemo::new();
             resumed.advance(12.5);
-            assert_eq!(resumed.gesture.state, State::Locked);
+            assert_eq!(resumed.gesture.state, State::Recording);
+            assert!(resumed.gesture.held());
             assert!(resumed.advance(elapsed) <= 1080);
             let mut fresh = VoiceDemo::new();
             fresh.advance(elapsed % 18.);
@@ -293,8 +286,8 @@ mod tests {
             (9., State::Idle, Phase::Pulling),
             (12.38, State::Recording, Phase::Recording),
             (12.40, State::Recording, Phase::Recording),
-            (12.50, State::Locked, Phase::Locked),
-            (15.29, State::Locked, Phase::Locked),
+            (12.50, State::Recording, Phase::Recording),
+            (15.29, State::Recording, Phase::Recording),
             (15.31, State::Idle, Phase::Transcribing),
             (17.1, State::Idle, Phase::Pulling),
             (18., State::Idle, Phase::Pulling),
@@ -314,7 +307,7 @@ mod tests {
             (5.549, Phase::Transcribing),
             (5.55, Phase::Transcribing),
             (8.1, Phase::Pulling),
-            (15.299, Phase::Locked),
+            (15.299, Phase::Recording),
             (15.3, Phase::Transcribing),
             (17.1, Phase::Pulling),
         ] {

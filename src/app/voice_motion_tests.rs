@@ -2,7 +2,8 @@
 //! No test starts capture, dispatches audio actions, or contacts a server.
 use super::*;
 use crate::app::init;
-use crate::voice_gesture::{Action as VoiceAction, LOCK_REST, State as VoiceGestureState};
+use crate::voice_gesture::{Action as VoiceAction, State as VoiceGestureState};
+use crate::voice_visual::PROCESSING_REST;
 use gpui::TestAppContext;
 use gpui::{Modifiers, ScrollDelta, point};
 use crate::app::{Role, TranscriptEntry};
@@ -187,7 +188,7 @@ fn released_voice_processing_completion_and_cancel_are_continuous(cx: &mut TestA
             app.voice.auto_send = true;
             app.step_voice_motion(1. / 60., false);
             close(app.feel.voice_gesture.pull, held); // Retarget primes, never jumps.
-            settle(app, crate::voice_visual::PROCESSING_REST);
+            settle(app, PROCESSING_REST);
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -218,47 +219,35 @@ fn reduced_motion_tracks_held_finger_then_snaps_released_rest(cx: &mut TestAppCo
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
     view.update(cx, |app, _| {
-        app.voice.starting = true;
-        app.voice.busy = true;
-        app.voice.auto_send = true;
-        app.feel.voice_gesture.feed(-120., false);
-        let first = app.feel.voice_gesture.pull;
-        assert!(!app.step_voice_motion(1. / 60., true));
-        close(app.feel.voice_gesture.pull, first);
-        app.feel.voice_gesture.feed(-40., false);
-        let second = app.feel.voice_gesture.pull;
-        assert!(second > first);
-        assert!(!app.step_voice_motion(1. / 60., true));
-        close(app.feel.voice_gesture.pull, second);
-        app.feel.voice_gesture.release();
-        assert!(!app.step_voice_motion(1. / 60., true));
-        close(app.feel.voice_gesture.pull, crate::voice_visual::PROCESSING_REST);
-        app.voice.starting = false;
-        app.voice.busy = false;
-        app.voice.auto_send = false;
-        assert!(!app.step_voice_motion(1. / 60., true));
-        close(app.feel.voice_gesture.pull, 0.);
-        assert!(!app.step_voice_motion(1. / 60., true));
-        // A released lock has a different rest from pending transcription.
-        app.feel.voice_gesture.feed(-400., false);
-        app.voice.starting = true;
-        app.voice.busy = true;
-        app.voice.auto_send = true;
-        app.voice.locked = false;
-        let locked_pull = app.feel.voice_gesture.pull;
-        assert!(!app.step_voice_motion(1. / 60., true));
-        close(app.feel.voice_gesture.pull, locked_pull);
-        assert_eq!(app.feel.voice_gesture.release(), vec![VoiceAction::Lock]);
-        app.voice.locked = true;
-        assert!(!app.step_voice_motion(1. / 60., true));
-        close(app.feel.voice_gesture.pull, LOCK_REST);
-        assert!(!app.step_voice_motion(1. / 60., true));
+        for distance in [120., 400.] {
+            app.voice.starting = true;
+            app.voice.busy = true;
+            app.voice.auto_send = true;
+            app.feel.voice_gesture.feed(-distance, false);
+            let first = app.feel.voice_gesture.pull;
+            assert!(!app.step_voice_motion(1. / 60., true));
+            close(app.feel.voice_gesture.pull, first);
+            app.feel.voice_gesture.feed(-40., false);
+            let second = app.feel.voice_gesture.pull;
+            assert!(second > first);
+            assert!(!app.step_voice_motion(1. / 60., true));
+            close(app.feel.voice_gesture.pull, second);
+            assert_eq!(app.feel.voice_gesture.release(), vec![VoiceAction::Finish]);
+            assert!(!app.step_voice_motion(1. / 60., true));
+            close(app.feel.voice_gesture.pull, PROCESSING_REST);
+            app.voice.starting = false;
+            app.voice.busy = false;
+            app.voice.auto_send = false;
+            assert!(!app.step_voice_motion(1. / 60., true));
+            close(app.feel.voice_gesture.pull, 0.);
+            assert!(!app.step_voice_motion(1. / 60., true));
+        }
         assert!(app.offline && app.voice.recording.is_none());
     });
 }
 
 #[gpui::test]
-fn held_lock_renders_beyond_old_cap_then_settles_with_mic_inside_reveal(cx: &mut TestAppContext) {
+fn deep_voice_pull_settles_with_mic_inside_processing_reveal(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
     cx.simulate_resize(gpui::size(px(390.), px(844.)));
@@ -274,7 +263,6 @@ fn held_lock_renders_beyond_old_cap_then_settles_with_mic_inside_reveal(cx: &mut
         app.voice.starting = true;
         app.voice.busy = true;
         app.voice.auto_send = true;
-        app.voice.locked = false;
         assert!(!app.step_voice_motion(1. / 60., false));
         cx.notify();
     });
@@ -285,22 +273,22 @@ fn held_lock_renders_beyond_old_cap_then_settles_with_mic_inside_reveal(cx: &mut
     assert_eq!(cx.debug_bounds("chat-composer").unwrap().size, baseline_size);
     view.update(cx, |app, cx| {
         let before = app.feel.voice_gesture.pull;
-        assert!(!app.voice.locked);
-        assert_eq!(app.feel.voice_gesture.release(), vec![VoiceAction::Lock]);
-        app.voice.locked = true;
-        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Locked);
+        assert_eq!(app.feel.voice_gesture.release(), vec![VoiceAction::Finish]);
+        app.voice.stop_requested = true;
+        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
         close(app.feel.voice_gesture.pull, before);
-        settle(app, LOCK_REST);
+        settle(app, PROCESSING_REST);
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let reveal = cx.debug_bounds("voice-control").unwrap();
     let mic = cx.debug_bounds("voice-overscroll-mic").unwrap();
-    assert!((f32::from(reveal.size.height) - LOCK_REST).abs() <= 1.);
+    assert!((f32::from(reveal.size.height) - PROCESSING_REST).abs() <= 1.);
+    assert!(cx.debug_bounds("stop-dictation").is_none());
     assert!(mic.top() >= reveal.top() && mic.bottom() <= reveal.bottom());
     assert!(mic.left() >= reveal.left() && mic.right() <= reveal.right());
     assert_eq!(cx.debug_bounds("chat-composer").unwrap().size, baseline_size);
     view.update(cx, |app, _| {
-        assert!(!app.step_voice_motion(1. / 60., false), "locked rest must not redraw forever");
+        assert!(!app.step_voice_motion(1. / 60., false), "processing rest must not redraw forever");
     });
 }

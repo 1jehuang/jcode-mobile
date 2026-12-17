@@ -11,7 +11,6 @@ pub enum Phase {
     Pulling,
     Preparing,
     Recording,
-    Locked,
     Transcribing,
     Error,
 }
@@ -22,7 +21,6 @@ impl Phase {
             Self::Pulling => "Pull to speak",
             Self::Preparing => "Preparing microphone",
             Self::Recording => "Listening",
-            Self::Locked => "Listening · locked",
             Self::Transcribing => "Transcribing",
             Self::Error => "Microphone unavailable",
         }
@@ -31,8 +29,7 @@ impl Phase {
         match self {
             Self::Pulling => "Pull to start recording",
             Self::Preparing => "Waiting for microphone, not recording",
-            Self::Recording => "Move back down to finish, or release while deeply pulled to lock",
-            Self::Locked => "Tap microphone to stop and send, or use cancel in the input line to discard",
+            Self::Recording => "Release to send. Move back down to finish without lifting, or cancel in the input line to discard",
             Self::Transcribing => "Turning your voice into text",
             Self::Error => "Check microphone access and try again",
         }
@@ -40,7 +37,7 @@ impl Phase {
 }
 
 pub fn reveal_height(pull: f32, _phase: Phase) -> f32 {
-    // Presentation never adds a floor or clips lock travel. The recognizer owns
+    // Presentation never adds a floor or clips deep pulls. The recognizer owns
     // held travel and the spring, including the compact processing rest.
     if pull.is_finite() { pull.clamp(0., HEIGHT) } else { 0. }
 }
@@ -83,7 +80,7 @@ pub fn render_live(pull: f32, phase: Phase, _elapsed: f32, reduce_motion: bool, 
     let height = reveal_height(pull, phase);
     let ink = match phase {
         Phase::Error => t.error,
-        Phase::Recording | Phase::Locked => t.ok,
+        Phase::Recording => t.ok,
         _ => t.accent,
     };
     // A drawn microphone rather than a font glyph keeps the icon consistent on iOS/Linux.
@@ -160,10 +157,10 @@ mod tests {
         assert!(Phase::Preparing.instruction().contains("not recording"));
     }
     #[test]
-    fn locked_explains_explicit_stop() {
-        assert!(Phase::Locked.instruction().contains("Tap microphone to stop and send"));
+    fn recording_explains_release_to_send() {
+        assert!(Phase::Recording.instruction().contains("Release to send"));
         assert!(Phase::Recording.instruction().contains("Move back down to finish"));
-        assert!(Phase::Recording.instruction().contains("release while deeply pulled to lock"));
+        assert!(Phase::Recording.instruction().contains("cancel"));
     }
     #[test]
     fn mic_reveal_tracks_pull_and_is_bounded() {
@@ -180,7 +177,7 @@ mod tests {
     }
     #[test]
     fn async_phase_changes_never_move_the_reveal() {
-        for phase in [Phase::Pulling, Phase::Preparing, Phase::Recording, Phase::Locked, Phase::Transcribing, Phase::Error] {
+        for phase in [Phase::Pulling, Phase::Preparing, Phase::Recording, Phase::Transcribing, Phase::Error] {
             for pull in [0., 8., 16., 32., 44., 64., 96., 120., HEIGHT] {
                 assert_eq!(reveal_height(pull, phase), pull);
             }

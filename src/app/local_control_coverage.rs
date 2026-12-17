@@ -17,13 +17,13 @@ fn cancel_dictation_touch_clears_synthetic_busy_start_and_recovers(cx: &mut Test
                 .update(cx, |input, cx| input.set_text(DRAFT, cx));
             cx.notify();
         });
-        for starting in [true, false, true] {
+        for (starting, stop_requested) in [(true, false), (false, false), (true, true)] {
             view.update(cx, |app, cx| {
                 // No Recording, pending task, or native capture object exists.
                 assert!(app.voice.recording.is_none());
                 app.voice.busy = true;
                 app.voice.starting = starting;
-                app.voice.locked = true;
+                app.voice.stop_requested = stop_requested;
                 app.voice.auto_send = true;
                 app.voice.began = Some(std::time::Instant::now());
                 cx.notify();
@@ -37,7 +37,7 @@ fn cancel_dictation_touch_clears_synthetic_busy_start_and_recovers(cx: &mut Test
                 assert!(
                     !app.voice.busy
                         && !app.voice.starting
-                        && !app.voice.locked
+                        && !app.voice.stop_requested
                         && !app.voice.auto_send
                 );
                 assert!(app.voice.recording.is_none() && app.voice.began.is_none());
