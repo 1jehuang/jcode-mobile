@@ -209,6 +209,8 @@ Third output line".into(),
                 app.active_tab = second;
                 app.tab_order.push(second);
                 app.composer.update(cx, |input, cx| input.set_text("Current draft", cx));
+                // A held touch must not time out between test frames on a busy host.
+                app.swipe.touch_phase(gpui::TouchPhase::Started);
                 assert!(app.swipe.feed(100., 0., std::time::Instant::now()));
                 cx.notify();
             });

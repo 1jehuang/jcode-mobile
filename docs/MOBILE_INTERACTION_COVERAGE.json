@@ -46,7 +46,14 @@
             "src/app/pinned_prompt_tests.rs::pinned_prompt_ignores_queued_notices_and_auto_continuations",
             "src/app/panel_preview.rs::tests::pinned_prompt_stays_with_its_parked_chat"
           ],
-          "note": "Checks synthetic user-role messages, queued turns and a parked tab's independent prompt and scroll position."
+          "note": "Checks SDK-classified system notices, queued turns and an independent pin and scroll position on a parked tab."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_history_tests.rs::pinned_prompt_outside_the_window_loads_the_real_user_row"
+          ],
+          "note": "Tap the earlier hint, load two loopback history pages, reveal the original text and jump back with the draft intact."
         }
       ]
     },
@@ -321,11 +328,34 @@
     },
     {
       "owner": "src/app.rs::impl:MobileApp::render_regular_entry",
-      "renderer": true, "handler": false, "events": {}, "controls": {},
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:dynamic:block": 1
+      },
       "coverage_scope": "partial",
       "coverage": [
-        {"kind": "state_model_mocked", "tests": ["src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview", "src/app/synced_render_tests.rs::synced_structured_tool_tap_keeps_follow_and_shows_token_count"], "note": "Ordinary prompt, assistant, image and shared tool rendering remains the unchanged fallback when no reserved machine envelope is recognized."},
-        {"kind": "gap", "tests": [], "note": "Arbitrary provider content and exhaustive physical-device rendering are not proven by these fixtures."}
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview",
+            "src/app/synced_render_tests.rs::synced_structured_tool_tap_keeps_follow_and_shows_token_count"
+          ],
+          "note": "Ordinary prompt, assistant, image and shared tool rendering remains the unchanged fallback when no reserved machine envelope is recognized."
+        },
+        {
+          "kind": "gap",
+          "tests": [],
+          "note": "Arbitrary provider content and exhaustive physical-device rendering are not proven by these fixtures."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
+          ],
+          "note": "The offline composer test sends twice, checks that the follow-up alone is queued and redraws the transcript. Native speech and remote delivery are not exercised."
+        }
       ]
     },
     {
@@ -356,7 +386,7 @@
         {"kind": "gap", "tests": [], "note": "Native horizontal touch interaction and physical iPhone code readability need separate acceptance."}
       ]
     },
-{
+    {
   "renderer": true,
   "handler": false,
   "events": {},
@@ -380,7 +410,7 @@
     }
   ]
 },
-{
+    {
   "renderer": false,
   "handler": false,
   "events": {
@@ -397,7 +427,7 @@
     }
   ]
 },
-{
+    {
   "renderer": false,
   "handler": true,
   "events": {},
@@ -419,7 +449,7 @@
     }
   ]
 },
-{
+    {
   "renderer": true,
   "handler": false,
   "events": {},
@@ -439,7 +469,7 @@
     }
   ]
 },
-{
+    {
       "renderer": true,
       "handler": false,
       "events": {
@@ -477,7 +507,7 @@
         }
       ]
     },
-{
+    {
   "renderer": true,
   "handler": false,
   "events": {},
@@ -492,7 +522,7 @@
     }
   ]
 },
-{
+    {
   "renderer": false,
   "handler": true,
   "events": {},
@@ -562,9 +592,26 @@
       "renderer": true,
       "handler": false,
       "events": {},
-      "controls": {},
+      "controls": {
+        "debug_selector:literal:todo-completion-count": 1
+      },
       "coverage_scope": "partial",
-      "coverage": [{ "kind": "state_model_mocked", "tests": ["src/app/todo_completion.rs::tests::completed_report_follows_reply_toggles_details_and_reopens"], "note": "A synced snapshot renders after its own answer, before a later prompt. The test checks bounds and placement, not physical display colors." }]
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/todo_completion.rs::tests::completed_report_follows_reply_toggles_details_and_reopens"
+          ],
+          "note": "A synced snapshot renders after its own answer, before a later prompt. The test checks bounds and placement, not physical display colors."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/todo_completion.rs::tests::projected_leftmost_plan_stays_with_its_tab_and_completes"
+          ],
+          "note": "A parked projected board becomes a compact completed count. Tapping the focused summary opens the bounded tail."
+        }
+      ]
     },
     {
       "owner": "src/app.rs::transcript_scrollbar",
@@ -1653,57 +1700,10 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:id": 1
+        "debug_selector:literal:git-more-files": 1,
+        "debug_selector:literal:git-overview": 1,
+        "id:literal:git-more-files": 1
       },
-      "coverage": [
-        {
-          "kind": "state_model_mocked",
-          "note": "git-overview and git-commits section bounds are asserted at three phone widths for populated, expanded, clean, loading and error fixtures, including absence when no snapshot exists.",
-          "tests": [
-            "src/app/git_info_tests.rs::git_card_states_float_below_header_and_keep_composer_visible",
-            "src/app/git_info_tests.rs::git_cards_fit_phone_widths_and_expand_without_touching_the_composer"
-          ]
-        },
-        {
-          "kind": "gap",
-          "note": "Section header typography, count and totals colors and divider pixels are not asserted.",
-          "tests": []
-        }
-      ],
-      "coverage_scope": "partial",
-      "events": {},
-      "handler": false,
-      "owner": "src/app/git_info.rs::git_section",
-      "renderer": true
-    },
-    {
-      "controls": {
-        "debug_selector:dynamic:id": 1,
-        "id:dynamic:id": 1
-      },
-      "coverage": [
-        {
-          "kind": "hit_tested",
-          "note": "git-more-commits and git-more-files are scrolled into the real panel clip and clicked; expansion flags and the unchanged composer draft are asserted. Presence per fold state is asserted across seeded fixtures.",
-          "tests": [
-            "src/app/git_info_tests.rs::git_cards_fit_phone_widths_and_expand_without_touching_the_composer",
-            "src/app/git_info_tests.rs::git_card_states_float_below_header_and_keep_composer_visible"
-          ]
-        },
-        {
-          "kind": "gap",
-          "note": "Collapse-after-expand via Show fewer, large real histories and authenticated SSH results are not independently verified.",
-          "tests": []
-        }
-      ],
-      "coverage_scope": "partial",
-      "events": {"on_click": 1},
-      "handler": false,
-      "owner": "src/app/git_info.rs::impl:MobileApp::git_more_toggle",
-      "renderer": true
-    },
-    {
-      "controls": {},
       "coverage": [
         {
           "kind": "state_model_mocked",
@@ -1717,40 +1717,27 @@
           "kind": "gap",
           "note": "All status/diff-stat visual combinations, deleted-file strikethrough and real repository completion remain unverified.",
           "tests": []
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/git_info_tests.rs::git_cards_fit_phone_widths_and_expand_without_touching_the_composer"
+          ],
+          "note": "Changed files have their own disclosure below recent commits and scroll inside the panel."
         }
       ],
       "coverage_scope": "partial",
-      "events": {},
+      "events": {
+        "on_click": 1
+      },
       "handler": false,
       "owner": "src/app/git_info.rs::impl:MobileApp::render_git_changes",
       "renderer": true
     },
     {
-      "controls": {},
-      "coverage": [
-        {
-          "kind": "state_model_mocked",
-          "note": "The commit timeline renders within the card for seeded and long-subject fixtures at three phone widths; the commits toggle appears past the fold.",
-          "tests": [
-            "src/app/git_info_tests.rs::git_card_states_float_below_header_and_keep_composer_visible",
-            "src/app/git_info_tests.rs::git_cards_fit_phone_widths_and_expand_without_touching_the_composer"
-          ]
-        },
-        {
-          "kind": "gap",
-          "note": "Rail segment and node pixels, unpushed coloring and individual commit truncation have no pixel assertions.",
-          "tests": []
-        }
-      ],
-      "coverage_scope": "partial",
-      "events": {},
-      "handler": false,
-      "owner": "src/app/git_info.rs::impl:MobileApp::render_git_commits",
-      "renderer": true
-    },
-    {
       "controls": {
         "debug_selector:literal:close-git": 1,
+        "debug_selector:literal:git-computer": 1,
         "debug_selector:literal:git-dismiss": 1,
         "debug_selector:literal:git-info-panel": 1,
         "debug_selector:literal:git-overlay": 1,
@@ -1781,6 +1768,13 @@
           "kind": "gap",
           "note": "Entry animation, refresh spinner, reduced-motion variants, shadow and scrim pixels and real SSH refresh completion remain unverified.",
           "tests": []
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/git_info_tests.rs::computer_git_tracks_live_session_and_never_inspects_cloud"
+          ],
+          "note": "The computer panel displays the active session snapshot without starting a Cloud inspection."
         }
       ],
       "coverage_scope": "partial",
@@ -3574,13 +3568,84 @@
       "handler": false,
       "owner": "src/ink_border.rs::render_icon",
       "renderer": true
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/app.rs::impl:MobileApp::pending_card",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
+          ],
+          "note": "The offline composer test sends twice, checks that the follow-up alone is queued and redraws the transcript. Native speech and remote delivery are not exercised."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/app/git_commits.rs::dot",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/git_info_tests.rs::git_session_dots_follow_creation_receipts_not_log_output_or_push_state"
+          ],
+          "note": "Successful matching receipts mark pushed commits but not failed commands or log output. Color perception is not measured."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:literal:git-commits": 1,
+        "debug_selector:literal:git-more-commits": 1,
+        "debug_selector:literal:git-unpushed": 1,
+        "debug_selector:macro:format:literal:git-added-{i}": 1,
+        "debug_selector:macro:format:literal:git-age-{i}": 1,
+        "debug_selector:macro:format:literal:git-commit-{i}": 1,
+        "debug_selector:macro:format:literal:git-session-dot-{i}": 1,
+        "debug_selector:macro:format:literal:git-subject-{i}": 1,
+        "id:literal:git-more-commits": 1,
+        "debug_selector:literal:git-session-count": 1
+      },
+      "owner": "src/app/git_commits.rs::impl:MobileApp::render_git_commits",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/git_info_tests.rs::git_session_dots_follow_creation_receipts_not_log_output_or_push_state"
+          ],
+          "note": "Checks dot placement, adaptive numeric columns and session versus upstream labels with large type. Remote Git is not accessed."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/git_info_tests.rs::git_cards_fit_phone_widths_and_expand_without_touching_the_composer"
+          ],
+          "note": "Tap to expand the five-row fold and scroll to changed files, preserving the composer draft."
+        }
+      ],
+      "coverage_scope": "partial"
     }
   ],
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 287,
-    "event_site_count": 165,
+    "control_site_count": 300,
+    "event_site_count": 166,
     "owner_count": 133
   }
 }

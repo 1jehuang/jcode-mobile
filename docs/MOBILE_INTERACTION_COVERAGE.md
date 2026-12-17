@@ -22,8 +22,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **133 owners, 165 static event-call sites, and
-287 control/helper-family sites**. Of those owners, 112 have named regression
+The reviewed snapshot records **133 owners, 166 static event-call sites, and
+300 control/helper-family sites**. Of those owners, 112 have named regression
 evidence and 21 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -84,6 +84,8 @@ external entry points.
 | Read-only text selection | `selection_is_read_only_copyable_and_done_releases_focus`, `read_only_transcript_can_select_and_copy_but_not_edit` | Native selection handles, iOS copy menu, VoiceOver, and keyboard hardware combinations need device checks. |
 | Rename sheet | `rename_save_cancel_empty_unicode_and_settled_keyboard_viewports`, `rename_submit_commits_once_and_releases_editor_focus`, `rename_transition_discards_selection_menu_and_pending_gesture` | Real keyboard show/hide timing, predictive input and server rename acknowledgment are not exercised. |
 | Git above the editor | `composer_git_row_above_editor_opens_only_git`, `computer_git_tracks_live_session_and_never_inspects_cloud` and `composer_git_summary_discards_previous_directory` cover taps, computer presence and directory changes | Actual SSH/cloud Git inspection is intentionally absent. No fetch, pull command, mutation, or remote service is authorized by these tests. |
+| Commit provenance and changes | `git_session_dots_follow_creation_receipts_not_log_output_or_push_state` checks receipt-only dots and independent session and unpushed counts. `git_cards_fit_phone_widths_and_expand_without_touching_the_composer` scrolls and opens both disclosures. | Seeded snapshots, not live SSH. |
+| Paged pins and projected plans | `pinned_prompt_outside_the_window_loads_the_real_user_row` loads two loopback pages on tap. `projected_leftmost_plan_stays_with_its_tab_and_completes` checks the active window, parked state and completion count. | Synthetic 5,027-task plan. Native screen readers and touch timing remain device checks. |
 | Git refresh and stale results | `mocked_git_results_reject_stale_refresh_account_tab_session_and_directory` uses the real completion seam with fake snapshots/results | Process/network timeout, host authentication, and real repository output are outside these tests. |
 | Git overlay scroll containment | `git_overlay_wheel_at_boundaries_never_scrolls_or_releases_transcript` dispatches wheel phases to panel/header | Device momentum, large remote snapshots, and pointer interaction combinations are not exhaustive. |
 | Voice scene eligibility and navigation | `scene_voice_eligibility_excludes_every_modal_and_transient_state`, `tab_switch_and_signout_cancel_mocked_pending_voice` directly inspect safe state transitions | Eligibility is tested without actually starting a microphone. Recording ownership still needs native capture tests. |

@@ -381,6 +381,8 @@ pub(super) fn key_visible(
     std::mem::discriminant(&entry.role).hash(&mut hash);
     let activity = crate::transcript_notice::for_entry(entry).is_some();
     if entry.role == Role::User && !activity {
+        // Acknowledgement replaces a compact queued card with the full prompt.
+        entry.is_queued.hash(&mut hash);
         // Only ordinary prompts display the badge. Inserting older prompts
         // across a digit boundary must not invalidate assistant prose.
         (if prompt == 0 { 1 } else { prompt.ilog10() + 1 }).hash(&mut hash);
