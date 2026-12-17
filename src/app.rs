@@ -90,6 +90,7 @@ mod streaming_tests;
 #[cfg(test)]
 mod synced_render_tests;
 mod synced_sessions;
+mod tab_motion;
 mod todo_completion;
 mod transcript_layout;
 #[cfg(test)]
@@ -197,12 +198,10 @@ pub struct MobileApp {
     startup_cloud_seeded: bool,
     /// Tab ids in display order (includes `active_tab`).
     tab_order: Vec<u64>,
-    /// Animated tab geometry per id, eased toward the desktop layout.
-    tab_motion: std::collections::HashMap<u64, crate::tabs::TabGeometry>,
-    tab_track_width: f32,
+    /// Stable tab slots share a single reveal and emphasis animation.
+    tab_motion: std::collections::HashMap<u64, crate::tabs::Highlight>,
     tab_strip_scroll: ScrollHandle,
-    tab_strip_anchor: Option<(u64, usize, u32)>,
-    last_frame: std::time::Instant,
+    tab_strip_anchor: Option<crate::tabs::Anchor>,
     transcript_scroll: ScrollHandle,
     todos_expanded: bool,
     expanded_completion: Option<u64>,
@@ -476,10 +475,8 @@ impl MobileApp {
             startup_cloud_seeded: false,
             tab_order: vec![0],
             tab_motion: Default::default(),
-            tab_track_width: 0.0,
             tab_strip_scroll: ScrollHandle::new(),
             tab_strip_anchor: None,
-            last_frame: std::time::Instant::now(),
             transcript_scroll: ScrollHandle::new(),
             todos_expanded: false,
             expanded_completion: None,
@@ -2142,83 +2139,35 @@ impl MobileApp {
     }
 
     /// Fixed menu and add controls flank a horizontally scrollable session strip.
-    fn render_header(&mut self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(
+        &mut self,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         use crate::tabs;
         // Phone width minus side buttons and padding.
         let width = self.content_width();
         let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
         let count = self.tab_order.len();
-        let positioned = self.tab_order.iter().any(|&id| self.laptop_tile(id).is_some());
-        let track = tabs::strip_width(viewport, count, positioned);
+        let slots = tabs::Strip::new(viewport, count);
         let selected = self
             .tab_order
             .iter()
             .position(|id| *id == self.active_tab)
             .unwrap_or(0);
-        let preview = self.swipe.preview(selected > 0, selected + 1 < count);
-        let destination =
-            preview.map(|(direction, progress)| ((selected as i32 + direction) as usize, progress));
-        let morph = destination.filter(|_| !crate::system::reduce_motion());
-        let targets = if let Some((target, progress)) = morph {
-            tabs::swipe_layout(track, count, selected, target, progress)
-        } else {
-            tabs::layout(track, count, selected)
-        };
-        // Reveal a newly selected session, but never fight manual strip scrolling.
-        let anchor = (self.active_tab, count, viewport.to_bits());
-        if self.tab_strip_anchor != Some(anchor) || self.tab_track_width != track {
-            let x = tabs::reveal_offset(viewport, track, &targets, selected);
-            self.tab_strip_scroll.set_offset(gpui::point(px(-x), px(0.)));
-            self.tab_strip_anchor = Some(anchor);
-        }
-        // Ease toward targets; snap on first sight or track change.
-        let now = std::time::Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
-        self.last_frame = now;
-        let snap = self.tab_track_width != track;
-        self.tab_track_width = track;
-        let mut moving = false;
-        let geometry: Vec<tabs::TabGeometry> = self
-            .tab_order
-            .iter()
-            .zip(&targets)
-            .map(|(id, target)| {
-                let g = self.tab_motion.entry(*id).or_insert(*target);
-                if snap || morph.is_some() {
-                    *g = *target;
-                } else {
-                    moving |= tabs::step_toward(g, *target, dt);
-                }
-                *g
-            })
-            .collect();
-        if moving {
-            cx.notify();
-        }
-        let visual_selected = morph
-            .filter(|(_, progress)| *progress >= 0.5)
-            .map(|(target, _)| target)
-            .unwrap_or(selected);
-        let order = tabs::paint_order(count, visual_selected);
+        let frame = self.tab_strip_frame(slots, selected, window, cx);
         let mut strip = div()
             .id("session-tabs")
             .role(gpui::Role::TabList)
             .relative()
             .flex_none()
-            .w(px(track))
+            .w(px(slots.track))
             .h(px(44.));
-        for &pos in &order {
-            let id = self.tab_order[pos];
-            let mut g = geometry[pos];
+        for (pos, &id) in self.tab_order.iter().enumerate() {
             let focused = pos == selected;
-            // Derive the outline from animated geometry so cancellation and
-            // tap-driven switches fade with the size, rather than jumping.
-            let outline_weight = ((g.height - (tabs::TAB_HEIGHT - 2.0)) / 2.0).clamp(0.0, 1.0);
+            let weight = frame.emphasis(pos, self.tab_motion.entry(id).or_default());
             let tile = self.laptop_tile(id);
-            if tile.is_some() {
-                g.height += 10.;
-            }
-            let visible = g.width;
             let s = self.tab_session(id);
             let title: SharedString = s
                 .and_then(|s| s.session_title.clone())
@@ -2227,8 +2176,6 @@ impl MobileApp {
             // Busy tabs show the ink spinner; idle ones show only the title.
             let busy =
                 s.is_some_and(|s| matches!(s.phase, ConnectionPhase::Connected) && s.is_processing);
-            let pad = (visible / 12.).min(6.);
-            // Focused tab lifts slightly off the bar; others sit flush with it.
             let held = self.feel.g.tab_scrub().is_some_and(|(origin, dx)| {
                 if dx.abs() < crate::gestures::SLOP {
                     origin == id
@@ -2238,41 +2185,27 @@ impl MobileApp {
             });
             let bg = if held {
                 t.accent.opacity(0.18)
-            } else if focused {
-                t.raised
             } else {
-                t.background
+                t.background.blend(t.raised.opacity(weight))
             };
-            // Keep inactive labels and outlines visible against the header.
+            let color = t.text_secondary.blend(t.text_strong.opacity(weight));
+            // Workspace information stays in the accessibility description.
+            // Positioned sessions share the same single title row and bounds.
             let content = div()
+                .when(tile.is_some(), |d| d.debug_selector(move || format!("tab-workspace-{id}")))
                 .absolute()
-                .top(px((44. - g.height) / 2.))
-                .h(px(g.height))
                 .left_0()
-                .w(px(visible))
-                .px(px(pad))
+                .right_0()
+                .top(px((44. - tabs::TAB_HEIGHT) / 2.))
+                .h(px(tabs::TAB_HEIGHT))
+                .px(px(6.))
                 .flex()
                 .justify_center()
                 .items_center()
-                .gap(px((visible / 12.).min(6.)))
+                .gap(px(6.))
                 .overflow_hidden()
-                .when(visible > 14. && busy, |d| {
-                    d.child(crate::ink_border::ink_spinner(13., t.text))
-                })
-                .when(visible > 40., |d| {
-                    let color = if focused { t.text_strong } else { t.text_secondary };
-                    let name = label(title.clone(), color, 12.).min_w_0().truncate();
-                    if let Some(tile) = tile {
-                        let color = if focused { t.accent } else { t.text_muted };
-                        d.child(div().flex().flex_col().min_w_0().items_center()
-                            .child(name.max_w_full())
-                            .child(label(tile.caption(), color, 9.)
-                                .debug_selector(move || format!("tab-workspace-{id}"))
-                                .max_w_full().truncate()))
-                    } else {
-                        d.child(name)
-                    }
-                });
+                .when(busy, |d| d.child(crate::ink_border::ink_spinner(13., t.text)))
+                .child(label(title.clone(), color, 12.).min_w_0().truncate());
             strip = strip.child(
                 div()
                     .id(("tab", id))
@@ -2284,9 +2217,9 @@ impl MobileApp {
                     })
                     .aria_selected(focused)
                     .absolute()
-                    .left(px(g.left))
+                    .left(px(slots.left(pos)))
                     .bottom_0()
-                    .w(px(g.width))
+                    .w(px(slots.width))
                     .h(px(44.))
                     .cursor_pointer()
                     // Preserve the compact pill while making the full row a
@@ -2296,17 +2229,17 @@ impl MobileApp {
                             .absolute()
                             .left_0()
                             .right_0()
-                            .top(px((44. - g.height) / 2.))
-                            .h(px(g.height))
+                            .top(px((44. - tabs::TAB_HEIGHT) / 2.))
+                            .h(px(tabs::TAB_HEIGHT))
                             .rounded_full()
                             .bg(bg)
                             .child(
                                 div()
                                     .absolute()
                                     .inset_0()
-                                    .when(!held, |d| d.opacity(0.45 + 0.55 * outline_weight))
+                                    .when(!held, |d| d.opacity(0.45 + 0.55 * weight))
                                     .child(crate::ink_border::ink_frame(
-                                        g.height / 2.,
+                                        tabs::TAB_HEIGHT / 2.,
                                         if held { t.text } else { t.text_muted },
                                     )),
                             ),
@@ -2629,7 +2562,7 @@ impl MobileApp {
             .flex()
             .flex_col()
             .relative()
-            .child(self.render_header(t, cx))
+            .child(self.render_header(t, window, cx))
             .child(panels)
             .when(self.git_info.open, |d| {
                 d.child(self.render_git_panel(t, cx))
