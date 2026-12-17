@@ -1169,11 +1169,12 @@ impl MobileApp {
         self.attach.pending = p.attachments;
         self.composer
             .update(cx, |input, cx| input.restore_draft(p.draft, cx));
-        if lazy {
+        if self.is_local_chat() {
             self.stream_motion.reset();
-            if self.is_local_chat() {
-                self.activate_startup_local(cx);
-            } else if let Some(sid) = self.session.session_id.clone() {
+            self.activate_startup_local(cx);
+        } else if lazy {
+            self.stream_motion.reset();
+            if let Some(sid) = self.session.session_id.clone() {
                 self.start_connection(Some(sid), cx);
             } else {
                 // The deferred Cloud tab restores the normal live catalog on
@@ -2549,6 +2550,8 @@ impl MobileApp {
             self.stream_motion.reset();
             self.stream_identity = Some(identity);
         }
+        self.resume_local_tail_if_following();
+        self.note_local_history_render();
         #[cfg(test)]
         let now = self.stream_test_now.unwrap_or_else(std::time::Instant::now);
         #[cfg(not(test))]
@@ -2580,9 +2583,14 @@ impl MobileApp {
             self.transcript_scroll.scroll_to_bottom();
         }
         let at_bottom = self.follow || max - off < px(56.);
+        let earlier = self.earlier_history_control(t, cx);
+        let has_earlier = earlier.is_some();
         let entries = &self.session.transcript;
         let mut prompt_n = 0;
         let mut rows = transcript_layout::Rows::default();
+        if let Some(control) = earlier {
+            rows.push(control);
+        }
         #[cfg(test)]
         {
             rows.uncoalesced = self.disable_transcript_coalescing;
@@ -2632,7 +2640,8 @@ impl MobileApp {
             suffix += height.unwrap_or(px(0.)) + px(14.);
         }
         prompt_n = 0;
-        let mut top = Some(px(12.));
+        // 44px touch target plus the flex column's 14px row gap.
+        let mut top = Some(px(if has_earlier { 70. } else { 12. }));
         #[cfg(test)]
         {
             self.rendered_transcript_rows = 0;
@@ -2741,9 +2750,11 @@ impl MobileApp {
                 rows.push(account_router_card(&self.session, t).into_any_element());
             }
         }
-        let empty =
-            entries.is_empty() && self.session.notices.is_empty() && !self.session.is_reasoning
-                && !self.session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
+        let empty = !has_earlier
+            && entries.is_empty()
+            && self.session.notices.is_empty()
+            && !self.session.is_reasoning
+            && !self.session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
         if empty && !self.is_local_chat() && !self.home_synced_asked && !cfg!(test) {
             // The home screen lists live sessions on the user's computers.
             self.home_synced_asked = true;
@@ -2755,7 +2766,9 @@ impl MobileApp {
             None
         };
         self.suggestions_shown = recent.is_some();
-        let body = if empty && self.open_resumes && self.open_started.is_some() {
+        let body = if empty
+            && ((self.open_resumes && self.open_started.is_some()) || self.opening_local_history())
+        {
             loading_screen("Opening session…", t, self.started).into_any_element()
         } else if empty {
             // Desktop's fresh session: the question sits just above the composer,
@@ -2877,7 +2890,7 @@ impl MobileApp {
                 .when_some(transcript_scrollbar(viewport, max, off, t), |d, bar| {
                     d.child(bar)
                 })
-                .when(!at_bottom && max > px(0.), |d| {
+                .when((!at_bottom && max > px(0.)) || self.local_tail_waiting(), |d| {
                     d.child(
                         div()
                             .absolute()
