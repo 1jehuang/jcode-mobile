@@ -173,6 +173,7 @@ pub use jcode_sdk::cloud::{
     Account, CloudClient, DEFAULT_API_BASE, DeviceLogin, PushDevice, PushEnvironment,
     push_token_hex,
 };
+pub use crate::execution::is_execution_session;
 
 /// Kept for API stability: the browser sign-in handle.
 pub type DeviceStart = DeviceLogin;
@@ -370,6 +371,7 @@ impl AccountStore {
     pub fn clear(&self) {
         clear_warm_target();
         crate::cloud_direct::clear();
+        crate::execution::clear_device();
         #[cfg(target_os = "ios")]
         keychain::clear();
         #[cfg(target_os = "android")]

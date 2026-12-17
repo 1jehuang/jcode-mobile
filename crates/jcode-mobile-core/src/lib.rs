@@ -14,6 +14,7 @@ pub mod connection;
 pub mod crash;
 pub mod credentials;
 pub mod diagnostics;
+mod execution;
 pub mod gateway;
 pub mod git_info;
 pub mod mobile_sync;
@@ -30,7 +31,7 @@ pub mod voice;
 pub use jcode_sdk;
 
 pub use cloud::{Account, AccountStore};
-pub use connection::{Config, Connection, Endpoint, Request, TransportFactory};
+pub use connection::{Config, Connection, Endpoint, Request, TransportFactory, Workspace};
 pub use credentials::{CredentialStore, FileCredentialStore, ServerCredential};
 pub use gateway::{Gateway, PairPayload, PairResponse, parse_pair_uri};
 pub use jcode_sdk::ApiEvent;

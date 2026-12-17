@@ -44,7 +44,7 @@ struct SavedTarget {
     host_keys: Vec<String>,
 }
 
-fn account_id(account: &Account) -> u64 {
+pub(crate) fn account_id(account: &Account) -> u64 {
     // SipHash with fixed keys: stable, and avoids storing the API key twice.
     let mut h = std::collections::hash_map::DefaultHasher::new();
     account.api_base.hash(&mut h);

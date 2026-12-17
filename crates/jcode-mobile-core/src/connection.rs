@@ -12,7 +12,7 @@ use crate::session::{ConnectionOutput, ConnectionPhase, SessionImage};
 use jcode_sdk::{ApiEvent, ConnectOptions, ErrorKind, JcodeClient, Transport};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "cloud_runtime.rs"]
 mod cloud_runtime;
@@ -44,11 +44,36 @@ pub struct Config {
     pub max_reconnect_attempts: Option<u32>,
     pub base_backoff: Duration,
     pub working_dir: Option<String>,
+    /// Defaults saved before on-demand support belong only to the old machine.
+    pub directory_workspace: Option<Workspace>,
+    /// Only applies when there is no existing session or fork source. Explicit
+    /// machine and directory choices must not move between filesystems.
+    pub workspace: Workspace,
     /// Only the implicit startup connection may pick an existing cloud conversation.
     pub restore_recent_on_startup: bool,
     /// Create an independent fork of this session on the first connection.
     /// Once created, reconnects attach to the fork rather than forking again.
     pub fork_from: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Workspace {
+    Discover,
+    Persistent,
+    Execution,
+}
+
+impl Workspace {
+    pub fn for_session(id: &str) -> Self {
+        if crate::execution::is_execution_session(id) { Self::Execution } else { Self::Persistent }
+    }
+
+    fn resolve(&mut self, account: &crate::Account) -> jcode_sdk::Result<()> {
+        if *self == Self::Discover {
+            *self = if crate::execution::enabled(account)? { Self::Execution } else { Self::Persistent };
+        }
+        Ok(())
+    }
 }
 
 impl Config {
@@ -64,6 +89,8 @@ impl Config {
             max_reconnect_attempts: None,
             base_backoff: Duration::from_secs(1),
             working_dir: None,
+            directory_workspace: None,
+            workspace: Workspace::Discover,
             restore_recent_on_startup: false,
             fork_from: None,
         }
@@ -96,6 +123,8 @@ pub enum Request {
 
 enum Command {
     Send(Request),
+    /// Deliberate user action, unlike a passive foreground probe.
+    Resume,
     /// The app returned to the foreground: prove the link now and retry a
     /// pending reconnect immediately instead of after its backoff.
     Wake,
@@ -157,6 +186,10 @@ impl Connection {
     pub fn wake(&self) {
         crate::timing::event("connection wake", "");
         let _ = self.commands.send(Command::Wake);
+    }
+
+    pub fn resume(&self) {
+        let _ = self.commands.send(Command::Resume);
     }
 
     pub fn stop(&self) {
@@ -230,6 +263,7 @@ impl Inbox {
             match self.rx.try_recv() {
                 Ok(Command::Send(r)) => self.queued.push(r),
                 Ok(Command::Wake) => self.woken = true,
+                Ok(Command::Resume) => self.woken = true,
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => {
                     self.stopped = true;
                     return;
@@ -244,7 +278,7 @@ impl Inbox {
         while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
             match self.rx.recv_timeout(left) {
                 Ok(Command::Send(r)) => self.queued.push(r),
-                Ok(Command::Wake) => {
+                Ok(Command::Wake | Command::Resume) => {
                     self.woken = true;
                     break;
                 }
@@ -257,9 +291,22 @@ impl Inbox {
         }
         !self.stopped
     }
+
+    fn wait_for_user(&mut self) -> bool {
+        self.queued.retain(Request::interactive);
+        while self.queued.is_empty() {
+            match self.rx.recv() {
+                Ok(Command::Send(request)) if request.interactive() => self.queued.push(request),
+                Ok(Command::Resume) => return true,
+                Ok(Command::Stop) | Err(_) => return false,
+                Ok(Command::Wake | Command::Send(_)) => {}
+            }
+        }
+        true
+    }
 }
 
-fn open(config: &Config, inbox: &Mutex<Inbox>, emit: &dyn Fn(ConnectionOutput)) -> jcode_sdk::Result<JcodeClient> {
+fn open(config: &Config, workspace: &mut Workspace, inbox: &Mutex<Inbox>, emit: &dyn Fn(ConnectionOutput)) -> jcode_sdk::Result<(JcodeClient, Option<Instant>)> {
     match &config.endpoint {
         Endpoint::Cloud(account) => {
             let progress =
@@ -269,7 +316,13 @@ fn open(config: &Config, inbox: &Mutex<Inbox>, emit: &dyn Fn(ConnectionOutput)) 
                 i.drain();
                 i.stopped
             };
-            crate::cloud::connect(account, &progress, &cancelled)
+            workspace.resolve(account)?;
+            if *workspace == Workspace::Execution {
+                let (client, renew_at) = crate::execution::connect(account, &progress, &cancelled)?;
+                Ok((client, Some(renew_at)))
+            } else {
+                crate::cloud::connect(account, &progress, &cancelled).map(|client| (client, None))
+            }
         }
         Endpoint::Custom(factory) => {
             let options = ConnectOptions {
@@ -277,7 +330,7 @@ fn open(config: &Config, inbox: &Mutex<Inbox>, emit: &dyn Fn(ConnectionOutput)) 
                 ensure_runtime: false,
                 ..Default::default()
             };
-            JcodeClient::connect_with(factory()?, options)
+            JcodeClient::connect_with(factory()?, options).map(|client| (client, None))
         }
     }
 }
@@ -367,13 +420,17 @@ fn run(
     }
     let phase = |p| emit(ConnectionOutput::Phase(p));
     let mut fork_from = config.fork_from.clone();
+    let mut workspace = fork_from.as_deref().or(target_session.as_deref())
+        .map(Workspace::for_session).unwrap_or(config.workspace);
     let inbox = Mutex::new(Inbox { rx: commands, queued: vec![], stopped: false, woken: false });
     let mut attempt: u32 = 0;
     let mut startup_catalog = None;
     loop {
         let started = std::time::Instant::now();
         phase(if attempt == 0 { ConnectionPhase::Connecting } else { ConnectionPhase::Reconnecting { attempt } });
-        let outcome = open(&config, &inbox, &emit).map_err(classify).and_then(|client| {
+        let mut renewal = None;
+        let outcome = open(&config, &mut workspace, &inbox, &emit).map_err(classify).and_then(|(client, renew_at)| {
+            renewal = renew_at;
             crate::timing::stage("session connect", started.elapsed());
             if let Some(source) = fork_from.as_deref() {
                 // Attach exactly the requested source. Never fall back to a new
@@ -395,7 +452,10 @@ fn run(
                 return Ok((client, session, stream));
             }
             if config.restore_recent_on_startup && target_session.is_none() {
-                let sessions = crate::timing::timed("startup sessions", || client.list_sessions()).map_err(classify)?;
+                let mut sessions = crate::timing::timed("startup sessions", || client.list_sessions()).map_err(classify)?;
+                if caching {
+                    sessions.retain(|s| Workspace::for_session(&s.session_id) == workspace);
+                }
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
                 target_session = crate::startup_sessions::recent(&sessions, now).first().map(|s| s.session_id.clone());
@@ -414,13 +474,21 @@ fn run(
                 client.attach_session(target_session.as_deref().unwrap()).map_err(classify)?
             } else {
                 crate::timing::timed("session attach", || {
-                    attach(&client, target_session.as_deref(), config.working_dir.clone())
+                    let dir = config.working_dir.clone().filter(|_| config.directory_workspace.is_none_or(|owner| owner == workspace));
+                    attach(&client, target_session.as_deref(), dir)
                 })
                 .map_err(classify)?
             };
             Ok((client, session, stream))
         }).and_then(|(client, session, stream)| {
             if matches!(config.endpoint, Endpoint::Cloud(_)) {
+                if Workspace::for_session(&session.session_id) != workspace {
+                    return Err(Failure::Fatal("The session belongs to a different cloud workspace.".into()));
+                }
+                if target_session.as_ref().is_some_and(|id| *id != session.session_id) {
+                    return Err(Failure::Fatal("The workspace attached a different session.".into()));
+                }
+                target_session = Some(session.session_id.clone());
                 // Do not trust a launch flag alone. Old companion binaries or a
                 // restored local route must not run a queued prompt on the VM.
                 startup_progress(caching, StartupStage::ValidateRuntime, &emit);
@@ -444,7 +512,7 @@ fn run(
                 crate::timing::stage("session ready", started.elapsed());
                 let sid = session.session_id.clone();
                 target_session = Some(sid.clone());
-                phase(ConnectionPhase::Connected);
+                if renewal.is_none() { phase(ConnectionPhase::Connected); }
                 attempt = 0;
                 emit(ConnectionOutput::Event(ApiEvent::HelloOk {
                     version: jcode_sdk::api::API_VERSION_MAJOR,
@@ -453,12 +521,25 @@ fn run(
                 }));
                 let busy = session_is_busy(&session.status);
                 emit(ConnectionOutput::Event(ApiEvent::Attached { session }));
+                if renewal.is_some() { phase(ConnectionPhase::Connected); }
                 let catalog_loaded = startup_catalog.is_some();
                 if let Some(sessions) = startup_catalog.take() {
                     emit(ConnectionOutput::StartupSessions(sessions));
                 }
-                if session_loop(&client, &sid, busy, &stream, &inbox, &emit, started, std::mem::take(&mut showed_cached), catalog_loaded) {
-                    break;
+                match session_loop(&client, &sid, busy, &stream, &inbox, &emit, started,
+                    std::mem::take(&mut showed_cached), catalog_loaded, renewal) {
+                    LinkEnd::Stopped => break,
+                    LinkEnd::Sleep => {
+                        // Drop both owners before blocking. Keeping the encrypted
+                        // transport alive also keeps the Fargate task billable.
+                        drop(stream);
+                        drop(client);
+                        phase(ConnectionPhase::Sleeping);
+                        if !inbox.lock().unwrap().wait_for_user() { break; }
+                        continue;
+                    }
+                    LinkEnd::Renew => continue,
+                    LinkEnd::Lost => {}
                 }
                 crate::timing::stage("session lost after", started.elapsed());
                 "Connection lost".into()
@@ -500,7 +581,19 @@ fn run(
     phase(ConnectionPhase::Disconnected);
 }
 
-/// Pump events and requests until the link drops (false) or stop (true).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkEnd { Stopped, Lost, Renew, Sleep }
+
+const EXECUTION_IDLE: Duration = Duration::from_secs(120);
+
+fn execution_boundary(renew: Option<Instant>, busy: bool, idle: Duration) -> Option<LinkEnd> {
+    let deadline = renew?;
+    if busy { return None; }
+    if idle >= EXECUTION_IDLE { return Some(LinkEnd::Sleep); }
+    (Instant::now() >= deadline).then_some(LinkEnd::Renew)
+}
+
+/// Pump events and requests until stop, a link drop or a lease boundary.
 /// Requests run on short-lived threads so a slow reply never stalls the
 /// stream; their outcomes come back over `results`.
 fn session_loop(
@@ -513,7 +606,8 @@ fn session_loop(
     started: std::time::Instant,
     showed_cached: bool,
     catalog_loaded: bool,
-) -> bool {
+    renewal: Option<Instant>,
+) -> LinkEnd {
     let (results, outcomes) = mpsc::channel::<ApiEvent>();
     let (snapshots, initial) = mpsc::channel();
     // Attach already pushes RuntimeInfo (routes are ~700 KB). Requesting it
@@ -563,6 +657,9 @@ fn session_loop(
     let mut resync_at_turn_end = false;
     // Outstanding foreground probe: deadline and its reply channel.
     let mut probe: Option<(std::time::Instant, Receiver<bool>)> = None;
+    let mut busy = attached_busy;
+    // Include time spent suspended on phones whose monotonic clock pauses.
+    let mut last_action = std::time::SystemTime::now();
     inbox.lock().unwrap().woken = false;
     loop {
         while let Ok(event) = initial.try_recv() {
@@ -591,7 +688,10 @@ fn session_loop(
             let mut i = inbox.lock().unwrap();
             i.drain();
             if i.stopped {
-                return true;
+                return LinkEnd::Stopped;
+            }
+            if let Some(boundary) = execution_boundary(renewal, busy, last_action.elapsed().unwrap_or(EXECUTION_IDLE)) {
+                return boundary;
             }
             (std::mem::take(&mut i.queued), std::mem::take(&mut i.woken))
         };
@@ -615,16 +715,20 @@ fn session_loop(
                 }
                 Ok(false) | Err(TryRecvError::Disconnected) => {
                     crate::timing::stage("wake probe failed", started.elapsed());
-                    return false;
+                    return LinkEnd::Lost;
                 }
                 Err(TryRecvError::Empty) if std::time::Instant::now() >= *deadline => {
                     crate::timing::stage("wake probe timed out", started.elapsed());
-                    return false;
+                    return LinkEnd::Lost;
                 }
                 Err(TryRecvError::Empty) => {}
             }
         }
         for request in queued {
+            if request.interactive() { last_action = std::time::SystemTime::now(); }
+            if matches!(request, Request::Message { .. } | Request::MessageWithImages { .. }) {
+                busy = true;
+            }
             if matches!(
                 request,
                 Request::Message { .. }
@@ -649,6 +753,7 @@ fn session_loop(
             });
         }
         while let Ok(event) = outcomes.try_recv() {
+            if matches!(event, ApiEvent::Error { .. }) { busy = false; }
             emit(ConnectionOutput::Event(event));
         }
         if runtime_info_due.is_some_and(|due| std::time::Instant::now() >= due) {
@@ -676,6 +781,14 @@ fn session_loop(
                     resync_at_turn_end = !history_superseded && (!initial_history_seen || joined_busy);
                 }
                 let turn_ended = matches!(&event, ApiEvent::TurnDone { .. } | ApiEvent::TurnStopped { .. });
+                if turn_ended || matches!(&event, ApiEvent::Error { .. })
+                    || matches!(&event, ApiEvent::SessionStatus { status, .. } if matches!(status.as_str(), "idle" | "cancelled")) {
+                    if busy { last_action = std::time::SystemTime::now(); }
+                    busy = false;
+                } else if is_turn_content(&event) || matches!(&event, ApiEvent::MessageAccepted { .. })
+                    || matches!(&event, ApiEvent::SessionStatus { status, .. } if session_is_busy(status)) {
+                    busy = true;
+                }
                 // Todo writes change the pinned board; refresh it from the
                 // server's persisted state (same source as the TUI card).
                 let todo_changed = matches!(&event, ApiEvent::ToolDone { name, .. } if name.eq_ignore_ascii_case("todo"));
@@ -697,7 +810,7 @@ fn session_loop(
             }
             None if client.is_closed() => {
                 crate::timing::event("stream closed", "link dropped");
-                return false;
+                return LinkEnd::Lost;
             }
             None => {}
         }
@@ -748,6 +861,10 @@ fn snapshot_name(req: &jcode_sdk::ApiRequest) -> &'static str {
 }
 
 impl Request {
+    fn interactive(&self) -> bool {
+        !matches!(self, Self::Ping { .. } | Self::ListSessions { .. } | Self::AccountUsage { .. } | Self::GetHistory { .. })
+    }
+
     /// Stable label for timing logs. Never includes user content.
     pub fn name(&self) -> &'static str {
         match self {
@@ -874,6 +991,38 @@ mod tests {
             assert!(matches!(rx.try_recv().unwrap(),
                 ConnectionOutput::Phase(ConnectionPhase::Provisioning { message }) if message == expected));
         }
+    }
+
+    #[test]
+    fn execution_routing_and_idle_never_migrate_existing_sessions() {
+        assert_eq!(Workspace::for_session("session_exec-otter_1234567890123_ab"), Workspace::Execution);
+        for id in ["session_exec_1234567890123_ab", "session_fox_1234567890123_ab", "demo", "exec-test"] {
+            assert_eq!(Workspace::for_session(id), Workspace::Persistent);
+        }
+        let past = Instant::now() - Duration::from_secs(2);
+        assert_eq!(execution_boundary(None, false, EXECUTION_IDLE), None);
+        assert_eq!(execution_boundary(Some(past), true, EXECUTION_IDLE), None);
+        assert_eq!(execution_boundary(Some(past), false, Duration::ZERO), Some(LinkEnd::Renew));
+        assert_eq!(execution_boundary(Some(past), false, EXECUTION_IDLE), Some(LinkEnd::Sleep));
+    }
+
+    #[test]
+    fn execution_sleep_ignores_foreground_and_catalog_and_preserves_queued_input() {
+        let (tx, rx) = mpsc::channel();
+        let mut inbox = Inbox { rx, queued: vec![], stopped: false, woken: false };
+        tx.send(Command::Wake).unwrap();
+        tx.send(Command::Send(Request::ListSessions { id: 1 })).unwrap();
+        tx.send(Command::Send(Request::Ping { id: 2 })).unwrap();
+        tx.send(Command::Stop).unwrap();
+        assert!(!inbox.wait_for_user());
+        let message = Request::Message { id: 3, content: "first prompt".into() };
+        tx.send(Command::Send(message.clone())).unwrap();
+        assert!(inbox.wait_for_user());
+        assert_eq!(inbox.queued, [message]);
+        inbox.queued.clear();
+        tx.send(Command::Resume).unwrap();
+        assert!(inbox.wait_for_user());
+        assert!(inbox.queued.is_empty());
     }
 
     #[test]

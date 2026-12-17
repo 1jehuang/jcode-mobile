@@ -100,6 +100,8 @@ fn notification_preview(text: &str, limit: usize) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionPhase {
     Disconnected,
+    /// Durable session, no SSH lease. A deliberate action resumes it.
+    Sleeping,
     Connecting,
     /// Cloud host is waking or provisioning.
     Provisioning { message: String },
@@ -617,7 +619,7 @@ impl SessionState {
                 self.is_processing = false;
                 self.is_reasoning = false;
             }
-            ConnectionPhase::Disconnected | ConnectionPhase::Reconnecting { .. } => {
+            ConnectionPhase::Disconnected | ConnectionPhase::Sleeping | ConnectionPhase::Reconnecting { .. } => {
                 self.is_processing = false;
                 self.is_reasoning = false;
                 self.server_phase = None;

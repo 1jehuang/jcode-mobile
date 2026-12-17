@@ -339,6 +339,7 @@ enum Command {
     },
     Open {
         deadline: Instant,
+        execution_preface: Option<Vec<u8>>,
         reply: mpsc::Sender<Result<ApiChannel>>,
     },
     Stop,
@@ -548,7 +549,7 @@ impl CloudSsh {
                                     });
                                 });
                             }
-                            Some(Command::Open { deadline, reply }) => {
+                            Some(Command::Open { deadline, execution_preface, reply }) => {
                                 let session = session.clone();
                                 tokio::spawn(async move {
                                     let t_open = Instant::now();
@@ -570,8 +571,15 @@ impl CloudSsh {
                                             // No exec reply wait: the API hello is pipelined
                                             // behind it (saves one round trip). A refused exec
                                             // closes the channel, so hello still fails cleanly.
-                                            channel.exec(false, REMOTE_COMMAND).await
+                                            let command = if execution_preface.is_some() {
+                                                "jcode-mobile-relay-v1"
+                                            } else { REMOTE_COMMAND };
+                                            channel.exec(false, command).await
                                                 .map_err(|e| failed(format!("SSH API exec failed: {e}")))?;
+                                            if let Some(preface) = execution_preface {
+                                                channel.data(&preface[..]).await
+                                                    .map_err(|_| failed("Execution authorization interrupted"))?;
+                                            }
                                             Ok(channel)
                                         },
                                     ).await;
@@ -683,6 +691,14 @@ impl CloudSsh {
     }
 
     fn open_prepared_client_timeout(&self, timeout: Duration) -> Result<PreparedApiClient> {
+        self.open_api(timeout, None)
+    }
+
+    pub(crate) fn open_execution(&self, preface: Vec<u8>) -> Result<JcodeClient> {
+        self.open_api(Duration::from_secs(35), Some(preface)).map(|(client, _)| client)
+    }
+
+    fn open_api(&self, timeout: Duration, execution_preface: Option<Vec<u8>>) -> Result<PreparedApiClient> {
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             Error::new(
                 ErrorKind::InvalidOption,
@@ -695,7 +711,7 @@ impl CloudSsh {
         let (reply, result) = mpsc::channel();
         self.0
             .commands
-            .send(Command::Open { deadline, reply })
+            .send(Command::Open { deadline, execution_preface, reply })
             .map_err(|_| Error::new(ErrorKind::Disconnected, "SSH master closed"))?;
         let channel = match result.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
@@ -897,6 +913,8 @@ mod tests {
 
     #[derive(Default)]
     struct Counts {
+        execution: AtomicBool,
+        grants: AtomicUsize,
         authenticated: AtomicUsize,
         channels: AtomicUsize,
         execs: AtomicUsize,
@@ -990,7 +1008,11 @@ mod tests {
                 session.eof(channel)?;
                 return session.close(channel);
             }
-            assert_eq!(command, REMOTE_COMMAND.as_bytes());
+            if self.counts.execution.load(Ordering::Acquire) {
+                assert_eq!(command, b"jcode-mobile-relay-v1");
+            } else {
+                assert_eq!(command, REMOTE_COMMAND.as_bytes());
+            }
             self.counts.execs.fetch_add(1, Ordering::Relaxed);
             let behavior = self.counts.launch_behavior.load(Ordering::Acquire);
             if behavior != 0 {
@@ -1020,6 +1042,11 @@ mod tests {
                     break;
                 };
                 let line: Vec<_> = buffer.drain(..=end).collect();
+                if self.counts.execution.load(Ordering::Acquire) && self.counts.grants.load(Ordering::Acquire) == 0 {
+                    assert_eq!(line, b"JCODE_GRANT_V1 e30=\n");
+                    self.counts.grants.fetch_add(1, Ordering::Release);
+                    continue;
+                }
                 let request: Value = serde_json::from_slice(&line).unwrap();
                 let id = request["id"].as_u64();
                 match request["req"].as_str().unwrap() {
@@ -1198,6 +1225,20 @@ mod tests {
                 .expect("SSH master leaked");
             self.thread.join().unwrap();
         }
+    }
+
+    #[test]
+    fn execution_sends_preface_before_hello_on_one_pinned_channel() {
+        let (server, target, key) = Server::start(false, Duration::ZERO);
+        server.counts.execution.store(true, Ordering::Release);
+        let client = CloudSsh::connect(target, key).unwrap()
+            .open_execution(b"JCODE_GRANT_V1 e30=\n".to_vec()).unwrap();
+        client.ping().unwrap();
+        assert_eq!(server.counts.grants.load(Ordering::Acquire), 1);
+        assert_eq!(server.counts.hellos.load(Ordering::Acquire), 1);
+        assert_eq!(server.counts.channels.load(Ordering::Acquire), 1);
+        drop(client);
+        server.finish();
     }
 
     #[test]

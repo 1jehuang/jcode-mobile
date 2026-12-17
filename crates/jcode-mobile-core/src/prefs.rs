@@ -10,6 +10,9 @@ pub struct Prefs {
     /// `None` keeps the server default (the cloud machine's home).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_dir: Option<String>,
+    /// Existing choices predate on-demand execution and point to the VM.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_dir_execution: bool,
 }
 
 impl Prefs {
@@ -17,6 +20,7 @@ impl Prefs {
     /// treats an empty value as "no default".
     pub fn set_default_dir(&mut self, dir: Option<&str>) {
         self.default_dir = dir.and_then(normalize_dir);
+        self.default_dir_execution = false;
     }
 }
 
