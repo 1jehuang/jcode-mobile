@@ -56,9 +56,37 @@ impl Placement {
     }
 }
 
+pub(super) enum Completion {
+    Lanes(Vec<FinishedLane>),
+    Count(usize),
+}
+
+pub(super) fn finished(
+    snapshot: &jcode_mobile_core::jcode_sdk::todo::TodoSnapshot,
+    progress: Option<(usize, usize)>,
+) -> Option<Completion> {
+    // A projected completion carries only the tail. Don't present those
+    // lanes as the whole plan or build thousands of dots for full SDK lists.
+    if let Some((done, total)) = progress {
+        return (done == total).then_some(Completion::Count(done));
+    }
+    if snapshot.todos.len() <= 64 {
+        return todos::finished_lanes(snapshot).map(Completion::Lanes);
+    }
+    let mut done = 0;
+    for item in &snapshot.todos {
+        match todos::mark(item) {
+            Mark::Done => done += 1,
+            Mark::Cancelled => (),
+            _ => return None,
+        }
+    }
+    Some(Completion::Count(done))
+}
+
 pub(super) fn summary(
     title: Option<&str>,
-    lanes: &[FinishedLane],
+    completion: &Completion,
     finished_at_ms: Option<u64>,
     t: &Theme,
 ) -> gpui::Div {
@@ -94,6 +122,18 @@ pub(super) fn summary(
                 )
                 .child(label(when, t.text_secondary, 10.5).flex_none()),
         );
+    let lanes = match completion {
+        Completion::Count(done) => {
+            let (text, color) = if *done == 0 {
+                ("Cancelled".to_owned(), t.text_secondary)
+            } else {
+                (format!("✓ {done}/{done} completed"), green)
+            };
+            return report
+                .child(label(text, color, 12.5).debug_selector(|| "todo-completion-count".into()));
+        }
+        Completion::Lanes(lanes) => lanes,
+    };
     for lane in lanes {
         let cancelled = lane.marks.iter().all(|m| *m == Mark::Cancelled);
         let mut dots = div()
@@ -151,6 +191,133 @@ mod tests {
     use gpui::TestAppContext;
     use jcode_mobile_core::mobile_sync::SyncedSession;
     use serde_json::json;
+
+    fn projected_plan(done: usize) -> SyncedSession {
+        let first = if done == 5027 { 5027 - 8 } else { done };
+        let items: Vec<_> = (first..5027).map(|i| json!({
+            "id":i.to_string(), "content":format!("Task {i}"), "priority":"high",
+            "status":if i < done { "completed" } else if i == done { "in_progress" } else { "pending" },
+            "group":format!("Lane {}", i % 7), "stage":(i % 7) % 4 + 1
+        })).collect();
+        serde_json::from_value(json!({
+            "source":"local", "session_id":"left", "live":true,
+            "todo_plan":{"title":"Fixture", "user_intention":"Check the leftmost plan"},
+            "todo_progress":{"done":done,"total":5027}, "todos":items
+        }))
+        .unwrap()
+    }
+
+    #[gpui::test]
+    fn full_sdk_plan_has_the_same_compact_count_as_the_projected_window(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1.6, true, true);
+        let (view, cx) = mount(cx);
+        cx.simulate_resize(gpui::size(px(320.), px(568.)));
+        view.update(cx, |app, cx| {
+            app.device = Some((320., 568.));
+            let mut snapshot = projected_plan(5005).todo_snapshot().unwrap();
+            let mut task = snapshot.todos[0].clone();
+            task.status = "completed".into();
+            snapshot.todos.splice(..0, vec![task; 5005]);
+            app.session.todo_state = Some(snapshot);
+            cx.notify();
+        });
+        draw(cx);
+        let count = cx.debug_bounds("pinned-todo-count").unwrap();
+        assert!(count.right() <= cx.debug_bounds("pinned-todo-chevron").unwrap().left());
+        assert!(cx.debug_bounds("pinned-todos").unwrap().size.height < px(180.));
+        view.update(cx, |app, cx| {
+            let state = app.session.todo_state.as_mut().unwrap();
+            for item in &mut state.todos[5005..] {
+                item.status = "completed".into();
+            }
+            assert!(matches!(
+                finished(state, None),
+                Some(Completion::Count(5027))
+            ));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("todo-completion-count").is_some());
+        assert!(cx.debug_bounds("todo-completion").unwrap().size.height < px(120.));
+        view.update(cx, |app, cx| {
+            app.offline = true;
+            app.open_local_chat(projected_plan(5005), None, cx);
+        });
+        draw(cx);
+        assert_eq!(
+            cx.debug_bounds("pinned-todo-count").unwrap().size,
+            count.size
+        );
+    }
+
+    #[gpui::test]
+    fn projected_leftmost_plan_stays_with_its_tab_and_completes(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.offline = true;
+            app.open_local_chat(projected_plan(5005), None, cx);
+            app.close_tab(0, cx);
+            assert_eq!(app.tab_order[0], app.active_tab);
+            let row = app.computer_session(app.active_tab).unwrap();
+            assert_eq!(row.todo_progress(), Some((5005, 5027)));
+            let state = app.session.todo_state.as_ref().unwrap();
+            assert_eq!(state.todos.len(), 22);
+            assert_eq!(
+                state.plan.user_intention.as_deref(),
+                Some("Check the leftmost plan")
+            );
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("pinned-todo-intention").is_some());
+        let count = cx.debug_bounds("pinned-todo-count").unwrap();
+        assert!(cx.debug_bounds("pinned-todo-window").is_none());
+        tap(cx, "pinned-todo-chevron");
+        draw(cx);
+        assert!(cx.debug_bounds("pinned-todo-window").is_some());
+        assert!(cx.debug_bounds("pinned-todo-lane").is_some());
+        assert_eq!(
+            cx.debug_bounds("pinned-todo-count").unwrap().size,
+            count.size
+        );
+        view.update(cx, |app, cx| {
+            app.new_tab(cx);
+            app.todos_expanded = true;
+            // A held touch must not time out between test frames on a busy host.
+            app.swipe.touch_phase(gpui::TouchPhase::Started);
+            assert!(app.swipe.feed(160., 0., std::time::Instant::now()));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("preview-pinned-todos").is_some());
+        assert!(cx.debug_bounds("pinned-todos").is_none());
+        assert!(cx.debug_bounds("pinned-todo-window").is_some());
+        assert_eq!(
+            cx.debug_bounds("pinned-todo-count").unwrap().size,
+            count.size
+        );
+        view.update(cx, |app, cx| {
+            let completed = jcode_mobile_core::mobile_sync::SyncedTranscript {
+                session: projected_plan(5027),
+                messages: Vec::new(),
+            };
+            app.apply_local_poll(1, Ok(completed), None);
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("preview-todo-completion").is_some());
+        assert!(cx.debug_bounds("todo-completion-count").is_some());
+        view.update(cx, |app, cx| {
+            app.swipe = Default::default();
+            app.focus_tab(1, cx);
+            assert_eq!(app.session.todo_state.as_ref().unwrap().todos.len(), 8);
+        });
+        draw(cx);
+        tap(cx, "todo-completion");
+        draw(cx);
+        assert!(cx.debug_bounds("pinned-todo-window").is_some());
+        assert!(cx.debug_bounds("todo-completion-count").is_none());
+    }
 
     #[gpui::test]
     fn pinned_todo_keeps_intent_and_progress_when_tapped(cx: &mut TestAppContext) {

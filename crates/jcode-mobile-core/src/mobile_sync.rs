@@ -151,7 +151,7 @@ fn optional_context<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(value).ok())
 }
 
-/// Keep the plan and items in the same comparison key. Metadata-only polls
+/// Keep the plan, progress and items in the same comparison key. Metadata-only polls
 /// and parked tabs compare `todos` even when the transcript hasn't changed.
 fn synced_todos<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -159,10 +159,18 @@ fn synced_todos<'de, D: serde::Deserializer<'de>>(
     use serde_json::{Map, Value};
     let mut fields = Map::<String, Value>::deserialize(deserializer)?;
     let Some(todos) = fields.remove("todos").filter(|v| !v.is_null()) else { return Ok(None) };
-    if todos.is_array() && let Some(plan) = fields.remove("todo_plan").or_else(|| fields.remove("plan")) {
-        return Ok(Some(Value::Object(Map::from_iter([
-            ("todos".into(), todos), ("plan".into(), plan),
-        ]))));
+    if todos.is_array() {
+        let mut snapshot = Map::new();
+        if let Some(plan) = fields.remove("todo_plan").or_else(|| fields.remove("plan")) {
+            snapshot.insert("plan".into(), plan);
+        }
+        if let Some(progress) = fields.remove("todo_progress").filter(|v| !v.is_null()) {
+            snapshot.insert("todo_progress".into(), progress);
+        }
+        if !snapshot.is_empty() {
+            snapshot.insert("todos".into(), todos);
+            return Ok(Some(Value::Object(snapshot)));
+        }
     }
     Ok(Some(todos))
 }
@@ -230,6 +238,27 @@ impl SyncedSession {
     pub fn live_layout(&self) -> Option<SessionLayout> {
         self.layout
             .filter(|_| self.can_message() && !self.session_id.trim().is_empty())
+    }
+
+    /// Whole-plan counts, excluding cancellations. A projected window must
+    /// fit both counts and agree on whether any open work remains.
+    pub fn todo_progress(&self) -> Option<(usize, usize)> {
+        let snapshot = self.todos.as_ref()?;
+        let progress = snapshot.get("todo_progress")?;
+        let done = usize::try_from(progress["done"].as_u64()?).ok()?;
+        let total = usize::try_from(progress["total"].as_u64()?).ok()?;
+        let open = total.checked_sub(done)?;
+        let mut shown_done = 0;
+        let mut shown_open = 0;
+        for item in snapshot["todos"].as_array()? {
+            match jcode_sdk::todo::canonical_todo_status(item["status"].as_str()?) {
+                Some("completed") => shown_done += 1,
+                Some("cancelled") => (),
+                _ => shown_open += 1,
+            }
+        }
+        (shown_done <= done && shown_open <= open && (shown_open == 0) == (open == 0)
+            && (total == 0 || shown_done + shown_open > 0)).then_some((done, total))
     }
 
     /// Todo snapshot reported by the computer, if any.
@@ -867,6 +896,36 @@ mod tests {
             timing.outcome = "transport_error";
             assert!(request_timed(&account, "/mobile/sessions", None, &mut timing).is_err());
             assert_eq!(timing.outcome, "transport_error");
+        }
+    }
+
+    #[test]
+    fn todo_progress_tracks_metadata_without_changing_items_or_requiring_a_plan() {
+        use serde_json::json;
+        let row = |progress: serde_json::Value| -> SyncedSession {
+            serde_json::from_value(json!({
+                "session_id":"window", "source":"local", "todo_progress":progress,
+                "todos":[
+                    {"id":"1","content":"A","priority":"high","status":"completed"},
+                    {"id":"2","content":"B","priority":"high","status":"cancelled"},
+                    {"id":"3","content":"C","priority":"high","status":"pending"}
+                ]
+            })).unwrap()
+        };
+        let legacy = row(json!(null));
+        assert!(legacy.todos.as_ref().unwrap().is_array());
+        let current = row(json!({"done":1,"total":2}));
+        assert_eq!(current.todo_progress(), Some((1, 2)));
+        let updated = row(json!({"done":42,"total":50}));
+        assert_ne!(updated.todos, current.todos);
+        assert_eq!(updated.todo_progress(), Some((42, 50)));
+        for invalid in [json!(null), json!("bad"), json!({"done":1}),
+            json!({"done":-1,"total":2}), json!({"done":1,"total":1.5}),
+            json!({"done":3,"total":2}), json!({"done":0,"total":2}),
+            json!({"done":2,"total":2})] {
+            let session = row(invalid);
+            assert_eq!(session.todo_progress(), None);
+            assert_eq!(session.todo_snapshot().unwrap().todos.len(), 3);
         }
     }
 

@@ -2975,9 +2975,19 @@ impl MobileApp {
         if snapshot.todos.is_empty() {
             return Default::default();
         }
-        let lanes = todos::finished_lanes(&snapshot);
-        let finished = lanes.is_some();
+        // Swipe previews belong to the parked tab, not the active tab. Never
+        // combine a transcript replay with a computer's window counts.
+        let progress = session.todo_state.as_ref()
+            .and_then(|_| self.computer_session(tab)?.todo_progress());
+        let completion = todo_completion::finished(&snapshot, progress);
+        let finished = completion.is_some();
         let expanded = if finished { self.expanded_completion == Some(tab) } else { self.todos_expanded };
+        let height = self.device.map_or(f32::from(window.viewport_size().height), |(_, h)| h);
+        let top = if self.device.is_some() { self.safe.top } else { f32::from(window.window_insets().safe_area.top) };
+        let available = height - self.inset_anim.unwrap_or_default() - top;
+        // Budget the tab strip, editor and at least one readable pending row.
+        // A tap on the compact card dismisses the keyboard before expanding.
+        let inline = !finished && self.keyboard_up && available < 180. + f32::from(crate::system::fs(130.));
         let id = match (preview, finished) {
             (true, true) => "preview-todo-completion",
             (false, true) => "todo-completion",
@@ -2990,17 +3000,18 @@ impl MobileApp {
                 d.a11y_button(description).cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.active_tab != tab { return; }
+                        if inline { this.blur_on_render = true; }
                         if finished {
                             this.expanded_completion = (!expanded).then_some(tab);
                         } else {
-                            this.todos_expanded = !this.todos_expanded;
+                            this.todos_expanded = inline || !this.todos_expanded;
                         }
                         cx.notify();
                     }))
             });
-        if let Some(lanes) = &lanes && !expanded {
+        if let Some(completion) = &completion && !expanded {
             let title = snapshot.plan.title.as_deref().or(session.session_title.as_deref());
-            let compact = todo_completion::summary(title, lanes, session.todo_finished_at_ms, t);
+            let compact = todo_completion::summary(title, completion, session.todo_finished_at_ms, t);
             let report = card.min_h(px(44.)).py(px(4.))
                 .when(session.transcript.is_empty(), |d| d.mx(px(14.)))
                 .child(compact).into_any_element();
@@ -3020,7 +3031,7 @@ impl MobileApp {
             })
             .collect();
         let plan = &snapshot.plan;
-        let body = PinnedTodo {
+        let view = PinnedTodo {
             title: plan.title.as_deref(),
             intention: plan.user_intention.as_deref(),
             understanding: plan.understands_user_intent.map(|state| state.as_str()),
@@ -3028,7 +3039,15 @@ impl MobileApp {
             expanded,
             dark: t.background.l < 0.5,
             font_size: crate::system::fs,
-        }.render(&()).when(expanded, |d| {
+        };
+        if inline {
+            return todo_completion::Placement::pinned(
+                card.mx(px(14.)).my(px(2.)).px(px(10.)).h(px(44.))
+                    .flex().items_center().rounded(px(10.)).ink_border(10., t.text_muted)
+                    .child(view.render_inline(progress)).into_any_element(),
+            );
+        }
+        let body = view.render_with_progress(&(), progress).when(expanded, |d| {
             d.children(snapshot.goals.iter().filter_map(|goal| {
                 let note = goal.feedback_loop.as_deref()?.trim();
                 let lane = goal.group.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -3036,8 +3055,6 @@ impl MobileApp {
                 (!note.is_empty()).then(|| label(format!("{prefix}↻ {note}"), t.text_secondary, 11.))
             }))
         });
-        let height = self.device.map_or(f32::from(window.viewport_size().height), |(_, h)| h);
-        let available = height - self.inset_anim.unwrap_or_default() - self.safe.top;
         let card = card
             .when(!finished || session.transcript.is_empty(), |d| d.mx(px(14.)))
             .my(px(6.))
@@ -3524,7 +3541,10 @@ impl MobileApp {
         // In a very short landscape keyboard viewport, keep the editable
         // line, send button and routing warning ahead of the repository.
         let show_repository = !compact || available >= reserve;
-        let max_lines = ((available - reserve) / line_height).floor().clamp(1., 6.) as usize;
+        let plan_space = if self.keyboard_up && session.todo_state.as_ref().is_some_and(|s| !s.todos.is_empty()) {
+            48.
+        } else { 0. };
+        let max_lines = ((available - reserve - plan_space) / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
             composer.update(cx, |input, cx| {
                 input.visible_lines = Some(max_lines);

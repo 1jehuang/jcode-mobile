@@ -160,6 +160,8 @@ mod tests {
     fn new_session_overscroll_plus_button_creates_and_clears_the_pull(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
         view.update(cx, |app, cx| {
+            // A held touch must not time out between test frames on a busy host.
+            app.swipe.touch_phase(gpui::TouchPhase::Started);
             assert!(app.swipe.feed(-180., 0., std::time::Instant::now()));
             cx.notify();
         });
