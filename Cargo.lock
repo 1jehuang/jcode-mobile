@@ -3622,6 +3622,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "delegate",
  "futures",
  "gpui",
  "gpui-thinking-orbs",
@@ -3636,6 +3637,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
  "objc2-user-notifications",
+ "raw-window-handle",
  "resvg",
  "serde_json",
  "syn 2.0.119",

@@ -24,6 +24,8 @@ mod perf;
 mod scroll_follow;
 mod share;
 mod sim_keyboard;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod simulator;
 mod stream_reveal;
 mod swipe;
 mod system;
@@ -182,6 +184,9 @@ pub extern "system" fn Java_org_jcode_mobile_JcodeActivity_nativeConfigureDebugD
 }
 
 pub fn run() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run_with_application(simulator::application);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     run_with_application(gpui_platform::application);
 }
 

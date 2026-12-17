@@ -39,6 +39,10 @@ log = "0.4.35"
 # Desktop's thinking orbs (same GPUI instance via the crates-io patch below).
 gpui-thinking-orbs = { git = "https://github.com/FrancoEscob/gpui-thinking-orbs", rev = "8bb92031040688bfd24e4d6bd96c76b61ed86ad1" }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+delegate = "0.13"
+raw-window-handle = "0.6"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11", "font-kit"] }
 

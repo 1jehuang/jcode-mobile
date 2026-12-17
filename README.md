@@ -62,7 +62,9 @@ cd jcode-mobile
 justrust run
 ```
 
-The desktop app opens a phone-sized window and can connect to a real backend. Launching it is not an offline test.
+On Linux and macOS, resize the preview window to zoom the entire iPhone in or out. The phone stays centered and keeps its proportions. To change the simulated screen size instead, set `JCODE_MOBILE_SIZE` (default `390x844`). Frameless screenshot mode does not zoom.
+
+The desktop app can connect to a real backend. Launching it is not an offline test.
 
 For the native Wayland touch-preview workflow using pinned dependencies:
 
