@@ -739,10 +739,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Actual drawn local-delivery-checked taps preserve a newer poll-outage or offline warning while releasing delivery uncertainty. Tab taps exercise terminal POST acknowledgement, queued/running/done transitions and independent drafts. Results are synthetic, not a socket acceptance test.",
+          "note": "Actual drawn local-delivery-checked taps preserve a newer poll outage and clear delivery uncertainty without treating inactive synced history as an error. Tab taps exercise terminal POST acknowledgement, queued/running/done transitions and independent drafts. Results are synthetic, not a socket acceptance test.",
           "tests": [
             "src/app/synced_chat_tests.rs::drawn_delivery_ack_preserves_poll_outage_until_recovery",
-            "src/app/synced_chat_tests.rs::drawn_delivery_ack_keeps_computer_offline_explanation",
+            "src/app/synced_chat_tests.rs::drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline",
             "src/app/synced_chat_tests.rs::drawn_terminal_submission_across_tabs_does_not_wait_for_another_ack",
             "src/app/synced_chat_tests.rs::drawn_parked_pending_send_keeps_new_draft_and_replaces_transcript_in_order"
           ]

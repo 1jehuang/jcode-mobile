@@ -341,8 +341,9 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn status(session: &SessionState, t: &Theme) -> (Hsla, &'static str) {
+fn status(session: &SessionState, history_only: bool, t: &Theme) -> (Hsla, &'static str) {
     match &session.phase {
+        ConnectionPhase::Connected if history_only => (t.text_muted, "Synced"),
         ConnectionPhase::Connected if session.is_processing => (t.accent, "Working"),
         ConnectionPhase::Connected => (t.ok, "Idle"),
         ConnectionPhase::Failed { .. } => (t.error, "Failed"),
@@ -553,7 +554,8 @@ impl MobileApp {
             if left + w <= 0. || left >= screen.0 || top + h <= 0. || top >= self.map_height { continue; }
             let Some(session) = self.tab_session(id) else { continue };
             let focused = id == self.active_tab;
-            let (dot, state) = status(session, t);
+            let history_only = self.computer_session(id).is_some_and(|row| !row.can_message());
+            let (dot, state) = status(session, history_only, t);
             let title: SharedString = session.session_title.clone().unwrap_or_else(|| "New session".into()).into();
             let tile = self.laptop_tile(id);
             let location = tile.map(Tile::description).unwrap_or_else(|| format!("strip {}", self.map.row(id) + 1));

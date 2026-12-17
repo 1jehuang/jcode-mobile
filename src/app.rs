@@ -3989,10 +3989,8 @@ impl MobileApp {
             .when(local && !self.keyboard_up && (moving_to_cloud || cloud_failover), |d| {
                 let text = if moving_to_cloud {
                     "Moving session to cloud…"
-                } else if compact {
-                    "Offline · Sends in cloud"
                 } else {
-                    "Computer is offline · Sending continues in cloud"
+                    "Synced history · Sending continues in Cloud"
                 };
                 d.child(label(text, t.warning, 10.5).px(px(8.)).truncate())
             })

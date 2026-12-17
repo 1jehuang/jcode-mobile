@@ -145,7 +145,7 @@ mod tests {
             assert!(app.auto_send.is_none());
             assert!(!app.drawer_open);
             assert!(app.is_local_chat());
-            assert!(app.local_chat_cloud_failover(&app.session));
+            assert!(!app.local_chat_cloud_failover(&app.session), "wait for a successful sync");
             assert_eq!(app.synced.selected.as_deref(), Some("local-work"));
             assert_eq!(app.composer.read(cx).text(), "reply from push");
             assert!(app.session.transcript.is_empty());
@@ -429,7 +429,7 @@ mod tests {
             assert_eq!(app.synced.selected.as_deref(), Some("local-41"));
             assert!(app.is_local_chat());
             assert!(!app.drawer_open);
-            assert!(app.local_chat_cloud_failover(&app.session));
+            assert!(!app.local_chat_cloud_failover(&app.session), "wait for a successful sync");
         });
     }
 
@@ -783,7 +783,7 @@ impl MobileApp {
         .detach();
     }
 
-    /// Continue an offline local chat in the cloud directly from the chat composer.
+    /// Continue a synced session that has no live computer receiver.
     pub(in crate::app) fn submit_local_chat_cloud_failover(
         &mut self,
         session: SyncedSession,

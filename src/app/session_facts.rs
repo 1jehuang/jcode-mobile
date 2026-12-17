@@ -22,7 +22,7 @@ pub(super) fn repo(path: Option<&str>) -> Option<String> {
 pub(super) enum Runtime {
     Local,
     Serverless,
-    Offline,
+    Synced,
 }
 
 impl Runtime {
@@ -30,7 +30,7 @@ impl Runtime {
         match self {
             Self::Local => "Local",
             Self::Serverless => "Serverless",
-            Self::Offline => "Offline",
+            Self::Synced => "Synced",
         }
     }
 }
@@ -49,7 +49,7 @@ impl<'a> Location<'a> {
         let runtime = match clean(live.and_then(|c| c.runtime.as_deref())) {
             Some("serverless") => Some(Runtime::Serverless),
             Some("local") => Some(Runtime::Local),
-            _ if !row.live => Some(Runtime::Offline),
+            _ if !row.live => Some(Runtime::Synced),
             _ => None,
         };
         Self {

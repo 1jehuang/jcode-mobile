@@ -1,9 +1,16 @@
 # Continue a synced local session in cloud
 
-Open the session drawer. The **Synced from your computers** section loads the
-signed-in account's local synced sessions independently of the live SSH session
-list. Search matches title/session ID and computer host. Local entries show their
-latest synced text preview and remain read-only.
+Open the session drawer and search by title or computer. A live computer session
+accepts messages on that computer. **Synced** means you can read the saved
+history, but that particular session is not accepting messages. The computer
+can still be online and running other sessions. Reopen the original session
+there to resume local delivery, or send a text message from the chat when it
+shows **Sends to Cloud**. Opening the chat never triggers a transfer.
+
+If the sync request fails, the app retains your draft and last readable history.
+Sending is disabled until a successful refresh confirms the destination.
+
+To explicitly continue from the drawer:
 
 1. Tap **Continue in cloud** on a local entry.
 2. Read the relocation notice and enter what Jcode should do next.
@@ -38,7 +45,7 @@ the server is upgraded. Live SSH sessions remain independent and usable.
 
 - `justrust check -p jcode-mobile -p jcode-mobile-core`
 - `justrust test --lib -p jcode-mobile-core`
-- `justrust test -p jcode-mobile --bin jcode-mobile`
+- `justrust test -p jcode-mobile --lib synced_ -- --test-threads=1`
 
 Core tests exercise real HTTP against an in-process mock server, including the
 bearer header, API paths, explicit transfer payload, result-session navigation,

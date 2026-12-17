@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(facts(&computer).runtime, Some(Runtime::Local));
         assert_eq!(facts(&computer).account, "API key");
         computer.live = false;
-        assert_eq!(facts(&computer).runtime, Some(Runtime::Offline));
+        assert_eq!(facts(&computer).runtime, Some(Runtime::Synced));
         assert_eq!(facts(&computer).account, "Account");
         let old: SyncedSession =
             serde_json::from_value(json!({"session_id":"old", "source":"local", "live":true,
