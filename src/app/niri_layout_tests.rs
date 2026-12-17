@@ -172,6 +172,17 @@ fn active_fallback_foreground_and_late_catalog_respect_user_ownership(cx: &mut T
         let b = tile("b", "host", [1, 2, 1, 1], "active");
         catalog(app, vec![a.clone(), b.clone()], false, cx);
         assert_eq!(app.session.session_id.as_deref(), Some("b"));
+        catalog(
+            app,
+            vec![a.clone(), tile("b", "host", [1, 2, 1, 1], "")],
+            true,
+            cx,
+        );
+        assert_eq!(
+            app.session.session_id.as_deref(),
+            Some("b"),
+            "no new focus reported"
+        );
         let moved = tile("a", "host", [2, 4, 2, 1], "focused");
         app.synced.refresh_epoch += 1;
         catalog(app, vec![moved.clone(), b.clone()], true, cx);
@@ -200,7 +211,12 @@ fn active_fallback_foreground_and_late_catalog_respect_user_ownership(cx: &mut T
         let c = tile("new-client", "host", [1, 2, 1, 2], "focused");
         catalog(app, vec![b.clone(), c, a.clone()], true, cx);
         assert!(!ids(app).contains(&"b"), "closed clients stay closed");
-        assert!(ids(app).contains(&"new-client"));
+        assert_eq!(ids(app), ["a", "new-client", "-"]);
+        assert_eq!(
+            app.tab_neighbors().1,
+            Some(3),
+            "Cloud should not interrupt a laptop swipe"
+        );
         assert_eq!(app.session.session_id.as_deref(), Some("a"));
         app.new_tab(cx);
         let manual = app.active_tab;
@@ -225,6 +241,7 @@ fn pending_launch_never_replaces_a_draft_attachment_link_or_cloud_identity(
         for scenario in [
             "text",
             "attachment",
+            "voice",
             "send",
             "share",
             "push",
@@ -234,6 +251,7 @@ fn pending_launch_never_replaces_a_draft_attachment_link_or_cloud_identity(
             begin(app, cx);
             match scenario {
                 "text" => app.composer.update(cx, |i, cx| i.set_text("draft", cx)),
+                "voice" => app.voice.starting = true,
                 "attachment" => app
                     .attach
                     .pending
@@ -265,6 +283,7 @@ fn pending_launch_never_replaces_a_draft_attachment_link_or_cloud_identity(
             assert_eq!(app.composer.read(cx).text(), text, "{scenario}");
             assert_eq!(app.auto_send, prompt, "{scenario}");
             assert_eq!(app.attach.pending, photos, "{scenario}");
+            assert_eq!(app.voice.starting, scenario == "voice", "{scenario}");
             assert!(!app.waiting_for_layout());
         }
     });

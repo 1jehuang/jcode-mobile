@@ -942,7 +942,11 @@ impl MobileApp {
         if self.session.session_id.is_none() && resume.is_some() {
             self.session.session_id.clone_from(&resume);
         }
-        self.cancel_voice(cx);
+        // Discovery can complete while the user is already dictating into
+        // this very tab. A startup fallback is not a manual target change.
+        if !startup {
+            self.cancel_voice(cx);
+        }
         if self.offline {
             return;
         }
@@ -1964,7 +1968,7 @@ impl MobileApp {
         };
         // Reveal a newly selected session, but never fight manual strip scrolling.
         let anchor = (self.active_tab, count, viewport.to_bits());
-        if self.tab_strip_anchor != Some(anchor) {
+        if self.tab_strip_anchor != Some(anchor) || self.tab_track_width != track {
             if let Some(tab) = targets.get(selected) {
                 let x = (tab.left + tab.width / 2. - viewport / 2.).clamp(0., track - viewport);
                 self.tab_strip_scroll.set_offset(gpui::point(px(-x), px(0.)));
@@ -2060,16 +2064,18 @@ impl MobileApp {
                     d.child(crate::ink_border::ink_spinner(13., t.text))
                 })
                 .when(visible > 40., |d| {
-                    d.child(
-                        div().flex().flex_col().min_w_0().items_center()
-                            .child(label(title.clone(), if focused { t.text_strong } else { t.text_secondary }, 12.)
-                                .max_w_full().truncate())
-                            .when_some(tile, |d, tile| {
-                                d.child(label(tile.caption(), if focused { t.accent } else { t.text_muted }, 9.)
-                                    .debug_selector(move || format!("tab-workspace-{id}"))
-                                    .max_w_full().truncate())
-                            }),
-                    )
+                    let color = if focused { t.text_strong } else { t.text_secondary };
+                    let name = label(title.clone(), color, 12.).min_w_0().truncate();
+                    if let Some(tile) = tile {
+                        let color = if focused { t.accent } else { t.text_muted };
+                        d.child(div().flex().flex_col().min_w_0().items_center()
+                            .child(name.max_w_full())
+                            .child(label(tile.caption(), color, 9.)
+                                .debug_selector(move || format!("tab-workspace-{id}"))
+                                .max_w_full().truncate()))
+                    } else {
+                        d.child(name)
+                    }
                 });
             strip = strip.child(
                 div()

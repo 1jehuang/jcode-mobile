@@ -16,8 +16,9 @@ impl Tile {
         let host = session
             .host
             .as_deref()
-            .unwrap_or_default()
-            .trim()
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .unwrap_or("Computer")
             .to_owned();
         Some(Self { host, position })
     }
@@ -32,13 +33,16 @@ impl Tile {
 
     pub(super) fn caption(&self) -> String {
         let (host, display, workspace) = self.workspace();
-        let host = if host.is_empty() { "Computer" } else { host };
         format!("W{workspace} · D{display} · {host}")
+    }
+
+    pub(super) fn workspace_title(&self) -> String {
+        let (host, display, workspace) = self.workspace();
+        format!("Workspace {workspace} · Display {display} · {host}")
     }
 
     pub(super) fn description(&self) -> String {
         let (host, display, workspace) = self.workspace();
-        let host = if host.is_empty() { "Computer" } else { host };
         format!(
             "{host}, display {display}, workspace {workspace}, column {}, row {}",
             self.position.column, self.position.row
@@ -73,6 +77,13 @@ impl MobileApp {
         self.synced.layout.startup_tab == Some(self.active_tab)
     }
 
+    fn owns_empty_launch_tab(&self) -> bool {
+        self.waiting_for_layout()
+            && self.connection.is_none()
+            && self.session.session_id.is_none()
+            && self.session.transcript.is_empty()
+    }
+
     pub(super) fn keep_current_tab(&mut self) {
         self.synced.layout.follow_focus = false;
     }
@@ -84,10 +95,7 @@ impl MobileApp {
     /// Preserve normal cloud restore as an explicit destination. This also
     /// handles a deep link or manual tab switch beating the initial list.
     pub(super) fn park_pending_cloud(&mut self) -> bool {
-        let lazy = self.waiting_for_layout()
-            && self.connection.is_none()
-            && self.session.session_id.is_none()
-            && self.session.transcript.is_empty();
+        let lazy = self.owns_empty_launch_tab();
         self.synced.layout = State::default();
         if lazy {
             self.session.session_title = Some("Cloud".into());
@@ -98,47 +106,43 @@ impl MobileApp {
         lazy
     }
 
-    /// Only exchange positioned slots. IDs, manual tabs, parked drafts, scroll
-    /// handles and any already attached transports remain owned by their tabs.
+    /// Exchange positioned slots and the deferred Cloud launcher only. A new
+    /// client must not require swiping through Cloud to reach it. Other tabs,
+    /// drafts, scroll handles and attached transports keep their slots and IDs.
     pub(super) fn order_laptop_tabs(&mut self) {
-        let mut ids: Vec<_> = self
+        let deferred = self
+            .parked
+            .iter()
+            .find(|p| p.lazy_startup && p.session.session_id.is_none())
+            .map(|p| p.id);
+        let (slots, mut ids): (Vec<_>, Vec<_>) = self
             .tab_order
             .iter()
             .copied()
-            .filter(|id| self.laptop_tile(*id).is_some())
-            .collect();
+            .enumerate()
+            .filter(|&(_, id)| Some(id) == deferred || self.laptop_tile(id).is_some())
+            .unzip();
         ids.sort_by_key(|id| {
-            let tile = self.laptop_tile(*id).unwrap();
-            (tile.workspace(), tile.position.column, tile.position.row)
+            let key = self
+                .laptop_tile(*id)
+                .map(|t| (t.workspace(), t.position.column, t.position.row));
+            (key.is_none(), key)
         });
-        let mut ordered = ids.into_iter();
-        for i in 0..self.tab_order.len() {
-            if self.laptop_tile(self.tab_order[i]).is_some() {
-                let id = ordered.next().unwrap();
-                if id != self.tab_order[i] {
-                    self.tab_order[i] = id;
-                    // The active ID and count can be unchanged after a move.
-                    self.tab_strip_anchor = None;
-                }
+        for (i, id) in slots.into_iter().zip(ids) {
+            if id != self.tab_order[i] {
+                self.tab_order[i] = id;
+                // The active ID and count can be unchanged after a move.
+                self.tab_strip_anchor = None;
             }
         }
     }
 
-    fn preferred_laptop_tab(&self) -> Option<u64> {
+    fn preferred_laptop_tab(&self, cold: bool) -> Option<u64> {
         self.tab_order
             .iter()
             .filter_map(|&id| {
                 let p = self.laptop_tile(id)?.position;
-                Some((
-                    id,
-                    if p.focused {
-                        0
-                    } else if p.active {
-                        1
-                    } else {
-                        2
-                    },
-                ))
+                (cold || p.focused || p.active).then_some((id, (!p.focused, !p.active)))
             })
             .min_by_key(|&(_, rank)| rank)
             .map(|(id, _)| id)
@@ -149,7 +153,6 @@ impl MobileApp {
             && self.screen == Screen::Chat
             && !self.drawer_open
             && !self.map.visible()
-            && !self.keyboard_up
             && !self.voice.busy
             && !self.voice.starting
             && self.voice.recording.is_none()
@@ -168,45 +171,36 @@ impl MobileApp {
         if !cold && !(foreground && self.is_local_chat()) {
             return;
         }
-        if self.may_follow_laptop(cx)
-            && let Some(target) = self.preferred_laptop_tab()
-        {
-            if target == self.active_tab {
-                return;
-            }
-            if let Some(index) = self.parked.iter().position(|p| p.id == target) {
-                if cold {
-                    if self.session.session_id.is_some()
-                        || self.connection.is_some()
-                        || !self.session.transcript.is_empty()
-                    {
-                        self.claim_cloud_tab();
-                        return;
-                    }
-                    self.tab_order.retain(|&id| id != self.active_tab);
-                    self.tab_order.push(self.active_tab);
-                }
-                self.park_active(cx);
-                let next = self.parked.swap_remove(index);
-                self.activate_parked(next, cx);
-                self.synced.layout.follow_focus = true;
-                return;
-            }
+        if cold && !self.owns_empty_launch_tab() {
+            self.claim_cloud_tab();
+            return;
         }
-        self.fallback_startup_cloud(cx);
+        let Some(index) = self
+            .preferred_laptop_tab(cold)
+            .filter(|_| self.may_follow_laptop(cx))
+            .and_then(|target| self.parked.iter().position(|p| p.id == target))
+        else {
+            self.fallback_startup_cloud(cx);
+            return;
+        };
+        if cold {
+            self.tab_order.retain(|&id| id != self.active_tab);
+            self.tab_order.push(self.active_tab);
+        }
+        self.park_active(cx);
+        let next = self.parked.swap_remove(index);
+        self.activate_parked(next, cx);
+        self.synced.layout.follow_focus = true;
     }
 
     pub(super) fn fallback_startup_cloud(&mut self, cx: &mut Context<Self>) {
         if !self.waiting_for_layout() || self.synced.external_loading {
             return;
         }
-        self.claim_cloud_tab();
-        if self.connection.is_none()
-            && self.session.session_id.is_none()
-            && self.session.transcript.is_empty()
-            && !self.is_local_chat()
-        {
+        if self.owns_empty_launch_tab() {
             self.open_cloud_connection(None, None, None, true, cx);
+        } else {
+            self.claim_cloud_tab();
         }
     }
 }

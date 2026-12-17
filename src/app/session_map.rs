@@ -99,12 +99,10 @@ fn workspace_layout(
     let mut l = Layout { panels: vec![], tracks: vec![], adds: vec![], panel, size: (screen.0, 0.) };
     let mut top = PAD + 16.;
     for space in positioned.chunk_by(|a, b| a.1.workspace() == b.1.workspace()) {
-        let (host, display, workspace) = space[0].1.workspace();
-        let host = if host.is_empty() { "Computer" } else { host };
         let columns = space.chunk_by(|a, b| a.1.position.column == b.1.position.column);
         let rows = columns.clone().map(|column| column.len()).max().unwrap_or(1);
         let height = panel.1.max(rows as f32 * (MIN_STACK_HEIGHT + GAP) - GAP);
-        let title = format!("Workspace {workspace} · Display {display} · {host}");
+        let title = space[0].1.workspace_title();
         l.tracks.push(Track { top, height, title: Some(title) });
         for (i, column) in columns.enumerate() {
             let x = PAD + i as f32 * (panel.0 + GAP);
@@ -124,7 +122,7 @@ fn workspace_layout(
             l.panels.push((id, x, top, panel.1));
             x += panel.0 + GAP;
         }
-        if x == PAD { continue; }
+        if x == PAD && (!other.is_empty() || row != 0) { continue; }
         let title = if row == 0 { "Other tabs".into() } else { format!("Other tabs · Strip {}", row + 1) };
         l.tracks.push(Track { top, height: panel.1, title: Some(title) });
         l.adds.push((row, x, top));
@@ -290,11 +288,15 @@ impl MobileApp {
                 }
             }
         }
+        let opening = self.map.pinch.is_some_and(|(_, base)| base < COMMIT);
         if self.map.pinch(ev) {
             haptics::play(Haptic::Selection);
         }
         if matches!(ev.phase, TouchPhase::Ended | TouchPhase::Cancelled) && self.map.open() {
             haptics::play(Haptic::Light);
+        }
+        if ev.phase == TouchPhase::Ended && opening && self.map.open() {
+            self.refresh_synced_sessions(cx);
         }
         cx.notify();
     }
