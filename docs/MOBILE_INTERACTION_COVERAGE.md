@@ -22,8 +22,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **123 owners, 150 static event-call sites, and
-265 control/helper-family sites**. Of those owners, 101 have named regression
+The reviewed snapshot records **127 owners, 161 static event-call sites, and
+286 control/helper-family sites**. Of those owners, 105 have named regression
 evidence and 22 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -67,7 +67,11 @@ external entry points.
 | Chat transcript and follow state | `live_tools_release_follow_on_small_upward_scroll`, `attached_cloud_history_and_footer_stay_inside_phone` check scroll/follow and narrow layouts | Live socket streaming and every tool/markdown branch are not implied by fixture rendering. |
 | Composer, typed draft, send/stop | `composer_send_disabled_for_disconnected_missing_session_and_blank_input`, `composer_send_records_local_message_then_queues_processing_followup`, `composer_stop_requires_ready_session_and_does_not_fake_cancel_ack` hit-test readiness, local send/queue and stop-request behavior | No socket exists. Local optimistic intent is not server receipt, interruption, cancellation acknowledgment, or native audio capture. |
 | Transcript tool/jump/error controls | `transcript_tool_control_expands_and_collapses_visible_output`, `transcript_jump_control_restores_follow_without_discarding_draft`, `transcript_and_empty_error_banners_dismiss_safely_offline` hit-test all three focused control families | Every tool status, streamed content update and long-output nesting combination is not enumerated. |
-| Composer metadata routes | `metadata_picker_actions_preserve_each_tabs_unsent_draft` hit-tests model, account and location paths while switching between draft-owning tabs | Effort is a decorative label with no event handler. Every actual model/account route-availability combination is not enumerated. |
+| Session overview | Hold a tab or chat message and choose **Show map**, or pinch with two fingers. Tests cover fit, pan, dense layout navigation, selecting a workspace card and draft ownership. | Verify physical two-finger recognition and reduced motion on device. |
+| Inline photos | Synthetic pinch and drag, 2×/Fit, and Add to draft on sent and generated photos, without viewer navigation. | Large-photo memory pressure and platform touch precision still need device checks. |
+| Computer and Cloud quotas | Real renderer with synthetic attached, duplicate and expired account reports. The full inventory can be opened on a narrow screen. | These tests never request provider quota or sign in. |
+| Top strip motion | Rendered geometry during swipes, interrupted taps, reversal and momentum preserves a single-line title and a 44pt hit target. | Hardware frame pacing is not inferred from the test clock. |
+| Composer metadata routes | `metadata_picker_actions_preserve_each_tabs_unsent_draft` hit-tests model, account and location paths while switching between draft-owning tabs | Computer details reveal the full label rather than opening Cloud controls. Every actual model/account route-availability combination is not enumerated. |
 | Header, session tabs, drawer entry | `header_new_session_is_inert_without_account_and_parks_existing_draft` hit-tests header new-session for signed-out/signed-in and draft restore. `drawer_new_switch_close_refresh_and_account_hit_test` exercises drawer/tab navigation controls | Native long-hold timing, accessibility activation, and every tab overflow viewport are not exhaustive. |
 | Flat session drawer and search | `drawer_live_first_and_search_hit_test` checks live-first ordering across computer and cloud sessions, types a title query and opens the matching row. `drawer_search_pointer_focus_routes_typed_filter_and_result` also checks focus and Home/Delete routing | Native IME and concurrent live inventory updates need separate checks. |
 | Drawer tab and session rows | `drawer_merged_tab_close_hit_test` closes a tab from its single cloud row without opening it or removing the session. `live_drawer_row_opens_chat_instead_of_cloud_transfer` opens the computer chat | Screen-reader activation and live remote resume are not exercised. |

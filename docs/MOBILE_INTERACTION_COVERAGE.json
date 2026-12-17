@@ -20,7 +20,10 @@
     {
       "renderer": true,
       "handler": false,
-      "controls": {},
+      "controls": {
+        "debug_selector:macro:format:literal:{scope}-{index}": 1,
+        "id:tuple:dynamic:scope": 1
+      },
       "events": {},
       "owner": "src/app/provider_accounts.rs::contents",
       "coverage_scope": "partial",
@@ -31,6 +34,13 @@
             "src/app/provider_accounts.rs::tests::home_and_drawer_show_live_limits_without_changing_sessions"
           ],
           "note": "Renders bounded computer accounts, expiration and reset data above active sessions using a local fixture. No provider requests."
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Duplicate live reports share one source. Full inventory is reachable from the home preview and scrolls at 320pt.",
+          "tests": [
+            "src/app/provider_accounts_source_tests.rs::repeated_daemon_reports_deduplicate_and_large_inventories_scroll_on_a_phone"
+          ]
         }
       ]
     },
@@ -39,8 +49,10 @@
       "handler": false,
       "controls": {
         "debug_selector:literal:drawer-accounts": 1,
+        "debug_selector:literal:drawer-limits": 1,
+        "debug_selector:literal:drawer-limits-note": 1,
         "id:literal:drawer-accounts": 1,
-        "debug_selector:literal:drawer-limits": 1
+        "id:literal:drawer-limits-note": 1
       },
       "events": {
         "on_click": 1
@@ -54,6 +66,13 @@
             "src/app/provider_accounts.rs::tests::home_and_drawer_show_live_limits_without_changing_sessions"
           ],
           "note": "Opens and collapses limits without switching chats. Live provider availability is not simulated by taps."
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Duplicate live reports share one source. Full inventory is reachable from the home preview and scrolls at 320pt.",
+          "tests": [
+            "src/app/provider_accounts_source_tests.rs::repeated_daemon_reports_deduplicate_and_large_inventories_scroll_on_a_phone"
+          ]
         }
       ]
     },
@@ -61,9 +80,13 @@
       "renderer": false,
       "handler": false,
       "controls": {
-        "debug_selector:literal:home-accounts": 1
+        "debug_selector:literal:home-accounts": 1,
+        "debug_selector:literal:home-all-accounts": 1,
+        "id:literal:home-all-accounts": 1
       },
-      "events": {},
+      "events": {
+        "on_click": 1
+      },
       "owner": "src/app/provider_accounts.rs::impl:MobileApp::home_accounts",
       "coverage_scope": "partial",
       "coverage": [
@@ -73,6 +96,22 @@
             "src/app/provider_accounts.rs::tests::home_and_drawer_show_live_limits_without_changing_sessions"
           ],
           "note": "Renders bounded computer accounts, expiration and reset data above active sessions using a local fixture. No provider requests."
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Duplicate live reports share one source. Full inventory is reachable from the home preview and scrolls at 320pt.",
+          "tests": [
+            "src/app/provider_accounts_source_tests.rs::repeated_daemon_reports_deduplicate_and_large_inventories_scroll_on_a_phone"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Fresh tabs read account-scoped connected workspaces and sanitized live reports. Tests cover late replies, unavailable data and refresh deduplication without real quota requests.",
+          "tests": [
+            "src/app/provider_accounts_source_tests.rs::late_usage_on_an_attached_tab_reaches_fresh_home_without_retargeting_it",
+            "src/app/provider_accounts_source_tests.rs::cold_heartbeat_is_identity_only_and_an_empty_report_is_not_a_home_card",
+            "src/app/provider_accounts_source_tests.rs::refresh_is_once_per_connected_workspace_and_skips_fresh_or_offline_tabs"
+          ]
         }
       ]
     },
@@ -145,11 +184,13 @@
       "renderer": true,
       "handler": false,
       "events": {
-        "on_click": 1
+        "on_click": 2
       },
       "controls": {
         "debug_selector:dynamic:block": 1,
-        "id:tuple:literal:open-photo": 1
+        "debug_selector:macro:format:literal:reuse-photo-{id}": 1,
+        "id:tuple:literal:open-photo": 1,
+        "id:tuple:literal:reuse-photo": 1
       },
       "owner": "src/app/attachments.rs::impl:MobileApp::transcript_photo",
       "coverage": [
@@ -164,6 +205,13 @@
           "kind": "platform_device_required",
           "tests": [],
           "note": "Physical-device pinch zoom, panning enlarged photos, keyboard dismissal and screen-reader activation require separate acceptance."
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Reuse sent and generated images directly in a draft without opening the full-screen viewer or sending a message.",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::inline_photo_reuses_generated_and_sent_bytes_without_opening"
+          ]
         }
       ],
       "coverage_scope": "partial"
@@ -645,18 +693,12 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:block": 4,
+        "debug_selector:dynamic:block": 2,
         "debug_selector:literal:composer-connection-status": 1,
-        "debug_selector:literal:local-chat-location": 1,
         "debug_selector:literal:voice-status": 1,
         "id:literal:chat-composer": 1,
-        "id:literal:chat-metadata": 1,
         "id:literal:composer-input": 1,
-        "id:literal:location": 1,
         "outline_button:literal:local-delivery-checked": 1,
-        "pill:literal:pill-account": 1,
-        "pill:literal:pill-effort": 1,
-        "pill:literal:pill-model": 1,
         "round_button:literal:attach-photo": 1,
         "round_button:literal:cancel-dictation": 1,
         "round_button:literal:send": 1,
@@ -665,7 +707,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Rendered send/stop controls cover readiness, blank drafts, local send/queued interrupt and stop-request state. Model/account/location metadata paths preserve drafts. The effort pill is a decorative label with no event handler. No socket is present.",
+          "note": "Rendered send and stop controls cover readiness, blank drafts, local send, queued interrupt and stop-request state. See render_composer_context for the metadata controls.",
           "tests": [
             "src/app/composer_coverage.rs::composer_send_disabled_for_disconnected_missing_session_and_blank_input",
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup",
@@ -716,7 +758,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 8
+        "on_click": 5
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_composer_for",
@@ -749,7 +791,7 @@
         "debug_selector:literal:menu": 1,
         "debug_selector:literal:new-session": 1,
         "debug_selector:literal:session-tab-viewport": 1,
-        "debug_selector:macro:format:literal:tab-workspace-{id}": 1,
+        "debug_selector:macro:format:literal:tab-title-{id}": 1,
         "debug_selector:macro:format:literal:tab-{id}": 1,
         "id:literal:menu": 1,
         "id:literal:new-session": 1,
@@ -764,11 +806,11 @@
             "src/app/navigation_coverage.rs::crowded_header_shows_and_switches_neighbor_tabs",
             "src/app/niri_layout_tests.rs::crowded_header_keeps_workspace_captions_and_neighbors_visible"
           ],
-          "note": "At 320 and 390 points with eleven plain or workspace-captioned tabs, both the selection and a full neighbor remain tappable at the start, middle and end. Manual scroll survives redraw with both side controls fixed."
+          "note": "Crowded headers keep the selected tab and a full neighbor hittable on small phones with or without desktop layout."
         },
         {
           "kind": "hit_tested",
-          "note": "At 390 points, the positioned laptop tab shows a workspace badge and tapping the neighboring stacked client selects the expected conversation.",
+          "note": "A positioned tab shows one title line without a workspace badge and retains its location in the accessibility label.",
           "tests": [
             "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits"
           ]
@@ -787,6 +829,15 @@
           "kind": "gap",
           "note": "Every overflow width, mouse-up ordering, accessibility tab activation and multi-pointer hold interleaving remains outside focused assertions.",
           "tests": []
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Measure actual GPUI tab bounds under synthetic panel swipe, tap, momentum, interruption and reversal. Titles keep a single row; physical display frame pacing is not measured.",
+          "tests": [
+            "src/app/tab_motion.rs::tests::manual_pan_and_momentum_interrupt_a_tap_reveal_without_recentring",
+            "src/app/tab_motion.rs::tests::panel_drag_moves_the_strip_continuously_through_commit_and_fling",
+            "src/app/tab_motion.rs::tests::raw_touch_reversal_returns_to_the_same_pixel_on_panel_and_header"
+          ]
         }
       ],
       "coverage_scope": "partial",
@@ -950,6 +1001,7 @@
         "row:literal:tm-close": 1,
         "row:literal:tm-copy": 1,
         "row:literal:tm-fork": 1,
+        "row:literal:tm-map": 1,
         "row:literal:tm-open": 1,
         "row:literal:tm-others": 1,
         "row:literal:tm-rename": 1
@@ -970,11 +1022,18 @@
           "kind": "gap",
           "note": "Enabled remote fork, native clipboard ownership, OS hold recognition and every destructive-close interleaving remain unverified.",
           "tests": []
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Tap Show map from a tab or a message menu. Choosing another card restores its composer draft without having switched to the held tab first.",
+          "tests": [
+            "src/app/overlay_coverage.rs::both_hold_menus_open_workspace_map_without_switching_or_losing_a_draft"
+          ]
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 8
+        "on_click": 9
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_tab_menu",
@@ -1143,24 +1202,155 @@
       "renderer": true
     },
     {
-      "controls": {
-        "debug_selector:dynamic:id": 1,
-        "id:dynamic:id": 1
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 4
       },
+      "controls": {
+        "debug_selector:dynamic:key": 1,
+        "debug_selector:literal:map-done": 1,
+        "debug_selector:literal:map-fit": 1,
+        "debug_selector:literal:map-open": 1,
+        "id:dynamic:key": 1,
+        "id:literal:map-done": 1,
+        "id:literal:map-fit": 1,
+        "id:literal:map-open": 1
+      },
+      "owner": "src/app/session_map.rs::impl:MobileApp::render_map_toolbar",
+      "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Shared pill IDs/selector plumbing is exercised by model/account picker routes; location uses a separate control. Effort is a decorative label, while voice cancel and every other caller remain separate coverage obligations.",
+          "note": "Fit, pan, previous, next, Open, Done, add and tap a card on the real GPUI tree. Dense phone tests check large text and accessibility-sized controls.",
           "tests": [
-            "src/app/composer_coverage.rs::metadata_picker_actions_preserve_each_tabs_unsent_draft"
+            "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
+            "src/app/session_map_tests.rs::fit_pan_and_navigation_reach_every_card_without_switching_until_open",
+            "src/app/session_map_tests.rs::dense_small_screen_still_has_full_size_large_type_navigation"
           ]
         }
-      ],
-      "coverage_scope": "partial",
-      "events": {},
+      ]
+    },
+    {
+      "renderer": true,
       "handler": false,
-      "owner": "src/app.rs::pill",
-      "renderer": true
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:dynamic:block": 2,
+        "id:dynamic:id": 1,
+        "id:literal:chat-metadata": 1,
+        "pill:literal:location": 1,
+        "pill:literal:pill-account": 1,
+        "pill:literal:pill-effort": 1,
+        "pill:literal:pill-machine": 1,
+        "pill:literal:pill-model": 1,
+        "pill:literal:pill-runtime": 1
+      },
+      "owner": "src/app/composer_context.rs::impl:MobileApp::render_composer_context",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Tapping Cloud route and location pills preserves drafts. Computer labels never open the Cloud selectors.",
+          "tests": [
+            "src/app/synced_chat_tests.rs::local_composer_hides_cloud_controls_and_stop_button",
+            "src/app/composer_coverage.rs::metadata_picker_actions_preserve_each_tabs_unsent_draft"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Narrow and wide layout checks cover visible context and preview ownership. Identity and executor are isolated from phone login.",
+          "tests": [
+            "src/app/composer_context.rs::tests::narrow_computer_footer_keeps_five_distinct_pills_and_preview_ownership",
+            "src/app/composer_context.rs::tests::computer_route_and_executor_are_independent_and_never_use_the_phone_account"
+          ]
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/app/inline_photo.rs::control",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Inline pinch and pan stay on the originating photo. Fit releases the next scroll to the transcript, and tapping a fitted draft still opens or removes it.",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::inline_photo_pinch_anchors_in_place_and_keeps_map_ownership",
+            "src/app/attachment_tests.rs::inline::inline_photo_pan_clamps_and_fit_restores_chat_scroll",
+            "src/app/attachment_tests.rs::inline::draft_pinch_preserves_viewer_tap_and_remove",
+            "src/app/attachment_tests.rs::inline::inline_photo_does_not_claim_caption_selection"
+          ]
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Reuse sent and generated images directly in a draft without opening the full-screen viewer or sending a message.",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::inline_photo_reuses_generated_and_sent_bytes_without_opening"
+          ]
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_mouse_event": 2
+      },
+      "controls": {},
+      "owner": "src/app/inline_photo.rs::gestures",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Inline pinch and pan stay on the originating photo. Fit releases the next scroll to the transcript, and tapping a fitted draft still opens or removes it.",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::inline_photo_pinch_anchors_in_place_and_keeps_map_ownership",
+            "src/app/attachment_tests.rs::inline::inline_photo_pan_clamps_and_fit_restores_chat_scroll",
+            "src/app/attachment_tests.rs::inline::draft_pinch_preserves_viewer_tap_and_remove",
+            "src/app/attachment_tests.rs::inline::inline_photo_does_not_claim_caption_selection"
+          ]
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1,
+        "on_release": 1
+      },
+      "controls": {
+        "debug_selector:macro:format:literal:inline-bitmap-{id}": 1,
+        "debug_selector:macro:format:literal:zoom-photo-{id}": 1,
+        "id:tuple:literal:zoom-photo": 1
+      },
+      "owner": "src/app/inline_photo.rs::impl:RenderOnce for InlinePhoto::render",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Inline pinch and pan stay on the originating photo. Fit releases the next scroll to the transcript, and tapping a fitted draft still opens or removes it.",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::inline_photo_pinch_anchors_in_place_and_keeps_map_ownership",
+            "src/app/attachment_tests.rs::inline::inline_photo_pan_clamps_and_fit_restores_chat_scroll",
+            "src/app/attachment_tests.rs::inline::draft_pinch_preserves_viewer_tap_and_remove",
+            "src/app/attachment_tests.rs::inline::inline_photo_does_not_claim_caption_selection"
+          ]
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Reuse sent and generated images directly in a draft without opening the full-screen viewer or sending a message.",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::inline_photo_reuses_generated_and_sent_bytes_without_opening"
+          ]
+        }
+      ]
     },
     {
       "controls": {},
@@ -1751,6 +1941,7 @@
         "id:literal:msg-menu-dismiss": 1,
         "row:dynamic:key": 1,
         "row:literal:msg-fork": 1,
+        "row:literal:msg-map": 1,
         "row:literal:msg-select": 1
       },
       "coverage": [
@@ -1771,11 +1962,18 @@
           "kind": "platform_device_required",
           "note": "Native passage selection and clipboard ownership require platform checks. Creating a real remote fork from the menu requires an authenticated service session.",
           "tests": []
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Tap Show map from a tab or a message menu. Choosing another card restores its composer draft without having switched to the held tab first.",
+          "tests": [
+            "src/app/overlay_coverage.rs::both_hold_menus_open_workspace_map_without_switching_or_losing_a_draft"
+          ]
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 4
+        "on_click": 5
       },
       "handler": false,
       "owner": "src/app/ios_feel.rs::impl:MobileApp::render_msg_menu",
@@ -2161,6 +2359,13 @@
           "kind": "gap",
           "note": "These taps do not verify visual transitions of the working spinner, truncation of long metadata and todo indicators, or screen-reader activation of the nested close button.",
           "tests": []
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Skip a metadata-only row even if it has bytes. Do not drop hidden duplicates with real history, image-only sessions or unsent drafts.",
+          "tests": [
+            "src/app/drawer_sessions.rs::tests::drawer_omits_empty_sessions_without_losing_real_drafts_or_older_rows"
+          ]
         }
       ],
       "coverage_scope": "partial",
@@ -2937,13 +3142,26 @@
           ]
         },
         {
-          "kind": "gap",
-          "note": "Per-strip + tiles and scroll-wheel panning still need focused hit tests. On-device pinch and pan feel needs a phone.",
-          "tests": []
+          "kind": "hit_tested",
+          "note": "Fit, pan, previous, next, Open, Done, add and tap a card on the real GPUI tree. Dense phone tests check large text and accessibility-sized controls.",
+          "tests": [
+            "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
+            "src/app/session_map_tests.rs::fit_pan_and_navigation_reach_every_card_without_switching_until_open",
+            "src/app/session_map_tests.rs::dense_small_screen_still_has_full_size_large_type_navigation"
+          ]
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Exercise both directions, cancelled gestures and normal-motion progress when two fingers cross from a session to the overview. Native multi-touch still needs device verification.",
+          "tests": [
+            "src/app/session_map_tests.rs::raw_expand_and_contract_from_one_chat_cancel_or_return_without_a_tap",
+            "src/app/session_map_tests.rs::normal_motion_follows_both_fingers_across_the_overlay_boundary"
+          ]
         }
       ],
       "coverage_scope": "partial",
       "events": {
+        "capture_pinch": 1,
         "on_click": 2,
         "on_mouse_down": 1,
         "on_scroll_wheel": 1
@@ -3211,8 +3429,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 248,
-    "event_site_count": 139,
-    "owner_count": 111
+    "control_site_count": 286,
+    "event_site_count": 161,
+    "owner_count": 127
   }
 }
