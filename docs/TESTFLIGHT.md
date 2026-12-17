@@ -1,5 +1,11 @@
 # TestFlight release record
 
+## Build 1797504290, pinch directly to fitted live windows, December 17, 2026 (UTC)
+
+- **Internal only.** At 11:03:52 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `e6c798a2-7ba4-4a68-876e-2c0c97bd460f`. One internal group, zero external groups, external `READY_FOR_BETA_SUBMISSION`. No public review or App Store submission.
+- Signed mobile `9fa2a9f4eb7db093e5cfbef884f9db529881e8b8` integrates `b72ecc1`, `d56e965`, `5b1c293` and `d187964` with the previous internal release. Jcode `94d88d11b5ad908635c0f90fa950795b76e16a7b`. IPA SHA-256 `1ffc808291a487c3b792cc48c850ac94a560a54379f4d1d779e6f60ae3226cb3`. Verified four signatures, sealed resources and three distribution profiles. Private receipts: `~/.appstoreconnect/builds/1797504290/`.
+- Frozen app and core: 889 passed, 0 failed, 21 ignored. Committed main: 37 focused tests passed. GPUI tests covered raw pinches, reversal, cancellation, read-only history ownership and a growing parked transcript matching the focused editor. Native Linux previews at 390 and 320 points loaded six loopback chats. Moving the selection kept all six window interiors pixel-identical. Physical iPhone gesture feel and frame pacing remain device checks.
+
 ## Build 1797502388, shared pinned todo card, December 17, 2026 (UTC)
 
 - **Internal only.** At 10:28:21 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `4b7f29fb-563a-4a16-9698-a62da24555fd`. One internal group, zero external groups, external `READY_FOR_BETA_SUBMISSION`. No external review or App Store submission.
