@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797529236, pinned prompts, plans and Git, December 17, 2026 (UTC)
+
+- **Internal only.** At 18:33:37 UTC Apple reported upload `COMPLETE`, processing `VALID`, unexpired and `IN_BETA_TESTING` for build `44e50975-0984-4440-a110-be6d4013fad6`. One internal group, zero external groups. No external review or App Store submission.
+- Signed Mobile `585ab0bad5116377e2d5dc912f7d875310be9e34` on the previous internal release line with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. IPA SHA-256 `dfdb34048716d9424c275a23eba07adf57e220df8b67a09918c19832ed0de561`. Four signatures, resource seals and three distribution profiles verified. The internal release includes computer delivery and navigation features not yet on public main.
+- Scroll past a sent prompt and tap its pin to load the original, even across a history page. Queued text and voice have their own status until they appear in chat. Swarm reports and system notices do not replace your prompt. The plan starts with the intent and keeps whole-plan counts even when only active tasks are shown.
+- The repository and Git status sit above the editor. Git opens to recent commits. Blue dots identify commits created in the session, independently of unpushed changes. In a computer-synced chat, the long-press menu disables fork, new in repo and new in home because those actions currently target Cloud. The top-right **+** opens a separate Cloud tab.
+- Signed app and core: 919 passed, 0 failed, 20 ignored. Native Linux previews at 320, 390 and 430 points verified prompt navigation, independent Git counts and a 5,027-task plan. Nine synthetic sends covered both receipt and transcript arrival orders without missing or duplicate text. Physical iPhone, microphone and VoiceOver checks remain manual.
+
 ## Build 1797521497, pinned chat prompts, December 17, 2026 (UTC)
 
 - **Internal only.** At 15:57:20 UTC Apple confirmed upload `COMPLETE`, processing `VALID` and internal `IN_BETA_TESTING` in one internal group and zero external groups. No external review or App Store submission.
