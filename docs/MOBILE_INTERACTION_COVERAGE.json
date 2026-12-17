@@ -345,11 +345,12 @@
       "renderer": true,
       "handler": false,
       "events": {
-        "on_click": 4
+        "on_click": 5
       },
       "controls": {
         "debug_selector:literal:attaching-photo-indicator": 1,
         "debug_selector:macro:format:literal:attachment-{i}": 1,
+        "id:tuple:literal:cancel-attachment": 1,
         "id:tuple:literal:remove-attachment": 1,
         "outline_button:literal:attach-camera": 1,
         "outline_button:literal:attach-library": 1,
@@ -372,9 +373,9 @@
           "note": "Camera permission, native capture, Photos selection, swipe cancellation and real model delivery require iPhone acceptance. Computer-synced message photo transport is tested separately from the native picker."
         },
         {
-          "kind": "gap",
-          "tests": [],
-          "note": "The Attaching indicator visibility and disappearance during asynchronous picker/decode completion, cancellation and tab changes have no focused visual evidence recorded here. Native picker timing and permission paths require device checks."
+          "kind": "hit_tested",
+          "tests": ["src/app/attachment_tests.rs::attaching_indicator_cancel_preserves_draft_and_fences_old_callbacks"],
+          "note": "Tapping Cancel on an active import frees the draft and ignores its late terminal event. Actual picker timing and photo permissions require device validation."
         }
       ]
     },
@@ -687,7 +688,7 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Cancel reuses the existing send slot. Rendered tests cover synthetic startup/locked/transcribing phases without resizing composer, input, metadata or transcript. Cancellation clears flags and preserves Unicode drafts. No Recording or microphone is acquired.",
+          "note": "Cancel reuses the existing send slot. Rendered tests cover synthetic startup/deep pull/transcribing phases without resizing composer, input, metadata or transcript. Cancellation clears flags and preserves Unicode drafts. No Recording or microphone is acquired.",
           "tests": [
             "src/app/local_control_coverage.rs::cancel_dictation_touch_clears_synthetic_busy_start_and_recovers",
             "src/app/voice_controls_tests.rs::voice_phases_reuse_controls_without_resizing_chat",
@@ -1672,14 +1673,14 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "The mic itself stops a synthetic locked startup without adding a card. The click releases gesture ownership, remembers stop during startup and preserves the draft. No native microphone or service is acquired.",
+          "note": "The mic itself stops a synthetic in-progress startup without adding a card. The click releases gesture ownership, remembers stop during startup and preserves the draft. No native microphone or service is acquired.",
           "tests": [
-            "src/app/voice_controls_tests.rs::locked_voice_has_a_rendered_stop_and_send_control"
+            "src/app/voice_controls_tests.rs::active_voice_has_a_rendered_stop_and_send_control"
           ]
         },
         {
           "kind": "state_model_mocked",
-          "note": "Offline fixtures verify same-painted-frame spring motion, final-frame removal, finger-owned lock travel beyond the old cap, continuous processing/completion/cancel targets, reduced-motion behavior and same-event scroll-bottom handoff. Composer sizes stay fixed. Native audio, GPU frame pacing and physical keyboard gestures are not measured.",
+          "note": "Offline fixtures verify same-painted-frame spring motion, final-frame removal, finger-owned recording travel beyond the old cap, continuous processing/completion/cancel targets, reduced-motion behavior and same-event scroll-bottom handoff. Composer sizes stay fixed. Native audio, GPU frame pacing and physical keyboard gestures are not measured.",
           "tests": [
             "src/app/voice_controls_tests.rs::pulling_voice_mic_reveals_below_input_without_reflow",
             "src/app/voice_controls_tests.rs::voice_phases_reuse_controls_without_resizing_chat",
@@ -1687,13 +1688,13 @@
             "src/app/voice_motion_tests.rs::held_voice_startup_and_flag_changes_never_move_finger",
             "src/app/voice_motion_tests.rs::released_voice_processing_completion_and_cancel_are_continuous",
             "src/app/voice_motion_tests.rs::reduced_motion_tracks_held_finger_then_snaps_released_rest",
-            "src/app/voice_motion_tests.rs::held_lock_renders_beyond_old_cap_then_settles_with_mic_inside_reveal",
+            "src/app/voice_motion_tests.rs::deep_voice_pull_settles_with_mic_inside_processing_reveal",
             "src/app/voice_motion_tests.rs::voice_bottom_handoff_uses_only_same_event_residual_travel"
           ]
         },
         {
           "kind": "gap",
-          "note": "Physical iOS keyboard, safe-area changes and touch/momentum combinations during a held or locked microphone reveal require device validation.",
+          "note": "Physical iOS keyboard, safe-area changes and touch/momentum combinations during a held or released microphone reveal require device validation.",
           "tests": []
         }
       ],
@@ -1729,7 +1730,7 @@
             "src/app/voice_controls_tests.rs::one_held_finger_sends_each_pulled_message_in_order",
             "src/app/voice_controls_tests.rs::cancel_discards_every_queued_voice_message",
             "src/app/voice_controls_tests.rs::failed_queued_segment_keeps_its_live_preview_for_review",
-            "src/app/voice_controls_tests.rs::deep_pull_release_uses_current_position_not_the_maximum_pull",
+            "src/app/voice_controls_tests.rs::voice_release_finishes_at_every_depth",
             "src/app/voice_controls_tests.rs::navigation_discards_pending_quick_transcription_after_release"
           ]
         }
@@ -2830,7 +2831,7 @@
           "tests": [
             "src/voice_demo.rs::tests::voice_demo_long_uptime_clock_progresses",
             "src/voice_demo.rs::tests::voice_demo_slow_frames_preserve_fixed_step_semantics",
-            "src/voice_demo.rs::tests::voice_demo_suspend_reconstructs_current_cycle_not_stale_lock",
+            "src/voice_demo.rs::tests::voice_demo_suspend_reconstructs_current_cycle",
             "src/voice_demo.rs::tests::voice_demo_huge_nonfinite_and_backward_time_are_safe",
             "src/voice_demo.rs::tests::voice_demo_cycle_phases_and_thresholds",
             "src/voice_demo.rs::tests::voice_demo_exact_phase_boundaries",
@@ -2860,13 +2861,13 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Pure tests assert phase-independent reveal geometry and bounded smoothstep opacity. Offline rendered fixtures check unclipped held lock, same-frame travel, lifecycle continuity and reduced motion without resizing the composer. GPU pixels, physical frame pacing and real microphone capture remain unverified.",
+          "note": "Pure tests assert phase-independent reveal geometry and bounded smoothstep opacity. Offline rendered fixtures check unclipped deep pull, same-frame travel, lifecycle continuity and reduced motion without resizing the composer. GPU pixels, physical frame pacing and real microphone capture remain unverified.",
           "tests": [
             "src/voice_visual.rs::tests::preparing_never_claims_recording",
             "src/voice_visual.rs::tests::waveform_uses_only_recent_actual_samples_and_pads_silence",
             "src/voice_visual.rs::tests::waveform_sanitizes_nonfinite_and_out_of_range_levels",
             "src/voice_visual.rs::tests::waveform_geometry_stays_inside_existing_mic_height",
-            "src/voice_visual.rs::tests::locked_explains_explicit_stop",
+            "src/voice_visual.rs::tests::recording_explains_release_to_send",
             "src/voice_visual.rs::tests::mic_reveal_tracks_pull_and_is_bounded",
             "src/voice_visual.rs::tests::async_phase_changes_never_move_the_reveal",
             "src/voice_visual.rs::tests::opacity_eases_in_without_changing_icon_geometry",
@@ -2876,7 +2877,7 @@
             "src/app/voice_motion_tests.rs::held_voice_startup_and_flag_changes_never_move_finger",
             "src/app/voice_motion_tests.rs::released_voice_processing_completion_and_cancel_are_continuous",
             "src/app/voice_motion_tests.rs::reduced_motion_tracks_held_finger_then_snaps_released_rest",
-            "src/app/voice_motion_tests.rs::held_lock_renders_beyond_old_cap_then_settles_with_mic_inside_reveal",
+            "src/app/voice_motion_tests.rs::deep_voice_pull_settles_with_mic_inside_processing_reveal",
             "src/app/voice_motion_tests.rs::voice_bottom_handoff_uses_only_same_event_residual_travel"
           ]
         },
