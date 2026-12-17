@@ -97,6 +97,21 @@ fn notification_preview(text: &str, limit: usize) -> String {
     format!("{}…", prefix[..end].trim_end_matches([' ', '·']))
 }
 
+/// The user-facing prompt for compact transcript and notification previews.
+/// A reminder suffix is model-only, including when the closing tag is missing.
+/// Some older snapshots also send automatic continuations with the user role.
+pub fn user_prompt_text(text: &str) -> Option<&str> {
+    let text = match text.split_once("<system-reminder>") {
+        Some((prefix, _)) if prefix.trim().is_empty() => return None,
+        Some((prefix, _)) => prefix.trim_end(),
+        None => text,
+    };
+    let text = text.trim().strip_prefix("<transcription>")
+        .and_then(|t| t.strip_suffix("</transcription>")).unwrap_or(text);
+    (!text.trim_start().starts_with("[Scheduled task]") && !jcode_sdk::todo::is_auto_poke_message(text))
+        .then_some(text)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionPhase {
     Disconnected,

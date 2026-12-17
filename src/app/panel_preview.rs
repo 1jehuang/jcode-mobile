@@ -32,7 +32,7 @@ impl MobileApp {
             // shift conservatively, without changing the parked scroll handle.
             let viewport = px(self.device.map_or_else(|| f32::from(window.viewport_size().height), |(_, height)| height));
             let off = (-parked.scroll.offset().y - viewport).max(px(0.));
-            for entry in &session.transcript {
+            for (index, entry) in session.transcript.iter().enumerate() {
                 if crate::transcript_notice::is_prompt(entry) { prompt_n += 1; }
                 let key = super::transcript_layout::key(id, entry, prompt_n, &parked.expanded_tools, self.content_width());
                 let key = key.with_window_scale(window.scale_factor()).with_images(session.images_for(entry.id));
@@ -51,6 +51,7 @@ impl MobileApp {
                         .child(gpui::canvas(move |bounds, _, _| heights.record(key, bounds.size.height), |_, _, _, _| {}).absolute().inset_0())
                         .into_any_element());
                 }
+                rows.note_prompt(index, entry, prompt_n, height);
                 top = top.zip(height).map(|(top, height)| top + height + px(14.));
             }
             for notice in &session.notices {
@@ -70,11 +71,12 @@ impl MobileApp {
             #[cfg(test)]
             tests::observe_preview_scroll(id, scroll.clone());
             let show_jump = parked.scroll.max_offset().y + parked.scroll.offset().y >= px(56.);
+            let (column, prompt) = pinned_prompt::transcript(rows, id, &scroll, t, cx);
             div().relative().flex_1().min_h_0()
                 .child(div().id("preview-transcript").debug_selector(|| "preview-transcript".into())
                     .size_full().overflow_y_scroll().track_scroll(&scroll)
-                    .child(div().w_full().min_w_0().flex().flex_col().gap(px(14.))
-                        .px(px(14.)).py(px(12.)).children(rows.finish())))
+                    .child(column))
+                .children(prompt)
                 .when(show_jump, |d| d.child(div().absolute().right(px(14.)).bottom(px(8.))
                     .size(px(44.)).rounded_full().flex().items_center().justify_center()
                     .bg(t.background).child(crate::ink_border::ink_frame(999., t.border_focus))
@@ -200,6 +202,25 @@ Third output line".into(),
 
     fn near(actual: gpui::Pixels, expected: gpui::Pixels, what: &str) {
         assert!((f32::from(actual - expected)).abs() < 1., "{what}: {actual:?} != {expected:?}");
+    }
+
+    #[gpui::test]
+    fn pinned_prompt_stays_with_its_parked_chat(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        prepare_destination(&view, cx);
+        view.update(cx, |app, cx| {
+            app.session.transcript[0].role = Role::User;
+            app.session.transcript[0].text = "Previous tab".into();
+            cx.notify();
+        });
+        draw(cx);
+        let before = cx.debug_bounds("pinned-prompt-0-1").unwrap();
+        park_and_preview(&view, cx);
+        let preview = cx.debug_bounds("preview-pinned-prompt-0-1").unwrap();
+        assert_eq!(preview.size, before.size);
+        near(preview.top(), before.top(), "parked prompt");
+        assert!(cx.debug_bounds("pinned-prompt-0-1").is_none());
+        view.read_with(cx, |app, _| assert_eq!(app.parked[0].scroll.offset().y, px(-180.)));
     }
 
     #[gpui::test]

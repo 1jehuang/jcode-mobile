@@ -31,11 +31,51 @@ pub(super) fn before_tail(height_after: Pixels, viewport: Pixels) -> bool {
 pub(super) struct Rows {
     elements: Vec<gpui::AnyElement>,
     hidden: Option<Pixels>,
+    pub prompts: Vec<PromptAnchor>,
     #[cfg(test)]
     pub uncoalesced: bool,
 }
 
+pub(super) struct PromptAnchor {
+    pub entry: usize,
+    pub number: usize,
+    pub child: usize,
+    pub inset: Pixels,
+}
+
 impl Rows {
+    /// Record immediately after push/hide, before inserting any completion report.
+    /// A spacer is entirely outside the viewport, so only its last prompt can
+    /// be pinned. Keep the inset for jumping back without rendering the run.
+    pub fn note_prompt(
+        &mut self,
+        index: usize,
+        entry: &TranscriptEntry,
+        number: usize,
+        height: Option<Pixels>,
+    ) {
+        if entry.is_queued
+            || !crate::transcript_notice::is_prompt(entry)
+            || jcode_mobile_core::session::user_prompt_text(&entry.text)
+                .is_none_or(|text| text.trim().is_empty())
+        {
+            return;
+        }
+        let (child, inset) = match self.hidden.zip(height) {
+            Some((run, height)) => (self.elements.len(), run - height),
+            None => (self.elements.len() - 1, px(0.)),
+        };
+        if self.prompts.last().is_some_and(|p| p.child == child) {
+            self.prompts.pop();
+        }
+        self.prompts.push(PromptAnchor {
+            entry: index,
+            number,
+            child,
+            inset,
+        });
+    }
+
     pub fn hide(&mut self, height: Pixels) {
         #[cfg(test)]
         if self.uncoalesced {

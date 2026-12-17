@@ -4,6 +4,56 @@
       "renderer": true,
       "handler": false,
       "events": {},
+      "controls": {},
+      "owner": "src/app/pinned_prompt.rs::card",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_fits_narrow_phone_with_todos",
+            "src/app/pinned_prompt.rs::pinned_prompt_compacts_voice_and_pastes_without_splitting_graphemes"
+          ],
+          "note": "Checks narrow chat geometry below todos, voice text and bounded Unicode previews. Native fonts and screen readers still need device checks."
+        }
+      ]
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "events": {
+        "on_children_prepainted": 1,
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:dynamic:block": 1,
+        "id:tuple:literal:pinned-prompt": 1
+      },
+      "owner": "src/app/pinned_prompt.rs::transcript",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_tracks_scroll_and_latest_turn"
+          ],
+          "note": "Taps through a coalesced history spacer and back to the tail, and scrolls over the pin. Physical touch momentum is not exercised."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_ignores_queued_notices_and_auto_continuations",
+            "src/app/panel_preview.rs::tests::pinned_prompt_stays_with_its_parked_chat"
+          ],
+          "note": "Checks synthetic user-role messages, queued turns and a parked tab's independent prompt and scroll position."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
       "controls": {
         "debug_selector:literal:account-router": 1
       },
