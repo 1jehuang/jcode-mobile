@@ -79,6 +79,26 @@ fn optional_layout<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+/// Per-session display facts. A computer can run a serverless agent and its
+/// commands may execute on another machine. Neither follows from `source`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct LiveContext {
+    pub runtime: Option<String>,
+    pub execution_machine: Option<String>,
+    pub model: Option<String>,
+    pub account_masked_email: Option<String>,
+    pub auth_method: Option<String>,
+    pub repo: Option<String>,
+}
+
+// Ignore malformed optional data rather than losing an entire session list.
+fn optional_context<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LiveContext>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct SyncedSession {
     #[serde(default)]
@@ -89,6 +109,9 @@ pub struct SyncedSession {
     pub title: Option<String>,
     pub source: String,
     pub host: Option<String>,
+    pub model: Option<String>,
+    #[serde(default, deserialize_with = "optional_context")]
+    pub context: Option<LiveContext>,
     #[serde(default, deserialize_with = "optional_layout")]
     layout: Option<SessionLayout>,
     pub last_message_preview: Option<String>,
