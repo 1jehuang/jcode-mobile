@@ -184,7 +184,8 @@ impl MobileApp {
             .filter(|s| s.status == "running" || s.user_connected).collect();
         let local: Vec<_> = self.synced.sessions.iter().filter(|s| s.can_message())
             .filter(|s| !open_sessions.contains(&s.session_id.as_str())).take(MAX_DIRS).cloned().collect();
-        if dirs.is_empty() && sessions.is_empty() && local.is_empty() && !self.synced.loading {
+        let accounts = self.home_accounts(session, t);
+        if dirs.is_empty() && sessions.is_empty() && local.is_empty() && !self.synced.loading && accounts.is_none() {
             return None;
         }
         let mut col = div()
@@ -197,7 +198,8 @@ impl MobileApp {
             .when(std::ptr::eq(session, &self.session), |d| d.track_scroll(&self.suggestions_scroll))
             .flex()
             .flex_col()
-            .gap(px(6.));
+            .gap(px(6.))
+            .children(accounts);
         let header = |text: &'static str, first: bool| {
             super::label(text, t.text_muted, 11.).pl(px(2.)).pb(px(2.)).when(!first, |d| d.pt(px(14.)))
         };

@@ -306,7 +306,8 @@ impl MobileApp {
             .track_scroll(&self.drawer_scroll)
             .flex()
             .flex_col()
-            .py(px(5.));
+            .py(px(5.))
+            .when(query.is_empty(), |d| d.child(self.drawer_accounts(t, cx)));
         if rows.is_empty() && !self.synced.loading {
             let text = if !query.is_empty() {
                 "No matching sessions"

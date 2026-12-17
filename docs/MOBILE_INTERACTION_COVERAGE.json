@@ -3,6 +3,82 @@
     {
       "renderer": true,
       "handler": false,
+      "controls": {},
+      "events": {},
+      "owner": "src/app/provider_accounts.rs::account_row",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/provider_accounts.rs::tests::home_and_drawer_show_live_limits_without_changing_sessions"
+          ],
+          "note": "Renders bounded computer accounts, expiration and reset data above active sessions using a local fixture. No provider requests."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "controls": {},
+      "events": {},
+      "owner": "src/app/provider_accounts.rs::contents",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/provider_accounts.rs::tests::home_and_drawer_show_live_limits_without_changing_sessions"
+          ],
+          "note": "Renders bounded computer accounts, expiration and reset data above active sessions using a local fixture. No provider requests."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "controls": {
+        "debug_selector:literal:drawer-accounts": 1,
+        "id:literal:drawer-accounts": 1,
+        "debug_selector:literal:drawer-limits": 1
+      },
+      "events": {
+        "on_click": 1
+      },
+      "owner": "src/app/provider_accounts.rs::impl:MobileApp::drawer_accounts",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/provider_accounts.rs::tests::home_and_drawer_show_live_limits_without_changing_sessions"
+          ],
+          "note": "Opens and collapses limits without switching chats. Live provider availability is not simulated by taps."
+        }
+      ]
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "controls": {
+        "debug_selector:literal:home-accounts": 1
+      },
+      "events": {},
+      "owner": "src/app/provider_accounts.rs::impl:MobileApp::home_accounts",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/provider_accounts.rs::tests::home_and_drawer_show_live_limits_without_changing_sessions"
+          ],
+          "note": "Renders bounded computer accounts, expiration and reset data above active sessions using a local fixture. No provider requests."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
       "events": {},
       "controls": {
         "debug_selector:literal:account-router": 1

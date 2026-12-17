@@ -28,6 +28,7 @@ pub(super) struct State {
     refresh_epoch: u64,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
     pub(super) sessions: Vec<SyncedSession>,
+    pub(super) accounts_expanded: bool,
     commands: Vec<Command>,
     selected: Option<String>,
     pub(super) loading: bool,
@@ -50,7 +51,7 @@ pub(super) struct State {
 impl State {
     /// Preserve stable input order for ties. The drawer sorts the merged feed
     /// by presence and activity without reordering the underlying inventories.
-    fn replace_sessions(&mut self, sessions: Vec<SyncedSession>) {
+    pub(super) fn replace_sessions(&mut self, sessions: Vec<SyncedSession>) {
         let order: std::collections::HashMap<_, _> = self
             .sessions
             .iter()
