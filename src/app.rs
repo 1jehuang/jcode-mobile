@@ -531,6 +531,10 @@ impl MobileApp {
         if !offline {
             app.install_push(cx);
             app.install_deep_links(cx);
+        }
+        // Native picks and clipboard imports are local operations. The preview
+        // needs their completion events too, but fixtures must not share a pump.
+        if !offline || !cfg!(test) {
             app.install_media(cx);
         }
         #[cfg(all(target_os = "android", debug_assertions))]
@@ -1199,6 +1203,7 @@ impl MobileApp {
             self.startup_dismissed.insert(sid);
         }
         self.tab_order.remove(pos);
+        self.cancel_media_for_tab(id);
         self.forget_local_chat(id);
         self.tab_motion.remove(&id);
         if id == self.active_tab {
@@ -1476,7 +1481,9 @@ impl MobileApp {
         if matches!(self.session.phase, ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected) {
             self.waking_draft = None;
         }
-        if self.session.phase != ConnectionPhase::Connected || self.session.session_id.is_none() {
+        if self.session.phase != ConnectionPhase::Connected || self.session.session_id.is_none()
+            || self.attaching_media()
+        {
             return;
         }
         if let Some((sid, text, media)) = self.waking_draft.take()
@@ -1493,13 +1500,24 @@ impl MobileApp {
         self.composer
             .update(cx, |input, cx| input.set_text(text, cx));
         let photos = std::mem::take(&mut self.attach.pending);
-        self.send_draft(cx);
+        // An external prompt never claims the user's in-progress media pick.
+        self.send_ready_draft(cx);
         self.attach.pending = photos;
         self.composer
             .update(cx, |input, cx| input.restore_draft(draft, cx));
     }
 
     fn send_draft(&mut self, cx: &mut Context<Self>) {
+        // Keyboard submit must respect the same guard as the touch control.
+        if self.attaching_media() || self.voice.starting || self.voice.recording.is_some()
+            || self.voice.busy || self.voice.sending()
+        {
+            return;
+        }
+        self.send_ready_draft(cx);
+    }
+
+    fn send_ready_draft(&mut self, cx: &mut Context<Self>) {
         if self.is_local_chat() {
             self.send_local_draft(cx);
             return;
@@ -3738,7 +3756,8 @@ impl MobileApp {
                 .is_some_and(|id| self.local_transfer_in_flight(id));
         let processing = session.is_processing;
         let sleeping = !local && session.phase == ConnectionPhase::Sleeping;
-        let ready = session.session_id.is_some()
+        let attaching = !preview && self.attaching_media();
+        let ready = !attaching && session.session_id.is_some()
             && (sleeping || (session.phase == ConnectionPhase::Connected
                 && (!local || self.local_chat_ready(session)))
                 || (cloud_failover && !self.offline && self.local_chat_ready(session)));
@@ -3830,7 +3849,9 @@ impl MobileApp {
             .when(!ready, |d| {
                 d.child(
                     label(
-                        if moving_to_cloud {
+                        if attaching {
+                            "Preparing attachment…"
+                        } else if moving_to_cloud {
                             "Moving session to cloud…"
                         } else if local && compact {
                             "Waiting for your computer"
@@ -3918,7 +3939,9 @@ impl MobileApp {
                                 ready && (has_text || sleeping),
                                 t,
                             )
-                            .a11y_button(if !ready {
+                            .a11y_button(if attaching {
+                                "Preparing attachment"
+                            } else if !ready {
                                 "Waiting for connection"
                             } else if sleeping && !has_text {
                                 "Resume workspace"
