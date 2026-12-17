@@ -29,8 +29,11 @@ fn session_list_file() -> Option<PathBuf> {
 pub fn load_session_list() -> Option<ApiEvent> {
     let started = std::time::Instant::now();
     let bytes = std::fs::read(session_list_file()?).ok()?;
-    let event: ApiEvent = serde_json::from_slice(&bytes).ok()?;
-    let ApiEvent::Sessions { .. } = &event else { return None };
+    let mut event: ApiEvent = serde_json::from_slice(&bytes).ok()?;
+    let ApiEvent::Sessions { sessions } = &mut event else {
+        return None;
+    };
+    sessions.retain(crate::startup_sessions::has_history);
     crate::timing::stage("session list cache load", started.elapsed());
     Some(event)
 }
@@ -44,11 +47,23 @@ pub fn clear_session_list() {
 
 /// Save a SessionList event in the background. Non-SessionList events are ignored.
 pub fn store_session_list(event: &ApiEvent) {
-    let ApiEvent::Sessions { sessions } = event else { return };
-    let Some(path) = session_list_file() else { return };
-    let event = ApiEvent::Sessions { sessions: sessions.clone() };
+    let ApiEvent::Sessions { sessions } = event else {
+        return;
+    };
+    let Some(path) = session_list_file() else {
+        return;
+    };
+    let event = ApiEvent::Sessions {
+        sessions: sessions
+            .iter()
+            .filter(|s| crate::startup_sessions::has_history(s))
+            .cloned()
+            .collect(),
+    };
     std::thread::spawn(move || {
-        let Ok(bytes) = serde_json::to_vec(&event) else { return };
+        let Ok(bytes) = serde_json::to_vec(&event) else {
+            return;
+        };
         let Some(dir) = path.parent() else { return };
         if std::fs::create_dir_all(dir).is_err() {
             return;
@@ -63,11 +78,22 @@ pub fn store_session_list(event: &ApiEvent) {
 fn file(session_id: &str) -> Option<PathBuf> {
     // Session ids are server-generated; refuse anything path-like.
     if session_id.is_empty()
-        || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return None;
     }
     Some(dir()?.join(format!("{session_id}.json")))
+}
+
+// `History` also arrives immediately after creating an empty session. A
+// cache miss is preferable to evicting useful history or painting an empty
+// first frame. Image bytes stay uncached and arrive from the live connection.
+fn cacheable(event: &ApiEvent) -> bool {
+    matches!(event, ApiEvent::History { messages, .. } if messages.iter().any(|m| {
+        m.tool.is_some() || !m.content.trim().is_empty()
+    }))
 }
 
 /// The cached History event for `session_id`, if any.
@@ -75,8 +101,13 @@ pub fn load(session_id: &str) -> Option<ApiEvent> {
     let started = std::time::Instant::now();
     let bytes = std::fs::read(file(session_id)?).ok()?;
     let event: ApiEvent = serde_json::from_slice(&bytes).ok()?;
-    let ApiEvent::History { session_id: cached, .. } = &event else { return None };
-    if cached != session_id {
+    let ApiEvent::History {
+        session_id: cached, ..
+    } = &event
+    else {
+        return None;
+    };
+    if cached != session_id || !cacheable(&event) {
         return None;
     }
     crate::timing::stage("transcript cache load", started.elapsed());
@@ -85,7 +116,17 @@ pub fn load(session_id: &str) -> Option<ApiEvent> {
 
 /// Save a History event in the background. Non-History events are ignored.
 pub fn store(event: &ApiEvent) {
-    let ApiEvent::History { session_id, messages, .. } = event else { return };
+    let ApiEvent::History {
+        session_id,
+        messages,
+        ..
+    } = event
+    else {
+        return;
+    };
+    if !cacheable(event) {
+        return;
+    }
     let Some(path) = file(session_id) else { return };
     let event = ApiEvent::History {
         session_id: session_id.clone(),
@@ -93,7 +134,9 @@ pub fn store(event: &ApiEvent) {
         images: Vec::new(),
     };
     std::thread::spawn(move || {
-        let Ok(bytes) = serde_json::to_vec(&event) else { return };
+        let Ok(bytes) = serde_json::to_vec(&event) else {
+            return;
+        };
         let Some(dir) = path.parent() else { return };
         if std::fs::create_dir_all(dir).is_err() {
             return;
@@ -108,7 +151,9 @@ pub fn store(event: &ApiEvent) {
 }
 
 fn prune(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut files: Vec<_> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
@@ -126,6 +171,25 @@ fn prune(dir: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_empty_history_and_keeps_tool_only_records() {
+        use serde_json::json;
+        let event = |messages| {
+            serde_json::from_value(json!({
+                "ev":"history", "session_id":"a", "messages":messages
+            }))
+            .unwrap()
+        };
+        assert!(!cacheable(&event(json!([]))));
+        assert!(!cacheable(&event(
+            json!([{"role":"assistant","content":"  "}])
+        )));
+        assert!(cacheable(&event(json!([{"role":"user","content":"go"}]))));
+        assert!(cacheable(&event(
+            json!([{"role":"tool","content":"","tool":{"id":"1","name":"read"}}])
+        )));
+    }
 
     #[test]
     fn rejects_path_like_ids() {

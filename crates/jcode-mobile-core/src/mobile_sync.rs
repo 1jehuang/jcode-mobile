@@ -121,6 +121,10 @@ pub struct SyncedSession {
     pub cwd: Option<String>,
     #[serde(default)]
     pub updated_at_ms: Option<i64>,
+    /// Uploaded messages, unlike `transcript_bytes` which includes metadata.
+    /// Older servers may not report a count.
+    #[serde(default)]
+    pub message_count: Option<u64>,
     #[serde(default)]
     pub transcript_bytes: Option<u64>,
     /// Cumulative built-in edit counters reported by the computer.
@@ -132,6 +136,16 @@ pub struct SyncedSession {
 }
 
 impl SyncedSession {
+    /// An uploaded metadata record (even a large one) isn't a conversation.
+    /// Never require preview text: tool-only and image-only messages count too.
+    pub fn has_history(&self) -> bool {
+        match self.message_count {
+            Some(count) => count > 0,
+            None => self.transcript_bytes != Some(0)
+                || self.last_message_preview.as_deref().is_some_and(|p| !p.trim().is_empty()),
+        }
+    }
+
     /// Only live local presence can place a tab or influence launch focus.
     pub fn live_layout(&self) -> Option<SessionLayout> {
         self.layout

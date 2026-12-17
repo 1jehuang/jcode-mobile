@@ -832,7 +832,8 @@ impl SessionState {
                 self.is_processing = crate::connection::session_is_busy(&session.status);
                 self.session_id = Some(session.session_id);
             }
-            Sessions { sessions } => {
+            Sessions { mut sessions } => {
+                sessions.retain(crate::startup_sessions::has_history);
                 self.all_sessions = sessions.iter().map(|s| s.session_id.clone()).collect();
                 self.session_list = sessions.clone();
                 for s in sessions {
