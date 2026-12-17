@@ -318,6 +318,7 @@ pub struct SyncedPages(Vec<std::sync::Arc<[DecodedMessage]>>);
 
 pub struct SyncedSnapshot {
     pub pages: SyncedPages,
+    todo_finished_at_ms: Option<u64>,
     entries: Vec<TranscriptEntry>,
     images: HashMap<u64, Vec<SessionImage>>,
 }
@@ -334,11 +335,15 @@ impl SyncedPages {
         rows: Vec<crate::mobile_sync::SyncedMessage>,
         older: bool,
     ) -> SyncedSnapshot {
+        let todo_finished_at_ms = crate::todos::completion_time(rows.iter().chain(
+            self.0.iter().flat_map(|page| page.iter().map(|(message, _)| message)),
+        ));
         let rows = decode_synced(rows);
         if self.0.is_empty() && !older {
             let (entries, images) = project_synced(rows);
             return SyncedSnapshot {
                 pages: self,
+                todo_finished_at_ms,
                 entries,
                 images,
             };
@@ -357,6 +362,7 @@ impl SyncedPages {
         }
         SyncedSnapshot {
             pages: self,
+            todo_finished_at_ms,
             entries,
             images,
         }
@@ -365,6 +371,7 @@ impl SyncedPages {
 
 impl SyncedSnapshot {
     pub fn install(self, state: &mut SessionState) -> SyncedPages {
+        state.todo_finished_at_ms = self.todo_finished_at_ms;
         state.transcript = self.entries;
         state.images = self.images;
         self.pages
@@ -545,6 +552,8 @@ pub struct SessionState {
     history_len: usize,
 }
 
+    /// Unknown for previously completed cloud plans without dated history.
+    pub todo_finished_at_ms: Option<u64>,
 impl Default for SessionState {
     fn default() -> Self {
         Self {
@@ -588,6 +597,7 @@ impl Default for SessionState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+            todo_finished_at_ms: None,
 pub enum LocalIntent {
     UserSentMessage(String),
     UserQueuedInterrupt(String),
@@ -610,7 +620,7 @@ impl SessionState {
 
     /// Replace a synced snapshot and its inline media as one reducer update.
     pub fn apply_synced_messages(&mut self, messages: Vec<crate::mobile_sync::SyncedMessage>) {
-        (self.transcript, self.images) = synced_snapshot(messages);
+        SyncedPages::default().prepend(messages, false).install(self);
     }
     pub fn title_for(&self, session_id: &str) -> Option<&str> {
         self.session_titles.get(session_id).map(String::as_str)
@@ -787,6 +797,14 @@ impl SessionState {
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     self.todo_state = None;
                     self.account_masked_email = None;
+                    if !crate::todos::finished(&state) {
+                        self.todo_finished_at_ms = None;
+                    } else if self.todo_state.as_ref().is_some_and(|prior| {
+                        !prior.todos.is_empty() && !crate::todos::finished(prior)
+                    }) {
+                        self.todo_finished_at_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+                    }
                 }
                 if let Some(t) = session.title.clone() {
                     self.session_title = Some(t.clone());
@@ -794,6 +812,7 @@ impl SessionState {
                 }
                 if let Some(d) = session.working_dir.clone().filter(|d| !d.trim().is_empty()) {
                     self.working_dir = Some(d);
+                    self.todo_finished_at_ms = None;
                 }
                 self.is_processing = crate::connection::session_is_busy(&session.status);
                 self.session_id = Some(session.session_id);

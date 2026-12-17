@@ -47,3 +47,11 @@ pub fn stage(stage: &str, elapsed: Duration) {
         eprintln!("startup_trace {stage} +{elapsed:?}");
     }
 }
+
+pub(crate) fn timestamp_ms(value: &str) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()?
+        .timestamp_millis()
+        .try_into()
+        .ok()
+}

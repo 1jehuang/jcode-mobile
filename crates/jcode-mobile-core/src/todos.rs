@@ -86,6 +86,84 @@ impl Board {
 
 fn clean(s: Option<&str>) -> Option<String> { s.map(str::trim).filter(|s| !s.is_empty()).map(String::from) }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct FinishedLane {
+    pub label: String,
+    pub marks: Vec<Mark>,
+}
+
+pub(crate) fn finished(snapshot: &TodoSnapshot) -> bool {
+    !snapshot.todos.is_empty() && snapshot.todos.iter().all(|item| mark(item).finished())
+}
+
+/// The TUI collapses phases into one strip per lane in first-seen order.
+/// Unnamed items come last, distinct from a real lane named "other".
+pub fn finished_lanes(snapshot: &TodoSnapshot) -> Option<Vec<FinishedLane>> {
+    if !finished(snapshot) {
+        return None;
+    }
+    let mut lanes: Vec<FinishedLane> = Vec::new();
+    let mut unnamed = Vec::new();
+    for item in &snapshot.todos {
+        let label = item.group.as_deref().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        if label.is_empty() {
+            unnamed.push(mark(item));
+        } else if let Some(lane) = lanes.iter_mut().find(|lane| lane.label == label) {
+            lane.marks.push(mark(item));
+        } else {
+            lanes.push(FinishedLane { label, marks: vec![mark(item)] });
+        }
+    }
+    if !unnamed.is_empty() {
+        let label = if lanes.is_empty() { "Todo completion" } else { "other" };
+        lanes.push(FinishedLane { label: label.into(), marks: unnamed });
+    }
+    Some(lanes)
+}
+
+pub(crate) fn is_todo(name: &str) -> bool {
+    name.eq_ignore_ascii_case("todo") || name.eq_ignore_ascii_case("todowrite")
+}
+
+/// Anchor the report to its own turn, not to subsequent user messages. A
+/// bounded history may include the final answer but not the tool call.
+pub fn last_change(transcript: &[TranscriptEntry]) -> Option<usize> {
+    transcript.iter().rposition(|entry| entry.tool_calls.iter().any(|call| {
+        is_todo(&call.name) && call.status == ToolStatus::Succeeded
+    }))
+}
+
+/// Use the successful mutation's timestamp, never the time the phone opened
+/// the session. Skip later goal assessments, failed calls and incomplete pairs.
+pub(crate) fn completion_time<'a>(messages: impl Iterator<Item = &'a crate::mobile_sync::SyncedMessage>) -> Option<u64> {
+    let mut candidate = None;
+    let mut completed = None;
+    for message in messages {
+        for call in &message.tool_calls {
+            if !is_todo(&call.name) { continue; }
+            let input = &call.input;
+            let terminal = ["todos", "update", "add"].iter().any(|key| {
+                input[*key].as_array().is_some_and(|items| items.iter().any(|item| {
+                    item["status"].as_str().is_some_and(|s| policy::todo_status_is_completed(s)
+                        || policy::todo_status_is_cancelled(s))
+                }))
+            }) || input["cancel"].as_array().is_some_and(|items| !items.is_empty());
+            if terminal {
+                candidate = Some((&call.id, message.created_at.as_deref()));
+            }
+        }
+        for result in &message.tool_results {
+            if let Some((id, start)) = candidate && *id == result.tool_use_id {
+                if !result.is_error {
+                    completed = message.created_at.as_deref().or(start);
+                }
+                candidate = None;
+            }
+        }
+    }
+    completed.and_then(crate::timing::timestamp_ms)
+}
+
 // These are display-only migrations. Never send the synthesized legacy wait
 // back to the server as a real background-task dependency.
 const LEGACY_EXTERNAL_WAIT: &str = "mobile:legacy-external-blocker";
@@ -159,7 +237,7 @@ pub fn board(snapshot: &TodoSnapshot) -> Board {
 pub fn from_transcript(transcript: &[TranscriptEntry]) -> TodoSnapshot {
     let mut snap = TodoSnapshot::default();
     for call in transcript.iter().flat_map(|e| &e.tool_calls) {
-        if (call.name.eq_ignore_ascii_case("todo") || call.name.eq_ignore_ascii_case("todowrite"))
+        if is_todo(&call.name)
             && !matches!(call.status, ToolStatus::StreamingInput | ToolStatus::Failed(_))
         {
             apply(&mut snap, &call.input);
@@ -208,8 +286,8 @@ pub fn apply(snap: &mut TodoSnapshot, input: &str) {
         let after = a.get("after").and_then(Value::as_str).and_then(|n| list.iter().position(|t| t.content == n));
         let inherit = after.map(|i| (list[i].stage, list[i].group.clone()));
         let phase = a.get("phase").and_then(Value::as_u64).map(|n| n as u32).or(inherit.as_ref().and_then(|x| x.0));
-        let lane = inherit.as_ref().and_then(|x| x.1.clone());
-        let Some(t) = item(a, phase, lane.as_deref(), None) else { continue };
+        let lane = a.get("lane").and_then(Value::as_str).or_else(|| inherit.as_ref()?.1.as_deref());
+        let Some(t) = item(a, phase, lane, None) else { continue };
         match after { Some(i) => list.insert(i + 1, t), None => list.push(t) }
     }
     for u in v.get("update").and_then(Value::as_array).into_iter().flatten() {
@@ -222,6 +300,11 @@ pub fn apply(snap: &mut TodoSnapshot, input: &str) {
         apply_pause_patch(t, u);
         if let Some(b) = u.get("blocked_by") { t.blocked_by = serde_json::from_value(b.clone()).unwrap_or_default(); }
     }
+    for c in v.get("cancel").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(name) = c.get("name").and_then(Value::as_str) {
+            list.retain(|t| t.content != name);
+        }
+    }
     if let Some(plan) = v.get("plan") {
         if let Some(i) = plan.get("user_intention").and_then(Value::as_str) { snap.plan.user_intention = Some(i.into()); }
         if let Some(i) = plan.get("title").and_then(Value::as_str) { snap.plan.title = Some(i.into()); }
@@ -231,6 +314,65 @@ pub fn apply(snap: &mut TodoSnapshot, input: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_time_survives_paging_and_ignores_failed_updates_and_later_activity() {
+        let messages = serde_json::from_value::<Vec<crate::mobile_sync::SyncedMessage>>(serde_json::json!([
+            {"seq": 4, "role":"assistant", "text":"", "tool_calls":[{"id":"one","name":"todo","input":{"update":[{"name":"task","status":"completed"}]}}]},
+            {"seq": 5, "role":"tool", "text":"", "created_at":"2026-12-16T21:07:00-08:00", "tool_results":[{"tool_use_id":"one","content":"ok"}]},
+            {"seq": 6, "role":"assistant", "text":"", "tool_calls":[{"id":"two","name":"todo","input":{"update":[{"name":"late","status":"completed"}]}}]},
+            {"seq": 7, "role":"tool", "text":"", "created_at":"2026-12-17T05:10:00Z", "tool_results":[{"tool_use_id":"two","content":"failed","is_error":true}]},
+            {"seq": 8, "role":"assistant", "text":"Done", "created_at":"2026-12-17T05:12:00Z"}
+        ])).unwrap();
+        let mut state = crate::SessionState::default();
+        let pages = crate::session::SyncedPages::default().prepend(messages[1..].to_vec(), true).install(&mut state);
+        assert_eq!(state.todo_finished_at_ms, None);
+        pages.prepend(messages[..1].to_vec(), false).install(&mut state);
+        assert_eq!(state.todo_finished_at_ms, crate::timing::timestamp_ms("2026-12-17T05:07:00Z"));
+        assert_eq!(last_change(&state.transcript), Some(0));
+        state.apply_synced_messages(vec![]);
+        assert_eq!(state.todo_finished_at_ms, None);
+    }
+
+    #[test]
+    fn completion_clock_only_starts_on_observed_transition() {
+        let mut session = crate::SessionState::default();
+        session.session_id = Some("here".into());
+        let event = |id: &str, status: &str| {
+            let mut state = TodoSnapshot::default();
+            apply(&mut state, &serde_json::json!({"todos":[{"name":"task","status":status}]}).to_string());
+            crate::ConnectionOutput::Event(crate::ApiEvent::TodoState { session_id: id.into(), state })
+        };
+        session.apply(event("here", "completed"));
+        assert_eq!(session.todo_finished_at_ms, None);
+        session.apply(event("here", "pending"));
+        session.apply(event("other", "completed"));
+        assert_eq!(session.todo_finished_at_ms, None);
+        session.apply(event("here", "completed"));
+        let original = session.todo_finished_at_ms.unwrap();
+        session.apply(event("here", "completed"));
+        assert_eq!(session.todo_finished_at_ms, Some(original));
+        session.apply(event("here", "in_progress"));
+        assert_eq!(session.todo_finished_at_ms, None);
+    }
+
+    #[test]
+    fn completion_waits_for_every_lane_and_combines_repeated_phases() {
+        let mut s = TodoSnapshot::default();
+        assert_eq!(finished_lanes(&s), None);
+        apply(&mut s, r#"{"todos":[{"name":"ungrouped","status":"completed"},{"name":"first","status":"completed","group":"  one  lane ","stage":1},{"name":"other","status":"cancelled","group":"two","stage":2}] ,"add":[{"name":"last","lane":"one lane","phase":3,"status":"pending"}]}"#);
+        assert_eq!(finished_lanes(&s), None);
+        apply(&mut s, r#"{"update":[{"name":"last","status":"completed"}]}"#);
+        assert_eq!(finished_lanes(&s).unwrap(), [
+            FinishedLane { label: "one lane".into(), marks: vec![Mark::Done, Mark::Done] },
+            FinishedLane { label: "two".into(), marks: vec![Mark::Cancelled] },
+            FinishedLane { label: "other".into(), marks: vec![Mark::Done] },
+        ]);
+        apply(&mut s, r#"{"update":[{"name":"last","status":"in_progress"}]}"#);
+        assert!(finished_lanes(&s).is_none());
+        apply(&mut s, r#"{"cancel":[{"name":"last"},{"name":"first"},{"name":"other"}]}"#);
+        assert_eq!(finished_lanes(&s).unwrap()[0].label, "Todo completion");
+    }
 
     #[test]
     fn modern_pauses_replay_and_clear_without_losing_item_fields() {

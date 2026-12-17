@@ -8,6 +8,7 @@ description = "GPUI-free core of jcode mobile: wire protocol, session reducer, p
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 # Direct HTTP for account deletion (same ureq the SDK already links).
