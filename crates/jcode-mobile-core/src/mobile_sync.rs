@@ -1,6 +1,7 @@
 //! Account-scoped synced transcript browsing and explicit local-to-cloud continuation.
 use crate::cloud::{Account, CLIENT_NAME};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU16;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -51,6 +52,29 @@ impl Drop for RequestTiming {
     }
 }
 
+/// One-based ordinals within a computer's current niri layout. These are
+/// positions, not persistent window, monitor or workspace identifiers.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct SessionLayout {
+    pub output: NonZeroU16,
+    pub workspace: NonZeroU16,
+    pub column: NonZeroU16,
+    pub row: NonZeroU16,
+    pub focused: bool,
+    pub active: bool,
+}
+
+// A bad or newer layout must not make the entire session list unreadable.
+fn optional_layout<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SessionLayout>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Object(_) => serde_json::from_value(value).ok(),
+        _ => None,
+    })
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct SyncedSession {
     #[serde(default)]
@@ -61,6 +85,8 @@ pub struct SyncedSession {
     pub title: Option<String>,
     pub source: String,
     pub host: Option<String>,
+    #[serde(default, deserialize_with = "optional_layout")]
+    layout: Option<SessionLayout>,
     pub last_message_preview: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
@@ -77,6 +103,12 @@ pub struct SyncedSession {
 }
 
 impl SyncedSession {
+    /// Only live local presence can place a tab or influence launch focus.
+    pub fn live_layout(&self) -> Option<SessionLayout> {
+        self.layout
+            .filter(|_| self.can_message() && !self.session_id.trim().is_empty())
+    }
+
     /// Todo snapshot reported by the computer, if any.
     pub fn todo_snapshot(&self) -> Option<jcode_sdk::todo::TodoSnapshot> {
         let todos = self.todos.as_ref().filter(|t| t.is_array())?;
@@ -910,6 +942,57 @@ mod tests {
                 .unwrap()
                 .starts_with(&format!("GET /v1/mobile/commands/{id} HTTP/1.1"))
         );
+    }
+
+    #[test]
+    fn live_layout_is_optional_bounded_and_only_applies_to_live_computers() {
+        use serde_json::json;
+        let layout =
+            json!({"output":65535,"workspace":2,"column":1,"row":3,"focused":true,"active":false});
+        let mut rows = vec![
+            json!({"source":"local","session_id":"valid","live":true,"layout":layout}),
+            json!({"source":"local","session_id":"legacy","live":true}),
+            json!({"source":"local","session_id":"offline","live":false,"layout":layout}),
+            json!({"source":"cloud","session_id":"other","live":true,"layout":layout}),
+        ];
+        for invalid in [
+            json!(null),
+            json!({}),
+            json!([1, 2, 3, 4, true, false]),
+            json!("bad"),
+        ] {
+            rows.push(json!({"source":"local","session_id":"bad","live":true,"layout":invalid}));
+        }
+        for field in ["output", "workspace", "column", "row", "focused", "active"] {
+            for value in [
+                json!(0),
+                json!(65536),
+                json!(-1),
+                json!(1.5),
+                json!("1"),
+                json!(null),
+            ] {
+                let mut bad = layout.clone();
+                bad[field] = value;
+                rows.push(json!({"source":"local","session_id":"bad","live":true,"layout":bad}));
+            }
+        }
+        let (account, request) = mock_response(200, json!({"sessions":rows}));
+        let sessions = list(&account).unwrap();
+        request.join().unwrap();
+        assert_eq!(sessions.len(), rows.len());
+        let p = sessions[0].live_layout().unwrap();
+        assert_eq!(
+            (
+                p.output.get(),
+                p.workspace.get(),
+                p.column.get(),
+                p.row.get()
+            ),
+            (65535, 2, 1, 3)
+        );
+        assert!(p.focused && !p.active);
+        assert!(sessions[1..].iter().all(|s| s.live_layout().is_none()));
     }
 
     #[test]
