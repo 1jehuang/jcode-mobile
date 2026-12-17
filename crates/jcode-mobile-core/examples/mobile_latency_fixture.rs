@@ -163,7 +163,12 @@ fn delayed_frames(
     Ok(())
 }
 fn info(sid: &str) -> Value {
-    json!({"session_id":sid,"status":"idle","title":"Latency fixture","working_dir":"/fixture"})
+    json!({"session_id":sid,"status":"idle","title":sid,"working_dir":"/fixture"})
+}
+// The app validates both the provider and the attached session before it
+// accepts any history. Use the same identity in the event and the reply.
+fn runtime_info(sid: &str) -> Value {
+    json!({"ev":"runtime_info","session_id":sid,"provider":"serverless","model":"fixture-model","routes":[]})
 }
 fn enrollment_key(command: &[u8]) -> Option<russh::keys::PublicKey> {
     let command = std::str::from_utf8(command).ok()?;
@@ -221,7 +226,9 @@ impl server::Handler for Harness {
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        if self.buffers.len() >= 16 {
+        // Crowded-strip checks keep 11+ tabs alive, with two channels each
+        // plus enrollment and a spare. Bound the connection, not at tab 8.
+        if self.buffers.len() >= 32 {
             return Err(russh::Error::Disconnect);
         }
         self.buffers.insert(channel.id(), Vec::new());
@@ -300,6 +307,11 @@ impl server::Handler for Harness {
                         "api_attach"
                     });
                     let sid = if req["req"] == "create_session" {
+                        self.state.stage(match req["working_dir"].as_str() {
+                            Some("/fixture") => "directory_fixture",
+                            Some(_) => "directory_other",
+                            None => "directory_home",
+                        });
                         format!(
                             "fixture-{}",
                             self.state.next_session.fetch_add(1, Ordering::Relaxed)
@@ -313,10 +325,7 @@ impl server::Handler for Harness {
                         channel,
                         vec![
                             (id, json!({"ev":"attached","session":info(&sid)})),
-                            (
-                                None,
-                                json!({"ev":"runtime_info","session_id":sid,"provider":"fixture","model":"fixture-model","routes":[]}),
-                            ),
+                            (None, runtime_info(&sid)),
                         ],
                         self.state.options.attach,
                         self.pending.clone(),
@@ -345,7 +354,7 @@ impl server::Handler for Harness {
                 }
                 "get_runtime_info" => {
                     self.state.stage("api_runtime");
-                    json!({"ev":"runtime_info","session_id":sid,"model":"fixture-model","routes":[]})
+                    runtime_info(&sid)
                 }
                 "get_todo_state" => {
                     self.state.stage("api_todo");
