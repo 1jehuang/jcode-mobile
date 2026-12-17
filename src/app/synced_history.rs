@@ -90,9 +90,11 @@ impl From<TranscriptWindow> for Tail {
         Self {
             session: window.session,
             revision: window.revision,
-            snapshot: window
-                .messages
-                .map(|rows| SyncedPages::default().prepend(rows, window.older)),
+            snapshot: window.messages.map(|rows| {
+                let mut snapshot = SyncedPages::default().prepend(rows, window.older);
+                snapshot.pages.prior_prompt = window.prior_prompt;
+                snapshot
+            }),
             preview_only: false,
         }
     }
@@ -246,6 +248,25 @@ impl MobileApp {
         h.pages.first_seq().map(|_| h.earlier_label())
     }
 
+    pub(in crate::app) fn prior_prompt(&self, tab: u64) -> Option<&mobile_sync::PriorPrompt> {
+        self.synced
+            .chats
+            .get(&tab)?
+            .history
+            .pages
+            .prior_prompt
+            .as_ref()
+    }
+
+    pub(in crate::app) fn show_prior_prompt(&mut self, tab: u64, seq: u64, cx: &mut Context<Self>) {
+        if self.prior_prompt(tab).map(|p| p.seq) != Some(seq) {
+            return;
+        }
+        if let Some(cursor) = self.synced.chats[&tab].history.pages.first_seq() {
+            self.load_earlier_history(tab, cursor, Some((seq, 16)), cx);
+        }
+    }
+
     pub(in crate::app) fn resume_local_tail_if_following(&mut self) {
         if !self.follow {
             return;
@@ -273,6 +294,12 @@ impl MobileApp {
         let cursor = h.pages.first_seq()?;
         let loading = h.loading_before.is_some();
         let label = h.earlier_label();
+        // When the page is short the pager itself may never scroll off the
+        // top. Use it for the same jump rather than obscuring it with a pin.
+        let prior = h.pages.prior_prompt.as_ref().filter(|p| {
+            !loading && !h.retry && crate::transcript_notice::parse(&p.text, false).is_none()
+        });
+        let target = prior.map(|p| p.seq);
         Some(
             div()
                 .id(("earlier-history", tab))
@@ -286,19 +313,44 @@ impl MobileApp {
                 .justify_center()
                 .text_color(t.text_muted)
                 .text_size(crate::system::fs(13.))
-                .child(label)
+                .when_some(prior, |d, p| {
+                    let text =
+                        jcode_mobile_core::session::user_prompt_text(&p.text).unwrap_or_default();
+                    d.child(
+                        crate::app::pinned_prompt::card(
+                            0,
+                            crate::app::pinned_prompt::preview_text(text),
+                            None,
+                            Some(1),
+                            t,
+                        )
+                        .min_w_0()
+                        .flex_1(),
+                    )
+                })
+                .when(prior.is_none(), |d| d.child(label))
                 .when(!loading, |d| {
                     d.cursor_pointer()
                         .active(|s| s.bg(t.surface))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.load_earlier_history(tab, cursor, cx);
+                            if let Some(seq) = target {
+                                this.show_prior_prompt(tab, seq, cx);
+                            } else {
+                                this.load_earlier_history(tab, cursor, None, cx);
+                            }
                         }))
                 })
                 .into_any_element(),
         )
     }
 
-    fn load_earlier_history(&mut self, tab: u64, cursor: u64, cx: &mut Context<Self>) {
+    fn load_earlier_history(
+        &mut self,
+        tab: u64,
+        cursor: u64,
+        target: Option<(u64, u8)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.active_tab != tab || self.offline {
             return;
         }
@@ -321,10 +373,21 @@ impl MobileApp {
         let expected = account.clone();
         let task = cx.background_spawn(async move {
             let page = mobile_sync::transcript_window(&account, &id, Some(cursor), None)?;
-            let messages = page
+            let mut messages = page
                 .messages
                 .ok_or_else(|| "Missing older messages".to_owned())?;
-            Ok::<_, String>(pages.prepend(messages, page.older))
+            // Put the original at the first visible position. Rows preceding
+            // it stay reachable via the ordinary exclusive wire cursor.
+            let found = target.and_then(|(seq, _)| {
+                messages
+                    .iter()
+                    .position(|m| m.seq == seq && m.role == "user")
+            });
+            let skipped = found.unwrap_or(0);
+            messages.drain(..skipped);
+            let mut snapshot = pages.prepend(messages, page.older || skipped != 0);
+            snapshot.pages.prior_prompt = page.prior_prompt;
+            Ok::<_, String>((snapshot, found.is_some()))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -342,12 +405,34 @@ impl MobileApp {
                     return;
                 }
                 match result {
-                    Ok(older) => {
-                        if let Some(prior) = this.transcript_scroll.bounds_for_item(0) {
+                    Ok((older, found)) => {
+                        if found {
+                            this.stream_motion.reset();
+                            // 44pt earlier-history control and its 14pt gap.
+                            let inset = if older.pages.first_seq().is_some() {
+                                58.
+                            } else {
+                                0.
+                            };
+                            this.transcript_scroll
+                                .set_offset(gpui::point(px(0.), px(-inset)));
+                        } else if let Some(prior) = this.transcript_scroll.bounds_for_item(0) {
                             this.stream_motion.prepend(prior.size.height);
                         }
                         h.pages = older.install(&mut this.session);
                         h.reading_earlier = true;
+                        // Only continue if the fresh page confirms the same
+                        // target. Each request rechecks the account, session,
+                        // active tab, cursor, generation and follow state.
+                        if let Some((seq, remaining)) = target.filter(|(_, n)| !found && *n > 1)
+                            && let Some(next) = h
+                                .pages
+                                .first_seq()
+                                .filter(|next| *next > seq && *next < cursor)
+                            && h.pages.prior_prompt.as_ref().is_some_and(|p| p.seq == seq)
+                        {
+                            this.load_earlier_history(tab, next, Some((seq, remaining - 1)), cx);
+                        }
                     }
                     Err(_) => h.retry = true,
                 }

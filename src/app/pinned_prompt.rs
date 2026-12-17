@@ -16,7 +16,12 @@ pub(super) fn card(
     t: &Theme,
 ) -> Div {
     let bg = Theme::prompt_background(0);
-    let number = number.to_string();
+    // An earlier page's exact ordinal isn't known until it loads.
+    let number = if number == 0 {
+        "↑".to_owned()
+    } else {
+        number.to_string()
+    };
     div()
         .flex()
         .items_start()
@@ -53,7 +58,7 @@ pub(super) fn card(
 }
 
 /// Bound shaping work on large pastes. GPUI applies the final width-aware ellipsis.
-fn preview_text(text: &str) -> String {
+pub(super) fn preview_text(text: &str) -> String {
     let end = text.grapheme_indices(true).nth(256).map(|(i, _)| i);
     let mut preview = text[..end.unwrap_or(text.len())]
         .split_whitespace()
@@ -70,6 +75,7 @@ fn preview_text(text: &str) -> String {
 pub(super) fn transcript(
     mut rows: transcript_layout::Rows,
     tab: u64,
+    prior: Option<&jcode_mobile_core::mobile_sync::PriorPrompt>,
     scroll: &ScrollHandle,
     t: &Theme,
     cx: &Context<MobileApp>,
@@ -84,7 +90,10 @@ pub(super) fn transcript(
         .px(px(14.))
         .py(px(12.))
         .children(rows.finish());
-    if prompts.is_empty() {
+    let earlier = prior
+        .filter(|p| prompts.is_empty() && crate::transcript_notice::parse(&p.text, false).is_none())
+        .map(|p| p.seq);
+    if prompts.is_empty() && earlier.is_none() {
         return (column, None);
     }
 
@@ -98,9 +107,9 @@ pub(super) fn transcript(
         move |viewport, window, cx| {
             let rows = positions.take();
             // The column may have been skipped by a hidden ancestor.
-            rows.get(prompts.last()?.child)?;
+            rows.get(prompts.last().map_or(0, |p| p.child))?;
             let first = prompts.partition_point(|p| rows[p.child].bottom() <= viewport.top());
-            let prompt = &prompts[first.checked_sub(1)?];
+            let prompt = first.checked_sub(1).map(|i| &prompts[i]);
             let next = prompts.get(first).map(|p| rows[p.child].top());
             // At the live end never pin an older turn above the new inline prompt.
             let at_end = scroll.max_offset().y + scroll.offset().y <= px(1.);
@@ -110,22 +119,37 @@ pub(super) fn transcript(
             let owner = view.upgrade()?;
             let app = owner.read(cx);
             let session = app.tab_session(tab)?;
-            let index = prompt.entry;
-            let entry = session.transcript.get(index)?;
-            let id = entry.id;
-            let number = prompt.number;
-            let text = preview_text(user_prompt_text(&entry.text)?.trim());
+            let (id, number, text) = if let Some(prompt) = prompt {
+                let entry = session.transcript.get(prompt.entry)?;
+                (entry.id, prompt.number, &entry.text)
+            } else {
+                let prior = app.prior_prompt(tab).filter(|p| Some(p.seq) == earlier)?;
+                // Keep the ordinary Load earlier control tappable at the top.
+                if rows[0].bottom() > viewport.top() {
+                    return None;
+                }
+                (prior.seq, 0, &prior.text)
+            };
+            let text = preview_text(user_prompt_text(text)?.trim());
             let preview = tab != app.active_tab;
             let lines = if viewport.size.height < fs(240.) {
                 1
             } else {
                 2
             };
-            let label = format!("Show prompt {number}: {text}");
+            let label = if earlier.is_some() {
+                format!("Load earlier prompt: {text}")
+            } else {
+                format!("Show prompt {number}: {text}")
+            };
             let pin = div()
                 .debug_selector(move || {
                     let prefix = if preview { "preview-" } else { "" };
-                    format!("{prefix}pinned-prompt-{id}-{number}")
+                    if earlier.is_some() {
+                        format!("{prefix}pinned-earlier-{id}")
+                    } else {
+                        format!("{prefix}pinned-prompt-{id}-{number}")
+                    }
                 })
                 .w(viewport.size.width)
                 .min_h(px(44.))
@@ -156,9 +180,12 @@ pub(super) fn transcript(
             } else {
                 // Undo the same paint-only shift used by streaming rows. The
                 // original prompt may be deep inside a coalesced spacer.
-                let top = rows[prompt.child].top() + prompt.inset;
-                let y =
-                    scroll.offset().y + app.stream_motion.shift() + viewport.top() - top + px(12.);
+                let destination = prompt.map(|prompt| {
+                    let top = rows[prompt.child].top() + prompt.inset;
+                    let y = scroll.offset().y + app.stream_motion.shift() + viewport.top() - top
+                        + px(12.);
+                    (prompt.entry, y)
+                });
                 let session_id = session.session_id.clone();
                 let pin = pin
                     .id(("pinned-prompt", id))
@@ -167,10 +194,14 @@ pub(super) fn transcript(
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         let _ = view.update(cx, |app, cx| {
-                            if app.active_tab != tab
-                                || app.session.session_id != session_id
-                                || app.session.transcript.get(index).map(|e| e.id) != Some(id)
-                            {
+                            if app.active_tab != tab || app.session.session_id != session_id {
+                                return;
+                            }
+                            let Some((index, y)) = destination else {
+                                app.show_prior_prompt(tab, id, cx);
+                                return;
+                            };
+                            if app.session.transcript.get(index).map(|e| e.id) != Some(id) {
                                 return;
                             }
                             app.stream_motion.reset();
@@ -180,7 +211,11 @@ pub(super) fn transcript(
                             cx.notify();
                         });
                     });
-                app.feel_hit(crate::gestures::Target::Message(id), pin.into_any_element())
+                if earlier.is_some() {
+                    pin.into_any_element()
+                } else {
+                    app.feel_hit(crate::gestures::Target::Message(id), pin.into_any_element())
+                }
             };
             let measured = pin.layout_as_root(
                 size(

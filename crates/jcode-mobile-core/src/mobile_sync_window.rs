@@ -2,6 +2,13 @@
 //! timestamp or a sequence count (a streaming assistant can rewrite either).
 use super::*;
 
+/// A preview outside this window, never a synthetic message or a page cursor.
+#[derive(Clone, Debug, Deserialize)]
+pub struct PriorPrompt {
+    pub seq: u64,
+    pub text: String,
+}
+
 #[derive(Debug)]
 pub struct TranscriptWindow {
     pub session: SyncedSession,
@@ -9,6 +16,7 @@ pub struct TranscriptWindow {
     pub messages: Option<Vec<SyncedMessage>>,
     pub older: bool,
     pub revision: Option<String>,
+    pub prior_prompt: Option<PriorPrompt>,
 }
 
 fn valid_revision(token: &str) -> bool {
@@ -24,7 +32,7 @@ pub fn transcript_window(
     known: Option<&str>,
 ) -> Result<TranscriptWindow, String> {
     let path = transcript_path(id)?;
-    let mut query = format!("{path}?after_seq=-1&tail=1");
+    let mut query = format!("{path}?after_seq=-1&tail=1&prompt_hint=1");
     if let Some(cursor) = before {
         if cursor > (1 << 53) - 1 || known.is_some() {
             return Err("Invalid synced history cursor".into());
@@ -50,6 +58,7 @@ pub fn transcript_window(
             messages: Some(full.messages),
             older: false,
             revision: None,
+            prior_prompt: None,
         });
     }
     #[derive(Deserialize)]
@@ -60,6 +69,7 @@ pub fn transcript_window(
         older: bool,
         revision: String,
         unchanged: bool,
+        prior_prompt: Option<serde_json::Value>,
     }
     let page: WindowResponse = serde_json::from_value(value).map_err(|e| e.to_string())?;
     if page.session.session_id != id || !page.session.can_transfer() {
@@ -81,10 +91,20 @@ pub fn transcript_window(
     {
         return Err("Synced history cursor did not advance".into());
     }
+    let prior_prompt = page
+        .prior_prompt
+        .and_then(|hint| serde_json::from_value::<PriorPrompt>(hint).ok())
+        .filter(|p| {
+            page.older
+                && page.messages.first().is_some_and(|first| p.seq < first.seq)
+                && p.text.chars().take(1025).count() <= 1024
+                && crate::session::user_prompt_text(&p.text).is_some_and(|s| !s.trim().is_empty())
+        });
     Ok(TranscriptWindow {
         session: page.session,
         messages: (!page.unchanged).then_some(page.messages),
         older: page.older,
         revision: Some(page.revision),
+        prior_prompt,
     })
 }

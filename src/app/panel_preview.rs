@@ -86,7 +86,7 @@ impl MobileApp {
             let max = parked.scroll.max_offset().y;
             let offset = if parked.follow { max } else { -parked.scroll.offset().y };
             let show_jump = max - offset >= px(56.);
-            let (column, prompt) = pinned_prompt::transcript(rows, id, &scroll, t, cx);
+            let (column, prompt) = pinned_prompt::transcript(rows, id, self.prior_prompt(id), &scroll, t, cx);
             div().relative().flex_1().min_h_0()
                 .child(div().id("preview-transcript").debug_selector(|| "preview-transcript".into())
                     .size_full().overflow_y_scroll().track_scroll(&scroll)

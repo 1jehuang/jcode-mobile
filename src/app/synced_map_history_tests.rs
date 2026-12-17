@@ -48,6 +48,7 @@ fn map_read_cannot_outlive_its_scope_or_overwrite_an_activation(cx: &mut TestApp
             messages: Some(vec![]),
             older: false,
             revision: None,
+            prior_prompt: None,
         };
         app.apply_local_tail(tab, Ok(window.into()), None);
         assert!(
@@ -89,7 +90,7 @@ fn map_only_reads_parked_windows_and_revalidates_without_activating(cx: &mut Tes
             };
             assert_eq!(
                 lines.next().unwrap(),
-                format!("GET /v1/mobile/sessions/map-tab?after_seq=-1&tail=1{validator} HTTP/1.1")
+                format!("GET /v1/mobile/sessions/map-tab?after_seq=-1&tail=1&prompt_hint=1{validator} HTTP/1.1")
             );
             let headers: Vec<_> = lines.take_while(|s| !s.is_empty()).collect();
             assert!(

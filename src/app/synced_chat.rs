@@ -634,6 +634,7 @@ impl MobileApp {
             messages: Some(transcript.messages),
             older: false,
             revision: None,
+            prior_prompt: None,
         }));
         self.apply_local_tail(tab, tail, error);
     }

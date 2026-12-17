@@ -29,6 +29,7 @@ fn tail(first: u64, end: u64) -> Tail {
         messages: Some(serde_json::from_value(rows(first..end)).unwrap()),
         older: first > 0,
         revision: Some("a".repeat(64)),
+        prior_prompt: None,
     }
     .into()
 }
@@ -96,7 +97,59 @@ fn pump(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext)
     }
 }
 
-const TAIL: &str = "after_seq=-1&tail=1";
+const TAIL: &str = "after_seq=-1&tail=1&prompt_hint=1";
+
+#[gpui::test]
+fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppContext) {
+    let mut intermediate = page(20, 25);
+    intermediate["prior_prompt"] = json!({"seq": 12, "text": "What changed?"});
+    let mut previous = page(0, 20);
+    previous["messages"][12] = json!({"seq":12,"role":"user","text":"What changed? Show details."});
+    let (base, seen, server) = requests(vec![
+        (format!("{TAIL}&before_seq=25"), intermediate),
+        (format!("{TAIL}&before_seq=20"), previous),
+    ]);
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        app.open_local_chat(live(), Some("keep draft".into()), cx);
+        app.offline = false;
+        let tab = app.active_tab;
+        let mut current = tail(25, 89);
+        current.snapshot.as_mut().unwrap().pages.prior_prompt = Some(mobile_sync::PriorPrompt {
+            seq: 12,
+            text: "What changed?".into(),
+        });
+        app.apply_local_tail(tab, Ok(current), None);
+        cx.notify();
+        tab
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("entry-12").is_none());
+    tap(cx, "pinned-earlier-12");
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.transcript[0].id == 12)
+    });
+    draw(cx);
+    let inline = cx.debug_bounds("entry-12").unwrap();
+    assert!(cx.debug_bounds("notice-12").is_none());
+    assert!(cx.debug_bounds("pinned-earlier-12").is_none());
+    view.read_with(cx, |app, cx| {
+        assert!(app.prior_prompt(tab).is_none());
+        assert_eq!(
+            app.session.transcript[0].text,
+            "What changed? Show details."
+        );
+        assert_eq!(app.session.transcript.len(), 89 - 12);
+        assert_eq!(app.composer.read(cx).text(), "keep draft");
+        assert!((inline.top() - app.transcript_scroll.bounds().top() - px(12.)).abs() <= px(1.));
+    });
+    tap(cx, "jump");
+    draw(cx);
+    assert!(cx.debug_bounds("pinned-prompt-12-1").is_some());
+    server.join().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+}
 
 #[gpui::test]
 fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(

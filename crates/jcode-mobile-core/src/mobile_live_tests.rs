@@ -236,7 +236,7 @@ fn recent_transcript_roundtrip_uses_wire_sequences_and_exact_revisions() {
             "messages":messages, "revision":"a".repeat(64), "more":false, "older": older, "unchanged":unchanged
         })
     };
-    let first = "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1";
+    let first = "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1&prompt_hint=1";
     let token = "a".repeat(64);
     let (account, server) = serve(vec![
         (
@@ -303,7 +303,7 @@ fn legacy_window_fallback_reuses_page_one_and_never_loses_the_tail() {
     };
     let (account, server) = serve(vec![
         (
-            "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1 HTTP/1.1".into(),
+            "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1&prompt_hint=1 HTTP/1.1".into(),
             200,
             page(0, true),
         ),
@@ -358,7 +358,7 @@ fn corrupt_or_unrelated_windows_are_never_accepted() {
             _ => unreachable!(),
         }
         let (account, server) = serve(vec![(
-            "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1".into(),
+            "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1&prompt_hint=1".into(),
             200,
             page,
         )]);

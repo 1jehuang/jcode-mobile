@@ -15,7 +15,7 @@ mod live_tests;
 
 #[path = "mobile_sync_window.rs"]
 mod window;
-pub use window::{TranscriptWindow, transcript_window};
+pub use window::{PriorPrompt, TranscriptWindow, transcript_window};
 
 pub const SYNC_UNAVAILABLE: &str = "Synced sessions are not available on this server yet";
 

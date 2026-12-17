@@ -331,7 +331,10 @@ fn decode_synced(messages: Vec<crate::mobile_sync::SyncedMessage>) -> Vec<Decode
 /// Immutable page handles can cross to the background executor without copying
 /// the conversation on the UI thread. Decoded attachments share their bytes.
 #[derive(Clone, Default)]
-pub struct SyncedPages(Vec<std::sync::Arc<[DecodedMessage]>>);
+pub struct SyncedPages {
+    pages: Vec<std::sync::Arc<[DecodedMessage]>>,
+    pub prior_prompt: Option<crate::mobile_sync::PriorPrompt>,
+}
 
 pub struct SyncedSnapshot {
     pub pages: SyncedPages,
@@ -343,7 +346,7 @@ pub struct SyncedSnapshot {
 
 impl SyncedPages {
     pub fn first_seq(&self) -> Option<u64> {
-        Some(self.0.first()?.first()?.0.seq)
+        Some(self.pages.first()?.first()?.0.seq)
     }
 
     /// Project across page boundaries: the first row of the old window may
@@ -353,20 +356,21 @@ impl SyncedPages {
         rows: Vec<crate::mobile_sync::SyncedMessage>,
         older: bool,
     ) -> SyncedSnapshot {
+        self.prior_prompt = None;
         let todo_finished_at_ms = crate::todos::completion_time(rows.iter().chain(
-            self.0.iter().flat_map(|page| page.iter().map(|(message, _)| message)),
+            self.pages.iter().flat_map(|page| page.iter().map(|(message, _)| message)),
         ));
         let rows = decode_synced(rows);
-        let (entries, images) = if self.0.is_empty() && !older {
+        let (entries, images) = if self.pages.is_empty() && !older {
             project_synced(rows)
         } else {
             if !rows.is_empty() {
-                self.0.insert(0, rows.into());
+                self.pages.insert(0, rows.into());
             }
-            project_synced(self.0.iter().flat_map(|page| page.iter().cloned()).collect())
+            project_synced(self.pages.iter().flat_map(|page| page.iter().cloned()).collect())
         };
         if !older {
-            self.0.clear();
+            self.pages.clear();
         }
         SyncedSnapshot {
             pages: self,

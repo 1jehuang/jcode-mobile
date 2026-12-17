@@ -2828,8 +2828,9 @@ impl MobileApp {
                 })
                 .into_any_element()
         } else {
-            let (column, prompt) =
-                pinned_prompt::transcript(rows, self.active_tab, &self.transcript_scroll, t, cx);
+            let (column, prompt) = pinned_prompt::transcript(
+                rows, self.active_tab, self.prior_prompt(self.active_tab), &self.transcript_scroll, t, cx,
+            );
             div()
                 .relative()
                 .flex_1()
