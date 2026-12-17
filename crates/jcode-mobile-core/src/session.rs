@@ -4,6 +4,8 @@
 
 use jcode_sdk::{ApiEvent, HistoryMessage, TurnStopReason};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// These indexes only reconcile live/optimistic entries with a snapshot.
 /// A fresh open has no tail, so hashing the entire transcript buys nothing.
@@ -95,6 +97,20 @@ fn notification_preview(text: &str, limit: usize) -> String {
             .unwrap_or(prefix.len())
     };
     format!("{}…", prefix[..end].trim_end_matches([' ', '·']))
+}
+
+/// A reminder suffix is model-only, including when the closing tag is missing.
+/// Some older snapshots also send automatic continuations with the user role.
+fn notification_prompt(text: &str) -> Option<&str> {
+    let text = match text.split_once("<system-reminder>") {
+        Some((prefix, _)) if prefix.trim().is_empty() => return None,
+        Some((prefix, _)) => prefix.trim_end(),
+        None => text,
+    };
+    let text = text.trim().strip_prefix("<transcription>")
+        .and_then(|t| t.strip_suffix("</transcription>")).unwrap_or(text);
+    (!text.trim_start().starts_with("[Scheduled task]") && !jcode_sdk::todo::is_auto_poke_message(text))
+        .then_some(text)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -487,8 +503,42 @@ pub enum NoticeKind {
 pub struct Alert {
     pub title: String,
     pub body: String,
+    pub turn: Option<AlertTurn>,
     /// Session the alert is about (taps open it, replies go to it).
     pub session_id: Option<String>,
+}
+
+/// The shell also checks this at delivery in case APNs registered after enqueue.
+static REMOTE_LIVE: AtomicBool = AtomicBool::new(false);
+
+impl Alert {
+    pub fn mark_remote_live() {
+        REMOTE_LIVE.store(true, Ordering::Relaxed);
+    }
+
+    pub fn remote_live() -> bool {
+        REMOTE_LIVE.load(Ordering::Relaxed)
+    }
+
+    fn apple_fallback() -> bool {
+        cfg!(any(target_os = "ios", test)) && !Self::remote_live()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertTurn {
+    pub elapsed_secs: Option<u64>,
+    pub todos: Option<(u32, u32)>,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct LocalTurn {
+    /// Only a send we observed, never the start of an attach or a stream.
+    started: Option<Instant>,
+    prompt_id: Option<u64>,
+    /// The wire reports TurnStopped before the terminal Error on failure.
+    stopped: Option<AlertTurn>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -550,6 +600,7 @@ pub struct SessionState {
     pub pending_interrupts: Vec<String>,
     /// System notifications for the shell to post (drain after `apply`).
     pub alerts: Vec<Alert>,
+    local_turn: LocalTurn,
     /// Server todo state (`GetTodoState`), the TUI's pinned card source.
     /// `None` on servers without the capability; the UI then replays tool calls.
     pub todo_state: Option<jcode_sdk::todo::TodoSnapshot>,
@@ -598,6 +649,7 @@ impl Default for SessionState {
             notices: vec![],
             pending_interrupts: vec![],
             alerts: vec![],
+            local_turn: LocalTurn::default(),
             todo_state: None,
             todo_finished_at_ms: None,
             next_id: 1,
@@ -681,6 +733,11 @@ impl SessionState {
         match intent {
             LocalIntent::UserSentMessage(text) => {
                 let e = self.entry(Role::User, text);
+                if Alert::apple_fallback() {
+                    self.local_turn = LocalTurn {
+                        started: Some(Instant::now()), prompt_id: Some(e.id), stopped: None,
+                    };
+                }
                 self.transcript.push(e);
                 self.is_processing = true;
                 self.error_banner = None;
@@ -705,6 +762,7 @@ impl SessionState {
             LocalIntent::ClearedConversation => {
                 self.transcript.clear();
                 self.images.clear();
+                self.local_turn = LocalTurn::default();
                 self.is_processing = false;
                 self.is_reasoning = false;
                 self.error_banner = None;
@@ -732,10 +790,12 @@ impl SessionState {
             ConnectionPhase::Connected => self.error_banner = None,
             ConnectionPhase::Failed { reason } => {
                 self.error_banner = Some(reason);
+                self.local_turn = LocalTurn::default();
                 self.is_processing = false;
                 self.is_reasoning = false;
             }
             ConnectionPhase::Disconnected | ConnectionPhase::Sleeping | ConnectionPhase::Reconnecting { .. } => {
+                self.local_turn = LocalTurn::default();
                 self.is_processing = false;
                 self.is_reasoning = false;
                 self.server_phase = None;
@@ -760,12 +820,44 @@ impl SessionState {
             || self.account_masked_email.as_deref() == Some(row.name.as_str()))
     }
 
-    fn alert(&mut self, body: impl Into<String>) {
+    fn alert_turn(&self) -> Option<AlertTurn> {
+        if !self.is_processing || !Alert::apple_fallback() {
+            return None;
+        }
+        let elapsed_secs = self.local_turn.started.map(|start| start.elapsed().as_secs());
+        let replay;
+        let snapshot = match &self.todo_state {
+            Some(snapshot) => snapshot,
+            None => {
+                replay = crate::todos::from_transcript(&self.transcript);
+                &replay
+            }
+        };
+        let mut done = 0;
+        let mut total = 0;
+        for item in &snapshot.todos {
+            if !jcode_sdk::todo::todo_status_is_cancelled(&item.status) {
+                total += 1;
+                done += u32::from(jcode_sdk::todo::todo_status_is_completed(&item.status));
+            }
+        }
+        let prompt = self.local_turn.prompt_id
+            .and_then(|id| self.transcript.iter().rev().find(|e| e.id == id && e.role == Role::User && !e.is_queued))
+            .and_then(|e| notification_prompt(&e.text)).unwrap_or_default().to_owned();
+        Some(AlertTurn {
+            elapsed_secs,
+            todos: (total > 0).then_some((done, total)),
+            prompt,
+        })
+    }
+
+    fn alert(&mut self, body: impl Into<String>, turn: Option<AlertTurn>) {
+        if Alert::remote_live() { return; }
         let title = self.session_title.as_deref().map(str::trim)
             .filter(|title| !title.is_empty()).unwrap_or("jcode").to_owned();
         let body = notification_preview(&body.into(), 180);
         let session_id = self.session_id.clone();
-        let alert = Alert { title, body, session_id };
+        let alert = Alert { title, body, session_id, turn };
         if self.alerts.last() != Some(&alert) {
             self.alerts.push(alert);
         }
@@ -782,6 +874,7 @@ impl SessionState {
     }
 
     fn turn_over(&mut self) {
+        self.local_turn = LocalTurn::default();
         self.is_processing = false;
         self.is_reasoning = false;
         self.server_phase = None;
@@ -814,6 +907,7 @@ impl SessionState {
                 self.account_usage.clear();
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
+                    self.local_turn = LocalTurn::default();
                     self.todo_state = None;
                     self.todo_finished_at_ms = None;
                     self.account_masked_email = None;
@@ -830,6 +924,7 @@ impl SessionState {
                     self.working_dir = Some(d);
                 }
                 self.is_processing = crate::connection::session_is_busy(&session.status);
+                if !self.is_processing { self.local_turn = LocalTurn::default(); }
                 self.session_id = Some(session.session_id);
             }
             Sessions { mut sessions } => {
@@ -941,16 +1036,17 @@ impl SessionState {
                 self.pending_interrupts.clear();
             }
             TurnDone { .. } => {
-                let was_busy = self.is_processing;
-                self.turn_over();
-                if was_busy {
-                    let preview = self.last_reply_preview();
-                    self.alert(preview);
+                if self.is_processing && !Alert::remote_live() {
+                    let turn = self.alert_turn();
+                    self.alert(self.last_reply_preview(), turn);
                 }
+                self.turn_over();
                 self.drain_pending_interrupts();
             }
             TurnStopped { reason, message, .. } => {
+                let stopped = if reason == TurnStopReason::Interrupted { None } else { self.alert_turn() };
                 self.turn_over();
+                self.local_turn.stopped = stopped;
                 self.drain_pending_interrupts();
                 match reason {
                     TurnStopReason::Interrupted => self.notice(NoticeKind::Info, "Interrupted"),
@@ -962,8 +1058,10 @@ impl SessionState {
                 }
             }
             Error { message, .. } => {
+                let turn = self.alert_turn().or_else(|| self.local_turn.stopped.take()
+                    .filter(|_| self.error_banner.as_deref() == Some(&message)));
                 self.turn_over();
-                self.alert(format!("Error: {message}"));
+                self.alert(format!("Error: {message}"), turn);
                 self.want_usage_for(&message);
                 self.error_banner = Some(message);
             }
@@ -1030,7 +1128,7 @@ impl SessionState {
                 self.session_titles.insert(session_id, display_title);
             }
             WakeRequested { notification, .. } => {
-                self.alert(notification.clone());
+                self.alert(notification.clone(), None);
                 self.notice(NoticeKind::Notification, notification)
             }
             SessionRecovery { reconnect_notice: Some(n), .. } => self.notice(NoticeKind::Info, n),
@@ -1069,6 +1167,9 @@ impl SessionState {
     }
 
     fn apply_history(&mut self, session_id: String, messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
+        if self.session_id.as_ref().is_some_and(|id| id != &session_id) {
+            self.local_turn = LocalTurn::default();
+        }
         self.session_id = Some(session_id);
         self.pending_interrupts.clear();
 
@@ -1126,10 +1227,20 @@ impl SessionState {
             })
             .collect();
 
+        // A confirmed optimistic send gets a fresh ID. Prefer a surviving live
+        // prompt, otherwise look only at the active part of the server snapshot.
+        let history_prompt = if processing && Alert::apple_fallback()
+            && !tail.iter().any(|e| Some(e.id) == self.local_turn.prompt_id)
+        {
+            messages.iter().enumerate().rev()
+                .take_while(|(_, m)| m.response_stats.is_none())
+                .find(|(_, m)| m.role == "user" && notification_prompt(&m.content).is_some())
+                .map(|(index, _)| index)
+        } else { None };
         let mut transcript: Vec<TranscriptEntry> = Vec::with_capacity(messages.len() + tail.len());
         let mut prompt_ordinal = 0usize;
         let mut boundaries = Vec::with_capacity(messages.len() + 1);
-        for m in messages {
+        for (index, m) in messages.into_iter().enumerate() {
             boundaries.push(transcript.len());
             // Tool rows rebuild the cards a live client saw. Consecutive calls
             // share one entry, matching how live tool events group.
@@ -1165,6 +1276,9 @@ impl SessionState {
             let mut entry = self.entry(role, text);
             entry.reasoning = reasoning;
             if role == Role::User {
+                if history_prompt == Some(index) {
+                    self.local_turn.prompt_id = Some(entry.id);
+                }
                 if let Some(photos) = anchored.remove(&prompt_ordinal) {
                     self.images.insert(entry.id, photos);
                 }
@@ -1239,6 +1353,9 @@ impl SessionState {
             e.is_queued = false;
             if display_role == Some("system") {
                 e.role = Role::System;
+            }
+            if display_role.is_none() && Alert::apple_fallback() {
+                self.local_turn.prompt_id = Some(e.id);
             }
             // Injected mid-turn: it belongs before the reply now streaming.
             self.finish_streaming();
@@ -1694,17 +1811,130 @@ mod tests {
         s.apply_intent(LocalIntent::UserQueuedInterrupt("next".into()));
         ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
         assert_eq!(s.alerts[0].body, "Current result");
+        assert_eq!(s.alerts[0].turn.as_ref().unwrap().prompt, "first");
+        // Draining the queue does not prove the next observed turn saw it.
+        text(&mut s, "Remote result");
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+        let turn = s.alerts[1].turn.as_ref().unwrap();
+        assert_eq!(turn.prompt, "");
+        assert_eq!(turn.elapsed_secs, None);
+    }
+
+    #[test]
+    fn fallback_uses_injected_user_prompt_and_non_cancelled_todos_without_restarting_clock() {
+        let mut s = SessionState::default();
+        s.apply_intent(LocalIntent::UserSentMessage("first".into()));
+        let started = Instant::now() - std::time::Duration::from_secs(252);
+        s.local_turn.started = Some(started);
+        ev(&mut s, E::MessageAccepted { session_id: sid() });
+        for (prompt, role) in [("latest", None), ("notice", Some("system")), ("job", Some("background_task"))] {
+            s.apply_intent(LocalIntent::UserQueuedInterrupt(prompt.into()));
+            ev(&mut s, E::SoftInterruptInjected {
+                session_id: sid(), client_ids: vec![], point: "D".into(), tools_skipped: None,
+                display_role: role.map(str::to_string),
+            });
+        }
+        let mut state = jcode_sdk::todo::TodoSnapshot::default();
+        crate::todos::apply(&mut state, r#"{"todos":[{"name":"a","status":"done"},{"name":"b","status":"pending"},{"name":"c","status":"cancelled"}]}"#);
+        ev(&mut s, E::TodoState { session_id: sid(), state });
+        text(&mut s, "**Done**");
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+        let turn = s.alerts[0].turn.as_ref().unwrap();
+        assert_eq!(turn.prompt, "latest");
+        assert_eq!(turn.todos, Some((1, 2)));
+        assert!(turn.elapsed_secs.unwrap() >= 252);
+        assert_eq!(s.alerts[0].body, "Done");
+        assert_eq!(s.local_turn, LocalTurn::default());
+    }
+
+    #[test]
+    fn fallback_reconnect_uses_history_prompt_without_guessing_duration() {
+        let mut s = SessionState::default();
+        s.apply_intent(LocalIntent::UserSentMessage("previous".into()));
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        assert_eq!(s.local_turn, LocalTurn::default());
+        attach_running(&mut s);
+        ev(&mut s, E::History {
+            session_id: sid(), images: vec![],
+            messages: vec![
+                hm("user", "previous"),
+                hm("user", "<transcription>current</transcription>\n<system-reminder>hidden"),
+                hm("system", "internal"), hm("user", "<system-reminder>private</system-reminder>"),
+                hm("user", "[Scheduled task]\ncheck later"), hm("user", &jcode_sdk::todo::build_auto_poke_message(1)),
+            ],
+        });
+        text(&mut s, "Result");
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+        let turn = s.alerts[0].turn.as_ref().unwrap();
+        assert_eq!(turn.elapsed_secs, None);
+        assert_eq!(turn.prompt, "current");
+        assert_eq!(turn.todos, None);
+    }
+
+    #[test]
+    fn fallback_respects_completed_history_and_authoritative_empty_counts() {
+        let mut s = SessionState::default();
+        attach_running(&mut s);
+        let mut done = hm("assistant", "Old reply");
+        done.response_stats = Some(Default::default());
+        s.apply_history(sid(), vec![hm("user", "old prompt"), done], vec![]);
+        ev(&mut s, E::ToolCall {
+            session_id: sid(), call_id: "plan".into(), name: "todo".into(),
+            input: serde_json::json!({"todos":[{"name":"a","status":"completed"}]}),
+        });
+        ev(&mut s, E::ToolDone {
+            session_id: sid(), call_id: "plan".into(), name: "todo".into(), output: "ok".into(), error: None,
+        });
+        let turn = s.alert_turn().unwrap();
+        assert_eq!(turn.prompt, "");
+        assert_eq!(turn.todos, Some((1, 1)));
+        let mut state = jcode_sdk::todo::TodoSnapshot::default();
+        crate::todos::apply(&mut state, r#"{"todos":[{"name":"a","status":"canceled"}]}"#);
+        ev(&mut s, E::TodoState { session_id: sid(), state });
+        assert_eq!(s.alert_turn().unwrap().todos, None);
+    }
+
+    #[test]
+    fn fallback_resets_after_cancel_and_clear() {
+        let mut s = SessionState::default();
+        s.apply_intent(LocalIntent::UserSentMessage("stop".into()));
+        ev(&mut s, E::SessionStatus { session_id: sid(), status: "cancelled".into(), pending_soft_interrupts: None });
+        assert_eq!(s.local_turn, LocalTurn::default());
+        s.apply_intent(LocalIntent::UserSentMessage("clear".into()));
+        s.apply_intent(LocalIntent::ClearedConversation);
+        assert_eq!(s.local_turn, LocalTurn::default());
+    }
+
+    #[test]
+    fn fallback_failure_keeps_turn_context_once_but_wake_and_idle_errors_do_not() {
+        let mut s = SessionState::default();
+        s.apply_intent(LocalIntent::UserSentMessage("fix this".into()));
+        s.apply_intent(LocalIntent::UserQueuedInterrupt("later".into()));
+        ev(&mut s, E::WakeRequested { session_id: sid(), reason: "task".into(), notification: "Update".into() });
+        assert_eq!(s.alerts[0].turn, None);
+        ev(&mut s, E::TurnStopped {
+            session_id: sid(), reason: TurnStopReason::Failure, message: "offline".into(), provider_stop_reason: None,
+        });
+        assert_eq!(s.local_turn.started, None);
+        let error = |message: &str| E::Error { code: jcode_sdk::api::ErrorCode::Internal, message: message.into() };
+        ev(&mut s, error("offline"));
+        let turn = s.alerts[1].turn.as_ref().unwrap();
+        assert_eq!(turn.prompt, "fix this");
+        assert!(turn.elapsed_secs.is_some());
+        assert_eq!(s.alerts[1].body, "Error: offline");
+        ev(&mut s, error("other request"));
+        assert_eq!(s.alerts[2].turn, None);
     }
 
     #[test]
     fn pending_duplicate_alerts_are_coalesced() {
         let mut s = SessionState { session_title: Some("  ".into()), ..Default::default() };
-        s.alert("Same update");
-        s.alert("Same update");
+        s.alert("Same update", None);
+        s.alert("Same update", None);
         assert_eq!(s.alerts.len(), 1);
         assert_eq!(s.alerts[0].title, "jcode");
         s.alerts.clear();
-        s.alert("Same update");
+        s.alert("Same update", None);
         assert_eq!(s.alerts.len(), 1, "a later event must still be deliverable");
     }
 

@@ -36,8 +36,6 @@ static TX: Mutex<Option<UnboundedSender<PushEvent>>> = Mutex::new(None);
 static PENDING: Mutex<Vec<PushEvent>> = Mutex::new(Vec::new());
 /// Session on screen. Pushes for it are not bannered while foregrounded.
 static VISIBLE: Mutex<Option<String>> = Mutex::new(None);
-/// True once an APNs token is registered, so local fallbacks stand down.
-static REMOTE_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn emit(event: PushEvent) {
     // Keep the receiver-installation lock through queuing. In Rust 2024 an
@@ -66,12 +64,21 @@ pub fn set_visible_session(id: Option<String>) {
     *VISIBLE.lock().unwrap() = id;
 }
 
-pub fn mark_remote_live() {
-    REMOTE_LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-fn remote_live() -> bool {
-    REMOTE_LIVE.load(std::sync::atomic::Ordering::Relaxed)
+#[cfg(any(target_os = "ios", test))]
+fn apple_header(alert: &Alert) -> (String, Option<String>) {
+    use jcode_core::notification;
+    let turn = alert.turn.as_ref();
+    let title = notification::title(&alert.title, turn.and_then(|t| t.elapsed_secs));
+    let subtitle = turn.and_then(|t| {
+        // Legacy history may put a machine notice in a user-role row.
+        let prompt = if crate::transcript_notice::parse(&t.prompt, false).is_some() {
+            ""
+        } else {
+            &t.prompt
+        };
+        notification::subtitle(t.todos, prompt)
+    });
+    (title, subtitle)
 }
 
 /// APNs environment for this build's entitlement.
@@ -260,7 +267,7 @@ mod imp {
             use gpui_platform::ios::RemoteNotificationEvent as E;
             match event {
                 E::Token(raw) => {
-                    super::mark_remote_live();
+                    Alert::mark_remote_live();
                     emit(PushEvent::Token(jcode_mobile_core::cloud::push_token_hex(&raw)));
                 }
                 E::RegistrationFailed(e) => log::warn!("push: APNs registration failed: {e}"),
@@ -295,11 +302,15 @@ mod imp {
     }
 
     pub fn post(alert: &Alert) {
-        if in_foreground() || super::remote_live() {
+        if in_foreground() || Alert::remote_live() {
             return; // in-app UI shows it, or APNs delivers it
         }
+        let (title, subtitle) = super::apple_header(alert);
         let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(&alert.title));
+        content.setTitle(&NSString::from_str(&title));
+        if let Some(subtitle) = subtitle {
+            content.setSubtitle(&NSString::from_str(&subtitle));
+        }
         content.setBody(&NSString::from_str(&alert.body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
         content.setCategoryIdentifier(&NSString::from_str("JCODE_TURN"));
@@ -386,3 +397,28 @@ mod imp {
 }
 
 pub use imp::{clear_badge, keep_alive, post, request_permission};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jcode_mobile_core::session::AlertTurn;
+
+    #[test]
+    fn apple_fallback_renders_turn_metadata_without_changing_the_original_alert() {
+        let mut alert = Alert {
+            title: "✅ Fix login".into(), body: "The reply".into(), session_id: Some("s".into()),
+            turn: Some(AlertTurn {
+                elapsed_secs: Some(252), todos: Some((3, 4)), prompt: "Retry\n the login".into(),
+            }),
+        };
+        assert_eq!(apple_header(&alert), ("Fix login · 4m 12s".into(), Some("3/4 Retry the login".into())));
+        assert_eq!(alert.title, "✅ Fix login");
+        assert_eq!(alert.body, "The reply");
+        alert.turn = Some(AlertTurn {
+            elapsed_secs: None, todos: Some((3, 4)), prompt: "DM from fox: internal".into(),
+        });
+        assert_eq!(apple_header(&alert), ("Fix login".into(), Some("3/4".into())));
+        alert.turn = None;
+        assert_eq!(apple_header(&alert), ("Fix login".into(), None));
+    }
+}

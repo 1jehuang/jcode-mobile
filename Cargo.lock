@@ -3627,6 +3627,7 @@ dependencies = [
  "gpui-thinking-orbs",
  "gpui_platform",
  "image",
+ "jcode-core 0.1.0",
  "jcode-mobile-core",
  "jcode-voice",
  "jni 0.21.1",
