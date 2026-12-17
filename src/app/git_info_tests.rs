@@ -66,7 +66,9 @@ fn computer_git_tracks_live_session_and_never_inspects_cloud(cx: &mut TestAppCon
             "cwd":"/computer/project", "context":{
                 "runtime":"serverless", "execution_machine":"xps14", "repo":"project",
                 "git":{"branch":"main", "changed":changed, "untracked":1, "ahead":82,
-                       "behind":0, "added":811, "removed":404, "head":"a1373c0"}
+                       "behind":0, "added":811, "removed":404, "head":"a1373c0abc",
+                       "commits":[{"hash":"a1373c0abc","subject":"From another tab","timestamp":1770000000},
+                                  {"hash":"abc1234def","subject":"This session","timestamp":1760000000,"session":true}]}
             }
         })).unwrap()
     };
@@ -81,6 +83,14 @@ fn computer_git_tracks_live_session_and_never_inspects_cloud(cx: &mut TestAppCon
     tap(cx, "composer-git-status");
     draw(cx);
     assert!(cx.debug_bounds("git-computer").is_some());
+    assert!(cx.debug_bounds("git-commits").is_some());
+    assert!(cx.debug_bounds("git-commit-1").is_some());
+    assert!(
+        cx.debug_bounds("git-session-dot-0").is_none(),
+        "unpushed is not session provenance"
+    );
+    assert!(cx.debug_bounds("git-session-dot-1").is_some());
+    assert!(cx.debug_bounds("git-overview").is_none());
     assert!(cx.debug_bounds("refresh-git").is_none());
     view.update(cx, |app, cx| {
         assert_eq!(app.computer_git().unwrap().changed, 18);
@@ -117,6 +127,87 @@ fn composer_git_summary_discards_previous_directory(cx: &mut TestAppContext) {
     view.read_with(cx, |app, _| assert!(app.git_info.snapshot.is_none()));
 }
 use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, point, size};
+
+#[gpui::test]
+fn git_session_dots_follow_creation_receipts_not_log_output_or_push_state(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, tap};
+    use jcode_mobile_core::git_info::RecentCommit;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.git_info.context = Some(app.git_context());
+        app.git_info.snapshot = Some(GitSnapshot {
+            branch: "main".into(),
+            ahead: 0,
+            commits: Some(
+                ["a1c2222ffe", "ba0babe123", "f1ff1ff222"]
+                    .into_iter()
+                    .map(|hash| RecentCommit {
+                        hash: hash.into(),
+                        subject: "Widen the prompt at narrow phone widths".into(),
+                        timestamp: 1790000000,
+                        added: Some(16),
+                        removed: Some(2),
+                        session: false,
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        });
+        let tool = |id: &str, command: &str, status| jcode_mobile_core::ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            input: serde_json::json!({"command":command}).to_string(),
+            output: format!("[main {id}] Widen the prompt at narrow phone widths"),
+            status,
+        };
+        app.session.transcript.push(TranscriptEntry {
+            id: 101,
+            role: Role::Assistant,
+            text: String::new(),
+            reasoning: String::new(),
+            tool_calls: vec![
+                tool("a1c2222", "git log", ToolStatus::Succeeded),
+                tool(
+                    "ba0babe",
+                    "git add . && git commit -m layout",
+                    ToolStatus::Succeeded,
+                ),
+                tool(
+                    "f1ff1ff",
+                    "git commit",
+                    ToolStatus::Failed("rejected".into()),
+                ),
+            ],
+            is_streaming: false,
+            is_queued: false,
+        });
+        cx.notify();
+    });
+    tap(cx, "composer-git-status");
+    for (width, scale) in [(430., 1.), (320., 1.6)] {
+        let _settings = crate::system::settings_fixture(scale, false, false);
+        cx.simulate_resize(size(px(width), px(844.)));
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 844.));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("git-session-dot-0").is_none());
+        assert!(cx.debug_bounds("git-session-dot-2").is_none());
+        assert!(cx.debug_bounds("git-unpushed").is_none());
+        let marker = cx
+            .debug_bounds("git-session-dot-1")
+            .expect("pushed session commit");
+        let row = cx.debug_bounds("git-commit-1").unwrap();
+        let subject = cx.debug_bounds("git-subject-1").unwrap();
+        assert!(row.contains(&marker.center()) && marker.right() < subject.left());
+        assert!(subject.size.width > px(100.) && subject.right() <= row.right());
+        assert_eq!(cx.debug_bounds("git-added-1").is_some(), scale == 1.);
+        if let Some(age) = cx.debug_bounds("git-age-1") {
+            assert!(age.left() >= subject.right() && age.right() <= row.right());
+        }
+    }
+}
 
 #[test]
 fn git_rows_preserve_status_and_support_old_and_new_commit_formats() {
@@ -178,8 +269,12 @@ fn git_cards_fit_phone_widths_and_expand_without_touching_the_composer(cx: &mut 
             let bounds = cx.debug_bounds(name).unwrap();
             assert!(bounds.left() >= px(0.));
             assert!(bounds.right() <= px(width));
-            assert!(bounds.size.height > px(100.));
+            assert!(bounds.size.height >= px(44.));
         }
+        let commits = cx.debug_bounds("git-commits").unwrap();
+        assert!(commits.size.height > px(100.));
+        assert!(commits.bottom() <= cx.debug_bounds("git-overview").unwrap().top());
+        assert!(cx.debug_bounds("git-session-dot-0").is_none());
     }
     for selector in ["git-more-commits", "git-more-files"] {
         // Debug bounds include offscreen children. At accessibility text sizes,
@@ -291,7 +386,7 @@ fn git_card_states_float_below_header_and_keep_composer_visible(cx: &mut TestApp
                 assert!(changes.left() >= card.left() && changes.right() <= card.right());
             }
             let expanded = demo == "git-expanded";
-            // 8 files and 7 commits exceed the fold of 5 unless expanded.
+            // Files are secondary. Never put a file list above the commits.
             assert_eq!(
                 cx.debug_bounds("git-more-files").is_some(),
                 demo == "git" || expanded,
