@@ -3,11 +3,20 @@ use super::*;
 #[test]
 fn composer_git_summary_is_honest_about_clean_and_changed_worktrees() {
     let mut s = GitSnapshot { branch: "main".into(), ..Default::default() };
-    assert_eq!(summary_label(&s), "main · clean");
+    let (text, detail) = summary_labels(&s, false);
+    assert_eq!(text, "✓ main");
+    assert_eq!(detail, "main · clean");
     s.status = " M src/a.rs\n?? new.txt\nR  a -> b".into();
     s.ahead = 2;
     s.behind = 1;
-    assert_eq!(summary_label(&s), "main · 3 changed ↑2 ↓1");
+    let (text, detail) = summary_labels(&s, false);
+    assert_eq!(text, "±3 main ↑2 ↓1");
+    assert_eq!(detail, "main · 3 changed ↑2 ↓1");
+    s.branch = "feature/very-long-branch-name".into();
+    assert!(summary_labels(&s, false).0.starts_with("±3 feature/"));
+    let (text, detail) = summary_labels(&s, true);
+    assert_eq!(text, "±3");
+    assert_eq!(detail, "feature/very-long-branch-name · 3 changed ↑2 ↓1");
 }
 
 #[gpui::test]

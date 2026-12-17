@@ -3299,8 +3299,9 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Offline fixture seeds a long branch snapshot, checks badge bounds at 390pt and taps the badge to open Git without opening the directory picker.",
+          "note": "Rendered fixtures check the Git control beside the repository, including a long branch and a count-only or clean indicator. Taps open Git, not the folder or model picker, even at 320pt with large text.",
           "tests": [
+            "src/app/composer_context.rs::tests::cloud_line_keeps_git_and_picker_controls_distinct_at_large_text",
             "src/app/git_info_tests.rs::composer_git_badge_fits_next_to_repo_and_opens_only_git"
           ]
         },

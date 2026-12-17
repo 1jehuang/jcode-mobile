@@ -66,7 +66,7 @@ impl Labels {
     }
 }
 
-const FONT_SIZE: f32 = 10.5;
+pub(super) const FONT_SIZE: f32 = 10.5;
 const SENDS_TO_CLOUD: &str = "Sends to Cloud";
 const CLOUD_DETAIL: &str = "Synced history. This session isn’t accepting messages on the computer. Sending continues in Cloud.";
 
@@ -205,7 +205,7 @@ impl MobileApp {
         let effort = clean(session.reasoning_effort.as_deref())
             .filter(|_| show_route && cloud && session.model_name.is_some());
         let git = if show_route && cloud && !preview {
-            self.render_git_summary(t, cx)
+            self.render_git_summary(available / cell, t, cx)
         } else {
             None
         };
@@ -351,16 +351,7 @@ impl MobileApp {
                     None,
                 ))
             })
-            .when_some(git, |d, git| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w(px(share.min(36.)))
-                        .overflow_hidden()
-                        .child(git),
-                )
-            })
+            .children(git)
             .when(!line.account.is_empty(), |d| {
                 d.child(pill(
                     "pill-account",
@@ -557,9 +548,22 @@ mod tests {
                         "pill-effort",
                     ],
                 );
+                let badge = cx.debug_bounds("composer-git-status").unwrap();
+                assert!(badge.size.width >= px(36.), "{badge:?}");
+                assert_eq!(
+                    badge.size.height,
+                    cx.debug_bounds("chat-metadata").unwrap().size.height
+                );
             }
         }
+        let _settings = crate::system::settings_fixture(1.6, false, false);
+        view.update(cx, |app, cx| {
+            app.seed_git_demo("git-clean");
+            app.git_info.open = false;
+            cx.notify();
+        });
         resize(&view, cx, 320.);
+        assert!(cx.debug_bounds("composer-git-status").unwrap().size.width >= px(36.));
         tap(cx, "composer-git-status");
         view.read_with(cx, |app, _| {
             assert!(app.git_info.open && !app.dir_picker && !app.model_picker)
