@@ -335,6 +335,7 @@ pub struct SyncedPages(Vec<std::sync::Arc<[DecodedMessage]>>);
 pub struct SyncedSnapshot {
     pub pages: SyncedPages,
     todo_finished_at_ms: Option<u64>,
+    todo_replay: Box<jcode_sdk::todo::TodoSnapshot>,
     entries: Vec<TranscriptEntry>,
     images: HashMap<u64, Vec<SessionImage>>,
 }
@@ -355,30 +356,21 @@ impl SyncedPages {
             self.0.iter().flat_map(|page| page.iter().map(|(message, _)| message)),
         ));
         let rows = decode_synced(rows);
-        if self.0.is_empty() && !older {
-            let (entries, images) = project_synced(rows);
-            return SyncedSnapshot {
-                pages: self,
-                todo_finished_at_ms,
-                entries,
-                images,
-            };
-        }
-        if !rows.is_empty() {
-            self.0.insert(0, rows.into());
-        }
-        let (entries, images) = project_synced(
-            self.0
-                .iter()
-                .flat_map(|page| page.iter().cloned())
-                .collect(),
-        );
+        let (entries, images) = if self.0.is_empty() && !older {
+            project_synced(rows)
+        } else {
+            if !rows.is_empty() {
+                self.0.insert(0, rows.into());
+            }
+            project_synced(self.0.iter().flat_map(|page| page.iter().cloned()).collect())
+        };
         if !older {
             self.0.clear();
         }
         SyncedSnapshot {
             pages: self,
             todo_finished_at_ms,
+            todo_replay: Box::new(crate::todos::from_transcript(&entries)),
             entries,
             images,
         }
@@ -388,6 +380,7 @@ impl SyncedPages {
 impl SyncedSnapshot {
     pub fn install(self, state: &mut SessionState) -> SyncedPages {
         state.todo_finished_at_ms = self.todo_finished_at_ms;
+        state.synced_todo_replay = Some(self.todo_replay);
         state.transcript = self.entries;
         state.images = self.images;
         self.pages
@@ -604,6 +597,8 @@ pub struct SessionState {
     /// Server todo state (`GetTodoState`), the TUI's pinned card source.
     /// `None` on servers without the capability; the UI then replays tool calls.
     pub todo_state: Option<jcode_sdk::todo::TodoSnapshot>,
+    /// Decoded once off the render path, replaced with each computer history window.
+    pub(crate) synced_todo_replay: Option<Box<jcode_sdk::todo::TodoSnapshot>>,
     /// Unknown for previously completed cloud plans without dated history.
     pub todo_finished_at_ms: Option<u64>,
     next_id: u64,
@@ -651,6 +646,7 @@ impl Default for SessionState {
             alerts: vec![],
             local_turn: LocalTurn::default(),
             todo_state: None,
+            synced_todo_replay: None,
             todo_finished_at_ms: None,
             next_id: 1,
             history_len: 0,
@@ -761,6 +757,7 @@ impl SessionState {
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
                 self.transcript.clear();
+                self.synced_todo_replay = None;
                 self.images.clear();
                 self.local_turn = LocalTurn::default();
                 self.is_processing = false;
@@ -896,6 +893,7 @@ impl SessionState {
                         self.todo_finished_at_ms = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
                     }
+                    self.synced_todo_replay = None;
                     self.todo_state = Some(state);
                 }
             }
@@ -909,6 +907,7 @@ impl SessionState {
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     self.local_turn = LocalTurn::default();
                     self.todo_state = None;
+                    self.synced_todo_replay = None;
                     self.todo_finished_at_ms = None;
                     self.account_masked_email = None;
                     self.repo_root = None;
@@ -1167,6 +1166,7 @@ impl SessionState {
     }
 
     fn apply_history(&mut self, session_id: String, messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
+        self.synced_todo_replay = None;
         if self.session_id.as_ref().is_some_and(|id| id != &session_id) {
             self.local_turn = LocalTurn::default();
         }

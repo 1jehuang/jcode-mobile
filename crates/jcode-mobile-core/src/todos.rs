@@ -5,9 +5,10 @@
 //! blockers, owners, plan and goals. Older servers without that capability
 //! fall back to replaying `todo` tool calls from the transcript.
 
-use crate::session::{ToolStatus, TranscriptEntry};
-use jcode_sdk::todo::{self as policy, TodoItem, TodoSnapshot, stages};
+use crate::session::{SessionState, ToolStatus, TranscriptEntry};
+use jcode_sdk::todo::{self as policy, IntentUnderstanding, TodoItem, TodoPlan, TodoSnapshot, stages};
 use serde_json::Value;
+use std::borrow::Cow;
 
 /// Display state of one item, mirroring the TUI glyph rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +234,32 @@ pub fn board(snapshot: &TodoSnapshot) -> Board {
     }
 }
 
+/// A legacy computer row has items but no plan. Only borrow intent from the
+/// same list, never from a partial window or a previous list in this session.
+/// Tool inputs normally omit persisted IDs, so replay synthesizes them by name.
+fn same_items(items: &[TodoItem], replay: &[TodoItem]) -> bool {
+    items.len() == replay.len() && items.iter().zip(replay).all(|(item, old)| {
+        item.content == old.content && (old.id == old.content || item.id == old.id)
+    })
+}
+
+/// Display the authoritative items even when the transcript is older. The
+/// synced projection is independent of metadata-only polls replacing todo_state.
+pub fn snapshot(session: &SessionState) -> Cow<'_, TodoSnapshot> {
+    match (&session.todo_state, session.synced_todo_replay.as_deref()) {
+        (Some(state), Some(replay)) if !state.todos.is_empty()
+            && state.plan == TodoPlan::default() && replay.plan != TodoPlan::default()
+            && same_items(&state.todos, &replay.todos) => {
+            let mut display = state.clone();
+            display.plan.clone_from(&replay.plan);
+            Cow::Owned(display)
+        }
+        (Some(state), _) => Cow::Borrowed(state),
+        (None, Some(replay)) => Cow::Borrowed(replay),
+        (None, None) => Cow::Owned(from_transcript(&session.transcript)),
+    }
+}
+
 /// Fallback for servers without `todo_state`: replay todo tool calls.
 pub fn from_transcript(transcript: &[TranscriptEntry]) -> TodoSnapshot {
     let mut snap = TodoSnapshot::default();
@@ -262,10 +289,38 @@ fn item(v: &Value, phase: Option<u32>, lane: Option<&str>, owner: Option<&str>) 
     Some(t)
 }
 
+/// Like the tool, accept a stringified plan and the SDK's two legacy keys.
+/// Decode fields separately so an unknown assessment cannot lose the text.
+pub(crate) fn apply_plan_patch(plan: &mut TodoPlan, value: &Value) {
+    let decoded = value.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let value = decoded.as_ref().unwrap_or(value);
+    if value.is_null() {
+        *plan = TodoPlan::default();
+        return;
+    }
+    for (key, field) in [("title", &mut plan.title), ("user_intention", &mut plan.user_intention)] {
+        match value.get(key) {
+            Some(Value::String(text)) => *field = clean(Some(text)),
+            Some(Value::Null) => *field = None,
+            _ => {}
+        }
+    }
+    let assessment = value.get("understands_user_intent")
+        .or_else(|| value.get("alignment_score"))
+        .or_else(|| value.get("user_intention_alignment"));
+    if assessment == Some(&Value::Null) {
+        plan.understands_user_intent = None;
+    } else if let Some(state) = assessment.and_then(Value::as_str).and_then(IntentUnderstanding::parse) {
+        plan.understands_user_intent = Some(state);
+    }
+}
+
 /// Apply one todo tool input. Unparseable input leaves the snapshot unchanged.
 pub fn apply(snap: &mut TodoSnapshot, input: &str) {
     let Ok(v) = serde_json::from_str::<Value>(input) else { return };
     let list = &mut snap.todos;
+    let had_items = !list.is_empty();
+    let replaced = (v["todos"].is_array() || v["phases"].is_array()).then(|| std::mem::take(list));
     if let Some(todos) = v.get("todos").and_then(Value::as_array) {
         *list = todos.iter().filter_map(|t| item(t, None, None, None)).collect();
     }
@@ -294,7 +349,10 @@ pub fn apply(snap: &mut TodoSnapshot, input: &str) {
         let Some(name) = u.get("name").and_then(Value::as_str) else { continue };
         let Some(t) = list.iter_mut().find(|t| t.content == name) else { continue };
         if let Some(s) = u.get("status").and_then(Value::as_str) { t.status = s.into(); }
-        if let Some(n) = u.get("rename_to").and_then(Value::as_str) { t.content = n.into(); }
+        if let Some(n) = u.get("rename_to").and_then(Value::as_str) {
+            if t.id == t.content { t.id = n.into(); }
+            t.content = n.into();
+        }
         if let Some(l) = u.get("lane").and_then(Value::as_str) { t.group = Some(l.into()); }
         if let Some(p) = u.get("phase").and_then(Value::as_u64) { t.stage = Some(p as u32); }
         apply_pause_patch(t, u);
@@ -305,15 +363,133 @@ pub fn apply(snap: &mut TodoSnapshot, input: &str) {
             list.retain(|t| t.content != name);
         }
     }
-    if let Some(plan) = v.get("plan") {
-        if let Some(i) = plan.get("user_intention").and_then(Value::as_str) { snap.plan.user_intention = Some(i.into()); }
-        if let Some(i) = plan.get("title").and_then(Value::as_str) { snap.plan.title = Some(i.into()); }
+    // Patches and legacy full-list status updates inherit the plan. A clear
+    // or a replacement with different tasks starts fresh before its own patch.
+    if (list.is_empty() && (had_items || replaced.is_some()))
+        || (had_items && replaced.is_some_and(|old| !same_items(list, &old)))
+    {
+        snap.plan = TodoPlan::default();
     }
+    if let Some(plan) = v.get("plan") { apply_plan_patch(&mut snap.plan, plan); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mobile_sync::{SyncedMessage, SyncedSession};
+    use serde_json::json;
+
+    #[test]
+    fn plan_replay_merges_aliases_and_independent_patches() {
+        let mut s = TodoSnapshot::default();
+        apply(&mut s, r#"{"plan":{"title":"Launch","user_intention":"ship it","alignment_score":"uncertain"},"todos":[{"name":"build"}]}"#);
+        assert_eq!(s.plan.understands_user_intent, Some(IntentUnderstanding::Uncertain));
+        apply(&mut s, r#"{"plan":"{\"user_intention_alignment\":\"partial\"}"}"#);
+        assert_eq!(s.plan.understands_user_intent, Some(IntentUnderstanding::Partial));
+        apply(&mut s, r#"{"plan":{"understands_user_intent":"clear","alignment_score":"partial"},"update":[{"name":"build","status":"in_progress"}]}"#);
+        apply(&mut s, r#"{"plan":{"title":"Release","understands_user_intent":"unknown"}}"#);
+        assert_eq!(s.plan.title.as_deref(), Some("Release"));
+        assert_eq!(s.plan.user_intention.as_deref(), Some("ship it"));
+        assert_eq!(s.plan.understands_user_intent, Some(IntentUnderstanding::Clear));
+        assert_eq!(mark(&s.todos[0]), Mark::Active);
+        apply(&mut s, r#"{"plan":{"user_intention":" ","understands_user_intent":null}}"#);
+        assert_eq!(s.plan, TodoPlan { title: Some("Release".into()), ..Default::default() });
+        apply(&mut s, r#"{"plan":null}"#);
+        assert_eq!(s.plan, TodoPlan::default());
+    }
+
+    #[test]
+    fn replays_never_carry_intent_into_a_different_or_cleared_plan() {
+        let mut s = TodoSnapshot::default();
+        apply(&mut s, r#"{"plan":{"user_intention":"ship it"},"todos":[{"name":"build"}]}"#);
+        apply(&mut s, r#"{"todos":[{"name":"build","status":"completed"}]}"#);
+        assert_eq!(s.plan.user_intention.as_deref(), Some("ship it"));
+        apply(&mut s, r#"{"plan":{"title":"New work"},"phases":[{"phase":1,"lanes":[{"lane":"docs","items":[{"name":"write"}]}]}]}"#);
+        assert_eq!(s.plan, TodoPlan { title: Some("New work".into()), ..Default::default() });
+        apply(&mut s, r#"{"phases":[]}"#);
+        apply(&mut s, r#"{"add":[{"name":"unrelated"}]}"#);
+        assert_eq!(s.plan, TodoPlan::default());
+    }
+
+    #[test]
+    fn synced_metadata_preserves_intent_and_participates_in_poll_comparisons() {
+        let items = json!([{"id":"one","content":"build","status":"pending","priority":"high"}]);
+        let row = |plan: Value| serde_json::from_value::<SyncedSession>(json!({
+            "session_id":"test", "source":"local", "todos":items, "todo_plan":plan,
+        })).unwrap();
+        let a = row(json!({"title":"Launch","user_intention":"ship it","alignment_score":"partial"}));
+        let b = row(json!({"title":"Launch","user_intention":"ship it","alignment_score":"clear"}));
+        assert_ne!(a.todos, b.todos);
+        let s = b.todo_snapshot().unwrap();
+        assert_eq!(s.plan.title.as_deref(), Some("Launch"));
+        assert_eq!(s.plan.user_intention.as_deref(), Some("ship it"));
+        assert_eq!(s.plan.understands_user_intent, Some(IntentUnderstanding::Clear));
+        let wrapped: SyncedSession = serde_json::from_value(json!({
+            "session_id":"test", "source":"local", "todos":s,
+        })).unwrap();
+        assert_eq!(wrapped.todo_snapshot().unwrap(), s);
+        let malformed = row(json!({"user_intention":"ship it","understands_user_intent":"new-format"}));
+        let fallback = malformed.todo_snapshot().unwrap();
+        assert_eq!(fallback.todos, s.todos);
+        assert_eq!(fallback.plan.user_intention, s.plan.user_intention);
+        assert!(fallback.plan.understands_user_intent.is_none());
+    }
+
+    #[test]
+    fn synced_replay_only_supplies_matching_missing_plan_never_items() {
+        let messages = serde_json::from_value::<Vec<SyncedMessage>>(json!([
+            {"seq":1,"role":"assistant","text":"","tool_calls":[{"id":"a","name":"TodoWrite","input":{
+                "plan":{"user_intention":"ship it","understands_user_intent":"partial"},"todos":[{"name":"build"}]
+            }}]},
+            {"seq":2,"role":"tool","text":"","tool_results":[{"tool_use_id":"a","content":"ok"}]},
+            {"seq":3,"role":"assistant","text":"","tool_calls":[{"id":"b","name":"todo","input":{"plan":{"user_intention":"failed"}}}]},
+            {"seq":4,"role":"tool","text":"","tool_results":[{"tool_use_id":"b","content":"error","is_error":true}]}
+        ])).unwrap();
+        let mut state = SessionState::default();
+        let mut row = json!({"session_id":"test", "source":"local", "todos":[
+            {"id":"server-id","content":"build","status":"in_progress","priority":"high","assigned_to":"@self"}
+        ]});
+        let decode = |row: &Value| serde_json::from_value::<SyncedSession>(row.clone()).unwrap().todo_snapshot();
+        state.todo_state = decode(&row);
+        let pages = crate::session::SyncedPages::default().prepend(messages[1..].to_vec(), true).install(&mut state);
+        assert_eq!(snapshot(&state).plan, TodoPlan::default());
+        pages.prepend(messages[..1].to_vec(), false).install(&mut state);
+        let display = snapshot(&state);
+        assert_eq!(display.plan.user_intention.as_deref(), Some("ship it"));
+        assert_eq!(display.plan.understands_user_intent, Some(IntentUnderstanding::Partial));
+        assert_eq!(display.todos, state.todo_state.as_ref().unwrap().todos);
+        assert_eq!(mark(&display.todos[0]), Mark::SelfActive);
+        row["todos"][0]["status"] = json!("completed");
+        state.todo_state = decode(&row);
+        assert_eq!(snapshot(&state).plan.user_intention.as_deref(), Some("ship it"));
+        assert!(finished(&snapshot(&state)));
+        row["plan"] = json!({"user_intention":"newer"});
+        state.todo_state = decode(&row);
+        assert_eq!(snapshot(&state).plan.user_intention.as_deref(), Some("newer"));
+        assert_eq!(snapshot(&state).plan.understands_user_intent, None);
+        row["plan"] = Value::Null;
+        state.todo_state = decode(&row);
+        assert_eq!(board(&snapshot(&state)).intention, None);
+        row.as_object_mut().unwrap().remove("plan");
+        row["todos"][0]["content"] = json!("different");
+        state.todo_state = decode(&row);
+        assert_eq!(snapshot(&state).plan, TodoPlan::default());
+        row["todos"] = json!([]);
+        state.todo_state = decode(&row);
+        assert!(snapshot(&state).todos.is_empty());
+        state.todo_state = None;
+        assert_eq!(snapshot(&state).plan.user_intention.as_deref(), Some("ship it"));
+        let mut authoritative = snapshot(&state).into_owned();
+        authoritative.plan = TodoPlan::default();
+        state.apply(crate::ConnectionOutput::Event(crate::ApiEvent::TodoState {
+            session_id: "test".into(), state: authoritative,
+        }));
+        assert!(matches!(snapshot(&state), Cow::Borrowed(_)));
+        assert_eq!(snapshot(&state).plan, TodoPlan::default());
+        state.todo_state = None;
+        state.apply_synced_messages(vec![]);
+        assert_eq!(*snapshot(&state), TodoSnapshot::default());
+    }
 
     #[test]
     fn completion_time_survives_paging_and_ignores_failed_updates_and_later_activity() {

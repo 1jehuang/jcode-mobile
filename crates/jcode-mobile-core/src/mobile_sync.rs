@@ -101,6 +101,22 @@ fn optional_context<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(value).ok())
 }
 
+/// Keep the plan and items in the same comparison key. Metadata-only polls
+/// and parked tabs compare `todos` even when the transcript hasn't changed.
+fn synced_todos<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    use serde_json::{Map, Value};
+    let mut fields = Map::<String, Value>::deserialize(deserializer)?;
+    let Some(todos) = fields.remove("todos").filter(|v| !v.is_null()) else { return Ok(None) };
+    if todos.is_array() && let Some(plan) = fields.remove("todo_plan").or_else(|| fields.remove("plan")) {
+        return Ok(Some(Value::Object(Map::from_iter([
+            ("todos".into(), todos), ("plan".into(), plan),
+        ]))));
+    }
+    Ok(Some(todos))
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct SyncedSession {
     #[serde(default)]
@@ -130,8 +146,8 @@ pub struct SyncedSession {
     /// Cumulative built-in edit counters reported by the computer.
     #[serde(default)]
     pub edit_stats: Option<SyncedEditStats>,
-    /// The computer's todo list for this session (raw todo items).
-    #[serde(default)]
+    /// The computer's raw todo items or a snapshot containing items and plan.
+    #[serde(flatten, deserialize_with = "synced_todos")]
     pub todos: Option<serde_json::Value>,
 }
 
@@ -154,9 +170,27 @@ impl SyncedSession {
 
     /// Todo snapshot reported by the computer, if any.
     pub fn todo_snapshot(&self) -> Option<jcode_sdk::todo::TodoSnapshot> {
-        let todos = self.todos.as_ref().filter(|t| t.is_array())?;
-        let wrapped = serde_json::json!({ "todos": todos });
-        crate::todos::deserialize_optional_snapshot(wrapped).ok().flatten()
+        let mut wrapped = match self.todos.as_ref()? {
+            items if items.is_array() => serde_json::json!({ "todos": items }),
+            snapshot if snapshot["todos"].is_array() => snapshot.clone(),
+            _ => return None,
+        };
+        // Optional plan metadata must never make the server's items disappear.
+        let plan = wrapped.as_object_mut()?.remove("plan");
+        let mut snapshot = crate::todos::deserialize_optional_snapshot(wrapped).ok()??;
+        if let Some(plan) = plan {
+            snapshot.plan = serde_json::from_value(plan.clone()).unwrap_or_else(|_| {
+                let mut parsed = jcode_sdk::todo::TodoPlan::default();
+                crate::todos::apply_plan_patch(&mut parsed, &plan);
+                parsed
+            });
+            // The todo tool uses empty text to clear intent. An explicitly
+            // empty plan is not a legacy item-only row eligible for replay.
+            if snapshot.plan == jcode_sdk::todo::TodoPlan::default() {
+                snapshot.plan.user_intention = Some(String::new());
+            }
+        }
+        Some(snapshot)
     }
 }
 
