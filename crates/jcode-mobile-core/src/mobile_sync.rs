@@ -89,6 +89,8 @@ pub struct LiveContext {
     pub account_masked_email: Option<String>,
     pub auth_method: Option<String>,
     pub repo: Option<String>,
+    #[serde(default, deserialize_with = "crate::account_usage::live_rows")]
+    pub account_usage: Vec<crate::account_usage::AccountUsageRow>,
 }
 
 // Ignore malformed optional data rather than losing an entire session list.

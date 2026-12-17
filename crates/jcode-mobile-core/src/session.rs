@@ -541,8 +541,9 @@ pub struct SessionState {
     pub status_detail: Option<String>,
     pub server_phase: Option<String>,
     pub error_banner: Option<String>,
-    /// Account router usage, fetched after a rate/usage limit error.
+    /// Display only. Refreshed on attach and after a rate/usage limit error.
     pub account_usage: Vec<crate::account_usage::AccountUsageRow>,
+    pub account_usage_received: Option<std::time::Instant>,
     /// Set when the shell should request `usage` from the daemon. Take it.
     pub account_usage_wanted: bool,
     pub notices: Vec<Notice>,
@@ -592,6 +593,7 @@ impl Default for SessionState {
             server_phase: None,
             error_banner: None,
             account_usage: vec![],
+            account_usage_received: None,
             account_usage_wanted: false,
             notices: vec![],
             pending_interrupts: vec![],
@@ -682,7 +684,6 @@ impl SessionState {
                 self.transcript.push(e);
                 self.is_processing = true;
                 self.error_banner = None;
-                self.account_usage.clear();
             }
             LocalIntent::UserQueuedInterrupt(text) => {
                 let mut e = self.entry(Role::User, text.clone());
@@ -699,7 +700,6 @@ impl SessionState {
             }
             LocalIntent::DismissError => {
                 self.error_banner = None;
-                self.account_usage.clear();
             }
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
@@ -749,8 +749,6 @@ impl SessionState {
     fn want_usage_for(&mut self, message: &str) {
         if crate::account_usage::is_rate_limit(message) {
             self.account_usage_wanted = true;
-        } else {
-            self.account_usage.clear();
         }
     }
 
@@ -809,6 +807,11 @@ impl SessionState {
                 }
             }
             Attached { session } => {
+                // An optional one-shot request on this attachment. It neither
+                // wakes a parked workspace nor delays history or message sends.
+                self.account_usage_wanted = true;
+                self.account_usage_received = None;
+                self.account_usage.clear();
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     self.todo_state = None;
@@ -964,9 +967,10 @@ impl SessionState {
                 self.error_banner = Some(message);
             }
             RuntimeCommandResult { command: jcode_sdk::RuntimeCommand::Usage, data, session_id, .. }
-                if self.session_id.as_deref() == Some(session_id.as_str()) && self.error_banner.as_deref().is_some_and(crate::account_usage::is_rate_limit) =>
+                if self.session_id.as_deref() == Some(session_id.as_str()) =>
             {
                 self.account_usage = crate::account_usage::parse(&data);
+                self.account_usage_received = Some(std::time::Instant::now());
             }
             RuntimeInfo { provider, model, reasoning_effort, auth_method, account_label, account_masked_email, routes, .. } => {
                 if !routes.is_empty() {
