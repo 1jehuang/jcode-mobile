@@ -255,3 +255,26 @@ fn validated_hits_skip_redraw_and_recover_after_outage(cx: &mut TestAppContext) 
         assert!(app.session.transcript.is_empty());
     });
 }
+
+#[gpui::test]
+fn abandoned_earlier_request_cannot_win_a_same_cursor_retry(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        app.apply_local_tail(tab, Ok(tail(30, 60)), None);
+        let h = &mut app.synced.chats.get_mut(&tab).unwrap().history;
+        assert!(h.begin_earlier(29).is_none());
+        let first = h.begin_earlier(30).unwrap();
+        assert!(h.begin_earlier(30).is_none());
+        assert!(h.owns_earlier(first, 30));
+        app.follow = true;
+        app.resume_local_tail_if_following();
+        let h = &mut app.synced.chats.get_mut(&tab).unwrap().history;
+        let second = h.begin_earlier(30).unwrap();
+        assert!(!h.owns_earlier(first, 30));
+        assert!(h.owns_earlier(second, 30));
+        assert!(app.earlier_preview_label(tab).is_some());
+        assert!(app.earlier_preview_label(0).is_none());
+    });
+}

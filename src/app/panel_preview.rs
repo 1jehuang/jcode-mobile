@@ -10,7 +10,8 @@ impl MobileApp {
         let session = &parked.session;
         let status = || Self::connection_status_text_for(session)
             .map(|text| orb_row(crate::ink::Shape::Kernel, text, t.text_muted));
-        let empty = session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning;
+        let earlier = self.earlier_preview_label(id);
+        let empty = earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning;
         let body = if empty {
             div().flex_1().min_h_0().flex().flex_col().justify_end()
                 .px(px(16.)).pb(px(14.)).gap(px(12.))
@@ -26,7 +27,13 @@ impl MobileApp {
             let mut rows = super::transcript_layout::Rows::default();
             #[cfg(test)]
             { rows.uncoalesced = self.disable_transcript_coalescing; }
-            let mut top = Some(px(12.));
+            // Keep the inert neighbor's scroll geometry identical to the active
+            // panel, including the pager's touch target and one column gap.
+            if let Some(label) = earlier {
+                rows.push(div().w_full().h(px(44.)).flex_none().flex().items_center().justify_center()
+                    .text_color(t.text_muted).text_size(crate::system::fs(13.)).child(label).into_any_element());
+            }
+            let mut top = Some(px(if earlier.is_some() { 70. } else { 12. }));
             // Preview layout may be taller than the saved tab (keyboard or
             // resize) and clamp its private offset. Cover that entire possible
             // shift conservatively, without changing the parked scroll handle.

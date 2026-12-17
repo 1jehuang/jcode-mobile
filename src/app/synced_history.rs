@@ -1,5 +1,5 @@
 //! The displayed history and a fresh tail are independent while reading back.
-//! Only apply a new tail when following. Never splice two unrelated windows
+//! Only shift the window while following. Never splice two unrelated windows
 //! across a gap, or advance an older cursor using a synthetic display id.
 use super::*;
 use crate::app::{Screen, a11y::A11yExt as _};
@@ -19,6 +19,7 @@ pub(super) struct History {
     pub(super) revision: Option<String>,
     waiting: Option<SyncedSnapshot>,
     pub(super) loading_before: Option<u64>,
+    load_number: u64,
     retry: bool,
     opened: Option<Instant>,
     render_started: Option<Instant>,
@@ -26,6 +27,34 @@ pub(super) struct History {
 }
 
 impl History {
+    fn earlier_label(&self) -> &'static str {
+        if self.loading_before.is_some() {
+            "Loading earlier messages…"
+        } else if self.retry {
+            "Retry loading earlier messages"
+        } else {
+            "Load earlier messages"
+        }
+    }
+
+    fn begin_earlier(&mut self, cursor: u64) -> Option<u64> {
+        if self.loading_before.is_some() || self.pages.first_seq() != Some(cursor) {
+            return None;
+        }
+        // Jumping to latest can cancel a pending page, then a second tap can
+        // ask for the same cursor before the abandoned request comes back.
+        self.load_number = self.load_number.wrapping_add(1);
+        self.loading_before = Some(cursor);
+        self.retry = false;
+        Some(self.load_number)
+    }
+
+    fn owns_earlier(&self, number: u64, cursor: u64) -> bool {
+        self.load_number == number
+            && self.loading_before == Some(cursor)
+            && self.pages.first_seq() == Some(cursor)
+    }
+
     pub(super) fn begin_open(&mut self) {
         if !self.loaded {
             self.opened = Some(Instant::now());
@@ -92,6 +121,11 @@ impl MobileApp {
             .is_some_and(|c| c.history.waiting.is_some())
     }
 
+    pub(in crate::app) fn earlier_preview_label(&self, tab: u64) -> Option<&'static str> {
+        let h = &self.synced.chats.get(&tab)?.history;
+        h.pages.first_seq().map(|_| h.earlier_label())
+    }
+
     pub(in crate::app) fn resume_local_tail_if_following(&mut self) {
         if !self.follow {
             return;
@@ -118,13 +152,7 @@ impl MobileApp {
         let h = &self.synced.chats.get(&tab)?.history;
         let cursor = h.pages.first_seq()?;
         let loading = h.loading_before.is_some();
-        let label = if loading {
-            "Loading earlier messages…"
-        } else if h.retry {
-            "Retry loading earlier messages"
-        } else {
-            "Load earlier messages"
-        };
+        let label = h.earlier_label();
         Some(
             div()
                 .id(("earlier-history", tab))
@@ -163,11 +191,9 @@ impl MobileApp {
         };
         let poll = chat.poll_generation;
         let h = &mut chat.history;
-        if h.loading_before.is_some() || h.pages.first_seq() != Some(cursor) {
+        let Some(number) = h.begin_earlier(cursor) else {
             return;
-        }
-        h.loading_before = Some(cursor);
-        h.retry = false;
+        };
         let pages = h.pages.clone();
         let id = chat.session.session_id.clone();
         self.stream_motion.release(&self.transcript_scroll);
@@ -188,10 +214,7 @@ impl MobileApp {
                 }
                 let chat = this.synced.chats.get_mut(&tab).unwrap();
                 let h = &mut chat.history;
-                if chat.poll_generation != poll
-                    || h.loading_before != Some(cursor)
-                    || h.pages.first_seq() != Some(cursor)
-                {
+                if chat.poll_generation != poll || !h.owns_earlier(number, cursor) {
                     return;
                 }
                 h.loading_before = None;
