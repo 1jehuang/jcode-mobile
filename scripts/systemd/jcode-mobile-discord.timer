@@ -1,0 +1,10 @@
+[Unit]
+Description=Follow up on Jcode Mobile public beta reviews
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

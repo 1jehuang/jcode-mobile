@@ -1,4 +1,4 @@
-"""Offline acceptance tests for TestFlight release eligibility and delivery receipts."""
+"""Offline acceptance tests for TestFlight eligibility, queued delivery and receipts."""
 
 import contextlib
 import copy
@@ -17,6 +17,7 @@ BUILD = '102'
 BUILD_ID = 'build-102'
 GROUP_ID = 'public-group'
 PUBLIC_LINK = 'https://testflight.apple.com/join/AbCd1234'
+WEBHOOK = 'https://discord.com/api/webhooks/123/queue-secret'
 BUILDS = '/v1/builds?filter[app]=6830033634&filter[version]=102&limit=2'
 VERSION = f'/v1/builds/{BUILD_ID}/preReleaseVersion'
 NOTES = f'/v1/builds/{BUILD_ID}/betaBuildLocalizations'
@@ -67,7 +68,7 @@ class TestFlightEligibilityTests(unittest.TestCase):
             'notes': '- Faster chat\n- Voice fixes', 'public_link': PUBLIC_LINK,
         })
         self.assertEqual([path for _, path, _ in asc.calls],
-                         [BUILDS, VERSION, NOTES, DETAIL, GROUPS, MEMBERS])
+                         [BUILDS, DETAIL, VERSION, NOTES, GROUPS, MEMBERS])
 
     def assert_ineligible(self, change):
         asc = FakeASC()
@@ -222,6 +223,160 @@ class TestFlightAnnouncementTests(unittest.TestCase):
                 pass
             self.assertEqual(self.receipt_state(self.receipt(root)), 'posting_uncertain')
             self.retry_without_posting(root, post)
+
+
+class TestFlightQueueTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'state'
+        self.receipt = self.root / f'{BUILD_ID}.json'
+        self.asc = FakeASC()
+        self.post = self.enterContext(patch.object(release, 'post_to_discord', return_value='msg-102'))
+        self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.err = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def queue(self, bid=BUILD_ID):
+        return release.queue_release(bid, BUILD, WEBHOOK, state_dir=self.root)
+
+    def drain(self, *, webhook=WEBHOOK, status=0):
+        result = release.drain_pending(self.asc, webhook, execute=True, state_dir=self.root)
+        self.assertEqual(result, status, self.err.getvalue())
+
+    def test_waits_for_review_and_group_then_posts_fresh_notes_once(self):
+        job = self.queue()
+        detail = self.asc.responses[DETAIL][1]['data']['attributes']
+        detail['externalBuildState'] = 'WAITING_FOR_BETA_REVIEW'
+        self.drain()
+        self.assertEqual([path for _, path, _ in self.asc.calls], [BUILDS, DETAIL])
+        self.assertTrue(job.exists())
+
+        detail['externalBuildState'] = 'IN_BETA_TESTING'
+        self.asc.responses[MEMBERS][1]['data'] = [{'id': 'older-build'}]
+        self.drain()
+        self.assertEqual(list(self.root.iterdir()), [job])
+        self.post.assert_not_called()
+
+        self.asc.responses[NOTES][1]['data'][1]['attributes']['whatsNew'] = 'Updated after review'
+        self.asc.responses[MEMBERS][1]['data'].append({'id': BUILD_ID})
+        self.drain()
+        self.post.assert_called_once()
+        webhook, content = self.post.call_args.args
+        self.assertEqual(webhook, WEBHOOK)
+        self.assertIn('Updated after review', content)
+        self.assertNotIn('Faster chat', content)
+        self.assertIn(PUBLIC_LINK, content)
+        self.assertFalse(job.exists())
+        receipt = json.loads(self.receipt.read_text())
+        self.assertEqual((receipt['state'], receipt['message_id']), ('announced', 'msg-102'))
+
+        self.asc.calls.clear()
+        self.queue()
+        self.drain()
+        self.assertFalse(job.exists())
+        self.assertEqual(self.asc.calls, [])
+        self.post.assert_called_once()
+
+    def test_no_backfill_from_apple_or_historical_receipts(self):
+        self.drain()
+        self.assertFalse(self.root.exists())
+        self.root.mkdir()
+        self.receipt.write_text(json.dumps({'build_number': BUILD, 'state': 'announced'}))
+        self.drain()
+        self.assertEqual(self.asc.calls, [])
+        self.assertEqual(list(self.root.iterdir()), [self.receipt])
+        self.post.assert_not_called()
+
+    def test_default_preview_leaves_job_untouched(self):
+        job = self.queue()
+        before = job.read_bytes()
+        self.assertEqual(release.drain_pending(self.asc, None, state_dir=self.root), 0)
+        self.assertIn('Faster chat', self.out.getvalue())
+        self.assertEqual(list(self.root.iterdir()), [job])
+        self.assertEqual(job.read_bytes(), before)
+        self.post.assert_not_called()
+
+    def test_private_job_requires_original_webhook(self):
+        job = self.queue()
+        self.assertEqual(job.stat().st_mode & 0o077, 0)
+        self.assertEqual(set(json.loads(job.read_text())), {'build_number', 'webhook_sha256'})
+        self.assertNotIn('queue-secret', job.read_text())
+        for webhook in (None, WEBHOOK + '-changed'):
+            self.drain(webhook=webhook, status=1)
+            self.assertEqual(list(self.root.iterdir()), [job])
+        self.assertNotIn('queue-secret', self.out.getvalue() + self.err.getvalue())
+        self.assertEqual(self.asc.calls, [])
+        self.post.assert_not_called()
+        self.drain()
+        self.post.assert_called_once()
+
+    def test_wrong_apple_id_cannot_announce_or_expire_a_job_with_the_same_number(self):
+        job = self.queue('another-build-id')
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                self.asc.responses[BUILDS][1]['data'][0]['attributes']['expired'] = expired
+                self.drain(status=1)
+                self.assertEqual(list(self.root.iterdir()), [job])
+        self.assertEqual(self.asc.calls, [('GET', BUILDS, None)] * 2)
+        self.post.assert_not_called()
+
+    def test_transient_apple_error_retries_without_a_discord_receipt(self):
+        job = self.queue()
+        self.asc.responses[NOTES] = (503, {'errors': []})
+        self.drain(status=1)
+        self.assertEqual(list(self.root.iterdir()), [job])
+        self.post.assert_not_called()
+        self.asc = FakeASC()
+        self.drain()
+        self.assertEqual(list(self.root.iterdir()), [self.receipt])
+        self.post.assert_called_once()
+
+    def test_one_failed_job_does_not_block_a_later_job(self):
+        blocked = release.queue_release('build-101', '101', 'other-webhook', state_dir=self.root)
+        self.queue()
+        self.drain(status=1)
+        self.assertCountEqual(self.root.iterdir(), [blocked, self.receipt])
+        self.post.assert_called_once()
+
+    def test_expired_or_rejected_job_removed_only_on_execute(self):
+        for expired, state in ((True, 'IN_BETA_TESTING'), (False, 'EXPIRED'), (False, 'BETA_REJECTED')):
+            with self.subTest(expired=expired, state=state):
+                job = self.queue()
+                self.asc.responses[BUILDS][1]['data'][0]['attributes']['expired'] = expired
+                self.asc.responses[DETAIL][1]['data']['attributes']['externalBuildState'] = state
+                self.assertEqual(release.drain_pending(self.asc, None, state_dir=self.root), 0)
+                self.assertTrue(job.exists())
+                self.drain()
+                self.assertEqual(list(self.root.iterdir()), [])
+        self.post.assert_not_called()
+
+    def test_uncertain_discord_attempt_is_not_retried_even_if_requeued(self):
+        self.post.side_effect = OSError(f'Timeout posting Faster chat to {WEBHOOK}')
+        job = self.queue()
+        self.drain(status=1)
+        self.assertFalse(job.exists())
+        self.assertEqual(json.loads(self.receipt.read_text())['state'], 'posting_uncertain')
+        logs = self.out.getvalue() + self.err.getvalue()
+        self.assertNotIn('queue-secret', logs + self.receipt.read_text())
+        self.assertNotIn('Faster chat', logs)
+        self.asc.calls.clear()
+        self.drain()
+        self.queue()
+        self.drain(status=1)
+        self.assertEqual(list(self.root.iterdir()), [self.receipt])
+        self.assertEqual(self.asc.calls, [])
+        self.post.assert_called_once()
+
+    def test_cancellation_during_apple_reads_prevents_posting(self):
+        self.queue()
+
+        def cancel_during_read(method, path):
+            if path == NOTES:
+                release.cancel_pending(BUILD_ID, state_dir=self.root)
+            return self.asc(method, path)
+
+        result = release.drain_pending(cancel_during_read, WEBHOOK, execute=True, state_dir=self.root)
+        self.assertEqual(result, 1)
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.post.assert_not_called()
 
 
 if __name__ == '__main__':
