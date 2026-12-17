@@ -1,5 +1,5 @@
-//! Paint-only streaming motion. Native `ScrollHandle::scroll_to_bottom` remains
-//! the layout-time authority: no animation frame writes a scroll offset.
+//! Streaming remains paint-only. A one-shot history prepend separately anchors
+//! the reader against the first native layout containing the new prefix.
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -15,6 +15,7 @@ const EASE: Duration = Duration::from_millis(120);
 
 #[derive(Default, Debug)]
 struct Motion {
+    prepend_from: Option<Pixels>,
     target: Option<f32>,
     visual: f32,
     from: f32,
@@ -75,6 +76,14 @@ impl Motion {
 pub(super) struct StreamMotion(Rc<RefCell<Motion>>);
 
 impl StreamMotion {
+    pub(super) fn prepend(&self, previous_height: Pixels) {
+        self.0.borrow_mut().prepend_from = Some(previous_height);
+    }
+
+    pub(super) fn prepending(&self) -> bool {
+        self.0.borrow().prepend_from.is_some()
+    }
+
     pub(super) fn shift(&self) -> Pixels {
         px(self.0.borrow().displacement)
     }
@@ -219,8 +228,19 @@ impl Element for MotionElement {
                 let offset = f32::from(scroll.offset().y);
                 let mut state = self.motion.0.borrow_mut();
                 if !self.follow {
+                    let previous = state.prepend_from.take();
                     *state = Motion::default();
-                    0.
+                    if let Some(previous) = previous {
+                        // The parent already applied the old offset. Move this
+                        // frame's hitboxes and paint by the identical delta.
+                        let y = (offset - f32::from(bounds.size.height - previous))
+                            .clamp(-max, 0.);
+                        scroll.set_offset(point(scroll.offset().x, px(y)));
+                        window.request_animation_frame();
+                        y - offset
+                    } else {
+                        0.
+                    }
                 } else if state.released || (offset + max).abs() > 1. {
                     // Never pull a manually positioned handle toward the tail.
                     *state = Motion {
