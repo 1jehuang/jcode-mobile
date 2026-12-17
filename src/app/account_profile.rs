@@ -14,6 +14,7 @@ impl MobileApp {
         #[cfg(target_os = "android")]
         crate::notify::keep_alive(false);
         self.auto_send = None;
+        self.waking_draft = None;
         self.blur_on_render = true;
         self.focus_code = false;
         self.tab_hold = None;

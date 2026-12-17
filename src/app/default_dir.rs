@@ -23,15 +23,16 @@ impl MobileApp {
 
     /// Persist the default. Empty clears it back to the server default.
     pub(super) fn set_default_dir(&mut self, dir: &str, cx: &mut Context<Self>) {
-        let before = self.prefs.default_dir.clone();
+        let before = self.prefs.clone();
         self.prefs.set_default_dir(Some(dir));
+        self.prefs.default_dir_execution = self.prefs.default_dir.is_some() && self.execution_session();
         let shown = self.prefs.default_dir.clone().unwrap_or_default();
         self.default_dir_input.update(cx, |t, cx| {
             if t.text() != shown {
                 t.set_text(shown.clone(), cx);
             }
         });
-        if self.prefs.default_dir != before {
+        if self.prefs != before {
             crate::haptics::play(crate::haptics::Haptic::Selection);
             if !self.offline {
                 let _ = PrefsStore::default_location().save(&self.prefs);
@@ -44,9 +45,13 @@ impl MobileApp {
     pub(super) fn render_default_dir(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let typed = self.default_dir_input.read(cx).text().to_string();
         let saved = self.prefs.default_dir.clone().unwrap_or_default();
-        let dirty = typed.trim().trim_end_matches('/') != saved.trim_end_matches('/');
+        // Identical paths on two machines can refer to different projects.
+        let other_workspace = !saved.is_empty()
+            && self.directory_workspace() != super::Workspace::Discover
+            && self.execution_session() != self.prefs.default_dir_execution;
+        let dirty = other_workspace || typed.trim().trim_end_matches('/') != saved.trim_end_matches('/');
         let invalid = dirty && !typed.trim().is_empty() && jcode_mobile_core::prefs::normalize_dir(&typed).is_none();
-        let current = self.session.working_dir.clone().filter(|d| Some(d.trim_end_matches('/')) != self.prefs.default_dir.as_deref());
+        let current = self.session.working_dir.clone().filter(|d| other_workspace || Some(d.trim_end_matches('/')) != self.prefs.default_dir.as_deref());
         let chip = |id: &'static str, text: &'static str| {
             div().id(id).debug_selector(move || id.into()).px(px(10.)).py(px(6.)).rounded(px(10.))
                 .ink_border(10., t.text_muted).cursor_pointer().child(super::label(text, t.text_strong, 12.))
@@ -55,8 +60,10 @@ impl MobileApp {
             ("Use an absolute path, like /home/you/project.", t.error)
         } else if saved.is_empty() {
             ("New sessions start in the cloud machine's home directory.", t.text_muted)
+        } else if self.prefs.default_dir_execution {
+            ("New on-demand sessions start here.", t.text_muted)
         } else {
-            ("New sessions start here unless you pick another directory.", t.text_muted)
+            ("This path applies to your original cloud machine only.", t.text_muted)
         };
         div()
             .flex()
@@ -126,6 +133,28 @@ mod tests {
             app.set_default_dir("", cx);
             assert_eq!(app.new_session_dir(None, None, None), None);
         });
+    }
+
+    #[gpui::test]
+    fn same_path_can_be_explicitly_moved_between_workspaces(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.account = Some(account());
+            app.session.working_dir = Some("/srv/project".into());
+            app.set_default_dir("/srv/project", cx);
+            assert!(!app.prefs.default_dir_execution);
+            app.session.session_id = Some("session_exec-project".into());
+            app.screen = Screen::Settings;
+            cx.notify();
+        });
+        settle_settings_fixture(&view, cx);
+        tap(cx, "default-dir-current");
+        view.read_with(cx, |app, _| {
+            assert!(app.prefs.default_dir_execution);
+            assert_eq!(app.prefs.default_dir.as_deref(), Some("/srv/project"));
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("default-dir-current").is_none());
     }
 
     #[gpui::test]

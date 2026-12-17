@@ -213,9 +213,8 @@ impl MobileApp {
                 }
                 if let Some(account) = self.account.clone() {
                     self.refresh_foreground_layout(cx);
-                    if self.connection.is_some() || self.parked.iter().any(|p| p.connection.is_some()) {
-                        cloud::prewarm(&account);
-                    }
+                    // Live VM tabs are already probed above. Never dial a
+                    // remembered VM when only on-demand workspaces are open.
                     self.refresh_agents_status(cx);
                     cx.background_spawn(async move {
                         if let Err(e) = cloud::reset_badge(&account) {
@@ -385,6 +384,9 @@ impl MobileApp {
             if self.session.phase != ConnectionPhase::Connected {
                 // pump sends it once the resumed session connects
                 self.auto_send = Some(text);
+                if self.session.phase == ConnectionPhase::Sleeping && let Some(c) = &self.connection {
+                    c.resume();
+                }
             } else if self.session.is_processing {
                 self.session
                     .apply_intent(LocalIntent::UserQueuedInterrupt(text.clone()));

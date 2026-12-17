@@ -1222,9 +1222,15 @@
         "id:literal:cloud-openai-code": 1,
         "outline_button:literal:cloud-openai-login": 1,
         "outline_button:literal:inspect-cloud-machine": 1,
+        "outline_button:literal:open-original-cloud": 1,
         "outline_button:literal:setup-cloud-github": 1
       },
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Offline GPUI taps Open original cloud machine from a sleeping execution twice, verifies reuse of the existing machine tab, and checks each unsent draft stays on its own tab. It does not start a live VM.",
+          "tests": ["src/app/account_coverage.rs::original_cloud_button_keeps_execution_draft_and_reuses_machine_tab"]
+        },
         {
           "kind": "state_model_mocked",
           "note": "Offline settings rendering and setup-draft content/preservation are checked. These tests do not execute the cloud inspection service or prove both button hit routes.",
@@ -1247,7 +1253,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 3
+        "on_click": 4
       },
       "handler": false,
       "owner": "src/app/cloud_machine.rs::impl:MobileApp::render_cloud_machine",

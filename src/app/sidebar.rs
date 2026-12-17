@@ -464,7 +464,7 @@ impl MobileApp {
     }
 
     /// New tab with a fresh session in `dir` (the per-directory + button).
-    pub(super) fn new_tab_in_dir(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn new_tab_on_workspace(&mut self, dir: Option<String>, workspace: super::Workspace, cx: &mut Context<Self>) {
         if self.account.is_none() {
             return;
         }
@@ -478,7 +478,7 @@ impl MobileApp {
         self.active_tab = id;
         self.session = Default::default();
         self.session.working_dir = dir.clone();
-        self.start_connection_in(None, dir, cx);
+        self.open_cloud_connection(None, dir, None, false, workspace, cx);
         self.screen = Screen::Chat;
         self.close_drawer(cx);
     }
@@ -557,11 +557,7 @@ impl MobileApp {
             .debug_selector(|| "drawer-overview".into())
             .overflow_y_scroll().flex().flex_col().pb(px(8.));
         list = list.child(self.render_synced_sessions(t, cx));
-        // Any tab's list will do; the active one may not have fetched yet.
-        let sessions = std::iter::once(&self.session.session_list)
-            .chain(self.parked.iter().map(|p| &p.session.session_list))
-            .max_by_key(|l| l.len())
-            .unwrap_or(&self.session.session_list);
+        let sessions = self.cloud_catalog(&self.session);
         let query = self.drawer_search.read(cx).text().trim().to_lowercase();
         let now_ms = now_ms();
         let searching = !query.is_empty();
@@ -686,6 +682,7 @@ impl MobileApp {
         // compact, reachable headers above the account footer.
         let mut directories = div().flex_1().min_h_0().flex().flex_col();
         for (index, (dir, rows)) in group_by_dir(&rest).into_iter().enumerate() {
+            let workspace = super::Workspace::for_session(&rows[0].session_id);
             let (name, parent) = crate::labels::cloud_location(dir.as_deref());
             let new_dir = dir.clone();
             let toggle_dir = dir.clone();
@@ -721,7 +718,7 @@ impl MobileApp {
                             .child("+")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.new_tab_in_dir(new_dir.clone(), cx);
+                                this.new_tab_on_workspace(new_dir.clone(), workspace, cx);
                             })),
                     ),
             );
@@ -962,6 +959,7 @@ pub(super) fn session_title(s: &SessionInfo) -> String {
     // `session_<name>_<millis>[_<hex>]` → "Name", like the TUI picker.
     s.session_id
         .strip_prefix("session_")
+        .map(|rest| rest.strip_prefix("exec-").unwrap_or(rest))
         .and_then(|rest| rest.split('_').next())
         .map(|name| {
             let mut c = name.chars();

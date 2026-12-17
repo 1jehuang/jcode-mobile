@@ -12,6 +12,57 @@ fn video() -> SessionImage {
 }
 
 #[gpui::test]
+fn sleeping_send_only_replays_the_unchanged_draft_once(cx: &mut TestAppContext) {
+    use jcode_mobile_core::{Config, Connection, jcode_sdk::{Error, ErrorKind}};
+    let (view, cx) = mount(cx);
+    // Supply the real resume handle, but inject all UI phases offline.
+    let config = Config::custom(Arc::new(|| Err(Error::new(ErrorKind::Cancelled, "offline"))));
+    view.update(cx, |app, cx| {
+        app.connection = Some(Connection::start(config, None, |_| {}));
+        app.session.phase = ConnectionPhase::Sleeping;
+        app.session.session_id = Some("session_exec-fixture".into());
+        app.composer.update(cx, |t, cx| t.set_text("draft", cx));
+        app.attach.pending = vec![video()];
+        cx.notify();
+    });
+    for change in ["edit", "remove", "switch", "unchanged"] {
+        tap(cx, "send");
+        view.update(cx, |app, cx| {
+            assert_eq!(app.session.phase, ConnectionPhase::Connecting);
+            assert!(app.waking_draft.is_some());
+            assert!(app.session.transcript.is_empty());
+            assert_eq!(app.attach.pending, [video()]);
+            match change {
+                "edit" => app.composer.update(cx, |t, cx| t.set_text("edited", cx)),
+                "remove" => app.attach.pending.clear(),
+                "switch" => {
+                    let id = app.active_tab;
+                    app.new_tab(cx);
+                    app.focus_tab(id, cx);
+                }
+                _ => {}
+            }
+            app.session.phase = ConnectionPhase::Connected;
+            app.flush_pending_send(cx);
+            app.flush_pending_send(cx);
+            assert!(app.waking_draft.is_none());
+            if change == "unchanged" {
+                assert_eq!(app.session.transcript.len(), 1);
+                let sent = &app.session.transcript[0];
+                assert_eq!(sent.text, "edited");
+                assert_eq!(app.session.images_for(sent.id), &[video()]);
+            } else {
+                assert!(app.session.transcript.is_empty());
+                assert_eq!(app.composer.read(cx).text(), "edited");
+                app.attach.pending = vec![video()];
+                app.session.phase = ConnectionPhase::Sleeping;
+            }
+            cx.notify();
+        });
+    }
+}
+
+#[gpui::test]
 fn video_picker_keeps_valid_items_and_sends_without_image_decoding(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let id = video().id;

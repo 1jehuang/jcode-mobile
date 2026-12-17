@@ -797,6 +797,7 @@ impl MobileApp {
     }
 
     fn refresh_git_with(&mut self, keep_snapshot: bool, cx: &mut Context<Self>) {
+        if self.execution_session() || self.is_local_chat() { return; }
         let context = self.git_context();
         self.git_info.context = Some(context.clone());
         if !keep_snapshot { self.git_info.snapshot = None; }
@@ -835,7 +836,7 @@ impl MobileApp {
         if self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
             self.git_info = GitState::default();
         }
-        if self.offline || self.is_local_chat() || self.git_info.loading
+        if self.offline || self.is_local_chat() || self.execution_session() || self.git_info.loading
             || self.account.is_none() || self.session.working_dir.is_none()
             || self.session.phase != ConnectionPhase::Connected
         {
@@ -850,7 +851,7 @@ impl MobileApp {
     /// non-repository states are omitted, never presented as a clean tree.
     pub(super) fn render_git_summary(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let snapshot = self.git_info.snapshot.as_ref()?;
-        if self.is_local_chat() || self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
+        if self.is_local_chat() || self.execution_session() || self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
             return None;
         }
         let text = summary_label(snapshot);

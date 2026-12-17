@@ -250,6 +250,7 @@ fn status(session: &SessionState, t: &Theme) -> (Hsla, &'static str) {
         ConnectionPhase::Connected => (t.ok, "Idle"),
         ConnectionPhase::Failed { .. } => (t.error, "Failed"),
         ConnectionPhase::Disconnected => (t.text_muted, "Offline"),
+        ConnectionPhase::Sleeping => (t.text_muted, "Paused"),
         _ => (t.warning, "Connecting"),
     }
 }

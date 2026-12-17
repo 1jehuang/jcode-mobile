@@ -24,7 +24,7 @@ impl MobileApp {
     }
 
     /// Fresh session in `dir`, replacing the current (still empty) one.
-    fn start_in_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+    fn start_in_dir(&mut self, dir: String, workspace: super::Workspace, cx: &mut Context<Self>) {
         crate::haptics::play(crate::haptics::Haptic::Selection);
         if let Some(c) = self.connection.take() {
             c.stop();
@@ -33,7 +33,7 @@ impl MobileApp {
         self.session = Default::default();
         self.session.session_list = list;
         self.session.working_dir = Some(dir.clone());
-        self.start_connection_in(None, Some(dir), cx);
+        self.open_cloud_connection(None, Some(dir), None, false, workspace, cx);
         cx.notify();
     }
 
@@ -54,6 +54,10 @@ impl MobileApp {
     /// empty tab restarts there and a tab with history opens a new tab instead
     /// of discarding the conversation.
     pub(super) fn change_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        self.change_dir_on_workspace(dir, self.directory_workspace(), cx);
+    }
+
+    fn change_dir_on_workspace(&mut self, dir: String, workspace: super::Workspace, cx: &mut Context<Self>) {
         let dir = dir.trim().to_string();
         if dir.is_empty() {
             cx.notify();
@@ -64,16 +68,20 @@ impl MobileApp {
         if same {
             cx.notify();
         } else if self.session.transcript.is_empty() {
-            self.start_in_dir(dir, cx);
+            self.start_in_dir(dir, workspace, cx);
         } else {
-            self.new_tab_in_dir(Some(dir), cx);
+            self.new_tab_on_workspace(Some(dir), workspace, cx);
         }
     }
 
     /// Bottom sheet: a path field plus recent cloud dirs.
     pub(super) fn render_dir_picker(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let lists = std::iter::once(&self.session.session_list).chain(self.parked.iter().map(|p| &p.session.session_list));
-        let dirs = lists.max_by_key(|l| l.len()).map(|l| recent_dirs(l)).unwrap_or_default();
+        // A directory offered before admission is tied to the catalog that
+        // supplied it, not necessarily the account's newly chosen default.
+        let list = self.cloud_catalog(&self.session);
+        let workspace = list.first().map(|s| super::Workspace::for_session(&s.session_id))
+            .unwrap_or_else(|| self.directory_workspace());
+        let dirs = recent_dirs(list);
         let current = self.session.working_dir.as_deref().map(|d| d.trim_end_matches('/').to_string());
         let mut rows = div().flex().flex_col().gap(px(2.));
         for (i, dir) in dirs.into_iter().enumerate() {
@@ -82,7 +90,7 @@ impl MobileApp {
             rows = rows.child(
                 super::picker_row(("dir", i), name, parent.unwrap_or_default(), selected, true, t)
                     .debug_selector(move || format!("dir-row-{i}"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.change_dir(dir.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.change_dir_on_workspace(dir.clone(), workspace, cx))),
             );
         }
         let note = if self.session.transcript.is_empty() {
@@ -162,9 +170,9 @@ impl MobileApp {
     }
 
     pub(super) fn render_recent_dirs_for(&self, session: &jcode_mobile_core::SessionState, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Any tab's list will do; the active one may not have fetched yet.
-        let lists = std::iter::once(&self.session.session_list).chain(self.parked.iter().map(|p| &p.session.session_list));
-        let list = lists.max_by_key(|l| l.len())?;
+        let list = self.cloud_catalog(session);
+        let workspace = list.first().map(|s| super::Workspace::for_session(&s.session_id))
+            .unwrap_or_else(|| session.cloud_workspace());
         let current = session.working_dir.as_deref().map(|d| d.trim_end_matches('/'));
         let dirs: Vec<String> = recent_dirs(list).into_iter().filter(|d| Some(d.trim_end_matches('/')) != current).collect();
         let open_sessions: Vec<_> = std::iter::once(self.session.session_id.as_deref())
@@ -287,7 +295,7 @@ impl MobileApp {
                             }),
                     )
                     .child(div().flex_none().text_size(crate::system::fs(14.)).text_color(t.text_muted).child("›"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.start_in_dir(dir.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.start_in_dir(dir.clone(), workspace, cx))),
             );
         }
         Some(col.into_any_element())

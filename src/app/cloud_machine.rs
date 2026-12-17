@@ -278,7 +278,11 @@ impl MobileApp {
         let state = &self.cloud_machine;
         let mut section = div().flex().flex_col().gap(px(10.))
             .child(label("Cloud machine & saved files", t.text_strong, 13.))
-            .child(label("Inspect your cloud home and GitHub sign-in without showing secret contents. Refresh may wake your machine.", t.text_muted, 11.))
+            .child(label("Your original machine has its own files and sessions, separate from on-demand workspaces. Opening or refreshing it may wake it.", t.text_muted, 11.))
+            .child(outline_button("open-original-cloud", "Open original cloud machine", self.account.is_some(), t)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_original_machine(cx);
+                })))
             .child(outline_button("inspect-cloud-machine", if state.loading { "Checking cloud machine…" } else { "Refresh cloud machine" }, self.account.is_some() && !state.loading, t)
                 .on_click(cx.listener(|this, _, _, cx| this.inspect_cloud_machine(cx))));
         if let Some(snapshot) = &state.snapshot {
@@ -352,7 +356,7 @@ impl MobileApp {
         let openai = &state.openai;
         let busy = matches!(openai, OpenAiLogin::Starting | OpenAiLogin::Code(_));
         section = section
-            .child(label("OpenAI sign-in", t.text_strong, 12.))
+            .child(label("Original machine: OpenAI sign-in", t.text_strong, 12.))
             .child(outline_button(
                 "cloud-openai-login",
                 match openai {
@@ -367,15 +371,15 @@ impl MobileApp {
             OpenAiLogin::Code(code) => section
                 .child(div().id("cloud-openai-code").text_size(crate::system::fs(22.)).text_color(t.text_strong).child(code.clone()))
                 .child(label("Enter this code on the OpenAI page (it's on your clipboard). This screen updates when you approve.", t.text_muted, 11.)),
-            OpenAiLogin::SignedIn => section.child(label("Signed in. Your cloud sessions can use OpenAI again.", t.text_muted, 11.)),
+            OpenAiLogin::SignedIn => section.child(label("Signed in on your original cloud machine.", t.text_muted, 11.)),
             OpenAiLogin::Failed(reason) => section.child(label(reason.clone(), t.error, 11.)),
-            _ => section.child(label("Use this when cloud sessions report an expired or missing OpenAI login. Tokens stay on the cloud machine.", t.text_muted, 11.)),
+            _ => section.child(label("This changes only the original machine. On-demand sessions use provider logins synced from your computer.", t.text_muted, 11.)),
         };
         section
             .child(label("For persistent access, credentials must be saved on the cloud machine, not just your phone or laptop. GitHub CLI can fall back to plaintext storage when no keyring is available. Never paste tokens or private keys into chat.", t.text_muted, 11.))
-            .child(outline_button("setup-cloud-github", "Draft GitHub setup request", self.account.is_some(), t)
+            .child(outline_button("setup-cloud-github", "Draft GitHub setup request", self.account.is_some() && self.directory_workspace() == Workspace::Persistent, t)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if this.offline || this.account.is_none() { return; }
+                    if this.offline || this.account.is_none() || this.directory_workspace() != Workspace::Persistent { return; }
                     // Preserve any draft already in progress. This never sends a message.
                     let existing = this.composer.read(cx).text().to_string();
                     let draft = setup_draft(&existing);
@@ -384,7 +388,7 @@ impl MobileApp {
                     this.screen = Screen::Chat;
                     cx.notify();
                 })))
-            .child(label("Opens a draft for you to review and send. It does not install tools or change credentials automatically.", t.text_muted, 11.))
+            .child(label("Open your original machine first. This creates a draft there for you to review, without installing tools or changing credentials.", t.text_muted, 11.))
             .into_any_element()
     }
 }

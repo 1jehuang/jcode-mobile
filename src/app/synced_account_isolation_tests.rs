@@ -21,7 +21,7 @@ fn external_lookup_origin_rejects_manual_tab_or_session_navigation(cx: &mut Test
         let tab = app.active_tab;
         let session = app.session.session_id.clone();
         assert!(app.external_lookup_origin_current(tab, &session));
-        app.new_tab_in_dir(None, cx);
+        app.new_tab_on_workspace(None, app.directory_workspace(), cx);
         assert!(!app.external_lookup_origin_current(tab, &session));
         app.focus_tab(tab, cx);
         app.session.session_id = Some("manually-opened".into());

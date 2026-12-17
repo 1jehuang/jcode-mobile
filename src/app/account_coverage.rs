@@ -227,6 +227,46 @@ fn pending_external_prompts_stay_owned_by_their_session_tabs(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn original_cloud_button_keeps_execution_draft_and_reuses_machine_tab(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let execution = view.update(cx, |app, cx| {
+        app.account = Some(account());
+        app.session.session_id = Some("session_exec-fixture".into());
+        app.session.phase = ConnectionPhase::Sleeping;
+        app.composer.update(cx, |input, cx| input.set_text("unsent on demand", cx));
+        app.screen = Screen::Settings;
+        cx.notify();
+        app.active_tab
+    });
+    settle_settings_fixture(&view, cx);
+    tap(cx, "open-original-cloud");
+    let original = view.update(cx, |app, cx| {
+        assert!(matches!(app.screen, Screen::Chat));
+        assert_ne!(app.active_tab, execution);
+        assert!(app.composer.read(cx).text().is_empty());
+        assert!(app.connection.is_none());
+        let id = app.active_tab;
+        app.session.session_id = Some("session_original".into());
+        app.composer.update(cx, |input, cx| input.set_text("original draft", cx));
+        app.focus_tab(execution, cx);
+        assert!(app.execution_session());
+        assert_eq!(app.composer.read(cx).text(), "unsent on demand");
+        assert!(matches!(app.session.phase, ConnectionPhase::Sleeping));
+        app.screen = Screen::Settings;
+        cx.notify();
+        id
+    });
+    settle_settings_fixture(&view, cx);
+    tap(cx, "open-original-cloud");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.active_tab, original);
+        assert_eq!(app.tab_order.len(), 2);
+        assert_eq!(app.session.session_id.as_deref(), Some("session_original"));
+        assert_eq!(app.composer.read(cx).text(), "original draft");
+    });
+}
+
+#[gpui::test]
 fn settings_new_clear_delete_guard_and_signout_controls_are_hit_tested(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

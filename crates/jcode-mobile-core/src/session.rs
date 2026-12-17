@@ -413,6 +413,10 @@ pub struct SessionState {
     pub transcript: Vec<TranscriptEntry>,
     /// Photos attached to user prompts, keyed by transcript entry id.
     pub images: HashMap<u64, Vec<SessionImage>>,
+    /// Explicit Cloud destination before the first attach has supplied an ID.
+    pub requested_workspace: crate::Workspace,
+    /// Events from a stopped transport can outlive a same-tab replacement.
+    pub connection_epoch: u64,
     pub session_id: Option<String>,
     pub session_title: Option<String>,
     pub all_sessions: Vec<String>,
@@ -463,6 +467,8 @@ impl Default for SessionState {
             phase: ConnectionPhase::Disconnected,
             transcript: vec![],
             images: HashMap::new(),
+            requested_workspace: crate::Workspace::Discover,
+            connection_epoch: 0,
             session_id: None,
             session_title: None,
             all_sessions: vec![],
@@ -509,6 +515,15 @@ pub enum LocalIntent {
 }
 
 impl SessionState {
+    /// A known identity always wins over the original request. Unattached
+    /// tabs keep their destination through a failure, retry or backgrounding.
+    pub fn cloud_workspace(&self) -> crate::Workspace {
+        self.session_id
+            .as_deref()
+            .map(crate::Workspace::for_session)
+            .unwrap_or(self.requested_workspace)
+    }
+
     /// Replace a synced snapshot and its inline media as one reducer update.
     pub fn apply_synced_messages(&mut self, messages: Vec<crate::mobile_sync::SyncedMessage>) {
         (self.transcript, self.images) = synced_snapshot(messages);

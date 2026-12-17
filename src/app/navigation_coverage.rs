@@ -128,6 +128,7 @@ fn directory_recent_row_and_start_suggestions_hit_test(cx: &mut TestAppContext) 
     tap(cx, "location");
     tap(cx, "dir-row-0");
     view.read_with(cx, |app, _| {
+        assert_eq!(app.directory_workspace(), Workspace::Persistent);
         assert_eq!(app.session.working_dir.as_deref(), Some("/other"));
         assert!(!app.dir_picker);
     });
@@ -144,6 +145,76 @@ fn directory_recent_row_and_start_suggestions_hit_test(cx: &mut TestAppContext) 
     view.read_with(cx, |app, _| {
         assert_eq!(app.tab_order.len(), 2);
         assert!(app.connection.is_none());
+    });
+}
+
+#[gpui::test]
+fn execution_directories_stay_on_their_workspace_through_retries(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        // Before attachment even a cached result has a specific owner.
+        app.session.session_list = serde_json::from_value(serde_json::json!([
+            {"session_id":"session_exec-fixture", "status":"idle", "working_dir":"/sandbox"}
+        ])).unwrap();
+        cx.notify();
+    });
+    tap(cx, "location");
+    tap(cx, "dir-row-0");
+    view.update(cx, |app, cx| {
+        let execution = app.active_tab;
+        assert_eq!(app.directory_workspace(), Workspace::Execution);
+        assert_eq!(app.session.working_dir.as_deref(), Some("/sandbox"));
+        app.session.phase = ConnectionPhase::Failed { reason: "offline".into() };
+        app.open_original_machine(cx);
+        let original = app.active_tab;
+        assert_eq!(app.directory_workspace(), Workspace::Persistent);
+        assert!(app.cloud_catalog(&app.session).is_empty());
+        app.session.session_list = serde_json::from_value(serde_json::json!([
+            {"session_id":"old-a", "status":"idle", "working_dir":"/first"},
+            {"session_id":"old-b", "status":"idle", "working_dir":"/second"}
+        ])).unwrap();
+        app.focus_tab(execution, cx);
+        app.reconnect(cx);
+        assert_eq!(app.directory_workspace(), Workspace::Execution);
+        assert_eq!(app.session.working_dir.as_deref(), Some("/sandbox"));
+        assert_eq!(app.cloud_catalog(&app.session)[0].session_id, "session_exec-fixture");
+        app.open_original_machine(cx);
+        assert_eq!(app.active_tab, original, "reuse the pending original tab");
+        app.reconnect(cx);
+        assert_eq!(app.directory_workspace(), Workspace::Persistent);
+        assert_eq!(app.tab_order.len(), 2);
+    });
+}
+
+#[gpui::test]
+fn old_connection_cannot_change_a_reused_tab_or_its_parked_copy(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let (old, old_rx) = unbounded();
+    let (new, new_rx) = unbounded();
+    let tab = view.update(cx, |app, cx| {
+        app.pump(app.active_tab, old_rx, cx);
+        app.session = SessionState::default();
+        app.session.session_id = Some("session_exec-live".into());
+        app.pump(app.active_tab, new_rx, cx);
+        app.active_tab
+    });
+    new.unbounded_send(ConnectionOutput::Phase(ConnectionPhase::Connected)).unwrap();
+    cx.run_until_parked();
+    old.unbounded_send(ConnectionOutput::Phase(ConnectionPhase::Disconnected)).unwrap();
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.session.phase, ConnectionPhase::Connected);
+        app.new_tab(cx);
+    });
+    old.unbounded_send(ConnectionOutput::Event(jcode_mobile_core::ApiEvent::Attached {
+        session: serde_json::from_value(serde_json::json!({"session_id":"old", "status":"idle"})).unwrap(),
+    })).unwrap();
+    new.unbounded_send(ConnectionOutput::Phase(ConnectionPhase::Sleeping)).unwrap();
+    cx.run_until_parked();
+    view.read_with(cx, |app, _| {
+        let parked = app.tab_session(tab).unwrap();
+        assert_eq!(parked.phase, ConnectionPhase::Sleeping);
+        assert_eq!(parked.session_id.as_deref(), Some("session_exec-live"));
     });
 }
 
@@ -299,6 +370,7 @@ fn drawer_directory_new_button_does_not_toggle_group(cx: &mut TestAppContext) {
     drawer(&view, cx);
     tap(cx, "drawer-new-in-/alpha");
     view.read_with(cx, |app, _| {
+        assert_eq!(app.directory_workspace(), Workspace::Persistent);
         assert_eq!(app.tab_order.len(), 2);
         assert_eq!(app.session.working_dir.as_deref(), Some("/alpha"));
         assert!(!app.drawer_open);

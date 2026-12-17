@@ -61,7 +61,7 @@ pub(super) struct State {
 impl MobileApp {
     pub(super) fn prepare_startup_route(&mut self, cx: &mut Context<Self>) {
         if self.auto_send.is_some() || !self.composer.read(cx).text().is_empty() {
-            self.open_cloud_connection(None, None, None, true, cx);
+            self.open_cloud_connection(None, None, None, true, super::Workspace::Discover, cx);
             return;
         }
         self.synced.layout = State {
@@ -198,7 +198,7 @@ impl MobileApp {
             return;
         }
         if self.owns_empty_launch_tab() {
-            self.open_cloud_connection(None, None, None, true, cx);
+            self.open_cloud_connection(None, None, None, true, super::Workspace::Discover, cx);
         } else {
             self.claim_cloud_tab();
         }

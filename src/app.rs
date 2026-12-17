@@ -11,7 +11,7 @@ use gpui::{
 };
 use jcode_mobile_core::{
     Account, AccountStore, Config, Connection, ConnectionOutput, ConnectionPhase, LocalIntent,
-    Prefs, PrefsStore, Request, Role, SessionState, ToolStatus, TranscriptEntry, cloud,
+    Prefs, PrefsStore, Request, Role, SessionState, ToolStatus, TranscriptEntry, Workspace, cloud,
 };
 
 use crate::haptics::{self, Haptic};
@@ -232,6 +232,9 @@ pub struct MobileApp {
     sidebar_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     /// Dev hook (JCODE_MOBILE_SEND): message sent once connected.
     auto_send: Option<String>,
+    /// Explicit send on a sleeping tab. Keep the editor intact until the same
+    /// session has reattached. Edits or navigation cancel the send, not the draft.
+    waking_draft: Option<(String, String, Vec<u64>)>,
     #[cfg(any(test, all(target_os = "android", debug_assertions)))]
     debug_share_probe: android_debug_probe::Probe,
     attach: attachments::State,
@@ -495,6 +498,7 @@ impl MobileApp {
             auto_send: (!offline)
                 .then(|| std::env::var("JCODE_MOBILE_SEND").ok())
                 .flatten(),
+            waking_draft: None,
             #[cfg(any(test, all(target_os = "android", debug_assertions)))]
             debug_share_probe: Default::default(),
             attach: Default::default(),
@@ -906,6 +910,45 @@ impl MobileApp {
         self.start_connection_in(resume, None, cx);
     }
 
+    fn execution_session(&self) -> bool {
+        self.directory_workspace() == Workspace::Execution
+    }
+
+    fn directory_workspace(&self) -> Workspace {
+        if self.is_local_chat() { return Workspace::Discover; }
+        self.session.cloud_workspace()
+    }
+
+    fn open_original_machine(&mut self, cx: &mut Context<Self>) {
+        if self.account.is_none() { return; }
+        let original = |s: &SessionState| !self.session_is_local_chat(s)
+            && s.cloud_workspace() == Workspace::Persistent;
+        if !original(&self.session) {
+            if let Some(id) = self.parked.iter().find(|p| original(&p.session)).map(|p| p.id) {
+                self.focus_tab(id, cx);
+            } else {
+                self.new_cloud_tab(Workspace::Persistent, cx);
+            }
+        }
+        self.screen = Screen::Chat;
+        cx.notify();
+    }
+
+    /// A cached VM catalog can be much larger than a new execution home. Its
+    /// size is never a reason to show VM directories on an execution tab.
+    fn cloud_catalog<'a>(&'a self, session: &'a SessionState) -> &'a [jcode_mobile_core::jcode_sdk::SessionInfo] {
+        let workspace = session.cloud_workspace();
+        let unbound = workspace == Workspace::Discover || self.session_is_local_chat(session);
+        std::iter::once(&session.session_list).chain(std::iter::once(&self.session.session_list))
+            .chain(self.parked.iter().map(|p| &p.session.session_list))
+            .filter(|list| {
+                let Some(first) = list.first() else { return false };
+                let owner = Workspace::for_session(&first.session_id);
+                (unbound || owner == workspace) && list.iter().all(|s| Workspace::for_session(&s.session_id) == owner)
+            })
+            .max_by_key(|list| list.len()).map(Vec::as_slice).unwrap_or_default()
+    }
+
     fn start_connection_in(
         &mut self,
         resume: Option<String>,
@@ -922,7 +965,7 @@ impl MobileApp {
         fork_from: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.open_cloud_connection(resume, working_dir, fork_from, false, cx);
+        self.open_cloud_connection(resume, working_dir, fork_from, false, Workspace::Discover, cx);
     }
 
     fn open_cloud_connection(
@@ -931,12 +974,17 @@ impl MobileApp {
         working_dir: Option<String>,
         fork_from: Option<String>,
         startup: bool,
+        workspace: Workspace,
         cx: &mut Context<Self>,
     ) {
         if self.is_local_chat() {
             return;
         }
         self.claim_cloud_tab();
+        self.waking_draft = None;
+        let workspace = fork_from.as_deref().or(resume.as_deref())
+            .map(Workspace::for_session).unwrap_or(workspace);
+        self.session.requested_workspace = workspace;
         // Reserve the requested identity before asynchronous discovery or a
         // second navigation can open a duplicate of the in-flight resume.
         if self.session.session_id.is_none() && resume.is_some() {
@@ -954,13 +1002,20 @@ impl MobileApp {
         let Some(account) = self.account.clone() else {
             return;
         };
+        let explicit = working_dir.is_some();
         let working_dir =
             self.new_session_dir(resume.as_deref(), working_dir, fork_from.as_deref());
-        if !startup && working_dir.is_some() && self.session.working_dir.is_none() {
+        if !startup && explicit && self.session.working_dir.is_none() {
             // Show the location label before the server confirms it.
             self.session.working_dir = working_dir.clone();
         }
         let mut config = Config::cloud(account);
+        config.workspace = workspace;
+        if !explicit && working_dir.is_some() {
+            config.directory_workspace = Some(if self.prefs.default_dir_execution {
+                Workspace::Execution
+            } else { Workspace::Persistent });
+        }
         config.restore_recent_on_startup = startup;
         config.working_dir = working_dir;
         config.fork_from = fork_from;
@@ -1017,7 +1072,10 @@ impl MobileApp {
             c.stop();
         }
         let resume = self.session.session_id.clone();
-        self.start_connection(resume, cx);
+        let workspace = self.directory_workspace();
+        let directory = if resume.is_none() { self.session.working_dir.clone() } else { None };
+        let restore = resume.is_none() && directory.is_none() && workspace == Workspace::Persistent;
+        self.open_cloud_connection(resume, directory, None, restore, workspace, cx);
         cx.notify();
     }
 
@@ -1025,6 +1083,10 @@ impl MobileApp {
 
     /// Desktop's + : a fresh session in a new tab, focused.
     fn new_tab(&mut self, cx: &mut Context<Self>) {
+        self.new_cloud_tab(Workspace::Discover, cx);
+    }
+
+    fn new_cloud_tab(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
         if self.account.is_none() {
             return;
         }
@@ -1042,11 +1104,12 @@ impl MobileApp {
         self.park_active(cx);
         self.active_tab = id;
         self.session = SessionState::default();
-        self.start_connection(None, cx);
+        self.open_cloud_connection(None, None, None, workspace == Workspace::Persistent, workspace, cx);
         cx.notify();
     }
 
     fn park_active(&mut self, cx: &mut Context<Self>) {
+        self.waking_draft = None;
         let lazy_startup = self.park_pending_cloud();
         self.open_started = None;
         self.scroll_perf_started = None;
@@ -1094,6 +1157,7 @@ impl MobileApp {
     }
 
     fn activate_parked(&mut self, p: ParkedTab, cx: &mut Context<Self>) {
+        self.waking_draft = None;
         let lazy = p.lazy_startup;
         self.active_tab = p.id;
         self.connection = p.connection;
@@ -1116,7 +1180,7 @@ impl MobileApp {
                 // first selection, not while the phone is using a computer.
                 self.session.session_title = None;
                 self.session.phase = ConnectionPhase::Connecting;
-                self.open_cloud_connection(None, None, None, true, cx);
+                self.open_cloud_connection(None, None, None, true, Workspace::Discover, cx);
             }
         }
     }
@@ -1290,6 +1354,13 @@ impl MobileApp {
         mut rx: UnboundedReceiver<ConnectionOutput>,
         cx: &mut Context<Self>,
     ) {
+        // A retry or directory change can reuse the same tab and account
+        // while the old socket still has Attach/Disconnected events queued.
+        // The epoch moves with the session when the tab is parked.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+        let epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        self.session.connection_epoch = epoch;
         let auth_generation = self.auth_generation;
         let opened = std::time::Instant::now();
         let mut history_logged = false;
@@ -1312,7 +1383,9 @@ impl MobileApp {
                     .update(cx, |this, cx| {
                         // Stopped sockets can still have queued events. Tab ids
                         // survive logout, so a tab match alone is not ownership.
-                        if this.auth_generation != auth_generation {
+                        if this.auth_generation != auth_generation
+                            || this.tab_session(tab).is_none_or(|s| s.connection_epoch != epoch)
+                        {
                             return false;
                         }
                         // Apply the whole batch first: Attached can arrive with the
@@ -1399,8 +1472,18 @@ impl MobileApp {
     /// External prompts belong to their tab and must not overwrite work typed
     /// while that tab was connecting. Preserve selection and scroll as well.
     fn flush_pending_send(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.session.phase, ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected) {
+            self.waking_draft = None;
+        }
         if self.session.phase != ConnectionPhase::Connected || self.session.session_id.is_none() {
             return;
+        }
+        if let Some((sid, text, media)) = self.waking_draft.take()
+            && self.session.session_id.as_ref() == Some(&sid)
+            && self.composer.read(cx).text() == text
+            && self.attach.pending.iter().map(|i| i.id).eq(media)
+        {
+            self.send_draft(cx);
         }
         let Some(text) = self.auto_send.take() else {
             return;
@@ -1421,6 +1504,19 @@ impl MobileApp {
             return;
         }
         let mut text = self.composer.read(cx).text().trim().to_string();
+        if self.session.phase == ConnectionPhase::Sleeping
+            && let Some(sid) = self.session.session_id.clone()
+            && let Some(connection) = &self.connection
+        {
+            if !text.is_empty() || !self.attach.pending.is_empty() {
+                self.waking_draft = Some((sid, self.composer.read(cx).text().to_owned(),
+                    self.attach.pending.iter().map(|image| image.id).collect()));
+            }
+            connection.resume();
+            self.session.phase = ConnectionPhase::Connecting;
+            cx.notify();
+            return;
+        }
         if (text.is_empty() && self.attach.pending.is_empty())
             || self.session.phase != ConnectionPhase::Connected
             || self.session.session_id.is_none()
@@ -3174,6 +3270,7 @@ impl MobileApp {
             ConnectionPhase::Provisioning { message } => message.clone(),
             ConnectionPhase::Reconnecting { attempt } => format!("Reconnecting ({attempt})…"),
             ConnectionPhase::Disconnected => "Disconnected".into(),
+            ConnectionPhase::Sleeping => "Workspace paused · Send to resume".into(),
         })
     }
 
@@ -3627,8 +3724,9 @@ impl MobileApp {
                 .as_deref()
                 .is_some_and(|id| self.local_transfer_in_flight(id));
         let processing = session.is_processing;
+        let sleeping = !local && session.phase == ConnectionPhase::Sleeping;
         let ready = session.session_id.is_some()
-            && ((session.phase == ConnectionPhase::Connected
+            && (sleeping || (session.phase == ConnectionPhase::Connected
                 && (!local || self.local_chat_ready(session)))
                 || (cloud_failover && !self.offline && self.local_chat_ready(session)));
         let has_text = !composer.read(cx).text().trim().is_empty() || !pending.is_empty();
@@ -3802,13 +3900,15 @@ impl MobileApp {
                         } else {
                             round_button(
                                 "send",
-                                if ready { "↑" } else { "…" },
+                                if sleeping && !has_text { "↻" } else if ready { "↑" } else { "…" },
                                 t.text_strong,
-                                ready && has_text,
+                                ready && (has_text || sleeping),
                                 t,
                             )
                             .a11y_button(if !ready {
                                 "Waiting for connection"
+                            } else if sleeping && !has_text {
+                                "Resume workspace"
                             } else if cloud_failover {
                                 "Continue in cloud"
                             } else if local {
@@ -3818,7 +3918,7 @@ impl MobileApp {
                             } else {
                                 "Send message"
                             })
-                            .when(ready && has_text, |d| {
+                            .when(ready && (has_text || sleeping), |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| this.send_draft(cx)))
                             })
                         },
@@ -4127,6 +4227,8 @@ impl MobileApp {
                 .filter(|host| !host.trim().is_empty())
                 .unwrap_or("Your computer")
                 .to_owned()
+        } else if self.execution_session() {
+            "On-demand workspace".to_owned()
         } else {
             "jcode-cloud".to_owned()
         }
