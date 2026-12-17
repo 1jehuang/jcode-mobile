@@ -216,10 +216,19 @@
       ]
     },
     {
-      "owner": "src/app.rs::impl:MobileApp::render_regular_entry",
+      "owner": "src/app.rs::impl:MobileApp::pending_card",
       "renderer": true, "handler": false, "events": {}, "controls": {},
       "coverage_scope": "partial",
       "coverage": [
+        {"kind": "hit_tested", "tests": ["src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"], "note": "Tap Send twice and check that only the pending follow-up has a queued card. No live model delivery or physical device is exercised."}
+      ]
+    },
+    {
+      "owner": "src/app.rs::impl:MobileApp::render_regular_entry",
+      "renderer": true, "handler": false, "events": {}, "controls": {"debug_selector:dynamic:block": 1},
+      "coverage_scope": "partial",
+      "coverage": [
+        {"kind": "hit_tested", "tests": ["src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"], "note": "A queued follow-up is identified by its own row ID, distinct from the earlier ordinary prompt."},
         {"kind": "state_model_mocked", "tests": ["src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview", "src/app/synced_render_tests.rs::synced_structured_tool_expansion_starts_at_header_not_output_tail"], "note": "Ordinary prompt, assistant, image and shared tool rendering remains the unchanged fallback when no reserved machine envelope is recognized."},
         {"kind": "gap", "tests": [], "note": "Arbitrary provider content and exhaustive physical-device rendering are not proven by these fixtures."}
       ]
@@ -3148,8 +3157,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 248,
-    "event_site_count": 139,
-    "owner_count": 111
+    "control_site_count": 266,
+    "event_site_count": 150,
+    "owner_count": 122
   }
 }

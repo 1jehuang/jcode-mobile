@@ -53,7 +53,7 @@ pub(super) fn card(
 }
 
 /// Bound shaping work on large pastes. GPUI applies the final width-aware ellipsis.
-fn preview_text(text: &str) -> String {
+pub(super) fn preview_text(text: &str) -> String {
     let end = text.grapheme_indices(true).nth(256).map(|(i, _)| i);
     let mut preview = text[..end.unwrap_or(text.len())]
         .split_whitespace()

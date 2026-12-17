@@ -3386,6 +3386,35 @@ impl MobileApp {
             .into_any_element();
     }
 
+    /// Unconfirmed prompts have no turn number. Keep the normal prompt color
+    /// and contrast, but reserve a short status line instead of dimming prose.
+    fn pending_card(
+        stage: &'static str,
+        text: &str,
+        photos: Option<gpui::Div>,
+        t: &Theme,
+    ) -> gpui::Div {
+        use crate::system::fs;
+        let text = jcode_mobile_core::session::user_prompt_text(text).unwrap_or_default();
+        let preview = pinned_prompt::preview_text(text.trim());
+        div()
+            .flex().flex_col().flex_none().min_w_0().w_full()
+            .px(px(10.)).py(px(5.)).rounded(px(9.))
+            .bg(Theme::prompt_background(0))
+            .child(
+                div().flex().items_center().gap(px(5.))
+                    .text_size(fs(11.)).line_height(fs(16.)).text_color(t.text_secondary)
+                    .child(div().size(px(6.)).flex_none().rounded_full().bg(t.border_focus))
+                    .child(div().min_w_0().truncate().child(stage)),
+            )
+            .children(photos)
+            .when(!preview.is_empty(), |d| {
+                d.child(div().min_w_0().w_full().overflow_hidden()
+                    .text_size(fs(13.5)).line_height(fs(21.)).text_color(t.text_strong)
+                    .line_clamp(3).text_ellipsis().child(preview))
+            })
+    }
+
     fn render_regular_entry(
         &self,
         e: &TranscriptEntry,
@@ -3397,14 +3426,25 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match e.role {
+            Role::User if e.is_queued => Self::pending_card(
+                "Queued",
+                &e.text,
+                self.render_prompt_photos(images, t, cx),
+                t,
+            )
+            .debug_selector({
+                let id = e.id;
+                move || format!("cloud-queued-{id}")
+            })
+            .into_any_element(),
             Role::User => pinned_prompt::card(
                 prompt_n,
-                e.text.clone(),
+                jcode_mobile_core::session::user_prompt_text(&e.text)
+                    .unwrap_or(&e.text).trim().to_owned(),
                 self.render_prompt_photos(images, t, cx),
                 None,
                 t,
             )
-            .when(e.is_queued, |d| d.opacity(0.6))
             .into_any_element(),
             Role::System => label(e.text.clone(), t.text_muted, 12.).into_any_element(),
             Role::Assistant => {
