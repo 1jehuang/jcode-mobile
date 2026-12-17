@@ -25,6 +25,208 @@ pub(super) fn before_tail(height_after: Pixels, viewport: Pixels) -> bool {
     viewport > px(0.) && height_after > viewport + px(OVERSCAN)
 }
 
+/// A prepended or edited row has unknown height until prepaint. Later rows
+/// still have a lower bound on their top: add known heights and all gaps.
+/// This lets us skip the measured suffix below the reader without guessing
+/// the new rows' heights or re-shaping the whole previously loaded history.
+struct Reader {
+    top: Pixels,
+    exact: bool,
+    before: Pixels,
+    after: Pixels,
+}
+
+impl Reader {
+    fn new(top: Pixels, min_height: Pixels, scroll: Pixels, viewport: Pixels) -> Self {
+        // Native scrolling clamps against the *new* content in prepaint. If
+        // an expanded result shrank, the prior offset may be far too high.
+        let min_max = (min_height - viewport).max(px(0.));
+        Self {
+            top,
+            exact: true,
+            before: scroll.min(min_max) - px(OVERSCAN),
+            after: scroll + viewport + px(OVERSCAN),
+        }
+    }
+
+    // On a history prepend StreamMotion moves the reader by the change in
+    // native height, preserving distance from the document bottom. Walk in
+    // reverse from bottom padding. Account for both native clamping before
+    // the move and the clamp after it, even during a viewport resize.
+    fn prepending(
+        previous_height: Pixels,
+        min_height: Pixels,
+        scroll: Pixels,
+        viewport: Pixels,
+        has_footer: bool,
+    ) -> Self {
+        let min_max = (min_height - viewport).max(px(0.));
+        let near = (previous_height - scroll).min(min_height);
+        let far = (previous_height - scroll.min(min_max)).max(viewport);
+        Self {
+            top: px(12.),
+            exact: !has_footer,
+            before: near - viewport - px(OVERSCAN),
+            after: far + px(OVERSCAN),
+        }
+    }
+
+    fn skip(&mut self, height: Option<Pixels>) -> bool {
+        let skip = height.is_some_and(|height| {
+            (self.exact && self.top + height < self.before) || self.top > self.after
+        });
+        self.top += height.unwrap_or(px(0.)) + px(14.);
+        self.exact &= height.is_some();
+        skip
+    }
+}
+
+pub(super) struct Geometry {
+    pub key: Key,
+    pub prompt: usize,
+    pub height: Option<Pixels>,
+    pub skip: bool,
+}
+
+impl super::MobileApp {
+    pub(super) fn window_rows(&self, rows: &mut [Geometry], top: Pixels, viewport: Pixels) {
+        #[cfg(test)]
+        if self.disable_transcript_windowing {
+            return;
+        }
+        if viewport <= px(0.) {
+            return;
+        }
+        if self.follow {
+            // Include the largest possible paint-only follow displacement.
+            let extent = viewport + (viewport * 0.6).max(px(240.));
+            let mut after = px(0.);
+            for row in rows.iter_mut().rev() {
+                row.skip = row.height.is_some() && before_tail(after, extent);
+                after += row.height.unwrap_or(px(0.)) + px(14.);
+            }
+            return;
+        }
+        // Count the bottom padding but no gap after the final message.
+        let min_height = rows.iter().fold(top + px(12.) - px(14.), |sum, row| {
+            sum + row.height.unwrap_or(px(0.)) + px(14.)
+        });
+        let scroll = (-self.transcript_scroll.offset().y).max(px(0.));
+        if self.stream_motion.prepending() {
+            let Some(previous) = self.transcript_scroll.bounds_for_item(0) else {
+                return;
+            };
+            let has_footer = self.activity().is_some()
+                || !self.session.notices.is_empty()
+                || self.session.error_banner.is_some();
+            let mut reader = Reader::prepending(
+                previous.size.height,
+                min_height,
+                scroll,
+                viewport,
+                has_footer,
+            );
+            for row in rows.iter_mut().rev() {
+                row.skip = reader.skip(row.height);
+            }
+        } else {
+            let mut reader = Reader::new(top, min_height, scroll, viewport);
+            for row in rows {
+                row.skip = reader.skip(row.height);
+            }
+        }
+    }
+}
+
+/// A collapsed tool is a single truncated line. Give the header and the
+/// virtual run the very same Dynamic Type metric, including at fractional sizes.
+pub(super) fn tool_header_height() -> Pixels {
+    crate::system::fs(19.5)
+}
+
+pub(super) const TOOL_GAP: f32 = 6.;
+
+impl super::MobileApp {
+    /// Consecutive tool events often share *one* transcript row. Row culling
+    /// alone therefore lays out every tool in a long run on every swipe.
+    /// Expanded tools retain ordinary, variable-height native layout. Each
+    /// run between them occupies its exact full height, but only lays out
+    /// headers inside the final scroll clip, including paint-only motion.
+    pub(super) fn tool_rows(
+        &self,
+        calls: &[jcode_mobile_core::ToolCall],
+        expanded: &std::collections::HashSet<String>,
+        theme: &crate::theme::Theme,
+        cx: &mut gpui::Context<Self>,
+    ) -> Vec<AnyElement> {
+        use gpui::prelude::*;
+        const MIN_RUN: usize = 16;
+        let mut line =
+            |call: &jcode_mobile_core::ToolCall| self.tool_line(call, expanded, theme, cx);
+        #[cfg(test)]
+        if self.disable_transcript_windowing {
+            return calls.iter().map(line).collect();
+        }
+        if calls.len() < MIN_RUN {
+            return calls.iter().map(line).collect();
+        }
+        let mut rows = Vec::new();
+        for run in calls.chunk_by(|a, b| !expanded.contains(&a.id) && !expanded.contains(&b.id)) {
+            if run.len() < MIN_RUN {
+                rows.extend(run.iter().map(&mut line));
+                continue;
+            }
+            let headers: Vec<_> = run.iter().map(&mut line).collect();
+            let step = tool_header_height() + px(TOOL_GAP);
+            let height = step * headers.len() as f32 - px(TOOL_GAP);
+            rows.push(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        let clip = window.content_mask().bounds;
+                        let start = ((clip.top() - bounds.top()) / step).floor() as usize;
+                        let end = (((clip.bottom() - bounds.top()) / step).ceil() as usize)
+                            .min(headers.len());
+                        if start >= end {
+                            return None;
+                        }
+                        let mut visible = gpui::div()
+                            .w(bounds.size.width)
+                            .flex()
+                            .flex_col()
+                            .gap(px(TOOL_GAP))
+                            .children(headers.into_iter().skip(start).take(end - start))
+                            .into_any_element();
+                        visible.layout_as_root(
+                            gpui::size(
+                                gpui::AvailableSpace::Definite(bounds.size.width),
+                                gpui::AvailableSpace::MaxContent,
+                            ),
+                            window,
+                            cx,
+                        );
+                        visible.prepaint_at(
+                            bounds.origin + gpui::point(px(0.), step * start as f32),
+                            window,
+                            cx,
+                        );
+                        Some(visible)
+                    },
+                    |_, visible, window, cx| {
+                        if let Some(mut visible) = visible {
+                            visible.paint(window, cx);
+                        }
+                    },
+                )
+                .w_full()
+                .h(height)
+                .flex_none()
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+}
+
 /// Collapse contiguous hidden rows into one layout node. Preserve the internal
 /// row gaps here, while the parent flex gap supplies gaps between runs.
 #[derive(Default)]
@@ -130,8 +332,12 @@ pub(super) fn key_visible(
     text.hash(&mut hash);
     reasoning.hash(&mut hash);
     std::mem::discriminant(&entry.role).hash(&mut hash);
-    (if prompt == 0 { 1 } else { prompt.ilog10() + 1 }).hash(&mut hash);
     let activity = crate::transcript_notice::for_entry(entry).is_some();
+    if entry.role == Role::User && !activity {
+        // Only ordinary prompts display the badge. Inserting older prompts
+        // across a digit boundary must not invalidate assistant prose.
+        (if prompt == 0 { 1 } else { prompt.ilog10() + 1 }).hash(&mut hash);
+    }
     if activity {
         expanded
             .contains(&crate::transcript_notice::expansion_key(entry.id))
@@ -436,6 +642,55 @@ mod tests {
         assert!(offscreen(Some(px(0.)), px(50.), px(1000.), px(600.)));
         assert!(offscreen(Some(px(2200.)), px(50.), px(1000.), px(600.)));
         assert!(!offscreen(Some(px(2200.)), px(50.), px(1000.), px(0.)));
+    }
+
+    #[test]
+    fn reader_skips_only_provably_offscreen_rows_after_unknown_edits_or_shrink() {
+        let actual = [px(1500.), px(48.), px(680.), px(0.), px(2500.), px(125.)];
+        for unknown in 0..1 << actual.len() {
+            let known: Vec<_> = actual
+                .iter()
+                .enumerate()
+                .map(|(i, &h)| (unknown & (1 << i) == 0).then_some(h))
+                .collect();
+            let min_height = known
+                .iter()
+                .fold(px(10.), |sum, h| sum + h.unwrap_or(px(0.)) + px(14.));
+            let end = actual.iter().fold(px(10.), |sum, h| sum + *h + px(14.));
+            for viewport in [px(300.), px(844.)] {
+                for requested in [px(0.), px(900.), px(3000.), px(100_000.)] {
+                    let scroll = requested.min((end - viewport).max(px(0.)));
+                    let mut reader = Reader::new(px(12.), min_height, requested, viewport);
+                    let mut top = px(12.);
+                    for (&height, &known) in actual.iter().zip(&known) {
+                        if reader.skip(known) {
+                            assert!(known.is_some());
+                            assert!(
+                                top + height < scroll - px(OVERSCAN)
+                                    || top > scroll + viewport + px(OVERSCAN)
+                            );
+                        }
+                        top += height + px(14.);
+                    }
+                    for old_height in [px(500.), px(2400.), px(6100.), px(9000.)] {
+                        let mut reader =
+                            Reader::prepending(old_height, min_height, requested, viewport, false);
+                        let anchored = (scroll + end - old_height).clamp(px(0.), end - viewport);
+                        let mut bottom = end - px(12.);
+                        for (&height, &known) in actual.iter().zip(&known).rev() {
+                            if reader.skip(known) {
+                                assert!(known.is_some());
+                                assert!(
+                                    bottom < anchored - px(OVERSCAN)
+                                        || bottom - height > anchored + viewport + px(OVERSCAN)
+                                );
+                            }
+                            bottom -= height + px(14.);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -2614,10 +2614,8 @@ impl MobileApp {
             rows.uncoalesced = self.disable_transcript_coalescing;
         }
         let viewport = self.transcript_scroll.bounds().size.height;
-        // An anchored layout can move far beyond the previous offset (history
-        // attach, jump-to-latest, or a large streamed append). Cull from the
-        // bottom instead, using known suffix heights as a conservative lower
-        // bound. Unknown/new rows count zero, never hiding a visible tail row.
+        // Native layout is authoritative for unknown heights. Window measured
+        // rows from the reader's anchored edge, not the last painted offset.
         let mut geometry = Vec::with_capacity(entries.len());
         for e in entries {
             if crate::transcript_notice::is_prompt(e) {
@@ -2650,39 +2648,23 @@ impl MobileApp {
             let key = key
                 .with_window_scale(window.scale_factor())
                 .with_images(self.session.images_for(e.id));
-            geometry.push((key, self.transcript_heights.get(key), px(0.)));
+            geometry.push(transcript_layout::Geometry {
+                key,
+                prompt: prompt_n,
+                height: self.transcript_heights.get(key),
+                skip: false,
+            });
         }
-        let mut suffix = px(0.);
-        for (_, height, after) in geometry.iter_mut().rev() {
-            *after = suffix;
-            suffix += height.unwrap_or(px(0.)) + px(14.);
-        }
-        prompt_n = 0;
         // 44px touch target plus the flex column's 14px row gap.
-        let mut top = Some(px(if has_earlier { 70. } else { 12. }));
+        let top = px(if has_earlier { 70. } else { 12. });
+        self.window_rows(&mut geometry, top, window.viewport_size().height);
         #[cfg(test)]
         {
             self.rendered_transcript_rows = 0;
         }
-        for (e, (key, height, after)) in entries.iter().zip(geometry) {
-            if crate::transcript_notice::is_prompt(e) {
-                prompt_n += 1;
-            }
-            let skip = height.is_some_and(|height| {
-                if self.follow {
-                    transcript_layout::before_tail(
-                        after,
-                        window.viewport_size().height
-                            + (window.viewport_size().height * 0.6).max(px(240.)),
-                    )
-                } else {
-                    transcript_layout::offscreen(top, height, off, viewport)
-                }
-            });
-            #[cfg(test)]
-            let skip = skip && !self.disable_transcript_windowing;
-            if skip {
-                rows.hide(height.unwrap());
+        for (e, layout) in entries.iter().zip(geometry) {
+            if layout.skip {
+                rows.hide(layout.height.unwrap());
             } else {
                 let row = div().id(("entry", e.id)).debug_selector({
                     let id = e.id;
@@ -2694,7 +2676,7 @@ impl MobileApp {
                 }
                 let el = self.render_entry(
                     e,
-                    prompt_n,
+                    layout.prompt,
                     &self.expanded_tools,
                     presentation.rows.get(&e.id),
                     self.session.images_for(e.id),
@@ -2706,13 +2688,12 @@ impl MobileApp {
                         row.relative()
                             .child(self.feel_hit(crate::gestures::Target::Message(e.id), el))
                             .into_any_element(),
-                        key,
+                        layout.key,
                         self.transcript_heights.clone(),
                     )
                     .into_any_element(),
                 );
             }
-            top = top.zip(height).map(|(top, height)| top + height + px(14.));
         }
         let notices: Vec<_> = self
             .session
@@ -3588,7 +3569,12 @@ impl MobileApp {
             }
             Role::System => label(e.text.clone(), t.text_muted, 12.).into_any_element(),
             Role::Assistant => {
-                let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(6.));
+                let mut col = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(transcript_layout::TOOL_GAP));
                 let reasoning = visible.map_or(e.reasoning.as_str(), |row| {
                     &e.reasoning[..row.reasoning_len]
                 });
@@ -3603,9 +3589,7 @@ impl MobileApp {
                         None => crate::markdown::render_reasoning(reasoning, t),
                     });
                 }
-                for call in &e.tool_calls {
-                    col = col.child(self.tool_line(call, expanded_tools, t, cx));
-                }
+                col = col.children(self.tool_rows(&e.tool_calls, expanded_tools, t, cx));
                 col = col.children(self.render_assistant_photos(images, t, cx));
                 if !text.is_empty() {
                     let body = match visible {
@@ -3670,6 +3654,9 @@ impl MobileApp {
                     .flex()
                     .w_full()
                     .min_w_0()
+                    .flex_none()
+                    .h(transcript_layout::tool_header_height())
+                    .line_height(transcript_layout::tool_header_height())
                     .items_center()
                     .gap(px(6.))
                     .text_size(crate::system::fs(12.))

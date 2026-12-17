@@ -30,6 +30,167 @@ fn long_entry(index: usize) -> TranscriptEntry {
     }
 }
 
+fn tool_group(count: usize) -> TranscriptEntry {
+    TranscriptEntry {
+        id: 0,
+        role: Role::Assistant,
+        text: String::new(),
+        reasoning: String::new(),
+        tool_calls: (0..count)
+            .map(|index| jcode_mobile_core::ToolCall {
+                id: format!("group-{index}"),
+                name: "read".into(),
+                input: format!(
+                    r#"{{"path":"src/fixture_{index}.rs","intent":"Inspect fixture {index}"}}"#
+                ),
+                output: "An expanded output line.\n".repeat(15),
+                status: jcode_mobile_core::ToolStatus::Succeeded,
+            })
+            .collect(),
+        is_streaming: false,
+        is_queued: false,
+    }
+}
+
+#[gpui::test]
+#[ignore = "same-process GPUI draw comparison, not device presentation times"]
+fn benchmark_grouped_tools_and_history_prepend(cx: &mut TestAppContext) {
+    use std::time::Instant;
+    let (view, cx) = mount(cx);
+    for disabled in [true, false, false, true] {
+        let chat = vec![tool_group(320)];
+        // The test context can draw while processing notify(), not only at draw().
+        let start = Instant::now();
+        view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.follow = true;
+            app.session.transcript = chat;
+            app.transcript_heights = Default::default();
+            app.disable_transcript_windowing = disabled;
+            cx.notify();
+        });
+        draw(cx);
+        let cold = start.elapsed();
+        let header = cx.debug_bounds("tool-group-319").unwrap();
+        let start = Instant::now();
+        for frame in 0..16 {
+            view.update(cx, |app, cx| {
+                app.follow = false;
+                let max = app.transcript_scroll.max_offset().y;
+                app.transcript_scroll
+                    .set_offset(point(px(0.), -max * (frame as f32 / 15.)));
+                cx.notify();
+            });
+            draw(cx);
+        }
+        let scroll_ms = start.elapsed().as_secs_f64() * 1000. / 16.;
+        view.update(cx, |app, cx| {
+            app.session.transcript = (8..256).map(long_entry).collect();
+            app.transcript_scroll.set_offset(point(px(0.), px(0.)));
+            app.transcript_heights = Default::default();
+            cx.notify();
+        });
+        draw(cx);
+        let earlier: Vec<_> = (0..8).map(long_entry).collect();
+        let start = Instant::now();
+        view.update(cx, |app, cx| {
+            app.session.transcript.splice(..0, earlier);
+            cx.notify();
+        });
+        draw(cx);
+        let prepend = start.elapsed();
+        let built = view.read_with(cx, |app, _| app.rendered_transcript_rows);
+        eprintln!(
+            "windowing={} 320 tools: cold={:.2}ms header={:?} scroll mean={scroll_ms:.2}ms; prepend 8 to 248 x 4096B={:.2}ms ({built} built)",
+            !disabled,
+            cold.as_secs_f64() * 1000.,
+            header.size.height,
+            prepend.as_secs_f64() * 1000.
+        );
+    }
+}
+
+#[gpui::test]
+fn grouped_tools_match_full_layout_and_tap_targets(cx: &mut TestAppContext) {
+    use super::super::navigation_coverage::tap;
+    const COUNT: usize = 128;
+    let (view, cx) = mount(cx);
+    let selectors: Vec<&'static str> = (0..COUNT)
+        .map(|i| &*Box::leak(format!("tool-group-{i}").into_boxed_str()))
+        .collect();
+    let metrics = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |app, _| {
+            let scroll = &app.transcript_scroll;
+            (scroll.bounds(), scroll.max_offset(), scroll.offset())
+        })
+    };
+    let compare = |cx: &mut VisualTestContext| {
+        let expected = metrics(cx);
+        let materialized: Vec<_> = selectors.iter().map(|id| cx.debug_bounds(id)).collect();
+        assert!(materialized.iter().flatten().count() < COUNT / 2);
+        view.update(cx, |app, cx| {
+            app.disable_transcript_windowing = true;
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(metrics(cx), expected);
+        for (selector, actual) in selectors.iter().zip(materialized) {
+            let full = cx.debug_bounds(selector).unwrap();
+            if full.intersects(&expected.0) || actual.is_some() {
+                assert_eq!(actual, Some(full), "{selector} at {:?}", expected.2);
+            }
+        }
+        view.update(cx, |app, cx| {
+            app.disable_transcript_windowing = false;
+            cx.notify();
+        });
+        draw(cx);
+    };
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.follow = true;
+        app.session.transcript = vec![tool_group(COUNT)];
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("tool-group-127").is_some());
+    assert!(cx.debug_bounds("tool-group-0").is_none());
+    compare(cx);
+    for fraction in [0., 1., 0.5] {
+        view.update(cx, |app, cx| {
+            app.follow = false;
+            let max = app.transcript_scroll.max_offset().y;
+            app.transcript_scroll
+                .set_offset(point(px(0.), -max * fraction));
+            cx.notify();
+        });
+        draw(cx);
+        compare(cx);
+    }
+    let collapsed = cx.debug_bounds("tool-group-64").unwrap();
+    tap(cx, "tool-group-64");
+    draw(cx);
+    let expanded = cx.debug_bounds("tool-group-64").unwrap();
+    assert!(expanded.size.height > collapsed.size.height);
+    assert_eq!(cx.debug_bounds("tool-header-group-64"), Some(collapsed));
+    compare(cx);
+    tap(cx, "tool-header-group-64");
+    draw(cx);
+    assert_eq!(cx.debug_bounds("tool-group-64"), Some(collapsed));
+    for (scale, width) in [(1.3, 320.), (1.6, 430.)] {
+        let _fixture = crate::system::settings_fixture(scale, true, false);
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 844.));
+            app.session.transcript[0].reasoning = "Reasoning before tools".into();
+            app.session.transcript[0].text = "Answer after tools".into();
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(width), px(844.)));
+        draw(cx);
+        compare(cx);
+    }
+}
+
 fn compare_with_full_layout(view: &Entity<MobileApp>, cx: &mut VisualTestContext, count: usize) {
     let expected = view.read_with(cx, |app, _| {
         (
@@ -72,6 +233,78 @@ fn compare_with_full_layout(view: &Entity<MobileApp>, cx: &mut VisualTestContext
         cx.notify();
     });
     draw(cx);
+}
+
+#[gpui::test]
+fn unknown_prepend_does_not_rebuild_measured_long_history(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.follow = false;
+        app.session.transcript = (8..64).map(long_entry).collect();
+        cx.notify();
+    });
+    draw(cx);
+    view.update(cx, |app, cx| {
+        app.session.transcript.splice(..0, (0..8).map(long_entry));
+        cx.notify();
+    });
+    draw(cx);
+    view.read_with(cx, |app, _| {
+        // Only eight new rows, the nearby suffix and changed badge widths.
+        assert!(
+            app.rendered_transcript_rows < 20,
+            "rebuilt {} rows",
+            app.rendered_transcript_rows
+        );
+    });
+    assert!(cx.debug_bounds("entry-0").is_some());
+    assert!(cx.debug_bounds("entry-63").is_none());
+    compare_with_full_layout(&view, cx, 64);
+    view.update(cx, |app, cx| {
+        let max = app.transcript_scroll.max_offset().y;
+        app.transcript_scroll.set_offset(point(px(0.), -max));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("entry-63").is_some());
+    compare_with_full_layout(&view, cx, 64);
+}
+
+#[gpui::test]
+fn anchored_prepend_keeps_first_reader_frame_materialized(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let prose = |index| TranscriptEntry {
+        role: Role::Assistant,
+        ..long_entry(index)
+    };
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.follow = false;
+        app.session.transcript = (8..64).map(prose).collect();
+        cx.notify();
+    });
+    draw(cx);
+    let first = cx.debug_bounds("entry-8").unwrap();
+    view.update(cx, |app, cx| {
+        let old_height = app
+            .transcript_scroll
+            .bounds_for_item(0)
+            .unwrap()
+            .size
+            .height;
+        app.stream_motion.prepend(old_height);
+        app.session.transcript.splice(..0, (0..8).map(prose));
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("entry-8"), Some(first));
+    view.read_with(cx, |app, _| {
+        assert!(!app.stream_motion.prepending());
+        assert!(app.transcript_scroll.offset().y < px(-1000.));
+        assert!(app.rendered_transcript_rows < 20);
+    });
+    compare_with_full_layout(&view, cx, 64);
 }
 
 #[gpui::test]
