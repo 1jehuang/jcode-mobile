@@ -20,37 +20,56 @@ pub(crate) fn read(cx: &mut App) -> Option<Content> {
     {
         let item = cx.read_from_clipboard()?;
         // A copied photo may also carry its filename or URL. Prefer the photo.
-        if let Some(image) = item.entries().iter().find_map(|entry| match entry {
-            gpui::ClipboardEntry::Image(image) => Some(image),
-            _ => None,
-        }) {
-            return bounded_photo(image.bytes()).map(Content::Image);
+        let mut images = item
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) => Some(image),
+                _ => None,
+            })
+            .peekable();
+        if images.peek().is_some() {
+            if let Some(photo) = images.find_map(|image| bounded_photo(image.bytes())) {
+                return Some(Content::Image(photo));
+            }
+            reject_photo();
+            return None;
         }
         item.text().map(Content::Text)
     }
 }
 
+fn reject_photo() {
+    crate::media::emit(
+        crate::media::composer_revision(),
+        crate::media::Event::PasteRejected,
+    );
+}
+
 /// Match Media.swift's 1440px/240KiB camera budget, with bounded decode memory.
 #[cfg(not(target_os = "ios"))]
-fn bounded_photo(bytes: &[u8]) -> Option<SessionImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    if decoded.width() == 0 || decoded.height() == 0 {
-        return None;
-    }
-    let mut current = decoded.thumbnail(1440, 1440).to_rgb8();
+pub(crate) fn bounded_photo(bytes: &[u8]) -> Option<SessionImage> {
+    let decoded = crate::media::decode_photo(bytes, 1440)?;
+    let mut current =
+        if decoded.color().has_alpha() {
+            // Dropping alpha directly turns transparent pixels black and exposes
+            // hidden RGB data. Composite on white like the native camera encoder.
+            let rgba = decoded.into_rgba8();
+            image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+                let [r, g, b, a] = rgba.get_pixel(x, y).0;
+                let alpha = u16::from(a);
+                image::Rgb([r, g, b].map(|value| {
+                    ((u16::from(value) * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+                }))
+            })
+        } else {
+            decoded.into_rgb8()
+        };
     for _ in 0..6 {
         for quality in [78, 58, 45] {
             let mut bytes = Vec::new();
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
-                .encode_image(&image::DynamicImage::ImageRgb8(current.clone()))
+                .encode_image(&current)
                 .ok()?;
             if bytes.len() <= MAX_PHOTO_BYTES {
                 return Some(SessionImage::new("image/jpeg", bytes));
@@ -83,6 +102,41 @@ mod tests {
     fn composer_clipboard_rejects_invalid_images() {
         assert!(bounded_photo(b"not an encoded photo").is_none());
         assert!(bounded_photo(&[]).is_none());
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(8193, 1)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        assert!(bounded_photo(encoded.get_ref()).is_none());
+    }
+
+    #[test]
+    fn composer_clipboard_flattens_transparency_without_upscaling() {
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(11, 7)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let photo = bounded_photo(encoded.get_ref()).unwrap();
+        let decoded = image::load_from_memory(&photo.bytes).unwrap().into_rgb8();
+        assert_eq!(decoded.dimensions(), (11, 7));
+        assert!(decoded.as_raw().iter().all(|&channel| channel >= 250));
+    }
+
+    #[test]
+    fn composer_clipboard_bakes_in_portrait_exif_orientation() {
+        use image::ImageEncoder as _;
+
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        // Little-endian TIFF with one orientation tag (6 = rotate 90 degrees).
+        encoder
+            .set_exif_metadata(vec![
+                73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+            ])
+            .unwrap();
+        encoder.encode_image(&image::RgbImage::new(32, 12)).unwrap();
+        let photo = bounded_photo(&bytes).unwrap();
+        let decoded = image::load_from_memory(&photo.bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (12, 32));
     }
 
     #[test]
@@ -154,7 +208,7 @@ mod native {
             1 => crate::media::Event::ComposerSelectAll,
             _ => return,
         };
-        crate::media::emit(event);
+        crate::media::emit(crate::media::composer_revision(), event);
     }
 
     pub(super) fn configure(enabled: bool) {
@@ -186,7 +240,10 @@ mod native {
         let (_, read) = symbols()?;
         let mut result: Option<Content> = None;
         // SAFETY: main-thread synchronous callback, never retained by Swift.
-        unsafe { read((&mut result as *mut Option<Content>).cast(), Some(on_read)) };
+        let status = unsafe { read((&mut result as *mut Option<Content>).cast(), Some(on_read)) };
+        if status < 0 {
+            reject_photo();
+        }
         result
     }
 }

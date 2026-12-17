@@ -72,15 +72,16 @@ fn video_picker_keeps_valid_items_and_sends_without_image_decoding(cx: &mut Test
         app.session.phase = ConnectionPhase::Connected;
         app.session.session_id = Some("videos".into());
         app.session.is_processing = false;
-        app.attach.target = Some(app.active_tab);
-        app.on_media(media::picker_status(4), cx);
+        let request = app.begin_pick(Source::Library).unwrap().request;
+        app.on_media(request, media::picker_status(4), cx);
         app.on_media(
+            request,
             Event::Attachment(SessionImage::new("video/mp4", vec![0])),
             cx,
         );
         assert!(app.attach.pending.is_empty());
-        app.on_media(Event::Attachment(video()), cx);
-        app.on_media(media::picker_status(1), cx);
+        app.on_media(request, Event::Attachment(video()), cx);
+        app.on_media(request, media::picker_status(1), cx);
         assert_eq!(app.attach.pending, vec![video()]);
         assert!(app.attach.target.is_none());
     });
@@ -278,18 +279,133 @@ fn in_flight_camera_blocks_submit_and_closes_with_its_tab(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn attaching_indicator_cancel_preserves_draft_and_fences_old_callbacks(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let old = view.update(cx, |app, cx| {
+        app.composer.update(cx, |input, cx| input.set_text("keep this", cx));
+        let pick = app.begin_pick(Source::Library).unwrap();
+        app.on_media(pick.request, Event::Attachment(video()), cx);
+        pick.request
+    });
+    tap(cx, "attaching-photo-indicator");
+    crate::app::navigation_coverage::draw(cx);
+    assert!(cx.debug_bounds("attaching-photo-indicator").is_none());
+    view.update(cx, |app, cx| {
+        assert!(!app.attaching_media());
+        assert_eq!(app.composer.read(cx).text(), "keep this");
+        assert_eq!(app.attach.pending, [video()]);
+        let new = app.begin_pick(Source::Camera).unwrap().request;
+        assert_ne!(old, new);
+        for event in [Event::Attachment(photo()), media::picker_status(6),
+                      Event::Done, Event::Cancelled, Event::Unavailable] {
+            app.on_media(old, event, cx);
+        }
+        assert!(app.attaching_media());
+        assert_eq!(app.attach.pending, [video()]);
+        app.on_media(new, Event::Attachment(photo()), cx);
+        app.on_media(new, Event::Attachment(photo()), cx);
+        app.on_media(new, Event::Done, cx);
+        assert_eq!(app.attach.pending, [video(), photo()]);
+        assert!(!app.attaching_media());
+    });
+}
+
+#[gpui::test]
+fn parked_pick_uses_original_sync_budget_while_paste_uses_foreground_tab(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let cloud = app.active_tab;
+        let session = serde_json::from_value(serde_json::json!({
+            "session_id": "local-pick", "source": "local", "live": true, "busy": false
+        })).unwrap();
+        app.open_local_chat(session, None, cx);
+        let local = app.active_tab;
+        assert_ne!(local, cloud);
+        let request = app.begin_pick(Source::Library).unwrap().request;
+        app.focus_tab(cloud, cx);
+        assert!(!app.attaching_media());
+        assert!(app.begin_pick(Source::Camera).is_none());
+        let cloud_photo = SessionImage::new("image/jpeg", vec![8; 1024 * 1024 + 1]);
+        app.paste_photo(cloud_photo.clone(), cx);
+
+        // Rejected siblings must neither consume a slot nor terminate the batch.
+        let almost_full = SessionImage::new("image/jpeg", vec![9; 1024 * 1024 - photo().bytes.len()]);
+        app.on_media(request, Event::Attachment(almost_full.clone()), cx);
+        app.on_media(request, Event::Attachment(video()), cx);
+        app.on_media(request, media::picker_status(6), cx);
+        app.on_media(request, Event::Attachment(photo()), cx);
+        app.on_media(request, Event::Done, cx);
+        assert_eq!(app.attach.pending, [cloud_photo]);
+        app.focus_tab(local, cx);
+        app.paste_photo(video(), cx);
+        assert_eq!(app.attach.pending, [almost_full, photo()]);
+        assert!(jcode_mobile_core::mobile_sync::validate_message_images(&app.attach.pending).is_ok());
+    });
+}
+
+#[gpui::test]
+fn paste_during_pick_rechecks_slots_and_removal_uses_identity(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let third = SessionImage::new("image/png", vec![3]);
+        let fourth = SessionImage::new("image/png", vec![4]);
+        app.attach.pending = vec![photo(), video(), third.clone()];
+        let request = app.begin_pick(Source::Library).unwrap().request;
+        app.paste_photo(fourth.clone(), cx);
+        app.on_media(request, Event::Attachment(SessionImage::new("image/png", vec![5])), cx);
+        app.on_media(request, Event::Done, cx);
+        assert_eq!(app.attach.pending, [photo(), video(), third.clone(), fourth.clone()]);
+        app.remove_attachment(app.active_tab, photo().id, cx);
+        app.remove_attachment(app.active_tab, photo().id, cx);
+        app.remove_attachment(app.active_tab + 1, video().id, cx);
+        assert_eq!(app.attach.pending, [video(), third, fourth]);
+    });
+}
+
+#[gpui::test]
+fn failed_pick_releases_external_prompt_without_sending_unfinished_draft(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("awake".into());
+        app.composer.update(cx, |input, cx| input.set_text("draft", cx));
+        app.attach.pending.push(photo());
+        app.waking_draft = Some(("awake".into(), "draft".into(), vec![photo().id]));
+        app.auto_send = Some("external".into());
+        let request = app.begin_pick(Source::Library).unwrap().request;
+        app.flush_pending_send(cx);
+        assert!(app.session.transcript.is_empty());
+        assert!(app.waking_draft.is_none());
+        assert_eq!(app.auto_send.as_deref(), Some("external"));
+        app.on_media(request, Event::Unavailable, cx);
+        app.on_media(request, Event::Done, cx);
+        assert_eq!(app.session.transcript.len(), 1);
+        let prompt = &app.session.transcript[0];
+        assert_eq!(prompt.text, "external");
+        assert!(app.session.images_for(prompt.id).is_empty());
+        assert_eq!(app.composer.read(cx).text(), "draft");
+        assert_eq!(app.attach.pending, [photo()]);
+    });
+}
+
+#[gpui::test]
 fn late_picker_result_stays_with_parked_tab_and_signout_drops_it(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
-        app.attach.target = Some(app.active_tab);
+        let request = app.begin_pick(Source::Library).unwrap().request;
         app.park_active(cx);
         app.active_tab = 42;
-        app.on_media(Event::Attachment(photo()), cx);
+        app.on_media(request, Event::Attachment(photo()), cx);
         assert!(app.attach.pending.is_empty());
         assert_eq!(app.parked.last().unwrap().attachments, vec![photo()]);
         app.clear_attachments();
-        app.on_media(Event::Attachment(photo()), cx);
+        let current = app.begin_pick(Source::Library).unwrap().request;
+        app.on_media(request, Event::Attachment(photo()), cx);
+        app.on_media(request, Event::Done, cx);
         assert!(app.attach.pending.is_empty());
+        assert!(app.attaching_media());
+        app.on_media(current, Event::Cancelled, cx);
+        assert!(!app.attaching_media());
     });
 }
 

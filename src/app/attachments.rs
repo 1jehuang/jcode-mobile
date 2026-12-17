@@ -37,10 +37,18 @@ pub(super) struct State {
     pub(super) menu: bool,
     /// The inline viewfinder is open above the transcript.
     pub(super) camera: bool,
-    /// Tab that opened the system picker.
-    target: Option<u64>,
+    /// One owner for the full native batch, including delayed terminal events.
+    target: Option<Pick>,
     thumbs: Thumbs,
     viewer: Option<Viewer>,
+}
+
+#[derive(Clone, Copy)]
+struct Pick {
+    request: u64,
+    tab: u64,
+    source: Source,
+    local: bool,
 }
 
 struct Viewer {
@@ -64,24 +72,7 @@ struct Thumbs(Rc<RefCell<HashMap<u64, Thumb>>>);
 
 /// A small BGRA bitmap for `bytes`, or `None` when they are not an image.
 pub(super) fn thumbnail(bytes: &[u8], max: u32) -> Option<RenderImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    if decoded.width() == 0 || decoded.height() == 0 {
-        return None;
-    }
-    let decoded = if decoded.width() > max || decoded.height() > max {
-        decoded.thumbnail(max, max)
-    } else {
-        decoded
-    };
-    let mut pixels = decoded.into_rgba8();
+    let mut pixels = media::decode_photo(bytes, max)?.into_rgba8();
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
@@ -103,22 +94,31 @@ pub(super) fn caption(items: &[SessionImage]) -> String {
 impl MobileApp {
     /// A picker for a parked tab must not block sends in the foreground tab.
     pub(super) fn attaching_media(&self) -> bool {
-        self.attach.target == Some(self.active_tab)
+        self.attach
+            .target
+            .is_some_and(|pick| pick.tab == self.active_tab)
     }
 
     pub(super) fn cancel_media_for_tab(&mut self, tab: u64) {
-        if self.attach.target == Some(tab) {
-            self.close_camera();
+        if tab == self.active_tab {
+            media::invalidate_composer();
+        }
+        if let Some(pick) = self.attach.target.filter(|pick| pick.tab == tab) {
             self.attach.target = None;
+            if std::mem::take(&mut self.attach.camera) {
+                media::camera_close();
+            } else {
+                media::cancel_pick(pick.request);
+            }
         }
     }
 
     pub(super) fn install_media(&mut self, cx: &mut Context<Self>) {
         let mut rx = media::install();
         cx.spawn(async move |this, cx| {
-            while let Some(event) = rx.next().await {
+            while let Some((request, event)) = rx.next().await {
                 if this
-                    .update(cx, |this, cx| this.on_media(event, cx))
+                    .update(cx, |this, cx| this.on_media(request, event, cx))
                     .is_err()
                 {
                     break;
@@ -128,80 +128,93 @@ impl MobileApp {
         .detach();
     }
 
-    pub(super) fn on_media(&mut self, event: Event, cx: &mut Context<Self>) {
+    fn on_media(&mut self, request: u64, event: Event, cx: &mut Context<Self>) {
+        let composer = self.screen == super::Screen::Chat && request == media::composer_revision();
+        let pick = self.attach.target.filter(|pick| pick.request == request);
         match event {
             #[cfg(target_os = "ios")]
-            Event::ComposerPaste => {
+            Event::ComposerPaste if composer => {
                 self.composer
                     .update(cx, |input, cx| input.paste_clipboard(cx));
             }
             #[cfg(target_os = "ios")]
-            Event::ComposerSelectAll => {
+            Event::ComposerSelectAll if composer => {
                 self.composer
                     .update(cx, |input, cx| input.select_all_text(cx));
             }
+            Event::PasteRejected if composer => {
+                self.waking_draft = None;
+                self.toast("Could not paste this photo. Try choosing it from Photos instead.");
+            }
             Event::Attachment(item) => {
-                let Some(tab) = self.attach.target else {
-                    return;
-                };
-                self.add_attachment_to_tab(tab, item);
+                let Some(pick) = pick else { return };
+                self.add_attachment_to_tab(pick.tab, pick.local, item);
             }
             Event::Rejected(message) => {
-                if self.attach.target.is_some() {
-                    self.toast(message);
+                let Some(pick) = pick else { return };
+                self.attachment_error(pick.tab, message);
+            }
+            Event::Done | Event::Cancelled | Event::Unavailable => {
+                let Some(pick) = pick else { return };
+                self.attach.target = None;
+                self.attach.camera = false;
+                if event == Event::Unavailable {
+                    let message = if pick.source == Source::Camera {
+                        "Camera unavailable. Check camera access in Settings."
+                    } else {
+                        "Could not open this media. Try another file or download it first."
+                    };
+                    self.attachment_error(pick.tab, message);
+                }
+                if pick.tab == self.active_tab {
+                    // A queued external prompt owns neither these photos nor the draft.
+                    self.flush_pending_send(cx);
                 }
             }
-            Event::Done | Event::Cancelled => {
-                self.attach.target = None;
-                self.attach.camera = false;
-            }
-            Event::Unavailable => {
-                self.attach.target = None;
-                self.attach.camera = false;
-                self.toast("Media unavailable. For camera access, check Settings.");
-            }
+            _ => return, // A deferred edit-menu command for a previous composer.
         }
         cx.notify();
     }
 
-    fn add_attachment_to_tab(&mut self, tab: u64, item: SessionImage) {
-        if let Err(error) = item.validate_attachment() {
-            self.toast(error);
-            return;
+    fn attachment_error(&mut self, tab: u64, message: &str) {
+        if self.active_tab == tab {
+            self.toast(message);
+        } else if self.tab_session(tab).is_some() {
+            self.toast("An attachment was skipped in another tab. Check that draft.");
         }
-        let synced = self
-            .tab_session(tab)
-            .is_some_and(|session| self.session_is_local_chat(session));
+    }
+
+    fn add_attachment_to_tab(&mut self, tab: u64, local: bool, item: SessionImage) {
         let pending = if tab == self.active_tab {
-            Some(&mut self.attach.pending)
+            &mut self.attach.pending
+        } else if let Some(parked) = self.parked.iter_mut().find(|p| p.id == tab) {
+            &mut parked.attachments
         } else {
-            self.parked
-                .iter_mut()
-                .find(|p| p.id == tab)
-                .map(|p| &mut p.attachments)
+            return;
         };
-        if let Some(pending) = pending
-            && pending.len() < MAX_ATTACHMENTS
-            && !pending.iter().any(|p| p.id == item.id)
-        {
+        // Recheck actual room at delivery. A paste or a restored draft may
+        // have taken a slot since the native picker was presented.
+        if let Err(error) = item.validate_attachment() {
+            self.attachment_error(tab, error);
+        } else if pending.iter().any(|old| old.id == item.id) {
+            self.attachment_error(tab, "Already attached to this message.");
+        } else if pending.len() >= MAX_ATTACHMENTS {
+            self.attachment_error(tab, "Up to 4 attachments per message");
+        } else {
             pending.push(item);
-            if synced
+            if local
                 && let Err(error) = jcode_mobile_core::mobile_sync::validate_message_images(pending)
             {
                 pending.pop();
-                self.toast(&error);
+                self.attachment_error(tab, &error);
             }
         }
     }
 
     pub(super) fn paste_photo(&mut self, image: SessionImage, cx: &mut Context<Self>) {
-        if self.attach.pending.len() >= MAX_ATTACHMENTS {
-            self.toast("Up to 4 attachments per message");
-        } else {
-            // Clipboard reads are synchronous, unlike pickers. Never steal an
-            // in-flight picker's target, which may belong to a parked tab.
-            self.add_attachment_to_tab(self.active_tab, image);
-        }
+        // A paste is a new draft edit, not completion of a pending picker.
+        self.waking_draft = None;
+        self.add_attachment_to_tab(self.active_tab, self.is_local_chat(), image);
         cx.notify();
     }
 
@@ -211,21 +224,42 @@ impl MobileApp {
         cx.notify();
     }
 
-    pub(super) fn pick_media(&mut self, source: Source, cx: &mut Context<Self>) {
+    fn begin_pick(&mut self, source: Source) -> Option<Pick> {
         self.attach.menu = false;
-        let room = MAX_ATTACHMENTS.saturating_sub(self.attach.pending.len());
-        if room == 0 {
+        if self.attach.pending.len() >= MAX_ATTACHMENTS {
             self.toast("Up to 4 attachments per message");
-        } else if self.attach.target.is_some() {
+            return None;
+        }
+        if self.attach.target.is_some() {
             self.toast("Still attaching previous selection…");
-        } else {
-            self.attach.target = Some(self.active_tab);
-            if !media::pick(source, room) {
-                self.attach.target = None;
-                self.toast("Media picker unavailable here");
-            }
+            return None;
+        }
+        // Once a user starts adding a photo, a prior wake request must never
+        // send just the old text if preparation is cancelled or fails.
+        self.waking_draft = None;
+        let pick = Pick {
+            request: media::next_request(),
+            tab: self.active_tab,
+            source,
+            local: self.is_local_chat(),
+        };
+        self.attach.target = Some(pick);
+        Some(pick)
+    }
+
+    pub(super) fn pick_media(&mut self, source: Source, cx: &mut Context<Self>) {
+        if let Some(pick) = self.begin_pick(source) {
+            self.present_picker(pick);
         }
         cx.notify();
+    }
+
+    fn present_picker(&mut self, pick: Pick) {
+        let room = MAX_ATTACHMENTS - self.attach.pending.len();
+        if !media::pick(pick.request, pick.source, room, pick.local) {
+            self.attach.target = None;
+            self.toast("Media picker unavailable here");
+        }
     }
 
     /// Straight to the camera, as a viewfinder sharing the screen with the
@@ -235,23 +269,22 @@ impl MobileApp {
             return;
         }
         haptics::play(Haptic::Light);
-        self.attach.menu = false;
-        if self.attach.pending.len() >= MAX_ATTACHMENTS {
-            self.toast("Up to 4 attachments per message");
-        } else if self.attach.target.is_some() {
-            self.toast("Still attaching previous selection…");
-        } else if media::camera_open() {
-            self.attach.target = Some(self.active_tab);
-            self.attach.camera = true;
-            // The keyboard would leave no room for both camera and chat.
-            self.blur_on_render = true;
-        } else {
-            self.pick_media(Source::Camera, cx);
+        if let Some(pick) = self.begin_pick(Source::Camera) {
+            if media::camera_open(pick.request) {
+                self.attach.camera = true;
+                // The keyboard would leave no room for both camera and chat.
+                self.blur_on_render = true;
+            } else {
+                self.present_picker(pick);
+            }
         }
         cx.notify();
     }
 
     pub(super) fn close_camera(&mut self) {
+        // Parking a tab reuses the composer entity for another draft. Discard
+        // deferred native menu actions, but keep a parked system pick alive.
+        media::invalidate_composer();
         if std::mem::take(&mut self.attach.camera) {
             self.attach.target = None;
             media::camera_close();
@@ -261,6 +294,7 @@ impl MobileApp {
     /// Nothing is drawn over the chat, so the native viewfinder may show.
     pub(super) fn camera_unobstructed(&self) -> bool {
         self.screen == super::Screen::Chat
+            && self.attach.viewer.is_none()
             && !self.drawer_open
             && self.drawer_t <= 0.
             && self.drawer_pull.is_none()
@@ -349,15 +383,20 @@ impl MobileApp {
                         .on_click(cx.listener(|this, _, _, cx| {
                             haptics::play(Haptic::Light);
                             this.close_camera();
+                            this.flush_pending_send(cx);
                             cx.notify();
                         })),
                 ),
         )
     }
 
-    pub(super) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.attach.pending.len() {
+    fn remove_attachment(&mut self, tab: u64, id: u64, cx: &mut Context<Self>) {
+        // A delayed click may arrive after an earlier chip has been removed.
+        if tab == self.active_tab
+            && let Some(index) = self.attach.pending.iter().position(|item| item.id == id)
+        {
             haptics::play(Haptic::Light);
+            self.waking_draft = None;
             self.attach.pending.remove(index);
             cx.notify();
         }
@@ -365,6 +404,9 @@ impl MobileApp {
 
     /// Forget every photo, including decoded thumbnails (sign-out).
     pub(super) fn clear_attachments(&mut self) {
+        if let Some(pick) = self.attach.target {
+            self.cancel_media_for_tab(pick.tab);
+        }
         self.close_camera();
         self.attach = State::default();
     }
@@ -715,16 +757,21 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let menu = self.attach.menu && !preview;
-        let attaching = !preview && self.attaching_media();
-        if !menu && !attaching && pending.is_empty() {
+        let tab = self.active_tab;
+        let attaching = self
+            .attach
+            .target
+            .filter(|pick| !preview && pick.tab == tab);
+        if !menu && attaching.is_none() && pending.is_empty() {
             return None;
         }
         let mut tray = div().flex().flex_col().gap(px(8.)).px(px(4.));
-        if !pending.is_empty() || attaching {
+        if !pending.is_empty() || attaching.is_some() {
             let mut chips = pending
                 .iter()
                 .enumerate()
                 .map(|(i, image)| {
+                    let id = image.id;
                     let thumbnail = if preview {
                         self.photo(image, DRAFT_PHOTO, t, cx)
                     } else {
@@ -738,7 +785,7 @@ impl MobileApp {
                         .when(!preview, |d| {
                             d.child(
                                 div()
-                                    .id(("remove-attachment", i))
+                                    .id(("remove-attachment", id))
                                     .debug_selector(move || format!("attachment-{i}"))
                                     .size(px(44.))
                                     .flex()
@@ -753,16 +800,17 @@ impl MobileApp {
                                         i + 1
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_attachment(i, cx)
+                                        this.remove_attachment(tab, id, cx)
                                     })),
                             )
                         })
                         .into_any_element()
                 })
                 .collect::<Vec<_>>();
-            if attaching {
+            if let Some(pick) = attaching {
                 chips.push(
                     div()
+                        .id(("cancel-attachment", pick.request))
                         .debug_selector(|| "attaching-photo-indicator".into())
                         .h(px(DRAFT_PHOTO))
                         .px(px(10.))
@@ -773,7 +821,21 @@ impl MobileApp {
                         .ink_border(8., t.text_muted)
                         .text_size(crate::system::fs(11.))
                         .text_color(t.text_muted)
-                        .child("Attaching…")
+                        .cursor_pointer()
+                        .a11y_button("Cancel pending attachments")
+                        .child("Attaching…  ×")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.active_tab == tab
+                                && this
+                                    .attach
+                                    .target
+                                    .is_some_and(|p| p.request == pick.request)
+                            {
+                                this.cancel_media_for_tab(tab);
+                                this.flush_pending_send(cx);
+                                cx.notify();
+                            }
+                        }))
                         .into_any_element(),
                 );
             }

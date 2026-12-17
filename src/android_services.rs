@@ -106,15 +106,17 @@ pub fn haptic(kind: i32) {
             .map(|_| ())
     });
 }
-pub fn pick(camera: bool, limit: usize) -> bool {
+pub fn pick(request: u64, camera: bool, limit: usize, local: bool) -> bool {
     with(|env, obj| {
         env.call_method(
             obj,
             "pick",
-            "(ZI)Z",
+            "(JZIZ)Z",
             &[
+                JValue::Long(request as i64),
                 JValue::Bool(camera as u8),
-                JValue::Int(limit.clamp(1, 20) as i32),
+                JValue::Int(limit.clamp(1, 4) as i32),
+                JValue::Bool(local as u8),
             ],
         )?
         .z()
@@ -156,14 +158,16 @@ pub fn audio_stop() {
 pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeMedia(
     mut env: JNIEnv,
     _: JObject,
+    request: i64,
     status: i32,
     bytes: JByteArray,
     media_type: JString,
 ) {
     use crate::media::{Event, emit, picker_status};
     use jcode_mobile_core::SessionImage;
+    let request = request as u64;
     if status != 0 {
-        return emit(picker_status(status));
+        return emit(request, picker_status(status));
     }
     if let Ok(mime) = env.get_string(&media_type) {
         let mime: String = mime.into();
@@ -172,10 +176,10 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeMedia(
             && len as usize <= SessionImage::byte_limit(&mime)
             && let Ok(data) = env.convert_byte_array(&bytes)
         {
-            return emit(Event::Attachment(SessionImage::new(mime, data)));
+            return emit(request, Event::Attachment(SessionImage::new(mime, data)));
         }
     }
-    emit(Event::Rejected("Could not attach this file."));
+    emit(request, Event::Rejected("Could not attach this file."));
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeResume(

@@ -2,7 +2,7 @@
 // app's window instead of a full-screen picker, so the chat stays visible
 // while framing a shot. Rust owns the layout and tells this view where its
 // slot is (`jcode_camera_frame`). Results use the same callback contract as
-// `jcode_media_pick` in Media.swift.
+// `jcode_media_pick_v2` in Media.swift.
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -16,6 +16,7 @@ private final class PreviewView: UIView {
 private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     static var current: InlineCamera?
 
+    private let request: UInt64
     private let callback: MediaCallback
     private let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
@@ -29,7 +30,8 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     private var slot: CGRect?
     private var started = false
 
-    init(_ callback: @escaping MediaCallback) {
+    init(_ request: UInt64, _ callback: @escaping MediaCallback) {
+        self.request = request
         self.callback = callback
         super.init()
     }
@@ -43,7 +45,7 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         let session = self.session
         queue.async { if session.isRunning { session.stopRunning() } }
         if InlineCamera.current === self { InlineCamera.current = nil }
-        if notify { callback(status, nil, 0, nil) }
+        if notify { callback(request, status, nil, 0, nil) }
     }
 
     func start() {
@@ -91,7 +93,10 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         started = true
         if let slot { setFrame(slot) }
         let session = self.session
-        queue.async { session.startRunning() }
+        queue.async {
+            session.startRunning()
+            if !session.isRunning { DispatchQueue.main.async { self.finish(3) } }
+        }
     }
 
     func setFrame(_ rect: CGRect) {
@@ -117,26 +122,41 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         shutter.alpha = 0.5
         let settings = AVCapturePhotoSettings()
         let output = self.output
-        queue.async { output.capturePhoto(with: settings, delegate: self) }
+        queue.async {
+            guard self.session.isRunning, output.connection(with: .video)?.isActive == true else {
+                DispatchQueue.main.async { self.finish(3) }
+                return
+            }
+            output.capturePhoto(with: settings, delegate: self)
+        }
     }
 
     @objc private func cancel() { finish(2) }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        let image = error == nil ? photo.fileDataRepresentation().flatMap { UIImage(data: $0) } : nil
-        let data = image.flatMap { encodePhoto($0) }
+        let data = error == nil ? photo.fileDataRepresentation().flatMap(encodePhoto) : nil
         DispatchQueue.main.async {
             guard !self.finished else { return }
             if let data {
                 data.withUnsafeBytes { raw in
                     "image/jpeg".withCString { type in
-                        self.callback(0, raw.bindMemory(to: UInt8.self).baseAddress, data.count, type)
+                        self.callback(self.request, 0, raw.bindMemory(to: UInt8.self).baseAddress, data.count, type)
                     }
                 }
-                self.finish(1)
             } else {
-                self.finish(3)
+                self.callback(self.request, 6, nil, 0, nil)
             }
+            self.finish(1)
+        }
+    }
+
+    // An interrupted capture may never deliver didFinishProcessingPhoto.
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        guard error != nil else { return }
+        DispatchQueue.main.async {
+            guard !self.finished else { return }
+            self.callback(self.request, 6, nil, 0, nil)
+            self.finish(1)
         }
     }
 
@@ -149,12 +169,12 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
 /// Starts the inline camera. Returns 0 when nothing could be started, in which
 /// case the callback is never called. Otherwise the callback reports one image
 /// then status 1, or status 2 (closed) or 3 (unavailable). Call on the main thread.
-@_cdecl("jcode_camera_open")
-public func jcode_camera_open(_ callback: MediaCallback?) -> Int32 {
+@_cdecl("jcode_camera_open_v2")
+public func jcode_camera_open_v2(_ request: UInt64, _ callback: MediaCallback?) -> Int32 {
     guard let callback, InlineCamera.current == nil,
           UIImagePickerController.isSourceTypeAvailable(.camera)
     else { return 0 }
-    let camera = InlineCamera(callback)
+    let camera = InlineCamera(request, callback)
     InlineCamera.current = camera
     switch AVCaptureDevice.authorizationStatus(for: .video) {
     case .denied, .restricted:

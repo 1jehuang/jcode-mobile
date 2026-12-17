@@ -17,7 +17,9 @@ import ObjectiveC.runtime
 /// status 2: the user cancelled.
 /// status 3: unavailable (no camera, permission denied, nothing readable).
 /// status 4/5: one video was too large / unreadable. Not terminal.
-public typealias MediaCallback = @convention(c) (Int32, UnsafePointer<UInt8>?, Int, UnsafePointer<CChar>?) -> Void
+/// status 6: one photo could not be prepared. Not terminal.
+/// The first argument is the originating Rust request, never a current tab.
+public typealias MediaCallback = @convention(c) (UInt64, Int32, UnsafePointer<UInt8>?, Int, UnsafePointer<CChar>?) -> Void
 
 /// Longest side sent to the model. Larger photos are scaled down first: a
 /// 48 MP capture would otherwise be tens of megabytes of base64. 1440px keeps
@@ -30,7 +32,7 @@ private let maxVideoBytes = 16 * 1024 * 1024
 
 private enum PickedMedia {
     case file(Data, String)
-    case tooLarge, invalidVideo, unavailable
+    case tooLarge, invalidVideo, invalidPhoto
 }
 
 /// Read only while the item provider's temporary URL or Files grant is valid.
@@ -67,15 +69,15 @@ private func topController() -> UIViewController? {
 /// within `maxPhotoBytes`. Reuses the downscaled image on each pass instead of
 /// re-rasterizing the full-resolution capture.
 private func encode(_ image: UIImage) -> Data? {
-    let size = image.size
-    guard size.width > 0, size.height > 0 else { return nil }
+    let size = image.size.applying(CGAffineTransform(scaleX: image.scale, y: image.scale))
+    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
     let format = UIGraphicsImageRendererFormat.default()
     format.scale = 1
     format.opaque = true
     var current = image
     var side = min(maxSide, max(size.width, size.height))
     for _ in 0..<5 {
-        let curSize = current.size
+        let curSize = current.size.applying(CGAffineTransform(scaleX: current.scale, y: current.scale))
         let scale = min(1, side / max(curSize.width, curSize.height))
         let target = CGSize(width: max(1, (curSize.width * scale).rounded()), height: max(1, (curSize.height * scale).rounded()))
         let drawn = UIGraphicsImageRenderer(size: target, format: format).image { ctx in
@@ -102,6 +104,7 @@ private func encode(_ image: UIImage) -> Data? {
 // Customize its UITextInput menu rather than adding competing recognizers or
 // replacing the keyboard responder. Only the composer opts into this policy.
 private var composerMenuEnabled = false
+private var composerMenuRevision: UInt64 = 0
 private var composerEditCallback: ComposerEditCallback?
 private var composerMenuInstalled = false
 public typealias ComposerEditCallback = @convention(c) (Int32) -> Void
@@ -135,9 +138,14 @@ private func installComposerMenu() {
     let menuSelector = NSSelectorFromString("editMenuForTextRange:suggestedActions:")
     let menuBlock: @convention(block) (AnyObject, AnyObject, NSArray) -> UIMenu? = { _, _, _ in
         guard composerMenuEnabled else { return nil }
+        let revision = composerMenuRevision
+        let send: (Int32) -> Void = { action in
+            guard composerMenuEnabled, revision == composerMenuRevision else { return }
+            composerEditCallback?(action)
+        }
         return UIMenu(children: [
-            UIAction(title: "Paste") { _ in composerEditCallback?(0) },
-            UIAction(title: "Select All") { _ in composerEditCallback?(1) },
+            UIAction(title: "Paste") { _ in send(0) },
+            UIAction(title: "Select All") { _ in send(1) },
         ])
     }
     class_addMethod(cls, menuSelector, imp_implementationWithBlock(menuBlock), "@@:@@")
@@ -149,6 +157,7 @@ private func installComposerMenu() {
 @_cdecl("jcode_composer_menu")
 public func jcode_composer_menu(_ enabled: Int32, _ callback: ComposerEditCallback?) {
     installComposerMenu()
+    if enabled == 0 { composerMenuRevision &+= 1 }
     composerMenuEnabled = enabled != 0
     composerEditCallback = callback
 }
@@ -164,8 +173,12 @@ public func jcode_clipboard_read(_ context: UnsafeMutableRawPointer?, _ callback
     let board = UIPasteboard.general
     let data: Data
     let kind: Int32
-    if board.hasImages {
-        guard let image = board.image, let encoded = encode(image) else { return 0 }
+    let imageType = board.types.first { UTType($0)?.conforms(to: .image) == true }
+    if board.hasImages || imageType != nil {
+        // Prefer an encoded representation so ImageIO can downsample it before
+        // allocating pixels. A HEIC-only pasteboard need not vend a UIImage.
+        let raw = imageType.flatMap { board.data(forPasteboardType: $0) }
+        guard let encoded = raw.flatMap(encodePhoto) ?? board.image.flatMap(encode) else { return -1 }
         data = encoded
         kind = 0
     } else {
@@ -179,20 +192,27 @@ public func jcode_clipboard_read(_ context: UnsafeMutableRawPointer?, _ callback
     return 1
 }
 
-/// The same bounded JPEG encoding, for the inline camera (InlineCamera.swift).
-func encodePhoto(_ image: UIImage) -> Data? { encode(image) }
+/// The inline camera and clipboard can supply full-resolution HEIC or JPEG.
+func encodePhoto(_ data: Data) -> Data? {
+    encode(source: CGImageSourceCreateWithData(data as CFData, nil))
+}
 
 /// Hardware-subsampled decode from a photo-library file URL via ImageIO.
 /// Avoids decoding a full 12-48 MP HEIC/JPEG bitmap into RAM.
 private func encode(fileURL: URL) -> Data? {
-    guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+    encode(source: CGImageSourceCreateWithURL(fileURL as CFURL, nil))
+}
+
+private func encode(source: CGImageSource?) -> Data? {
+    guard let source, CGImageSourceGetCount(source) > 0 else { return nil }
     let opts: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceShouldCacheImmediately: true,
         kCGImageSourceThumbnailMaxPixelSize: Int(maxSide),
     ]
-    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else {
+    let index = CGImageSourceGetPrimaryImageIndex(source)
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, index, opts as CFDictionary) else {
         return nil
     }
     return encode(UIImage(cgImage: cgImage, scale: 1, orientation: .up))
@@ -202,10 +222,31 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
     PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate
 {
     static var current: MediaSession?
+    let request: UInt64
     private let callback: MediaCallback
     private var finished = false
+    private var processing = false
+    private var progress: Progress?
+    private weak var controller: UIViewController?
 
-    init(_ callback: @escaping MediaCallback) { self.callback = callback }
+    init(_ request: UInt64, _ callback: @escaping MediaCallback) {
+        self.request = request
+        self.callback = callback
+    }
+
+    func show(_ picker: UIViewController, on top: UIViewController) {
+        guard !finished, !top.isBeingDismissed, !top.isBeingPresented,
+              top.viewIfLoaded?.window != nil else { finish(3); return }
+        controller = picker
+        top.present(picker, animated: true)
+        guard picker.presentingViewController != nil else { finish(3); return }
+        picker.presentationController?.delegate = self
+    }
+
+    func cancel() {
+        finish(2)
+        controller?.dismiss(animated: true)
+    }
 
     private func deliver(_ item: PickedMedia) {
         guard !finished else { return }
@@ -213,12 +254,12 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         case let .file(data, mime):
             data.withUnsafeBytes { raw in
                 mime.withCString { type in
-                    callback(0, raw.bindMemory(to: UInt8.self).baseAddress, data.count, type)
+                    callback(request, 0, raw.bindMemory(to: UInt8.self).baseAddress, data.count, type)
                 }
             }
-        case .tooLarge: callback(4, nil, 0, nil)
-        case .invalidVideo: callback(5, nil, 0, nil)
-        case .unavailable: break
+        case .tooLarge: callback(request, 4, nil, 0, nil)
+        case .invalidVideo: callback(request, 5, nil, 0, nil)
+        case .invalidPhoto: callback(request, 6, nil, 0, nil)
         }
     }
 
@@ -226,19 +267,25 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
     func finish(_ status: Int32) {
         guard !finished else { return }
         finished = true
-        callback(status, nil, 0, nil)
+        if status == 2 { progress?.cancel() }
+        progress = nil
         if MediaSession.current === self { MediaSession.current = nil }
+        callback(request, status, nil, 0, nil)
     }
 
     // Camera.
     func imagePickerController(_ picker: UIImagePickerController,
                                didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        guard !finished, !processing else { return }
+        processing = true
+        let url = info[.imageURL] as? URL
         let image = info[.originalImage] as? UIImage
         picker.dismiss(animated: true)
         DispatchQueue.global(qos: .userInitiated).async {
-            let data = image.flatMap(encode)
+            let data = url.flatMap(encode(fileURL:)) ?? image.flatMap(encode)
             DispatchQueue.main.async {
-                if let data { self.deliver(.file(data, "image/jpeg")); self.finish(1) } else { self.finish(3) }
+                self.deliver(data.map { .file($0, "image/jpeg") } ?? .invalidPhoto)
+                self.finish(1)
             }
         }
     }
@@ -250,40 +297,55 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
 
     // Photo library.
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        guard !finished, !processing else { return }
+        processing = true
         picker.dismiss(animated: true)
         guard !results.isEmpty else { finish(2); return }
         load(results[...])
     }
 
     // Preserve selection order and hold at most one additional video in Swift.
-    private func load(_ results: ArraySlice<PHPickerResult>, failed: Bool = false) {
+    private func load(_ results: ArraySlice<PHPickerResult>) {
         guard !finished else { return }
-        guard let provider = results.first?.itemProvider else { finish(failed ? 3 : 1); return }
+        guard let provider = results.first?.itemProvider else { finish(1); return }
         let next: (PickedMedia) -> Void = { item in
             DispatchQueue.main.async {
                 self.deliver(item)
-                if case .unavailable = item { self.load(results.dropFirst(), failed: true) }
-                else { self.load(results.dropFirst(), failed: failed) }
+                self.load(results.dropFirst())
             }
         }
-        // A movie provider may also offer an image preview. Never send that frame.
-        if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-            provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+        // A movie provider may also offer a preview. Only Live Photos should
+        // use the still representation when both image and movie are present.
+        if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier),
+           !provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
+            progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
                 next(readVideo(url))
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
-                next(url.flatMap(encode(fileURL:)).map { .file($0, "image/jpeg") } ?? .unavailable)
+            progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+                if let data = url.flatMap(encode(fileURL:)) {
+                    next(.file(data, "image/jpeg"))
+                } else {
+                    // Some HEIC/iCloud providers advertise a file but only
+                    // deliver a readable photo via the UIImage representation.
+                    DispatchQueue.main.async { self.loadObject(provider, next) }
+                }
             }
-        } else if provider.canLoadObject(ofClass: UIImage.self) {
-            provider.loadObject(ofClass: UIImage.self) { object, _ in
-                next((object as? UIImage).flatMap(encode).map { .file($0, "image/jpeg") } ?? .unavailable)
-            }
-        } else { next(.unavailable) }
+        } else { loadObject(provider, next) }
+    }
+
+    private func loadObject(_ provider: NSItemProvider, _ next: @escaping (PickedMedia) -> Void) {
+        guard !finished else { return }
+        guard provider.canLoadObject(ofClass: UIImage.self) else { next(.invalidPhoto); return }
+        progress = provider.loadObject(ofClass: UIImage.self) { object, _ in
+            next((object as? UIImage).flatMap(encode).map { .file($0, "image/jpeg") } ?? .invalidPhoto)
+        }
     }
 
     // Files also exposes clips (notably WebM) that Photos cannot import.
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard !finished, !processing else { return }
+        processing = true
         guard let url = urls.first else { finish(2); return }
         DispatchQueue.global(qos: .userInitiated).async {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -303,11 +365,12 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
 
     // Swipe-to-dismiss on either sheet.
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        finish(2)
+        if !processing { finish(2) }
     }
 }
 
 private func present(_ source: Int32, _ limit: Int, _ session: MediaSession) {
+    guard MediaSession.current === session else { return }
     guard let top = topController() else { session.finish(3); return }
     if source == 0 {
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else { session.finish(3); return }
@@ -315,16 +378,14 @@ private func present(_ source: Int32, _ limit: Int, _ session: MediaSession) {
         picker.sourceType = .camera
         picker.mediaTypes = ["public.image"]
         picker.delegate = session
-        top.present(picker, animated: true)
-        picker.presentationController?.delegate = session
+        session.show(picker, on: top)
     } else if source == 2 {
         var types: [UTType] = [.mpeg4Movie, .quickTimeMovie]
         if let webm = UTType(filenameExtension: "webm") { types.append(webm) }
         if let m4v = UTType(filenameExtension: "m4v") { types.append(m4v) }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types)
         picker.delegate = session
-        top.present(picker, animated: true)
-        picker.presentationController?.delegate = session
+        session.show(picker, on: top)
     } else {
         var config = PHPickerConfiguration()
         config.filter = .any(of: [.images, .videos])
@@ -333,8 +394,7 @@ private func present(_ source: Int32, _ limit: Int, _ session: MediaSession) {
         config.selectionLimit = max(1, limit)
         let picker = PHPickerViewController(configuration: config)
         picker.delegate = session
-        top.present(picker, animated: true)
-        picker.presentationController?.delegate = session
+        session.show(picker, on: top)
     }
 }
 #endif
@@ -353,10 +413,10 @@ public func jcode_media_camera_available() -> Int32 {
 /// Presents the camera (0), Photos (1, up to `limit` items), or a video file
 /// picker (2). Returns 0 when nothing could be presented, in which case
 /// the callback is never called. Call on the main thread.
-@_cdecl("jcode_media_pick")
-public func jcode_media_pick(_ source: Int32, _ limit: Int32, _ callback: MediaCallback?) -> Int32 {
+@_cdecl("jcode_media_pick_v2")
+public func jcode_media_pick_v2(_ request: UInt64, _ source: Int32, _ limit: Int32, _ callback: MediaCallback?) -> Int32 {
     guard let callback, MediaSession.current == nil else { return 0 }
-    let session = MediaSession(callback)
+    let session = MediaSession(request, callback)
     MediaSession.current = session
     if source == 0 {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -375,5 +435,11 @@ public func jcode_media_pick(_ source: Int32, _ limit: Int32, _ callback: MediaC
         present(source, Int(limit), session)
     }
     return 1
+}
+
+@_cdecl("jcode_media_cancel")
+public func jcode_media_cancel(_ request: UInt64) {
+    guard let session = MediaSession.current, session.request == request else { return }
+    session.cancel()
 }
 #endif
