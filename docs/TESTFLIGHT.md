@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797497513, synced history and one-line composer, December 17, 2026 (UTC)
+
+- **Internal only.** At 09:08:22 UTC, Apple reported upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for build `61e66122-5da6-46af-84fe-f6bfb87ca8ad`. Verified one internal group, zero external groups and external `READY_FOR_BETA_SUBMISSION`. No external review or App Store submission.
+- Signed mobile source `2f7ce3efcde51a39eda29062a78ae8dfe0ae3c11` integrates the fix with build 1797497144's notification, ordered outbox and voice draft safeguards. Jcode dependency `75d908a395163ac5bf4ac50d1fc88eb37b79c7ba`. IPA SHA-256 `3ac33ac4d647865a3eae063e0fd99f03fb49d53e1c25d8dffed555b5408a42e9`. Verified four signatures, resource seals and three distribution profiles. Private receipts: `~/.appstoreconnect/builds/1797497513/`.
+- A successful history read no longer marks the computer offline when the session is not accepting commands. The single line under the editor keeps **Sends to Cloud** visible while typing when that is the verified destination. Voice results on saved history stay in the draft.
+- Hosted app and core suites: 873 passed, 0 failed, 21 ignored, 0 filtered. Loopback HTTP tests checked saved history, a 503 error, draft retention and live recovery. Native Linux previews covered light and dark themes, 320 to 430 pt widths, keyboard visibility, large text and Git status. No physical iPhone testing.
+
 ## Build 1797497144, session-first Apple notifications, December 17, 2026 (UTC)
 
 - **Internal only.** At 08:53:24 UTC, Apple reported upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for build `00313c9f-b37f-4f99-b178-34cc3ad38389`. Verified one internal group, zero external groups and external `READY_FOR_BETA_SUBMISSION`. No external review, App Store submission or announcement.
