@@ -1,7 +1,7 @@
 # Push notifications contract (jcode mobile)
 
 Shared by: jcode-mobile (iOS app), jcode server (`~/jcode`), and the
-subscription API Worker (`~/solosystems-managed-cloud/workers/api`).
+subscription API Worker (`~/solosystems-backend/workers/api`).
 
 ## Flow
 
@@ -50,78 +50,65 @@ Machine-scoped keys (cloud machines) are rejected.
 ### POST /v1/push/send
 ```json
 {
-  "kind": "turn_done" | "turn_error" | "needs_input" | "wake",
+  "kind": "turn_done",
   "session_id": "session_...",
-  "session_title": "XPS 14 · jcode-mobile · ✅ 4m 12s",
-  "session_name": "Fix login bug",
-  "body": "Short preview text",
+  "session_title": "Fix login · 4m 12s",
+  "session_name": "3/4 Can you fix the login bug?",
+  "body": "Fixed token refresh. All 12 tests pass.",
   "turn_id": 42,
   "origin": "XPS 14",
   "repo": "jcode-mobile",
   "duration_secs": 252
 }
 ```
-`session_title` is the headline shown on the first line. `session_name` is
-optional: when present it is shown on the second line in place of the fixed
-status word, and older servers that omit it keep the status word. `origin`,
-`repo` and `duration_secs` are optional structured copies of the labels
-described below, which the Worker ignores.
+`session_title`, `session_name` and `body` map to the Apple alert's title,
+subtitle and body. `session_name` is the existing wire name for the optional
+subtitle, not a second copy of the session title. When omitted, the Worker
+uses the kind label below. `origin`, `repo` and `duration_secs` remain optional
+metadata outside the alert. Neither the host nor the repo is a display prefix.
 
 Reply `200 {"sent":N,"devices":M}`. `devices:0` lets the server back off
 (cache "no devices" for 10 minutes). Allowed for host keys too (add to the
 machine-credential allowlist). Rate limit: 60 sends / account / minute.
 
-## Where, which repo, how long
+## Turn previews
 
-Each line has one job. The jcode server composes the headline and sends the
-session name separately:
+The daemon that runs the turn composes the preview. Updating the phone alone
+does not change remote alerts from an older daemon. No Worker migration is
+needed.
 
-- **Headline (title)**: origin, repo, status marker, run time, and session todo
-  progress when a turn finishes. The progress indicator stays compact for a
-  lock screen.
-  - **Origin** is `Cloud` on a managed Jcode Cloud machine, otherwise the
-    machine's name. The name is the hardware model without its SKU code
-    (`XPS 14 DA14260` reads `XPS 14`), falling back to the hostname, then
-    `Local`.
-  - **Repo** is the name of the git repository containing the session's
-    working directory, or the directory's own name outside a repository. The
-    home directory and `/` are left unlabeled.
-  - **Status** is `✅` plus the run time for a finished turn, `❌ Failed`,
-    `❓ Needs input` or `⏰ Update`, each followed by the run time when the
-    push ends a turn. A finished push with no run time reads `✅ Done`. Wakes
-    have no turn and carry no run time.
-  - **Todos** appear on finished-turn pushes, including finished responses
-    reclassified as needing input. Plans with up to eight non-cancelled items
-    show one bubble per item (`●` completed, `◐` active, `○` pending). Larger
-    plans use an eight-segment progress bar (`▰` complete, `▱` remaining). Both
-    include a completed/total count so large sessions remain distinguishable.
-    Empty or entirely cancelled plans add nothing. The indicator uses the
-    session's saved todo state, not just the current turn's changes. Error and
-    wake pushes remain unchanged.
-- **Second line (subtitle)**: the session name, on a line of its own.
-- **Body**: only the result, the failure or the question.
+- **Title**: the mobile session title, followed by ` · ` and the turn duration
+  when known. The daemon prefers a custom title, saved label, plan title,
+  generated title, then the session display name. It removes title emoji and
+  reserves space for elapsed time when shortening a long title.
+- **Subtitle**: completed/total non-cancelled session todos, then the latest
+  human prompt delivered in this turn. Omit the count for an empty or fully
+  cancelled plan. A delivered follow-up can replace the initial prompt. Queued
+  messages, tool results, reminders and automatic continuations cannot. If no
+  prompt text is available, use just the count, or omit the field if empty.
+- **Body**: a preview of the final reply, the question needing input, or the
+  error. A wake is not a turn: it uses the session title, `Update` and the
+  wake message, without an old duration, prompt or plan.
 
 ```text
-XPS 14 · jcode-mobile · ●●●○ 3/4 · ✅ 4m 12s
-Label push notifications
-Notifications now say where the session ran.
+Fix login · 4m 12s
+3/4 Can you fix the login bug?
+Fixed token refresh. All 12 tests pass.
 
-Cloud · api · ❓ Needs input · 38s
-Fix login bug
+Session 7 · 38s
+Check the tests again
 Should I deploy it now?
 ```
 
-Labels are capped at 24 characters each, the headline and session name at 120
-and the body at 180.
+Title and subtitle have separate 120-character budgets. The body is capped at
+180 characters. The subtitle may expose prompt text in lock-screen previews.
+The daemon excludes this field from its push attempt log.
 
 A provider failover prompt is reworded for the body (`Anthropic (a) is
 unavailable. Open the session to continue on Anthropic (b).`). An error
 identical to the last one pushed for the same session is not pushed again for
 10 minutes, unless another notification for that session arrives in between.
 The skip is recorded in `~/.jcode/logs/mobile-push.jsonl`.
-
-Local fallback previews posted by the app itself are not labeled this way:
-the app only connects to cloud sessions and does not time turns.
 
 ## Opening a notification
 
@@ -173,7 +160,7 @@ Kind mapping:
 | wake        | "Update"          | JCODE_TURN  | active         | 0.5       |
 
 The body supplies the result, failure, or question. The Worker removes
-repeated leading titles, session names, app names, and status labels from the body
+repeated leading titles, subtitles, app names, and status labels from the body
 before applying its length limit. It does not remove matching words inside
 substantive prose. Empty or status-only bodies receive a kind-specific prompt
 to review the result, inspect/retry the failure, respond, or see the update.
@@ -205,10 +192,15 @@ The app suppresses banners in the foreground only for the session on screen.
 ## Local fallback previews
 
 When APNs is not live, the app can post a local banner while its connection
-remains alive in the background. The preview uses the latest nonempty assistant
-response after the current user message, never a previous turn's result. Queued
-follow-ups do not hide the current result. A turn with no text response says
-"Finished without a text response" instead of recycling stale text.
+remains alive in the background. On iOS it uses the same header formatter and
+native subtitle field. It only reports a duration if it observed the send,
+never timing from a reconnect. It uses the todo snapshot when available and
+otherwise reconstructs progress from the transcript.
+
+The preview uses the latest nonempty assistant response after the current
+user message, never a previous turn's result. Queued follow-ups do not hide
+the current result. A turn with no text response says "Finished without a text
+response" instead of recycling stale text.
 
 Local previews collapse whitespace, strip heading/list/code-emphasis layout,
 and include identical lines only once. They are capped at 180 Unicode characters
@@ -221,6 +213,12 @@ are coalesced, but an identical result from a later turn remains deliverable.
 Without them `/v1/push/send` returns `503 push_not_configured`.
 
 ## Release validation
+
+December 17, 2026: a private daemon and iOS protocol client exercised a
+completion and a question with synthetic prompts. Both requests passed through
+the API Worker's push handler with a test registration and intercepted APNs
+transport. The alerts, category, grouping, collapse ID and badges matched.
+This checks the payload, not delivery to a phone.
 
 Validated on November 6, 2026:
 
@@ -240,7 +238,7 @@ contains a broader managed-cloud branch, so a production rollout must review
 the whole release rather than blindly deploy a notification-only change.
 No production deployment or live test push was performed.
 
-After an approved API rollout and installation of the updated mobile build,
+With the updated daemon and mobile build installed,
 use an owner's test account and paired iPhone to check:
 
 1. Background/lock the phone and trigger completion, error, input-needed, and
