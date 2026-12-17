@@ -4,8 +4,10 @@
 use super::*;
 use crate::app::{Screen, a11y::A11yExt as _};
 use crate::theme::Theme;
+use futures::StreamExt as _;
 use gpui::{AnyElement, div, prelude::*, px};
 use jcode_mobile_core::{
+    Account,
     mobile_sync::TranscriptWindow,
     session::{SyncedPages, SyncedSnapshot},
     timing,
@@ -23,7 +25,9 @@ pub(super) struct History {
     retry: bool,
     opened: Option<Instant>,
     render_started: Option<Instant>,
-    loaded: bool,
+    // A parked metadata poll does not validate the transcript.
+    validated: Option<Instant>,
+    uploaded_at_ms: Option<i64>,
 }
 
 impl History {
@@ -56,7 +60,7 @@ impl History {
     }
 
     pub(super) fn begin_open(&mut self) {
-        if !self.loaded {
+        if self.validated.is_none() {
             self.opened = Some(Instant::now());
         }
         self.render_started = None;
@@ -67,6 +71,7 @@ pub(super) struct Tail {
     pub(super) session: SyncedSession,
     revision: Option<String>,
     snapshot: Option<SyncedSnapshot>,
+    preview_only: bool,
 }
 
 impl Tail {
@@ -75,6 +80,7 @@ impl Tail {
             session,
             revision: None,
             snapshot: None,
+            preview_only: false,
         }
     }
 }
@@ -87,17 +93,131 @@ impl From<TranscriptWindow> for Tail {
             snapshot: window
                 .messages
                 .map(|rows| SyncedPages::default().prepend(rows, window.older)),
+            preview_only: false,
         }
     }
 }
 
+struct MapRead {
+    tab: u64,
+    id: String,
+    poll: u64,
+    validated: Option<Instant>,
+}
+
+impl MapRead {
+    // Recheck before starting a queued GET and after it completes. A focus
+    // followed by another park changes the poll generation, not the tab id.
+    fn current(&self, app: &MobileApp, account: &Account, generation: u64) -> bool {
+        app.map.open()
+            && app.screen == Screen::Chat
+            && !app.offline
+            && app.active_tab != self.tab
+            && app.local_chat_current(self.tab, account, generation)
+            && app.synced.chats.get(&self.tab).is_some_and(|chat| {
+                chat.session.session_id == self.id
+                    && chat.session.can_transfer()
+                    && chat.poll_generation == self.poll
+                    && chat.history.validated == self.validated
+            })
+    }
+
+    async fn load(
+        self,
+        this: &gpui::WeakEntity<MobileApp>,
+        mut cx: gpui::AsyncApp,
+        account: &Account,
+        generation: u64,
+    ) {
+        let current = |app: &MobileApp| self.current(app, account, generation);
+        let Ok(Some(revision)) = this.read_with(&cx, |app, _| {
+            current(app).then(|| app.synced.chats[&self.tab].history.revision.clone())
+        }) else {
+            return;
+        };
+        let (owner, id) = (account.clone(), self.id.clone());
+        let result = cx
+            .background_spawn(async move {
+                mobile_sync::transcript_window(&owner, &id, None, revision.as_deref())
+                    .map(Tail::from)
+            })
+            .await;
+        let Ok(mut tail) = result else { return };
+        tail.preview_only = true;
+        let _ = this.update(&mut cx, |app, cx| {
+            if current(app)
+                && tail.session.can_transfer()
+                && app.apply_local_tail(self.tab, Ok(tail), None)
+            {
+                cx.notify();
+            }
+        });
+    }
+}
+
 impl MobileApp {
+    pub(in crate::app) fn has_local_history(&self, tab: u64) -> bool {
+        self.synced
+            .chats
+            .get(&tab)
+            .is_some_and(|c| c.history.validated.is_some())
+    }
+
+    pub(in crate::app) fn load_map_histories(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<()>> {
+        if self.offline || !self.map.open() || self.screen != Screen::Chat {
+            return None;
+        }
+        let account = self.account.clone()?;
+        let generation = self.auth_generation;
+        let mut reads = Vec::new();
+        for p in &self.parked {
+            let Some(chat) = self.synced.chats.get(&p.id) else {
+                continue;
+            };
+            let h = &chat.history;
+            let id = &chat.session.session_id;
+            if p.connection.is_some() || (h.validated.is_none() && !p.session.transcript.is_empty())
+            {
+                continue;
+            }
+            if h.validated
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+                && !self
+                    .synced
+                    .sessions
+                    .iter()
+                    .any(|row| row.session_id == *id && row.updated_at_ms > h.uploaded_at_ms)
+            {
+                continue;
+            }
+            let read = MapRead {
+                tab: p.id,
+                id: id.clone(),
+                poll: chat.poll_generation,
+                validated: h.validated,
+            };
+            if read.current(self, &account, generation) {
+                reads.push(read);
+            }
+        }
+        if reads.is_empty() {
+            return None;
+        }
+        Some(cx.spawn(async move |this, cx| {
+            futures::stream::iter(reads)
+                .for_each_concurrent(3, |read| read.load(&this, cx.clone(), &account, generation))
+                .await;
+        }))
+    }
+
     pub(in crate::app) fn opening_local_history(&self) -> bool {
         !self.offline
-            && self.synced.chats.get(&self.active_tab).is_some_and(|chat| {
-                !chat.history.loaded
-                    && matches!(self.session.phase, ConnectionPhase::Provisioning { .. })
-            })
+            && self.is_local_chat()
+            && !self.has_local_history(self.active_tab)
+            && matches!(self.session.phase, ConnectionPhase::Provisioning { .. })
     }
 
     pub(in crate::app) fn note_local_history_render(&mut self) {
@@ -275,12 +395,16 @@ impl MobileApp {
             Ok(tail) => tail,
         };
         let h = &mut chat.history;
+        if tail.preview_only && tail.session.updated_at_ms < h.uploaded_at_ms {
+            return false;
+        }
         let mut changed = false;
+        let window = tail.snapshot.is_some() || tail.revision.is_some();
         if let Some(snapshot) = tail.snapshot {
             h.revision = tail.revision;
             // Refresh in-place tool results and prose when the visible start
             // is stable. Delay a moving page edge until jump-to-latest.
-            if h.loaded
+            if h.validated.is_some()
                 && !follow
                 && !state.transcript.is_empty()
                 && (h.reading_earlier
@@ -297,7 +421,6 @@ impl MobileApp {
                 h.loading_before = None;
                 changed = true;
             }
-            h.loaded = true;
             if let Some(started) = h
                 .opened
                 .take()
@@ -308,6 +431,14 @@ impl MobileApp {
                     h.render_started = Some(started);
                 }
             }
+        }
+        if window {
+            h.validated = Some(Instant::now());
+            h.uploaded_at_ms = tail.session.updated_at_ms;
+        }
+        if tail.preview_only {
+            // Only a normal poll owns connection, delivery and keepalive state.
+            return changed;
         }
         // Conditional transcript hits can still change the pinned board. An
         // explicit empty snapshot clears it even if an old tool call remains.
@@ -348,3 +479,7 @@ impl MobileApp {
 #[cfg(test)]
 #[path = "synced_history_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "synced_map_history_tests.rs"]
+mod map_tests;
