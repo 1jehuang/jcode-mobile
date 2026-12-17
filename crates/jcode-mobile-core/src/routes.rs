@@ -20,6 +20,10 @@ pub fn route_spec(route: &ModelRouteInfo) -> String {
     }
     let lower = method.to_ascii_lowercase();
     match lower.as_str() {
+        // The relay treats a bare model as “keep this credential”. A hosted
+        // default is a provider selection, not a request for OAuth or an API key.
+        "serverless:anthropic" => format!("anthropic:{model}"),
+        "serverless:openai" => format!("openai:{model}"),
         "claude" | "anthropic" | "claude-oauth" | "anthropic-oauth" => format!("claude-oauth:{model}"),
         "claude-api" | "anthropic-api" | "anthropic-api-key" | "claude-api-key" | "anthropic-key"
         | "claude-key" | "api-key" => format!("claude-api:{model}"),
@@ -62,7 +66,9 @@ pub fn route_spec(route: &ModelRouteInfo) -> String {
 /// Short label for the auth method, shown next to the provider.
 pub fn method_label(route: &ModelRouteInfo) -> &'static str {
     let m = route.api_method.to_ascii_lowercase();
-    if m.contains("oauth") || m == "claude" || m == "openai" {
+    if matches!(m.as_str(), "serverless:anthropic" | "serverless:openai") {
+        "Cloud default"
+    } else if m.contains("oauth") || m == "claude" || m == "openai" {
         "subscription"
     } else if m.contains("api") || m.contains("key") {
         "API key"
@@ -90,6 +96,9 @@ mod tests {
 
     #[test]
     fn specs_match_provider_core() {
+        assert_eq!(route_spec(&r("claude-opus-5-5", "Claude", "serverless:anthropic")), "anthropic:claude-opus-5-5");
+        assert_eq!(route_spec(&r("gpt-6", "OpenAI", "serverless:openai")), "openai:gpt-6");
+        assert_eq!(method_label(&r("gpt-6", "OpenAI", "serverless:openai")), "Cloud default");
         assert_eq!(route_spec(&r("claude-opus-5-5", "Anthropic", "claude-oauth")), "claude-oauth:claude-opus-5-5");
         assert_eq!(route_spec(&r("claude-opus-5-5", "Anthropic", "api-key")), "claude-api:claude-opus-5-5");
         assert_eq!(route_spec(&r("gpt-6", "OpenAI", "openai-oauth")), "openai-oauth:gpt-6");
