@@ -389,18 +389,9 @@ impl MobileApp {
 
     /// New tab in the workspace selected by the directory picker.
     pub(super) fn new_tab_on_workspace(&mut self, dir: Option<String>, workspace: super::Workspace, cx: &mut Context<Self>) {
-        if self.account.is_none() {
+        if !self.insert_empty_tab_after(self.active_tab, cx) {
             return;
         }
-        // This path allocates directly, rather than calling new_tab.
-        crate::haptics::play(crate::haptics::Haptic::Light);
-        let id = self.next_tab;
-        self.next_tab += 1;
-        let at = self.tab_order.iter().position(|t| *t == self.active_tab).map_or(self.tab_order.len(), |i| i + 1);
-        self.tab_order.insert(at, id);
-        self.park_active(cx);
-        self.active_tab = id;
-        self.session = Default::default();
         self.session.working_dir = dir.clone();
         self.open_cloud_connection(None, dir, None, false, workspace, cx);
         self.screen = Screen::Chat;

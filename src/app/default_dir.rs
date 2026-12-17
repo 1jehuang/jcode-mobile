@@ -15,7 +15,7 @@ impl MobileApp {
         if explicit.is_some() {
             return explicit;
         }
-        if resume.is_some() || fork_from.is_some() {
+        if resume.is_some() || fork_from.is_some() || self.session.requested_home {
             return None;
         }
         self.prefs.default_dir.clone()

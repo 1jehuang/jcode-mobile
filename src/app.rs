@@ -112,6 +112,21 @@ enum Screen {
     Settings,
 }
 
+#[derive(Clone, Copy)]
+enum SessionShortcut {
+    Repo,
+    Home,
+}
+
+impl SessionShortcut {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Repo => "New session in this repo",
+            Self::Home => "New session in home",
+        }
+    }
+}
+
 enum SignInOutcome {
     Sent(String),
     Authenticated(Account),
@@ -1105,7 +1120,8 @@ impl MobileApp {
         let resume = self.session.session_id.clone();
         let workspace = self.directory_workspace();
         let directory = if resume.is_none() { self.session.working_dir.clone() } else { None };
-        let restore = resume.is_none() && directory.is_none() && workspace == Workspace::Persistent;
+        let restore = resume.is_none() && directory.is_none() && !self.session.requested_home
+            && workspace == Workspace::Persistent;
         self.open_cloud_connection(resume, directory, None, restore, workspace, cx);
         cx.notify();
     }
@@ -1118,25 +1134,31 @@ impl MobileApp {
     }
 
     fn new_cloud_tab(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
-        if self.account.is_none() {
+        if !self.insert_empty_tab_after(self.active_tab, cx) {
             return;
         }
+        self.open_cloud_connection(None, None, None, workspace == Workspace::Persistent, workspace, cx);
+        cx.notify();
+    }
+
+    /// Insert beside the source without waking a parked session just to use
+    /// its location. `park_active` preserves that tab's draft and attachments.
+    fn insert_empty_tab_after(&mut self, source: u64, cx: &mut Context<Self>) -> bool {
+        if self.account.is_none() {
+            return false;
+        }
+        let Some(at) = self.tab_order.iter().position(|&tab| tab == source) else {
+            return false;
+        };
         haptics::play(Haptic::Light);
         let id = self.next_tab;
         self.next_tab += 1;
-        let at = self
-            .tab_order
-            .iter()
-            .position(|t| *t == self.active_tab)
-            .map_or(self.tab_order.len(), |i| i + 1);
-        self.tab_order.insert(at, id);
-        // New sessions join the strip of the session they were opened from.
-        self.map.set_row(id, self.map.row(self.active_tab));
+        self.tab_order.insert(at + 1, id);
+        self.map.set_row(id, self.map.row(source));
         self.park_active(cx);
         self.active_tab = id;
-        self.session = SessionState::default();
-        self.open_cloud_connection(None, None, None, workspace == Workspace::Persistent, workspace, cx);
-        cx.notify();
+        self.follow = true;
+        true
     }
 
     fn park_active(&mut self, cx: &mut Context<Self>) {
@@ -1257,6 +1279,35 @@ impl MobileApp {
         cx.notify();
     }
 
+    /// Resolve again at click time. Never interpret a computer-local directory
+    /// on a Cloud machine or fall through to Home for a missing repo path.
+    fn shortcut_target(&self, id: u64, shortcut: SessionShortcut) -> Option<(Workspace, Option<String>)> {
+        self.account.as_ref()?;
+        let source = self.tab_session(id)?;
+        if self.session_is_local_chat(source) {
+            return None;
+        }
+        let dir = match shortcut {
+            SessionShortcut::Repo => {
+                let path = source.repo_root.as_ref().or(source.working_dir.as_ref())?;
+                Some(jcode_mobile_core::prefs::normalize_dir(path)?)
+            }
+            SessionShortcut::Home => None,
+        };
+        Some((source.cloud_workspace(), dir))
+    }
+
+    fn start_from_tab(&mut self, id: u64, shortcut: SessionShortcut, cx: &mut Context<Self>) {
+        let Some((workspace, dir)) = self.shortcut_target(id, shortcut) else { return };
+        if !self.insert_empty_tab_after(id, cx) {
+            return;
+        }
+        self.session.requested_home = dir.is_none();
+        self.session.working_dir = dir.clone();
+        self.open_cloud_connection(None, dir, None, false, workspace, cx);
+        cx.notify();
+    }
+
     fn render_tab_menu(&self, id: u64, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let s = self.tab_session(id);
         let title = s
@@ -1270,6 +1321,9 @@ impl MobileApp {
             div()
                 .id(key)
                 .debug_selector(move || key.into())
+                .when(enabled, |d| d.a11y_button(text))
+                .flex_none()
+                .min_h(px(44.))
                 .px(px(12.))
                 .py(px(12.))
                 .rounded(px(10.))
@@ -1280,7 +1334,8 @@ impl MobileApp {
             this.tab_menu = None;
             cx.notify();
         };
-        let mut list = div().flex().flex_col().px(px(8.)).pt(px(6.));
+        let mut list = div().id(("tm-actions", id)).min_h_0().overflow_y_scroll()
+            .flex().flex_col().px(px(8.)).pt(px(6.));
         if id != self.active_tab {
             list = list.child(
                 row("tm-open", "Switch to tab", t.text, true).on_click(cx.listener(
@@ -1316,7 +1371,19 @@ impl MobileApp {
                 .when(can_fork, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| this.fork_tab(id, cx)))
                 }),
-            )
+            );
+        for (key, shortcut) in [("tm-new-repo", SessionShortcut::Repo), ("tm-new-home", SessionShortcut::Home)] {
+            let enabled = self.shortcut_target(id, shortcut).is_some();
+            list = list.child(row(key, shortcut.label(), t.text, enabled).when(enabled, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab_menu == Some(id) {
+                        close(this, cx);
+                        this.start_from_tab(id, shortcut, cx);
+                    }
+                }))
+            }));
+        }
+        list = list
             .child(
                 row("tm-others", "Close other tabs", t.text, many).when(many, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
@@ -1348,12 +1415,14 @@ impl MobileApp {
                     .id("tm-dismiss")
                     .debug_selector(|| "tm-dismiss".into())
                     .flex_1()
+                    .min_h(px(24.))
                     .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .min_h_0()
                     .bg(t.background)
                     .rounded_t(px(18.))
                     .ink_top(t.text_muted)

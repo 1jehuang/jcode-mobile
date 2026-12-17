@@ -1,8 +1,8 @@
 //! Offline overlay semantic inventory. Raw touch and clipboard use GPUI's test platform only.
 use super::*;
-use crate::app::{SafeArea, init};
+use crate::app::{SafeArea, init, lifecycle_coverage::fixture_account};
 use gpui::{PlatformInput, TestAppContext, TouchEvent, TouchId, VisualTestContext, point, size};
-use jcode_mobile_core::{Role, TranscriptEntry};
+use jcode_mobile_core::{Role, SessionImage, TranscriptEntry, Workspace};
 use std::time::Duration;
 
 const DRAFT: &str = "Preserve composer 👩🏽‍💻 e\u{301}";
@@ -75,6 +75,7 @@ fn tap(cx: &mut VisualTestContext, selector: &'static str) {
 fn open_menu(view: &Entity<MobileApp>, cx: &mut VisualTestContext, id: u64) {
     view.update(cx, |app, cx| {
         app.feel.menu = Some(MsgMenu {
+            tab: app.active_tab,
             entry: id,
             at: point(px(160.), px(240.)),
             closing: false,
@@ -94,10 +95,10 @@ fn settle_keyboard(view: &Entity<MobileApp>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn transcript_menu_has_only_selection_and_fork_actions(cx: &mut TestAppContext) {
+fn transcript_menu_has_selection_fork_and_fresh_session_actions(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     open_menu(&view, cx, 3);
-    for selector in ["msg-select", "msg-fork"] {
+    for selector in ["msg-select", "msg-fork", "msg-new-repo", "msg-new-home"] {
         assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
     }
     for selector in ["msg-copy", "msg-retry", "msg-share"] {
@@ -106,6 +107,130 @@ fn transcript_menu_has_only_selection_and_fork_actions(cx: &mut TestAppContext) 
     view.read_with(cx, |app, _| {
         assert_eq!(app.entry_text(3).as_deref(), Some(ANSWER));
         assert_eq!(app.entry_text(999), None);
+    });
+}
+
+#[gpui::test]
+fn message_shortcuts_start_fresh_and_preserve_the_source(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let photo = SessionImage::new("image/jpeg", vec![1, 2, 3]);
+    let source = view.update(cx, |app, cx| {
+        app.account = Some(fixture_account());
+        app.set_default_dir("/saved", cx);
+        app.session.session_id = Some("original".into());
+        app.session.working_dir = Some("/work/project/src".into());
+        app.session.repo_root = Some("/work/project".into());
+        app.attach.pending.push(photo.clone());
+        app.follow = false;
+        app.active_tab
+    });
+    for (selector, dir) in [("msg-new-repo", Some("/work/project")), ("msg-new-home", None)] {
+        open_menu(&view, cx, 3);
+        tap(cx, selector);
+        view.update(cx, |app, cx| {
+            assert!(app.feel.menu.as_ref().is_none_or(|m| m.closing));
+            assert_ne!(app.active_tab, source);
+            assert_eq!(app.tab_order[1], app.active_tab);
+            assert_eq!(app.session.cloud_workspace(), Workspace::Persistent);
+            assert_eq!(app.session.working_dir.as_deref(), dir);
+            assert_eq!(app.session.requested_home, dir.is_none());
+            assert!(app.session.session_id.is_none() && app.session.transcript.is_empty());
+            assert!(app.follow && app.attach.pending.is_empty());
+            assert_eq!(app.composer.read(cx).text(), "");
+            app.reconnect(cx);
+            let retry = app.new_session_dir(None, app.session.working_dir.clone(), None);
+            assert_eq!(retry.as_deref(), dir);
+            assert!(app.connection.is_none());
+            app.focus_tab(source, cx);
+            assert_eq!(app.session.session_id.as_deref(), Some("original"));
+            assert_eq!(app.session.transcript.len(), 4);
+            assert_eq!(app.composer.read(cx).text(), DRAFT);
+            assert_eq!(app.attach.pending, [photo.clone()]);
+            assert!(!app.follow);
+            assert_eq!(app.new_session_dir(None, None, None).as_deref(), Some("/saved"));
+        });
+    }
+}
+
+#[gpui::test]
+fn tab_shortcuts_use_the_held_workspace_not_the_active_tab(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    cx.simulate_resize(size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.account = Some(fixture_account());
+        app.session.session_id = Some("session_exec-source".into());
+        app.session.working_dir = Some("/held/repo/".into());
+        app.map.set_row(0, 1);
+        app.new_tab(cx);
+        app.map.set_row(1, 0);
+        app.session.session_id = Some("other".into());
+        app.session.working_dir = Some("/wrong".into());
+        app.composer.update(cx, |input, cx| input.set_text("Other draft", cx));
+    });
+    for (selector, dir) in [("tm-new-repo", Some("/held/repo")), ("tm-new-home", None)] {
+        view.update(cx, |app, cx| {
+            app.tab_menu = Some(0);
+            cx.notify();
+        });
+        draw(cx);
+        for key in ["tm-open", "tm-fork", "tm-new-repo", "tm-new-home", "tm-close"] {
+            let b = cx.debug_bounds(key).unwrap();
+            assert!(b.size.height >= px(44.) && b.top() >= px(0.) && b.bottom() <= px(568.), "{key}: {b:?}");
+        }
+        tap(cx, selector);
+        view.update(cx, |app, cx| {
+            assert!(app.tab_menu.is_none());
+            assert_eq!(app.tab_order[1], app.active_tab);
+            assert_eq!(app.map.row(app.active_tab), 1);
+            assert_eq!(app.session.cloud_workspace(), Workspace::Execution);
+            assert_eq!(app.session.working_dir.as_deref(), dir);
+            assert_eq!(app.session.requested_home, dir.is_none());
+            assert!(app.session.session_id.is_none() && app.session.transcript.is_empty());
+            assert_eq!(app.composer.read(cx).text(), "");
+            app.focus_tab(1, cx);
+            assert_eq!(app.composer.read(cx).text(), "Other draft");
+            assert_eq!(app.tab_session(0).unwrap().transcript.len(), 4);
+        });
+    }
+    view.update(cx, |app, cx| {
+        app.focus_tab(0, cx);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+    });
+}
+
+#[gpui::test]
+fn shortcuts_never_substitute_a_different_machine_or_missing_directory(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    open_menu(&view, cx, 3);
+    tap(cx, "msg-new-home");
+    view.update(cx, |app, _| {
+        assert_eq!(app.tab_order.len(), 1);
+        app.account = Some(fixture_account());
+        app.session.working_dir = Some("relative".into());
+    });
+    open_menu(&view, cx, 3);
+    tap(cx, "msg-new-repo");
+    view.update(cx, |app, cx| {
+        assert_eq!(app.tab_order.len(), 1);
+        assert!(!app.feel.menu.as_ref().unwrap().closing);
+        app.feel.menu = None;
+        let local = serde_json::from_value(serde_json::json!({
+            "session_id":"computer", "source":"local", "live":true, "host":"laptop"
+        })).unwrap();
+        app.open_local_chat(local, None, cx);
+        assert!(app.is_local_chat());
+        app.session.working_dir = Some("/not-on-cloud".into());
+        app.tab_menu = Some(app.active_tab);
+        cx.notify();
+    });
+    draw(cx);
+    tap(cx, "tm-new-repo");
+    tap(cx, "tm-new-home");
+    view.read_with(cx, |app, _| {
+        assert!(app.is_local_chat() && app.connection.is_none());
+        assert_eq!(app.tab_menu, Some(app.active_tab));
+        assert_eq!(app.tab_order.len(), 2);
     });
 }
 

@@ -684,9 +684,10 @@
         {
           "kind": "hit_tested",
           "tests": [
-            "src/app/navigation_coverage.rs::crowded_header_shows_and_switches_neighbor_tabs"
+            "src/app/navigation_coverage.rs::crowded_header_shows_and_switches_neighbor_tabs",
+            "src/app/niri_layout_tests.rs::crowded_header_keeps_workspace_captions_and_neighbors_visible"
           ],
-          "note": "At 320 points with nine tabs, a neighboring tab remains visible and tapping it switches sessions at either end of the strip."
+          "note": "At 320 and 390 points with eleven plain or workspace-captioned tabs, both the selection and a full neighbor remain tappable at the start, middle and end. Manual scroll survives redraw with both side controls fixed."
         },
         {
           "kind": "hit_tested",
@@ -867,6 +868,8 @@
         "debug_selector:literal:tm-dismiss": 1,
         "id:dynamic:key": 1,
         "id:literal:tm-dismiss": 1,
+        "id:tuple:literal:tm-actions": 1,
+        "row:dynamic:key": 1,
         "row:literal:tm-close": 1,
         "row:literal:tm-copy": 1,
         "row:literal:tm-fork": 1,
@@ -877,9 +880,11 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Rendered tab actions cover switch, close others, disabled fork and rename routes with local state. Row helper IDs describe control families, not every runtime tab instance. Actual overlapping metadata/header points, direct dismiss, synthetic clipboard copy, disabled last-close and active-close preserving another tab draft are also exercised.",
+          "note": "Tab actions cover switching, closing others, disabled fork, rename, and fresh repo/home launches beside the held tab on its own workspace, without waking it. Row helper IDs describe control families, not every runtime tab instance. Actual overlapping metadata/header points, direct dismiss, synthetic clipboard copy, disabled last-close and active-close preserving another tab draft are also exercised.",
           "tests": [
             "src/app/navigation_coverage.rs::tab_menu_switch_close_others_and_disabled_fork_hit_test",
+            "src/app/overlay_coverage.rs::tab_shortcuts_use_the_held_workspace_not_the_active_tab",
+            "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
             "src/app/overlay_coverage.rs::rename_save_cancel_empty_unicode_and_settled_keyboard_viewports",
             "src/app/modal_ownership_coverage.rs::tab_menu_owns_overlaps_and_local_actions"
           ]
@@ -892,7 +897,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 7
+        "on_click": 8
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_tab_menu",
@@ -1667,15 +1672,18 @@
         "debug_selector:literal:msg-menu-dismiss": 1,
         "id:dynamic:id": 1,
         "id:literal:msg-menu-dismiss": 1,
+        "row:dynamic:key": 1,
         "row:literal:msg-fork": 1,
         "row:literal:msg-select": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "The two-action hold menu opens read-only passage selection/copy, preserves draft/transcript, and keeps unavailable or stale fork actions inert.",
+          "note": "The hold menu opens passage selection, keeps unavailable or stale forks inert, and starts fresh repo/home tabs without copying history, attachments or drafts. Explicit Home bypasses the saved directory on retries.",
           "tests": [
-            "src/app/overlay_coverage.rs::transcript_menu_has_only_selection_and_fork_actions",
+            "src/app/overlay_coverage.rs::transcript_menu_has_selection_fork_and_fresh_session_actions",
+            "src/app/overlay_coverage.rs::message_shortcuts_start_fresh_and_preserve_the_source",
+            "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
             "src/app/overlay_coverage.rs::raw_message_hold_copy_and_cancel_preserve_transcript_and_draft",
             "src/app/overlay_coverage.rs::unavailable_fork_is_inert_and_eligibility_requires_cloud_session",
             "src/app/overlay_coverage.rs::stale_enabled_fork_handler_rechecks_eligibility_before_forking",
@@ -1690,7 +1698,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 3
+        "on_click": 4
       },
       "handler": false,
       "owner": "src/app/ios_feel.rs::impl:MobileApp::render_msg_menu",

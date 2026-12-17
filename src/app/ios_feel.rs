@@ -1,7 +1,7 @@
 //! iOS feel for the root view: left-edge swipe back from Settings (and the
 //! model sheet), sheet drag-to-dismiss with rubber band, pull to reconnect on
-//! the transcript, long-press context menus on messages (select/copy, fork)
-//! and tabs (rename, duplicate in the tab sheet), and the haptics that go
+//! the transcript, long-press context menus on messages and tabs (selection,
+//! fork, and fresh sessions), and the haptics that go
 //! with them. Physics live in `crate::gestures`; this file wires them to
 //! GPUI events (mouse in the Linux preview, touch drag / long press / pan on
 //! the phone) and renders the animated chrome.
@@ -17,7 +17,7 @@ use gpui::{
 };
 use jcode_mobile_core::{ConnectionPhase, Request};
 
-use super::{MobileApp, Screen, label};
+use super::{MobileApp, Screen, SessionShortcut, a11y::A11yExt as _, label};
 use crate::gestures::{Action, Gestures, Scene, Target};
 use crate::haptics::{self, Haptic};
 use crate::text_input::{TextInput, TextInputEvent};
@@ -50,6 +50,7 @@ struct Recorded {
 }
 
 struct MsgMenu {
+    tab: u64,
     entry: u64,
     at: Point<Pixels>,
     closing: bool,
@@ -635,6 +636,7 @@ impl MobileApp {
             Action::Dictate => self.start_overscroll_voice(cx),
             Action::Menu(Target::Message(entry), at) => {
                 self.feel.menu = Some(MsgMenu {
+                    tab: self.active_tab,
                     entry,
                     at,
                     closing: false,
@@ -1222,18 +1224,16 @@ impl MobileApp {
         let entry = m.entry;
         let a = self.feel.menu_anim.clamp(0., 1.);
         let screen = self.feel.g.screen;
-        let (mw, mh) = (260., 2. * 44. + 8.);
+        let mw = f(crate::system::fs(268.)).max(268.).min((f(screen.size.width) - 24.).max(1.));
+        let mh = 4. * 44. + 10.;
         let sx = f(m.at.x - screen.origin.x);
         let sy = f(m.at.y - screen.origin.y);
         let left = (sx - mw / 2.).clamp(12., (f(screen.size.width) - mw - 12.).max(12.));
-        let below = sy + 14. + mh < f(screen.size.height) - 40.;
-        let top = if below {
-            sy + 14.
-        } else {
-            (sy - 14. - mh).max(60.)
-        };
+        let bottom = (f(screen.size.height) - mh - 12.).max(8.);
+        let below = sy + 14. <= bottom;
+        let top = if below { sy + 14. } else { sy - 14. - mh }.clamp(8., bottom);
         let can_fork = self.can_fork_message_session();
-        let source_tab = self.active_tab;
+        let source_tab = m.tab;
         let row = |id: &'static str, text: &'static str, glyph: &'static str, enabled: bool| {
             div()
                 .id(id)
@@ -1244,15 +1244,16 @@ impl MobileApp {
                 .items_center()
                 .justify_between()
                 .rounded(px(9.))
-                .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(t.surface)))
+                .when(enabled, |d| d.a11y_button(text).cursor_pointer().hover(|d| d.bg(t.surface)))
                 .child(label(
                     text,
                     if enabled { t.text_strong } else { t.text_muted },
                     14.,
-                ))
-                .child(label(glyph, t.text_secondary, 14.))
+                ).min_w_0().truncate())
+                .child(label(glyph, t.text_secondary, 14.).flex_none())
         };
         div()
+            .occlude()
             .absolute()
             .inset_0()
             .child(
@@ -1266,6 +1267,7 @@ impl MobileApp {
             )
             .child(
                 div()
+                    .occlude()
                     .absolute()
                     .left(px(left))
                     .top(px(top + (1. - a) * if below { -8. } else { 8. }))
@@ -1320,7 +1322,25 @@ impl MobileApp {
                                 this.close_menu(cx)
                             }))
                         }),
-                    ),
+                    )
+                    .children([
+                        ("msg-new-repo", SessionShortcut::Repo, "+"),
+                        ("msg-new-home", SessionShortcut::Home, "⌂"),
+                    ].into_iter().map(|(key, shortcut, glyph)| {
+                        let enabled = !m.closing && self.shortcut_target(source_tab, shortcut).is_some();
+                        row(key, shortcut.label(), glyph, enabled).when(enabled, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                if this.active_tab == source_tab
+                                    && this.feel.menu.as_ref().is_some_and(|menu| {
+                                        menu.tab == source_tab && menu.entry == entry && !menu.closing
+                                    })
+                                {
+                                    this.close_menu(cx);
+                                    this.start_from_tab(source_tab, shortcut, cx);
+                                }
+                            }))
+                        })
+                    })),
             )
             .into_any_element()
     }

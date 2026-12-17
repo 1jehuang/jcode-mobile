@@ -235,7 +235,7 @@ mod lifecycle_tests {
         cx.update(init);
         let (view, cx) = cx.add_window_view(fixture_app);
         view.update(cx, |app, cx| {
-            app.session.working_dir = Some("/fixture".into());
+            app.session.working_dir = Some("/fixture/src".into());
             app.session.session_id = Some("fixture-session".into());
             app.open_git(cx);
             assert!(app.git_info.open && !app.git_info.loading);
@@ -282,7 +282,9 @@ mod lifecycle_tests {
                 );
                 assert!(app.git_info.loading && app.git_info.snapshot.is_none());
             }
+            assert!(app.session.repo_root.is_none());
             app.finish_git(&account, generation, &context, Ok(snapshot("main")), cx);
+            assert_eq!(app.session.repo_root.as_deref(), Some("/fixture"));
             assert!(!app.git_info.loading);
             assert_eq!(app.git_info.snapshot.as_ref().unwrap().branch, "main");
             app.refresh_git(cx);
@@ -883,8 +885,17 @@ impl MobileApp {
         }
         self.git_info.loading = false;
         match result {
-            Ok(snapshot) => self.git_info.snapshot = Some(snapshot),
+            Ok(snapshot) => {
+                // The badge follows the active tab, but a long press on a
+                // parked tab must still use that tab's own repository root.
+                self.session.repo_root = jcode_mobile_core::prefs::normalize_dir(&snapshot.root)
+                    .filter(|root| context.2.as_deref().is_some_and(|cwd| {
+                        std::path::Path::new(cwd).starts_with(root)
+                    }));
+                self.git_info.snapshot = Some(snapshot);
+            }
             Err(e) if e == jcode_mobile_core::git_info::NOT_A_REPOSITORY => {
+                self.session.repo_root = None;
                 self.git_info.error = Some(format!(
                     "{e}. Open a session in a project folder to see its Git status."
                 ))

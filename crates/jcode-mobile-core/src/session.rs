@@ -506,6 +506,9 @@ pub struct SessionState {
     pub images: HashMap<u64, Vec<SessionImage>>,
     /// Explicit Cloud destination before the first attach has supplied an ID.
     pub requested_workspace: crate::Workspace,
+    /// An explicit Home launch must bypass both the saved directory and recent
+    /// session restore, even when the first connection needs a retry.
+    pub requested_home: bool,
     /// Events from a stopped transport can outlive a same-tab replacement.
     pub connection_epoch: u64,
     pub session_id: Option<String>,
@@ -530,6 +533,8 @@ pub struct SessionState {
     pub account_masked_email: Option<String>,
     /// Session directory on the cloud VM.
     pub working_dir: Option<String>,
+    /// Last verified Git root for this directory, retained while the tab is parked.
+    pub repo_root: Option<String>,
     pub server_version: Option<String>,
     pub token_input: u64,
     pub token_output: u64,
@@ -561,6 +566,7 @@ impl Default for SessionState {
             transcript: vec![],
             images: HashMap::new(),
             requested_workspace: crate::Workspace::Discover,
+            requested_home: false,
             connection_epoch: 0,
             session_id: None,
             session_title: None,
@@ -572,6 +578,7 @@ impl Default for SessionState {
             model_name: None,
             provider_name: None,
             working_dir: None,
+            repo_root: None,
             available_models: vec![],
             routes: vec![],
             reasoning_effort: None,
@@ -802,16 +809,21 @@ impl SessionState {
                 }
             }
             Attached { session } => {
+                self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     self.todo_state = None;
                     self.todo_finished_at_ms = None;
                     self.account_masked_email = None;
+                    self.repo_root = None;
                 }
                 if let Some(t) = session.title.clone() {
                     self.session_title = Some(t.clone());
                     self.session_titles.insert(session.session_id.clone(), t);
                 }
                 if let Some(d) = session.working_dir.clone().filter(|d| !d.trim().is_empty()) {
+                    if self.working_dir.as_ref() != Some(&d) {
+                        self.repo_root = None;
+                    }
                     self.working_dir = Some(d);
                 }
                 self.is_processing = crate::connection::session_is_busy(&session.status);
@@ -1875,6 +1887,28 @@ mod tests {
         let session: jcode_sdk::SessionInfo =
             serde_json::from_value(serde_json::json!({"session_id":"s","status":"processing"})).unwrap();
         ev(s, E::Attached { session });
+    }
+
+    #[test]
+    fn shortcut_location_is_bound_to_the_attached_session_and_directory() {
+        let mut s = SessionState::default();
+        s.requested_home = true;
+        let attach = |s: &mut SessionState, id: &str, dir: &str| {
+            let session = serde_json::from_value(serde_json::json!({
+                "session_id": id, "status": "idle", "working_dir": dir,
+            })).unwrap();
+            ev(s, E::Attached { session });
+        };
+        attach(&mut s, "a", "/repo/src");
+        assert!(!s.requested_home);
+        s.repo_root = Some("/repo".into());
+        attach(&mut s, "a", "/repo/src");
+        assert_eq!(s.repo_root.as_deref(), Some("/repo"));
+        attach(&mut s, "b", "/repo/src");
+        assert!(s.repo_root.is_none());
+        s.repo_root = Some("/repo".into());
+        attach(&mut s, "b", "/other");
+        assert!(s.repo_root.is_none());
     }
 
     /// Attaching to a running turn: live deltas can arrive before the history
