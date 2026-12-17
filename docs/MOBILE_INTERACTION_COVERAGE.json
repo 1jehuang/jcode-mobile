@@ -387,17 +387,26 @@
       ]
     },
     {
-      "owner": "src/app.rs::impl:MobileApp::pinned_todos",
+      "owner": "src/app.rs::impl:MobileApp::todos_for",
       "renderer": false,
       "handler": false,
       "events": { "on_click": 1 },
       "controls": {
-        "debug_selector:literal:pinned-todos": 1,
-        "id:literal:pinned-todos": 1,
-        "id:literal:todo-list": 1
+        "debug_selector:dynamic:id": 1,
+        "id:dynamic:id": 1,
+        "id:dynamic:if": 1
       },
       "coverage_scope": "partial",
-      "coverage": [{ "kind": "gap", "tests": [], "note": "Pinned todo expansion and collapse, long task wrapping, and composer/transcript layout have no dedicated rendered interaction regression yet. This row records the new concurrent control without claiming voice tests cover it." }]
+      "coverage": [{ "kind": "hit_tested", "tests": ["src/app/todo_completion.rs::tests::completed_report_follows_reply_toggles_details_and_reopens"], "note": "Tap the inline completion twice to expand and collapse, reopen work, tap the pinned board and clear it. The preview is inert, not a separate action." }]
+    },
+    {
+      "owner": "src/app/todo_completion.rs::summary",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "state_model_mocked", "tests": ["src/app/todo_completion.rs::tests::completed_report_follows_reply_toggles_details_and_reopens"], "note": "A synced snapshot renders after its own answer, before a later prompt. The test checks bounds and placement, not physical display colors." }]
     },
     {
       "owner": "src/app.rs::transcript_scrollbar",

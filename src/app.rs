@@ -87,6 +87,7 @@ mod streaming_tests;
 #[cfg(test)]
 mod synced_render_tests;
 mod synced_sessions;
+mod todo_completion;
 mod transcript_layout;
 #[cfg(test)]
 mod transcript_notice_tests;
@@ -186,6 +187,7 @@ pub struct MobileApp {
     last_frame: std::time::Instant,
     transcript_scroll: ScrollHandle,
     todos_expanded: bool,
+    expanded_completion: Option<u64>,
     scroll_perf_started: Option<std::time::Instant>,
     expanded_tools: std::collections::HashSet<String>,
     follow: bool,
@@ -462,6 +464,7 @@ impl MobileApp {
             last_frame: std::time::Instant::now(),
             transcript_scroll: ScrollHandle::new(),
             todos_expanded: false,
+            expanded_completion: None,
             scroll_perf_started: None,
             expanded_tools: Default::default(),
             follow: true,
@@ -2624,6 +2627,7 @@ impl MobileApp {
         let earlier = self.earlier_history_control(t, cx);
         let has_earlier = earlier.is_some();
         let entries = &self.session.transcript;
+        let mut todos = self.todos_for(self.active_tab, &self.session, false, t, cx);
         let mut prompt_n = 0;
         let mut rows = transcript_layout::Rows::default();
         if let Some(control) = earlier {
@@ -2671,7 +2675,7 @@ impl MobileApp {
             geometry.push(transcript_layout::Geometry {
                 key,
                 prompt: prompt_n,
-                height: self.transcript_heights.get(key),
+                height: todos.height(e.id, self.transcript_heights.get(key)),
                 skip: false,
             });
         }
@@ -2713,6 +2717,9 @@ impl MobileApp {
                     )
                     .into_any_element(),
                 );
+            }
+            if let Some(report) = todos.take_after(e.id) {
+                rows.push(report);
             }
         }
         let notices: Vec<_> = self
@@ -2978,7 +2985,7 @@ impl MobileApp {
                     )
                 },
             )
-            .children(self.pinned_todos_for(&self.session, false, t, cx))
+            .children(todos.pinned)
             .child(body)
             .children(self.render_camera_pane(self.camera_unobstructed(), cx))
             .child(self.render_composer(t, window, cx))
@@ -2993,13 +3000,14 @@ impl MobileApp {
     /// Collapsed: plan intention, `phase 1 ●●● phase 2 ●○` pip header, the
     /// active item and any ✋ blockers. Expanded: every phase as a section,
     /// lanes as purple headers with owner chips and per-lane pips.
-    fn pinned_todos_for(
+    fn todos_for(
         &self,
+        tab: u64,
         session: &SessionState,
         preview: bool,
         t: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> todo_completion::Placement {
         use jcode_mobile_core::todos::{self, Mark};
         let fallback;
         let snapshot = match &session.todo_state {
@@ -3009,10 +3017,41 @@ impl MobileApp {
                 &fallback
             }
         };
-        let board = todos::board(snapshot);
-        if board.is_empty() {
-            return None;
+        if snapshot.todos.is_empty() {
+            return Default::default();
         }
+        let lanes = todos::finished_lanes(snapshot);
+        let finished = lanes.is_some();
+        let expanded = if finished { self.expanded_completion == Some(tab) } else { self.todos_expanded };
+        let id = match (preview, finished) {
+            (true, true) => "preview-todo-completion",
+            (false, true) => "todo-completion",
+            (true, false) => "preview-pinned-todos",
+            (false, false) => "pinned-todos",
+        };
+        let card = div().id(id).debug_selector(move || id.into()).min_w_0().flex_none()
+            .when(!preview, |d| {
+                let description = if finished { "Completed todos" } else { "Todo list" };
+                d.a11y_button(description).cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.active_tab != tab { return; }
+                        if finished {
+                            this.expanded_completion = (!expanded).then_some(tab);
+                        } else {
+                            this.todos_expanded = !this.todos_expanded;
+                        }
+                        cx.notify();
+                    }))
+            });
+        if let Some(lanes) = &lanes && !expanded {
+            let title = snapshot.plan.title.as_deref().or(session.session_title.as_deref());
+            let compact = todo_completion::summary(title, lanes, session.todo_finished_at_ms, t);
+            let report = card.min_h(px(44.)).py(px(4.))
+                .when(session.transcript.is_empty(), |d| d.mx(px(14.)))
+                .child(compact).into_any_element();
+            return todo_completion::Placement::completed(&session.transcript, report);
+        }
+        let board = todos::board(snapshot);
         let c = |r: u8, g: u8, b: u8| -> Hsla {
             gpui::Rgba {
                 r: r as f32 / 255.,
@@ -3094,7 +3133,6 @@ impl MobileApp {
         let total = board.items().count();
         let done = board.items().filter(|x| todos::mark(x).finished()).count();
         let all_done = done == total;
-        let expanded = self.todos_expanded;
 
         // Header pips, labelled per phase like the TUI (`phase 1 ●●●  phase 2 ●○`).
         let header_pips = div()
@@ -3266,24 +3304,13 @@ impl MobileApp {
                 }))
                 .into_any_element()
         };
-        let id = if preview { "preview-pinned-todos" } else { "pinned-todos" };
-        Some(
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .mx(px(14.))
+        let card = card
+                .when(!finished || session.transcript.is_empty(), |d| d.mx(px(14.)))
                 .my(px(6.))
                 .px(px(12.))
                 .py(px(9.))
                 .rounded(px(12.))
                 .ink_border(12., t.text_muted)
-                .when(!preview, |d| {
-                    d.a11y_button("Todo list").cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.todos_expanded = !this.todos_expanded;
-                            cx.notify();
-                        }))
-                })
                 .when_some(intention, |d, i| {
                     d.child(label(i, meta_c, 11.).truncate().pb(px(4.)))
                 })
@@ -3294,8 +3321,12 @@ impl MobileApp {
                         .into_iter()
                         .map(|b| label(b, warn_c, 11.).pt(px(4.))),
                 )
-                .into_any_element(),
-        )
+                .into_any_element();
+        if finished {
+            todo_completion::Placement::completed(&session.transcript, card)
+        } else {
+            todo_completion::Placement::pinned(card)
+        }
     }
 
     /// Provisioning/connecting line shown on an empty session.

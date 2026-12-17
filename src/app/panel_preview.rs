@@ -8,6 +8,7 @@ impl MobileApp {
         let _perf = crate::perf::span("panel.preview_build");
         let parked = self.parked.iter().find(|p| p.id == id)?;
         let session = &parked.session;
+        let mut todos = self.todos_for(id, session, true, t, cx);
         let status = || Self::connection_status_text_for(session)
             .map(|text| orb_row(crate::ink::Shape::Kernel, text, t.text_muted));
         let earlier = self.earlier_preview_label(id);
@@ -43,7 +44,7 @@ impl MobileApp {
                 if crate::transcript_notice::is_prompt(entry) { prompt_n += 1; }
                 let key = super::transcript_layout::key(id, entry, prompt_n, &parked.expanded_tools, self.content_width());
                 let key = key.with_window_scale(window.scale_factor()).with_images(session.images_for(entry.id));
-                let height = self.transcript_heights.get(key);
+                let height = todos.height(entry.id, self.transcript_heights.get(key));
                 let skip = height.is_some_and(|height| super::transcript_layout::offscreen(top, height, off, viewport * 3.));
                 #[cfg(test)]
                 let skip = skip && !self.disable_transcript_windowing;
@@ -58,6 +59,7 @@ impl MobileApp {
                         .child(gpui::canvas(move |bounds, _, _| heights.record(key, bounds.size.height), |_, _, _, _| {}).absolute().inset_0())
                         .into_any_element());
                 }
+                if let Some(report) = todos.take_after(entry.id) { rows.push(report); }
                 top = top.zip(height).map(|(top, height)| top + height + px(14.));
             }
             for notice in &session.notices {
@@ -95,7 +97,7 @@ impl MobileApp {
             })
             // Match the destination even on a lazy tab whose summary arrived
             // before its first transcript. Never reuse the active tab's board.
-            .children(self.pinned_todos_for(session, true, t, cx))
+            .children(todos.pinned)
             .child(div().relative().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(body))
             .child(div().id("preview-composer").debug_selector(|| "preview-composer".into())
                 .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, true, t, window, cx)))
