@@ -389,6 +389,44 @@ fn failed_pick_releases_external_prompt_without_sending_unfinished_draft(cx: &mu
 }
 
 #[gpui::test]
+fn parked_cloud_pick_releases_only_its_external_prompt_once_on_focus(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let owner = app.active_tab;
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("cloud-owner".into());
+        app.session.is_processing = false;
+        app.composer.update(cx, |input, cx| input.set_text("caption", cx));
+        let request = app.begin_pick(Source::Library).unwrap().request;
+        app.auto_send = Some("external".into());
+        app.flush_pending_send(cx);
+        app.new_tab(cx);
+        let other = app.active_tab;
+        app.composer.update(cx, |input, cx| input.set_text("other", cx));
+        app.focus_tab(owner, cx);
+        assert!(app.session.transcript.is_empty());
+        app.focus_tab(other, cx);
+        app.on_media(request, Event::Attachment(photo()), cx);
+        app.on_media(request, Event::Done, cx);
+        assert!(app.session.transcript.is_empty());
+        assert!(app.attach.pending.is_empty());
+        assert_eq!(app.composer.read(cx).text(), "other");
+        assert!(app.tab_session(owner).unwrap().transcript.is_empty());
+        for _ in 0..2 {
+            app.focus_tab(owner, cx);
+            assert!(app.auto_send.is_none());
+            assert_eq!(app.session.transcript.len(), 1);
+            let sent = &app.session.transcript[0];
+            assert_eq!(sent.text, "external");
+            assert!(app.session.images_for(sent.id).is_empty());
+            assert_eq!(app.composer.read(cx).text(), "caption");
+            assert_eq!(app.attach.pending, [photo()]);
+            app.focus_tab(other, cx);
+        }
+    });
+}
+
+#[gpui::test]
 fn late_picker_result_stays_with_parked_tab_and_signout_drops_it(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

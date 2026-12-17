@@ -1210,6 +1210,10 @@ impl MobileApp {
                 self.session.phase = ConnectionPhase::Connecting;
                 self.open_cloud_connection(None, None, None, true, Workspace::Discover, cx);
             }
+        } else if self.auto_send.is_some() {
+            // A connection or media batch can finish while parked. There may
+            // be no further event to flush the prompt after focus returns.
+            self.flush_pending_send(cx);
         }
     }
 
