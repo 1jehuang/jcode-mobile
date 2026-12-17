@@ -86,6 +86,8 @@ class WebhookConfigTests(unittest.TestCase):
             self.assertEqual(release.main(), 0)
         self.assertEqual(announce.call_args.args[3], 'private-test-webhook')
 
+    # The webhook loader test doesn't need the ASC client's cryptography dependency.
+    @patch.dict('sys.modules', {'asc': MagicMock(spec=['call'])})
     def test_testflight_main_uses_loader(self):
         import testflight_release
         self.write_config()
