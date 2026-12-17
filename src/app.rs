@@ -3822,9 +3822,8 @@ impl MobileApp {
         } else {
             0.
         };
-        let rows = if self.keyboard_up { 1. } else { 2. };
-        let metadata = (composer_context::pill_height() + 4.) * rows;
-        let reserve = 62. + metadata + if local { line_height } else { 0. } + tray + menu;
+        let metadata = composer_context::pill_height() + 4.;
+        let reserve = 62. + metadata + if !ready { line_height } else { 0. } + tray + menu;
         let max_lines = ((available - reserve) / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
             composer.update(cx, |input, cx| {
@@ -3894,6 +3893,17 @@ impl MobileApp {
                     )
                     .debug_selector(|| "composer-connection-status".into())
                     .px(px(8.)),
+                )
+            })
+            .when(!preview && local && self.local_delivery_uncertain(session), |d| {
+                d.child(
+                    outline_button(
+                        "local-delivery-checked",
+                        "I checked the computer. Allow another message",
+                        true,
+                        t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.acknowledge_local_delivery(cx))),
                 )
             })
             .child(
@@ -3984,33 +3994,9 @@ impl MobileApp {
                         },
                     ),
             )
-            // Keep an explicit destination warning when a send would move to
-            // Cloud. Ordinary live chats show facts, not a generic disclaimer.
-            .when(local && !self.keyboard_up && (moving_to_cloud || cloud_failover), |d| {
-                let text = if moving_to_cloud {
-                    "Moving session to cloud…"
-                } else {
-                    "Synced history · Sending continues in Cloud"
-                };
-                d.child(label(text, t.warning, 10.5).px(px(8.)).truncate())
-            })
-            .when(
-                !preview && local && self.local_delivery_uncertain(session),
-                |d| {
-                    d.child(
-                        outline_button(
-                            "local-delivery-checked",
-                            "I checked the computer. Allow another message",
-                            true,
-                            t,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.acknowledge_local_delivery(cx)),
-                        ),
-                    )
-                },
-            )
-            .child(self.render_composer_context(session, computer, preview, t, cx))
+            .child(self.render_composer_context(
+                session, computer, preview, cloud_failover && !moving_to_cloud, t, cx,
+            ))
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one

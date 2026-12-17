@@ -140,6 +140,7 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
     });
     assert!(cx.debug_bounds("connection-status").is_none());
     assert!(cx.debug_bounds("err").is_none());
+    assert!(cx.debug_bounds("composer-sends-to-cloud").is_some());
 
     view.update(cx, |app, cx| {
         app.reconnect_local_chat(cx);
@@ -153,6 +154,7 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
     });
     draw(cx);
     assert!(cx.debug_bounds("connection-status").is_some());
+    assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
     view.update(cx, |app, cx| {
         assert!(app.session.error_banner.is_some());
         assert!(!app.local_chat_cloud_failover(&app.session));
@@ -167,6 +169,7 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
     });
     draw(cx);
     assert!(cx.debug_bounds("connection-status").is_none());
+    assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
     view.update(cx, |app, cx| {
         assert!(app.computer_session(app.active_tab).unwrap().can_message());
         assert!(!app.local_chat_cloud_failover(&app.session));
