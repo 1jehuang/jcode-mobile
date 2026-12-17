@@ -2,6 +2,8 @@
 
 pub const TAB_GAP: f32 = 6.0;
 pub const TAB_HEIGHT: f32 = 28.0;
+const TAB_MIN: f32 = 80.0;
+const ACTIVE_EXTRA: f32 = 8.0;
 const ACTIVE_MAX: f32 = 208.0;
 
 /// Hold then slide one session per 44px. Anchor to the original tab so
@@ -28,15 +30,37 @@ struct TabLayout {
 
 /// Keep labels readable and each cell independently tappable on compact phones.
 /// Only the tab viewport scrolls; the menu and new-session controls stay put.
-pub fn strip_width(viewport: f32, count: usize) -> f32 {
-    viewport.max(count as f32 * 80. + count.saturating_sub(1) as f32 * TAB_GAP)
+pub fn strip_width(viewport: f32, count: usize, positioned: bool) -> f32 {
+    // Give workspace captions extra room, but budget for a full pair including
+    // the selected tab's growth and the gap between targets.
+    let cell = if positioned {
+        ((viewport - TAB_GAP - ACTIVE_EXTRA) / 2.).clamp(TAB_MIN, 112.)
+    } else {
+        TAB_MIN
+    };
+    viewport.max(count as f32 * cell + count.saturating_sub(1) as f32 * TAB_GAP)
+}
+
+/// Keep the selection centered when possible. If that would cut off both
+/// neighbors, center the selected tab and its successor together instead.
+/// Clamping at the end of the strip reveals the last tab's predecessor.
+pub fn reveal_offset(viewport: f32, track: f32, tabs: &[TabGeometry], selected: usize) -> f32 {
+    let Some(tab) = tabs.get(selected) else { return 0. };
+    let mut x = tab.left + (tab.width - viewport) / 2.;
+    if let Some(next) = tabs.get(selected + 1) {
+        let right = next.left + next.width;
+        if right > x + viewport && right - tab.left <= viewport {
+            x = (tab.left + right - viewport) / 2.;
+        }
+    }
+    x.clamp(0., track - viewport)
 }
 
 impl TabLayout {
     fn new(available: f32, count: usize) -> Self {
         let count = count.max(1);
         let cells = (available - TAB_GAP * (count - 1) as f32).max(0.);
-        let extra = if count == 1 { 0. } else { 8_f32.min(cells / count as f32 * 0.1) };
+        let extra = if count == 1 { 0. } else { ACTIVE_EXTRA.min(cells / count as f32 * 0.1) };
         let inactive_width = ((cells - extra) / count as f32).clamp(0., ACTIVE_MAX - extra);
         let active_width = inactive_width + extra;
         let step = inactive_width + TAB_GAP;
@@ -132,7 +156,7 @@ mod tests {
     fn swipe_morph_transfers_size_and_stays_bounded_in_both_directions() {
         for viewport in [40., 240., 500.] {
             for count in 2_usize..20 {
-                let width = strip_width(viewport, count);
+                let width = strip_width(viewport, count, false);
                 for selected in 0..count {
                     for destination in [selected.saturating_sub(1), (selected + 1).min(count - 1)] {
                         let from = layout(width, count, selected);
@@ -161,13 +185,19 @@ mod tests {
 
     #[test]
     fn crowded_tabs_preserve_readable_labels_and_separate_hit_targets() {
-        for viewport in [200., 270., 390., 700.] {
+        for (viewport, positioned) in [
+            (200., false), (200., true), (270., false), (270., true), (390., false), (700., false),
+        ] {
             for n in 2..40 {
-                let track = strip_width(viewport, n);
+                let track = strip_width(viewport, n, positioned);
                 for sel in 0..n {
                     let g = layout(track, n, sel);
                     assert!(g.iter().all(|t| t.width >= 76. && t.left >= -0.01 && t.left + t.width <= track + 0.01));
                     assert!(g.windows(2).all(|w| w[1].left - w[0].left - w[0].width >= TAB_GAP - 0.01));
+                    let x = reveal_offset(viewport, track, &g, sel);
+                    let visible = |t: &TabGeometry| t.left >= x - 0.01 && t.left + t.width <= x + viewport + 0.01;
+                    assert!(visible(&g[sel]));
+                    assert!(g.get(sel + 1).is_some_and(visible) || (sel > 0 && visible(&g[sel - 1])));
                 }
             }
         }

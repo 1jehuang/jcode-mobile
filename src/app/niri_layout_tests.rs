@@ -72,6 +72,20 @@ fn ids(app: &MobileApp) -> Vec<&str> {
 }
 
 #[gpui::test]
+fn crowded_header_keeps_workspace_captions_and_neighbors_visible(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        let rows = (1..=11)
+            .map(|i| tile(&format!("Chat {i}"), "alpha", [1, i, 1, 1], ""))
+            .collect();
+        catalog(app, rows, false, cx);
+        app.close_tab(0, cx);
+    });
+    crate::app::navigation_coverage::check_crowded_header(&view, cx, true);
+}
+
+#[gpui::test]
 fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

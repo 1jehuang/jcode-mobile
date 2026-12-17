@@ -2088,12 +2088,7 @@ impl MobileApp {
         let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
         let count = self.tab_order.len();
         let positioned = self.tab_order.iter().any(|&id| self.laptop_tile(id).is_some());
-        let track = if positioned {
-            // A second line identifies the workspace without replacing the title.
-            viewport.max(count as f32 * 118. - tabs::TAB_GAP)
-        } else {
-            tabs::strip_width(viewport, count)
-        };
+        let track = tabs::strip_width(viewport, count, positioned);
         let selected = self
             .tab_order
             .iter()
@@ -2111,10 +2106,8 @@ impl MobileApp {
         // Reveal a newly selected session, but never fight manual strip scrolling.
         let anchor = (self.active_tab, count, viewport.to_bits());
         if self.tab_strip_anchor != Some(anchor) || self.tab_track_width != track {
-            if let Some(tab) = targets.get(selected) {
-                let x = (tab.left + tab.width / 2. - viewport / 2.).clamp(0., track - viewport);
-                self.tab_strip_scroll.set_offset(gpui::point(px(-x), px(0.)));
-            }
+            let x = tabs::reveal_offset(viewport, track, &targets, selected);
+            self.tab_strip_scroll.set_offset(gpui::point(px(-x), px(0.)));
             self.tab_strip_anchor = Some(anchor);
         }
         // Ease toward targets; snap on first sight or track change.

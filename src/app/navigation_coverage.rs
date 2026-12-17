@@ -497,23 +497,69 @@ fn model_picker_unavailable_route_is_inert_and_available_route_selects(cx: &mut 
 #[gpui::test]
 fn crowded_header_shows_and_switches_neighbor_tabs(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
-    cx.simulate_resize(gpui::size(px(320.), px(720.)));
     view.update(cx, |app, cx| {
-        app.device = Some((320., 720.));
-        for _ in 0..8 { app.new_tab(cx); }
+        for id in 1..=11 {
+            app.new_tab(cx);
+            app.session.session_title = Some(format!("Chat {id}"));
+        }
+        app.close_tab(0, cx);
     });
-    draw(cx);
-    let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
-    for id in ["tab-7", "tab-8"] {
-        let tab = cx.debug_bounds(id).unwrap();
-        assert!(viewport.contains(&tab.center()), "{id}: {tab:?} outside {viewport:?}");
-        assert!(tab.size.width >= px(76.));
+    check_crowded_header(&view, cx, false);
+}
+
+pub(super) fn check_crowded_header(
+    view: &Entity<MobileApp>,
+    cx: &mut VisualTestContext,
+    positioned: bool,
+) {
+    for width in [320., 390.] {
+        cx.simulate_resize(gpui::size(px(width), px(720.)));
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 720.));
+            cx.notify();
+        });
+        for (focus, neighbor) in [
+            ((1, "tab-1", "tab-workspace-1"), (2, "tab-2", "tab-workspace-2")),
+            ((6, "tab-6", "tab-workspace-6"), (7, "tab-7", "tab-workspace-7")),
+            ((11, "tab-11", "tab-workspace-11"), (10, "tab-10", "tab-workspace-10")),
+        ] {
+            view.update(cx, |app, cx| app.focus_tab(focus.0, cx));
+            draw(cx);
+            let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
+            let mut tab = |(id, selector, workspace)| {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                assert_eq!(bounds.intersect(&viewport), bounds, "clipped tab {id} at {width}");
+                assert!(bounds.size.width >= px(76.) && bounds.size.height >= px(44.));
+                if positioned {
+                    let caption = cx.debug_bounds(workspace).unwrap();
+                    assert!(caption.size.width > px(40.));
+                    assert_eq!(caption.intersect(&bounds), caption);
+                }
+                bounds
+            };
+            assert!(!tab(focus).intersects(&tab(neighbor)));
+            tap(cx, neighbor.1);
+            view.read_with(cx, |app, _| assert_eq!(app.active_tab, neighbor.0));
+        }
+
+        // Scrolling away from the selection survives a normal redraw.
+        view.update(cx, |app, cx| app.focus_tab(1, cx));
+        draw(cx);
+        let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
+        let menu = cx.debug_bounds("menu").unwrap();
+        let add = cx.debug_bounds("new-session").unwrap();
+        assert!(menu.right() < viewport.left() && viewport.right() < add.left());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: viewport.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-150.), px(0.))),
+            touch_phase: gpui::TouchPhase::Moved,
+            modifiers: Modifiers::default(),
+        });
+        view.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(cx.debug_bounds("tab-2").unwrap().left() < viewport.left());
+        assert_eq!(cx.debug_bounds("menu"), Some(menu));
+        assert_eq!(cx.debug_bounds("new-session"), Some(add));
+        view.read_with(cx, |app, _| assert_eq!(app.active_tab, 1));
     }
-    tap(cx, "tab-7");
-    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 7));
-    view.update(cx, |app, cx| app.focus_tab(0, cx));
-    draw(cx);
-    assert!(viewport.contains(&cx.debug_bounds("tab-1").unwrap().center()));
-    tap(cx, "tab-1");
-    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 1));
 }
