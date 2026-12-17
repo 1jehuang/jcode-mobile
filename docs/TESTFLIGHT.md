@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797492733, fresh-session shortcuts and crowded tabs, December 17, 2026 (UTC)
+
+- Apple upload `COMPLETE`, processing `VALID`, unexpired, internal `IN_BETA_TESTING` at 07:41:59 UTC. Build ID `e6d85487-deb1-472b-b566-b9662d31d37c`. External state `READY_FOR_BETA_SUBMISSION`. No external review request, App Store submission or announcement.
+- Mobile source `4e8f868a2153469a463e78886b6d4046a51978a9`, voice source `f73ccaa8747dd14ccd678b96078da62e443a5604`. Signed IPA SHA-256 `7ec4209fa58b6a881f880f09e1c8c49b15ceb7f8a66fbcdb6da743567c23618c`. Build and verification receipts are in `~/.appstoreconnect/builds/1797492733/`.
+- Holding a message or tab can open a fresh session in that Cloud workspace’s repository or home without copying the original history or draft. Synced computers cannot create blank sessions through this protocol. Compact strips retain a full neighbor and allow manual scrolling.
+- Application and core: 818 passed, 21 ignored after correcting documentation-only inventory references. Native Linux preview with the loopback fixture verified all four shortcut destinations and 13 distinct creates. No physical iPhone testing.
+
 ## Build 1796813801, session gestures, tabs and images, December 9, 2026 (UTC)
 
 - Apple confirmed external `IN_BETA_TESTING` at 11:06:32 UTC for build ID `c9091b40-815f-415b-a7d8-0ba89e1d17a4`. Exact build membership in Public Beta, enabled public link and release notes were verified. No production App Store submission or Discord announcement.
