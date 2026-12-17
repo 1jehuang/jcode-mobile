@@ -547,13 +547,13 @@ pub struct SessionState {
     /// Server todo state (`GetTodoState`), the TUI's pinned card source.
     /// `None` on servers without the capability; the UI then replays tool calls.
     pub todo_state: Option<jcode_sdk::todo::TodoSnapshot>,
+    /// Unknown for previously completed cloud plans without dated history.
+    pub todo_finished_at_ms: Option<u64>,
     next_id: u64,
     /// Transcript entries that came from the last History snapshot.
     history_len: usize,
 }
 
-    /// Unknown for previously completed cloud plans without dated history.
-    pub todo_finished_at_ms: Option<u64>,
 impl Default for SessionState {
     fn default() -> Self {
         Self {
@@ -590,6 +590,7 @@ impl Default for SessionState {
             pending_interrupts: vec![],
             alerts: vec![],
             todo_state: None,
+            todo_finished_at_ms: None,
             next_id: 1,
             history_len: 0,
         }
@@ -597,7 +598,6 @@ impl Default for SessionState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-            todo_finished_at_ms: None,
 pub enum LocalIntent {
     UserSentMessage(String),
     UserQueuedInterrupt(String),
@@ -790,13 +790,6 @@ impl SessionState {
             HelloOk { server, .. } => self.server_version = Some(server),
             TodoState { session_id, state } => {
                 if self.session_id.as_deref().is_none_or(|s| s == session_id) {
-                    self.todo_state = Some(state);
-                }
-            }
-            Attached { session } => {
-                if self.session_id.as_deref() != Some(session.session_id.as_str()) {
-                    self.todo_state = None;
-                    self.account_masked_email = None;
                     if !crate::todos::finished(&state) {
                         self.todo_finished_at_ms = None;
                     } else if self.todo_state.as_ref().is_some_and(|prior| {
@@ -805,6 +798,14 @@ impl SessionState {
                         self.todo_finished_at_ms = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
                     }
+                    self.todo_state = Some(state);
+                }
+            }
+            Attached { session } => {
+                if self.session_id.as_deref() != Some(session.session_id.as_str()) {
+                    self.todo_state = None;
+                    self.todo_finished_at_ms = None;
+                    self.account_masked_email = None;
                 }
                 if let Some(t) = session.title.clone() {
                     self.session_title = Some(t.clone());
@@ -812,7 +813,6 @@ impl SessionState {
                 }
                 if let Some(d) = session.working_dir.clone().filter(|d| !d.trim().is_empty()) {
                     self.working_dir = Some(d);
-                    self.todo_finished_at_ms = None;
                 }
                 self.is_processing = crate::connection::session_is_busy(&session.status);
                 self.session_id = Some(session.session_id);
