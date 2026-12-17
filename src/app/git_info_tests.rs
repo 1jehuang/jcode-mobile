@@ -36,7 +36,10 @@ fn composer_git_row_above_editor_opens_only_git(cx: &mut TestAppContext) {
     });
     draw(cx);
     let row = cx.debug_bounds("composer-git-status").expect("Git summary above the editor");
-    assert_eq!(row.left(), cx.debug_bounds("attach-photo").unwrap().left());
+    let repo = cx.debug_bounds("location").expect("repository beside Git");
+    assert_eq!(repo.left(), cx.debug_bounds("attach-photo").unwrap().left());
+    assert!(repo.right() < row.left());
+    assert_eq!(repo.center().y, row.center().y);
     assert_eq!(row.right(), cx.debug_bounds("send").unwrap().right());
     assert_eq!(row.bottom() + px(2.), cx.debug_bounds("send").unwrap().top());
     assert!(row.size.height <= px(26.));

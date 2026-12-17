@@ -898,6 +898,7 @@ impl MobileApp {
     /// owns the button, and the branch yields to counts on a narrow screen.
     pub(super) fn render_git_summary(
         &self,
+        width: f32,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -912,8 +913,12 @@ impl MobileApp {
             &cloud
         };
         let cell = f32::from(crate::system::fs(SUMMARY_FONT)) * 0.6;
-        // Exclude composer and row padding, branch icon, chevron and gaps.
-        let cells = ((self.content_width() - 82.) / cell) as usize;
+        // Only the space after the folder belongs to Git. Reserve the branch
+        // icon, one chevron cell, and gaps between the four mandatory items.
+        let inset = 4.;
+        let icon = 13.;
+        let gap = 6.;
+        let cells = ((width - 2. * inset - icon - cell - 3. * gap) / cell) as usize;
         let labels = summary_labels(git, cells);
         let (green, amber, red) = t.metric_colors();
         let status_color = if git.changed == 0 && git.untracked == 0 { green } else { amber };
@@ -922,20 +927,19 @@ impl MobileApp {
             div()
                 .id("composer-git-status")
                 .debug_selector(|| "composer-git-status".into())
-                .w_full()
+                .flex_1()
                 .min_w_0()
-                .flex_none()
                 .flex()
                 .items_center()
-                .px(px(8.))
-                .gap(px(7.))
+                .px(px(inset))
+                .gap(px(gap))
                 .h(px(summary_height()))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .cursor_pointer()
                 .active(|s| s.opacity(0.65))
                 .a11y_button(format!("Git status: {}", git_detail(git)))
-                .child(svg().path("icons/git-branch.svg").size(px(13.)).flex_none().text_color(ref_color()))
+                .child(svg().path("icons/git-branch.svg").size(px(icon)).flex_none().text_color(ref_color()))
                 .child(label(git.branch.clone(), ref_color(), SUMMARY_FONT).flex_1().min_w_0().truncate())
                 .child(stat(labels.status, status_color))
                 .when_some(labels.sync, |row, sync| row.child(stat(sync, local_color())))

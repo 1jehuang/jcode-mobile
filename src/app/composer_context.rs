@@ -1,4 +1,4 @@
-//! Session facts below the editor. The runtime doing inference and the machine
+//! Session facts around the editor. The runtime doing inference and the machine
 //! executing tools are independent. Never use the phone's sign-in as a route.
 use super::session_facts::{Ink, Location, Runtime, clean};
 use super::*;
@@ -79,7 +79,6 @@ pub(super) fn line_height() -> f32 {
 struct Line<'a> {
     runtime: Option<&'static str>,
     machine: &'a str,
-    repo: &'a str,
     model: &'a str,
     account: &'a str,
     effort: Option<&'a str>,
@@ -100,7 +99,6 @@ impl<'a> Line<'a> {
                 facts.runtime.map(Runtime::label)
             },
             machine: &facts.machine,
-            repo: &facts.repo,
             model: if show_route { &facts.model } else { "" },
             // Saved history has no current serving account. Don't display a
             // generic account control in place of the actual destination.
@@ -112,28 +110,21 @@ impl<'a> Line<'a> {
             effort,
         };
         // As in the TUI, step down one fact at a time. Reserve useful prefixes
-        // for unbounded fields, not the entire width of a custom model or path.
+        // for unbounded fields, not the entire width of a custom model or host.
         let len = |s: &str| s.chars().take(14).count();
         // Allow two extra cells for rounding and minimum hit widths so a
         // long email compacts before it squeezes both the host and model.
         let fixed = 3 + 2;
         let crowded = |l: &Self| {
-            fixed
-                + len(l.repo)
-                + len(l.model)
+            fixed + len(l.model)
                 + len(l.machine)
                 + l.runtime.map_or(0, len)
                 + l.account.chars().count()
                 + l.effort.map_or(0, len)
                 > cells
         };
-        if crowded(&line) {
-            if line.repo == "Choose folder" {
-                line.repo = "Folder";
-            }
-            if line.model == "Choose model" {
-                line.model = "Model";
-            }
+        if crowded(&line) && line.model == "Choose model" {
+            line.model = "Model";
         }
         if crowded(&line) {
             line.account = match line.account {
@@ -172,6 +163,7 @@ impl<'a> Line<'a> {
 }
 
 impl MobileApp {
+    /// Build both rows from the same session, including when previewing a parked tab.
     pub(super) fn render_composer_context(
         &self,
         session: &SessionState,
@@ -180,7 +172,7 @@ impl MobileApp {
         failover: bool,
         t: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> (gpui::Div, gpui::Stateful<gpui::Div>) {
         let facts = Labels::for_session(session, computer);
         let ink = Ink::new(t, facts.runtime);
         let cloud = computer.is_none();
@@ -198,16 +190,16 @@ impl MobileApp {
                 0.
             };
         // The last-used model is optional on a saved chat. At accessibility
-        // sizes prefer the destination and repository to several ellipses.
+        // sizes prefer the destination to several ellipses.
         let show_route = !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
-        let show_place = !failover || room >= 8.;
+        let show_machine = !failover || room >= 8.;
         let effort = clean(session.reasoning_effort.as_deref())
             .filter(|_| show_route && cloud && session.model_name.is_some());
-        let fields = 1 // repository, then the optional route
+        let fields = usize::from(show_machine)
             + usize::from(show_route)
             + usize::from(show_route && !saved)
             + usize::from(effort.is_some());
-        let gaps = fields + usize::from(facts.runtime.is_some() || failover);
+        let gaps = (fields + usize::from(facts.runtime.is_some() || failover)).saturating_sub(1);
         let width = (available - gap * gaps as f32).max(0.);
         let line = Line::fit(
             &facts,
@@ -222,15 +214,20 @@ impl MobileApp {
             - line
                 .runtime
                 .map_or(0., |rt| (rt.len() as f32 * cell).ceil() + 2.);
-        // Reserve the machine icon first. While typing, the repository can
-        // use everything else, even beside a full-length Cloud destination.
-        let share = ((remaining - 24.) / fields as f32).max(0.);
+        let share = (remaining / fields.max(1) as f32).max(0.);
         // Width floors protect long names from truncation. Don't turn them
-        // into uneven gutters around short names like /app or @.
+        // into uneven gutters around short names like @.
         let text_width = |s: &str| (s.chars().take(24).count() as f32 * cell).ceil();
-        let repo_last = show_place && !show_route;
-        let repo_min: f32 = if repo_last { 96. } else { 56. };
-        let balance = (repo_min - text_width(line.repo)).min(share - repo_min) - gap;
+        // Git owns only the space after the path. Leave it most of the row
+        // even for long paths, and give the folder the whole row without Git.
+        let repo_width = (text_width(&facts.repo) + 18.)
+            .max(64.)
+            .min((available * 0.4).floor());
+        let git = if preview {
+            None
+        } else {
+            self.render_git_summary(available - repo_width - gap, t, cx)
+        };
         let selector = |id: &str| {
             if preview {
                 format!("preview-{id}")
@@ -259,19 +256,13 @@ impl MobileApp {
                 _ => t.text_secondary,
             };
             let interactive = cloud && matches!(id, "location" | "pill-model" | "pill-account");
-            let trailing = repo_last && id == "location";
-            let min_width = if trailing {
-                min_width
-            } else {
-                min_width.min(text_width(text).max(24.))
-            };
+            let min_width = min_width.min(text_width(text).max(24.));
             div()
                 .id(id)
                 .debug_selector(|| selector(id))
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(trailing, |d| d.justify_start())
                 .gap(px(3.))
                 .h(px(line_height()))
                 .min_w(px(min_width.min(share)))
@@ -313,12 +304,35 @@ impl MobileApp {
                         }))
                 })
         };
+        let repository = div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(gap))
+            .child(
+                pill(
+                    "location",
+                    "Repository or directory",
+                    &facts.repo,
+                    &facts.repo,
+                    0.,
+                    None,
+                )
+                .h(px(git_info::summary_height()))
+                .px(px(8.))
+                .justify_start()
+                .when(git.is_some(), |d| d.w(px(repo_width)).flex_none())
+                .when(git.is_none(), |d| d.flex_1()),
+            )
+            .children(git);
         let machine_icon = if cloud || facts.machine == "Jcode Cloud" {
             "icons/cloud.svg"
         } else {
             "icons/laptop.svg"
         };
-        div()
+        let metadata = div()
             .id("chat-metadata")
             .debug_selector(|| selector("chat-metadata"))
             .w_full()
@@ -330,14 +344,11 @@ impl MobileApp {
             .justify_center()
             .gap(px(gap))
             .overflow_hidden()
-            // Mirror unused hit space at the leading edge. This spacer can
-            // shrink before the destination or the repository tap target.
-            .when(repo_last && balance > 0., |d| d.child(div().w(px(balance))))
             .when_some(line.runtime, |d, rt| {
                 let full = facts.runtime.map_or(rt, Runtime::label);
                 d.child(pill("pill-runtime", "Runtime", full, rt, 0., None))
             })
-            .when(show_place, |d| {
+            .when(show_machine, |d| {
                 d.child(pill(
                     "pill-machine",
                     if saved {
@@ -349,14 +360,6 @@ impl MobileApp {
                     line.machine,
                     24.,
                     Some(machine_icon),
-                ))
-                .child(pill(
-                    "location",
-                    "Repository or directory",
-                    &facts.repo,
-                    line.repo,
-                    repo_min,
-                    None,
                 ))
             })
             .when(!line.account.is_empty(), |d| {
@@ -388,7 +391,8 @@ impl MobileApp {
                         None,
                     ))
                 })
-            })
+            });
+        (repository, metadata)
     }
 }
 
@@ -519,16 +523,30 @@ mod tests {
         }
     }
 
-    const COMPUTER: &[&str] = &[
-        "pill-runtime",
-        "pill-machine",
-        "location",
-        "pill-model",
-        "pill-account",
-    ];
+    fn assert_repository(cx: &mut VisualTestContext, has_git: bool) {
+        let repo = cx.debug_bounds("location").unwrap();
+        let meta = cx.debug_bounds("chat-metadata").unwrap();
+        assert_eq!(repo.left(), meta.left());
+        assert!(repo.bottom() <= cx.debug_bounds("attach-photo").unwrap().top());
+        assert!(repo.bottom() <= cx.debug_bounds("composer-input").unwrap().top());
+        assert!((f32::from(repo.size.height) - git_info::summary_height()).abs() <= 1.);
+        let git = cx.debug_bounds("composer-git-status");
+        assert_eq!(git.is_some(), has_git);
+        if let Some(git) = git {
+            assert_eq!(git.top(), repo.top());
+            assert_eq!(git.bottom(), repo.bottom());
+            assert_eq!(git.right(), meta.right());
+            assert!(repo.right() < git.left());
+            assert!(repo.size.width >= px(64.) && git.size.width > repo.size.width);
+        } else {
+            assert_eq!(repo.right(), meta.right());
+        }
+    }
+
+    const COMPUTER: &[&str] = &["pill-runtime", "pill-machine", "pill-model", "pill-account"];
 
     #[gpui::test]
-    fn short_repo_has_even_gutters_and_a_compact_footer(cx: &mut TestAppContext) {
+    fn standalone_repo_stays_above_editor_and_footer_stays_compact(cx: &mut TestAppContext) {
         let _settings = crate::system::settings_fixture(1., false, false);
         let (view, cx) = mount(cx);
         for typing in [false, true] {
@@ -546,21 +564,14 @@ mod tests {
                 assert!(footer.bottom() - editor_bottom <= px(26.));
                 assert!(meta.size.height >= px(22.));
 
+                assert_repository(cx, false);
                 let machine = cx.debug_bounds("pill-machine").unwrap();
-                let repo = cx.debug_bounds("location").unwrap();
-                assert_eq!(repo.left() - machine.right(), px(6.));
                 if typing {
-                    assert!(repo.size.width >= px(96.), "keep the trailing tap area");
-                    if width >= 390. {
-                        let first = cx.debug_bounds("pill-runtime").unwrap().left();
-                        let last = repo.left() + px(32.); // /repo at the default size
-                        assert!(((first + last) * 0.5 - meta.center().x).abs() <= px(2.));
-                    }
+                    let first = cx.debug_bounds("pill-runtime").unwrap().left();
+                    assert!(((first + machine.right()) * 0.5 - meta.center().x).abs() <= px(1.));
                 } else {
-                    // /repo is five monospace cells, not a fixed-width column.
-                    assert!(repo.size.width <= px(33.), "{repo:?}");
                     let account = cx.debug_bounds("pill-account").unwrap();
-                    assert_eq!(account.left() - repo.right(), px(6.));
+                    assert_eq!(account.left() - machine.right(), px(6.));
                 }
             }
         }
@@ -578,7 +589,7 @@ mod tests {
             app.git_info.open = false;
             cx.notify();
         });
-        for scale in [1., 1.6, 2.] {
+        for scale in [1., 1.6, 2., 3.1] {
             let _settings = crate::system::settings_fixture(scale, false, false);
             for width in [320., 390., 700.] {
                 resize(&view, cx, width);
@@ -587,27 +598,34 @@ mod tests {
                     &[
                         "pill-runtime",
                         "pill-machine",
-                        "location",
                         "pill-account",
                         "pill-model",
                         "pill-effort",
                     ],
                 );
-                let row = cx.debug_bounds("composer-git-status").unwrap();
-                let meta = cx.debug_bounds("chat-metadata").unwrap();
-                assert_eq!(row.size.width, meta.size.width);
-                assert!(row.bottom() <= cx.debug_bounds("attach-photo").unwrap().top());
-                assert!(row.bottom() <= cx.debug_bounds("composer-input").unwrap().top());
+                assert_repository(cx, true);
             }
         }
         let _settings = crate::system::settings_fixture(1.6, false, false);
+        resize(&view, cx, 320.);
+        tap(cx, "location");
+        view.read_with(cx, |app, _| {
+            assert!(app.dir_picker && !app.git_info.open && !app.model_picker)
+        });
+        tap(cx, "dir-dismiss");
+        tap(cx, "composer-input");
+        cx.simulate_resize(gpui::size(px(320.), px(568.)));
         view.update(cx, |app, cx| {
             app.seed_git_demo("git-clean");
             app.git_info.open = false;
+            app.device = Some((320., 568.));
+            app.inset_anim = None;
             cx.notify();
         });
-        resize(&view, cx, 320.);
-        assert!(cx.debug_bounds("composer-git-status").unwrap().size.width >= px(36.));
+        draw(cx);
+        assert_repository(cx, true);
+        let keyboard = cx.debug_bounds("sim-keyboard").unwrap();
+        assert!(cx.debug_bounds("chat-metadata").unwrap().bottom() <= keyboard.top());
         tap(cx, "composer-git-status");
         view.read_with(cx, |app, _| {
             assert!(app.git_info.open && !app.dir_picker && !app.model_picker)
@@ -638,10 +656,11 @@ mod tests {
             assert_line(cx, &["pill-runtime"]);
             assert!(cx.debug_bounds("composer-sends-to-cloud").is_some());
             assert!(cx.debug_bounds("pill-machine").is_none());
-            assert!(cx.debug_bounds("location").is_none());
+            assert_repository(cx, false);
         }
         resize(&view, cx, 320.);
-        assert_line(cx, &["pill-runtime", "pill-machine", "location"]);
+        assert_line(cx, &["pill-runtime", "pill-machine"]);
+        assert_repository(cx, false);
         assert!(cx.debug_bounds("pill-account").is_none());
         assert!(cx.debug_bounds("pill-model").is_none());
         let warning = cx.debug_bounds("composer-sends-to-cloud").unwrap();
@@ -653,8 +672,8 @@ mod tests {
         view.read_with(cx, |app, _| assert!(!app.dir_picker && !app.model_picker));
         tap(cx, "composer-input");
         draw(cx);
-        assert_line(cx, &["pill-runtime", "pill-machine", "location"]);
-        assert!(cx.debug_bounds("location").unwrap().size.width >= px(96.));
+        assert_line(cx, &["pill-runtime", "pill-machine"]);
+        assert_repository(cx, false);
         assert_eq!(
             warning.size,
             cx.debug_bounds("composer-sends-to-cloud").unwrap().size
@@ -690,12 +709,15 @@ mod tests {
             for width in [280., 320., 390., 430., 1024.] {
                 resize(&view, cx, width);
                 assert_line(cx, COMPUTER);
+                assert_repository(cx, false);
             }
         }
         resize(&view, cx, 320.);
-        for &id in COMPUTER {
+        for id in COMPUTER.iter().copied().chain(["location"]) {
             tap(cx, id);
-            view.read_with(cx, |app, _| assert!(!app.dir_picker && !app.model_picker));
+            view.read_with(cx, |app, _| {
+                assert!(!app.dir_picker && !app.model_picker && !app.git_info.open)
+            });
         }
         view.update(cx, |app, cx| {
             app.focus_tab(0, cx);
@@ -712,6 +734,12 @@ mod tests {
         ] {
             assert!(cx.debug_bounds(id).is_some(), "missing {id}");
         }
+        let repo = cx.debug_bounds("preview-location").unwrap();
+        assert!(repo.bottom() <= cx.debug_bounds("preview-composer-input").unwrap().top());
+        assert_eq!(
+            repo.size.width,
+            cx.debug_bounds("preview-chat-metadata").unwrap().size.width
+        );
         view.read_with(cx, |app, _| {
             assert_eq!(
                 Labels::for_session(&app.session, app.computer_session(app.active_tab)).repo,

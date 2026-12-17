@@ -3511,18 +3511,18 @@ impl MobileApp {
         } else {
             0.
         };
-        // The status line already includes its touch padding. Leave the same
-        // small gap on either side, above the safe area or keyboard.
-        let gap = 2.;
-        let git = if compact || preview { None } else { self.render_git_summary(t, cx) };
-        let top_padding = if compact || git.is_some() { 2. } else { 6. };
-        let metadata = composer_context::line_height() + 2. * gap;
+        // The repository and metadata rows include their touch padding.
+        // Adding Git beside the folder never takes a line from the editor.
+        let gap = if compact { 1. } else { 2. };
+        let context_height = git_info::summary_height() + composer_context::line_height() + 4. * gap;
         // Reserve both the full button targets and the bare input’s 10pt
         // insets on the first frame after a Dynamic Type change.
         let editor_height = (line_height + 20.).max(44.);
-        let reserve = editor_height + top_padding + metadata
-            + if git.is_some() { git_info::summary_height() + gap } else { 0. }
+        let reserve = editor_height + context_height
             + if !ready { line_height + gap } else { 0. } + tray + menu;
+        // In a very short landscape keyboard viewport, keep the editable
+        // line, send button and routing warning ahead of the repository.
+        let show_repository = !compact || available >= reserve;
         let max_lines = ((available - reserve) / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
             composer.update(cx, |input, cx| {
@@ -3530,6 +3530,8 @@ impl MobileApp {
                 cx.notify();
             });
         }
+        let (repository, metadata) =
+            self.render_composer_context(session, computer, preview, cloud_failover, t, cx);
         div()
             .id("chat-composer")
             .children(self.render_attachment_tray(pending, preview, t, cx))
@@ -3547,8 +3549,7 @@ impl MobileApp {
             .min_w_0()
             .gap(px(gap))
             .px(px(12.))
-            .pt(px(top_padding))
-            .pb(px(gap))
+            .py(px(gap))
             .bg(t.background)
             .when_some(
                 if preview
@@ -3610,7 +3611,7 @@ impl MobileApp {
                     )
                 },
             )
-            .children(git)
+            .when(show_repository, |d| d.child(repository))
             .child(
                 div()
                     .flex()
@@ -3698,7 +3699,7 @@ impl MobileApp {
                         },
                     ),
             )
-            .child(self.render_composer_context(session, computer, preview, cloud_failover, t, cx))
+            .child(metadata)
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one

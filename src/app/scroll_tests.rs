@@ -212,7 +212,10 @@ fn attached_cloud_history_and_footer_stay_inside_phone(cx: &mut TestAppContext) 
         let metadata = cx.debug_bounds("chat-metadata").unwrap();
         assert!(composer.left() >= px(0.) && composer.right() <= px(width), "composer overflow: {composer:?}");
         assert!(metadata.left() >= composer.left() && metadata.right() <= composer.right());
-        for id in ["pill-runtime", "pill-machine", "pill-model", "pill-effort", "pill-account", "location"] {
+        let repo = cx.debug_bounds("location").unwrap();
+        assert!(repo.left() >= composer.left() && repo.right() <= composer.right());
+        assert!(repo.top() >= composer.top() && repo.bottom() <= cx.debug_bounds("composer-input").unwrap().top());
+        for id in ["pill-runtime", "pill-machine", "pill-model", "pill-effort", "pill-account"] {
             let bounds = cx.debug_bounds(id).unwrap();
             assert!(bounds.left() >= metadata.left() && bounds.right() <= metadata.right(), "{id} clipped at {width}: {bounds:?} in {metadata:?}");
             assert!(bounds.top() >= metadata.top() && bounds.bottom() <= metadata.bottom());
