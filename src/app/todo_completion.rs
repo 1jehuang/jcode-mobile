@@ -164,21 +164,92 @@ mod tests {
         });
         draw(cx);
         let compact = cx.debug_bounds("pinned-todos").unwrap();
-        let state = cx.debug_bounds("pinned-todo-intent-state").unwrap();
+        assert!(cx.debug_bounds("pinned-todo-intent-state").is_none());
         let text = cx.debug_bounds("pinned-todo-intention").unwrap();
         let progress = cx.debug_bounds("pinned-todo-count").unwrap();
-        assert!(state.right() <= compact.right() && state.bottom() <= text.top());
+        assert!(text.top() >= compact.top() && text.right() <= compact.right());
         assert!(progress.top() >= text.bottom() && progress.right() <= compact.right());
         assert!(cx.debug_bounds("pinned-todo-blocker").unwrap().bottom() <= compact.bottom());
         assert!(cx.debug_bounds("pinned-todo-phase-1").is_none());
         tap(cx, "pinned-todo-chevron");
         draw(cx);
         assert!(cx.debug_bounds("pinned-todo-phase-1").is_some());
-        assert!(cx.debug_bounds("pinned-todo-intent-state").is_some());
+        assert!(cx.debug_bounds("pinned-todo-intention").is_some());
+        assert!(cx.debug_bounds("pinned-todo-intent-state").is_none());
         tap(cx, "pinned-todo-chevron");
         draw(cx);
         assert_eq!(cx.debug_bounds("pinned-todos").unwrap(), compact);
         assert!(cx.debug_bounds("pinned-todo-phase-1").is_none());
+    }
+
+    #[gpui::test]
+    fn pinned_todo_limits_intent_and_long_plans_at_phone_widths(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        for (width, scale, light) in [(320., 1.6, true), (390., 1., false)] {
+            let _settings = crate::system::settings_fixture(scale, true, light);
+            cx.simulate_resize(gpui::size(px(width), px(640.)));
+            view.update(cx, |app, cx| {
+                app.device = Some((width, 640.));
+                let mut snapshot = Default::default();
+                todos::apply(&mut snapshot, r#"{"plan":{"title":"Fallback","user_intention":"Review","understands_user_intent":"partial"},"todos":[{"name":"Check layout","status":"in_progress"}]}"#);
+                app.session.todo_state = Some(snapshot);
+                cx.notify();
+            });
+            draw(cx);
+            let short = cx.debug_bounds("pinned-todo-intention").unwrap();
+            let single = cx.debug_bounds("todo-card-body").unwrap();
+            view.update(cx, |app, cx| {
+                let snapshot = app.session.todo_state.as_mut().unwrap();
+                snapshot.plan.user_intention = Some(
+                    "Review the mobile layout for accessibility\nand text wrapping.\n".repeat(12),
+                );
+                let mut task = snapshot.todos[0].clone();
+                task.content = "Check the layout on narrow phones\n".repeat(20);
+                task.group = Some("Long lane ".repeat(20));
+                snapshot.todos = (1..=120)
+                    .map(|i| {
+                        let mut task = task.clone();
+                        task.stage = Some(i);
+                        task
+                    })
+                    .collect();
+                cx.notify();
+            });
+            draw(cx);
+            let card = cx.debug_bounds("pinned-todos").unwrap();
+            let intent = cx.debug_bounds("pinned-todo-intention").unwrap();
+            let progress = cx.debug_bounds("pinned-todo-progress").unwrap();
+            let body = cx.debug_bounds("todo-card-body").unwrap();
+            assert!(
+                intent.size.height > short.size.height,
+                "{intent:?} vs {short:?}"
+            );
+            assert!(
+                intent.size.height <= short.size.height * 2. + px(1.),
+                "{intent:?} vs {short:?}"
+            );
+            assert!(intent.bottom() <= progress.top() && progress.bottom() <= body.top());
+            assert!(
+                body.size.height <= single.size.height + px(1.),
+                "{body:?} vs {single:?}"
+            );
+            assert!(body.bottom() <= card.bottom() && card.right() <= px(width));
+            let mut left = progress.left();
+            for key in [
+                "pinned-todo-current",
+                "pinned-todo-rail",
+                "pinned-todo-count",
+                "pinned-todo-chevron",
+            ] {
+                let bounds = cx.debug_bounds(key).unwrap();
+                assert!(
+                    bounds.left() >= left && bounds.right() <= progress.right(),
+                    "{key} {bounds:?} in {progress:?}"
+                );
+                assert!(bounds.top() >= progress.top() && bounds.bottom() <= progress.bottom());
+                left = bounds.right();
+            }
+        }
     }
 
     #[gpui::test]
