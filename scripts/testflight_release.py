@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Preview or announce the actual release notes attached to a TestFlight build."""
+"""Preview or announce one TestFlight build or drain pending public releases."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
+import tempfile
 from urllib.parse import urlencode, urlsplit
 
 from post_discord_release import load_webhook, post_to_discord
@@ -12,7 +15,50 @@ from post_discord_release import load_webhook, post_to_discord
 APP = '6830033634'
 
 
-def load_release(build_number, call):
+class NotReady(ValueError):
+    """Apple has not made this public release available yet."""
+
+
+class BuildEnded(ValueError):
+    """The build can no longer be distributed."""
+
+
+def state_root(state_dir):
+    return Path(state_dir or Path.home() / '.local/share/jcode-mobile/testflight-announcements')
+
+
+def receipt_path(state_dir, bid):
+    if not re.fullmatch(r'[a-zA-Z0-9-]+', bid):
+        raise ValueError('Invalid App Store Connect build ID')
+    return state_root(state_dir) / f'{bid}.json'
+
+
+def job_data(build_number, webhook):
+    # An override used during distribution must never silently fall back to a
+    # different webhook in the service. Do not persist the URL or release notes.
+    return {'build_number': build_number, 'webhook_sha256': hashlib.sha256(webhook.encode()).hexdigest()}
+
+
+def queue_release(bid, build_number, webhook, state_dir=None):
+    path = receipt_path(state_dir, bid).with_suffix('.pending')
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # The timer can run concurrently with distribution. Publish only complete jobs.
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as tmp:
+        try:
+            json.dump(job_data(build_number, webhook), tmp)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    return path
+
+
+def cancel_pending(bid, state_dir=None):
+    receipt_path(state_dir, bid).with_suffix('.pending').unlink(missing_ok=True)
+
+
+def load_release(build_number, call, *, queued_id=None):
     def get_page(path):
         status, response = call('GET', path)
         if status != 200:
@@ -47,29 +93,37 @@ def load_release(build_number, call):
     attrs = build['attributes']
     if str(attrs.get('version')) != str(build_number):
         raise ValueError('Apple returned a different build number')
+    bid = build['id']
+    if queued_id is not None and bid != queued_id:
+        raise ValueError('Apple returned a different build ID than the queued release')
+    if attrs.get('expired') is True or attrs.get('processingState') in ('FAILED', 'INVALID'):
+        raise BuildEnded('TestFlight build is invalid or has expired')
     if attrs.get('processingState') != 'VALID' or attrs.get('expired') is not False:
         raise ValueError('TestFlight build is not valid or has expired')
-    bid = build['id']
+    detail = get(f'/v1/builds/{bid}/buildBetaDetail')
+    external = detail['attributes'].get('externalBuildState')
+    if external in ('EXPIRED', 'BETA_REJECTED'):
+        raise BuildEnded('TestFlight beta review rejected or expired')
+    if external != 'IN_BETA_TESTING':
+        raise NotReady('Build is not yet available to external TestFlight testers')
     version = get(f'/v1/builds/{bid}/preReleaseVersion')['attributes']['version']
     localizations = all_items(f'/v1/builds/{bid}/betaBuildLocalizations')
-    notes = next((loc['attributes'].get('whatsNew', '').strip() for loc in localizations
+    notes = next(((loc['attributes'].get('whatsNew') or '').strip() for loc in localizations
                   if loc['attributes'].get('locale') == 'en-US'), '')
     if not notes:
         raise ValueError('Build has no en-US What to Test release notes')
-    detail = get(f'/v1/builds/{bid}/buildBetaDetail')
-    if detail['attributes'].get('externalBuildState') != 'IN_BETA_TESTING':
-        raise ValueError('Build is not yet available to external TestFlight testers')
     groups = all_items(f'/v1/apps/{APP}/betaGroups')
     group = next((g for g in groups if g['attributes'].get('name') == 'Public Beta'), None)
     if not group or group['attributes'].get('publicLinkEnabled') is not True:
         raise ValueError('Public Beta group has no enabled public link')
     link = group['attributes'].get('publicLink', '')
     parts = urlsplit(link)
-    if parts.scheme != 'https' or parts.hostname != 'testflight.apple.com' or not parts.path.startswith('/join/'):
+    if (parts.scheme != 'https' or parts.netloc != 'testflight.apple.com'
+            or not re.fullmatch(r'/join/[a-zA-Z0-9]+', parts.path) or parts.query or parts.fragment):
         raise ValueError('Invalid TestFlight public link')
     members = all_items(f"/v1/betaGroups/{group['id']}/relationships/builds?limit=200")
     if not any(member['id'] == bid for member in members):
-        raise ValueError('Build has not been assigned to the Public Beta group')
+        raise NotReady('Build has not been assigned to the Public Beta group')
     return {'build_id': bid, 'build_number': attrs['version'], 'version': version,
             'notes': notes, 'public_link': link}
 
@@ -86,21 +140,22 @@ def format_message(release):
     return title + notes + suffix
 
 
-def announce(build_number, call, webhook=None, execute=False, state_dir=None):
-    release = load_release(build_number, call)
+def announce(build_number, call, webhook=None, execute=False, state_dir=None, *, queued_id=None):
+    release = load_release(build_number, call, queued_id=queued_id)
+    bid = release['build_id']
     content = format_message(release)
     if not execute:
         print(content)
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
-    root = Path(state_dir or Path.home() / '.local/share/jcode-mobile/testflight-announcements')
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # ASC IDs are not paths. Reject unexpected data before constructing a filename.
-    bid = release['build_id']
-    if not bid or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-' for c in bid):
-        raise ValueError('Invalid App Store Connect build ID')
-    receipt = root / f'{bid}.json'
+    receipt = receipt_path(state_dir, bid)
+    receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if queued_id is not None:
+        # Distribution may have been cancelled or redirected during Apple reads.
+        pending = receipt.with_suffix('.pending')
+        if not pending.exists() or json.loads(pending.read_text()) != job_data(build_number, webhook):
+            raise ValueError('Queued announcement cancelled or webhook configuration changed')
     record = {**release, 'state': 'posting_uncertain'}
     try:
         # Exclusive creation is a cross-process lock and a durable retry barrier.
@@ -126,14 +181,58 @@ def announce(build_number, call, webhook=None, execute=False, state_dir=None):
     return message_id
 
 
+def check_pending(path, call, webhook, execute):
+    """Retry eligibility checks only, never an unacknowledged Discord POST."""
+    receipt = receipt_path(path.parent, path.stem)
+    try:
+        if receipt.exists():
+            if json.loads(receipt.read_text()).get('state') != 'announced':
+                raise ValueError('Inspect uncertain Discord delivery before retrying')
+            return
+        data = json.loads(path.read_text())
+        number = data['build_number']
+        if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', number):
+            raise ValueError('Invalid queued TestFlight build number')
+        if execute and (not webhook or data != job_data(number, webhook)):
+            raise ValueError('Missing or changed Discord webhook for queued release')
+        announce(number, call, webhook, execute=execute, state_dir=path.parent, queued_id=path.stem)
+    except NotReady:
+        print(f'TestFlight build {number} queued until Public Beta is live')
+    except BuildEnded:
+        print(f'TestFlight build {number} is no longer eligible for announcement')
+        if execute:
+            path.unlink(missing_ok=True)
+    finally:
+        # Once a receipt exists, even posting_uncertain, the timer is done.
+        if execute and receipt.exists():
+            path.unlink(missing_ok=True)
+
+
+def drain_pending(call, webhook, execute=False, state_dir=None):
+    failed = False
+    for path in sorted(state_root(state_dir).glob('*.pending')):
+        try:
+            check_pending(path, call, webhook, execute)
+        except Exception as error:
+            # Do not log release notes, webhook URLs or raw network exceptions.
+            print(f'Pending TestFlight announcement {path.stem} failed ({type(error).__name__}). '
+                  'Check the webhook, receipt and channel.', file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build', required=True, help='Exact CFBundleVersion, never defaults to newest')
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--build', help='Exact CFBundleVersion, never defaults to newest')
+    target.add_argument('--pending', action='store_true', help='Check only explicitly queued public builds')
     parser.add_argument('--execute', action='store_true', help='Post to Discord, default previews only')
     parser.add_argument('--state-dir', help='Persistent shared receipt directory on the release machine')
     args = parser.parse_args()
     from asc import call
     try:
+        if args.pending:
+            return drain_pending(call, load_webhook(), args.execute, args.state_dir)
         announce(args.build, call, load_webhook(), args.execute, args.state_dir)
         return 0
     except ValueError as error:

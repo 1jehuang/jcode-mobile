@@ -4,9 +4,9 @@
 Usage: asc_public_beta.py [BUILD_VERSION] [--notes-file release-notes.md]
 Defaults to the newest VALID build. Sets en-US "What to Test", adds the build
 to the "Public Beta" group and submits it for beta app review (idempotent).
-With a release webhook configured, announces the exact build's notes
-only after external availability is confirmed. An exact build and explicit
-notes are required when announcing.
+With a release webhook configured, queues and checks the exact build's notes
+for announcement after external availability is confirmed. An exact build and
+explicit notes are required when announcing.
 """
 import argparse
 import json, os, sys
@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 sys.path.insert(0, os.path.dirname(__file__))
 from asc import call
 from post_discord_release import load_webhook
+from testflight_release import cancel_pending, check_pending, queue_release
 
 APP = "6830033634"
 GROUP = "Public Beta"
@@ -71,6 +72,9 @@ def main(argv=None):
     if build['attributes'].get('expired') is True:
         parser.error('Cannot distribute an expired build')
     print("build", ver, bid)
+    if args.no_discord:
+        # A previous submission of this exact build may still be in review.
+        cancel_pending(bid, args.announcement_state_dir)
 
     locs = must(call("GET", f"/v1/builds/{bid}/betaBuildLocalizations"), "localizations")["data"]
     loc = next((l for l in locs if l["attributes"]["locale"] == "en-US"), None)
@@ -100,14 +104,15 @@ def main(argv=None):
         must((status, sub), 'read beta review before submitting')
 
     if webhook:
-        from testflight_release import announce
         try:
-            announce(ver, call, webhook, execute=True, state_dir=args.announcement_state_dir)
+            job = queue_release(bid, ver, webhook, args.announcement_state_dir)
+            check_pending(job, call, webhook, execute=True)
         except Exception as error:
             # Apple publication succeeded. Do not suggest rerunning distribution or
             # expose network exceptions containing the webhook's private token.
             print(f'Discord not confirmed ({type(error).__name__}). Build notes are saved in TestFlight. '
-                  f'When available, run: python3 scripts/testflight_release.py --build {ver} --execute',
+                  'Check the queue, delivery receipt and channel before any manual retry: '
+                  f'python3 scripts/testflight_release.py --build {ver} --execute',
                   file=sys.stderr)
 
 
