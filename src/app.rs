@@ -2192,7 +2192,7 @@ impl MobileApp {
             // Workspace information stays in the accessibility description.
             // Positioned sessions share the same single title row and bounds.
             let content = div()
-                .when(tile.is_some(), |d| d.debug_selector(move || format!("tab-workspace-{id}")))
+                .debug_selector(move || format!("tab-title-{id}"))
                 .absolute()
                 .left_0()
                 .right_0()

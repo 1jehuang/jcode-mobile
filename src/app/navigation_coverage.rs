@@ -561,25 +561,28 @@ pub(super) fn check_crowded_header(
             cx.notify();
         });
         for (focus, neighbor) in [
-            ((1, "tab-1", "tab-workspace-1"), (2, "tab-2", "tab-workspace-2")),
-            ((6, "tab-6", "tab-workspace-6"), (7, "tab-7", "tab-workspace-7")),
-            ((11, "tab-11", "tab-workspace-11"), (10, "tab-10", "tab-workspace-10")),
+            ((1, "tab-1", "tab-title-1"), (2, "tab-2", "tab-title-2")),
+            ((6, "tab-6", "tab-title-6"), (7, "tab-7", "tab-title-7")),
+            ((11, "tab-11", "tab-title-11"), (10, "tab-10", "tab-title-10")),
         ] {
             view.update(cx, |app, cx| app.focus_tab(focus.0, cx));
             draw(cx);
             let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
-            let mut tab = |(id, selector, workspace)| {
+            let mut tab = |(id, selector, title)| {
                 let bounds = cx.debug_bounds(selector).unwrap();
                 assert_eq!(bounds.intersect(&viewport), bounds, "clipped tab {id} at {width}");
                 assert!(bounds.size.width >= px(76.) && bounds.size.height >= px(44.));
-                if positioned {
-                    let caption = cx.debug_bounds(workspace).unwrap();
-                    assert!(caption.size.width > px(40.));
-                    assert_eq!(caption.intersect(&bounds), caption);
-                }
+                let line = cx.debug_bounds(title).unwrap();
+                assert_eq!(line.size.height, px(crate::tabs::TAB_HEIGHT));
+                assert_eq!(line.intersect(&bounds), line);
                 bounds
             };
             assert!(!tab(focus).intersects(&tab(neighbor)));
+            if positioned {
+                for legacy in ["tab-workspace-1", "tab-workspace-6", "tab-workspace-11"] {
+                    assert!(cx.debug_bounds(legacy).is_none());
+                }
+            }
             tap(cx, neighbor.1);
             view.read_with(cx, |app, _| assert_eq!(app.active_tab, neighbor.0));
         }

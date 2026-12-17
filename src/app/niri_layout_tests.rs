@@ -123,7 +123,8 @@ fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut 
         );
     });
     draw(cx);
-    assert!(cx.debug_bounds("tab-workspace-5").is_some());
+    assert!(cx.debug_bounds("tab-title-5").is_some());
+    assert!(cx.debug_bounds("tab-workspace-5").is_none());
     assert!(cx.debug_bounds("tab-workspace-7").is_none());
     tap(cx, "tab-3");
     view.update(cx, |app, cx| {
