@@ -101,8 +101,8 @@ impl Layout {
 
     /// One shared transform for the whole scene. At zero the active card
     /// exactly covers the chat, even when it's one cell of a tall stack.
-    fn transform(&self, id: u64, screen: (f32, f32), view: View, p: f32) -> Transform {
-        let (_, x, y, h) = self.panels[self.index(id).unwrap_or(0)];
+    fn transform(&self, active: usize, screen: (f32, f32), view: View, p: f32) -> Transform {
+        let (_, x, y, h) = self.panels[active];
         Transform {
             origin: (x, y),
             destination: ((x * view.scale - view.offset.0) * p, (TOOLBAR + y * view.scale - view.offset.1) * p),
@@ -499,11 +499,12 @@ impl MobileApp {
         }
         let p = self.map.progress;
         let view = self.map.view.unwrap_or(goal);
-        let motion = l.transform(self.active_tab, screen, view, p);
+        let motion = l.transform(active, screen, view, p);
         let pw = l.panel.0 * motion.sx;
         let mut layer = div()
             .id("session-map")
             .debug_selector(|| "session-map".into())
+            .role(gpui::Role::Dialog).aria_label("Workspace overview")
             .absolute().inset_0().overflow_hidden()
             .bg(t.background.opacity(p))
             .occlude()
@@ -526,13 +527,15 @@ impl MobileApp {
                 this.map.pan(f32::from(d.x), f32::from(d.y), l.size, screen);
                 cx.notify();
             }));
+        // These bounds change every frame. Native strokes avoid rasterizing
+        // and caching a separate full-screen ink texture at every zoom level.
         for (row, track) in l.tracks.iter().enumerate() {
             let (x, y) = motion.at(PAD - 8., track.top - 8.);
             let h = (track.height + 16.) * motion.sy;
             if y + h < 0. || y - 18. > self.map_height { continue; }
             layer = layer.child(div().absolute().left(px(x)).top(px(y))
                 .w(px((l.size.0 - 2. * PAD + 16.) * motion.sx)).h(px(h))
-                .rounded(px(14.)).child(crate::ink_border::ink_frame(14., t.text_muted)).opacity(p * 0.6));
+                .rounded(px(14.)).border_1().border_color(t.text_muted.opacity(p * 0.45)));
             let heading = match &track.title {
                 Some(title) if WORKSPACE_GAP * motion.sy >= 19. => label(title.clone(), t.text_secondary, 11.)
                     .debug_selector(move || format!("map-workspace-{row}"))
@@ -544,7 +547,7 @@ impl MobileApp {
             };
             layer = layer.child(heading.opacity(p));
         }
-        for &(id, x, y, height) in &l.panels {
+        for (ordinal, &(id, x, y, height)) in l.panels.iter().enumerate() {
             let (left, top) = motion.at(x, y);
             let (w, h) = (pw, height * motion.sy);
             if left + w <= 0. || left >= screen.0 || top + h <= 0. || top >= self.map_height { continue; }
@@ -554,24 +557,25 @@ impl MobileApp {
             let title: SharedString = session.session_title.clone().unwrap_or_else(|| "New session".into()).into();
             let tile = self.laptop_tile(id);
             let location = tile.map(Tile::description).unwrap_or_else(|| format!("strip {}", self.map.row(id) + 1));
-            let current = if focused { ", current session" } else { "" };
             let compact = w < 44. || h < 32.;
             let radius = (10. * p).min(w / 4.).min(h / 4.);
             let card = div()
                 .id(("map-card", id))
                 .debug_selector(move || format!("map-card-{id}"))
-                .a11y_button(format!("Open {title}, {location}, {state}{current}"))
+                .a11y_button(format!("Open {title}, {location}, {state}"))
+                .aria_selected(focused)
                 .absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h))
                 .opacity(if focused { (p * 2.5).min(1.) } else { p })
                 .rounded(px(radius))
-                .child(crate::ink_border::ink_frame(radius, if id == cursor { t.accent } else { t.border }))
+                .border_1().border_color(if id == cursor { t.accent } else { t.border })
                 .bg(if focused { t.raised } else { t.surface })
                 .overflow_hidden().flex().flex_col()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.zoom_into(id, cx)));
             if compact {
                 layer = layer.child(card.items_center().justify_center()
-                    .child(div().size(px(6_f32.min(w / 2.).min(h / 2.))).rounded_full().bg(dot)));
+                    .child(div().size(px(6_f32.min(w / 2.).min(h / 2.))).rounded_full().bg(dot))
+                    .when(w >= 20. && h >= 30., |d| d.child(label((ordinal + 1).to_string(), t.text, 10.))));
                 continue;
             }
             let lines = if h > 54. { snippet(session) } else { vec![] };
@@ -603,7 +607,7 @@ impl MobileApp {
                 .a11y_button(format!("New session on strip {}", row + 1))
                 .absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
                 .opacity(p).overflow_hidden().rounded(px(10.))
-                .child(crate::ink_border::ink_frame(10., t.text_muted))
+                .border_1().border_color(t.text_muted)
                 .flex().items_center().justify_center().cursor_pointer()
                 .child(label("+", t.text_muted, 20.))
                 .on_click(cx.listener(move |this, _, _, cx| this.add_on_strip(row, cx))));
@@ -618,8 +622,10 @@ impl MobileApp {
         let id = l.panels[index].0;
         let title = self.tab_session(id).and_then(|s| s.session_title.as_deref()).unwrap_or("New session");
         let mut caption = format!("{} of {n}", index + 1);
+        let mut action = format!("Open {title}, session {caption}");
         if let Some(tile) = self.laptop_tile(id) {
             caption.push_str(&format!(" · {}", tile.caption()));
+            action.push_str(&format!(", {}", tile.description()));
         }
         let arrow = |key: &'static str, name, glyph, target| {
             div().id(key).debug_selector(move || key.to_string()).a11y_button(name)
@@ -627,13 +633,13 @@ impl MobileApp {
                 .child(label(glyph, t.accent, 24.))
                 .on_click(cx.listener(move |this, _, _, cx| this.preview_map_session(target, cx)))
         };
-        let mut bar = div().absolute().top_0().left_0().right_0().h(px(TOOLBAR))
+        let mut bar = div().occlude().absolute().top_0().left_0().right_0().h(px(TOOLBAR))
             .bg(t.raised).px(px(6.)).flex().items_center().opacity(self.map.progress);
         if n > 1 {
             bar = bar.child(arrow("map-prev", "Previous session", "‹", l.panels[(index + n - 1) % n].0));
         }
         bar = bar.child(div().id("map-open").debug_selector(|| "map-open".into())
-            .a11y_button(format!("Open {title}, session {caption}"))
+            .a11y_button(action)
             .flex_1().min_w_0().h(px(44.)).px(px(6.)).rounded(px(10.)).bg(t.surface)
             .flex().flex_col().justify_center().overflow_hidden().cursor_pointer()
             .child(label(title.to_owned(), t.text_strong, 13.).truncate())
@@ -683,7 +689,7 @@ impl MobileApp {
             .child(div().absolute()
                 .left(px(view.offset.0.max(0.) * lens)).top(px(view.offset.1.max(0.) * lens))
                 .w(px((screen.0 * lens).min(w))).h(px((screen.1 * lens).min(h)))
-                .rounded(px(2.)).child(crate::ink_border::ink_frame(2., t.text_strong.opacity(0.7))))
+                .rounded(px(2.)).border_1().border_color(t.text_strong.opacity(0.7)))
             .into_any_element()
     }
 }

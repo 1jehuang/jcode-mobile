@@ -7,9 +7,16 @@ use gpui::{PlatformInput, TestAppContext, TouchEvent, TouchId, VisualTestContext
 
 fn touch(cx: &mut VisualTestContext, id: u64, phase: TouchPhase, x: f32) {
     cx.update(|window, cx| {
-        window.dispatch_event(PlatformInput::Touch(TouchEvent {
-            id: TouchId(id), phase, position: point(px(x), px(310.)), predicted_position: None, force: None,
-        }), cx);
+        window.dispatch_event(
+            PlatformInput::Touch(TouchEvent {
+                id: TouchId(id),
+                phase,
+                position: point(px(x), px(310.)),
+                predicted_position: None,
+                force: None,
+            }),
+            cx,
+        );
         window.draw(cx).clear(cx);
     });
 }
@@ -51,6 +58,59 @@ fn raw_expand_and_contract_from_one_chat_cancel_or_return_without_a_tap(cx: &mut
 }
 
 #[gpui::test]
+fn normal_motion_follows_both_fingers_across_the_overlay_boundary(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., false, false);
+    let (view, cx) = mount(cx);
+    draw(cx);
+    touch(cx, 71, TouchPhase::Started, 120.);
+    touch(cx, 72, TouchPhase::Started, 260.);
+    let full = cx.debug_bounds("map-card-0").unwrap();
+    touch(cx, 72, TouchPhase::Moved, 290.);
+    let midway = cx.debug_bounds("map-card-0").unwrap();
+    assert!(midway.size.width < full.size.width && midway.size.height < full.size.height);
+    touch(cx, 72, TouchPhase::Moved, 330.);
+    touch(cx, 72, TouchPhase::Ended, 330.);
+    touch(cx, 71, TouchPhase::Ended, 120.);
+    let mini = cx.debug_bounds("map-card-0").unwrap();
+    assert!(mini.size.width < midway.size.width && mini.size.height < midway.size.height);
+    view.read_with(cx, |app, _| assert!(app.map.interactive()));
+    pinch(cx, -70., TouchPhase::Ended);
+    view.read_with(cx, |app, _| assert!(!app.map.visible()));
+}
+
+#[gpui::test]
+fn dense_small_screen_still_has_full_size_large_type_navigation(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        for _ in 0..10 {
+            app.new_tab(cx);
+        }
+        app.show_session_map(cx);
+    });
+    for selector in ["map-next", "map-open"] {
+        draw(cx);
+        let mut edge = px(0.);
+        for key in ["map-prev", "map-open", "map-next", "map-fit", "map-done"] {
+            let hit = cx.debug_bounds(key).unwrap();
+            assert!(
+                hit.left() >= edge && hit.right() <= px(320.),
+                "{key}: {hit:?}"
+            );
+            assert!(
+                hit.size.width >= px(44.) && hit.size.height >= px(44.),
+                "{key}: {hit:?}"
+            );
+            edge = hit.right();
+        }
+        tap(cx, selector);
+    }
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 0));
+}
+
+#[gpui::test]
 fn single_session_menu_entry_done_card_and_add_are_hit_testable(cx: &mut TestAppContext) {
     let _settings = settings_fixture(1., true, false);
     let (view, cx) = mount(cx);
@@ -82,7 +142,9 @@ fn fit_pan_and_navigation_reach_every_card_without_switching_until_open(cx: &mut
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.composer.update(cx, |i, cx| i.set_text("my draft", cx));
-        for _ in 0..8 { app.new_tab(cx); }
+        for _ in 0..8 {
+            app.new_tab(cx);
+        }
         app.focus_tab(0, cx);
         app.show_session_map(cx);
     });
@@ -93,7 +155,10 @@ fn fit_pan_and_navigation_reach_every_card_without_switching_until_open(cx: &mut
     assert!(last.left() > first.right());
     for selector in ["map-prev", "map-next", "map-fit", "map-open", "map-done"] {
         let hit = cx.debug_bounds(selector).unwrap();
-        assert!(hit.size.width >= px(44.) && hit.size.height >= px(44.), "{selector}");
+        assert!(
+            hit.size.width >= px(44.) && hit.size.height >= px(44.),
+            "{selector}"
+        );
     }
     tap(cx, "map-fit");
     draw(cx);
@@ -145,7 +210,9 @@ fn overview_eases_through_halfway_and_reverses_without_a_snap() {
             assert_eq!(change > 0., open);
             assert!(change.abs() < 0.3, "abrupt jump from {before}");
             frames += 1;
-            if !more { break; }
+            if !more {
+                break;
+            }
             assert!(frames < 60, "transition never settles");
         }
         assert!(frames > 8);
@@ -157,7 +224,11 @@ fn overview_eases_through_halfway_and_reverses_without_a_snap() {
 fn cancelling_an_interrupted_transition_respects_the_original_destination() {
     let mut state = State::default();
     let goal = View::fit((520., 680.), (390., 760.));
-    let ev = |phase, delta| PinchEvent { phase, delta, ..Default::default() };
+    let ev = |phase, delta| PinchEvent {
+        phase,
+        delta,
+        ..Default::default()
+    };
     for open in [true, false] {
         state.set_open(open);
         assert!(state.step(goal, 0.01, false));
