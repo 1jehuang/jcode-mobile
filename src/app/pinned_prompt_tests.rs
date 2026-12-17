@@ -126,11 +126,11 @@ fn pinned_prompt_ignores_queued_notices_and_auto_continuations(cx: &mut TestAppC
         queued.is_queued = true;
         app.session.transcript = vec![
             entry(1, Role::User, "Investigate the failing test"),
-            entry(2, Role::User, "DM from fox: ready"),
-            entry(3, Role::User, "[Scheduled task]\ncheck later"),
+            entry(2, Role::System, "DM from fox: ready"),
+            entry(3, Role::System, "[Scheduled task]\ncheck later"),
             entry(
                 4,
-                Role::User,
+                Role::System,
                 jcode_mobile_core::jcode_sdk::todo::build_auto_poke_message(1),
             ),
             queued,

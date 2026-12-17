@@ -70,12 +70,7 @@ fn apple_header(alert: &Alert) -> (String, Option<String>) {
     let turn = alert.turn.as_ref();
     let title = notification::title(&alert.title, turn.and_then(|t| t.elapsed_secs));
     let subtitle = turn.and_then(|t| {
-        // Legacy history may put a machine notice in a user-role row.
-        let prompt = if crate::transcript_notice::parse(&t.prompt, false).is_some() {
-            ""
-        } else {
-            &t.prompt
-        };
+        let prompt = jcode_mobile_core::session::user_prompt_text(&t.prompt).unwrap_or_default();
         notification::subtitle(t.todos, prompt)
     });
     (title, subtitle)

@@ -296,9 +296,7 @@ impl MobileApp {
         let label = h.earlier_label();
         // When the page is short the pager itself may never scroll off the
         // top. Use it for the same jump rather than obscuring it with a pin.
-        let prior = h.pages.prior_prompt.as_ref().filter(|p| {
-            !loading && !h.retry && crate::transcript_notice::parse(&p.text, false).is_none()
-        });
+        let prior = h.pages.prior_prompt.as_ref().filter(|_| !loading && !h.retry);
         let target = prior.map(|p| p.seq);
         Some(
             div()

@@ -428,25 +428,15 @@ impl MobileApp {
         });
         self.session.attach_images_to_last_prompt(images.clone());
         self.sync_turn_keepalive();
-        match (queued, images.is_empty()) {
-            (false, true) => self.send(|id| Request::Message { id, content: text }),
-            (false, false) => self.send(|id| Request::MessageWithImages {
-                id,
-                content: text,
-                images,
-            }),
-            (true, true) => self.send(|id| Request::SoftInterrupt {
-                id,
-                content: text,
-                urgent: false,
-            }),
-            (true, false) => self.send(|id| Request::SoftInterruptWithImages {
-                id,
-                content: text,
-                images,
-                urgent: false,
-            }),
-        }
+        if self.offline { return; }
+        let Some(conn) = &self.connection else { return };
+        let id = conn.send(|id| match (queued, images.is_empty()) {
+            (false, true) => Request::Message { id, content: text },
+            (false, false) => Request::MessageWithImages { id, content: text, images },
+            (true, true) => Request::SoftInterrupt { id, content: text, urgent: false },
+            (true, false) => Request::SoftInterruptWithImages { id, content: text, images, urgent: false },
+        });
+        if queued { self.session.bind_queued_interrupt(id); }
     }
 
     fn thumb(&self, image: &SessionImage, cx: &mut Context<Self>) -> Thumb {

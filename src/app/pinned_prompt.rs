@@ -91,7 +91,7 @@ pub(super) fn transcript(
         .py(px(12.))
         .children(rows.finish());
     let earlier = prior
-        .filter(|p| prompts.is_empty() && crate::transcript_notice::parse(&p.text, false).is_none())
+        .filter(|_| prompts.is_empty())
         .map(|p| p.seq);
     if prompts.is_empty() && earlier.is_none() {
         return (column, None);
