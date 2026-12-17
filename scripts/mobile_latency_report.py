@@ -14,10 +14,13 @@ LABELS = set("""app_launched app_fonts_loaded app_first_render app_prewarm
  prewarm_direct_ssh master_revalidated master_revalidation_failed ssh_handshake
  cold_connect_lock_wait control_plane_request wake_direct_ssh_probe
  control_plane_poll_delay ssh_public_key_auth
+ execution_discovery execution_admission execution_grant
+ startup_sessions session_runtime_validation
  ssh_authenticated channel_opened api_hello session_connect session_fork
  session_attach session_ready session_lost_after session_connect_failed
  session_connect_error session_history wake_probe_failed wake_probe_timed_out
  ui_history_apply ui_open_to_history ui_slow_frame_build ui_open_to_transcript_render
+ ui_local_open_to_history ui_local_open_to_transcript_render
  ui_transcript_render wake_probe_succeeded initial_history initial_models
  initial_sessions initial_other""".split())
 LABELS.update('request_' + name for name in "message cancel soft_interrupt cancel_soft_interrupts ping history set_model set_reasoning_effort compact rename clear list_sessions".split())
