@@ -231,9 +231,12 @@ impl MobileApp {
                 .child(crate::ink_border::ink_icon(icon, 13., 13., t.text_muted))
         };
 
-        col = col.child(header("Active on your computers", true));
-        if local.is_empty() {
-            col = col.child(empty_note(if self.synced.loading { "Looking for sessions…" } else { "No active local sessions" }));
+        // The quick links exclude all open tabs. No links doesn't mean
+        // there are no live sessions on this computer.
+        if !local.is_empty() {
+            col = col.child(header("Active on your computers", true));
+        } else if self.synced.loading && self.synced.sessions.is_empty() {
+            col = col.child(empty_note("Looking for sessions…"));
         }
         for (i, s) in local.into_iter().enumerate() {
             let (location, _) = crate::labels::cloud_location(s.cwd.as_deref());
@@ -247,9 +250,8 @@ impl MobileApp {
             );
         }
 
-        col = col.child(header("Active in the cloud", false));
-        if sessions.is_empty() {
-            col = col.child(empty_note("No active cloud sessions"));
+        if !sessions.is_empty() {
+            col = col.child(header("Active in the cloud", false));
         }
         for (i, session) in sessions.into_iter().enumerate() {
             let sid = session.session_id.clone();
@@ -264,9 +266,8 @@ impl MobileApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.drawer_open_session(sid.clone(), cx))),
             );
         }
-        col = col.child(header("Common directories", false));
-        if dirs.is_empty() {
-            col = col.child(empty_note("No directories yet"));
+        if !dirs.is_empty() {
+            col = col.child(header("Common directories", false));
         }
         for (i, dir) in dirs.into_iter().enumerate() {
             let (name, parent) = crate::labels::cloud_location(Some(&dir));

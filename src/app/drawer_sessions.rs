@@ -421,7 +421,17 @@ impl MobileApp {
                 )
                 .flex_1(),
             );
-        let meta = line()
+        // Keep the path and runtime legible on small phones and with larger
+        // type. The status line has room for counters without adding a row.
+        let edits = details.edits.map(|(added, removed)| {
+            div().ml_auto().flex().flex_none().gap(px(2.))
+                .text_size(crate::system::fs(11.))
+                .child(div().text_color(t.ok).child(format!("+{added}")))
+                .child(div().text_color(t.error).child(format!("−{removed}")))
+        });
+        let compact = self.drawer_width() < 310. || crate::system::text_scale() > 1.1
+            || details.edits.is_some_and(|(a, b)| a >= 1000 || b >= 1000);
+        let mut meta = line()
             .gap(px(2.))
             .text_color(t.text_secondary)
             .text_size(crate::system::fs(11.))
@@ -441,23 +451,8 @@ impl MobileApp {
                 d.child("·").child(
                     field(div().text_color(ink.runtime).child(runtime.label())).flex_shrink(0.3),
                 )
-            })
-            .when_some(details.edits, |d, (added, removed)| {
-                d.child(
-                    div()
-                        .ml_auto()
-                        .flex_none()
-                        .text_color(t.ok)
-                        .child(format!("+{added}")),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(t.error)
-                        .child(format!("−{removed}")),
-                )
             });
-        let status = line()
+        let mut status = line()
             .gap(px(10.))
             .child(
                 label(
@@ -468,6 +463,11 @@ impl MobileApp {
                 .flex_none(),
             )
             .children(row.todo_dots());
+        if compact {
+            status = status.children(edits);
+        } else {
+            meta = meta.children(edits);
+        }
         let mut description = format!("{title}, {}, {}", details.repo, details.machine);
         if let Some(runtime) = details.runtime {
             description.push_str(&format!(", {}", runtime.label()));

@@ -578,7 +578,15 @@ impl MobileApp {
                     .when(w >= 20. && h >= 30., |d| d.child(label((ordinal + 1).to_string(), t.text, 10.))));
                 continue;
             }
-            let lines = if h > 54. { snippet(session) } else { vec![] };
+            let mut lines = if h > 54. { snippet(session) } else { vec![] };
+            // The map must not attach every parked tab just to preview it.
+            // Use the same bounded latest-message hint as the start screen.
+            if h > 54. && lines.is_empty() && session.transcript.is_empty()
+                && let Some(row) = self.computer_session(id)
+                && let Some(text) = row.last_message_preview.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                lines.push((false, text.chars().take(160).collect()));
+            }
             layer = layer.child(card.p(px(6.)).gap(px(3.))
                 .child(div().flex().items_center().gap(px(4.))
                     .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
