@@ -850,7 +850,15 @@ impl SessionState {
                     self.resolve_pending_interrupt(Some(&id));
                 }
             }
-            SoftInterruptsCancelled { .. } => self.apply_intent(LocalIntent::CancelledQueuedInterrupts),
+            SoftInterruptsCancelled { cancelled, .. } => {
+                // A targeted cancellation is not a blanket clear. The rest
+                // may still be waiting, including identical prompts.
+                for id in cancelled {
+                    if let Some(entry) = self.take_pending_interrupt(Some(&id)) {
+                        self.images.remove(&entry.id);
+                    }
+                }
+            }
             TurnDone { pending_soft_interrupts, .. } => {
                 let was_busy = self.is_processing;
                 self.turn_over();
@@ -1145,14 +1153,19 @@ impl SessionState {
     }
 
     /// Match by client ID, or FIFO for an ID-less legacy server only.
-    fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) {
-        let Some((n, (index, _))) = self.transcript.iter().enumerate()
+    fn take_pending_interrupt(&mut self, client_id: Option<&str>) -> Option<TranscriptEntry> {
+        let (n, (index, _)) = self.transcript.iter().enumerate()
             .filter(|(_, e)| e.is_queued).enumerate().find(|(_, (_, row))| {
-                client_id.is_none_or(|id| self.interrupt_receipts.get(&row.id).is_some_and(|expected| expected == id))
-            }) else { return };
-        let mut e = self.transcript.remove(index);
-        self.interrupt_receipts.remove(&e.id);
+                client_id.is_none_or(|id| self.interrupt_receipts.get(&row.id).is_some_and(|s| s == id))
+            })?;
+        let entry = self.transcript.remove(index);
+        self.interrupt_receipts.remove(&entry.id);
         if n < self.pending_interrupts.len() { self.pending_interrupts.remove(n); }
+        Some(entry)
+    }
+
+    fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) {
+        let Some(mut e) = self.take_pending_interrupt(client_id) else { return };
         e.is_queued = false;
         // Injected mid-turn: it belongs before the reply now streaming.
         self.finish_streaming();
@@ -2029,6 +2042,27 @@ mod tests {
         assert_eq!(s.transcript.last().unwrap().id, first);
         assert!(s.transcript.last().unwrap().is_prompt());
         assert_eq!(s.images_for(first), [photo(1)]);
+    }
+
+    #[test]
+    fn targeted_cancel_preserves_the_other_identical_interrupt_and_its_photo() {
+        let mut s = SessionState::default();
+        for id in [41, 42] {
+            s.apply_intent(LocalIntent::UserQueuedInterrupt("again".into()));
+            s.bind_queued_interrupt(id);
+            s.attach_images_to_last_prompt(vec![SessionImage::new("image/png", vec![id as u8])]);
+        }
+        let first = s.transcript[0].id;
+        let second = s.transcript[1].id;
+        ev(&mut s, E::SoftInterruptsCancelled {
+            cancelled: vec!["ios-42".into(), "other-client".into()], not_queued: vec!["ios-41".into()],
+        });
+        assert_eq!(s.pending_interrupts, ["again"]);
+        assert_eq!(s.transcript.len(), 1);
+        assert_eq!(s.transcript[0].id, first);
+        assert!(s.images_for(second).is_empty());
+        assert_eq!(s.images_for(first).len(), 1);
+        assert_eq!(s.interrupt_receipts.len(), 1);
     }
 
     #[test]
