@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797496645, workspace map and session interactions, December 17, 2026 (UTC)
+
+- **Internal only.** At 08:43:52 UTC, Apple reported upload `COMPLETE`, processing `VALID`, unexpired, internal `IN_BETA_TESTING` and external `READY_FOR_BETA_SUBMISSION`. Build `6855536e-7025-4194-bfdf-85250747d158` was in one internal group and zero external groups. No external review, public beta, App Store submission or announcement.
+- Frozen mobile source `304c6c48643d2c20fb8a47be07450d852db9adb1` integrates the session changes with the previous build's ordered outbox, voice draft and repository safeguards. Jcode dependency source `62c861260d407a10ca1fc25f0de90e4ac6d46584`. IPA SHA-256 `446f56df97a4b93dc7682dd8b00650ad251d37ff06e57ea2a1b1ceb174665a7a`. Verified remote and local hashes, ZIP CRC, four signatures, resource seals and three provisioning profiles. Private receipts: `~/.appstoreconnect/builds/1797496645/`.
+- Hosted serial app/core run `20261217-003419738-3514652`: 649 app and 214 core tests passed, 0 failed, 21 ignored, 0 filtered. Includes blank history filtering, draft and image retention, single-line tab motion, both map entry menus, two-finger gestures, account limits and the interaction inventory.
+- Native Linux preview `20261217-003419737-3514638`: a six-session fixture verified hold → **Show map** → workspace selection, inline **2×**, pixel-identical **Fit** and **Add to draft**. Checked 320-point light and 390-point dark drawers. A separate signed-in preview displayed live sessions and six real quota windows. Physical iPhone gestures and frame pacing remain device checks.
+
 ## Build 1797494786, completed plans and provider limits, December 17, 2026 (UTC)
 
 - Apple upload `COMPLETE`, processing `VALID`, unexpired, internal `IN_BETA_TESTING`. Verified exact build `84d6d04d-0a43-4879-a9ed-339fa9291d2d` in one internal group and zero external groups at 08:16:22 UTC. External state `READY_FOR_BETA_SUBMISSION`. No external review request, App Store submission or announcement.
