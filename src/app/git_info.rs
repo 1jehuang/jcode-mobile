@@ -851,21 +851,54 @@ impl MobileApp {
 
     /// Compact branch/worktree status next to the directory. Unknown and
     /// non-repository states are omitted, never presented as a clean tree.
-    pub(super) fn render_git_summary(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_git_summary(
+        &self,
+        cells: f32,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use super::composer_context::{FONT_SIZE, line_height};
         let snapshot = self.git_info.snapshot.as_ref()?;
-        if self.is_local_chat() || self.execution_session() || self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
+        if self.is_local_chat()
+            || self.execution_session()
+            || self
+                .git_info
+                .context
+                .as_ref()
+                .is_some_and(|c| *c != self.git_context())
+        {
             return None;
         }
-        let text = summary_label(snapshot);
-        Some(div().id("composer-git-status").debug_selector(|| "composer-git-status".into())
-            .flex_shrink_1().min_w_0().max_w(px(150.)).truncate()
-            .text_size(crate::system::fs(10.5)).text_color(t.text_muted)
-            .cursor_pointer().a11y_button(format!("Git status: {text}"))
-            .child(text).on_click(cx.listener(|this, _, _, cx| {
-                this.open_git(cx);
-                cx.stop_propagation();
-            }))
-            .into_any_element())
+        let (text, detail) = summary_labels(snapshot, cells < 36.);
+        let max_width = if cells < 60. {
+            mono_width(10, FONT_SIZE)
+        } else {
+            px(150.)
+        };
+        Some(
+            div()
+                .id("composer-git-status")
+                .debug_selector(|| "composer-git-status".into())
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(line_height()))
+                .min_w(px(36.))
+                .max_w(max_width)
+                .overflow_hidden()
+                .cursor_pointer()
+                .a11y_button(format!("Git status: {detail}"))
+                .child(
+                    label(text, t.text_secondary, FONT_SIZE)
+                        .min_w_0()
+                        .truncate(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_git(cx);
+                    cx.stop_propagation();
+                }))
+                .into_any_element(),
+        )
     }
 
     /// Shared by service completion and deterministic fake-result tests.
@@ -1120,11 +1153,24 @@ impl MobileApp {
     }
 }
 
-fn summary_label(snapshot: &GitSnapshot) -> String {
-    let changed = snapshot.status.lines().filter(|line| status_columns(line).is_some()).count();
-    let state = if changed == 0 { "clean".to_string() } else { format!("{changed} changed") };
-    let mut text = format!("{} · {state}", snapshot.branch);
-    if snapshot.ahead > 0 { text.push_str(&format!(" ↑{}", snapshot.ahead)); }
-    if snapshot.behind > 0 { text.push_str(&format!(" ↓{}", snapshot.behind)); }
-    text
+/// Keep the TUI change count ahead of a potentially very long branch name.
+/// Even in count-only mode the button announces the full repository state.
+fn summary_labels(snapshot: &GitSnapshot, count_only: bool) -> (String, String) {
+    let changed = snapshot.status.lines().filter_map(status_columns).count();
+    let (mut text, state) = if changed == 0 {
+        ("✓".to_string(), "clean".to_string())
+    } else {
+        (format!("±{changed}"), format!("{changed} changed"))
+    };
+    let mut sync = String::new();
+    if snapshot.ahead > 0 {
+        sync.push_str(&format!(" ↑{}", snapshot.ahead));
+    }
+    if snapshot.behind > 0 {
+        sync.push_str(&format!(" ↓{}", snapshot.behind));
+    }
+    if !count_only {
+        text.push_str(&format!(" {}{sync}", snapshot.branch));
+    }
+    (text, format!("{} · {state}{sync}", snapshot.branch))
 }

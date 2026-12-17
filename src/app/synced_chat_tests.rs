@@ -130,7 +130,8 @@ fn archived_local_opens_main_chat_read_only_and_preserves_both_tab_drafts(
         app.apply_local_poll(archive, snapshot(false, false, "Archived **answer**"), None);
         assert!(app.local_chat_cloud_failover(&app.session));
         assert!(app.local_chat_ready(&app.session));
-        assert_eq!(app.session.phase, ConnectionPhase::Disconnected);
+        assert_eq!(app.session.phase, ConnectionPhase::Connected);
+        assert!(app.session.error_banner.is_none());
         let rows = app.session.transcript.clone();
         assert_eq!(app.composer.read(cx).text(), "Archive reply draft");
         assert!(app.auto_send.is_none());
@@ -269,17 +270,13 @@ fn polling_updates_parked_tab_replaces_rows_and_tracks_busy_presence(
         assert_eq!(app.session.transcript.len(), 3);
         assert_eq!(app.session.transcript[1].text, "Rewritten answer");
         assert!(!app.session.is_processing);
-        app.apply_local_poll(local, snapshot(false, false, "Rewritten answer"), None);
+        // Last-known activity is not evidence that the session is still live.
+        app.apply_local_poll(local, snapshot(false, true, "Rewritten answer"), None);
         assert!(app.local_chat_cloud_failover(&app.session));
         assert!(app.local_chat_ready(&app.session));
-        assert_eq!(app.session.phase, ConnectionPhase::Disconnected);
-        assert!(
-            app.session
-                .error_banner
-                .as_ref()
-                .unwrap()
-                .contains("offline")
-        );
+        assert_eq!(app.session.phase, ConnectionPhase::Connected);
+        assert!(!app.session.is_processing);
+        assert!(app.session.error_banner.is_none());
         app.apply_local_poll(local, snapshot(true, false, "Rewritten answer"), None);
         assert!(app.local_chat_ready(&app.session));
         assert!(app.session.error_banner.is_none());
@@ -479,8 +476,8 @@ fn drawn_delivery_ack_preserves_poll_outage_until_recovery(cx: &mut gpui::TestAp
     draw(cx);
     assert!(cx.debug_bounds("local-delivery-checked").is_none());
     assert!(cx.debug_bounds("composer-connection-status").is_some());
-    // A stale/offline snapshot still cannot send. Only a live recovery clears
-    // the outage and reconnects, without changing the retained draft or rows.
+    // A successful history read restores sync. Only a live session restores
+    // computer delivery. Neither transition submits the retained draft.
     view.update(cx, |app, cx| {
         let tab = app.active_tab;
         app.apply_local_poll(tab, snapshot(false, false, "Last good answer"), None);
@@ -498,7 +495,9 @@ fn drawn_delivery_ack_preserves_poll_outage_until_recovery(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn drawn_delivery_ack_keeps_computer_offline_explanation(cx: &mut gpui::TestAppContext) {
+fn drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::app::navigation_coverage::{mount, tap};
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -522,10 +521,8 @@ fn drawn_delivery_ack_keeps_computer_offline_explanation(cx: &mut gpui::TestAppC
         assert!(app.local_chat_cloud_failover(&app.session));
         assert!(app.local_chat_ready(&app.session));
         assert_eq!(app.composer.read(cx).text(), "Still my draft");
-        assert_eq!(
-            app.session.error_banner.as_deref(),
-            Some("Computer is offline. Sending will continue this session in the cloud.")
-        );
+        assert!(app.session.error_banner.is_none());
+        assert_eq!(app.session.phase, ConnectionPhase::Connected);
     });
 }
 

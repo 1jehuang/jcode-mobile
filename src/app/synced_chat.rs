@@ -1,4 +1,4 @@
-//! Chat transport for sessions still running on the user's computer.
+//! Synced computer history and delivery to sessions still running there.
 use super::{MobileApp, same_account};
 #[path = "synced_history.rs"]
 mod history;
@@ -14,8 +14,6 @@ use jcode_mobile_core::{
 use std::time::Duration;
 
 const DELIVERY_UNCERTAIN: &str = "Delivery is uncertain. Check the computer before sending again. This message will not be retried automatically.";
-const COMPUTER_OFFLINE: &str =
-    "Computer is offline. Sending will continue this session in the cloud.";
 
 #[cfg(test)]
 #[path = "synced_chat_tests.rs"]
@@ -219,8 +217,7 @@ impl MobileApp {
             if self.session.error_banner.as_deref().is_some_and(|error| {
                 error == DELIVERY_UNCERTAIN || error.starts_with("Message delivery uncertain: ")
             }) {
-                self.session.error_banner =
-                    (!chat.session.live).then(|| COMPUTER_OFFLINE.to_owned());
+                self.session.error_banner = None;
             }
             cx.notify();
         }
@@ -280,6 +277,10 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn local_chat_cloud_failover(&self, session: &SessionState) -> bool {
+        // A stale catalog row or a failed read must never route a draft to Cloud.
+        if session.phase != ConnectionPhase::Connected {
+            return false;
+        }
         self.synced
             .chats
             .values()
@@ -294,6 +295,12 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn local_chat_ready(&self, session: &SessionState) -> bool {
+        if !matches!(
+            session.phase,
+            ConnectionPhase::Connected | ConnectionPhase::Provisioning { .. }
+        ) {
+            return false;
+        }
         self.synced
             .chats
             .values()
@@ -302,8 +309,10 @@ impl MobileApp {
                 !chat.submitting
                     && chat.pending.is_none()
                     && !chat.uncertain
-                    && (chat.session.live
-                        || (chat.session.can_transfer()
+                    && (chat.session.can_message()
+                        || (session.phase == ConnectionPhase::Connected
+                            && chat.session.can_transfer()
+                            && !self.synced.submitting
                             && !self.synced.uncertain_submission
                             && !self.local_transfer_in_flight(&chat.session.session_id)))
             })
@@ -453,6 +462,15 @@ impl MobileApp {
     pub(in crate::app) fn reconnect_local_chat(&mut self, cx: &mut Context<Self>) {
         if self.offline || self.account.is_none() || !self.is_local_chat() {
             return;
+        }
+        // The session may have reopened on the computer while this tab was
+        // parked. Revalidate the destination before offering a Cloud transfer.
+        if self.session.phase == ConnectionPhase::Connected
+            && !self.synced.chats[&self.active_tab].session.can_message()
+        {
+            self.session.phase = ConnectionPhase::Provisioning {
+                message: "Checking session…".into(),
+            };
         }
         self.poll_local_chat(self.active_tab, cx);
         cx.notify();
@@ -621,7 +639,7 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn send_local_draft(&mut self, cx: &mut Context<Self>) {
-        if self.offline {
+        if self.offline || !self.local_chat_ready(&self.session) {
             return;
         }
         let submitted = self.composer.read(cx).text().trim().to_string();

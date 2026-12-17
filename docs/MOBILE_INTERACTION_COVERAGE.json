@@ -739,10 +739,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Actual drawn local-delivery-checked taps preserve a newer poll-outage or offline warning while releasing delivery uncertainty. Tab taps exercise terminal POST acknowledgement, queued/running/done transitions and independent drafts. Results are synthetic, not a socket acceptance test.",
+          "note": "Actual drawn local-delivery-checked taps preserve a newer poll outage and clear delivery uncertainty without treating inactive synced history as an error. Tab taps exercise terminal POST acknowledgement, queued/running/done transitions and independent drafts. Results are synthetic, not a socket acceptance test.",
           "tests": [
             "src/app/synced_chat_tests.rs::drawn_delivery_ack_preserves_poll_outage_until_recovery",
-            "src/app/synced_chat_tests.rs::drawn_delivery_ack_keeps_computer_offline_explanation",
+            "src/app/synced_chat_tests.rs::drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline",
             "src/app/synced_chat_tests.rs::drawn_terminal_submission_across_tabs_does_not_wait_for_another_ack",
             "src/app/synced_chat_tests.rs::drawn_parked_pending_send_keeps_new_draft_and_replaces_transcript_in_order"
           ]
@@ -1238,7 +1238,9 @@
         "on_click": 1
       },
       "controls": {
-        "debug_selector:dynamic:block": 2,
+        "debug_selector:dynamic:id": 1,
+        "debug_selector:literal:chat-metadata": 1,
+        "debug_selector:literal:composer-sends-to-cloud": 1,
         "id:dynamic:id": 1,
         "id:literal:chat-metadata": 1,
         "pill:literal:location": 1,
@@ -1253,17 +1255,21 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Tapping Cloud route and location pills preserves drafts. Computer labels never open the Cloud selectors.",
+          "note": "The single status line preserves drafts and distinct Git and picker tap targets. Computer facts never open Cloud selectors. The Cloud destination remains visible when typing.",
           "tests": [
             "src/app/synced_chat_tests.rs::local_composer_hides_cloud_controls_and_stop_button",
+            "src/app/composer_context.rs::tests::computer_line_preserves_distinct_controls_and_preview_ownership",
+            "src/app/composer_context.rs::tests::cloud_line_keeps_git_and_picker_controls_distinct_at_large_text",
+            "src/app/composer_context.rs::tests::sends_to_cloud_is_inline_only_when_ready_and_survives_typing",
             "src/app/composer_coverage.rs::metadata_picker_actions_preserve_each_tabs_unsent_draft"
           ]
         },
         {
           "kind": "state_model_mocked",
-          "note": "Narrow and wide layout checks cover visible context and preview ownership. Identity and executor are isolated from phone login.",
+          "note": "Loopback window reads distinguish saved history, genuine failure and live recovery. A failure cannot send the draft. The executor and masked route are independent of phone login. No device or live transfer is required.",
           "tests": [
-            "src/app/composer_context.rs::tests::narrow_computer_footer_keeps_five_distinct_pills_and_preview_ownership",
+            "src/app/synced_history_tests.rs::synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands",
+            "src/app/composer_context.rs::tests::compaction_preserves_the_mask_and_never_abbreviates_the_destination",
             "src/app/composer_context.rs::tests::computer_route_and_executor_are_independent_and_never_use_the_phone_account"
           ]
         }
@@ -3293,8 +3299,9 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Offline fixture seeds a long branch snapshot, checks badge bounds at 390pt and taps the badge to open Git without opening the directory picker.",
+          "note": "Rendered fixtures check the Git control beside the repository, including a long branch and a count-only or clean indicator. Taps open Git, not the folder or model picker, even at 320pt with large text.",
           "tests": [
+            "src/app/composer_context.rs::tests::cloud_line_keeps_git_and_picker_controls_distinct_at_large_text",
             "src/app/git_info_tests.rs::composer_git_badge_fits_next_to_repo_and_opens_only_git"
           ]
         },
@@ -3429,7 +3436,7 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 286,
+    "control_site_count": 287,
     "event_site_count": 161,
     "owner_count": 127
   }

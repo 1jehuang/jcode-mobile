@@ -23,7 +23,7 @@ Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
 The reviewed snapshot records **127 owners, 161 static event-call sites, and
-286 control/helper-family sites**. Of those owners, 105 have named regression
+287 control/helper-family sites**. Of those owners, 105 have named regression
 evidence and 22 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -71,7 +71,7 @@ external entry points.
 | Inline photos | Synthetic pinch and drag, 2×/Fit, and Add to draft on sent and generated photos, without viewer navigation. | Large-photo memory pressure and platform touch precision still need device checks. |
 | Computer and Cloud quotas | Real renderer with synthetic attached, duplicate and expired account reports. The full inventory can be opened on a narrow screen. | These tests never request provider quota or sign in. |
 | Top strip motion | Rendered geometry during swipes, interrupted taps, reversal and momentum preserves a single-line title and a 44pt hit target. | Hardware frame pacing is not inferred from the test clock. |
-| Composer metadata routes | `metadata_picker_actions_preserve_each_tabs_unsent_draft` hit-tests model, account and location paths while switching between draft-owning tabs | Computer details reveal the full label rather than opening Cloud controls. Every actual model/account route-availability combination is not enumerated. |
+| One-line composer status | `metadata_picker_actions_preserve_each_tabs_unsent_draft` hit-tests model, account and location paths. `sends_to_cloud_is_inline_only_when_ready_and_survives_typing` checks the destination with and without the keyboard. `synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands` exercises saved history, a failed read and live recovery. | Computer details reveal the full label rather than opening Cloud controls. Loopback reads do not exercise physical devices or a live transfer. |
 | Header, session tabs, drawer entry | `header_new_session_is_inert_without_account_and_parks_existing_draft` hit-tests header new-session for signed-out/signed-in and draft restore. `drawer_new_switch_close_refresh_and_account_hit_test` exercises drawer/tab navigation controls | Native long-hold timing, accessibility activation, and every tab overflow viewport are not exhaustive. |
 | Flat session drawer and search | `drawer_live_first_and_search_hit_test` checks live-first ordering across computer and cloud sessions, types a title query and opens the matching row. `drawer_search_pointer_focus_routes_typed_filter_and_result` also checks focus and Home/Delete routing | Native IME and concurrent live inventory updates need separate checks. |
 | Drawer tab and session rows | `drawer_merged_tab_close_hit_test` closes a tab from its single cloud row without opening it or removing the session. `live_drawer_row_opens_chat_instead_of_cloud_transfer` opens the computer chat | Screen-reader activation and live remote resume are not exercised. |

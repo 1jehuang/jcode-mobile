@@ -33,7 +33,9 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 Tabs show a single line of text. Hold a tab or chat message and choose **Show map**, or pinch or spread two fingers in the chat away from a photo. The map shows open tabs by computer, display and workspace when that information is available. Use the arrows to preview a session without switching. Tap its card or the title in the toolbar to open it. **Done** returns to the original chat.
 
-The labels below the editor distinguish the `/repo`, the machine running tools, the inference runtime, the model and the provider account. A linked computer that doesn't report its runtime won't get a guessed label. An offline warning tells you when sending would move the conversation to Cloud.
+The single line below the editor shows the `/repo`, the machine running tools, the reported inference runtime, the model and the provider account as space allows. Tap Git status (`±` and a file count, or `✓` for clean) to see the branch and changes.
+
+**Synced** means the conversation is saved but that session isn't accepting messages on the computer. Other sessions on the same computer can still be live. **Sends to Cloud** tells you where the next message will go, even while the keyboard is open. Opening a conversation never transfers it.
 
 Startup uses the signed-in account's live catalogs, not cached sidebar entries. When a linked computer reports niri positions, the phone opens its focused session (then an active session, then the first positioned session) without connecting to Cloud. Returning to the app refreshes the layout without taking over a tab you've selected or a draft you're editing.
 

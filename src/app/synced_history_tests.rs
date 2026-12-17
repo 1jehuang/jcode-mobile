@@ -99,6 +99,105 @@ fn pump(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext)
 const TAIL: &str = "after_seq=-1&tail=1";
 
 #[gpui::test]
+fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
+    cx: &mut TestAppContext,
+) {
+    let mut saved = page(0, 3);
+    saved["session"]["live"] = json!(false);
+    let hit = format!("{TAIL}&if_window={}", "a".repeat(64));
+    let (base, seen, server) = requests(vec![
+        (TAIL.into(), saved),
+        (hit.clone(), json!({"error":{"message":"test outage"}})),
+        (
+            hit,
+            json!({
+                "session":{"session_id":"paged","source":"local","live":true},
+                "revision":"a".repeat(64),"older":false,"unchanged":true,"more":false,"messages":[]
+            }),
+        ),
+    ]);
+    cx.executor().allow_parking();
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        app.offline = false;
+        let mut row = live();
+        row.live = false;
+        app.open_local_chat(row, Some("keep draft".into()), cx);
+        assert!(!app.local_chat_ready(&app.session));
+        assert!(!app.local_chat_cloud_failover(&app.session));
+    });
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.transcript.len() == 3)
+    });
+    draw(cx);
+    let buffer = view.read_with(cx, |app, _| {
+        assert_eq!(app.session.phase, ConnectionPhase::Connected);
+        assert!(app.session.error_banner.is_none());
+        assert!(!app.computer_session(app.active_tab).unwrap().can_message());
+        assert!(app.local_chat_cloud_failover(&app.session));
+        app.session.transcript.as_ptr()
+    });
+    assert!(cx.debug_bounds("connection-status").is_none());
+    assert!(cx.debug_bounds("err").is_none());
+    assert!(cx.debug_bounds("composer-sends-to-cloud").is_some());
+
+    // A previous transfer may still be in flight or awaiting confirmation.
+    // Neither case should advertise a destination that can't accept a send.
+    for submitting in [true, false] {
+        view.update(cx, |app, cx| {
+            app.synced.submitting = submitting;
+            app.synced.uncertain_submission = !submitting;
+            assert!(!app.local_chat_ready(&app.session));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
+    }
+    view.update(cx, |app, cx| {
+        app.synced.uncertain_submission = false;
+        app.reconnect_local_chat(cx);
+        assert!(!app.local_chat_cloud_failover(&app.session));
+        assert!(!app.local_chat_ready(&app.session));
+    });
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| {
+            app.session.phase == ConnectionPhase::Disconnected
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_some());
+    assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
+    view.update(cx, |app, cx| {
+        assert!(app.session.error_banner.is_some());
+        assert!(!app.local_chat_cloud_failover(&app.session));
+        assert!(!app.local_chat_ready(&app.session));
+        app.send_draft(cx);
+        assert!(!app.synced.submitting);
+    });
+
+    cx.executor().advance_clock(Duration::from_secs(2));
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.phase == ConnectionPhase::Connected)
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_none());
+    assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
+    view.update(cx, |app, cx| {
+        assert!(app.computer_session(app.active_tab).unwrap().can_message());
+        assert!(!app.local_chat_cloud_failover(&app.session));
+        assert!(app.local_chat_ready(&app.session));
+        assert!(app.session.error_banner.is_none());
+        assert_eq!(app.session.transcript.as_ptr(), buffer);
+        assert_eq!(app.composer.read(cx).text(), "keep draft");
+        app.auth_generation += 1;
+        app.offline = true;
+    });
+    server.join().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
+}
+
+#[gpui::test]
 fn earlier_history_tap_retries_preserves_position_and_jumps_to_new_tail(cx: &mut TestAppContext) {
     let older = format!("{TAIL}&before_seq=25");
     let (base, seen, server) = requests(vec![

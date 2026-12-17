@@ -263,7 +263,7 @@ impl MobileApp {
         } else {
             return false;
         };
-        let tail = match result {
+        let mut tail = match result {
             Err(e) => {
                 let banner = Some(format!("Computer sync unavailable: {e}"));
                 let changed =
@@ -315,23 +315,15 @@ impl MobileApp {
             state.todo_state = tail.session.todo_snapshot();
             changed = true;
         }
-        let live = tail.session.live;
-        let phase = if live {
-            ConnectionPhase::Connected
-        } else {
-            ConnectionPhase::Disconnected
-        };
+        // A successful read (including an unchanged window) is a working sync
+        // connection. `live` only says whether this particular session can
+        // accept a command, not whether its computer is online.
+        tail.session.busy &= tail.session.can_message();
         let title = Some(tail.session.display_title());
-        let banner = error.or_else(|| chat.delivery_error.clone()).or_else(|| {
-            if chat.uncertain {
-                Some(DELIVERY_UNCERTAIN.into())
-            } else if !live {
-                Some(COMPUTER_OFFLINE.into())
-            } else {
-                None
-            }
-        });
-        changed |= state.phase != phase
+        let banner = error
+            .or_else(|| chat.delivery_error.clone())
+            .or_else(|| chat.uncertain.then(|| DELIVERY_UNCERTAIN.into()));
+        changed |= state.phase != ConnectionPhase::Connected
             || state.session_title != title
             || state.is_processing != tail.session.busy
             || state.error_banner != banner
@@ -339,8 +331,8 @@ impl MobileApp {
             || chat.session.model != tail.session.model
             || state.working_dir != tail.session.cwd
             || chat.session.host != tail.session.host
-            || chat.session.live != live;
-        state.phase = phase;
+            || chat.session.live != tail.session.live;
+        state.phase = ConnectionPhase::Connected;
         state.session_title = title;
         state.working_dir.clone_from(&tail.session.cwd);
         state.is_processing = tail.session.busy;
