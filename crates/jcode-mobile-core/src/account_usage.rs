@@ -103,6 +103,16 @@ pub fn masked_email(value: &str) -> Option<&str> {
     }
 }
 
+/// A heartbeat can report the selected credential before the daemon has a
+/// usage snapshot. Apply the same redaction to both sources of live identity.
+pub fn reported_name<'a>(method: &str, email: Option<&'a str>) -> Option<&'a str> {
+    match method {
+        "oauth" => Some(email.and_then(masked_email).unwrap_or("OAuth")),
+        "api_key" => Some("API key"),
+        _ => None,
+    }
+}
+
 fn display_name(value: &str) -> Option<String> {
     if let Some(mask) = masked_email(value) {
         return Some(mask.to_owned());
@@ -146,13 +156,11 @@ pub(crate) fn live_rows<'de, D: serde::Deserializer<'de>>(
         else {
             continue;
         };
-        let name = match account["auth_method"].as_str() {
-            Some("oauth") => account["email"]
-                .as_str()
-                .and_then(masked_email)
-                .unwrap_or("OAuth"),
-            Some("api_key") => "API key",
-            _ => continue,
+        let Some(name) = account["auth_method"]
+            .as_str()
+            .and_then(|method| reported_name(method, account["email"].as_str()))
+        else {
+            continue;
         };
         let status = account["status"].as_str().unwrap_or_default();
         let error = safe_error(status);
@@ -217,18 +225,20 @@ pub fn parse(data: &Value) -> Vec<AccountUsageRow> {
                 let Some(ratio) = ratio.as_f64().filter(|v| (0.0..=1.0).contains(v)) else {
                     return;
                 };
-                if error.is_some() {
+                if error.is_some() || windows.len() == 6 {
                     return;
                 }
                 let label = match name {
                     "Fable 7d" | "Sonnet 7d" | "Opus 7d" => name,
-                    "5-hour" => "5h",
-                    "7-day" => "7d",
+                    "5-hour" | "5-hour window" => "5h",
+                    "7-day" | "7-day window" => "7d",
+                    "" => return,
                     _ => window_label(name).unwrap_or("Other"),
                 };
                 windows.push(UsageWindow {
                     label: label.into(),
-                    left_pct: ((1.0 - ratio) * 100.0).round() as u8,
+                    // The daemon rounds *used* f32 percentages before subtracting.
+                    left_pct: 100 - (ratio as f32 * 100.0).round() as u8,
                     resets_at_ms: reset.as_str().and_then(crate::timing::timestamp_ms),
                 });
             };
@@ -246,7 +256,7 @@ pub fn parse(data: &Value) -> Vec<AccountUsageRow> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .take(4)
+                .take(6)
             {
                 if let Some(label) = window["label"].as_str() {
                     add(&window["usage_ratio"], label, &window["resets_at"]);
@@ -273,6 +283,10 @@ pub fn parse(data: &Value) -> Vec<AccountUsageRow> {
     }
     rows
 }
+
+#[cfg(test)]
+#[path = "account_usage_source_tests.rs"]
+mod source_tests;
 
 #[cfg(test)]
 mod tests {
