@@ -93,26 +93,6 @@
       "coverage_scope": "partial"
     },
     {
-      "renderer": true,
-      "handler": false,
-      "events": {},
-      "controls": {
-        "debug_selector:dynamic:header_selector": 1,
-        "id:dynamic:header_selector": 1
-      },
-      "owner": "src/app/sidebar.rs::directory_header",
-      "coverage": [
-        {
-          "kind": "hit_tested",
-          "tests": [
-            "src/app/navigation_coverage.rs::drawer_directory_groups_and_search_hit_test"
-          ],
-          "note": "Tapping a directory header expands and collapses its session group in the rendered drawer."
-        }
-      ],
-      "coverage_scope": "partial"
-    },
-    {
       "owner": "src/text_input.rs::impl:TextInput::render_edit_menu",
       "renderer": true, "handler": false,
       "events": {"on_click": 1, "on_mouse_down": 1},
@@ -2042,9 +2022,8 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Drawer search text is supplied synthetically with set_text, then rendered filtering and result-row selection are checked. This does not hit-test keyboard editing or the search input itself.",
+          "note": "Setting the query directly with set_text reveals a computer session beyond the disclosed pages. This fixture taps the result, not the search field.",
           "tests": [
-            "src/app/navigation_coverage.rs::drawer_directory_groups_and_search_hit_test",
             "src/app/synced_sessions.rs::tests::local_sidebar_discloses_more_and_searches_hidden_sessions"
           ]
         },
@@ -2055,8 +2034,9 @@
         },
         {
           "kind": "hit_tested",
-          "note": "The actual search field is pointer-focused, receives routed typed text and Home/Delete, filters fixture results and opens the matching result without transport. Native IME/keyboard rendering is not exercised.",
+          "note": "Tapping the search field and typing filters a mixed computer and cloud list to a matching cloud session, which opens offline. The pointer-focus test also routes Home/Delete and checks that the composer stays empty.",
           "tests": [
+            "src/app/navigation_coverage.rs::drawer_live_first_and_search_hit_test",
             "src/app/input_event_coverage.rs::drawer_search_pointer_focus_routes_typed_filter_and_result"
           ]
         }
@@ -2069,22 +2049,32 @@
     },
     {
       "controls": {
+        "debug_selector:dynamic:selector": 1,
         "debug_selector:macro:format:literal:drawer-tab-close-{id}": 1,
-        "debug_selector:macro:format:literal:drawer-tab-{id}": 1,
-        "id:tuple:literal:drawer-tab": 1,
+        "id:dynamic:selector": 1,
         "id:tuple:literal:drawer-tab-close": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Dynamic drawer-tab and close families are exercised by selecting and closing rendered open-tab rows in the offline phone UI.",
+          "note": "Taps switch and close standalone tabs and open a filtered cloud result. An open cloud session has one row with a nested close button. Closing the tab leaves the session listed and the drawer open without activating the row.",
           "tests": [
-            "src/app/navigation_coverage.rs::drawer_new_switch_close_refresh_and_account_hit_test"
+            "src/app/navigation_coverage.rs::drawer_new_switch_close_refresh_and_account_hit_test",
+            "src/app/navigation_coverage.rs::drawer_live_first_and_search_hit_test",
+            "src/app/navigation_coverage.rs::drawer_merged_tab_close_hit_test"
+          ]
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Tapping a live computer row opens its chat without a transfer action. Tapping an older search result opens the local chat with cloud failover available.",
+          "tests": [
+            "src/app/synced_chat_more_tests.rs::live_drawer_row_opens_chat_instead_of_cloud_transfer",
+            "src/app/synced_sessions.rs::tests::local_sidebar_discloses_more_and_searches_hidden_sessions"
           ]
         },
         {
           "kind": "gap",
-          "note": "Every last-tab/active-tab/overflow ordering and native accessibility close action is not exhaustively represented.",
+          "note": "These taps do not verify visual transitions of the working spinner, truncation of long metadata and todo indicators, or screen-reader activation of the nested close button.",
           "tests": []
         }
       ],
@@ -2093,7 +2083,7 @@
         "on_click": 2
       },
       "handler": false,
-      "owner": "src/app/sidebar.rs::impl:MobileApp::render_open_tabs",
+      "owner": "src/app/drawer_sessions.rs::impl:MobileApp::render_drawer_row",
       "renderer": true
     },
     {
@@ -2122,34 +2112,35 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:block": 2,
-        "debug_selector:dynamic:sessions_selector": 1,
         "debug_selector:literal:drawer-overview": 1,
+        "debug_selector:literal:drawer-see-more": 1,
         "debug_selector:literal:drawer-sessions": 1,
         "id:literal:drawer-overview": 1,
-        "id:literal:drawer-sessions": 1,
-        "id:macro:format:literal:drawer-directory-sessions-{}": 1,
-        "id:macro:format:literal:drawer-new-in-{}": 1,
-        "id:macro:format:literal:drawer-session-{}": 1,
-        "row:dynamic:s": 2
+        "id:literal:drawer-see-more": 1,
+        "id:literal:drawer-sessions": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Rendered dynamic directory headers, new-in-directory buttons and session rows cover grouping, search and propagation isolation. Local pagination is reached by actual wheel scrolling inside the recorded overview clip, including large text.",
+          "note": "The mixed fixture checks one flat list with live sessions first and newer activity first within each group, then filters by title. The paging fixture scrolls to Show older sessions, taps it to expand from 20 to 40 rows, and finds a session beyond both pages by search.",
           "tests": [
-            "src/app/synced_sessions.rs::tests::local_sidebar_discloses_more_and_searches_hidden_sessions",
-            "src/app/navigation_coverage.rs::drawer_directory_groups_and_search_hit_test",
-            "src/app/navigation_coverage.rs::drawer_directory_new_button_does_not_toggle_group"
+            "src/app/navigation_coverage.rs::drawer_live_first_and_search_hit_test",
+            "src/app/synced_sessions.rs::tests::local_sidebar_discloses_more_and_searches_hidden_sessions"
           ]
         },
         {
           "kind": "state_model_mocked",
-          "note": "Long-list header reachability and search matching use deterministic fixture metadata. Synced-only drawers use the full available list viewport at320x568,390x844 and568x320 without covering the account footer.",
+          "note": "Fixture sessions from the same repo surround a different repo and workspace. Saved labels filter without pinning. A matching computer row wins over its cloud placeholder and reports the executor, runtime, counts and presence separately.",
           "tests": [
-            "src/app/sidebar.rs::tests::synced_only_drawer_uses_available_height_for_open_tabs",
-            "src/app/sidebar.rs::tests::directory_headers_remain_visible_below_long_session_list",
-            "src/app/sidebar.rs::tests::search_matches_title_label_and_dir"
+            "src/app/drawer_sessions.rs::tests::drawer_interleaves_repos_and_workspaces_by_activity",
+            "src/app/drawer_sessions.rs::tests::drawer_separates_executor_runtime_and_presence"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "With only synced sessions, the list fills the available height without covering the account footer at 320x568, 390x844 and 568x320.",
+          "tests": [
+            "src/app/sidebar.rs::tests::synced_only_drawer_uses_available_height_for_open_tabs"
           ]
         },
         {
@@ -2160,27 +2151,10 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 3
+        "on_click": 1
       },
       "handler": false,
-      "owner": "src/app/sidebar.rs::impl:MobileApp::render_session_list",
-      "renderer": true
-    },
-    {
-      "controls": {},
-      "coverage": [
-        {
-          "kind": "state_model_mocked",
-          "note": "Long directory-list fixtures assert section/header visibility in the containing sidebar. Shared section styling is not independently snapshot tested.",
-          "tests": [
-            "src/app/sidebar.rs::tests::directory_headers_remain_visible_below_long_session_list"
-          ]
-        }
-      ],
-      "coverage_scope": "partial",
-      "events": {},
-      "handler": false,
-      "owner": "src/app/sidebar.rs::section_label",
+      "owner": "src/app/drawer_sessions.rs::impl:MobileApp::render_session_list",
       "renderer": true
     },
     {
@@ -2207,53 +2181,59 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:block": 3,
-        "debug_selector:literal:drawer-local-see-more": 1,
-        "debug_selector:literal:drawer-local-status": 1,
-        "id:literal:drawer-local-see-more": 1,
-        "id:literal:drawer-local-status": 1,
-        "id:macro:format:literal:drawer-local-session-{sid}": 1,
+        "debug_selector:dynamic:block": 2,
         "id:macro:format:literal:open-transfer-{sid}": 1,
         "id:macro:format:literal:transfer-{sid}": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Rendered local session disclosure/search and continuation controls cover busy/uncertain/completed fixture states without real transfers. A live row is hit-tested into its same-computer chat tab without a cloud connection.",
+          "note": "Offline taps on Continue in cloud preserve the draft and tab count in ready, loading, submitting, uncertain and pending states. Opening a completed fixture creates a tab and leaves the original computer session intact.",
           "tests": [
-            "src/app/synced_sessions.rs::tests::continuation_controls_hit_test_offline_busy_uncertain_and_completed",
-            "src/app/synced_sessions.rs::tests::local_sidebar_discloses_more_and_searches_hidden_sessions",
-            "src/app/synced_chat_more_tests.rs::live_drawer_row_opens_chat_instead_of_cloud_transfer"
-          ]
-        },
-        {
-          "kind": "state_model_mocked",
-          "note": "Old account identities are rejected through the completion seam, not live concurrent service requests.",
-          "tests": [
-            "src/app/synced_sessions.rs::tests::stale_account_results_are_rejected"
+            "src/app/synced_sessions.rs::tests::continuation_controls_hit_test_offline_busy_uncertain_and_completed"
           ]
         },
         {
           "kind": "platform_device_required",
-          "note": "Actual remote continuation/transfer, service authentication and network acknowledgment are not exercised.",
+          "note": "Actual remote continuation, service authentication and transfer acknowledgment require an authorized service run.",
           "tests": []
-        },
-        {
-          "kind": "state_model_mocked",
-          "tests": [
-            "src/app/synced_sessions.rs::tests::refresh_preserves_existing_row_order_and_updates_content",
-            "src/app/synced_sessions.rs::tests::refresh_and_error_leave_synced_row_bounds_unchanged"
-          ],
-          "note": "Fake refresh ordering and rendered loading/error transitions retain row bounds and scroll placement without live service requests."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 6
+        "on_click": 2
       },
       "handler": false,
-      "owner": "src/app/synced_sessions.rs::impl:MobileApp::render_synced_sessions",
-      "renderer": true
+      "owner": "src/app/synced_sessions.rs::impl:MobileApp::drawer_continuation",
+      "renderer": false
+    },
+    {
+      "controls": {
+        "debug_selector:literal:drawer-local-status": 1,
+        "id:literal:drawer-local-status": 1
+      },
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "note": "After scrolling, injected loading, error and idle states leave the measured computer rows in place. A missing notification target sets a drawer error and records a retry without opening a cloud tab.",
+          "tests": [
+            "src/app/synced_sessions.rs::tests::refresh_and_error_leave_synced_row_bounds_unchanged",
+            "src/app/synced_sessions.rs::tests::unsynced_notification_target_does_not_guess_a_cloud_host"
+          ]
+        },
+        {
+          "kind": "gap",
+          "note": "The status strip is not tapped to retry a notification lookup or to verify that another tap is ignored while the lookup is in flight.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {
+        "on_click": 1
+      },
+      "handler": false,
+      "owner": "src/app/synced_sessions.rs::impl:MobileApp::drawer_sync_status",
+      "renderer": false
     },
     {
       "renderer": true,
@@ -3050,21 +3030,6 @@
       "events": {},
       "handler": false,
       "owner": "src/app/ios_feel.rs::impl:MobileApp::composer_recorder",
-      "renderer": true
-    },
-    {
-      "controls": {},
-      "coverage": [
-        {
-          "kind": "gap",
-          "note": "Working gear, open idle dot and closed transparent-dot transitions have no focused visual evidence recorded here. Verify live working-to-idle updates, theme contrast, Reduce Motion and noninteractive accessibility behavior on device.",
-          "tests": []
-        }
-      ],
-      "coverage_scope": "partial",
-      "events": {},
-      "handler": false,
-      "owner": "src/app/sidebar.rs::session_status_indicator",
       "renderer": true
     },
     {

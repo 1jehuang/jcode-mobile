@@ -105,6 +105,11 @@ impl LocalChat {
 }
 
 impl MobileApp {
+    pub(in crate::app) fn computer_session(&self, tab: u64) -> Option<&SyncedSession> {
+        let chat = self.synced.chats.get(&tab)?;
+        Some(&chat.session)
+    }
+
     pub(in crate::app) fn laptop_tile(&self, tab: u64) -> Option<&Tile> {
         self.synced.chats.get(&tab)?.tile.as_ref()
     }

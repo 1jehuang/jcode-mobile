@@ -228,10 +228,9 @@ pub struct MobileApp {
     disable_transcript_coalescing: bool,
     #[cfg(test)]
     rendered_transcript_rows: usize,
-    /// Desktop's thinking orbs: transcript activity, connection/sign-in status, and working sidebar rows.
+    /// Desktop's thinking orbs: transcript activity and connection/sign-in status.
     activity_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     status_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
-    sidebar_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     /// Dev hook (JCODE_MOBILE_SEND): message sent once connected.
     auto_send: Option<String>,
     /// Explicit send on a sleeping tab. Keep the editor intact until the same
@@ -271,7 +270,7 @@ pub struct MobileApp {
     home_synced_asked: bool,
     /// Drawer session search field.
     drawer_search: Entity<TextInput>,
-    drawer_directory: sidebar::DirectorySelection,
+    drawer_scroll: ScrollHandle,
     synced: synced_sessions::State,
     /// Pinch-out map of every live session (session_map.rs).
     map: session_map::State,
@@ -349,8 +348,11 @@ impl MobileApp {
             }
             t
         });
-        cx.subscribe(&drawer_search, |_, _, _, cx| cx.notify())
-            .detach();
+        cx.subscribe(&drawer_search, |this, _, _, cx| {
+            this.drawer_scroll.set_offset(Default::default());
+            cx.notify();
+        })
+        .detach();
         let transfer_input = cx.new(|cx| TextInput::new("What should Jcode do next?", cx));
         cx.subscribe(&transfer_input, |this, _, event, cx| match event {
             TextInputEvent::Submit => this.continue_synced_in_cloud(cx),
@@ -497,7 +499,6 @@ impl MobileApp {
             rendered_transcript_rows: 0,
             activity_orb: cx.new(|_| inline_orb()),
             status_orb: cx.new(|_| inline_orb()),
-            sidebar_orb: cx.new(|_| inline_orb().state(gpui_thinking_orbs::OrbState::Working)),
             auto_send: (!offline)
                 .then(|| std::env::var("JCODE_MOBILE_SEND").ok())
                 .flatten(),
@@ -524,7 +525,7 @@ impl MobileApp {
             suggestions_shown: false,
             home_synced_asked: false,
             drawer_search,
-            drawer_directory: Default::default(),
+            drawer_scroll: ScrollHandle::new(),
             synced: Default::default(),
             map: Default::default(),
             map_height: 844.,

@@ -322,64 +322,104 @@ fn drawer_new_switch_close_refresh_and_account_hit_test(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn drawer_directory_groups_and_search_hit_test(cx: &mut TestAppContext) {
+fn drawer_live_first_and_search_hit_test(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
+        // Both past sessions are newer than every live one. Saving the older
+        // past session must not move it ahead of the more recent local one.
+        app.synced.sessions = serde_json::from_value(serde_json::json!([
+            {"session_id":"past", "source":"local", "cwd":"/desk", "updated_at_ms":500},
+            {"session_id":"live", "source":"local", "cwd":"/work", "live":true, "updated_at_ms":200}
+        ]))
+        .unwrap();
         app.session.session_list = serde_json::from_value(serde_json::json!([
-            {"session_id":"alpha", "status":"idle", "title":"Alpha needle", "working_dir":"/alpha"},
-            {"session_id":"beta", "status":"idle", "title":"Beta work", "working_dir":"/beta"}
+            {"session_id":"alpha", "status":"idle", "title":"Alpha needle", "saved":true, "updated_at_ms":400},
+            {"session_id":"running", "status":"running", "working_dir":"/beta", "updated_at_ms":100},
+            {"session_id":"connected", "status":"idle", "user_connected":true, "working_dir":"/gamma", "updated_at_ms":300}
         ]))
         .unwrap();
         cx.notify();
     });
     drawer(&view, cx);
-    tap(cx, "drawer-directory-/beta");
     draw(cx);
-    assert!(cx.debug_bounds("drawer-session-beta").is_some());
-    assert!(cx.debug_bounds("drawer-session-alpha").is_none());
-    tap(cx, "drawer-directory-/beta");
+    assert!(cx.debug_bounds("drawer-directory-/beta").is_none());
+    assert!(cx.debug_bounds("drawer-local-directory-/desk").is_none());
+    let rows = [
+        "drawer-session-connected",
+        "drawer-local-session-live",
+        "drawer-session-running",
+        "drawer-local-session-past",
+        "drawer-session-alpha",
+    ];
+    let overview = cx.debug_bounds("drawer-overview").unwrap();
+    let mut bottom = overview.top();
+    for selector in rows {
+        let row = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        assert!(row.top() >= bottom, "{selector} out of order: {row:?}");
+        assert!(
+            row.size.width > px(0.) && row.size.height > px(0.) && overview.contains(&row.center()),
+            "{selector} not visible: {row:?} in {overview:?}"
+        );
+        bottom = row.bottom();
+    }
+
+    tap(cx, "drawer-search-input");
+    cx.simulate_input("needle");
     draw(cx);
-    assert!(cx.debug_bounds("drawer-session-beta").is_none());
-    // Text is supplied synthetically, filtering and result selection are real.
-    view.update(cx, |app, cx| {
-        app.drawer_search
-            .update(cx, |input, cx| input.set_text("needle", cx));
-        cx.notify();
-    });
-    draw(cx);
-    assert!(cx.debug_bounds("drawer-session-alpha").is_some());
-    assert!(cx.debug_bounds("drawer-session-beta").is_none());
+    for selector in rows {
+        assert_eq!(
+            cx.debug_bounds(selector).is_some(),
+            selector == "drawer-session-alpha",
+            "{selector}"
+        );
+    }
     tap(cx, "drawer-session-alpha");
     view.read_with(cx, |app, _| {
         assert_eq!(app.tab_order.len(), 2);
+        assert_eq!(app.session.session_id.as_deref(), Some("alpha"));
         assert!(!app.drawer_open);
         assert!(app.connection.is_none());
     });
 }
 
 #[gpui::test]
-fn drawer_directory_new_button_does_not_toggle_group(cx: &mut TestAppContext) {
+fn drawer_merged_tab_close_hit_test(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.session.session_list = serde_json::from_value(serde_json::json!([
             {"session_id":"alpha", "status":"idle", "title":"Alpha", "working_dir":"/alpha"}
         ]))
         .unwrap();
-        cx.notify();
+        app.drawer_open_session("alpha".into(), cx);
+        app.focus_tab(0, cx);
     });
     drawer(&view, cx);
-    tap(cx, "drawer-new-in-/alpha");
+    draw(cx);
+    let row = cx.debug_bounds("drawer-session-alpha").unwrap();
+    let close = cx.debug_bounds("drawer-tab-close-1").unwrap();
+    assert!(
+        row.contains(&close.center()),
+        "close must belong to the cloud row"
+    );
+    assert!(
+        cx.debug_bounds("drawer-tab-1").is_none(),
+        "duplicate tab row"
+    );
+
+    tap(cx, "drawer-tab-close-1");
     view.read_with(cx, |app, _| {
-        assert_eq!(app.directory_workspace(), Workspace::Persistent);
-        assert_eq!(app.tab_order.len(), 2);
-        assert_eq!(app.session.working_dir.as_deref(), Some("/alpha"));
-        assert!(!app.drawer_open);
-        assert!(
-            matches!(app.drawer_directory, sidebar::DirectorySelection::Automatic),
-            "nested + must not bubble into group toggle"
-        );
+        assert_eq!(app.tab_order, [0]);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.session.session_id.is_none());
+        assert!(app.drawer_open, "close must not bubble into opening alpha");
         assert!(app.connection.is_none());
     });
+    draw(cx);
+    assert!(cx.debug_bounds("drawer-session-alpha").is_some());
+    assert!(cx.debug_bounds("drawer-tab-close-1").is_none());
+    assert!(cx.debug_bounds("drawer-tab-close-0").is_none());
 }
 
 #[gpui::test]

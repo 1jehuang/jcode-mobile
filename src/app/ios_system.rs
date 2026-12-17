@@ -31,7 +31,7 @@ impl MobileApp {
             } else {
                 gpui_thinking_orbs::OrbTheme::Dark
             };
-            for orb in [self.activity_orb.clone(), self.status_orb.clone(), self.sidebar_orb.clone()].into_iter()
+            for orb in [self.activity_orb.clone(), self.status_orb.clone()].into_iter()
                 .chain(self.parked.iter().flat_map(|p| [p.preview_activity_orb.clone(), p.preview_status_orb.clone()])) {
                 orb.update(cx, |o, cx| {
                     o.set_reduced_motion(reduce, cx);
@@ -86,6 +86,7 @@ impl MobileApp {
             .border_r_1()
             .border_color(t.border)
             .child(self.render_quick_actions(t, cx))
+            .child(self.render_drawer_search(t))
             .child(self.render_session_list(t, cx))
             .child(self.render_account_footer(t, cx));
         div()

@@ -30,7 +30,7 @@ impl MobileApp {
         self.drawer_pull = None;
         self.drawer_pull_last = None;
         self.pan_origin = None;
-        self.drawer_directory = Default::default();
+        self.drawer_scroll = Default::default();
         self.feel = Default::default();
         self.swipe = Default::default();
         self.map = Default::default();

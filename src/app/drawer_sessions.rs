@@ -1,0 +1,580 @@
+//! A single feed for the sliding (phone) and docked (tablet) sidebars.
+//! Presence, ownership of an open tab, and active work are different things:
+//! a parked history preview must not turn an old conversation into a live one.
+
+use super::{created_ms, now_ms, session_title, time_ago};
+use crate::app::{MobileApp, Screen, Workspace, a11y::A11yExt as _, label};
+use crate::theme::Theme;
+use gpui::{AnyElement, Context, SharedString, div, prelude::*, px, relative};
+use jcode_mobile_core::{
+    ConnectionPhase, SessionState, jcode_sdk::SessionInfo, mobile_sync::SyncedSession, todos,
+};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Computer(&'a SyncedSession),
+    Cloud(&'a SessionInfo),
+    // An unlisted open conversation, including a new, not-yet-attached tab.
+    Tab(u64, &'a SessionState),
+}
+
+type Tab<'a> = (u64, &'a SessionState);
+
+struct Row<'a> {
+    source: Source<'a>,
+    tab: Option<Tab<'a>>,
+    live: bool,
+    working: bool,
+    activity: Option<u64>,
+}
+
+struct Details<'a> {
+    repo: &'a str,
+    machine: &'a str,
+    runtime: &'static str,
+    edits: Option<(u64, u64)>,
+}
+
+fn clean(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+}
+
+fn repo(path: Option<&str>) -> &str {
+    match clean(path).map(|p| p.trim_end_matches(['/', '\\'])) {
+        None => "No folder",
+        Some("") => "/",
+        Some("/home/ec2-user") => "~",
+        Some(path) => path.rsplit(['/', '\\']).next().unwrap_or(path),
+    }
+}
+
+fn timestamp(ms: Option<i64>) -> Option<u64> {
+    ms.filter(|ms| *ms > 0).map(|ms| ms as u64)
+}
+
+impl<'a> Source<'a> {
+    fn session_id(self) -> Option<&'a str> {
+        match self {
+            Self::Computer(s) => Some(&s.session_id),
+            Self::Cloud(s) => Some(&s.session_id),
+            Self::Tab(_, s) => s.session_id.as_deref(),
+        }
+    }
+
+    fn title(self) -> String {
+        match self {
+            Self::Computer(s) => s.display_title(),
+            Self::Cloud(s) => session_title(s),
+            Self::Tab(_, s) => clean(s.session_title.as_deref())
+                .unwrap_or("New session")
+                .into(),
+        }
+    }
+
+    fn matches(self, query: &str) -> bool {
+        let contains = |s: &str| s.to_lowercase().contains(query);
+        if query.is_empty() || self.session_id().is_some_and(contains) || contains(&self.title()) {
+            return true;
+        }
+        match self {
+            Self::Computer(s) => {
+                let context = s.context.as_ref().filter(|_| s.can_message());
+                [
+                    s.host.as_deref(),
+                    s.cwd.as_deref(),
+                    context.and_then(|c| c.repo.as_deref()),
+                    context.and_then(|c| c.execution_machine.as_deref()),
+                ]
+                .into_iter()
+                .flatten()
+                .any(contains)
+            }
+            Self::Cloud(s) => {
+                s.save_label.as_deref().is_some_and(contains)
+                    || s.working_dir.as_deref().is_some_and(contains)
+            }
+            Self::Tab(_, s) => s.working_dir.as_deref().is_some_and(contains),
+        }
+    }
+
+    fn details(self) -> Details<'a> {
+        let (dir, workspace, edits) = match self {
+            Self::Computer(s) => {
+                // The host that reported this session may not execute its tools.
+                // Only a current heartbeat vouches for the runtime and executor.
+                let context = s.context.as_ref().filter(|_| s.can_message());
+                return Details {
+                    repo: repo(clean(context.and_then(|c| c.repo.as_deref())).or(s.cwd.as_deref())),
+                    machine: clean(context.and_then(|c| c.execution_machine.as_deref()))
+                        .or_else(|| clean(s.host.as_deref()))
+                        .unwrap_or("Computer"),
+                    runtime: match context.and_then(|c| c.runtime.as_deref()) {
+                        Some("serverless") => "Serverless",
+                        Some("local") => "Local",
+                        _ if !s.live => "Offline",
+                        _ => "Unknown",
+                    },
+                    edits: s.edit_stats.map(|e| (e.added, e.removed)),
+                };
+            }
+            Self::Cloud(s) => (
+                s.working_dir.as_deref(),
+                Workspace::for_session(&s.session_id),
+                s.edit_stats.map(|e| (e.added, e.removed)),
+            ),
+            Self::Tab(_, s) => (s.working_dir.as_deref(), s.cloud_workspace(), None),
+        };
+        Details {
+            repo: repo(dir),
+            machine: match workspace {
+                Workspace::Execution => "Sandbox",
+                Workspace::Persistent => "Cloud VM",
+                Workspace::Discover => "Cloud",
+            },
+            // Both mobile cloud execution environments require serverless inference.
+            runtime: "Serverless",
+            edits,
+        }
+    }
+}
+
+impl Row<'_> {
+    fn presence(&self, now: u64) -> String {
+        if self.live {
+            "Live".into()
+        } else if let Some(time) = self.activity {
+            time_ago(time, now)
+        } else if self.source.session_id().is_none() {
+            "New".into()
+        } else {
+            "Last active unknown".into()
+        }
+    }
+
+    fn todo_dots(&self) -> Option<AnyElement> {
+        use todos::Mark;
+        // Only decode the displayed slice. Avoid rescanning the whole computer
+        // inventory for each row, or replaying history for unmounted tabs.
+        let state = self.tab.map(|(_, s)| s);
+        let fallback;
+        let snapshot = if let Some(snapshot) = state.and_then(|s| s.todo_state.as_ref()) {
+            snapshot
+        } else {
+            fallback = state
+                .map(|s| todos::from_transcript(&s.transcript))
+                .filter(|s| !s.todos.is_empty())
+                .or_else(|| match self.source {
+                    Source::Computer(s) => s.todo_snapshot(),
+                    _ => None,
+                })?;
+            &fallback
+        };
+        let board = todos::board(snapshot);
+        if board.is_empty() {
+            return None;
+        }
+        let pips = board.items().take(12).map(|item| {
+            let (glyph, color) = match todos::mark(item) {
+                Mark::Done => ("●", 0x64b464),
+                Mark::Cancelled => ("✗", 0xbe6973),
+                Mark::SelfActive => ("●", 0xffc864),
+                Mark::Active => ("●", 0x6ea0f5),
+                Mark::Blocked => ("⊘", 0xe1a55a),
+                Mark::CompletelyBlocked => ("✋", 0xe1a55a),
+                Mark::Open => ("○", 0x858594),
+            };
+            label(glyph, gpui::rgb(color).into(), 10.5).flex_none()
+        });
+        Some(
+            div()
+                .flex()
+                .min_w_0()
+                .overflow_hidden()
+                .items_center()
+                .gap(px(1.))
+                .children(pips)
+                .into_any_element(),
+        )
+    }
+}
+
+impl MobileApp {
+    fn drawer_rows(&self, query: &str) -> Vec<Row<'_>> {
+        let tabs = self
+            .tab_order
+            .iter()
+            .filter_map(|&id| self.tab_session(id).map(|s| (id, s)));
+        let open: HashMap<_, _> = tabs
+            .clone()
+            .filter_map(|tab| Some((tab.1.session_id.as_deref()?, tab)))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        // Prefer computer inventory over a matching cloud placeholder, exactly
+        // as the resume path does. Save labels and repo names only affect search.
+        let computers = self
+            .synced
+            .sessions
+            .iter()
+            .filter(|s| s.can_transfer())
+            .map(Source::Computer);
+        let computer_tabs = tabs
+            .clone()
+            .filter_map(|(id, _)| self.computer_session(id))
+            .map(Source::Computer);
+        // Unlike the directory picker, resuming a session is not restricted to
+        // the current workspace. Its ID determines which environment to open.
+        let cloud = std::iter::once(&self.session)
+            .chain(self.parked.iter().map(|p| &p.session))
+            .flat_map(|s| &s.session_list)
+            .map(Source::Cloud);
+        let unlisted = tabs
+            .filter(|(_, s)| s.session_id.is_some() || self.tab_order.len() > 1)
+            .map(|(id, s)| Source::Tab(id, s));
+        for source in computers.chain(computer_tabs).chain(cloud).chain(unlisted) {
+            let id = source.session_id();
+            if id.is_some_and(|id| id.trim().is_empty() || !seen.insert(id))
+                || matches!(source, Source::Cloud(s) if s.archived || s.parent_session_id.is_some())
+                || !source.matches(query)
+            {
+                continue;
+            }
+            let tab = match source {
+                Source::Tab(id, state) => Some((id, state)),
+                _ => id.and_then(|id| open.get(id).copied()),
+            };
+            let processing = tab.is_some_and(|(_, s)| s.is_processing);
+            let connected = tab.is_some_and(|(_, s)| s.phase == ConnectionPhase::Connected);
+            let (live, working, activity) = match source {
+                Source::Computer(s) => {
+                    let live = s.can_message();
+                    let updated = timestamp(s.updated_at_ms);
+                    // Older sync servers don't expose the last heartbeat time.
+                    // Prefer observed presence to a possibly much older message.
+                    let activity = if live {
+                        updated
+                    } else {
+                        updated.max(self.synced.last_live(&s.session_id))
+                    };
+                    (live, live && s.busy, activity)
+                }
+                Source::Cloud(s) => {
+                    let working = processing || s.status == "running";
+                    (
+                        working || connected || s.user_connected,
+                        working,
+                        timestamp(s.last_active_at_ms).or_else(|| timestamp(s.updated_at_ms)),
+                    )
+                }
+                Source::Tab(..) => (processing || connected, processing, None),
+            };
+            rows.push(Row {
+                source,
+                tab,
+                live,
+                working,
+                activity: activity.or_else(|| id.and_then(created_ms)),
+            });
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse((row.live, row.activity)));
+        rows
+    }
+
+    pub(in crate::app) fn render_session_list(
+        &self,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let query = self.drawer_search.read(cx).text().trim().to_lowercase();
+        let rows = self.drawer_rows(&query);
+        // Never hide live work behind older history. Filter the full catalog,
+        // not just the pages that happened to be visible before a search.
+        let limit = if query.is_empty() {
+            rows.partition_point(|s| s.live)
+                .saturating_add(self.synced.visible_limit())
+        } else {
+            rows.len()
+        };
+        let mut list = div()
+            .id("drawer-overview")
+            .debug_selector(|| "drawer-overview".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.drawer_scroll)
+            .flex()
+            .flex_col()
+            .py(px(5.));
+        if rows.is_empty() && !self.synced.loading {
+            let text = if !query.is_empty() {
+                "No matching sessions"
+            } else if self.session.phase == ConnectionPhase::Connected {
+                "No sessions yet"
+            } else {
+                "Sessions appear once connected."
+            };
+            list = list.child(label(text, t.text_secondary, 12.).px(px(16.)).py(px(12.)));
+        }
+        let now = now_ms();
+        for row in rows.iter().take(limit) {
+            list = list.child(self.render_drawer_row(row, now, t, cx));
+            if let Source::Computer(s) = row.source {
+                list = list.children(self.drawer_continuation(s, t, cx));
+            }
+        }
+        if rows.len() > limit {
+            list = list.child(
+                div()
+                    .id("drawer-see-more")
+                    .debug_selector(|| "drawer-see-more".into())
+                    .a11y_text_button()
+                    .flex_none()
+                    .min_h(px(44.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(label(
+                        format!("Show older sessions ({})", rows.len() - limit),
+                        t.text_secondary,
+                        12.,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.synced.visible_pages = this.synced.visible_pages.saturating_add(1);
+                        crate::haptics::play(crate::haptics::Haptic::Selection);
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .id("drawer-sessions")
+            .debug_selector(|| "drawer-sessions".into())
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(list)
+            .children(self.drawer_sync_status(t, cx))
+    }
+
+    fn render_drawer_row(
+        &self,
+        row: &Row<'_>,
+        now: u64,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selector = match row.source {
+            Source::Computer(s) => format!("drawer-local-session-{}", s.session_id),
+            Source::Cloud(s) => format!("drawer-session-{}", s.session_id),
+            Source::Tab(tab, _) => format!("drawer-tab-{tab}"),
+        };
+        let sid = row.source.session_id().map(str::to_owned);
+        let tab = row.tab.map(|(id, _)| id);
+        let selected = tab == Some(self.active_tab);
+        let title = row.source.title().replace(['\n', '\r'], " ");
+        let details = row.source.details();
+        let when = row.presence(now);
+        let line = || {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(6.))
+                .whitespace_nowrap()
+                .overflow_hidden()
+        };
+        // Truncate inside the final flex cell, not at an intrinsic glyph width.
+        let field = |value: gpui::Div| {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .min_w_0()
+                .child(value.max_w_full().truncate())
+        };
+        let heading = line()
+            .when(row.working, |d| {
+                d.child(crate::ink_border::ink_spinner(14., t.text_strong))
+            })
+            .child(
+                field(
+                    label(
+                        title.clone(),
+                        if row.live || selected {
+                            t.text_strong
+                        } else {
+                            t.text
+                        },
+                        14.,
+                    )
+                    .font_weight(gpui::FontWeight::MEDIUM),
+                )
+                .flex_1(),
+            );
+        let meta = line()
+            .gap(px(2.))
+            .text_color(t.text_secondary)
+            .text_size(crate::system::fs(11.))
+            .child(field(div().child(details.repo.to_owned())))
+            .child("·")
+            .child(field(div().child(details.machine.to_owned())).flex_shrink(0.5))
+            .child("·")
+            .child(field(div().child(details.runtime)).flex_shrink(0.3))
+            .when_some(details.edits, |d, (added, removed)| {
+                d.child(
+                    div()
+                        .ml_auto()
+                        .flex_none()
+                        .text_color(t.ok)
+                        .child(format!("+{added}")),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(t.error)
+                        .child(format!("−{removed}")),
+                )
+            });
+        let status = line()
+            .gap(px(10.))
+            .child(
+                label(
+                    when.clone(),
+                    if row.live { t.ok } else { t.text_secondary },
+                    11.,
+                )
+                .flex_none(),
+            )
+            .children(row.todo_dots());
+        let mut description = format!(
+            "{title}, {}, {}, {}, {when}",
+            details.repo, details.machine, details.runtime
+        );
+        if row.working {
+            description.push_str(", working");
+        }
+        if let Some((added, removed)) = details.edits {
+            description.push_str(&format!(", {added} added, {removed} removed"));
+        }
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .a11y_button(description)
+            .mx(px(5.))
+            .flex_none()
+            .min_h(px(64.))
+            .flex()
+            .items_center()
+            .rounded(px(10.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(t.surface_elevated))
+            .active(|d| d.bg(t.surface))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.screen = Screen::Chat;
+                if let Some(id) = tab {
+                    if id != this.active_tab {
+                        this.focus_tab(id, cx);
+                    }
+                    this.close_drawer(cx);
+                } else if let Some(sid) = &sid {
+                    this.drawer_open_session(sid.clone(), cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .line_height(relative(1.22))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .py(px(9.))
+                    .child(heading)
+                    .child(meta)
+                    .child(status),
+            )
+            .when_some(tab.filter(|_| self.tab_order.len() > 1), |d, id| {
+                d.child(
+                    div()
+                        .id(("drawer-tab-close", id))
+                        .debug_selector(move || format!("drawer-tab-close-{id}"))
+                        .a11y_button("Close tab")
+                        .cursor_pointer()
+                        .flex_none()
+                        .size(px(44.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(label("×", t.text_muted, 16.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(id, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::navigation_coverage::mount;
+    use serde_json::json;
+
+    #[gpui::test]
+    fn drawer_interleaves_repos_and_workspaces_by_activity(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.session_list = serde_json::from_value(json!([
+                {"session_id":"old", "status":"idle", "working_dir":"/a", "saved":true, "save_label":"pinned", "last_active_at_ms":60000, "updated_at_ms":300000},
+                {"session_id":"new", "status":"idle", "working_dir":"/a", "last_active_at_ms":180000},
+                {"session_id":"agent", "status":"running", "parent_session_id":"new"},
+                {"session_id":"hidden", "status":"idle", "archived":true}
+            ])).unwrap();
+            app.session.session_id = Some("old".into());
+            app.new_tab(cx);
+            app.session.session_id = Some("session_exec-middle".into());
+            app.session.session_list = serde_json::from_value(json!([
+                {"session_id":"session_exec-middle", "status":"idle", "working_dir":"/z", "updated_at_ms":120000}
+            ])).unwrap();
+            let rows = app.drawer_rows("");
+            assert_eq!(rows.iter().map(|row| row.source.session_id().unwrap()).collect::<Vec<_>>(),
+                ["new", "session_exec-middle", "old"]);
+            assert_eq!(rows[1].source.details().machine, "Sandbox");
+            assert_eq!(rows[2].presence(240000), "3m ago");
+            assert_eq!(app.drawer_rows("pinned").len(), 1);
+            assert_eq!(app.drawer_rows("/a").len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn drawer_separates_executor_runtime_and_presence(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, _| {
+            app.synced.sessions = serde_json::from_value(json!([
+                {"session_id":"work", "source":"local", "host":"laptop", "cwd":"/src/subdir", "live":true, "busy":true,
+                 "context":{"execution_machine":"buildbox", "runtime":"serverless", "repo":"widgets"},
+                 "edit_stats":{"added":42, "removed":7}},
+                {"session_id":"idle", "source":"local", "busy":true, "updated_at_ms":1000}
+            ])).unwrap();
+            app.session.session_list = serde_json::from_value(json!([
+                {"session_id":"work", "status":"idle"}
+            ])).unwrap();
+            let rows = app.drawer_rows("");
+            assert_eq!(rows.len(), 2);
+            let details = rows[0].source.details();
+            assert_eq!((details.repo, details.machine, details.runtime), ("widgets", "buildbox", "Serverless"));
+            assert_eq!(details.edits, Some((42, 7)));
+            assert!(rows[0].working && rows[0].presence(61000) == "Live");
+            assert!(!rows[1].working && rows[1].presence(61000) == "1m ago");
+            assert_eq!(app.drawer_rows("buildbox").len(), 1);
+        });
+    }
+}
