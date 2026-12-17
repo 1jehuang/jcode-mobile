@@ -212,7 +212,10 @@ impl MobileApp {
                     c.wake();
                 }
                 if let Some(account) = self.account.clone() {
-                    cloud::prewarm(&account);
+                    self.refresh_foreground_layout(cx);
+                    if self.connection.is_some() || self.parked.iter().any(|p| p.connection.is_some()) {
+                        cloud::prewarm(&account);
+                    }
                     self.refresh_agents_status(cx);
                     cx.background_spawn(async move {
                         if let Err(e) = cloud::reset_badge(&account) {

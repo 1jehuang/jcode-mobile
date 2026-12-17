@@ -683,6 +683,7 @@
         "debug_selector:literal:menu": 1,
         "debug_selector:literal:new-session": 1,
         "debug_selector:literal:session-tab-viewport": 1,
+        "debug_selector:macro:format:literal:tab-workspace-{id}": 1,
         "debug_selector:macro:format:literal:tab-{id}": 1,
         "id:literal:menu": 1,
         "id:literal:new-session": 1,
@@ -697,6 +698,13 @@
             "src/app/navigation_coverage.rs::crowded_header_shows_and_switches_neighbor_tabs"
           ],
           "note": "At 320 points with nine tabs, a neighboring tab remains visible and tapping it switches sessions at either end of the strip."
+        },
+        {
+          "kind": "hit_tested",
+          "note": "At 390 points, the positioned laptop tab shows a workspace badge and tapping the neighboring stacked client selects the expected conversation.",
+          "tests": [
+            "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits"
+          ]
         },
         {
           "kind": "hit_tested",
@@ -935,6 +943,13 @@
       "coverage": [
         {
           "kind": "hit_tested",
+          "note": "A touch on the current launch tab before the live catalog arrives prevents a late desktop focus change, even though the tab ID stays the same.",
+          "tests": [
+            "src/app/niri_layout_tests.rs::touching_the_current_tab_keeps_focus_when_discovery_arrives"
+          ]
+        },
+        {
+          "kind": "hit_tested",
           "note": "Screen roots are rendered during sign-in, chat sheets and settings tests; outside input and focus/overlay transitions exercise representative root routing.",
           "tests": [
             "src/app/interaction_fuzz.rs::raw_touch_onboarding_outside_taps_release_focus",
@@ -963,6 +978,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
+        "capture_any_mouse_down": 1,
         "capture_key_down": 1,
         "on_mouse_down": 1,
         "on_pinch": 1
@@ -2793,6 +2809,8 @@
         "debug_selector:literal:session-map": 1,
         "debug_selector:macro:format:literal:map-add-{row}": 1,
         "debug_selector:macro:format:literal:map-card-{id}": 1,
+        "debug_selector:macro:format:literal:map-position-{id}": 1,
+        "debug_selector:macro:format:literal:map-workspace-{row}": 1,
         "id:literal:session-map": 1,
         "id:tuple:literal:map-add": 1,
         "id:tuple:literal:map-card": 1
@@ -2809,8 +2827,16 @@
           ]
         },
         {
+          "kind": "hit_tested",
+          "note": "Phone-size map fixtures assert separate host, output and workspace tracks, columns sharing height with stacked rows, coordinate labels, the fallback manual strips, and tap-to-focus preserving an unsent draft.",
+          "tests": [
+            "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
+            "src/app/niri_layout_tests.rs::no_positions_keep_cloud_restore_and_manual_map_strips"
+          ]
+        },
+        {
           "kind": "gap",
-          "note": "Map card tap-to-focus, the per-strip + tiles, scroll-wheel panning and the map's mouse-down shield are not hit tested through rendered touch. On-device pinch and pan feel needs a phone.",
+          "note": "Per-strip + tiles and scroll-wheel panning still need focused hit tests. On-device pinch and pan feel needs a phone.",
           "tests": []
         }
       ],

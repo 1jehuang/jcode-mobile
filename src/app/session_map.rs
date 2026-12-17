@@ -1,10 +1,12 @@
 //! Pinch out to zoom from the open session to a minimap of every live session,
-//! laid out like jcode desktop: four horizontal strips of panels. The focused
+//! laid out like the live niri desktop or, without positions, four manual
+//! strips of panels. The focused
 //! session shrinks from full screen into its slot on its strip while the
 //! others fade in. Drag to pan the map, tap a panel (or pinch back in) to zoom
 //! into it, and tap a strip's + to start a session on that strip.
 use super::{ConnectionPhase, MobileApp, Screen, label};
 use super::a11y::A11yExt as _;
+use super::niri_layout::Tile;
 use crate::haptics::{self, Haptic};
 use crate::theme::Theme;
 use gpui::{AnyElement, Context, Hsla, PinchEvent, SharedString, TouchPhase, Window, div, prelude::*, px};
@@ -24,6 +26,8 @@ const ROW_GAP: f32 = 22.;
 /// Canvas margin; also room for each strip's label.
 const PAD: f32 = 24.;
 const ADD_W: f32 = 44.;
+const WORKSPACE_GAP: f32 = 44.;
+const MIN_STACK_HEIGHT: f32 = 62.;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -41,9 +45,17 @@ pub(super) struct State {
 
 /// Map geometry in canvas pixels.
 #[derive(Debug, PartialEq)]
+struct Track {
+    top: f32,
+    height: f32,
+    title: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
 pub(super) struct Layout {
-    /// (tab id, left, top) of each mini panel.
-    pub panels: Vec<(u64, f32, f32)>,
+    /// (tab id, left, top, height) of each mini panel.
+    pub panels: Vec<(u64, f32, f32, f32)>,
+    tracks: Vec<Track>,
     /// (strip, left, top) of each strip's + tile.
     pub adds: Vec<(usize, f32, f32)>,
     pub panel: (f32, f32),
@@ -57,18 +69,69 @@ pub(super) fn layout(order: &[u64], row_of: impl Fn(u64) -> usize, screen: (f32,
     let fit_h = (screen.1 - PAD * 2. - ROW_GAP * (STRIPS as f32 - 1.)) / STRIPS as f32;
     let ph = (screen.1 * SCALE).min(fit_h).max(40.);
     let panel = (ph * screen.0 / screen.1, ph);
-    let mut l = Layout { panels: vec![], adds: vec![], panel, size: (0., 0.) };
+    let mut l = Layout { panels: vec![], tracks: vec![], adds: vec![], panel, size: (0., 0.) };
     for row in 0..STRIPS {
         let top = PAD + row as f32 * (panel.1 + ROW_GAP);
+        l.tracks.push(Track { top, height: panel.1, title: None });
         let mut x = PAD;
         for &id in order.iter().filter(|id| row_of(**id).min(STRIPS - 1) == row) {
-            l.panels.push((id, x, top));
+            l.panels.push((id, x, top, panel.1));
             x += panel.0 + GAP;
         }
         l.adds.push((row, x, top));
         l.size.0 = l.size.0.max(x + ADD_W + PAD);
     }
     l.size.1 = PAD * 2. + STRIPS as f32 * panel.1 + (STRIPS as f32 - 1.) * ROW_GAP;
+    l
+}
+
+/// Navigation already orders positioned tabs by host, output, workspace,
+/// column and row. Compact missing ordinals (non-Jcode windows) rather than
+/// allocating up to 65,535 empty rows or columns. A stack shares a column's
+/// full height, growing the workspace when needed to keep cards tappable.
+fn workspace_layout(
+    positioned: &[(u64, &Tile)],
+    other: &[u64],
+    row_of: impl Fn(u64) -> usize,
+    screen: (f32, f32),
+) -> Layout {
+    let panel = ((screen.0 - 2. * PAD - 2. * GAP).clamp(264., 420.) / 3., (screen.1 * SCALE).clamp(96., 172.));
+    let mut l = Layout { panels: vec![], tracks: vec![], adds: vec![], panel, size: (screen.0, 0.) };
+    let mut top = PAD + 16.;
+    for space in positioned.chunk_by(|a, b| a.1.workspace() == b.1.workspace()) {
+        let (host, display, workspace) = space[0].1.workspace();
+        let host = if host.is_empty() { "Computer" } else { host };
+        let columns = space.chunk_by(|a, b| a.1.position.column == b.1.position.column);
+        let rows = columns.clone().map(|column| column.len()).max().unwrap_or(1);
+        let height = panel.1.max(rows as f32 * (MIN_STACK_HEIGHT + GAP) - GAP);
+        let title = format!("Workspace {workspace} · Display {display} · {host}");
+        l.tracks.push(Track { top, height, title: Some(title) });
+        for (i, column) in columns.enumerate() {
+            let x = PAD + i as f32 * (panel.0 + GAP);
+            let h = (height + GAP) / column.len() as f32 - GAP;
+            for (j, &(id, _)) in column.iter().enumerate() {
+                l.panels.push((id, x, top + j as f32 * (h + GAP), h));
+            }
+            l.size.0 = l.size.0.max(x + panel.0 + PAD);
+        }
+        top += height + WORKSPACE_GAP;
+    }
+    // A phone-created session is not a window on the computer. Keep the +
+    // controls on phone strips rather than advertising remote window creation.
+    for row in 0..STRIPS {
+        let mut x = PAD;
+        for &id in other.iter().filter(|&&id| row_of(id) == row) {
+            l.panels.push((id, x, top, panel.1));
+            x += panel.0 + GAP;
+        }
+        if x == PAD { continue; }
+        let title = if row == 0 { "Other tabs".into() } else { format!("Other tabs · Strip {}", row + 1) };
+        l.tracks.push(Track { top, height: panel.1, title: Some(title) });
+        l.adds.push((row, x, top));
+        l.size.0 = l.size.0.max(x + ADD_W + PAD);
+        top += panel.1 + WORKSPACE_GAP;
+    }
+    l.size.1 = top - WORKSPACE_GAP + PAD;
     l
 }
 
@@ -222,8 +285,8 @@ impl MobileApp {
             if !self.map.visible() {
                 let screen = self.map_screen();
                 let l = self.map_layout(screen);
-                if let Some(&(_, x, y)) = l.panels.iter().find(|p| p.0 == self.active_tab) {
-                    self.map.center_on((x, y, l.panel.0, l.panel.1), l.size, screen);
+                if let Some(&(_, x, y, h)) = l.panels.iter().find(|p| p.0 == self.active_tab) {
+                    self.map.center_on((x, y, l.panel.0, h), l.size, screen);
                 }
             }
         }
@@ -241,7 +304,19 @@ impl MobileApp {
     }
 
     fn map_layout(&self, screen: (f32, f32)) -> Layout {
-        layout(&self.tab_order, |id| self.map.row(id), screen)
+        let mut positioned = Vec::new();
+        let mut other = Vec::new();
+        for &id in &self.tab_order {
+            match self.laptop_tile(id) {
+                Some(tile) => positioned.push((id, tile)),
+                None => other.push(id),
+            }
+        }
+        if positioned.is_empty() {
+            layout(&other, |id| self.map.row(id), screen)
+        } else {
+            workspace_layout(&positioned, &other, |id| self.map.row(id), screen)
+        }
     }
 
     fn zoom_into(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -312,19 +387,28 @@ impl MobileApp {
                 cx.notify();
             }));
         // Strip tracks and labels behind the panels.
-        for row in 0..STRIPS {
-            let (_, _, top) = l.adds[row];
+        for (row, track) in l.tracks.iter().enumerate() {
+            let top = track.top;
             let (x, y) = at(PAD - 8., top - 8.);
             let (x2, _) = at(l.size.0 - PAD + 8., top);
+            let heading = match &track.title {
+                Some(title) => label(title.clone(), t.text_secondary, 11.)
+                    .debug_selector(move || format!("map-workspace-{row}"))
+                    .absolute().left(px(PAD)).top(px(y - 18. * k))
+                    .w(px((screen.0 - PAD * 2.).max(0.))).truncate(),
+                None => label(format!("{}", row + 1), t.text_muted, 10.)
+                    .absolute().left(px(x - 14.)).top(px(y + 4.)),
+            };
             layer = layer
-                .child(div().absolute().left(px(x)).top(px(y)).w(px((x2 - x).max(0.))).h(px(ph + 16. * k))
+                .child(div().absolute().left(px(x)).top(px(y)).w(px((x2 - x).max(0.))).h(px((track.height + 16.) * k))
                     .rounded(px(14.)).child(crate::ink_border::ink_frame(14., t.text_muted)).opacity(p * 0.6))
-                .child(label(format!("{}", row + 1), t.text_muted, 10.).absolute().left(px(x - 14.)).top(px(y + 4.)).opacity(p));
+                .child(heading.opacity(p));
         }
-        for &(id, x, y) in &l.panels {
+        for &(id, x, y, height) in &l.panels {
             let Some(session) = self.tab_session(id) else { continue };
             let focused = id == self.active_tab;
             let (mx, my) = at(x, y);
+            let ph = height * k;
             let (left, top, w, h, alpha) = if focused {
                 (lerp(0., mx, p), lerp(0., my, p), lerp(screen.0, pw, p), lerp(screen.1, ph, p), (p * 2.5).min(1.))
             } else {
@@ -332,12 +416,17 @@ impl MobileApp {
             };
             let (dot, state) = status(session, t);
             let title: SharedString = session.session_title.clone().unwrap_or_else(|| "New session".into()).into();
+            let tile = self.laptop_tile(id);
+            let accessibility = match tile {
+                Some(tile) => format!("Open {title}, {}, {state}", tile.description()),
+                None => format!("Open {title}, {state}"),
+            };
             let lines = snippet(session);
             layer = layer.child(
                 div()
                     .id(("map-card", id))
                     .debug_selector(move || format!("map-card-{id}"))
-                    .a11y_button(format!("Open {title}, {state}"))
+                    .a11y_button(accessibility)
                     .absolute()
                     .left(px(left)).top(px(top)).w(px(w)).h(px(h))
                     .opacity(alpha)
@@ -352,6 +441,13 @@ impl MobileApp {
                     .child(div().flex().items_center().gap(px(4.))
                         .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
                         .child(label(title, t.text_strong, 10.).w(px((w - 24.).max(0.))).truncate()))
+                    .when_some(tile, |card, tile| {
+                        let pos = tile.position;
+                        let color = if pos.focused { t.accent } else { t.text_muted };
+                        card.child(label(format!("C{} · R{}", pos.column, pos.row), color, 9.)
+                            .debug_selector(move || format!("map-position-{id}"))
+                            .w(px((w - 14.).max(0.))).truncate())
+                    })
                     .child(div().flex_1().min_h_0().overflow_hidden().flex().flex_col().justify_end().gap(px(3.))
                         .children(lines.into_iter().map(|(user, text)| {
                             label(text, if user { t.text_strong } else { t.text_secondary }, 7.5)
@@ -395,8 +491,8 @@ impl MobileApp {
             .absolute().right(px(12.)).bottom(px(12.)).w(px(w + 8.)).h(px(h + 8.)).p(px(4.))
             .rounded(px(8.)).child(crate::ink_border::ink_frame(8., t.text_muted)).opacity(p)
             .child(div().relative().size_full()
-                .children(l.panels.iter().map(|&(id, x, y)| {
-                    div().absolute().left(px(x * s)).top(px(y * s)).w(px(l.panel.0 * s)).h(px(l.panel.1 * s))
+                .children(l.panels.iter().map(|&(id, x, y, height)| {
+                    div().absolute().left(px(x * s)).top(px(y * s)).w(px(l.panel.0 * s)).h(px(height * s))
                         .rounded(px(1.5)).bg(if id == self.active_tab { t.accent } else { t.text_muted.opacity(0.6) })
                 }))
                 .child(div().absolute()

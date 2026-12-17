@@ -4,6 +4,9 @@
 mod account_isolation_tests;
 #[path = "synced_chat.rs"]
 mod chat;
+#[cfg(test)]
+#[path = "niri_layout_tests.rs"]
+mod niri_layout_tests;
 use super::a11y::A11yExt as _;
 use super::{MobileApp, Screen};
 use crate::haptics::{self, Haptic};
@@ -16,10 +19,14 @@ use jcode_mobile_core::{
 };
 
 const SESSION_PAGE_SIZE: usize = 5;
+// Don't hold cloud-only accounts for the full HTTP timeout on a stalled list.
+const STARTUP_DISCOVERY_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Default)]
 pub(super) struct State {
     startup_list_pending: bool,
+    pub(super) layout: super::niri_layout::State,
+    refresh_epoch: u64,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
     pub(super) sessions: Vec<SyncedSession>,
     commands: Vec<Command>,
@@ -36,7 +43,7 @@ pub(super) struct State {
     visible_pages: usize,
     directory: super::sidebar::DirectorySelection,
     external_open: u64,
-    external_loading: bool,
+    pub(super) external_loading: bool,
     external_retry: Option<(String, Option<String>)>,
     transcript: Option<mobile_sync::SyncedTranscript>,
     transcript_loading: bool,
@@ -537,6 +544,7 @@ impl MobileApp {
         let Some(account) = self.account.clone() else {
             return;
         };
+        self.keep_current_tab();
         self.synced.external_open += 1;
         if self.route_known_local_chat(&id, reply.clone(), cx) {
             self.synced.external_loading = false;
@@ -597,6 +605,7 @@ impl MobileApp {
                     }
                     Err(e) => {
                         this.synced.error = Some(format!("Tap here to retry opening session: {e}"));
+                        this.fallback_startup_cloud(cx);
                     }
                 }
                 cx.notify();
@@ -680,14 +689,22 @@ impl MobileApp {
 
     pub(super) fn begin_startup_local(&mut self, cx: &mut Context<Self>) {
         self.synced.startup_list_pending = true;
+        self.prepare_startup_route(cx);
         self.refresh_synced_sessions(cx);
     }
 
     pub(super) fn refresh_synced_sessions(&mut self, cx: &mut Context<Self>) {
-        if self.offline {
-            return;
-        }
-        if self.synced.loading {
+        self.request_synced_refresh(false, cx);
+    }
+
+    pub(super) fn refresh_foreground_layout(&mut self, cx: &mut Context<Self>) {
+        // A request which started before suspension may describe a completely
+        // different desktop. Its callbacks must not undo a fresher result.
+        self.request_synced_refresh(true, cx);
+    }
+
+    fn request_synced_refresh(&mut self, foreground: bool, cx: &mut Context<Self>) {
+        if self.offline || (self.synced.loading && !foreground) {
             return;
         }
         let Some(account) = self.account.clone() else {
@@ -695,18 +712,34 @@ impl MobileApp {
         };
         self.synced.loading = true;
         self.synced.error = None;
+        self.synced.refresh_epoch += 1;
+        let epoch = self.synced.refresh_epoch;
         let generation = self.auth_generation;
+        if self.waiting_for_layout() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(STARTUP_DISCOVERY_LIMIT).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.auth_generation == generation && this.synced.refresh_epoch == epoch {
+                        this.fallback_startup_cloud(cx);
+                    }
+                });
+            }).detach();
+        }
         let request_account = account.clone();
-        let task = cx.background_spawn(async move {
-            Ok::<_, String>((
-                mobile_sync::list(&request_account)?,
-                mobile_sync::commands(&request_account),
-            ))
-        });
+        let task = cx.background_spawn(async move { mobile_sync::list(&request_account) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            let applied = this.update(cx, |this, cx| {
+                this.apply_synced_catalog(&account, generation, epoch, foreground, result, cx)
+            });
+            if !matches!(applied, Ok(true)) {
+                return;
+            }
+            // Opening a conversation must not wait for the transfer receipts.
+            let request_account = account.clone();
+            let commands = cx.background_spawn(async move { mobile_sync::commands(&request_account) }).await;
             this.update(cx, |this, cx| {
-                this.complete_synced_refresh(&account, generation, result, cx);
+                this.complete_synced_commands(&account, generation, epoch, commands, cx);
             })
             .ok();
         })
@@ -816,6 +849,47 @@ impl MobileApp {
         generation == self.auth_generation && same_account(self.account.as_ref(), account)
     }
 
+    fn apply_synced_catalog(
+        &mut self,
+        account: &Account,
+        generation: u64,
+        epoch: u64,
+        foreground: bool,
+        result: Result<Vec<SyncedSession>, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.synced_request_current(account, generation) || self.synced.refresh_epoch != epoch {
+            return false;
+        }
+        let sessions = match result {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                self.synced.loading = false;
+                self.synced.error = Some(error);
+                self.fallback_startup_cloud(cx);
+                cx.notify();
+                return false;
+            }
+        };
+        // Keep the initial non-niri behavior, but discover newly positioned
+        // clients on each fresh list. Closed IDs are suppressed by seed_startup_tab.
+        let first = std::mem::take(&mut self.synced.startup_list_pending);
+        for session in sessions.iter().filter(|s| s.live_layout().is_some()) {
+            self.seed_startup_local(session, cx);
+        }
+        if first {
+            for session in sessions.iter().filter(|s| s.can_message() && s.live_layout().is_none()) {
+                self.seed_startup_local(session, cx);
+            }
+        }
+        self.refresh_laptop_tiles(&sessions);
+        self.synced.replace_sessions(sessions);
+        self.route_fresh_layout(foreground, cx);
+        cx.notify();
+        true
+    }
+
+    #[cfg(test)]
     fn complete_synced_refresh(
         &mut self,
         account: &Account,
@@ -823,26 +897,30 @@ impl MobileApp {
         result: Result<(Vec<SyncedSession>, Result<Vec<Command>, String>), String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.synced_request_current(account, generation) {
+        let epoch = self.synced.refresh_epoch;
+        let (sessions, commands) = match result {
+            Ok((sessions, commands)) => (Ok(sessions), commands),
+            Err(error) => (Err(error), Ok(vec![])),
+        };
+        if self.apply_synced_catalog(account, generation, epoch, false, sessions, cx) {
+            self.complete_synced_commands(account, generation, epoch, commands, cx);
+        }
+    }
+
+    fn complete_synced_commands(
+        &mut self,
+        account: &Account,
+        generation: u64,
+        epoch: u64,
+        result: Result<Vec<Command>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.synced_request_current(account, generation) || self.synced.refresh_epoch != epoch {
             return;
         }
         self.synced.loading = false;
         match result {
-            Ok((sessions, commands)) => {
-                if std::mem::take(&mut self.synced.startup_list_pending) {
-                    for session in sessions.iter().filter(|s| s.can_message()) {
-                        self.seed_startup_local(session, cx);
-                    }
-                }
-                self.synced.replace_sessions(sessions);
-                let commands = match commands {
-                    Ok(commands) => commands,
-                    Err(error) => {
-                        self.synced.error = Some(error);
-                        cx.notify();
-                        return;
-                    }
-                };
+            Ok(commands) => {
                 // A command list cannot correlate a lost POST with an unknown
                 // receipt ID. Another client may submit the same source. Only
                 // the exact known command may release the duplicate guard.

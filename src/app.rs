@@ -59,6 +59,7 @@ mod modal_ownership_coverage;
 #[cfg(test)]
 mod navigation_coverage;
 mod new_session_overscroll;
+mod niri_layout;
 #[cfg(test)]
 mod offline_tests;
 #[cfg(test)]
@@ -894,8 +895,8 @@ impl MobileApp {
         self.transfer_input
             .update(cx, |input, cx| input.set_text("", cx));
         self.register_push(cx);
+        self.ensure_account_profile(cx);
         self.begin_startup_local(cx);
-        self.open_cloud_connection(None, None, None, true, cx);
         self.screen = Screen::Chat;
         cx.notify();
     }
@@ -935,6 +936,7 @@ impl MobileApp {
         if self.is_local_chat() {
             return;
         }
+        self.claim_cloud_tab();
         // Reserve the requested identity before asynchronous discovery or a
         // second navigation can open a duplicate of the in-flight resume.
         if self.session.session_id.is_none() && resume.is_some() {
@@ -1041,6 +1043,7 @@ impl MobileApp {
     }
 
     fn park_active(&mut self, cx: &mut Context<Self>) {
+        let lazy_startup = self.park_pending_cloud();
         self.open_started = None;
         self.scroll_perf_started = None;
         self.cancel_voice(cx);
@@ -1055,7 +1058,7 @@ impl MobileApp {
             input
         });
         self.parked.push(ParkedTab {
-            lazy_startup: false,
+            lazy_startup,
             id: self.active_tab,
             connection: self.connection.take(),
             session: std::mem::take(&mut self.session),
@@ -1104,6 +1107,12 @@ impl MobileApp {
                 self.activate_startup_local(cx);
             } else if let Some(sid) = self.session.session_id.clone() {
                 self.start_connection(Some(sid), cx);
+            } else {
+                // The deferred Cloud tab restores the normal live catalog on
+                // first selection, not while the phone is using a computer.
+                self.session.session_title = None;
+                self.session.phase = ConnectionPhase::Connecting;
+                self.open_cloud_connection(None, None, None, true, cx);
             }
         }
     }
@@ -1115,6 +1124,7 @@ impl MobileApp {
         let Some(pos) = self.tab_order.iter().position(|t| *t == id) else {
             return;
         };
+        self.keep_current_tab();
         haptics::play(Haptic::Rigid);
         if let Some(sid) = self.tab_session(id).and_then(|s| s.session_id.clone()) {
             self.startup_dismissed.insert(sid);
@@ -1931,7 +1941,13 @@ impl MobileApp {
         let width = self.content_width();
         let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
         let count = self.tab_order.len();
-        let track = tabs::strip_width(viewport, count);
+        let positioned = self.tab_order.iter().any(|&id| self.laptop_tile(id).is_some());
+        let track = if positioned {
+            // A second line identifies the workspace without replacing the title.
+            viewport.max(count as f32 * 118. - tabs::TAB_GAP)
+        } else {
+            tabs::strip_width(viewport, count)
+        };
         let selected = self
             .tab_order
             .iter()
@@ -1993,11 +2009,15 @@ impl MobileApp {
             .h(px(44.));
         for &pos in &order {
             let id = self.tab_order[pos];
-            let g = geometry[pos];
+            let mut g = geometry[pos];
             let focused = pos == selected;
             // Derive the outline from animated geometry so cancellation and
             // tap-driven switches fade with the size, rather than jumping.
             let outline_weight = ((g.height - (tabs::TAB_HEIGHT - 2.0)) / 2.0).clamp(0.0, 1.0);
+            let tile = self.laptop_tile(id);
+            if tile.is_some() {
+                g.height += 10.;
+            }
             let visible = g.width;
             let s = self.tab_session(id);
             let title: SharedString = s
@@ -2041,17 +2061,14 @@ impl MobileApp {
                 })
                 .when(visible > 40., |d| {
                     d.child(
-                        label(
-                            title.clone(),
-                            if focused {
-                                t.text_strong
-                            } else {
-                                t.text_secondary
-                            },
-                            12.,
-                        )
-                        .min_w_0()
-                        .truncate(),
+                        div().flex().flex_col().min_w_0().items_center()
+                            .child(label(title.clone(), if focused { t.text_strong } else { t.text_secondary }, 12.)
+                                .max_w_full().truncate())
+                            .when_some(tile, |d, tile| {
+                                d.child(label(tile.caption(), if focused { t.accent } else { t.text_muted }, 9.)
+                                    .debug_selector(move || format!("tab-workspace-{id}"))
+                                    .max_w_full().truncate())
+                            }),
                     )
                 });
             strip = strip.child(
@@ -2059,7 +2076,10 @@ impl MobileApp {
                     .id(("tab", id))
                     .debug_selector(move || format!("tab-{id}"))
                     .role(gpui::Role::Tab)
-                    .aria_label(title)
+                    .aria_label(match tile {
+                        Some(tile) => format!("{title}, {}", tile.description()).into(),
+                        None => title,
+                    })
                     .aria_selected(focused)
                     .absolute()
                     .left(px(g.left))
@@ -4627,7 +4647,9 @@ impl Render for MobileApp {
             .pt(px(top))
             .pb(px(bottom))
             .overflow_hidden()
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keep_current_tab()))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                this.keep_current_tab();
                 if event.keystroke.key == "escape" && this.close_image(cx) {
                     cx.stop_propagation();
                     return;
@@ -4647,6 +4669,7 @@ impl Render for MobileApp {
             // Two-finger pinch out: zoom to the map of live sessions.
             .on_pinch(
                 cx.listener(move |this, ev: &gpui::PinchEvent, _, cx| {
+                    this.keep_current_tab();
                     if !viewing { this.session_map_pinch(ev, cx) }
                 }),
             )

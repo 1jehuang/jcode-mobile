@@ -1,5 +1,6 @@
 //! Chat transport for sessions still running on the user's computer.
 use super::{MobileApp, same_account};
+use crate::app::niri_layout::Tile;
 use gpui::{AppContext, Context};
 use jcode_mobile_core::{
     mobile_sync::{self, Command, SyncedSession, SyncedTranscript},
@@ -60,6 +61,9 @@ async fn fetch_local_poll(
 
 pub(super) struct LocalChat {
     session: SyncedSession,
+    // A transcript can predate the last live inventory. It must not move a
+    // window back to an old workspace or erase a newer position.
+    tile: Option<Tile>,
     submitting: bool,
     pending: Option<String>,
     uncertain: bool,
@@ -74,6 +78,7 @@ pub(super) struct LocalChat {
 impl LocalChat {
     fn new(session: SyncedSession) -> Self {
         Self {
+            tile: Tile::from_session(&session),
             session,
             submitting: false,
             pending: None,
@@ -87,13 +92,28 @@ impl LocalChat {
 }
 
 impl MobileApp {
+    pub(in crate::app) fn laptop_tile(&self, tab: u64) -> Option<&Tile> {
+        self.synced.chats.get(&tab)?.tile.as_ref()
+    }
+
+    pub(super) fn refresh_laptop_tiles(&mut self, sessions: &[SyncedSession]) {
+        let by_id: std::collections::HashMap<_, _> = sessions.iter()
+            .filter(|s| s.can_message())
+            .map(|s| (s.session_id.as_str(), s)).collect();
+        for chat in self.synced.chats.values_mut() {
+            chat.tile = by_id.get(chat.session.session_id.as_str())
+                .and_then(|session| Tile::from_session(session));
+        }
+        self.order_laptop_tabs();
+    }
+
     pub(super) fn seed_startup_local(&mut self, session: &SyncedSession, cx: &mut Context<Self>) {
         let mut state = SessionState::default();
         state.session_id = Some(session.session_id.clone());
         state.session_title = Some(session.display_title());
         state.working_dir = session.cwd.clone();
         state.is_processing = session.busy;
-        state.phase = ConnectionPhase::Connecting;
+        state.phase = ConnectionPhase::Provisioning { message: "Opening computer session…".into() };
         // An unresolved send can retain ownership even after its tab closes.
         if self
             .synced
@@ -271,6 +291,7 @@ impl MobileApp {
         if self.account.is_none() || !session.can_transfer() {
             return;
         }
+        self.keep_current_tab();
         // Archived sessions use the same transcript renderer as live/cloud
         // chats. Sending remains separately gated on the computer being live.
         if !session.can_message() {
@@ -310,11 +331,12 @@ impl MobileApp {
             self.session = SessionState::default();
             self.session.session_id = Some(session.session_id.clone());
             self.session.session_title = Some(session.display_title());
-            self.session.phase = ConnectionPhase::Connecting;
+            self.session.phase = ConnectionPhase::Provisioning { message: "Opening computer session…".into() };
             self.synced
                 .chats
                 .entry(tab)
                 .or_insert_with(|| LocalChat::new(session));
+            self.order_laptop_tabs();
             // Closing an in-flight tab is not proof of delivery. Its retained
             // command owns the submitted photos until an actual acknowledgement.
             if let Some(chat) = self.synced.chats.get(&tab) {

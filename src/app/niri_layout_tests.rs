@@ -1,0 +1,395 @@
+//! Exercise the same live inventory and GPUI paths as startup, never a cached
+//! sidebar list. The one connected test uses only a loopback computer fixture.
+use super::*;
+use crate::app::navigation_coverage::{draw, mount, tap};
+use gpui::TestAppContext;
+use jcode_mobile_core::{ConnectionPhase, SessionImage, SessionState};
+use serde_json::json;
+
+fn tile(
+    id: &str,
+    host: &str,
+    [output, workspace, column, row]: [u16; 4],
+    focus: &str,
+) -> SyncedSession {
+    serde_json::from_value(json!({
+        "source":"local", "live":true, "session_id":id, "host":host, "title":id,
+        "layout":{"output":output,"workspace":workspace,"column":column,"row":row,
+            "focused":focus=="focused","active":focus=="active"}
+    }))
+    .unwrap()
+}
+
+fn legacy() -> SyncedSession {
+    serde_json::from_value(json!({"source":"local","live":true,"session_id":"legacy"})).unwrap()
+}
+
+fn desktop() -> Vec<SyncedSession> {
+    vec![
+        tile("other-host", "beta", [1, 1, 1, 1], ""),
+        legacy(),
+        tile("other-display", "alpha", [2, 1, 1, 1], "active"),
+        tile("below", "alpha", [1, 1, 1, 7], ""),
+        tile("right", "alpha", [1, 1, 3, 1], ""),
+        tile("focused", "alpha", [1, 1, 1, 1], "focused"),
+        tile("next", "alpha", [1, 65535, 65535, 65535], ""),
+    ]
+}
+
+fn begin(app: &mut MobileApp, cx: &mut Context<MobileApp>) {
+    app.adopt_account(app.account.clone().unwrap(), cx);
+    assert!(app.waiting_for_layout());
+}
+
+fn catalog(
+    app: &mut MobileApp,
+    rows: Vec<SyncedSession>,
+    foreground: bool,
+    cx: &mut Context<MobileApp>,
+) {
+    let account = app.account.clone().unwrap();
+    assert!(app.apply_synced_catalog(
+        &account,
+        app.auth_generation,
+        app.synced.refresh_epoch,
+        foreground,
+        Ok(rows),
+        cx
+    ));
+}
+
+fn ids(app: &MobileApp) -> Vec<&str> {
+    app.tab_order
+        .iter()
+        .map(|&id| {
+            app.tab_session(id)
+                .unwrap()
+                .session_id
+                .as_deref()
+                .unwrap_or("-")
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        catalog(app, desktop(), false, cx);
+        assert_eq!(
+            ids(app),
+            [
+                "focused",
+                "below",
+                "right",
+                "next",
+                "other-display",
+                "other-host",
+                "legacy",
+                "-"
+            ]
+        );
+        assert_eq!(app.active_tab, 5);
+        assert_eq!(app.tab_neighbors(), (None, Some(3)));
+        assert!(app.is_local_chat() && app.connection.is_none());
+        assert!(
+            app.parked
+                .iter()
+                .all(|p| p.lazy_startup && p.connection.is_none())
+        );
+        assert_eq!(
+            app.tab_session(0).unwrap().session_title.as_deref(),
+            Some("Cloud")
+        );
+        assert_eq!(app.laptop_tile(2).unwrap().caption(), "W1 · D2 · alpha");
+        assert_eq!(
+            app.laptop_tile(5).unwrap().description(),
+            "alpha, display 1, workspace 1, column 1, row 1"
+        );
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("tab-workspace-5").is_some());
+    assert!(cx.debug_bounds("tab-workspace-7").is_none());
+    tap(cx, "tab-3");
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, 3);
+        assert_eq!(app.tab_neighbors(), (Some(5), Some(4)));
+        app.composer
+            .update(cx, |i, cx| i.set_text("unsubmitted", cx));
+        app.map.show_for_test();
+        cx.notify();
+    });
+    draw(cx);
+    let mut card = |selector| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("absent {selector}"))
+    };
+    let (top, below, right) = (card("map-card-5"), card("map-card-3"), card("map-card-4"));
+    assert_eq!(top.origin.x, below.origin.x);
+    assert!(top.bottom() < below.top());
+    assert!(top.right() < right.left());
+    assert_eq!(top.top(), right.top());
+    assert_eq!(below.bottom(), right.bottom());
+    assert!(card("map-workspace-0").bottom() <= top.top());
+    assert!(card("map-position-3").top() > below.top());
+    assert!(card("map-card-6").top() > below.bottom());
+    assert!(card("map-card-2").top() > card("map-card-6").bottom());
+    assert!(card("map-card-1").top() > card("map-card-2").bottom());
+    assert!(card("map-card-7").top() > card("map-card-1").bottom());
+    assert!(card("map-inset").size.height > px(0.));
+    tap(cx, "map-card-4");
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, 4);
+        assert!(!app.map.open());
+        app.focus_tab(3, cx);
+        assert_eq!(app.composer.read(cx).text(), "unsubmitted");
+        app.focus_tab(0, cx);
+        assert!(!app.is_local_chat());
+        assert_eq!(app.session.phase, ConnectionPhase::Connecting);
+    });
+}
+
+#[gpui::test]
+fn touching_the_current_tab_keeps_focus_when_discovery_arrives(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, begin);
+    tap(cx, "tab-0");
+    view.update(cx, |app, cx| {
+        catalog(app, desktop(), false, cx);
+        assert_eq!(app.active_tab, 0);
+        assert!(!app.is_local_chat());
+        assert!(app.laptop_tile(5).is_some());
+    });
+}
+
+#[gpui::test]
+fn active_fallback_foreground_and_late_catalog_respect_user_ownership(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        let a = tile("a", "host", [1, 1, 1, 1], "");
+        let b = tile("b", "host", [1, 2, 1, 1], "active");
+        catalog(app, vec![a.clone(), b.clone()], false, cx);
+        assert_eq!(app.session.session_id.as_deref(), Some("b"));
+        let moved = tile("a", "host", [2, 4, 2, 1], "focused");
+        app.synced.refresh_epoch += 1;
+        catalog(app, vec![moved.clone(), b.clone()], true, cx);
+        assert_eq!(ids(app), ["b", "a", "-"]);
+        assert_eq!(app.session.session_id.as_deref(), Some("a"));
+        assert_eq!(
+            app.laptop_tile(app.active_tab).unwrap().workspace(),
+            ("host", 2, 4)
+        );
+        let account = app.account.clone().unwrap();
+        assert!(!app.apply_synced_catalog(
+            &account,
+            app.auth_generation,
+            0,
+            true,
+            Ok(vec![a.clone(), b.clone()]),
+            cx
+        ));
+        assert_eq!(ids(app), ["b", "a", "-"]);
+        app.composer
+            .update(cx, |i, cx| i.set_text("still typing", cx));
+        catalog(app, vec![a.clone(), b.clone()], true, cx);
+        assert_eq!(app.session.session_id.as_deref(), Some("a"));
+        assert_eq!(app.composer.read(cx).text(), "still typing");
+        app.close_tab(2, cx);
+        let c = tile("new-client", "host", [1, 2, 1, 2], "focused");
+        catalog(app, vec![b.clone(), c, a.clone()], true, cx);
+        assert!(!ids(app).contains(&"b"), "closed clients stay closed");
+        assert!(ids(app).contains(&"new-client"));
+        assert_eq!(app.session.session_id.as_deref(), Some("a"));
+        app.new_tab(cx);
+        let manual = app.active_tab;
+        let slot = app.tab_order.iter().position(|id| *id == manual).unwrap();
+        catalog(app, vec![moved, b], true, cx);
+        assert_eq!(app.active_tab, manual);
+        assert_eq!(app.tab_order[slot], manual);
+        assert!(app.laptop_tile(3).is_none(), "vanished layout was retained");
+        app.focus_tab(1, cx);
+        assert_eq!(app.composer.read(cx).text(), "still typing");
+        app.sign_out(cx);
+        assert!(app.laptop_tile(1).is_none());
+    });
+}
+
+#[gpui::test]
+fn pending_launch_never_replaces_a_draft_attachment_link_or_cloud_identity(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        for scenario in [
+            "text",
+            "attachment",
+            "send",
+            "share",
+            "push",
+            "restored",
+            "timeout",
+        ] {
+            begin(app, cx);
+            match scenario {
+                "text" => app.composer.update(cx, |i, cx| i.set_text("draft", cx)),
+                "attachment" => app
+                    .attach
+                    .pending
+                    .push(SessionImage::new("image/jpeg", vec![1])),
+                "send" => app.auto_send = Some("explicit prompt".into()),
+                "share" => app.on_deep_link(
+                    crate::ios_ext::DeepLink::NewDraft {
+                        text: "shared draft".into(),
+                    },
+                    cx,
+                ),
+                "push" => app.open_external_session(
+                    "specific-session".into(),
+                    Some("explicit reply".into()),
+                    cx,
+                ),
+                "restored" => app.session.session_id = Some("cloud-in-use".into()),
+                "timeout" => app.fallback_startup_cloud(cx),
+                _ => unreachable!(),
+            }
+            let tab = app.active_tab;
+            let text = app.composer.read(cx).text().to_owned();
+            let sid = app.session.session_id.clone();
+            let prompt = app.auto_send.clone();
+            let photos = app.attach.pending.clone();
+            catalog(app, desktop(), false, cx);
+            assert_eq!(app.active_tab, tab, "{scenario}");
+            assert_eq!(app.session.session_id, sid, "{scenario}");
+            assert_eq!(app.composer.read(cx).text(), text, "{scenario}");
+            assert_eq!(app.auto_send, prompt, "{scenario}");
+            assert_eq!(app.attach.pending, photos, "{scenario}");
+            assert!(!app.waiting_for_layout());
+        }
+    });
+}
+
+#[gpui::test]
+fn no_positions_keep_cloud_restore_and_manual_map_strips(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        let mut remote = tile("remote", "host", [1, 1, 1, 1], "focused");
+        remote.source = "cloud".into();
+        let mut expired = tile("expired", "host", [1, 1, 1, 1], "focused");
+        expired.live = false;
+        catalog(app, vec![legacy(), remote, expired], false, cx);
+        assert!(!app.waiting_for_layout());
+        assert!(!app.is_local_chat());
+        assert_eq!(ids(app), ["-", "legacy"]);
+        let mut cloud = SessionState::default();
+        cloud.session_id = Some("restored".into());
+        let restored = app.seed_startup_tab(cloud, cx).unwrap();
+        app.map.set_row(restored, 3);
+        app.map.show_for_test();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("map-workspace-0").is_none());
+    assert!(cx.debug_bounds("map-add-3").is_some());
+    assert!(
+        cx.debug_bounds("map-card-2").unwrap().top()
+            > cx.debug_bounds("map-card-0").unwrap().bottom()
+    );
+}
+
+#[gpui::test]
+fn connected_launch_only_gets_inventory_receipts_and_focused_transcript(cx: &mut TestAppContext) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = std::collections::HashSet::new();
+        while seen.len() < 3 {
+            assert!(Instant::now() < deadline, "missing sync requests: {seen:?}");
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(e) => panic!("{e}"),
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut headers = BufReader::new(&stream).lines();
+            let request = headers.next().unwrap().unwrap();
+            for line in headers {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let answer = if request.starts_with("GET /v1/mobile/sessions?limit=500&include_live=1 ") {
+                json!({"sessions":[
+                    {"source":"local","live":true,"session_id":"lazy","layout":{"output":1,"workspace":1,"column":1,"row":1,"active":true,"focused":false}},
+                    {"source":"local","live":true,"session_id":"chosen","layout":{"output":1,"workspace":1,"column":2,"row":1,"active":false,"focused":true}}
+                ]})
+            } else if request.starts_with("GET /v1/mobile/sessions/chosen?") {
+                json!({"session":{"source":"local","live":true,"session_id":"chosen"},
+                    "messages":[{"seq":1,"role":"assistant","text":"From the computer"}],"more":false})
+            } else {
+                assert!(request.starts_with("GET /v1/mobile/commands "), "unexpected request: {request}");
+                json!({"commands":[]})
+            }.to_string();
+            assert!(seen.insert(request));
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+        }
+    });
+    cx.executor().allow_parking();
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        app.offline = false;
+        app.begin_startup_local(cx);
+        assert!(app.waiting_for_layout() && app.connection.is_none());
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        // Run real requests but not the two-second polling timer.
+        cx.dispatcher.run_until_parked();
+        if view.read_with(cx, |app, _| {
+            !app.session.transcript.is_empty() && !app.synced.loading
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "focused transcript never arrived"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    server.join().unwrap();
+    view.update(cx, |app, _| {
+        assert_eq!(app.session.session_id.as_deref(), Some("chosen"));
+        assert_eq!(app.session.transcript[0].text, "From the computer");
+        assert_eq!(
+            app.laptop_tile(app.active_tab)
+                .unwrap()
+                .position
+                .column
+                .get(),
+            2
+        );
+        assert!(app.connection.is_none());
+        assert!(
+            app.parked
+                .iter()
+                .all(|p| p.lazy_startup && p.connection.is_none())
+        );
+        app.offline = true;
+        app.synced = State::default();
+    });
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.dispatcher.run_until_parked();
+    cx.executor().forbid_parking();
+}

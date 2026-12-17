@@ -14,7 +14,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 
 - Chat transcripts with Markdown rendering and tool-call summaries.
 - Photos and videos from **+ → Photos & Videos**. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
-- On startup, session tabs include live sessions reported by your linked computers and non-archived cloud chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
+- On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.
   Cloud inference uses the shared serverless runtime through a workspace relay.
@@ -25,7 +25,9 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 
 Some capabilities require a configured account, a compatible Jcode server, or platform-specific provisioning. See the focused guides below for setup details and limitations.
 
-Startup uses the signed-in account's live catalogs, not cached sidebar entries. It resumes the newest eligible cloud chat, or opens a fresh chat if there isn't one. Local computers must have mobile sync enabled and be reporting live presence. To include live sessions older than the sync service's normal 500-row history window, the `subscription-api` Worker must support `include_live=1` (backend commit `daa63e1`). Older Workers still return the normal list.
+Startup uses the signed-in account's live catalogs, not cached sidebar entries. When a linked computer reports niri positions, the phone opens its focused session (then an active session, then the first positioned session) without connecting to Cloud. The tab strip shows workspace and display numbers. Pinch out to see each computer's workspaces, columns and stacked windows. Returning to the app refreshes the layout without taking over a tab you've selected or a draft you're editing.
+
+Select **Cloud** to load cloud chats on demand. Without a live layout, startup resumes the newest eligible cloud chat or opens a fresh chat if there isn't one. Local computers must have mobile sync enabled and be reporting live presence. To include live sessions older than the sync service's normal 500-row history window, the `subscription-api` Worker must support `include_live=1` (backend commit `daa63e1`). Older Workers still return the normal list.
 
 ## Development
 
