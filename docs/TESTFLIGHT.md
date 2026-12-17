@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797525102, adjustable session map zoom, December 17, 2026 (UTC)
+
+- **Internal only.** At 16:40:52 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `97e9f77f-7a44-4395-96c1-54265e79bee4`. One internal group, zero external groups. External `READY_FOR_BETA_SUBMISSION`. No external review or App Store submission.
+- Pinch in chat to choose a window size. Lift to keep it, pinch again to see more, or spread to zoom back in. **Show map** still fits everything. Arrows bring offscreen sessions into view without switching chats.
+- Signed Mobile `4ea09890d170dfc49a7b392333880095801db5db` applies `f58b003` to the previous internal release `fdc3db2`. Jcode `94d88d11b5ad908635c0f90fa950795b76e16a7b`. IPA SHA-256 `5af9811122a2cb94671d478b49aea34ce0f92793a28e832da03e42ad569f9d0f`. Four signatures, resource seals and three distribution profiles verified. Private receipts: `~/.appstoreconnect/builds/1797525102/`.
+- Signed source: 901 passed, 0 failed, 20 ignored. Main: 33 focused checks passed. Its wider suite had 896 passes and one keyboard-layout failure in `cloud_line_keeps_git_and_picker_controls_distinct_at_large_text`, reproduced on the unmodified main baseline `e9b8097`.
+- Raw GPUI touch tests cover repeated pinches, cancellation, reversal, Reduce Motion and draft ownership. In native Linux previews, 74% and 42% finger spacing produced stable 289 and 164 px windows at 390 pt (previously both 73 px), and 278 and 158 px at 375 pt. A 320 pt preview checked 88% and 31%. Preview gestures were injected, not tested on a physical iPhone.
+
 ## Build 1797522666, compact chat and live Git, December 17, 2026 (UTC)
 
 - **Internal only.** At 16:03:15 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `3f3e7d62-9a3e-4f99-91f6-6623ebb9db08`. One internal group, zero external groups. No external review or App Store submission.
