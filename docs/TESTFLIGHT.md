@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797521497, pinned chat prompts, December 17, 2026 (UTC)
+
+- **Internal only.** At 15:57:20 UTC Apple confirmed upload `COMPLETE`, processing `VALID` and internal `IN_BETA_TESTING` in one internal group and zero external groups. No external review or App Store submission.
+- When a sent prompt scrolls out of view, a numbered preview stays at the top of the conversation. Tap it to return to the original message. Queued prompts and automatic notices do not replace the preview.
+- Feature `4c5ca55`, signed on the previous internal release as `0f469c8ce7e9d5eb63e07c3a51973ccb78bce374` with Jcode `94d88d11b5ad908635c0f90fa950795b76e16a7b`. IPA SHA-256 `5d174f369de5b25d2917122feabc19aaff37cab68040fb4fc15fc246c9544975`. Verified all four signatures, resource seals and three profiles.
+- App and core suites: 772 passed on the published feature and 895 on the signed source, zero failures. Native Linux phone previews verified tap-to-return in light and dark themes at 390 points and at 320 points with 1.6× text. No physical iPhone test.
+
 ## Build 1797504290, pinch directly to fitted live windows, December 17, 2026 (UTC)
 
 - **Internal only.** At 11:03:52 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `e6c798a2-7ba4-4a68-876e-2c0c97bd460f`. One internal group, zero external groups, external `READY_FOR_BETA_SUBMISSION`. No public review or App Store submission.
