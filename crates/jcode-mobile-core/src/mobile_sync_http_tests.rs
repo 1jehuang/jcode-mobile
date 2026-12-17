@@ -114,7 +114,7 @@ fn requests_reuse_transport_without_retaining_account_headers_or_results() {
         );
     }
     assert!(requests[0].starts_with("GET /v1/mobile/sessions?limit=500&include_live=1 "));
-    assert!(requests[1].starts_with("GET /v1/mobile/commands "));
+    assert!(requests[1].starts_with("GET /v1/mobile/commands?receipt=1 "));
 }
 
 #[test]

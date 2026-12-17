@@ -286,20 +286,106 @@ pub fn synced_transcript_entries(
 fn synced_snapshot(
     messages: Vec<crate::mobile_sync::SyncedMessage>,
 ) -> (Vec<TranscriptEntry>, HashMap<u64, Vec<SessionImage>>) {
+    project_synced(decode_synced(messages))
+}
+
+type DecodedMessage = (crate::mobile_sync::SyncedMessage, Vec<SessionImage>);
+
+fn decode_synced(messages: Vec<crate::mobile_sync::SyncedMessage>) -> Vec<DecodedMessage> {
+    messages
+        .into_iter()
+        .map(|mut message| {
+            let images = std::mem::take(&mut message.images)
+                .into_iter()
+                .filter_map(|image| SessionImage::from_wire(&image.media_type, &image.data))
+                .collect();
+            if message.display_text.is_some()
+                || !message.tool_calls.is_empty()
+                || !message.tool_results.is_empty()
+            {
+                // Structured messages never render the flattened compatibility body.
+                message.content = String::new();
+            }
+            (message, images)
+        })
+        .collect()
+}
+
+/// Immutable page handles can cross to the background executor without copying
+/// the conversation on the UI thread. Decoded attachments share their bytes.
+#[derive(Clone, Default)]
+pub struct SyncedPages(Vec<std::sync::Arc<[DecodedMessage]>>);
+
+pub struct SyncedSnapshot {
+    pub pages: SyncedPages,
+    entries: Vec<TranscriptEntry>,
+    images: HashMap<u64, Vec<SessionImage>>,
+}
+
+impl SyncedPages {
+    pub fn first_seq(&self) -> Option<u64> {
+        Some(self.0.first()?.first()?.0.seq)
+    }
+
+    /// Project across page boundaries: the first row of the old window may
+    /// be the result of a tool call in the newly loaded page.
+    pub fn prepend(
+        mut self,
+        rows: Vec<crate::mobile_sync::SyncedMessage>,
+        older: bool,
+    ) -> SyncedSnapshot {
+        let rows = decode_synced(rows);
+        if self.0.is_empty() && !older {
+            let (entries, images) = project_synced(rows);
+            return SyncedSnapshot {
+                pages: self,
+                entries,
+                images,
+            };
+        }
+        if !rows.is_empty() {
+            self.0.insert(0, rows.into());
+        }
+        let (entries, images) = project_synced(
+            self.0
+                .iter()
+                .flat_map(|page| page.iter().cloned())
+                .collect(),
+        );
+        if !older {
+            self.0.clear();
+        }
+        SyncedSnapshot {
+            pages: self,
+            entries,
+            images,
+        }
+    }
+}
+
+impl SyncedSnapshot {
+    pub fn install(self, state: &mut SessionState) -> SyncedPages {
+        state.transcript = self.entries;
+        state.images = self.images;
+        self.pages
+    }
+}
+
+fn project_synced(messages: Vec<DecodedMessage>) -> (Vec<TranscriptEntry>, HashMap<u64, Vec<SessionImage>>) {
     let mut entries: Vec<TranscriptEntry> = Vec::new();
     let mut images: HashMap<u64, Vec<SessionImage>> = HashMap::new();
-    let mut used: HashSet<u64> = messages.iter().map(|m| m.seq).collect();
-    let mut tool_ids: HashSet<String> = messages.iter().flat_map(|m| {
+    let mut used: HashSet<u64> = messages.iter().map(|(m, _)| m.seq).collect();
+    let mut tool_ids: HashSet<String> = messages.iter().flat_map(|(m, _)| {
         m.tool_calls.iter().map(|c| c.id.clone())
             .chain(m.tool_results.iter().map(|r| r.tool_use_id.clone()))
     }).collect();
-    for message in messages {
+    for (message, photos) in messages {
         let structured = message.display_text.is_some()
             || !message.tool_calls.is_empty() || !message.tool_results.is_empty();
         let role = match message.role.as_str() {
             "user" => Role::User,
             "assistant" => Role::Assistant,
-            "tool" if !message.images.is_empty() => Role::Assistant,
+            "tool" if !photos.is_empty() => Role::Assistant,
             "system" | "tool" => Role::System,
             _ => continue,
         };
@@ -370,8 +456,6 @@ fn synced_snapshot(
                 anchor = Some(id);
             }
         }
-        let photos: Vec<_> = message.images.iter()
-            .filter_map(|image| SessionImage::from_wire(&image.media_type, &image.data)).collect();
         if !photos.is_empty() {
             let id = anchor.unwrap_or_else(|| {
                 entries.push(TranscriptEntry { id: message.seq, role, text: String::new(),

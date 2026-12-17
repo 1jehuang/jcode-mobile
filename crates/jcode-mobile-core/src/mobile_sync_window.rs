@@ -1,0 +1,90 @@
+//! Most-recent screen first. A validator covers the actual rows, not an upload
+//! timestamp or a sequence count (a streaming assistant can rewrite either).
+use super::*;
+
+#[derive(Debug)]
+pub struct TranscriptWindow {
+    pub session: SyncedSession,
+    /// `None` means a validated hit. `Some(vec![])` clears the transcript.
+    pub messages: Option<Vec<SyncedMessage>>,
+    pub older: bool,
+    pub revision: Option<String>,
+}
+
+fn valid_revision(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `before` is an exclusive wire sequence, never a row count or a displayed ID.
+/// The conditional validator is only meaningful for the same tab's latest page.
+pub fn transcript_window(
+    account: &Account,
+    id: &str,
+    before: Option<u64>,
+    known: Option<&str>,
+) -> Result<TranscriptWindow, String> {
+    let path = transcript_path(id)?;
+    let mut query = format!("{path}?after_seq=-1&tail=1");
+    if let Some(cursor) = before {
+        if cursor > (1 << 53) - 1 || known.is_some() {
+            return Err("Invalid synced history cursor".into());
+        }
+        query.push_str(&format!("&before_seq={cursor}"));
+    } else if let Some(token) = known {
+        if !valid_revision(token) {
+            return Err("Invalid synced history revision".into());
+        }
+        query.push_str("&if_window=");
+        query.push_str(token);
+    }
+    let value = request(account, "transcript", &query, None)?;
+    if value.get("revision").is_none() {
+        // Older servers ignore tail=1. The response is already page one of
+        // their ascending protocol. Never show just its oldest page as current.
+        if before.is_some() || value.get("older").is_some() || value.get("unchanged").is_some() {
+            return Err("Server did not return a synced history window".into());
+        }
+        let full = read_transcript(account, id, &path, Some(value))?;
+        return Ok(TranscriptWindow {
+            session: full.session,
+            messages: Some(full.messages),
+            older: false,
+            revision: None,
+        });
+    }
+    #[derive(Deserialize)]
+    struct WindowResponse {
+        session: SyncedSession,
+        messages: Vec<SyncedMessage>,
+        more: bool,
+        older: bool,
+        revision: String,
+        unchanged: bool,
+    }
+    let page: WindowResponse = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    if page.session.session_id != id || !page.session.can_transfer() {
+        return Err("Computer sync returned a different session or source".into());
+    }
+    if page.more || !valid_revision(&page.revision) || page.messages.len() > 64 {
+        return Err("Invalid synced history window".into());
+    }
+    if page.unchanged {
+        if known != Some(page.revision.as_str()) || !page.messages.is_empty() {
+            return Err("Unconfirmed synced history revision".into());
+        }
+    } else if (page.older && page.messages.is_empty())
+        || page.messages.windows(2).any(|w| w[0].seq >= w[1].seq)
+        || page
+            .messages
+            .last()
+            .is_some_and(|m| m.seq >= before.unwrap_or(1 << 53))
+    {
+        return Err("Synced history cursor did not advance".into());
+    }
+    Ok(TranscriptWindow {
+        session: page.session,
+        messages: (!page.unchanged).then_some(page.messages),
+        older: page.older,
+        revision: Some(page.revision),
+    })
+}

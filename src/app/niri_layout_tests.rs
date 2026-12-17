@@ -357,7 +357,7 @@ fn connected_launch_only_gets_inventory_receipts_and_focused_transcript(cx: &mut
                 json!({"session":{"source":"local","live":true,"session_id":"chosen"},
                     "messages":[{"seq":1,"role":"assistant","text":"From the computer"}],"more":false})
             } else {
-                assert!(request.starts_with("GET /v1/mobile/commands "), "unexpected request: {request}");
+                assert!(request.starts_with("GET /v1/mobile/commands?receipt=1 "), "unexpected request: {request}");
                 json!({"commands":[]})
             }.to_string();
             assert!(seen.insert(request));

@@ -64,7 +64,7 @@ fn live_message_roundtrip_never_calls_cloud_attach_or_transfer() {
             serde_json::json!({"command":command_value("queued"),"host":{"state":"local"}}),
         ),
         (
-            format!("GET /v1/mobile/commands/{COMMAND} HTTP/1.1"),
+            format!("GET /v1/mobile/commands/{COMMAND}?receipt=1 HTTP/1.1"),
             200,
             serde_json::json!({"command":command_value("running")}),
         ),
@@ -79,7 +79,7 @@ fn live_message_roundtrip_never_calls_cloud_attach_or_transfer() {
             serde_json::json!({"session":{"session_id":"local:work","source":"local","live":true,"busy":false},"messages":[{"seq":5,"role":"assistant","text":"Done on computer"}],"more":false}),
         ),
         (
-            format!("GET /v1/mobile/commands/{COMMAND} HTTP/1.1"),
+            format!("GET /v1/mobile/commands/{COMMAND}?receipt=1 HTTP/1.1"),
             200,
             serde_json::json!({"command":command_value("done")}),
         ),
@@ -177,4 +177,162 @@ fn stale_presence_rejection_surfaces_without_reposting() {
         "computer is offline"
     );
     assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn recent_transcript_roundtrip_uses_wire_sequences_and_exact_revisions() {
+    let page = |messages: serde_json::Value, older: bool, unchanged: bool| {
+        serde_json::json!({
+            "session": {"session_id":"local:work", "source":"local", "live":true, "busy":unchanged},
+            "messages":messages, "revision":"a".repeat(64), "more":false, "older": older, "unchanged":unchanged
+        })
+    };
+    let first = "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1";
+    let token = "a".repeat(64);
+    let (account, server) = serve(vec![
+        (
+            format!("{first} HTTP/1.1"),
+            200,
+            page(
+                serde_json::json!([
+                    {"seq":56,"role":"tool","text":"","tool_results":[{"tool_use_id":"x","content":"result"}],"images":[{"media_type":"image/png","data":"AQI="}]},
+                    {"seq":92,"role":"assistant","text":"latest"}
+                ]),
+                true,
+                false,
+            ),
+        ),
+        (
+            format!("{first}&if_window={token} HTTP/1.1"),
+            200,
+            page(serde_json::json!([]), true, true),
+        ),
+        (
+            format!("{first}&before_seq=56 HTTP/1.1"),
+            200,
+            page(
+                serde_json::json!([
+                    {"seq":0,"role":"assistant","text":"fallback","display_text":"prose","tool_calls":[{"id":"x","name":"read"}]}
+                ]),
+                false,
+                false,
+            ),
+        ),
+    ]);
+    let mut state = crate::SessionState::default();
+    let tail = transcript_window(&account, "local:work", None, None).unwrap();
+    let saved = crate::session::SyncedPages::default()
+        .prepend(tail.messages.unwrap(), tail.older)
+        .install(&mut state);
+    assert_eq!(saved.first_seq(), Some(56));
+    let photo = state.images_for(56)[0].bytes.clone();
+    let hit = transcript_window(&account, "local:work", None, tail.revision.as_deref()).unwrap();
+    assert!(hit.messages.is_none() && hit.session.busy);
+    let older = transcript_window(&account, "local:work", saved.first_seq(), None).unwrap();
+    let pages = saved
+        .prepend(older.messages.unwrap(), older.older)
+        .install(&mut state);
+    assert_eq!(pages.first_seq(), None);
+    assert_eq!(state.transcript.len(), 3);
+    assert_eq!(state.transcript[0].text, "prose");
+    assert_eq!(state.transcript[1].tool_calls[0].name, "read");
+    assert_eq!(state.transcript[1].tool_calls[0].output, "result");
+    assert_eq!(state.transcript[2].text, "latest");
+    assert!(std::sync::Arc::ptr_eq(
+        &photo,
+        &state.images_for(1 << 63)[0].bytes
+    ));
+    assert!(state.images_for(56).is_empty());
+    server.join().unwrap();
+}
+
+#[test]
+fn legacy_window_fallback_reuses_page_one_and_never_loses_the_tail() {
+    let page = |seq, more| {
+        serde_json::json!({"session":{"session_id":"local:work","source":"local"},
+        "messages":[{"seq":seq,"role":"assistant","text":"hello"}],"more":more})
+    };
+    let (account, server) = serve(vec![
+        (
+            "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1 HTTP/1.1".into(),
+            200,
+            page(0, true),
+        ),
+        (
+            "GET /v1/mobile/sessions/local%3Awork?after_seq=0 HTTP/1.1".into(),
+            200,
+            page(4, false),
+        ),
+    ]);
+    let window = transcript_window(&account, "local:work", None, None).unwrap();
+    assert!(window.revision.is_none() && !window.older);
+    assert_eq!(window.messages.unwrap().len(), 2);
+    server.join().unwrap();
+}
+
+#[test]
+fn corrupt_or_unrelated_windows_are_never_accepted() {
+    let token = "f".repeat(64);
+    for case in [
+        "sequence",
+        "source",
+        "session",
+        "older",
+        "revision",
+        "unsigned",
+        "unchanged",
+        "more",
+        "overflow",
+        "duplicate",
+        "cursor",
+    ] {
+        let row = serde_json::json!({"seq":4,"role":"assistant","text":"third"});
+        let mut page = serde_json::json!({"session":{"session_id":"local:work","source":"local"},
+            "messages":[row.clone()], "revision":token,"older":true,"unchanged":false,"more":false});
+        match case {
+            "sequence" => page["messages"][0]["seq"] = serde_json::json!(1u64 << 53),
+            "source" => page["session"]["source"] = "cloud".into(),
+            "session" => page["session"]["session_id"] = "other".into(),
+            "older" => page["messages"] = serde_json::json!([]),
+            "revision" => page["revision"] = "x&key=bad".into(),
+            "unsigned" => {
+                page.as_object_mut().unwrap().remove("revision");
+            }
+            "unchanged" => {
+                page["unchanged"] = true.into();
+                page["messages"] = serde_json::json!([]);
+            }
+            "more" => page["more"] = true.into(),
+            "overflow" => page["messages"] = serde_json::json!(vec![row; 65]),
+            "duplicate" => page["messages"] = serde_json::json!([row, row]),
+            "cursor" => (),
+            _ => unreachable!(),
+        }
+        let (account, server) = serve(vec![(
+            "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1".into(),
+            200,
+            page,
+        )]);
+        assert!(
+            transcript_window(
+                &account,
+                "local:work",
+                (case == "cursor").then_some(4),
+                None
+            )
+            .is_err(),
+            "{case}"
+        );
+        server.join().unwrap();
+        assert!(
+            transcript_window(&account, "local:work", Some(4), Some(&token))
+                .unwrap_err()
+                .contains("cursor")
+        );
+        assert!(
+            transcript_window(&account, "local:work", None, Some("a&b"))
+                .unwrap_err()
+                .contains("revision")
+        );
+    }
 }

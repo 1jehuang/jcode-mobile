@@ -13,6 +13,10 @@ mod http_tests;
 #[path = "mobile_live_tests.rs"]
 mod live_tests;
 
+#[path = "mobile_sync_window.rs"]
+mod window;
+pub use window::{TranscriptWindow, transcript_window};
+
 pub const SYNC_UNAVAILABLE: &str = "Synced sessions are not available on this server yet";
 
 fn agent() -> &'static ureq::Agent {
@@ -202,7 +206,7 @@ pub fn lookup(account: &Account, id: &str) -> Result<SyncedSession, String> {
     let value = request(
         account,
         "lookup",
-        &format!("{path}?limit=1&after_seq=-1"),
+        &format!("{path}?metadata=1&limit=1&after_seq=-1"),
         None,
     )?;
     let session: SyncedSession =
@@ -217,15 +221,27 @@ pub fn lookup(account: &Account, id: &str) -> Result<SyncedSession, String> {
 /// wakes a cloud host, issues a command, or continues the synced session.
 pub fn transcript(account: &Account, id: &str) -> Result<SyncedTranscript, String> {
     let path = transcript_path(id)?;
+    read_transcript(account, id, &path, None)
+}
+
+fn read_transcript(
+    account: &Account,
+    id: &str,
+    path: &str,
+    mut first: Option<serde_json::Value>,
+) -> Result<SyncedTranscript, String> {
     let mut messages = Vec::new();
     let mut after_seq: i64 = -1;
     loop {
-        let value = request(
-            account,
-            "transcript",
-            &format!("{path}?after_seq={after_seq}"),
-            None,
-        )?;
+        let value = match first.take() {
+            Some(value) => value,
+            None => request(
+                account,
+                "transcript",
+                &format!("{path}?after_seq={after_seq}"),
+                None,
+            )?,
+        };
         let page: TranscriptPage = serde_json::from_value(value).map_err(|e| e.to_string())?;
         if page.session.session_id != id {
             return Err("Synced transcript returned a different session".into());
@@ -432,13 +448,13 @@ fn request_timed(
 }
 
 pub fn list(account: &Account) -> Result<Vec<SyncedSession>, String> {
-    let value = request(
+    let mut value = request(
         account,
         "list",
         "/mobile/sessions?limit=500&include_live=1",
         None,
     )?;
-    serde_json::from_value(value["sessions"].clone()).map_err(|e| e.to_string())
+    serde_json::from_value(value["sessions"].take()).map_err(|e| e.to_string())
 }
 
 pub fn transfer(account: &Account, session: &SyncedSession, text: &str) -> Result<Command, String> {
@@ -533,7 +549,7 @@ fn validate_command_id(id: &str) -> Result<(), String> {
 
 pub fn command(account: &Account, id: &str) -> Result<Command, String> {
     validate_command_id(id)?;
-    let value = request(account, "command", &format!("/mobile/commands/{id}"), None)?;
+    let value = request(account, "command", &format!("/mobile/commands/{id}?receipt=1"), None)?;
     let command: Command =
         serde_json::from_value(value["command"].clone()).map_err(|e| e.to_string())?;
     if command.command_id != id {
@@ -543,7 +559,7 @@ pub fn command(account: &Account, id: &str) -> Result<Command, String> {
 }
 
 pub fn commands(account: &Account) -> Result<Vec<Command>, String> {
-    let value = request(account, "commands", "/mobile/commands", None)?;
+    let value = request(account, "commands", "/mobile/commands?receipt=1", None)?;
     serde_json::from_value(value["commands"].clone()).map_err(|e| e.to_string())
 }
 
@@ -750,7 +766,7 @@ mod tests {
         assert_eq!(lookup(&account, "local:1").unwrap().label(), "Laptop");
         let sent = server.join().unwrap();
         assert!(
-            sent.starts_with("GET /v1/mobile/sessions/local%3A1?limit=1&after_seq=-1 HTTP/1.1")
+            sent.starts_with("GET /v1/mobile/sessions/local%3A1?metadata=1&limit=1&after_seq=-1 HTTP/1.1")
         );
         assert!(
             sent.to_lowercase()
@@ -940,7 +956,7 @@ mod tests {
             request
                 .join()
                 .unwrap()
-                .starts_with(&format!("GET /v1/mobile/commands/{id} HTTP/1.1"))
+                .starts_with(&format!("GET /v1/mobile/commands/{id}?receipt=1 HTTP/1.1"))
         );
     }
 
