@@ -89,12 +89,14 @@ pub(crate) fn enabled(account: &Account) -> Result<bool> {
     if !production(account) {
         return Ok(false);
     }
-    let (200, info) = read::<Availability>(
-        agent()
-            .get(ADMISSION)
-            .header("Authorization", format!("Bearer {}", account.api_key))
-            .call(),
-    )?
+    let (200, info) = crate::timing::timed("execution discovery", || {
+        read::<Availability>(
+            agent()
+                .get(ADMISSION)
+                .header("Authorization", format!("Bearer {}", account.api_key))
+                .call(),
+        )
+    })?
     else {
         return Err(fatal(INVALID));
     };
@@ -262,19 +264,13 @@ fn authorize(account: &Account) -> Result<(Vec<u8>, Instant)> {
     Ok((grant.preface()?, renew))
 }
 
-pub(crate) fn connect(
+fn admit(
     account: &Account,
-    progress: &dyn Fn(&str),
+    key: &CloudSshKey,
     cancel: &dyn Fn() -> bool,
-) -> Result<(JcodeClient, Instant)> {
-    if !production(account) {
-        return Err(fatal("This session belongs to Jcode Cloud."));
-    }
-    check_cancel(cancel)?;
-    let key = device_key(account)?;
+) -> Result<CloudTarget> {
     let deadline = Instant::now() + START_LIMIT;
-    progress("Starting your on-demand workspace…");
-    let target = loop {
+    loop {
         check_cancel(cancel)?;
         if Instant::now() >= deadline {
             return Err(fatal("Workspace startup timed out. Try reconnecting."));
@@ -286,20 +282,35 @@ pub(crate) fn connect(
                 .send_json(json!({ "public_key": key.public_openssh() })),
         )?;
         if let Some(ready) = target(status, reply)? {
-            break ready;
+            return Ok(ready);
         }
         for _ in 0..20 {
             check_cancel(cancel)?;
             std::thread::sleep(Duration::from_millis(100));
         }
-    };
+    }
+}
+
+pub(crate) fn connect(
+    account: &Account,
+    progress: &dyn Fn(&str),
+    cancel: &dyn Fn() -> bool,
+) -> Result<(JcodeClient, Instant)> {
+    if !production(account) {
+        return Err(fatal("This session belongs to Jcode Cloud."));
+    }
+    check_cancel(cancel)?;
+    let key = device_key(account)?;
+    progress("Starting your on-demand workspace…");
+    let target = crate::timing::timed("execution admission", || admit(account, &key, cancel))?;
     check_cancel(cancel)?;
     progress("Authorizing your on-demand workspace…");
-    let (preface, renew) = authorize(account)?;
-    check_cancel(cancel)?;
-    let ssh = CloudSsh::connect(target, key)?;
-    check_cancel(cancel)?;
-    Ok((ssh.open_execution(preface)?, renew))
+    CloudSsh::connect_execution(
+        target,
+        key,
+        || crate::timing::timed("execution grant", || authorize(account)),
+        || check_cancel(cancel),
+    )
 }
 
 #[cfg(test)]

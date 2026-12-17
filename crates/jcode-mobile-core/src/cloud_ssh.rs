@@ -318,6 +318,31 @@ struct Master {
     closed: Arc<AtomicBool>,
 }
 
+/// Does not expose channels. Dropping it on a grant failure also stops a
+/// pending handshake, without waiting for a silent peer's auth timeout.
+struct PendingAuth {
+    master: Master,
+    connected: mpsc::Receiver<Result<()>>,
+    deadline: Instant,
+}
+
+impl PendingAuth {
+    fn finish(self) -> Result<CloudSsh> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        match self.connected.recv_timeout(remaining) {
+            Ok(Ok(())) => Ok(CloudSsh(Arc::new(self.master))),
+            Ok(Err(e)) => Err(e),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::new(
+                ErrorKind::StartupTimeout,
+                "SSH authentication timed out",
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(failed("SSH runtime exited during authentication"))
+            }
+        }
+    }
+}
+
 impl Drop for Master {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Stop);
@@ -428,7 +453,18 @@ impl CloudSsh {
 
     /// Same as [`Self::connect`] with a caller-chosen authentication budget.
     pub fn connect_timeout(target: CloudTarget, key: CloudSshKey, auth_timeout: Duration) -> Result<Self> {
+        Self::start_auth(target, key, auth_timeout)?.finish()
+    }
+
+    fn start_auth(
+        target: CloudTarget,
+        key: CloudSshKey,
+        auth_timeout: Duration,
+    ) -> Result<PendingAuth> {
         let keys = pins(&target)?;
+        let deadline = Instant::now()
+            .checked_add(auth_timeout.saturating_add(Duration::from_millis(250)))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidOption, "SSH auth timeout is too large"))?;
         let (commands, mut requests) = tokio::sync::mpsc::unbounded_channel();
         let (ready, connected) = mpsc::channel();
         let closed = Arc::new(AtomicBool::new(false));
@@ -447,7 +483,7 @@ impl CloudSsh {
             runtime.block_on(async move {
                 let mismatch = Arc::new(AtomicBool::new(false));
                 let t0 = Instant::now();
-                let authenticated = tokio::time::timeout(auth_timeout, async {
+                let authenticating = tokio::time::timeout(auth_timeout, async {
                     let config = Arc::new(russh::client::Config {
                         // API hello and commands are small, latency-sensitive
                         // frames. Do not wait for Nagle/delayed-ACK batching.
@@ -487,7 +523,13 @@ impl CloudSsh {
                     }
                     trace("ssh authenticated", t0);
                     Ok(session)
-                }).await;
+                });
+                let authenticated = tokio::select! {
+                    result = authenticating => result,
+                    // Until authentication succeeds only this opener owns the
+                    // sender. Abandon a pending handshake if setup fails.
+                    _ = requests.recv() => return,
+                };
                 let session = match authenticated {
                     Ok(Ok(session)) => Arc::new(session),
                     result => {
@@ -614,17 +656,7 @@ impl CloudSsh {
                 // their incoming senders so every SDK reader sees EOF.
             });
         }).map_err(|e| failed(e.to_string()))?;
-        match connected.recv_timeout(auth_timeout + Duration::from_millis(250)) {
-            Ok(Ok(())) => Ok(Self(Arc::new(Master { commands, closed }))),
-            Ok(Err(e)) => Err(e),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::new(
-                ErrorKind::StartupTimeout,
-                "SSH authentication timed out",
-            )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(failed("SSH runtime exited during authentication"))
-            }
-        }
+        Ok(PendingAuth { master: Master { commands, closed }, connected, deadline })
     }
 
     pub(crate) fn same_connection(&self, other: &Self) -> bool {
@@ -694,8 +726,22 @@ impl CloudSsh {
         self.open_api(timeout, None)
     }
 
-    pub(crate) fn open_execution(&self, preface: Vec<u8>) -> Result<JcodeClient> {
-        self.open_api(Duration::from_secs(35), Some(preface)).map(|(client, _)| client)
+    /// Only for a validated, freshly admitted on-demand target. Never cache
+    /// this transport or send the grant until its pinned host authenticates.
+    pub(crate) fn connect_execution(
+        target: CloudTarget,
+        key: CloudSshKey,
+        authorize: impl FnOnce() -> Result<(Vec<u8>, Instant)>,
+        check_cancel: impl Fn() -> Result<()>,
+    ) -> Result<(JcodeClient, Instant)> {
+        let pending = Self::start_auth(target, key, AUTH_TIMEOUT)?;
+        let (preface, renew) = authorize()?;
+        check_cancel()?;
+        let ssh = pending.finish()?;
+        check_cancel()?;
+        let (client, _) = ssh.open_api(Duration::from_secs(35), Some(preface))?;
+        check_cancel()?;
+        Ok((client, renew))
     }
 
     fn open_api(&self, timeout: Duration, execution_preface: Option<Vec<u8>>) -> Result<PreparedApiClient> {
@@ -915,6 +961,7 @@ mod tests {
     struct Counts {
         execution: AtomicBool,
         grants: AtomicUsize,
+        auth_delay_ms: AtomicUsize,
         authenticated: AtomicUsize,
         channels: AtomicUsize,
         execs: AtomicUsize,
@@ -965,6 +1012,10 @@ mod tests {
         ) -> std::result::Result<russh::server::Auth, Self::Error> {
             Ok(
                 if user == "test" && key.public_key.key_data() == self.authorized.key_data() {
+                    let delay = self.counts.auth_delay_ms.load(Ordering::Acquire);
+                    if delay > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+                    }
                     self.counts.authenticated.fetch_add(1, Ordering::Relaxed);
                     russh::server::Auth::Accept
                 } else {
@@ -1231,14 +1282,131 @@ mod tests {
     fn execution_sends_preface_before_hello_on_one_pinned_channel() {
         let (server, target, key) = Server::start(false, Duration::ZERO);
         server.counts.execution.store(true, Ordering::Release);
-        let client = CloudSsh::connect(target, key).unwrap()
-            .open_execution(b"JCODE_GRANT_V1 e30=\n".to_vec()).unwrap();
+        let renew = Instant::now() + Duration::from_secs(120);
+        let (client, actual_renew) = CloudSsh::connect_execution(
+            target,
+            key,
+            || {
+                // The old serial order cannot authenticate while the issuer
+                // is gated. No channel can open while the grant is pending.
+                wait_until(|| server.counts.authenticated.load(Ordering::Acquire) == 1);
+                assert_eq!(server.counts.channels.load(Ordering::Acquire), 0);
+                Ok((b"JCODE_GRANT_V1 e30=\n".to_vec(), renew))
+            },
+            || Ok(()),
+        ).unwrap();
+        assert_eq!(actual_renew, renew);
         client.ping().unwrap();
         assert_eq!(server.counts.grants.load(Ordering::Acquire), 1);
         assert_eq!(server.counts.hellos.load(Ordering::Acquire), 1);
         assert_eq!(server.counts.channels.load(Ordering::Acquire), 1);
         drop(client);
         server.finish();
+    }
+
+    #[test]
+    fn execution_failed_grant_cancellation_and_bad_pin_never_open_a_relay() {
+        for expected in [ErrorKind::CloudAuth, ErrorKind::Cancelled, ErrorKind::HostKeyMismatch] {
+            let (server, mut target, key) = Server::start(false, Duration::ZERO);
+            server.counts.execution.store(true, Ordering::Release);
+            if expected == ErrorKind::HostKeyMismatch {
+                target.host_keys = vec![key.public_openssh().to_string()];
+            }
+            let result = CloudSsh::connect_execution(
+                target,
+                key,
+                || {
+                    if expected != ErrorKind::HostKeyMismatch {
+                        wait_until(|| server.counts.authenticated.load(Ordering::Acquire) == 1);
+                    }
+                    if expected == ErrorKind::CloudAuth {
+                        return Err(Error::new(ErrorKind::CloudAuth, "grant denied"));
+                    }
+                    Ok((b"JCODE_GRANT_V1 e30=\n".to_vec(), Instant::now()))
+                },
+                || if expected == ErrorKind::Cancelled {
+                    Err(Error::new(ErrorKind::Cancelled, "stopped"))
+                } else {
+                    Ok(())
+                },
+            );
+            assert_eq!(result.err().expect("must fail closed").kind, expected);
+            let counts = server.counts.clone();
+            server.finish();
+            assert_eq!(counts.channels.load(Ordering::Acquire), 0);
+            assert_eq!(counts.grants.load(Ordering::Acquire), 0);
+            assert_eq!(counts.hellos.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn execution_grant_failure_drops_a_stalled_handshake() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let target = CloudTarget {
+            address: address.ip(),
+            port: address.port(),
+            user: "test".into(),
+            host_keys: vec![CloudSshKey::generate("host").unwrap().public_openssh().into()],
+        };
+        let (begun, accepted) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut banner = String::new();
+            reader.read_line(&mut banner).unwrap();
+            assert!(banner.starts_with("SSH-"));
+            begun.send(()).unwrap();
+            // Withhold the server banner. Grant failure must close this
+            // socket rather than leave the 15-second auth timer running.
+            assert_eq!(reader.read(&mut [0; 1]).unwrap(), 0);
+        });
+        let error = CloudSsh::connect_execution(
+            target,
+            CloudSshKey::generate("test-client").unwrap(),
+            || {
+                accepted.recv_timeout(Duration::from_secs(4)).unwrap();
+                Err(Error::new(ErrorKind::CloudAuth, "grant denied"))
+            },
+            || Ok(()),
+        ).err().expect("must reject missing grant");
+        assert_eq!(error.kind, ErrorKind::CloudAuth);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn execution_loopback_grant_and_auth_latency() {
+        let measure = |overlap| {
+            let (server, target, key) = Server::start(false, Duration::ZERO);
+            server.counts.execution.store(true, Ordering::Release);
+            server.counts.auth_delay_ms.store(200, Ordering::Release);
+            let authorize = || {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok((b"JCODE_GRANT_V1 e30=\n".to_vec(), Instant::now()))
+            };
+            let started = Instant::now();
+            let client = if overlap {
+                CloudSsh::connect_execution(target, key, authorize, || Ok(())).unwrap().0
+            } else {
+                // Previous serial order, including the same pinned handshake,
+                // grant preface, relay command and API hello.
+                let (preface, _) = authorize().unwrap();
+                let ssh = CloudSsh::connect(target, key).unwrap();
+                ssh.open_api(Duration::from_secs(35), Some(preface)).unwrap().0
+            };
+            let elapsed = started.elapsed();
+            assert_eq!(server.counts.authenticated.load(Ordering::Acquire), 1);
+            assert_eq!(server.counts.channels.load(Ordering::Acquire), 1);
+            assert_eq!(server.counts.grants.load(Ordering::Acquire), 1);
+            assert_eq!(server.counts.hellos.load(Ordering::Acquire), 1);
+            drop(client);
+            server.finish();
+            elapsed
+        };
+        let serial = measure(false);
+        let concurrent = measure(true);
+        eprintln!("execution loopback to hello, 200ms auth + 200ms grant: serial={serial:?}, concurrent={concurrent:?}");
     }
 
     #[test]
