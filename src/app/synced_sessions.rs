@@ -145,7 +145,10 @@ mod tests {
             assert!(app.auto_send.is_none());
             assert!(!app.drawer_open);
             assert!(app.is_local_chat());
-            assert!(!app.local_chat_cloud_failover(&app.session), "wait for a successful sync");
+            assert!(
+                !app.local_chat_cloud_failover(&app.session),
+                "wait for a successful sync"
+            );
             assert_eq!(app.synced.selected.as_deref(), Some("local-work"));
             assert_eq!(app.composer.read(cx).text(), "reply from push");
             assert!(app.session.transcript.is_empty());
@@ -429,7 +432,10 @@ mod tests {
             assert_eq!(app.synced.selected.as_deref(), Some("local-41"));
             assert!(app.is_local_chat());
             assert!(!app.drawer_open);
-            assert!(!app.local_chat_cloud_failover(&app.session), "wait for a successful sync");
+            assert!(
+                !app.local_chat_cloud_failover(&app.session),
+                "wait for a successful sync"
+            );
         });
     }
 

@@ -495,7 +495,9 @@ fn drawn_delivery_ack_preserves_poll_outage_until_recovery(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline(cx: &mut gpui::TestAppContext) {
+fn drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::app::navigation_coverage::{mount, tap};
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

@@ -554,7 +554,9 @@ impl MobileApp {
             if left + w <= 0. || left >= screen.0 || top + h <= 0. || top >= self.map_height { continue; }
             let Some(session) = self.tab_session(id) else { continue };
             let focused = id == self.active_tab;
-            let history_only = self.computer_session(id).is_some_and(|row| !row.can_message());
+            let history_only = self
+                .computer_session(id)
+                .is_some_and(|row| !row.can_message());
             let (dot, state) = status(session, history_only, t);
             let title: SharedString = session.session_title.clone().unwrap_or_else(|| "New session".into()).into();
             let tile = self.laptop_tile(id);

@@ -57,7 +57,7 @@ impl Labels {
             runtime: place.runtime,
             machine: place.machine.into(),
             repo: place.repo.unwrap_or_else(|| "Choose folder".into()),
-            model: pretty_model(session.model_name.as_deref()),
+            model: pretty_model(clean(session.model_name.as_deref())),
             account: account(
                 session.auth_method.as_deref(),
                 session.account_masked_email.as_deref(),
@@ -68,10 +68,9 @@ impl Labels {
 
 const FONT_SIZE: f32 = 10.5;
 const SENDS_TO_CLOUD: &str = "Sends to Cloud";
-const CLOUD_DETAIL: &str =
-    "Synced history. This session isn’t running on the computer. Sending continues in Cloud.";
+const CLOUD_DETAIL: &str = "Synced history. This session isn’t accepting messages on the computer. Sending continues in Cloud.";
 
-pub(super) fn pill_height() -> f32 {
+pub(super) fn line_height() -> f32 {
     (f32::from(crate::system::fs(FONT_SIZE)) * 1.3 + 7.).max(22.)
 }
 
@@ -104,13 +103,21 @@ impl<'a> Line<'a> {
             machine: &facts.machine,
             repo: &facts.repo,
             model: if show_route { &facts.model } else { "" },
-            account: if show_route { &facts.account } else { "" },
+            // Saved history has no current serving account. Don't display a
+            // generic account control in place of the actual destination.
+            account: if show_route && facts.runtime != Some(Runtime::Synced) {
+                &facts.account
+            } else {
+                ""
+            },
             effort,
         };
         // As in the TUI, step down one fact at a time. Reserve useful prefixes
         // for unbounded fields, not the entire width of a custom model or path.
         let len = |s: &str| s.chars().take(14).count();
-        let fixed = 3 + if git { 10 } else { 0 }; // machine icon and Git summary
+        // Allow two extra cells for rounding and minimum hit widths so a
+        // long email compacts before it squeezes both the host and model.
+        let fixed = 3 + 2 + if git { 10 } else { 0 };
         let crowded = |l: &Self| {
             fixed
                 + len(l.repo)
@@ -178,7 +185,23 @@ impl MobileApp {
         let facts = Labels::for_session(session, computer);
         let ink = Ink::new(t, facts.runtime);
         let cloud = computer.is_none();
-        let show_route = !self.keyboard_up;
+        // JetBrains Mono advances by 0.6em. Use the chat column, not the
+        // whole iPad, and exclude the editor's 12pt insets on either side.
+        let em = f32::from(crate::system::fs(FONT_SIZE));
+        let cell = em * 0.6;
+        let gap = cell.clamp(4., 6.);
+        let available = (self.content_width() - 24.).max(0.);
+        let saved = facts.runtime == Some(Runtime::Synced);
+        let room = available / cell
+            - if failover {
+                SENDS_TO_CLOUD.len() as f32
+            } else {
+                0.
+            };
+        // The last-used model is optional on a saved chat. At accessibility
+        // sizes prefer the destination and repository to several ellipses.
+        let show_route = !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
+        let show_place = !failover || room >= 8.;
         let effort = clean(session.reasoning_effort.as_deref())
             .filter(|_| show_route && cloud && session.model_name.is_some());
         let git = if show_route && cloud && !preview {
@@ -186,17 +209,13 @@ impl MobileApp {
         } else {
             None
         };
-        // JetBrains Mono advances by 0.6em. Exclude the editor's 12pt insets
-        // and the gaps, and budget for the chat column, not the whole iPad.
-        let em = f32::from(crate::system::fs(FONT_SIZE));
-        let cell = em * 0.6;
-        let gap = cell.clamp(4., 6.);
         let fields = 1 // repository, then the optional route and Git
-            + 2 * usize::from(show_route)
+            + usize::from(show_route)
+            + usize::from(show_route && !saved)
             + usize::from(effort.is_some())
             + usize::from(git.is_some());
         let gaps = fields + usize::from(facts.runtime.is_some() || failover);
-        let width = (self.content_width() - 24. - gap * gaps as f32).max(0.);
+        let width = (available - gap * gaps as f32).max(0.);
         let line = Line::fit(
             &facts,
             failover,
@@ -249,7 +268,7 @@ impl MobileApp {
                 .items_center()
                 .justify_center()
                 .gap(px(3.))
-                .h(px(pill_height()))
+                .h(px(line_height()))
                 .min_w(px(min_width.min(share)))
                 .when(id == "pill-runtime", |d| d.flex_none())
                 .whitespace_nowrap()
@@ -299,7 +318,7 @@ impl MobileApp {
             .debug_selector(|| selector("chat-metadata"))
             .w_full()
             .min_w_0()
-            .h(px(pill_height()))
+            .h(px(line_height()))
             .flex_none()
             .flex()
             .items_center()
@@ -310,22 +329,28 @@ impl MobileApp {
                 let full = facts.runtime.map_or(rt, Runtime::label);
                 d.child(pill("pill-runtime", "Runtime", full, rt, 0., None))
             })
-            .child(pill(
-                "pill-machine",
-                "Execution machine",
-                &facts.machine,
-                line.machine,
-                24.,
-                Some(machine_icon),
-            ))
-            .child(pill(
-                "location",
-                "Repository or directory",
-                &facts.repo,
-                line.repo,
-                if show_route { 56. } else { 96. },
-                None,
-            ))
+            .when(show_place, |d| {
+                d.child(pill(
+                    "pill-machine",
+                    if saved {
+                        "Source computer"
+                    } else {
+                        "Execution machine"
+                    },
+                    &facts.machine,
+                    line.machine,
+                    24.,
+                    Some(machine_icon),
+                ))
+                .child(pill(
+                    "location",
+                    "Repository or directory",
+                    &facts.repo,
+                    line.repo,
+                    if show_route { 56. } else { 96. },
+                    None,
+                ))
+            })
             .when_some(git, |d, git| {
                 d.child(
                     div()
@@ -336,7 +361,7 @@ impl MobileApp {
                         .child(git),
                 )
             })
-            .when(show_route, |d| {
+            .when(!line.account.is_empty(), |d| {
                 d.child(pill(
                     "pill-account",
                     "Account",
@@ -345,9 +370,11 @@ impl MobileApp {
                     (5. * cell).ceil().max(32.),
                     None,
                 ))
-                .child(pill(
+            })
+            .when(show_route, |d| {
+                d.child(pill(
                     "pill-model",
-                    "Model",
+                    if saved { "Last model" } else { "Model" },
                     &facts.model,
                     line.model,
                     50.,
@@ -465,7 +492,7 @@ mod tests {
     fn assert_line(cx: &mut VisualTestContext, ids: &[&'static str]) {
         let meta = cx.debug_bounds("chat-metadata").unwrap();
         assert!(
-            (f32::from(meta.size.height) - pill_height()).abs() <= 1.,
+            (f32::from(meta.size.height) - line_height()).abs() <= 1.,
             "{meta:?}"
         );
         assert!(meta.top() >= cx.debug_bounds("composer-input").unwrap().bottom());
@@ -557,8 +584,18 @@ mod tests {
             app.session.phase = ConnectionPhase::Connected;
             cx.notify();
         });
-        draw(cx);
-        assert_line(cx, COMPUTER);
+        {
+            let _large = crate::system::settings_fixture(3.1, false, false);
+            resize(&view, cx, 320.);
+            assert_line(cx, &["pill-runtime"]);
+            assert!(cx.debug_bounds("composer-sends-to-cloud").is_some());
+            assert!(cx.debug_bounds("pill-machine").is_none());
+            assert!(cx.debug_bounds("location").is_none());
+        }
+        resize(&view, cx, 320.);
+        assert_line(cx, &["pill-runtime", "pill-machine", "location"]);
+        assert!(cx.debug_bounds("pill-account").is_none());
+        assert!(cx.debug_bounds("pill-model").is_none());
         let warning = cx.debug_bounds("composer-sends-to-cloud").unwrap();
         assert_eq!(
             warning.size.width,

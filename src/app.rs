@@ -3785,7 +3785,6 @@ impl MobileApp {
         let preview = preview_tab.is_some();
         let computer = self.computer_session(preview_tab.unwrap_or(self.active_tab));
         let local = computer.is_some();
-        let cloud_failover = local && self.local_chat_cloud_failover(session);
         let moving_to_cloud = local
             && session
                 .session_id
@@ -3794,10 +3793,12 @@ impl MobileApp {
         let processing = session.is_processing;
         let sleeping = !local && session.phase == ConnectionPhase::Sleeping;
         let attaching = !preview && self.attaching_media();
-        let ready = !attaching && session.session_id.is_some()
-            && (sleeping || (session.phase == ConnectionPhase::Connected
-                && (!local || self.local_chat_ready(session)))
-                || (cloud_failover && !self.offline && self.local_chat_ready(session)));
+        let ready = !attaching
+            && session.session_id.is_some()
+            && (sleeping
+                || (session.phase == ConnectionPhase::Connected
+                    && (!local || self.local_chat_ready(session))));
+        let cloud_failover = ready && local && self.local_chat_cloud_failover(session);
         let has_text = !composer.read(cx).text().trim().is_empty() || !pending.is_empty();
         let focused = !preview && composer.read(cx).is_focused(window);
         // A six-line draft must not grow through the software keyboard on
@@ -3822,7 +3823,7 @@ impl MobileApp {
         } else {
             0.
         };
-        let metadata = composer_context::pill_height() + 4.;
+        let metadata = composer_context::line_height() + 4.;
         let reserve = 62. + metadata + if !ready { line_height } else { 0. } + tray + menu;
         let max_lines = ((available - reserve) / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
@@ -3895,17 +3896,22 @@ impl MobileApp {
                     .px(px(8.)),
                 )
             })
-            .when(!preview && local && self.local_delivery_uncertain(session), |d| {
-                d.child(
-                    outline_button(
-                        "local-delivery-checked",
-                        "I checked the computer. Allow another message",
-                        true,
-                        t,
+            .when(
+                !preview && local && self.local_delivery_uncertain(session),
+                |d| {
+                    d.child(
+                        outline_button(
+                            "local-delivery-checked",
+                            "I checked the computer. Allow another message",
+                            true,
+                            t,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.acknowledge_local_delivery(cx)),
+                        ),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.acknowledge_local_delivery(cx))),
-                )
-            })
+                },
+            )
             .child(
                 div()
                     .flex()
@@ -3994,9 +4000,7 @@ impl MobileApp {
                         },
                     ),
             )
-            .child(self.render_composer_context(
-                session, computer, preview, cloud_failover && !moving_to_cloud, t, cx,
-            ))
+            .child(self.render_composer_context(session, computer, preview, cloud_failover, t, cx))
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one

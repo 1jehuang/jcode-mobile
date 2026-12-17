@@ -142,7 +142,20 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
     assert!(cx.debug_bounds("err").is_none());
     assert!(cx.debug_bounds("composer-sends-to-cloud").is_some());
 
+    // A previous transfer may still be in flight or awaiting confirmation.
+    // Neither case should advertise a destination that can't accept a send.
+    for submitting in [true, false] {
+        view.update(cx, |app, cx| {
+            app.synced.submitting = submitting;
+            app.synced.uncertain_submission = !submitting;
+            assert!(!app.local_chat_ready(&app.session));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
+    }
     view.update(cx, |app, cx| {
+        app.synced.uncertain_submission = false;
         app.reconnect_local_chat(cx);
         assert!(!app.local_chat_cloud_failover(&app.session));
         assert!(!app.local_chat_ready(&app.session));

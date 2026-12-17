@@ -312,6 +312,7 @@ impl MobileApp {
                     && (chat.session.can_message()
                         || (session.phase == ConnectionPhase::Connected
                             && chat.session.can_transfer()
+                            && !self.synced.submitting
                             && !self.synced.uncertain_submission
                             && !self.local_transfer_in_flight(&chat.session.session_id)))
             })
