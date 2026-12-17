@@ -124,12 +124,16 @@ fn mixed_video_draft_supports_removal_and_busy_send(cx: &mut TestAppContext) {
     });
 }
 
-fn composer_edit_menu(cx: &mut gpui::VisualTestContext) {
+fn composer_edit_menu(view: &gpui::Entity<MobileApp>, cx: &mut gpui::VisualTestContext) {
     // First focus reserves space for the preview keyboard and moves the
     // composer. Dispatch the GPUI double-tap result at its settled position.
     // The portable recognizer uses wall time, so drawing this full app twice
     // between raw taps can exceed its interval on a loaded parallel runner.
     tap(cx, "composer-input");
+    view.update(cx, |app, cx| {
+        app.inset_anim = None;
+        cx.notify();
+    });
     crate::app::navigation_coverage::draw(cx);
     let position = cx.debug_bounds("composer-input").unwrap().center();
     cx.update(|window, _| window.set_emulate_touch_from_mouse(false));
@@ -160,7 +164,7 @@ fn composer_paste_menu_inserts_clipboard_text_at_caret_and_selects_all(cx: &mut 
     let composer = view.read_with(cx, |app, _| app.composer.clone());
     composer.update(cx, |input, cx| input.set_text("before after", cx));
     cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("🦀\ntext ".into())));
-    composer_edit_menu(cx);
+    composer_edit_menu(&view, cx);
     cx.update(|window, cx| composer.update(cx, |input, cx| {
         input.set_selected_text_range(7..7, window, cx);
     }));
@@ -171,7 +175,7 @@ fn composer_paste_menu_inserts_clipboard_text_at_caret_and_selects_all(cx: &mut 
     });
     crate::app::navigation_coverage::draw(cx);
     assert!(cx.debug_bounds("composer-edit-menu").is_none());
-    composer_edit_menu(cx);
+    composer_edit_menu(&view, cx);
     tap(cx, "composer-select-all");
     composer.read_with(cx, |input, _| assert_eq!(input.selected_text(), input.text()));
 }
@@ -188,7 +192,7 @@ fn composer_paste_menu_attaches_bounded_clipboard_image_and_enforces_four_photo_
         // Images take priority over accompanying filenames/URLs.
         clipboard.entries.push("do not paste this filename".to_string().into());
         cx.update(|_, cx| cx.write_to_clipboard(clipboard));
-        composer_edit_menu(cx);
+        composer_edit_menu(&view, cx);
         tap(cx, "composer-paste");
         view.read_with(cx, |app, cx| {
             assert_eq!(app.attach.pending.len(), (index as usize + 1).min(MAX_ATTACHMENTS));
@@ -538,4 +542,268 @@ fn disconnected_photo_draft_is_preserved_and_busy_send_queues_it(cx: &mut TestAp
         assert_eq!(app.session.images_for(prompt.id), &[photo()]);
         assert!(app.attach.pending.is_empty());
     });
+}
+
+mod inline {
+    use super::*;
+    use crate::app::navigation_coverage::draw;
+    use gpui::{Entity, Pixels, Point, TouchPhase, VisualTestContext, point};
+
+    fn png(width: u32) -> SessionImage {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(width, width / 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        SessionImage::new("image/png", bytes.into_inner())
+    }
+
+    fn selector(prefix: &str, id: u64) -> &'static str {
+        Box::leak(format!("{prefix}-{id}").into_boxed_str())
+    }
+
+    fn setup<'a>(
+        cx: &'a mut TestAppContext,
+        history: &str,
+    ) -> (Entity<MobileApp>, &'a mut VisualTestContext, SessionImage) {
+        let (view, cx) = mount(cx);
+        let image = png(480);
+        let (media_type, data) = image.wire();
+        view.update(cx, |app, cx| {
+            app.session.apply_synced_messages(
+                serde_json::from_value(serde_json::json!([
+                    {"seq": 1, "role": "user", "text": history},
+                    {"seq": 2, "role": "assistant", "text": "Image caption", "images": [
+                        {"media_type": media_type, "data": data}]}
+                ]))
+                .unwrap(),
+            );
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        (view, cx, image)
+    }
+
+    fn touch(cx: &mut VisualTestContext, id: u64, phase: TouchPhase, position: Point<Pixels>) {
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::Touch(gpui::TouchEvent {
+                    id: gpui::TouchId(id),
+                    phase,
+                    position,
+                    predicted_position: None,
+                    force: None,
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn spread(cx: &mut VisualTestContext, center: Point<Pixels>, radius: f32) {
+        let d = point(px(radius), px(0.));
+        touch(cx, 12, TouchPhase::Started, center - d);
+        touch(cx, 13, TouchPhase::Started, center + d);
+        touch(cx, 12, TouchPhase::Moved, center - d * 2.);
+        touch(cx, 13, TouchPhase::Moved, center + d * 2.);
+        touch(cx, 13, TouchPhase::Ended, center + d * 2.);
+        touch(cx, 12, TouchPhase::Ended, center - d * 2.);
+    }
+
+    #[gpui::test]
+    fn inline_photo_pinch_anchors_in_place_and_keeps_map_ownership(cx: &mut TestAppContext) {
+        let (view, cx, image) = setup(cx, "Draw a preview");
+        let bitmap = selector("inline-bitmap", image.id);
+        let open = selector("open-photo", image.id);
+        let fit = cx.debug_bounds(open).unwrap();
+        spread(cx, fit.center() + point(px(20.), px(0.)), 30.);
+        cx.run_until_parked();
+        draw(cx);
+        let zoomed = cx.debug_bounds(bitmap).unwrap();
+        assert_eq!(
+            fit,
+            cx.debug_bounds(open).unwrap(),
+            "the row must not reflow"
+        );
+        assert_eq!(zoomed.size.width, fit.size.width * 2.);
+        assert_eq!(zoomed.center().x, fit.center().x - px(20.));
+        view.read_with(cx, |app, _| {
+            assert!(!app.map.visible());
+            assert!(app.attach.viewer.is_none());
+        });
+        let outside = point(px(360.), fit.center().y);
+        let pinch = |cx: &mut VisualTestContext, phase, position, delta| {
+            cx.simulate_event(gpui::PinchEvent {
+                phase,
+                position,
+                delta,
+                modifiers: Default::default(),
+            });
+            draw(cx);
+        };
+        // Leaving the image mid-pinch must not engage the map. A later pinch
+        // originating in the margin must stay with the map over the image.
+        pinch(cx, TouchPhase::Started, fit.center(), 0.);
+        pinch(cx, TouchPhase::Moved, fit.center(), 10.);
+        pinch(cx, TouchPhase::Moved, fit.center(), f32::NAN);
+        assert_eq!(
+            cx.debug_bounds(bitmap).unwrap().size.width,
+            fit.size.width * 4.
+        );
+        pinch(cx, TouchPhase::Moved, outside, -0.9);
+        pinch(cx, TouchPhase::Cancelled, outside, 0.);
+        assert_eq!(cx.debug_bounds(bitmap).unwrap(), fit);
+        view.read_with(cx, |app, _| assert!(!app.map.visible()));
+        pinch(cx, TouchPhase::Started, outside, 0.);
+        pinch(cx, TouchPhase::Moved, fit.center(), -0.7);
+        pinch(cx, TouchPhase::Ended, fit.center(), 0.);
+        view.read_with(cx, |app, _| {
+            assert!(app.map.open());
+            assert!(app.attach.viewer.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn inline_photo_pan_clamps_and_fit_restores_chat_scroll(cx: &mut TestAppContext) {
+        let (view, cx, image) = setup(cx, &"Earlier line\n".repeat(80));
+        let zoom = selector("zoom-photo", image.id);
+        let bitmap = selector("inline-bitmap", image.id);
+        let fit = cx.debug_bounds(bitmap).unwrap();
+        let scroll = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+        let before = scroll.offset();
+        assert!(before.y < px(-100.));
+        tap(cx, zoom);
+        draw(cx);
+        assert_eq!(
+            cx.debug_bounds(bitmap).unwrap().size.width,
+            fit.size.width * 2.
+        );
+        let at = fit.center();
+        touch(cx, 14, TouchPhase::Started, at);
+        touch(cx, 14, TouchPhase::Moved, at + point(px(220.), px(0.)));
+        touch(cx, 14, TouchPhase::Cancelled, at);
+        touch(cx, 15, TouchPhase::Started, at);
+        touch(cx, 15, TouchPhase::Moved, at + point(px(0.), px(70.)));
+        touch(cx, 15, TouchPhase::Cancelled, at);
+        let panned = cx.debug_bounds(bitmap).unwrap();
+        assert_eq!(panned.left(), fit.left(), "stop at the actual image edge");
+        assert_eq!(panned.center().y, fit.center().y, "letterbox cannot scroll");
+        assert_eq!(scroll.offset(), before);
+        view.read_with(cx, |app, _| {
+            assert!(!app.swipe.active && !app.drawer_open);
+            assert!(app.attach.viewer.is_none());
+        });
+        tap(cx, zoom);
+        draw(cx);
+        assert_eq!(cx.debug_bounds(bitmap).unwrap(), fit);
+        touch(cx, 16, TouchPhase::Started, at);
+        touch(cx, 16, TouchPhase::Moved, at + point(px(0.), px(70.)));
+        touch(cx, 16, TouchPhase::Cancelled, at);
+        assert!(
+            scroll.offset().y > before.y,
+            "a normal swipe over a fitted image scrolls chat"
+        );
+    }
+
+    #[gpui::test]
+    fn inline_photo_reuses_generated_and_sent_bytes_without_opening(cx: &mut TestAppContext) {
+        let (view, cx, generated) = setup(cx, "Draw a preview");
+        let sent = png(32);
+        let sent_id = sent.id;
+        view.update(cx, |app, cx| {
+            app.composer
+                .update(cx, |input, cx| input.set_text("Keep this draft", cx));
+            app.session.attach_images_to_last_prompt(vec![sent.clone()]);
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let add = selector("reuse-photo", generated.id);
+        let sent_add = selector("reuse-photo", sent_id);
+        let sent_zoom = selector("zoom-photo", sent_id);
+        let a = cx.debug_bounds(sent_add).unwrap();
+        let z = cx.debug_bounds(sent_zoom).unwrap();
+        assert!(a.size.width >= px(44.) && z.size.width >= px(44.) && z.right() <= a.left());
+        let open = selector("open-photo", sent_id);
+        let center = cx.debug_bounds(open).unwrap().center();
+        assert!(!a.contains(&center) && !z.contains(&center));
+        tap(cx, add);
+        tap(cx, add); // duplicate must go through the normal attachment guard
+        tap(cx, sent_add);
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.attach.pending, [generated.clone(), sent.clone()]);
+            assert_eq!(app.composer.read(cx).text(), "Keep this draft");
+            assert!(app.attach.viewer.is_none());
+        });
+        tap(cx, "attachment-0");
+        view.update(cx, |app, cx| {
+            assert_eq!(app.attach.pending, [sent]);
+            app.attach.pending.extend([png(16), png(18), png(20)]);
+            cx.notify();
+        });
+        tap(cx, add);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.attach.pending.len(), MAX_ATTACHMENTS);
+            assert!(!app.attach.pending.contains(&generated));
+            assert!(app.attach.viewer.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn draft_pinch_preserves_viewer_tap_and_remove(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        let draft = png(32);
+        let id = draft.id;
+        view.update(cx, |app, cx| app.paste_photo(draft, cx));
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let open = selector("open-photo", id);
+        let bitmap = selector("inline-bitmap", id);
+        let fit = cx.debug_bounds(open).unwrap();
+        assert!(cx.debug_bounds(selector("reuse-photo", id)).is_none());
+        spread(cx, fit.center(), 10.);
+        assert_eq!(
+            cx.debug_bounds(bitmap).unwrap().size.width,
+            fit.size.width * 2.
+        );
+        view.read_with(cx, |app, _| {
+            assert!(app.attach.viewer.is_none() && !app.map.visible())
+        });
+        tap(cx, open);
+        view.read_with(cx, |app, _| assert!(app.attach.viewer.is_some()));
+        tap(cx, "viewer-close");
+        tap(cx, "attachment-0");
+        view.read_with(cx, |app, _| assert!(app.attach.pending.is_empty()));
+    }
+
+    #[gpui::test]
+    fn inline_photo_does_not_claim_caption_selection(cx: &mut TestAppContext) {
+        let (view, cx, image) = setup(cx, "Draw a preview");
+        tap(cx, selector("zoom-photo", image.id));
+        draw(cx);
+        let photo = cx.debug_bounds(selector("open-photo", image.id)).unwrap();
+        let position = point(photo.left() + px(25.), photo.bottom() + px(18.));
+        cx.simulate_event(gpui::LongPressEvent {
+            phase: TouchPhase::Started,
+            start_position: position,
+            position,
+        });
+        tap(cx, "msg-select");
+        tap(cx, "selection-copy");
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("Image caption")
+            );
+        });
+        tap(cx, "selection-done");
+        view.read_with(cx, |app, _| {
+            assert!(app.attach.viewer.is_none() && app.attach.pending.is_empty())
+        });
+    }
 }

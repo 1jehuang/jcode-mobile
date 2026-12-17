@@ -22,6 +22,9 @@ use crate::haptics::{self, Haptic};
 use crate::media::{self, Event, Source};
 use crate::theme::Theme;
 
+#[path = "inline_photo.rs"]
+mod inline_photo;
+
 /// Photos and videos share the four attachment slots.
 pub(super) const MAX_ATTACHMENTS: usize = 4;
 const THUMB_PX: u32 = 384;
@@ -556,21 +559,24 @@ impl MobileApp {
             // Video chips are not image-viewer controls.
             return self.photo(image, side, t, cx);
         }
+        let tab = self.active_tab;
         let bytes = image.bytes.clone();
-        div()
+        let open = div()
             .id(("open-photo", image.id))
             .debug_selector({
                 let id = image.id;
                 move || format!("open-photo-{id}")
             })
-            .w(px(side))
+            .size(px(side))
             .max_w_full()
             .overflow_hidden()
             .cursor_pointer()
             .a11y_button("Open image")
-            .child(self.photo(image, side, t, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
+                if this.active_tab != tab {
+                    return;
+                }
                 window.blur(cx);
                 window.dismiss_virtual_keyboard();
                 let token = Rc::new(());
@@ -600,8 +606,44 @@ impl MobileApp {
                 })
                 .detach();
                 cx.notify();
+            }));
+        let Thumb::Ready(bitmap) = self.thumb(image, cx) else {
+            return open
+                .child(self.photo(image, side, t, cx))
+                .into_any_element();
+        };
+        let reuse = (side != DRAFT_PHOTO).then(|| {
+            let image = image.clone();
+            let id = image.id;
+            inline_photo::control(
+                if side == PROMPT_PHOTO {
+                    "Add"
+                } else {
+                    "Add to draft"
+                },
+                t,
+            )
+            .id(("reuse-photo", id))
+            .debug_selector(move || format!("reuse-photo-{id}"))
+            .a11y_button("Add image to draft")
+            .right_0()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if this.active_tab == tab {
+                    haptics::play(Haptic::Light);
+                    this.paste_photo(image.clone(), cx);
+                }
             }))
-            .into_any_element()
+        });
+        inline_photo::InlinePhoto {
+            tab,
+            image: image.clone(),
+            bitmap,
+            side,
+            open,
+            reuse,
+        }
+        .into_any_element()
     }
 
     pub(super) fn close_image(&mut self, cx: &mut Context<Self>) -> bool {
