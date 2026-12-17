@@ -127,6 +127,14 @@ impl MobileApp {
         for parked in &mut self.parked {
             let Some(chat) = self.synced.chats.get_mut(&parked.id) else { continue };
             let Some(row) = by_id.get(chat.session.session_id.as_str()) else { continue };
+            if row.updated_at_ms < chat.session.updated_at_ms { continue; }
+            // Preview metadata can change while a parked tab has no poll.
+            // Neither the list nor the preview owns that tab's delivery state.
+            chat.session.context.clone_from(&row.context);
+            chat.session.host.clone_from(&row.host);
+            chat.session.model.clone_from(&row.model);
+            chat.session.cwd.clone_from(&row.cwd);
+            parked.session.working_dir.clone_from(&row.cwd);
             if chat.session.todos != row.todos {
                 parked.session.todo_state = row.todo_snapshot();
                 chat.session.todos.clone_from(&row.todos);
@@ -363,6 +371,7 @@ impl MobileApp {
             self.session.session_id = Some(session.session_id.clone());
             self.session.session_title = Some(session.display_title());
             self.session.todo_state = session.todo_snapshot();
+            self.session.working_dir.clone_from(&session.cwd);
             self.session.phase = ConnectionPhase::Provisioning { message: "Opening computer session…".into() };
             self.synced
                 .chats

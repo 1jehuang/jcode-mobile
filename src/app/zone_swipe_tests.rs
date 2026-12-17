@@ -192,20 +192,23 @@ fn leaving_the_tab_closes_the_inline_camera(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn keyboard_up_hides_everything_under_the_input_line(cx: &mut TestAppContext) {
+fn keyboard_up_keeps_repository_and_compacts_route_details(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     draw(cx);
     assert!(cx.debug_bounds("chat-metadata").is_some(), "metadata row missing with the keyboard down");
     tap(cx, "composer-input");
     draw(cx);
     view.read_with(cx, |app, _| assert!(app.keyboard_up, "focusing the input did not raise the keyboard"));
-    for hidden in ["chat-metadata", "location"] {
+    for visible in ["chat-metadata", "pill-runtime", "pill-machine", "location"] {
+        assert!(cx.debug_bounds(visible).is_some(), "{visible} missing while typing");
+    }
+    for hidden in ["pill-model", "pill-account"] {
         assert!(cx.debug_bounds(hidden).is_none(), "{hidden} still shows under the input with the keyboard up");
     }
     assert!(cx.debug_bounds("composer-input").is_some());
-    // Dismissing the keyboard brings the row back.
+    // Dismissing the keyboard brings all route details back.
     cx.update(|window, cx| window.blur(cx));
     draw(cx);
     draw(cx);
-    assert!(cx.debug_bounds("chat-metadata").is_some(), "metadata row did not return");
+    assert!(cx.debug_bounds("pill-account").is_some(), "route row did not return");
 }

@@ -390,8 +390,13 @@ fn local_composer_hides_cloud_controls_and_stop_button(cx: &mut gpui::TestAppCon
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.debug_bounds("local-chat-location").is_some());
-    assert!(cx.debug_bounds("chat-metadata").is_none());
+    assert!(cx.debug_bounds("local-chat-location").is_none());
+    assert!(cx.debug_bounds("pill-runtime").is_none(), "legacy runner has no runtime");
+    for pill in ["pill-machine", "pill-model", "pill-account", "location"] {
+        assert!(cx.debug_bounds(pill).is_some(), "missing {pill}");
+        crate::app::navigation_coverage::tap(cx, pill);
+        view.read_with(cx, |app, _| assert!(!app.dir_picker && !app.model_picker));
+    }
     assert!(cx.debug_bounds("stop").is_none());
     assert!(cx.debug_bounds("send").is_some());
 }

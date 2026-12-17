@@ -182,9 +182,9 @@ impl MobileApp {
             .collect();
         let sessions: Vec<_> = suggested_sessions(list, &open_sessions).into_iter()
             .filter(|s| s.status == "running" || s.user_connected).collect();
-        let local: Vec<_> = self.synced.sessions.iter().filter(|s| s.can_message())
+        let local: Vec<_> = self.synced.sessions.iter().filter(|s| s.can_message() && s.has_history())
             .filter(|s| !open_sessions.contains(&s.session_id.as_str())).take(MAX_DIRS).cloned().collect();
-        let accounts = self.home_accounts(session, t);
+        let accounts = self.home_accounts(session, t, cx);
         if dirs.is_empty() && sessions.is_empty() && local.is_empty() && !self.synced.loading && accounts.is_none() {
             return None;
         }

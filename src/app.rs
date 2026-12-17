@@ -74,6 +74,8 @@ mod recent_dirs;
 #[cfg(test)]
 mod scroll_tests;
 mod session_map;
+mod session_facts;
+mod composer_context;
 mod sidebar;
 mod startup_tabs;
 mod startup_cloud;
@@ -282,8 +284,6 @@ pub struct MobileApp {
     /// Start-screen suggestions list, which scrolls inside the pull area.
     suggestions_scroll: ScrollHandle,
     suggestions_shown: bool,
-    /// Home screen fetched synced computer sessions once.
-    home_synced_asked: bool,
     /// Drawer session search field.
     drawer_search: Entity<TextInput>,
     drawer_scroll: ScrollHandle,
@@ -539,7 +539,6 @@ impl MobileApp {
             pan_origin: None,
             suggestions_scroll: ScrollHandle::new(),
             suggestions_shown: false,
-            home_synced_asked: false,
             drawer_search,
             drawer_scroll: ScrollHandle::new(),
             synced: Default::default(),
@@ -1347,6 +1346,16 @@ impl MobileApp {
                 )),
             );
         }
+        list = list.child(row("tm-map", "Show map", t.text, true).on_click(
+            cx.listener(move |this, _, window, cx| {
+                if this.tab_menu == Some(id) {
+                    close(this, cx);
+                    window.blur(cx);
+                    window.dismiss_virtual_keyboard();
+                    this.show_session_map(cx);
+                }
+            }),
+        ));
         if let Some(sid) = session_id {
             list = list.child(row("tm-copy", "Copy session ID", t.text, true).on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -1807,28 +1816,6 @@ fn label(text: impl Into<SharedString>, color: Hsla, size: f32) -> gpui::Div {
         .text_size(crate::system::fs(size))
         .text_color(color)
         .child(text.into())
-}
-
-/// Desktop's `composer_pill`: 22px rounded-full chip on prompt paper,
-/// 10.5px dim text that truncates.
-fn pill(id: &'static str, text: impl Into<SharedString>, t: &Theme) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .a11y_text_button()
-        .flex_none()
-        .h(px(22.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .ink_border(999., t.text_muted)
-        .text_size(crate::system::fs(10.5))
-        .text_color(t.text_secondary)
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .cursor_pointer()
-        .child(div().min_w_0().truncate().child(text.into()))
 }
 
 /// Outlined, fully rounded action (desktop's composer/tab outline language).
@@ -2853,10 +2840,10 @@ impl MobileApp {
             && self.session.notices.is_empty()
             && !self.session.is_reasoning
             && !self.session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
-        if empty && !self.is_local_chat() && !self.home_synced_asked && !cfg!(test) {
-            // The home screen lists live sessions on the user's computers.
-            self.home_synced_asked = true;
-            self.refresh_synced_sessions(cx);
+        if (empty && !self.is_local_chat()) || self.drawer_open
+            || self.screen_width(window) >= ios_system::WIDE_MIN
+        {
+            self.keep_visible_inventory_fresh(cx);
         }
         let recent = if empty && !self.is_local_chat() {
             self.render_recent_dirs(t, cx)
@@ -3834,9 +3821,7 @@ impl MobileApp {
             .into_any_element()
     }
 
-    /// Phone composer: 44pt actions inside a 22px-radius focused outline,
-    /// then desktop's pill row: model, effort, `Provider · Auth` on the left,
-    /// the machine chip on the right.
+    /// Phone editor with session-specific route and execution metadata.
     fn render_composer(
         &self,
         t: &Theme,
@@ -3847,7 +3832,7 @@ impl MobileApp {
             &self.session,
             &self.composer,
             &self.attach.pending,
-            false,
+            None,
             t,
             window,
             cx,
@@ -3859,12 +3844,14 @@ impl MobileApp {
         session: &SessionState,
         composer: &Entity<TextInput>,
         pending: &[jcode_mobile_core::SessionImage],
-        preview: bool,
+        preview_tab: Option<u64>,
         t: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let local = self.session_is_local_chat(session);
+        let preview = preview_tab.is_some();
+        let computer = self.computer_session(preview_tab.unwrap_or(self.active_tab));
+        let local = computer.is_some();
         let cloud_failover = local && self.local_chat_cloud_failover(session);
         let moving_to_cloud = local
             && session
@@ -3902,7 +3889,9 @@ impl MobileApp {
         } else {
             0.
         };
-        let reserve = if local { 84. + line_height * 2. } else { 84. } + tray + menu;
+        let rows = if self.keyboard_up { 1. } else { 2. };
+        let metadata = (composer_context::pill_height() + 4.) * rows;
+        let reserve = 62. + metadata + if local { line_height } else { 0. } + tray + menu;
         let max_lines = ((available - reserve) / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
             composer.update(cx, |input, cx| {
@@ -3910,21 +3899,6 @@ impl MobileApp {
                 cx.notify();
             });
         }
-        let model_raw = session.model_name.clone();
-        let model = crate::labels::pretty_model(model_raw.as_deref());
-        let effort = session
-            .reasoning_effort
-            .clone()
-            .filter(|e| !e.trim().is_empty() && model_raw.is_some());
-        let account = crate::labels::routed_account_label(session.account_masked_email.as_deref());
-        let open_picker = cx.listener(|this, _, window, cx| {
-            window.blur(cx);
-            if !this.model_picker {
-                haptics::play(Haptic::Light);
-            }
-            this.model_picker = true;
-            cx.notify();
-        });
         div()
             .id("chat-composer")
             .children(self.render_attachment_tray(pending, preview, t, cx))
@@ -4077,30 +4051,17 @@ impl MobileApp {
                         },
                     ),
             )
-            // With the keyboard up, nothing sits under the input line: the
-            // model, effort, provider and directory return when it closes.
-            .when(local && !self.keyboard_up, |d| {
-                d.child(
-                    label(
-                        if moving_to_cloud {
-                            "Moving session to cloud…"
-                        } else if cloud_failover {
-                            if compact {
-                                "Offline · Sends in cloud"
-                            } else {
-                                "Computer is offline · Sending continues in cloud"
-                            }
-                        } else if compact {
-                            "On your computer"
-                        } else {
-                            "On your computer · Messages run there, not in cloud"
-                        },
-                        t.text_muted,
-                        10.5,
-                    )
-                    .debug_selector(|| "local-chat-location".into())
-                    .px(px(8.)),
-                )
+            // Keep an explicit destination warning when a send would move to
+            // Cloud. Ordinary live chats show facts, not a generic disclaimer.
+            .when(local && !self.keyboard_up && (moving_to_cloud || cloud_failover), |d| {
+                let text = if moving_to_cloud {
+                    "Moving session to cloud…"
+                } else if compact {
+                    "Offline · Sends in cloud"
+                } else {
+                    "Computer is offline · Sending continues in cloud"
+                };
+                d.child(label(text, t.warning, 10.5).px(px(8.)).truncate())
             })
             .when(
                 !preview && local && self.local_delivery_uncertain(session),
@@ -4118,118 +4079,7 @@ impl MobileApp {
                     )
                 },
             )
-            .when(!local && !self.keyboard_up, |d| {
-                d.child(
-                    div()
-                        .id("chat-metadata")
-                        .debug_selector(move || {
-                            if preview {
-                                "preview-chat-metadata"
-                            } else {
-                                "chat-metadata"
-                            }
-                            .into()
-                        })
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(4.))
-                        .px(px(4.))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_auto()
-                                .items_center()
-                                .gap(px(4.))
-                                .min_w_0()
-                                .overflow_hidden()
-                                .child(
-                                    pill("pill-model", model, t)
-                                        .flex_shrink_1()
-                                        .min_w(px(48.))
-                                        .on_click(open_picker),
-                                )
-                                .when_some(effort, |d, e| {
-                                    d.child(
-                                        pill("pill-effort", e, t).flex_shrink_1().min_w(px(24.)),
-                                    )
-                                })
-                                .child(
-                                    pill("pill-account", account, t)
-                                        .flex_shrink_1()
-                                        .min_w(px(40.))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            window.blur(cx);
-                                            if !this.model_picker {
-                                                haptics::play(Haptic::Light);
-                                            }
-                                            this.model_picker = true;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child({
-                            // Desktop's location label: cloud icon, repo name,
-                            // then its dim parent path on the cloud VM.
-                            let (name, parent) =
-                                crate::labels::cloud_location(session.working_dir.as_deref());
-                            div()
-                                .id("location")
-                                .debug_selector(move || {
-                                    if preview {
-                                        "preview-location"
-                                    } else {
-                                        "location"
-                                    }
-                                    .into()
-                                })
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_dir_picker(window, cx)
-                                }))
-                                .flex_shrink(8.)
-                                .min_w_0()
-                                .px(px(4.))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(crate::ink_border::ink_icon(
-                                    "icons/cloud.svg",
-                                    14.,
-                                    9.,
-                                    t.text_secondary,
-                                ))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_shrink_1()
-                                        .truncate()
-                                        .text_size(crate::system::fs(11.5))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(t.text_secondary)
-                                        .child(name),
-                                )
-                                .children(if preview {
-                                    None
-                                } else {
-                                    self.render_git_summary(t, cx)
-                                })
-                                .when_some(parent, |d, p| {
-                                    d.child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(crate::system::fs(10.5))
-                                            .text_color(t.text_muted)
-                                            .child(p),
-                                    )
-                                })
-                        }),
-                )
-            })
+            .child(self.render_composer_context(session, computer, preview, t, cx))
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one

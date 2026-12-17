@@ -35,7 +35,7 @@ fn simulator_keyboard_local_long_draft_keeps_routing_label_visible(cx: &mut Test
     let (view, cx) = mount(cx);
     resize(&view, cx, 320., 568.);
     view.update(cx, |app, cx| {
-        let local = serde_json::from_value(serde_json::json!({"session_id":"local-footer-fixture","source":"local","live":true,"busy":false})).unwrap();
+        let local = serde_json::from_value(serde_json::json!({"session_id":"local-footer-fixture","source":"local","live":true,"busy":false,"cwd":"/work/long-repo-name"})).unwrap();
         app.open_local_chat(local, None, cx);
         app.composer.update(cx, |input, cx| input.set_text("long local draft with wrapped words ".repeat(40), cx));
         cx.notify();
@@ -44,13 +44,15 @@ fn simulator_keyboard_local_long_draft_keeps_routing_label_visible(cx: &mut Test
     cx.update(|window, cx| window.focus(&composer.focus_handle(cx), cx));
     settle(&view, cx);
     let keyboard = cx.debug_bounds("sim-keyboard").unwrap();
-    // Nothing sits under the input line while the keyboard is up.
-    assert!(cx.debug_bounds("local-chat-location").is_none(), "local routing label shows with the keyboard up");
+    let repo = cx.debug_bounds("location").expect("repository while typing");
+    assert!(repo.bottom() <= keyboard.top() && repo.size.width >= px(96.));
+    assert!(cx.debug_bounds("pill-model").is_none());
     let input = cx.debug_bounds("composer-input").unwrap();
     assert!(input.bottom() <= keyboard.top(), "editor occluded: {input:?}, {keyboard:?}");
     cx.update(|window, cx| window.blur(cx));
     settle(&view, cx);
-    assert!(cx.debug_bounds("local-chat-location").is_some(), "local routing label did not return with the keyboard down");
+    assert!(cx.debug_bounds("location").is_some());
+    assert!(cx.debug_bounds("pill-model").is_some(), "route details did not return");
 }
 
 #[gpui::test]

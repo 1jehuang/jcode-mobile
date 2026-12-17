@@ -232,6 +232,34 @@ fn one_window_to_first_draw_parked_idle_stops_and_focus_revalidates(cx: &mut Tes
 }
 
 #[gpui::test]
+fn unchanged_messages_refresh_context_and_pinned_board_without_replacing_history(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        assert!(app.apply_local_tail(tab, Ok(tail(40, 50)), None));
+        let ptr = app.session.transcript.as_ptr();
+        let mut row = live();
+        row.context = Some(serde_json::from_value(json!({"runtime":"serverless", "execution_machine":"workstation", "repo":"project"})).unwrap());
+        row.cwd = Some("/work/project/src".into());
+        row.todos = Some(json!([{"id":"1", "content":"Next task", "priority":"high", "status":"in_progress"}]));
+        assert!(app.apply_local_tail(tab, Ok(Tail::metadata(row.clone())), None));
+        assert_eq!(app.session.todo_state.as_ref().unwrap().todos[0].content, "Next task");
+        assert_eq!(app.session.working_dir, row.cwd);
+        assert!(!app.apply_local_tail(tab, Ok(Tail::metadata(row.clone())), None));
+        row.context.as_mut().unwrap().execution_machine = Some("Jcode Cloud".into());
+        assert!(app.apply_local_tail(tab, Ok(Tail::metadata(row.clone())), None));
+        assert_eq!(app.computer_session(tab).unwrap().context, row.context);
+        row.todos = Some(json!([]));
+        assert!(app.apply_local_tail(tab, Ok(Tail::metadata(row)), None));
+        assert!(app.session.todo_state.as_ref().unwrap().todos.is_empty());
+        assert_eq!(app.session.transcript.as_ptr(), ptr);
+    });
+}
+
+#[gpui::test]
 fn validated_hits_skip_redraw_and_recover_after_outage(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

@@ -141,11 +141,7 @@ pub fn account_label(provider: Option<&str>, api_method: Option<&str>) -> String
 pub fn routed_account_label(masked_email: Option<&str>) -> String {
     masked_email
         .map(str::trim)
-        .filter(|email| {
-            let Some((local, domain)) = email.split_once('@') else { return false };
-            local.contains('*') && !domain.is_empty() && !domain.contains('@')
-                && !email.chars().any(char::is_whitespace)
-        })
+        .and_then(jcode_mobile_core::account_usage::masked_email)
         .unwrap_or("Account")
         .to_string()
 }
@@ -170,7 +166,7 @@ mod tests {
         assert_eq!(routed_account_label(Some(" a*@example.com ")), "a*@example.com");
         assert_eq!(routed_account_label(Some("é***界@example.com")), "é***界@example.com");
         for unavailable in [None, Some(""), Some("otter"), Some("jer@example.com"),
-            Some("j***1@"), Some("j***1@bad@domain"), Some("j***1@bad domain")] {
+            Some("j***1@"), Some("j***1@bad@domain"), Some("j***1@bad domain"), Some("unmasked*@example.com"), Some("j*@x/path")] {
             assert_eq!(routed_account_label(unavailable), "Account");
         }
     }

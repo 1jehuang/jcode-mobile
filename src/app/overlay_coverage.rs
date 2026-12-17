@@ -98,7 +98,7 @@ fn settle_keyboard(view: &Entity<MobileApp>, cx: &mut VisualTestContext) {
 fn transcript_menu_has_selection_fork_and_fresh_session_actions(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     open_menu(&view, cx, 3);
-    for selector in ["msg-select", "msg-fork", "msg-new-repo", "msg-new-home"] {
+    for selector in ["msg-select", "msg-fork", "msg-map", "msg-new-repo", "msg-new-home"] {
         assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
     }
     for selector in ["msg-copy", "msg-retry", "msg-share"] {
@@ -107,6 +107,39 @@ fn transcript_menu_has_selection_fork_and_fresh_session_actions(cx: &mut TestApp
     view.read_with(cx, |app, _| {
         assert_eq!(app.entry_text(3).as_deref(), Some(ANSWER));
         assert_eq!(app.entry_text(999), None);
+    });
+}
+
+#[gpui::test]
+fn both_hold_menus_open_workspace_map_without_switching_or_losing_a_draft(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |app, _| app.account = Some(fixture_account()));
+    open_menu(&view, cx, 3);
+    tap(cx, "msg-map");
+    view.update(cx, |app, cx| {
+        assert!(app.map.open() && app.feel.menu.is_none());
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.map = Default::default();
+        app.new_tab(cx);
+        app.tab_menu = Some(0);
+        cx.notify();
+    });
+    draw(cx);
+    tap(cx, "tm-map");
+    view.update(cx, |app, cx| {
+        assert!(app.tab_menu.is_none() && app.map.open());
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.tab_order, [0, 1]);
+        app.map.show_for_test();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("session-map").is_some());
+    tap(cx, "map-card-0");
+    view.read_with(cx, |app, cx| {
+        assert!(!app.map.open());
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
     });
 }
 

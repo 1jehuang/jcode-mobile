@@ -26,6 +26,8 @@ pub(super) struct State {
     startup_list_pending: bool,
     pub(super) layout: super::niri_layout::State,
     refresh_epoch: u64,
+    last_request: Option<std::time::Instant>,
+    inventory_timer: bool,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
     pub(super) sessions: Vec<SyncedSession>,
     pub(super) accounts_expanded: bool,
@@ -642,6 +644,33 @@ impl MobileApp {
         self.request_synced_refresh(false, cx);
     }
 
+    // A live report expires after 45s. The old once-per-launch flag meant a
+    // new chat could have no quota data even with a computer still online.
+    // Schedule at most one wakeup. Only a still-visible surface renews it.
+    pub(super) fn keep_visible_inventory_fresh(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) || self.offline || self.account.is_none() || self.synced.inventory_timer {
+            return;
+        }
+        let period = std::time::Duration::from_secs(30);
+        let remaining = self.synced.last_request.map_or(std::time::Duration::ZERO, |at| period.saturating_sub(at.elapsed()));
+        if remaining.is_zero() {
+            self.refresh_connected_limits();
+            self.refresh_synced_sessions(cx);
+        }
+        let delay = if remaining.is_zero() { period } else { remaining };
+        let generation = self.auth_generation;
+        self.synced.inventory_timer = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.auth_generation == generation {
+                    this.synced.inventory_timer = false;
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
     pub(super) fn refresh_foreground_layout(&mut self, cx: &mut Context<Self>) {
         // A request which started before suspension may describe a completely
         // different desktop. Its callbacks must not undo a fresher result.
@@ -656,6 +685,7 @@ impl MobileApp {
             return;
         };
         self.synced.loading = true;
+        self.synced.last_request = Some(std::time::Instant::now());
         self.synced.error = None;
         self.synced.refresh_epoch += 1;
         let epoch = self.synced.refresh_epoch;
@@ -824,13 +854,15 @@ impl MobileApp {
         // Keep the initial non-niri behavior, but discover newly positioned
         // clients on each fresh list. Closed IDs are suppressed by seed_startup_tab.
         let first = std::mem::take(&mut self.synced.startup_list_pending);
-        for session in sessions.iter().filter(|s| s.live_layout().is_some()) {
+        // Empty live reports may still carry computer-wide account limits.
+        // Keep the inventory for those, but never create tabs for them.
+        for session in sessions.iter().filter(|s| s.has_history() && s.live_layout().is_some()) {
             self.seed_startup_local(session, cx);
         }
         if first {
             for session in sessions
                 .iter()
-                .filter(|s| s.can_message() && s.live_layout().is_none())
+                .filter(|s| s.has_history() && s.can_message() && s.live_layout().is_none())
             {
                 self.seed_startup_local(session, cx);
             }

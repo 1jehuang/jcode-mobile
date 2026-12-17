@@ -335,10 +335,14 @@ impl MobileApp {
             || state.session_title != title
             || state.is_processing != tail.session.busy
             || state.error_banner != banner
+            || chat.session.context != tail.session.context
+            || chat.session.model != tail.session.model
+            || state.working_dir != tail.session.cwd
             || chat.session.host != tail.session.host
             || chat.session.live != live;
         state.phase = phase;
         state.session_title = title;
+        state.working_dir.clone_from(&tail.session.cwd);
         state.is_processing = tail.session.busy;
         state.error_banner = banner;
         chat.session = tail.session;

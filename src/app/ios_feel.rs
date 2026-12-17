@@ -1225,7 +1225,7 @@ impl MobileApp {
         let a = self.feel.menu_anim.clamp(0., 1.);
         let screen = self.feel.g.screen;
         let mw = f(crate::system::fs(268.)).max(268.).min((f(screen.size.width) - 24.).max(1.));
-        let mh = 4. * 44. + 10.;
+        let mh = 5. * 44. + 10.;
         let sx = f(m.at.x - screen.origin.x);
         let sy = f(m.at.y - screen.origin.y);
         let left = (sx - mw / 2.).clamp(12., (f(screen.size.width) - mw - 12.).max(12.));
@@ -1322,6 +1322,21 @@ impl MobileApp {
                                 this.close_menu(cx)
                             }))
                         }),
+                    )
+                    .child(
+                        row("msg-map", "Show map", "⊞", !m.closing).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                if this.active_tab == source_tab && this.feel.menu.as_ref().is_some_and(|menu| {
+                                    menu.tab == source_tab && menu.entry == entry && !menu.closing
+                                }) {
+                                    this.feel.menu = None;
+                                    this.feel.menu_anim = 0.;
+                                    window.blur(cx);
+                                    window.dismiss_virtual_keyboard();
+                                    this.show_session_map(cx);
+                                }
+                            }),
+                        ),
                     )
                     .children([
                         ("msg-new-repo", SessionShortcut::Repo, "+"),

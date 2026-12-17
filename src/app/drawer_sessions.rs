@@ -3,6 +3,7 @@
 //! a parked history preview must not turn an old conversation into a live one.
 
 use super::{created_ms, now_ms, session_title, time_ago};
+use crate::app::session_facts::{Ink, Location, Runtime, clean};
 use crate::app::{MobileApp, Screen, Workspace, a11y::A11yExt as _, label};
 use crate::theme::Theme;
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px, relative};
@@ -30,24 +31,10 @@ struct Row<'a> {
 }
 
 struct Details<'a> {
-    repo: &'a str,
+    repo: String,
     machine: &'a str,
-    runtime: &'static str,
+    runtime: Option<Runtime>,
     edits: Option<(u64, u64)>,
-}
-
-fn clean(s: Option<&str>) -> Option<&str> {
-    s.map(str::trim)
-        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-}
-
-fn repo(path: Option<&str>) -> &str {
-    match clean(path).map(|p| p.trim_end_matches(['/', '\\'])) {
-        None => "No folder",
-        Some("") => "/",
-        Some("/home/ec2-user") => "~",
-        Some(path) => path.rsplit(['/', '\\']).next().unwrap_or(path),
-    }
 }
 
 fn timestamp(ms: Option<i64>) -> Option<u64> {
@@ -75,7 +62,11 @@ impl<'a> Source<'a> {
 
     fn matches(self, query: &str) -> bool {
         let contains = |s: &str| s.to_lowercase().contains(query);
-        if query.is_empty() || self.session_id().is_some_and(contains) || contains(&self.title()) {
+        if query.is_empty()
+            || self.session_id().is_some_and(contains)
+            || contains(&self.title())
+            || (query.starts_with('/') && contains(&self.details().repo))
+        {
             return true;
         }
         match self {
@@ -100,41 +91,30 @@ impl<'a> Source<'a> {
     }
 
     fn details(self) -> Details<'a> {
-        let (dir, workspace, edits) = match self {
-            Self::Computer(s) => {
-                // The host that reported this session may not execute its tools.
-                // Only a current heartbeat vouches for the runtime and executor.
-                let context = s.context.as_ref().filter(|_| s.can_message());
-                return Details {
-                    repo: repo(clean(context.and_then(|c| c.repo.as_deref())).or(s.cwd.as_deref())),
-                    machine: clean(context.and_then(|c| c.execution_machine.as_deref()))
-                        .or_else(|| clean(s.host.as_deref()))
-                        .unwrap_or("Computer"),
-                    runtime: match context.and_then(|c| c.runtime.as_deref()) {
-                        Some("serverless") => "Serverless",
-                        Some("local") => "Local",
-                        _ if !s.live => "Offline",
-                        _ => "Unknown",
-                    },
-                    edits: s.edit_stats.map(|e| (e.added, e.removed)),
-                };
-            }
-            Self::Cloud(s) => (
-                s.working_dir.as_deref(),
-                Workspace::for_session(&s.session_id),
+        let (location, edits) = match self {
+            Self::Computer(s) => (
+                Location::computer(s),
                 s.edit_stats.map(|e| (e.added, e.removed)),
             ),
-            Self::Tab(_, s) => (s.working_dir.as_deref(), s.cloud_workspace(), None),
+            Self::Cloud(s) => (
+                Location::cloud(
+                    Workspace::for_session(&s.session_id),
+                    s.working_dir.as_deref(),
+                ),
+                s.edit_stats.map(|e| (e.added, e.removed)),
+            ),
+            Self::Tab(_, s) => (
+                Location::cloud(
+                    s.cloud_workspace(),
+                    s.repo_root.as_deref().or(s.working_dir.as_deref()),
+                ),
+                None,
+            ),
         };
         Details {
-            repo: repo(dir),
-            machine: match workspace {
-                Workspace::Execution => "Sandbox",
-                Workspace::Persistent => "Cloud VM",
-                Workspace::Discover => "Cloud",
-            },
-            // Both mobile cloud execution environments require serverless inference.
-            runtime: "Serverless",
+            repo: location.repo.unwrap_or_else(|| "No folder".into()),
+            machine: location.machine,
+            runtime: location.runtime,
             edits,
         }
     }
@@ -201,7 +181,26 @@ impl Row<'_> {
 }
 
 impl MobileApp {
-    fn drawer_rows(&self, query: &str) -> Vec<Row<'_>> {
+    // An unsent draft stays in its open tab and is never written to history.
+    // Preserve a way back to it even before an attach returns an ID.
+    fn tab_has_work(&self, id: u64, state: &SessionState, cx: &gpui::App) -> bool {
+        if state.is_processing || !state.transcript.is_empty() || !state.images.is_empty() {
+            return true;
+        }
+        if id == self.active_tab {
+            !self.composer.read(cx).text().trim().is_empty()
+                || !self.attach.pending.is_empty()
+                || self.auto_send.is_some()
+        } else {
+            self.parked.iter().find(|p| p.id == id).is_some_and(|p| {
+                !p.preview_composer.read(cx).text().trim().is_empty()
+                    || !p.attachments.is_empty()
+                    || p.auto_send.is_some()
+            })
+        }
+    }
+
+    fn drawer_rows(&self, query: &str, cx: &gpui::App) -> Vec<Row<'_>> {
         let tabs = self
             .tab_order
             .iter()
@@ -231,11 +230,15 @@ impl MobileApp {
             .flat_map(|s| &s.session_list)
             .map(Source::Cloud);
         let unlisted = tabs
-            .filter(|(_, s)| s.session_id.is_some() || self.tab_order.len() > 1)
+            .filter(|(id, s)| self.tab_has_work(*id, s, cx))
             .map(|(id, s)| Source::Tab(id, s));
         for source in computers.chain(computer_tabs).chain(cloud).chain(unlisted) {
             let id = source.session_id();
-            if id.is_some_and(|id| id.trim().is_empty() || !seen.insert(id))
+            // Skip blanks before deduplication: a stale zero-count placeholder
+            // must not hide a real tab or a populated catalog from another source.
+            if matches!(source, Source::Computer(s) if !s.has_history())
+                || matches!(source, Source::Cloud(s) if !jcode_mobile_core::startup_sessions::has_history(s))
+                || id.is_some_and(|id| id.trim().is_empty() || !seen.insert(id))
                 || matches!(source, Source::Cloud(s) if s.archived || s.parent_session_id.is_some())
                 || !source.matches(query)
             {
@@ -288,7 +291,7 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let query = self.drawer_search.read(cx).text().trim().to_lowercase();
-        let rows = self.drawer_rows(&query);
+        let rows = self.drawer_rows(&query, cx);
         // Never hide live work behind older history. Filter the full catalog,
         // not just the pages that happened to be visible before a search.
         let limit = if query.is_empty() {
@@ -378,6 +381,7 @@ impl MobileApp {
         let selected = tab == Some(self.active_tab);
         let title = row.source.title().replace(['\n', '\r'], " ");
         let details = row.source.details();
+        let ink = Ink::new(t, details.runtime);
         let when = row.presence(now);
         let line = || {
             div()
@@ -421,11 +425,23 @@ impl MobileApp {
             .gap(px(2.))
             .text_color(t.text_secondary)
             .text_size(crate::system::fs(11.))
-            .child(field(div().child(details.repo.to_owned())))
+            .child(field(
+                div().text_color(ink.repo).child(details.repo.clone()),
+            ))
             .child("·")
-            .child(field(div().child(details.machine.to_owned())).flex_shrink(0.5))
-            .child("·")
-            .child(field(div().child(details.runtime)).flex_shrink(0.3))
+            .child(
+                field(
+                    div()
+                        .text_color(ink.machine)
+                        .child(details.machine.to_owned()),
+                )
+                .flex_shrink(0.5),
+            )
+            .when_some(details.runtime, |d, runtime| {
+                d.child("·").child(
+                    field(div().text_color(ink.runtime).child(runtime.label())).flex_shrink(0.3),
+                )
+            })
             .when_some(details.edits, |d, (added, removed)| {
                 d.child(
                     div()
@@ -452,10 +468,11 @@ impl MobileApp {
                 .flex_none(),
             )
             .children(row.todo_dots());
-        let mut description = format!(
-            "{title}, {}, {}, {}, {when}",
-            details.repo, details.machine, details.runtime
-        );
+        let mut description = format!("{title}, {}, {}", details.repo, details.machine);
+        if let Some(runtime) = details.runtime {
+            description.push_str(&format!(", {}", runtime.label()));
+        }
+        description.push_str(&format!(", {when}"));
         if row.working {
             description.push_str(", working");
         }
@@ -526,6 +543,7 @@ impl MobileApp {
 
 #[cfg(test)]
 mod tests {
+    use super::Runtime;
     use crate::app::navigation_coverage::mount;
     use serde_json::json;
 
@@ -545,20 +563,20 @@ mod tests {
             app.session.session_list = serde_json::from_value(json!([
                 {"session_id":"session_exec-middle", "status":"idle", "working_dir":"/z", "updated_at_ms":120000}
             ])).unwrap();
-            let rows = app.drawer_rows("");
+            let rows = app.drawer_rows("", cx);
             assert_eq!(rows.iter().map(|row| row.source.session_id().unwrap()).collect::<Vec<_>>(),
                 ["new", "session_exec-middle", "old"]);
             assert_eq!(rows[1].source.details().machine, "Sandbox");
             assert_eq!(rows[2].presence(240000), "3m ago");
-            assert_eq!(app.drawer_rows("pinned").len(), 1);
-            assert_eq!(app.drawer_rows("/a").len(), 2);
+            assert_eq!(app.drawer_rows("pinned", cx).len(), 1);
+            assert_eq!(app.drawer_rows("/a", cx).len(), 2);
         });
     }
 
     #[gpui::test]
     fn drawer_separates_executor_runtime_and_presence(cx: &mut gpui::TestAppContext) {
         let (view, cx) = mount(cx);
-        view.update(cx, |app, _| {
+        view.update(cx, |app, cx| {
             app.synced.sessions = serde_json::from_value(json!([
                 {"session_id":"work", "source":"local", "host":"laptop", "cwd":"/src/subdir", "live":true, "busy":true,
                  "context":{"execution_machine":"buildbox", "runtime":"serverless", "repo":"widgets"},
@@ -568,14 +586,46 @@ mod tests {
             app.session.session_list = serde_json::from_value(json!([
                 {"session_id":"work", "status":"idle"}
             ])).unwrap();
-            let rows = app.drawer_rows("");
+            let rows = app.drawer_rows("", cx);
             assert_eq!(rows.len(), 2);
             let details = rows[0].source.details();
-            assert_eq!((details.repo, details.machine, details.runtime), ("widgets", "buildbox", "Serverless"));
+            assert_eq!((details.repo.as_str(), details.machine, details.runtime), ("/widgets", "buildbox", Some(Runtime::Serverless)));
             assert_eq!(details.edits, Some((42, 7)));
             assert!(rows[0].working && rows[0].presence(61000) == "Live");
             assert!(!rows[1].working && rows[1].presence(61000) == "1m ago");
-            assert_eq!(app.drawer_rows("buildbox").len(), 1);
+            assert_eq!(app.drawer_rows("buildbox", cx).len(), 1);
+            assert_eq!(app.drawer_rows("/widgets", cx).len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn drawer_omits_empty_sessions_without_losing_real_drafts_or_older_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.synced.sessions = serde_json::from_value(json!([
+                {"session_id":"empty","source":"local","title":"Empty","message_count":0,"transcript_bytes":1800,"live":true},
+                {"session_id":"history","source":"local","message_count":0},
+                {"session_id":"picture","source":"local","message_count":1,"live":true},
+                {"session_id":"legacy","source":"local"}
+            ])).unwrap();
+            app.session.session_list = serde_json::from_value(json!([
+                {"session_id":"blank","status":"attached"},
+                {"session_id":"history","status":"idle","transcript_bytes":123}
+            ])).unwrap();
+            app.session.session_id = Some("blank".into());
+            app.new_tab(cx);
+            assert_eq!(app.drawer_rows("", cx).len(), 3);
+            assert!(app.drawer_rows("empty", cx).is_empty());
+            assert_eq!(app.drawer_rows("history", cx).len(),1);
+            assert!(app.drawer_rows("picture", cx)[0].source.details().runtime.is_none());
+            app.composer.update(cx, |text,cx|text.set_text("Draft", cx));
+            assert_eq!(app.drawer_rows("", cx).len(), 4);
+            app.focus_tab(0,cx);
+            assert_eq!(app.drawer_rows("", cx).len(), 4);
+            app.close_tab(1,cx);
+            assert_eq!(app.drawer_rows("", cx).len(), 3);
         });
     }
 }

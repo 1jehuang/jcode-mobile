@@ -973,6 +973,8 @@ impl SessionState {
                 self.account_usage = crate::account_usage::parse(&data);
                 self.account_usage_received = Some(std::time::Instant::now());
             }
+            RuntimeInfo { session_id, .. } | ModelInfo { session_id, .. }
+                if self.session_id.as_ref().is_some_and(|id| id != &session_id) => {}
             RuntimeInfo { provider, model, reasoning_effort, auth_method, account_label, account_masked_email, routes, .. } => {
                 if !routes.is_empty() {
                     self.routes = routes;
@@ -1330,6 +1332,13 @@ mod tests {
             let event = serde_json::from_value(value.clone()).unwrap();
             ev(&mut state, event);
             assert_eq!(state.account_masked_email.as_deref(), Some("j***1@example.com"));
+            state.session_id = Some("s".into());
+            let mut stale = value.clone();
+            stale["session_id"] = serde_json::json!("previous");
+            stale["model"] = serde_json::json!("wrong");
+            ev(&mut state, serde_json::from_value(stale).unwrap());
+            assert_eq!(state.account_masked_email.as_deref(), Some("j***1@example.com"));
+            assert_eq!(state.model_name.as_deref(), Some("m"));
             value["account_masked_email"] = serde_json::json!("w***k@example.com");
             ev(&mut state, serde_json::from_value(value.clone()).unwrap());
             assert_eq!(state.account_masked_email.as_deref(), Some("w***k@example.com"));

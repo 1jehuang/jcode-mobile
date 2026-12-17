@@ -100,7 +100,7 @@ impl MobileApp {
             .children(todos.pinned)
             .child(div().relative().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(body))
             .child(div().id("preview-composer").debug_selector(|| "preview-composer".into())
-                .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, true, t, window, cx)))
+                .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, Some(parked.id), t, window, cx)))
             // Paint an opaque hit-test layer last. The matching visuals are not
             // live controls until navigation commits, and never take IME focus.
             .child(div().absolute().inset_0().occlude()

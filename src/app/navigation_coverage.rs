@@ -283,6 +283,7 @@ fn directory_change_with_history_opens_tab_and_preserves_conversation(cx: &mut T
 fn drawer_new_switch_close_refresh_and_account_hit_test(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
+        app.composer.update(cx, |input, cx| input.set_text("First draft", cx));
         app.device = Some((1024., 844.));
         cx.notify();
     });
@@ -292,6 +293,7 @@ fn drawer_new_switch_close_refresh_and_account_hit_test(cx: &mut TestAppContext)
     view.read_with(cx, |app, _| assert!(app.connection.is_none()));
     tap(cx, "drawer-new-thread");
     view.update(cx, |app, cx| {
+        app.composer.update(cx, |input, cx| input.set_text("Second draft", cx));
         assert_eq!(app.tab_order.len(), 2);
         assert!(!app.drawer_open);
         app.drawer_t = 0.;
