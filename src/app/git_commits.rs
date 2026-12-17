@@ -254,23 +254,44 @@ impl MobileApp {
         // pushed' on a repository that may not even have an upstream.
         let marked = commits.iter().filter(|c| c.session).count();
         if marked != 0 || git.ahead != 0 {
+            // Keep the dot with its label. When Dynamic Type makes both
+            // counts too wide, wrap a whole label instead of clipping both.
+            let session = format!("{marked} this session");
+            let upstream = format!("↑{} unpushed", git.ahead);
+            let chars = session.len() + upstream.chars().count();
+            let compact = git.ahead > 0 && f32::from(mono_width(chars, 10.5)) + 36. > available;
             section = section.child(
                 git_row()
                     .mt(px(5.))
-                    .h(px(row_height()))
+                    .min_h(px(row_height()))
                     .flex_none()
+                    .flex_wrap()
+                    .justify_between()
                     .when(marked != 0, |d| {
-                        d.child(dot()).child(
-                            label(format!("{marked} this session"), local_color(), 10.5)
-                                .min_w_0()
-                                .truncate(),
+                        let text = if compact {
+                            format!("Session {marked}")
+                        } else {
+                            session
+                        };
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .max_w_full()
+                                .child(dot())
+                                .child(
+                                    label(text, local_color(), 10.5)
+                                        .min_w_0()
+                                        .truncate()
+                                        .debug_selector(|| "git-session-count".into()),
+                                ),
                         )
                     })
-                    .child(div().flex_1())
                     .when(git.ahead > 0, |d| {
                         d.child(
-                            label(format!("↑{} unpushed", git.ahead), t.text_muted, 10.5)
-                                .min_w_0()
+                            label(upstream, t.text_muted, 10.5)
+                                .max_w_full()
                                 .truncate()
                                 .debug_selector(|| "git-unpushed".into()),
                         )

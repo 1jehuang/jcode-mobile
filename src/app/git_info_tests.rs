@@ -207,6 +207,21 @@ fn git_session_dots_follow_creation_receipts_not_log_output_or_push_state(cx: &m
             assert!(age.left() >= subject.right() && age.right() <= row.right());
         }
     }
+    // On the narrow screen, both provenance and upstream status must
+    // remain legible even though they no longer fit their full-size layout.
+    let _settings = crate::system::settings_fixture(1.6, false, false);
+    view.update(cx, |app, cx| {
+        app.git_info.snapshot.as_mut().unwrap().ahead = 2;
+        cx.notify();
+    });
+    draw(cx);
+    let session = cx.debug_bounds("git-session-count").unwrap();
+    let upstream = cx.debug_bounds("git-unpushed").unwrap();
+    let panel = cx.debug_bounds("git-commits").unwrap();
+    assert!(session.size.width >= mono_width(9, 10.5) - px(2.));
+    assert!(upstream.size.width >= mono_width(11, 10.5) - px(2.));
+    assert!(session.right() <= upstream.left() || session.bottom() <= upstream.top());
+    assert!(session.left() >= panel.left() && upstream.right() <= panel.right());
 }
 
 #[test]
