@@ -13,8 +13,10 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 ## What's here
 
 - Chat transcripts with Markdown rendering and tool-call summaries.
+- Open **☰** for a single list sorted by recent activity, with live conversations first. Search by title, computer, or `/repo`. A blank tab doesn't create a history entry. An open tab with an unsent draft stays reachable.
 - Completed plans appear under the final reply. Tap the summary to see individual tasks. Filled dots mean completed tasks, hollow dots mean canceled ones.
 - **Accounts & limits** appears above suggestions in an empty chat. From a conversation, open **☰ → Accounts & limits**. Bars show usage, percentages show what remains, and the clock shows time until reset.
+- Pinch a photo in chat or tap **2×** to zoom, then drag to pan. **Fit** restores the original view. Tap **Add** on a sent photo or **Add to draft** on a generated image to reuse it without sending a message.
 - Photos and videos from **+ → Photos & Videos**. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
@@ -27,7 +29,13 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 
 Some capabilities require a configured account, a compatible Jcode server, or platform-specific provisioning. See the focused guides below for setup details and limitations.
 
-Startup uses the signed-in account's live catalogs, not cached sidebar entries. When a linked computer reports niri positions, the phone opens its focused session (then an active session, then the first positioned session) without connecting to Cloud. The tab strip shows workspace and display numbers. Pinch out to see each computer's workspaces, columns and stacked windows. Returning to the app refreshes the layout without taking over a tab you've selected or a draft you're editing.
+### Moving between sessions
+
+Tabs show a single line of text. Hold a tab or chat message and choose **Show map**, or pinch or spread two fingers in the chat away from a photo. The map shows open tabs by computer, display and workspace when that information is available. Use the arrows to preview a session without switching. Tap its card or the title in the toolbar to open it. **Done** returns to the original chat.
+
+The labels below the editor distinguish the `/repo`, the machine running tools, the inference runtime, the model and the provider account. A linked computer that doesn't report its runtime won't get a guessed label. An offline warning tells you when sending would move the conversation to Cloud.
+
+Startup uses the signed-in account's live catalogs, not cached sidebar entries. When a linked computer reports niri positions, the phone opens its focused session (then an active session, then the first positioned session) without connecting to Cloud. Returning to the app refreshes the layout without taking over a tab you've selected or a draft you're editing.
 
 Select **Cloud** to load cloud chats on demand. Without a live layout, startup resumes the newest eligible cloud chat or opens a fresh chat if there isn't one. Local computers must have mobile sync enabled and be reporting live presence. To include live sessions older than the sync service's normal 500-row history window, the `subscription-api` Worker must support `include_live=1` (backend commit `daa63e1`). Older Workers still return the normal list.
 
