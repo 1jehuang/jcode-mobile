@@ -319,3 +319,7 @@ impl MobileApp {
         changed
     }
 }
+
+#[cfg(test)]
+#[path = "synced_history_tests.rs"]
+mod tests;

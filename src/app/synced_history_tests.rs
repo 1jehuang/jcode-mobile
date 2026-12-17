@@ -1,0 +1,257 @@
+use super::*;
+use crate::app::navigation_coverage::{draw, mount, tap};
+use gpui::{TestAppContext, VisualTestContext, point};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+fn live() -> SyncedSession {
+    serde_json::from_value(json!({"session_id":"paged", "source":"local", "live":true})).unwrap()
+}
+
+fn rows(range: std::ops::Range<u64>) -> Value {
+    Value::Array(range.map(|i| json!({
+        "seq":i, "role":"assistant", "text":format!("Message {i}: {}", "An answer with variable wrapping. ".repeat(2 + i as usize % 7))
+    })).collect())
+}
+
+fn page(first: u64, end: u64) -> Value {
+    json!({"session":{"session_id":"paged", "source":"local", "live":true, "message_count":22818},
+        "messages":rows(first..end), "revision":"a".repeat(64), "more":false, "older":first>0,"unchanged":false})
+}
+
+fn tail(first: u64, end: u64) -> Tail {
+    TranscriptWindow {
+        session: live(),
+        messages: Some(serde_json::from_value(rows(first..end)).unwrap()),
+        older: first > 0,
+        revision: Some("a".repeat(64)),
+    }
+    .into()
+}
+
+fn requests(
+    replies: Vec<(String, Value)>,
+) -> (String, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let base = format!("http://{}/v1", server.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    let thread = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        for (query, reply) in replies {
+            let mut stream = loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "missing fixture request for {query}"
+                );
+                match server.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(1))
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+            assert_eq!(
+                lines.next().unwrap(),
+                format!("GET /v1/mobile/sessions/paged?{query} HTTP/1.1")
+            );
+            let headers: Vec<_> = lines.take_while(|s| !s.is_empty()).collect();
+            assert!(
+                headers
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("Authorization: Bearer navigation-fixture"))
+            );
+            seen.fetch_add(1, Ordering::SeqCst);
+            let status = if reply.get("error").is_some() {
+                503
+            } else {
+                200
+            };
+            let body = reply.to_string();
+            write!(stream,"HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    (base, count, thread)
+}
+
+fn pump(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.dispatcher.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "expected network completion");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+const TAIL: &str = "after_seq=-1&tail=1";
+
+#[gpui::test]
+fn earlier_history_tap_retries_preserves_position_and_jumps_to_new_tail(cx: &mut TestAppContext) {
+    let older = format!("{TAIL}&before_seq=25");
+    let (base, seen, server) = requests(vec![
+        (older.clone(), json!({"error":{"message":"test outage"}})),
+        (older, page(0, 25)),
+    ]);
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        app.open_local_chat(live(), Some("keep draft".into()), cx);
+        app.offline = false;
+        let tab = app.active_tab;
+        app.apply_local_tail(tab, Ok(tail(25, 89)), None);
+        cx.notify();
+        tab
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("entry-88").is_some());
+    view.update(cx, |app, cx| {
+        app.follow = false;
+        app.stream_motion.release(&app.transcript_scroll);
+        app.transcript_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    });
+    draw(cx);
+    let anchor = cx.debug_bounds("entry-25").unwrap();
+    assert_eq!(
+        cx.debug_bounds("earlier-history").unwrap().size.height,
+        px(44.)
+    );
+    tap(cx, "earlier-history");
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.synced.chats[&tab].history.retry)
+    });
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.session.phase, ConnectionPhase::Connected);
+        assert_eq!(app.session.transcript.len(), 64);
+        assert!(app.session.error_banner.is_none());
+    });
+    tap(cx, "earlier-history");
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.transcript.len() == 89)
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("entry-25"), Some(anchor));
+    assert!(cx.debug_bounds("earlier-history").is_none());
+    view.update(cx, |app, cx| {
+        assert!(!app.follow);
+        assert_eq!(app.session.transcript[0].id, 0);
+        app.apply_local_tail(tab, Ok(tail(125, 189)), None);
+        assert!(app.local_tail_waiting());
+        assert_eq!(app.session.transcript[0].id, 0);
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("entry-25"), Some(anchor));
+    tap(cx, "jump");
+    draw(cx);
+    view.read_with(cx, |app, cx| {
+        assert!(app.follow && !app.local_tail_waiting());
+        assert_eq!(app.composer.read(cx).text(), "keep draft");
+        assert_eq!(app.session.transcript.len(), 64);
+        assert_eq!(app.session.transcript.last().unwrap().id, 188);
+        assert_eq!(
+            -app.transcript_scroll.offset().y,
+            app.transcript_scroll.max_offset().y
+        );
+    });
+    server.join().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+}
+
+#[gpui::test]
+fn one_window_to_first_draw_parked_idle_stops_and_focus_revalidates(cx: &mut TestAppContext) {
+    let (base, seen, server) = requests(vec![
+        (TAIL.into(), page(22754, 22818)),
+        (
+            format!("{TAIL}&if_window={}", "a".repeat(64)),
+            json!({
+                "session":{"session_id":"paged","source":"local","live":true,"busy":true},
+                "revision":"a".repeat(64),"older":true,"unchanged":true,"more":false,"messages":[]
+            }),
+        ),
+    ]);
+    cx.executor().allow_parking();
+    let (view, cx) = mount(cx);
+    let started = Instant::now();
+    let (origin, tab) = view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        let origin = app.active_tab;
+        app.offline = false;
+        app.open_local_chat(live(), None, cx);
+        assert!(app.opening_local_history());
+        (origin, app.active_tab)
+    });
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.transcript.len() == 64)
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("entry-22817").is_some());
+    eprintln!(
+        "computer history fixture: one GET, 64 of 22818 rows, GPUI through draw {:?}",
+        started.elapsed()
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    let buffer = view.update(cx, |app, cx| {
+        let h = &app.synced.chats[&tab].history;
+        assert!(h.opened.is_none() && h.render_started.is_none());
+        let ptr = app.session.transcript.as_ptr();
+        app.focus_tab(origin, cx);
+        ptr
+    });
+    cx.executor().advance_clock(Duration::from_secs(8));
+    cx.dispatcher.run_until_parked();
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    view.update(cx, |app, cx| app.focus_tab(tab, cx));
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.is_processing)
+    });
+    view.update(cx, |app, _| {
+        assert_eq!(app.session.transcript.as_ptr(), buffer);
+        assert_eq!(app.session.transcript.len(), 64);
+        assert_eq!(app.synced.chats[&tab].poll_generation, 2);
+        app.auth_generation += 1;
+        app.offline = true;
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.dispatcher.run_until_parked();
+    server.join().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+}
+
+#[gpui::test]
+fn validated_hits_skip_redraw_and_recover_after_outage(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        assert!(app.apply_local_tail(tab, Ok(tail(40, 50)), None));
+        let ptr = app.session.transcript.as_ptr();
+        assert!(!app.apply_local_tail(tab, Ok(Tail::metadata(live())), None));
+        assert!(app.apply_local_tail(tab, Err("network".into()), None));
+        assert_eq!(app.session.phase, ConnectionPhase::Disconnected);
+        assert!(app.apply_local_tail(tab, Ok(Tail::metadata(live())), None));
+        assert_eq!(app.session.phase, ConnectionPhase::Connected);
+        assert!(app.session.error_banner.is_none());
+        assert_eq!(app.session.transcript.as_ptr(), ptr);
+        let mut wrong = tail(51, 60);
+        wrong.session.session_id = "other".into();
+        app.apply_local_tail(tab, Ok(wrong), None);
+        assert_eq!(app.session.transcript.as_ptr(), ptr);
+        assert_eq!(app.synced.chats[&tab].history.pages.first_seq(), Some(40));
+        app.apply_local_tail(tab, Ok(tail(0, 0)), None);
+        assert!(app.session.transcript.is_empty());
+    });
+}
