@@ -66,6 +66,9 @@ mod offline_tests;
 #[cfg(test)]
 mod open_latency_tests;
 mod panel_preview;
+mod pinned_prompt;
+#[cfg(test)]
+mod pinned_prompt_tests;
 #[cfg(test)]
 mod performance_tests;
 #[cfg(test)]
@@ -2696,7 +2699,7 @@ impl MobileApp {
         {
             self.rendered_transcript_rows = 0;
         }
-        for (e, layout) in entries.iter().zip(geometry) {
+        for (index, (e, layout)) in entries.iter().zip(geometry).enumerate() {
             if layout.skip {
                 rows.hide(layout.height.unwrap());
             } else {
@@ -2728,6 +2731,7 @@ impl MobileApp {
                     .into_any_element(),
                 );
             }
+            rows.note_prompt(index, e, layout.prompt, layout.height);
             if let Some(report) = todos.take_after(e.id) {
                 rows.push(report);
             }
@@ -2824,6 +2828,8 @@ impl MobileApp {
                 })
                 .into_any_element()
         } else {
+            let (column, prompt) =
+                pinned_prompt::transcript(rows, self.active_tab, &self.transcript_scroll, t, cx);
             div()
                 .relative()
                 .flex_1()
@@ -2866,15 +2872,7 @@ impl MobileApp {
                             },
                         ))
                         .child(stream_motion::stream_motion(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(14.))
-                                .px(px(14.))
-                                .py(px(12.))
-                                .children(rows.finish()),
+                            column,
                             self.transcript_scroll.clone(),
                             self.stream_motion.clone(),
                             self.follow,
@@ -2897,6 +2895,7 @@ impl MobileApp {
                             .inset_0()
                         }),
                 )
+                .children(prompt)
                 .when_some(transcript_scrollbar(viewport, max, off, t), |d, bar| {
                     d.child(bar)
                 })
@@ -3353,46 +3352,15 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match e.role {
-            // Desktop prompt: round number badge beside a USER_BG card.
-            Role::User => {
-                let bg = Theme::prompt_background(0);
-                let badge_w =
-                    crate::system::fs((prompt_n.to_string().len() as f32 * 7. + 8.).max(20.));
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(6.))
-                    .when(e.is_queued, |d| d.opacity(0.6))
-                    .child(
-                        div()
-                            .flex_none()
-                            .mt(px(4.))
-                            .w(badge_w)
-                            .h(crate::system::fs(20.))
-                            .rounded_full()
-                            .bg(bg)
-                            .text_center()
-                            .text_size(crate::system::fs(10.))
-                            .line_height(crate::system::fs(20.))
-                            .text_color(t.text_secondary)
-                            .child(prompt_n.to_string()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_shrink_1()
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(8.))
-                            .bg(bg)
-                            .text_size(crate::system::fs(13.5))
-                            .line_height(crate::system::fs(21.))
-                            .text_color(t.text_strong)
-                            .children(self.render_prompt_photos(images, t, cx))
-                            .child(e.text.clone()),
-                    )
-                    .into_any_element()
-            }
+            Role::User => pinned_prompt::card(
+                prompt_n,
+                e.text.clone(),
+                self.render_prompt_photos(images, t, cx),
+                None,
+                t,
+            )
+            .when(e.is_queued, |d| d.opacity(0.6))
+            .into_any_element(),
             Role::System => label(e.text.clone(), t.text_muted, 12.).into_any_element(),
             Role::Assistant => {
                 let mut col = div()

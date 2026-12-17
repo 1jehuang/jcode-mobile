@@ -1,0 +1,165 @@
+//! Hit-tested prompt navigation against the measured, windowed chat transcript.
+use super::navigation_coverage::{draw, mount, tap};
+use super::*;
+use gpui::{
+    Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point,
+};
+
+fn entry(id: u64, role: Role, text: impl Into<String>) -> TranscriptEntry {
+    TranscriptEntry {
+        id,
+        role,
+        text: text.into(),
+        reasoning: String::new(),
+        tool_calls: vec![],
+        is_streaming: false,
+        is_queued: false,
+    }
+}
+
+fn long_answer(id: u64) -> TranscriptEntry {
+    entry(id, Role::Assistant, "A measured paragraph.\n\n".repeat(110))
+}
+
+fn draw_measured(view: &Entity<MobileApp>, cx: &mut VisualTestContext) {
+    draw(cx);
+    // The first layout measures unknown rows. The next can replace them with spacers.
+    view.update(cx, |_, cx| cx.notify());
+    draw(cx);
+}
+
+#[gpui::test]
+fn pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.transcript = vec![
+            entry(1, Role::User, "Review this change"),
+            entry(2, Role::Assistant, "It changes rendering."),
+            entry(3, Role::User, "Explain the layout details"),
+            long_answer(4),
+        ];
+        app.composer
+            .update(cx, |input, cx| input.set_text("Keep my draft", cx));
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    view.read_with(cx, |app, _| assert_eq!(app.rendered_transcript_rows, 1));
+    assert!(cx.debug_bounds("entry-3").is_none(), "expected a spacer");
+    tap(cx, "pinned-prompt-3-2");
+    draw(cx);
+    let inline = cx.debug_bounds("entry-3").unwrap();
+    assert!(cx.debug_bounds("pinned-prompt-3-2").is_none());
+    view.read_with(cx, |app, cx| {
+        assert!(!app.follow);
+        assert_eq!(app.composer.read(cx).text(), "Keep my draft");
+        let top = app.transcript_scroll.bounds().top();
+        assert!((inline.top() - top - px(12.)).abs() <= px(1.));
+    });
+    tap(cx, "jump");
+    draw(cx);
+    assert!(cx.debug_bounds("pinned-prompt-3-2").is_some());
+    assert!(cx.debug_bounds("jump").is_none());
+    view.read_with(cx, |app, _| {
+        assert!(app.follow);
+        let scroll = &app.transcript_scroll;
+        assert_eq!(-scroll.offset().y, scroll.max_offset().y);
+    });
+}
+
+#[gpui::test]
+fn pinned_prompt_tracks_scroll_and_latest_turn(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.transcript = vec![entry(1, Role::User, "First question"), long_answer(2)];
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_some());
+    view.update(cx, |app, cx| {
+        app.session
+            .transcript
+            .push(entry(3, Role::User, "Second question"));
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
+    let latest = cx.debug_bounds("entry-3").unwrap();
+    assert!(latest.top() > viewport.top() && latest.bottom() <= viewport.bottom());
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+    assert!(cx.debug_bounds("pinned-prompt-3-2").is_none());
+    view.update(cx, |app, cx| {
+        app.session.transcript.push(long_answer(4));
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    let pin = cx.debug_bounds("pinned-prompt-3-2").unwrap();
+
+    // A swipe originating on the card must still scroll the conversation.
+    let scroll = |cx: &mut VisualTestContext, delta| {
+        cx.simulate_event(ScrollWheelEvent {
+            position: pin.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), delta)),
+            touch_phase: TouchPhase::Moved,
+            modifiers: Modifiers::default(),
+        });
+        draw(cx);
+    };
+    scroll(cx, px(100_000.));
+    let first = cx.debug_bounds("entry-1").unwrap();
+    scroll(cx, viewport.top() - first.bottom() + px(8.));
+    let partial = cx.debug_bounds("entry-1").unwrap();
+    assert!(partial.top() < viewport.top() && partial.bottom() > viewport.top());
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+    scroll(cx, px(-16.));
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_some());
+    assert!(cx.debug_bounds("pinned-prompt-3-2").is_none());
+}
+
+#[gpui::test]
+fn pinned_prompt_ignores_queued_notices_and_auto_continuations(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        let mut queued = entry(5, Role::User, "Not sent yet");
+        queued.is_queued = true;
+        app.session.transcript = vec![
+            entry(1, Role::User, "Investigate the failing test"),
+            entry(2, Role::User, "DM from fox: ready"),
+            entry(3, Role::User, "[Scheduled task]\ncheck later"),
+            entry(
+                4,
+                Role::User,
+                jcode_mobile_core::jcode_sdk::todo::build_auto_poke_message(1),
+            ),
+            queued,
+            long_answer(6),
+        ];
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_some());
+}
+
+#[gpui::test]
+fn pinned_prompt_fits_narrow_phone_with_todos(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.seed_todo_demo(false);
+        app.session.transcript[0].text = "Explain the narrow phone layout. ".repeat(16);
+        app.session.transcript.push(long_answer(20));
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    let pin = cx.debug_bounds("pinned-prompt-1-1").unwrap();
+    let todos = cx.debug_bounds("pinned-todos").unwrap();
+    let composer = cx.debug_bounds("chat-composer").unwrap();
+    let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
+    assert!(pin.left() >= px(0.) && pin.right() <= px(320.));
+    assert_eq!(pin.top(), viewport.top());
+    assert!(todos.bottom() <= pin.top() && pin.size.height >= px(44.));
+    assert!(pin.bottom() < viewport.bottom() && viewport.bottom() <= composer.top());
+}

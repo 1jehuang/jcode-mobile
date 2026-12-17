@@ -49,7 +49,7 @@ impl MobileApp {
                 geometry.push(transcript_layout::Geometry { key, prompt: prompt_n, height, skip: false });
             }
             self.window_rows(&mut geometry, top, window.viewport_size().height, Some(parked));
-            for (entry, layout) in session.transcript.iter().zip(geometry) {
+            for (index, (entry, layout)) in session.transcript.iter().zip(geometry).enumerate() {
                 if layout.skip {
                     rows.hide(layout.height.unwrap());
                 } else {
@@ -59,6 +59,7 @@ impl MobileApp {
                         .child(self.render_entry(entry, layout.prompt, &parked.expanded_tools, None, session.images_for(entry.id), t, cx));
                     rows.push(transcript_layout::measured_row(row.into_any_element(), layout.key, self.transcript_heights.clone()).into_any_element());
                 }
+                rows.note_prompt(index, entry, layout.prompt, layout.height);
                 if let Some(report) = todos.take_after(entry.id) { rows.push(report); }
             }
             for notice in &session.notices {
@@ -85,11 +86,12 @@ impl MobileApp {
             let max = parked.scroll.max_offset().y;
             let offset = if parked.follow { max } else { -parked.scroll.offset().y };
             let show_jump = max - offset >= px(56.);
+            let (column, prompt) = pinned_prompt::transcript(rows, id, &scroll, t, cx);
             div().relative().flex_1().min_h_0()
                 .child(div().id("preview-transcript").debug_selector(|| "preview-transcript".into())
                     .size_full().overflow_y_scroll().track_scroll(&scroll)
-                    .child(div().w_full().min_w_0().flex().flex_col().gap(px(14.))
-                        .px(px(14.)).py(px(12.)).children(rows.finish())))
+                    .child(column))
+                .children(prompt)
                 .children(transcript_scrollbar(parked.scroll.bounds().size.height, max, offset, t))
                 .when(show_jump, |d| d.child(div().absolute().left(px(14.)).right(px(14.)).bottom(px(8.))
                     .flex().justify_center().child(Self::jump_pill(Self::jump_status_text_for(session), t))))
@@ -284,6 +286,25 @@ Third output line".into(),
         draw(cx);
         assert!(cx.debug_bounds("pinned-todos").is_some());
         assert!(cx.debug_bounds("preview-pinned-todos").is_none(), "active board leaked to neighbor");
+    }
+
+    #[gpui::test]
+    fn pinned_prompt_stays_with_its_parked_chat(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        prepare_destination(&view, cx);
+        view.update(cx, |app, cx| {
+            app.session.transcript[0].role = Role::User;
+            app.session.transcript[0].text = "Previous tab".into();
+            cx.notify();
+        });
+        draw(cx);
+        let before = cx.debug_bounds("pinned-prompt-0-1").unwrap();
+        park_and_preview(&view, cx);
+        let preview = cx.debug_bounds("preview-pinned-prompt-0-1").unwrap();
+        assert_eq!(preview.size, before.size);
+        near(preview.top(), before.top(), "parked prompt");
+        assert!(cx.debug_bounds("pinned-prompt-0-1").is_none());
+        view.read_with(cx, |app, _| assert_eq!(app.parked[0].scroll.offset().y, px(-180.)));
     }
 
     #[gpui::test]

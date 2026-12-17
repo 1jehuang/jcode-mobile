@@ -99,9 +99,10 @@ fn notification_preview(text: &str, limit: usize) -> String {
     format!("{}…", prefix[..end].trim_end_matches([' ', '·']))
 }
 
+/// The user-facing prompt for compact transcript and notification previews.
 /// A reminder suffix is model-only, including when the closing tag is missing.
 /// Some older snapshots also send automatic continuations with the user role.
-fn notification_prompt(text: &str) -> Option<&str> {
+pub fn user_prompt_text(text: &str) -> Option<&str> {
     let text = match text.split_once("<system-reminder>") {
         Some((prefix, _)) if prefix.trim().is_empty() => return None,
         Some((prefix, _)) => prefix.trim_end(),
@@ -840,7 +841,7 @@ impl SessionState {
         }
         let prompt = self.local_turn.prompt_id
             .and_then(|id| self.transcript.iter().rev().find(|e| e.id == id && e.role == Role::User && !e.is_queued))
-            .and_then(|e| notification_prompt(&e.text)).unwrap_or_default().to_owned();
+            .and_then(|e| user_prompt_text(&e.text)).unwrap_or_default().to_owned();
         Some(AlertTurn {
             elapsed_secs,
             todos: (total > 0).then_some((done, total)),
@@ -1234,7 +1235,7 @@ impl SessionState {
         {
             messages.iter().enumerate().rev()
                 .take_while(|(_, m)| m.response_stats.is_none())
-                .find(|(_, m)| m.role == "user" && notification_prompt(&m.content).is_some())
+                .find(|(_, m)| m.role == "user" && user_prompt_text(&m.content).is_some())
                 .map(|(index, _)| index)
         } else { None };
         let mut transcript: Vec<TranscriptEntry> = Vec::with_capacity(messages.len() + tail.len());
