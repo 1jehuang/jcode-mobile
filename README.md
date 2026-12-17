@@ -13,6 +13,8 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 ## What's here
 
 - Chat transcripts with Markdown rendering and tool-call summaries.
+- Completed plans appear under the final reply. Tap the summary to see individual tasks. Filled dots mean completed tasks, hollow dots mean canceled ones.
+- **Accounts & limits** appears above suggestions in an empty chat. From a conversation, open **☰ → Accounts & limits**. Bars show usage, percentages show what remains, and the clock shows time until reset.
 - Photos and videos from **+ → Photos & Videos**. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
@@ -28,6 +30,8 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 Startup uses the signed-in account's live catalogs, not cached sidebar entries. When a linked computer reports niri positions, the phone opens its focused session (then an active session, then the first positioned session) without connecting to Cloud. The tab strip shows workspace and display numbers. Pinch out to see each computer's workspaces, columns and stacked windows. Returning to the app refreshes the layout without taking over a tab you've selected or a draft you're editing.
 
 Select **Cloud** to load cloud chats on demand. Without a live layout, startup resumes the newest eligible cloud chat or opens a fresh chat if there isn't one. Local computers must have mobile sync enabled and be reporting live presence. To include live sessions older than the sync service's normal 500-row history window, the `subscription-api` Worker must support `include_live=1` (backend commit `daa63e1`). Older Workers still return the normal list.
+
+Provider accounts are grouped by Cloud workspace or live computer, not by your Jcode sign-in. The phone shows masked identities, login problems and available resets when reported. A configured provider may not report limits. Missing data never means 0% left. Computer limits require a compatible live desktop (`f73ccaa87` or later) and sync service (`082e98a` or later). Opening the card refreshes the list without waking another workspace.
 
 ## Development
 
