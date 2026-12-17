@@ -43,6 +43,18 @@ fn display_provider(row: &AccountUsageRow) -> String {
     }
 }
 
+// Separate daemons on a computer can have different warm caches. Prefer
+// usable quota windows, then the fuller inventory. Never merge providers by
+// their masked names: different accounts can have the same mask.
+fn coverage(accounts: &[AccountUsageRow], now: u64) -> (usize, usize) {
+    let windows = accounts
+        .iter()
+        .flat_map(|account| &account.windows)
+        .filter(|window| window.resets_at_ms.is_none_or(|at| at > now))
+        .count();
+    (windows, accounts.len())
+}
+
 impl MobileApp {
     fn provider_groups(&self, session: &SessionState, now: u64) -> Vec<Group> {
         let mut groups = Vec::new();
@@ -84,10 +96,8 @@ impl MobileApp {
                 });
             }
         }
-        // The computer publishes inventory on one live row, not necessarily
-        // the open chat. Do not use a stale archived row or a different host's
-        // active identity to highlight any of these accounts.
-        let mut seen = std::collections::HashSet::new();
+        // Each daemon publishes inventory on one live row, not necessarily
+        // the open chat. Preserve the first appearance of each computer.
         let live = self.synced.sessions.iter().filter(|row| {
             row.can_message()
                 && self
@@ -95,22 +105,34 @@ impl MobileApp {
                     .last_live(&row.session_id)
                     .is_some_and(|at| now.saturating_sub(at) < LIVE_FOR_MS)
         });
+        let mut computers: Vec<(Option<&str>, &[AccountUsageRow])> = Vec::new();
         for row in live.clone() {
             let Some(context) = &row.context else {
                 continue;
             };
             let host = row.host.as_deref();
-            if context.account_usage.is_empty() || !seen.insert(host) {
+            let accounts = context.account_usage.as_slice();
+            if accounts.is_empty() {
                 continue;
             }
+            if let Some((_, best)) = computers.iter_mut().find(|(name, _)| *name == host) {
+                if coverage(accounts, now) > coverage(best, now) {
+                    *best = accounts;
+                }
+            } else {
+                computers.push((host, accounts));
+            }
+        }
+        for (host, accounts) in computers {
             let active_email = live
                 .clone()
-                .find(|s| s.host == row.host && Some(&s.session_id) == session.session_id.as_ref())
+                .find(|s| {
+                    s.host.as_deref() == host && Some(&s.session_id) == session.session_id.as_ref()
+                })
                 .and_then(|s| s.context.as_ref())
                 .filter(|c| c.auth_method.as_deref() == Some("oauth"))
                 .and_then(|c| c.account_masked_email.as_deref())
                 .and_then(masked_email);
-            let accounts = context.account_usage.clone();
             let active = active_email.and_then(|email| {
                 let mut matches = accounts.iter().enumerate().filter(|(_, a)| a.name == email);
                 let (index, _) = matches.next()?;
@@ -129,7 +151,7 @@ impl MobileApp {
                 );
             groups.push(Group {
                 source,
-                accounts,
+                accounts: accounts.to_vec(),
                 active,
             });
         }
@@ -433,6 +455,46 @@ mod tests {
                 {"provider":"google","auth_method":"api_key"}
             ]}
         })).unwrap()
+    }
+
+    #[gpui::test]
+    fn same_computer_uses_one_complete_live_report_regardless_of_list_order(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, _| {
+            let now = sidebar::now_ms();
+            let mut partial = laptop("partial", "laptop", true);
+            partial.context.as_mut().unwrap().account_usage.pop();
+            let complete = laptop("complete", "laptop", true);
+            let mut stale = laptop("stale", "laptop", true);
+            let rows = &mut stale.context.as_mut().unwrap().account_usage;
+            rows.push(identity("gemini", "API key"));
+            for window in &mut rows[0].windows {
+                window.resets_at_ms = Some(now);
+            }
+            let mut active = SessionState::default();
+            active.session_id = Some("partial".into());
+            let context = partial.context.as_mut().unwrap();
+            context.auth_method = Some("oauth".into());
+            context.account_masked_email = Some("a***z@example.test".into());
+            for reports in [
+                vec![partial.clone(), stale.clone(), complete.clone()],
+                vec![complete.clone(), stale, partial.clone()],
+            ] {
+                app.synced = Default::default();
+                app.synced.replace_sessions(reports);
+                let groups = app.provider_groups(&active, now);
+                assert_eq!(groups.len(), 1);
+                assert_eq!(
+                    groups[0].accounts,
+                    complete.context.as_ref().unwrap().account_usage
+                );
+                assert_eq!(groups[0].active, Some(0));
+            }
+            app.synced.replace_sessions(vec![partial]);
+            assert_eq!(app.provider_groups(&active, now)[0].accounts.len(), 2);
+        });
     }
 
     #[gpui::test]
