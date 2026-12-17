@@ -56,6 +56,27 @@ fn command_value(status: &str) -> serde_json::Value {
 }
 
 #[test]
+fn local_post_distinguishes_rejection_from_unknown_delivery_without_reposting() {
+    let rejected = serde_json::json!({"error":{"code":"computer_update_required","message":"Update the computer"}});
+    let mut other = command_value("failed");
+    other["session_id"] = "other".into();
+    for (status, body, definite) in [
+        (409, rejected.clone(), true),
+        (503, rejected, false),
+        (202, serde_json::json!({"command":other}), false),
+        (202, serde_json::json!({"command":command_value("failed")}), true),
+        (202, serde_json::json!({}), false),
+    ] {
+        let (account, server) = serve(vec![("POST /v1/mobile/commands HTTP/1.1".into(), status, body)]);
+        let result = submit_message(
+            &account, &session(true, false), "photo", &[crate::SessionImage::new("image/jpeg", vec![1])],
+        );
+        assert_eq!(matches!(result.unwrap_err(), SubmissionError::Rejected(_)), definite);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn live_message_roundtrip_never_calls_cloud_attach_or_transfer() {
     let (account, server) = serve(vec![
         (

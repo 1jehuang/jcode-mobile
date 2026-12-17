@@ -393,6 +393,16 @@ fn request_timed(
     body: Option<serde_json::Value>,
     timing: &mut RequestTiming,
 ) -> Result<serde_json::Value, String> {
+    request_with_disposition(account, path, body, timing, &mut false)
+}
+
+fn request_with_disposition(
+    account: &Account,
+    path: &str,
+    body: Option<serde_json::Value>,
+    timing: &mut RequestTiming,
+    rejected: &mut bool,
+) -> Result<serde_json::Value, String> {
     let url = format!("{}{path}", account.api_base.trim_end_matches('/'));
     let agent = agent();
     let auth = format!("Bearer {}", account.api_key);
@@ -417,6 +427,10 @@ fn request_timed(
         _ => "invalid_json",
     };
     let value: serde_json::Value = response.body_mut().read_json().map_err(|e| e.to_string())?;
+    // Only a structured rejection before enqueue is safe to classify as not
+    // sent. A timeout, truncated response or server fault can follow a commit.
+    *rejected = matches!(status, 400..=404 | 409 | 413 | 422 | 429)
+        && value["error"]["code"].is_string();
     if status == 404
         && value["error"]["code"] == "not_found"
         && value["error"]["message"]
@@ -503,13 +517,32 @@ pub fn message_with_images(
     text: &str,
     images: &[crate::SessionImage],
 ) -> Result<Command, String> {
-    validate_message_images(images)?;
+    submit_message(account, session, text, images).map_err(|error| match error {
+        SubmissionError::Rejected(reason) | SubmissionError::Uncertain(reason) => reason,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SubmissionError {
+    Rejected(String),
+    Uncertain(String),
+}
+
+/// Submit exactly once. Neither rejection nor uncertainty authorizes a retry.
+pub fn submit_message(
+    account: &Account,
+    session: &SyncedSession,
+    text: &str,
+    images: &[crate::SessionImage],
+) -> Result<Command, SubmissionError> {
+    use SubmissionError::{Rejected, Uncertain};
+    validate_message_images(images).map_err(Rejected)?;
     if !session.can_message() {
-        return Err("This session is not live on your computer".into());
+        return Err(Rejected("This session is not live on your computer".into()));
     }
-    transcript_path(&session.session_id)?;
+    transcript_path(&session.session_id).map_err(Rejected)?;
     if text.trim().is_empty() && images.is_empty() {
-        return Err("Enter a message".into());
+        return Err(Rejected("Enter a message".into()));
     }
     let mut body = serde_json::json!({
         "kind": "message", "session_id": session.session_id, "text": text.trim()
@@ -524,11 +557,26 @@ pub fn message_with_images(
             .collect::<Vec<_>>()
             .into();
     }
-    let value = request(account, "message", "/mobile/commands", Some(body))?;
-    let command: Command =
-        serde_json::from_value(value["command"].clone()).map_err(|e| e.to_string())?;
-    validate_command_id(&command.command_id)?;
-    command.message_complete(&session.session_id)?;
+    let mut timing = RequestTiming {
+        operation: "message",
+        started: Instant::now(),
+        outcome: "transport_error",
+    };
+    let mut rejected = false;
+    let mut value = request_with_disposition(
+        account, "/mobile/commands", Some(body), &mut timing, &mut rejected,
+    ).map_err(|e| if rejected { Rejected(e) } else { Uncertain(e) })?;
+    let command: Command = serde_json::from_value(value["command"].take())
+        .map_err(|e| Uncertain(e.to_string()))?;
+    validate_command_id(&command.command_id).map_err(Uncertain)?;
+    command.message_complete(&session.session_id).map_err(|e| {
+        if command.kind == "message" && command.session_id.as_ref() == Some(&session.session_id)
+            && command.status == "failed" {
+            Rejected(e)
+        } else {
+            Uncertain(e)
+        }
+    })?;
     Ok(command)
 }
 
