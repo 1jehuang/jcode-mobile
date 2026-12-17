@@ -11,7 +11,7 @@
 use crate::session::{ConnectionOutput, ConnectionPhase, SessionImage};
 use jcode_sdk::{ApiEvent, ConnectOptions, ErrorKind, JcodeClient, Transport};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 #[path = "cloud_runtime.rs"]
@@ -140,6 +140,74 @@ const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 pub struct Connection {
     commands: Sender<Command>,
     next_id: Arc<Mutex<u64>>,
+    windows: WindowCatalog,
+}
+
+/// Published only from a live cloud attachment, never the sidebar disk replay.
+/// Replacing the catalog or leaving the session loop revokes outstanding tickets.
+type WindowCatalog = Arc<Mutex<Option<Arc<WindowSource>>>>;
+
+struct WindowSource {
+    client: JcodeClient,
+    account: crate::Account,
+    attached: String,
+    sessions: std::collections::HashSet<String>,
+}
+
+impl WindowSource {
+    fn live(endpoint: &Endpoint, client: &JcodeClient, attached: &str, output: &ConnectionOutput, listed_this_link: bool) -> Option<Self> {
+        let Endpoint::Cloud(account) = endpoint else { return None };
+        let rows = match output {
+            ConnectionOutput::StartupSessions(rows) if listed_this_link => rows,
+            ConnectionOutput::Event(ApiEvent::Sessions { sessions }) => sessions,
+            _ => return None,
+        };
+        Some(Self {
+            client: client.clone(),
+            account: account.clone(),
+            attached: attached.to_owned(),
+            sessions: rows.iter()
+                .filter(|s| !s.archived && s.parent_session_id.is_none() && crate::startup_sessions::has_history(s))
+                .map(|s| s.session_id.clone()).collect(),
+        })
+    }
+}
+
+/// A queued window read must not hold an SSH lease or follow a reconnect.
+pub struct WindowHistory {
+    source: Weak<WindowSource>,
+    target: String,
+}
+
+impl WindowHistory {
+    pub fn current(&self, connection: &Connection, attached: &str) -> bool {
+        connection.windows.try_lock().ok().is_some_and(|slot| {
+            slot.as_ref().is_some_and(|s| {
+                s.attached == attached && Weak::ptr_eq(&self.source, &Arc::downgrade(s)) && !s.client.is_closed()
+            })
+        })
+    }
+
+    /// Blocking, for a background executor only. GetHistory is attachment-only.
+    /// PeekSession returns a bounded History directly to this request's waiter.
+    pub fn read(&self) -> Option<ApiEvent> {
+        const MESSAGES: u32 = 24;
+        // A dismissed map may still have a blocking SDK request in flight.
+        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        let _permit = LIMIT.try_acquire().ok()?;
+        let client = self.source.upgrade()?.client.clone();
+        if client.is_closed() { return None; }
+        let event = client.request(jcode_sdk::ApiRequest::PeekSession {
+            session_id: self.target.clone(),
+            limit: Some(MESSAGES),
+        }).ok()?.event;
+        if client.is_closed() || self.source.upgrade().is_none() { return None; }
+        match &event {
+            ApiEvent::History { session_id, messages, .. } if session_id == &self.target
+                && (1..=MESSAGES as usize).contains(&messages.len()) => Some(event),
+            _ => None,
+        }
+    }
 }
 
 impl Connection {
@@ -152,11 +220,27 @@ impl Connection {
     ) -> Connection {
         crate::timing::event("connection start", "");
         let (tx, rx) = mpsc::channel();
+        let windows = WindowCatalog::default();
+        let published = windows.clone();
         std::thread::Builder::new()
             .name("jcode-connection".into())
-            .spawn(move || run(config, resume_session_id, rx, on_output))
+            .spawn(move || run(config, resume_session_id, rx, on_output, published))
             .expect("spawn connection thread");
-        Connection { commands: tx, next_id: Arc::new(Mutex::new(1)) }
+        Connection { commands: tx, next_id: Arc::new(Mutex::new(1)), windows }
+    }
+
+    /// No command is queued: a sleeping or reconnecting workspace stays that way.
+    pub fn window_history(&self, account: &crate::Account, attached: &str, target: &str) -> Option<WindowHistory> {
+        let slot = self.windows.try_lock().ok()?;
+        let source = slot.as_ref()?;
+        if source.account.api_base != account.api_base || source.account.api_key != account.api_key
+            || source.attached != attached || attached.trim().is_empty() || attached == target || target.trim().is_empty()
+            || Workspace::for_session(attached) != Workspace::for_session(target)
+            || !source.sessions.contains(target) || source.client.is_closed()
+        {
+            return None;
+        }
+        Some(WindowHistory { source: Arc::downgrade(source), target: target.to_owned() })
     }
 
     /// Like `start` but returns a channel instead of a callback.
@@ -194,6 +278,7 @@ impl Connection {
 
     pub fn stop(&self) {
         crate::timing::event("connection stop requested", "");
+        *self.windows.lock().unwrap() = None;
         let _ = self.commands.send(Command::Stop);
     }
 }
@@ -375,6 +460,7 @@ fn run(
     mut target_session: Option<String>,
     commands: Receiver<Command>,
     emit: impl Fn(ConnectionOutput),
+    windows: WindowCatalog,
 ) {
     // Covers every exit, including fatal errors and exhausted retries.
     struct Stopped;
@@ -427,6 +513,7 @@ fn run(
     let mut startup_catalog = None;
     loop {
         let started = std::time::Instant::now();
+        let mut listed_this_link = false;
         phase(if attempt == 0 { ConnectionPhase::Connecting } else { ConnectionPhase::Reconnecting { attempt } });
         let mut renewal = None;
         let outcome = open(&config, &mut workspace, &inbox, &emit).map_err(classify).and_then(|(client, renew_at)| {
@@ -460,6 +547,7 @@ fn run(
                     .map_or(0, |d| d.as_millis() as u64);
                 target_session = crate::startup_sessions::recent(&sessions, now).first().map(|s| s.session_id.clone());
                 startup_catalog = Some(sessions);
+                listed_this_link = true;
             }
             // Subscribe before the attach request. The SDK does not replay
             // pushes, and the reader can receive RuntimeInfo or live content
@@ -522,12 +610,19 @@ fn run(
                 let busy = session_is_busy(&session.status);
                 emit(ConnectionOutput::Event(ApiEvent::Attached { session }));
                 if renewal.is_some() { phase(ConnectionPhase::Connected); }
-                let catalog_loaded = startup_catalog.is_some();
+                let emit_live = |output| {
+                    if let Some(source) = WindowSource::live(&config.endpoint, &client, &sid, &output, listed_this_link) {
+                        *windows.lock().unwrap() = Some(Arc::new(source));
+                    }
+                    emit(output);
+                };
                 if let Some(sessions) = startup_catalog.take() {
-                    emit(ConnectionOutput::StartupSessions(sessions));
+                    emit_live(ConnectionOutput::StartupSessions(sessions));
                 }
-                match session_loop(&client, &sid, busy, &stream, &inbox, &emit, started,
-                    std::mem::take(&mut showed_cached), catalog_loaded, renewal) {
+                let end = session_loop(&client, &sid, busy, &stream, &inbox, &emit_live, started,
+                    std::mem::take(&mut showed_cached), listed_this_link, renewal);
+                *windows.lock().unwrap() = None;
+                match end {
                     LinkEnd::Stopped => break,
                     LinkEnd::Sleep => {
                         // Drop both owners before blocking. Keeping the encrypted
@@ -768,6 +863,11 @@ fn session_loop(
         }
         match stream.next_timeout(Duration::from_millis(50)) {
             Some(event) => {
+                // A create subscribes before it knows the attached id. A late
+                // peek reply after SDK timeout must not reach its reducer/cache.
+                if matches!(&event, ApiEvent::History { session_id, .. } if session_id != sid) {
+                    continue;
+                }
                 if matches!(event, ApiEvent::RuntimeInfo { .. }) && runtime_info_due.take().is_some() {
                     crate::timing::stage("session runtime_info pushed", started.elapsed());
                 }
@@ -1062,6 +1162,88 @@ mod tests {
         // Round-trip through the real frame type so the fake stays honest.
         let frame: ServerFrame = serde_json::from_value(v).unwrap();
         writeln!(w, "{}", serde_json::to_string(&frame).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn window_history_peeks_without_attaching_or_crossing_catalogs() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let shutdown = stream.try_clone().unwrap();
+        let (started, pending) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(timeout)).unwrap();
+            let mut reads = 0;
+            for line in BufReader::new(socket.try_clone().unwrap()).lines().map_while(Result::ok) {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let event = match req["req"].as_str().unwrap() {
+                    "hello" => json!({"ev":"hello_ok","version":API_VERSION_MAJOR,"server":"fake"}),
+                    "attach_session" if reads == 0 && req["session_id"] == "owner" =>
+                        json!({"ev":"attached","session":{"session_id":"owner","status":"idle"}}),
+                    "peek_session" => {
+                        assert_eq!(req["session_id"], "window");
+                        assert_eq!(req["limit"], 24);
+                        reads += 1;
+                        if reads == 4 {
+                            started.send(()).unwrap();
+                            resume.recv_timeout(timeout).unwrap();
+                        }
+                        if reads == 3 {
+                            json!({"ev":"error","code":"unknown_session","message":"missing"})
+                        } else {
+                            let id = if reads == 2 { "other" } else { "window" };
+                            json!({"ev":"history","session_id":id,"messages":[{"role":"assistant","content":"actual tail"}]})
+                        }
+                    }
+                    other => panic!("unexpected window request: {other}"),
+                };
+                reply(&mut socket, req["id"].as_u64(), event);
+            }
+            assert_eq!(reads, 4);
+        });
+        let client = JcodeClient::connect_with(Box::new(Tcp(stream)), ConnectOptions {
+            ensure_runtime: false, request_timeout: Some(timeout), ..Default::default()
+        }).unwrap();
+        client.attach_session("owner").unwrap();
+        let events = client.events(None);
+        let account: crate::Account = serde_json::from_value(json!({"api_base":"https://fixture.invalid","api_key":"fixture"})).unwrap();
+        let endpoint = Endpoint::Cloud(account.clone());
+        let execution = "session_exec-otter_1234567890123_ab";
+        let rows: Vec<jcode_sdk::SessionInfo> = serde_json::from_value(json!([
+            {"session_id":"owner","status":"idle"}, {"session_id":"window","status":"idle"},
+            {"session_id":"archived","status":"idle","archived":true}, {"session_id":execution,"status":"idle"}
+        ])).unwrap();
+        let catalog = |output, fresh| WindowSource::live(&endpoint, &client, "owner", &output, fresh);
+        assert!(catalog(ConnectionOutput::CachedSessions(rows.clone()), true).is_none());
+        assert!(catalog(ConnectionOutput::StartupSessions(rows.clone()), false).is_none());
+        let source = catalog(ConnectionOutput::StartupSessions(rows), true).unwrap();
+        let (commands, queued) = mpsc::channel();
+        let conn = Connection { commands, next_id: Default::default(), windows: Arc::new(Mutex::new(Some(Arc::new(source)))) };
+        for id in ["owner", "absent", "archived", execution] {
+            assert!(conn.window_history(&account, "owner", id).is_none());
+        }
+        let mut other = account.clone();
+        other.api_key.push('x');
+        assert!(conn.window_history(&other, "owner", "window").is_none());
+        let ticket = conn.window_history(&account, "owner", "window").unwrap();
+        assert!(ticket.current(&conn, "owner"));
+        assert!(!ticket.current(&conn, "replaced"));
+        assert!(matches!(ticket.read(), Some(ApiEvent::History { messages, .. }) if messages[0].content == "actual tail"));
+        assert!(ticket.read().is_none(), "wrong id");
+        assert!(ticket.read().is_none(), "failed peek");
+        let late = conn.window_history(&account, "owner", "window").unwrap();
+        let in_flight = std::thread::spawn(move || late.read());
+        pending.recv_timeout(timeout).unwrap();
+        *conn.windows.lock().unwrap() = None;
+        release.send(()).unwrap();
+        assert!(in_flight.join().unwrap().is_none());
+        assert!(!ticket.current(&conn, "owner") && ticket.read().is_none());
+        assert!(events.next_timeout(Duration::ZERO).is_none());
+        assert!(matches!(queued.try_recv(), Err(TryRecvError::Empty)));
+        shutdown.shutdown(std::net::Shutdown::Both).unwrap();
+        server.join().unwrap();
     }
 
     #[test]
@@ -1464,6 +1646,9 @@ mod tests {
                         reply(&mut w, id, json!({"ev":"attached","session":session}))
                     }
                     "get_history" => {
+                        // An SDK reply whose waiter timed out falls through to
+                        // the unfiltered stream installed before create.
+                        reply(&mut w, Some(99999), json!({"ev":"history","session_id":"other","messages":[{"role":"user","content":"wrong window"}]}));
                         reply(&mut w, None, json!({"ev":"runtime_info","session_id":"s1","model":"test-model","routes":[]}));
                         reply(&mut w, None, json!({"ev":"session_status","session_id":"s1","status":"idle"}));
                         // Wait until both events have actually traversed the
