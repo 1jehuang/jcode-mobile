@@ -1,9 +1,6 @@
-//! Pinch out to zoom from the open session to a minimap of every live session,
-//! laid out like the live niri desktop or, without positions, four manual
-//! strips of panels. The focused
-//! session shrinks from full screen into its slot on its strip while the
-//! others fade in. Drag to pan the map, tap a panel (or pinch back in) to zoom
-//! into it, and tap a strip's + to start a session on that strip.
+//! Zoom between chat and all open sessions. The overview fits the whole
+//! desktop, including stacks and phone-only strips. A drag or the navigation
+//! controls bring crowded maps up to full detail without activating a tab.
 use super::{ConnectionPhase, MobileApp, Screen, label};
 use super::a11y::A11yExt as _;
 use super::niri_layout::Tile;
@@ -28,19 +25,54 @@ const PAD: f32 = 24.;
 const ADD_W: f32 = 44.;
 const WORKSPACE_GAP: f32 = 44.;
 const MIN_STACK_HEIGHT: f32 = 62.;
+const TOOLBAR: f32 = 52.;
+
+struct Pinch {
+    /// GPUI reports a relative change since the previous sample.
+    scale: f32,
+    start: f32,
+}
+
+impl Pinch {
+    fn travel(&self) -> f32 {
+        // Both spreading and closing the fingers work from chat. Measure
+        // displacement, not distance travelled, so a reversal disarms it.
+        ((self.scale - 1.).abs() / (1. - FULL_PINCH)).min(1.)
+    }
+}
+
+/// Screen pixels. Interpolating both the scale and the offset keeps each
+/// panel on a straight path when moving between Fit and a chosen session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct View {
+    scale: f32,
+    offset: (f32, f32),
+}
+
+impl View {
+    fn fit(size: (f32, f32), screen: (f32, f32)) -> Self {
+        let scale = (screen.0 / size.0).min(screen.1 / size.1).min(1.);
+        let offset = ((size.0 * scale - screen.0) / 2., (size.1 * scale - screen.1) / 2.);
+        Self { scale, offset }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct State {
     /// 0 = inside a session, 1 = full map.
     pub(super) progress: f32,
-    target: f32,
-    /// Accumulated pinch scale (1 at gesture start) and the progress then.
-    pinch: Option<(f32, f32)>,
+    /// Never changes mid-gesture. A cancellation restores this destination.
+    target: bool,
+    pinch: Option<Pinch>,
     last: Option<Instant>,
     /// Strip of each tab. Unlisted tabs live on strip 0.
     rows: std::collections::HashMap<u64, usize>,
-    /// Map camera: canvas position of the screen's top-left corner.
+    /// The navigation cursor previews a card without waking a parked tab.
+    cursor: Option<u64>,
+    detail: bool,
+    /// Desired top-left corner at native size and the current animated view.
     camera: (f32, f32),
+    view: Option<View>,
 }
 
 /// Map geometry in canvas pixels.
@@ -62,13 +94,45 @@ pub(super) struct Layout {
     pub size: (f32, f32),
 }
 
+impl Layout {
+    fn index(&self, id: u64) -> Option<usize> {
+        self.panels.iter().position(|p| p.0 == id)
+    }
+
+    /// One shared transform for the whole scene. At zero the active card
+    /// exactly covers the chat, even when it's one cell of a tall stack.
+    fn transform(&self, id: u64, screen: (f32, f32), view: View, p: f32) -> Transform {
+        let (_, x, y, h) = self.panels[self.index(id).unwrap_or(0)];
+        Transform {
+            origin: (x, y),
+            destination: ((x * view.scale - view.offset.0) * p, (TOOLBAR + y * view.scale - view.offset.1) * p),
+            sx: lerp(screen.0 / self.panel.0, view.scale, p),
+            sy: lerp((screen.1 + TOOLBAR) / h, view.scale, p),
+        }
+    }
+}
+
+struct Transform {
+    origin: (f32, f32),
+    destination: (f32, f32),
+    sx: f32,
+    sy: f32,
+}
+
+impl Transform {
+    fn at(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.destination.0 + (x - self.origin.0) * self.sx,
+         self.destination.1 + (y - self.origin.1) * self.sy)
+    }
+}
+
 /// Lay strips out top to bottom, each a left-to-right run of panels in tab
 /// order followed by its + tile.
 pub(super) fn layout(order: &[u64], row_of: impl Fn(u64) -> usize, screen: (f32, f32)) -> Layout {
     // Every strip fits the screen height; panels keep the phone's shape.
     let fit_h = (screen.1 - PAD * 2. - ROW_GAP * (STRIPS as f32 - 1.)) / STRIPS as f32;
-    let ph = (screen.1 * SCALE).min(fit_h).max(40.);
-    let panel = (ph * screen.0 / screen.1, ph);
+    let ph = (screen.1 * SCALE).min(fit_h).max(64.);
+    let panel = ((ph * screen.0 / screen.1).clamp(88., 168.), ph);
     let mut l = Layout { panels: vec![], tracks: vec![], adds: vec![], panel, size: (0., 0.) };
     for row in 0..STRIPS {
         let top = PAD + row as f32 * (panel.1 + ROW_GAP);
@@ -141,43 +205,54 @@ fn clamp_camera(c: (f32, f32), size: (f32, f32), screen: (f32, f32)) -> (f32, f3
 
 impl State {
     pub(super) fn visible(&self) -> bool {
-        self.progress > 0.001 || self.pinch.is_some()
+        self.target || self.progress > 0. || self.pinch.is_some()
     }
 
     pub(super) fn open(&self) -> bool {
-        self.target >= 1.
+        self.target
+    }
+
+    fn interactive(&self) -> bool {
+        self.open() && self.pinch.is_none()
     }
 
     #[cfg(test)]
     pub(super) fn show_for_test(&mut self) {
+        self.set_open(true);
         self.progress = 1.;
-        self.target = 1.;
     }
 
-    /// Feed one pinch event. Returns true when the map became / stopped
-    /// being the committed destination (for haptics).
+    /// Reset the lens on a fresh visit, not when reversing a transition.
+    fn begin(&mut self) {
+        if !self.visible() {
+            self.cursor = None;
+            self.detail = false;
+            self.view = None;
+        }
+    }
+
+    /// Returns true when the gesture crosses the commitment threshold. Do not
+    /// switch tabs, refresh the catalog, or dismiss the keyboard until release.
     pub(super) fn pinch(&mut self, ev: &PinchEvent) -> bool {
         match ev.phase {
             TouchPhase::Started => {
-                self.pinch = Some((1., self.progress));
+                self.begin();
+                self.pinch = Some(Pinch { scale: 1., start: self.progress });
                 false
             }
             TouchPhase::Moved => {
-                let (scale, base) = self.pinch.get_or_insert((1., self.progress));
-                *scale = (*scale * (1. + ev.delta)).clamp(0.2, 3.);
-                let before = self.progress >= COMMIT;
-                // Closing the fingers (scale < 1) zooms out to the map.
-                let travel = (1. - *scale) / (1. - FULL_PINCH);
-                self.progress = (*base + travel).clamp(0., 1.08);
-                self.target = self.progress;
-                before != (self.progress >= COMMIT)
+                let Some(pinch) = self.pinch.as_mut() else { return false };
+                if !ev.delta.is_finite() { return false; }
+                let before = pinch.travel() >= COMMIT;
+                pinch.scale = (pinch.scale * (1. + ev.delta)).clamp(0.01, 100.);
+                let travel = pinch.travel();
+                self.progress = lerp(pinch.start, if self.target { 0. } else { 1. }, travel);
+                before != (travel >= COMMIT)
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
-                let Some((_, base)) = self.pinch.take() else { return false };
-                // Settle in the direction the fingers moved, past a small threshold.
-                let open = if base >= 1. { self.progress > 1. - COMMIT } else { self.progress >= COMMIT };
-                self.target = if open { 1. } else { 0. };
-                self.last = Some(Instant::now());
+                let Some(pinch) = self.pinch.take() else { return false };
+                let commit = ev.phase == TouchPhase::Ended && pinch.travel() >= COMMIT;
+                self.set_open(if commit { !self.target } else { self.target });
                 false
             }
         }
@@ -191,34 +266,56 @@ impl State {
         self.rows.insert(id, row.min(STRIPS - 1));
     }
 
-    /// Point the camera so `rect` (left, top, w, h) sits mid-screen.
-    fn center_on(&mut self, rect: (f32, f32, f32, f32), size: (f32, f32), screen: (f32, f32)) {
-        let c = (rect.0 + rect.2 / 2. - screen.0 / 2., rect.1 + rect.3 / 2. - screen.1 / 2.);
-        self.camera = clamp_camera(c, size, screen);
+    fn center_on(&mut self, id: u64, layout: &Layout, screen: (f32, f32)) {
+        let Some(i) = layout.index(id) else { return };
+        let (_, x, y, h) = layout.panels[i];
+        let c = (x + (layout.panel.0 - screen.0) / 2., y + (h - screen.1) / 2.);
+        self.camera = clamp_camera(c, layout.size, screen);
+        self.detail = true;
+        self.cursor = Some(id);
+        self.last = Some(Instant::now());
     }
 
     fn pan(&mut self, dx: f32, dy: f32, size: (f32, f32), screen: (f32, f32)) {
         self.camera = clamp_camera((self.camera.0 - dx, self.camera.1 - dy), size, screen);
+        // Follow the finger directly once the zoom to detail has completed.
+        if self.view.is_some_and(|v| v.scale == 1.) {
+            self.view = None;
+        }
     }
 
     pub(super) fn set_open(&mut self, open: bool) {
-        self.target = if open { 1. } else { 0. };
+        if open { self.begin(); }
+        self.target = open;
         self.pinch = None;
         self.last = Some(Instant::now());
     }
 
-    /// Ease toward the target. Returns true while still animating.
-    pub(super) fn tick(&mut self) -> bool {
-        if self.pinch.is_some() {
-            self.last = None;
-            return false;
-        }
+    /// Exponential in time, with subpixel termination. The general gesture
+    /// helper snaps within *half a pixel*, far too early for a 0..1 fraction.
+    fn tick(&mut self, goal: View, reduce_motion: bool) -> bool {
         let now = Instant::now();
-        let dt = self.last.map_or(0.016, |l| now.duration_since(l).as_secs_f32().min(0.05));
-        self.last = Some(now);
-        let next = crate::gestures::approach(self.progress, self.target, dt, 14.);
-        self.progress = if (next - self.target).abs() < 0.002 { self.target } else { next };
-        self.progress != self.target
+        let dt = self.last.replace(now).map_or(0.016, |last| now.duration_since(last).as_secs_f32().min(0.05));
+        self.step(goal, dt, reduce_motion)
+    }
+
+    fn step(&mut self, goal: View, dt: f32, reduce_motion: bool) -> bool {
+        let blend = 1. - (-18. * dt).exp();
+        let ease = |start: f32, end: f32, epsilon: f32| {
+            let value = lerp(start, end, blend);
+            if reduce_motion || (value - end).abs() < epsilon { end } else { value }
+        };
+        let target = if self.target { 1. } else { 0. };
+        if self.pinch.is_none() || reduce_motion {
+            self.progress = ease(self.progress, target, 0.001);
+        }
+        let old = self.view.unwrap_or(goal);
+        let view = View {
+            scale: ease(old.scale, goal.scale, 0.0001),
+            offset: (ease(old.offset.0, goal.offset.0, 0.1), ease(old.offset.1, goal.offset.1, 0.1)),
+        };
+        self.view = Some(view);
+        view != goal || (self.pinch.is_none() && self.progress != target)
     }
 }
 
@@ -264,7 +361,10 @@ fn snippet(session: &SessionState) -> Vec<(bool, String)> {
         .filter(|e| !e.text.trim().is_empty() && e.role != Role::System)
         .take(3)
         .map(|e| {
-            let text: String = e.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+            // Bound work even if a streaming answer contains a giant log.
+            let text: String = e.text.split_whitespace()
+                .flat_map(|word| word.chars().chain(std::iter::once(' ')))
+                .take(160).collect();
             (e.role == Role::User, text)
         })
         .collect::<Vec<_>>()
@@ -274,36 +374,56 @@ fn snippet(session: &SessionState) -> Vec<(bool, String)> {
 }
 
 impl MobileApp {
+    /// Both entry paths take ownership from chat gestures. In particular, a
+    /// cancelled horizontal pan must not change tabs on its eventual lift.
+    fn prepare_session_map(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.screen != Screen::Chat || self.account.is_none() || self.drawer_open
+            || self.model_picker || self.dir_picker || self.git_info.open || self.attach.menu {
+            return false;
+        }
+        self.keep_current_tab();
+        self.tab_menu = None;
+        self.tab_hold = None;
+        self.hold_fired = false;
+        self.feel.g.cancel();
+        self.swipe.touch_phase(TouchPhase::Cancelled);
+        self.swipe.cancel(self.content_width(), Instant::now());
+        self.cancel_drawer_pull(cx);
+        true
+    }
+
+    fn entered_session_map(&mut self, cx: &mut Context<Self>) {
+        self.blur_on_render = true;
+        self.refresh_synced_sessions(cx);
+        haptics::play(Haptic::Light);
+    }
+
+    /// Menu entry is available even when the only open tab is this chat.
+    pub(super) fn show_session_map(&mut self, cx: &mut Context<Self>) {
+        if self.map.open() || !self.prepare_session_map(cx) { return; }
+        self.map.set_open(true);
+        self.entered_session_map(cx);
+        cx.notify();
+    }
+
     pub(super) fn session_map_pinch(&mut self, ev: &PinchEvent, cx: &mut Context<Self>) {
-        if self.screen != Screen::Chat || self.account.is_none() {
+        if ev.phase == TouchPhase::Started {
+            if !self.prepare_session_map(cx) { return; }
+        } else if self.map.pinch.is_none() {
             return;
         }
-        if ev.phase == TouchPhase::Started {
-            // A pinch owns the fingers: drop any half-started tab swipe.
-            self.swipe.cancel(self.content_width(), Instant::now());
-            if !self.map.visible() {
-                let screen = self.map_screen();
-                let l = self.map_layout(screen);
-                if let Some(&(_, x, y, h)) = l.panels.iter().find(|p| p.0 == self.active_tab) {
-                    self.map.center_on((x, y, l.panel.0, h), l.size, screen);
-                }
-            }
-        }
-        let opening = self.map.pinch.is_some_and(|(_, base)| base < COMMIT);
+        let was_open = self.map.open();
         if self.map.pinch(ev) {
             haptics::play(Haptic::Selection);
         }
-        if matches!(ev.phase, TouchPhase::Ended | TouchPhase::Cancelled) && self.map.open() {
-            haptics::play(Haptic::Light);
-        }
-        if ev.phase == TouchPhase::Ended && opening && self.map.open() {
-            self.refresh_synced_sessions(cx);
+        if !was_open && self.map.open() {
+            self.entered_session_map(cx);
         }
         cx.notify();
     }
 
     fn map_screen(&self) -> (f32, f32) {
-        (self.content_width(), self.map_height)
+        (self.content_width(), (self.map_height - TOOLBAR).max(1.))
     }
 
     fn map_layout(&self, screen: (f32, f32)) -> Layout {
@@ -322,16 +442,26 @@ impl MobileApp {
         }
     }
 
+    fn preview_map_session(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.map.interactive() { return; }
+        let screen = self.map_screen();
+        self.map.center_on(id, &self.map_layout(screen), screen);
+        cx.notify();
+    }
+
     fn zoom_into(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.map.interactive() || self.tab_session(id).is_none() { return; }
         if id != self.active_tab {
             self.focus_tab(id, cx);
+        } else {
+            haptics::play(Haptic::Light);
         }
-        haptics::play(Haptic::Light);
         self.map.set_open(false);
         cx.notify();
     }
 
     fn add_on_strip(&mut self, row: usize, cx: &mut Context<Self>) {
+        if !self.map.interactive() { return; }
         self.new_tab(cx);
         self.map.set_row(self.active_tab, row);
         self.map.set_open(false);
@@ -340,14 +470,24 @@ impl MobileApp {
 
     /// The map layer drawn over the chat body, or None when fully zoomed in.
     pub(super) fn render_session_map(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let full = self.device.map_or_else(|| f32::from(window.viewport_size().height), |(_, h)| h);
-        self.map_height = (full - self.safe.top - self.safe.bottom).max(200.);
-        if self.map.tick() {
+        if !self.map.visible() || self.screen != Screen::Chat { return None; }
+        let (full, top) = match self.device {
+            Some((_, h)) => (h, self.safe.top),
+            None => (f32::from(window.viewport_size().height), f32::from(window.window_insets().effective().top)),
+        };
+        self.map_height = full - top - self.inset_anim.unwrap_or(self.safe.bottom);
+        let screen = self.map_screen();
+        let l = self.map_layout(screen);
+        let active = l.index(self.active_tab)?;
+        let index = self.map.cursor.and_then(|id| l.index(id)).unwrap_or(active);
+        let cursor = l.panels[index].0;
+        let fit = View::fit(l.size, screen);
+        self.map.camera = clamp_camera(self.map.camera, l.size, screen);
+        let goal = if self.map.detail { View { scale: 1., offset: self.map.camera } } else { fit };
+        if self.map.tick(goal, crate::system::reduce_motion()) {
             window.request_animation_frame();
         }
-        if !self.map.visible() || self.screen != Screen::Chat {
-            return None;
-        }
+        if !self.map.visible() { return None; }
         if !cfg!(test) && std::env::var_os("JCODE_MOBILE_MAP").is_some() {
             let ids = self.tab_order.clone();
             for (i, id) in ids.into_iter().enumerate() {
@@ -357,155 +497,200 @@ impl MobileApp {
                 }
             }
         }
-        let p = self.map.progress.clamp(0., 1.);
-        let over = (self.map.progress - 1.).max(0.);
-        let screen = self.map_screen();
-        let l = self.map_layout(screen);
-        self.map.camera = clamp_camera(self.map.camera, l.size, screen);
-        // Rubber band past full zoom: the whole map tightens toward the middle.
-        let k = 1. - over * 0.6;
-        let (cam_x, cam_y) = self.map.camera;
-        let at = |x: f32, y: f32| {
-            let (sx, sy) = (x - cam_x, y - cam_y);
-            (screen.0 / 2. + (sx - screen.0 / 2.) * k, screen.1 / 2. + (sy - screen.1 / 2.) * k)
-        };
-        let (pw, ph) = (l.panel.0 * k, l.panel.1 * k);
+        let p = self.map.progress;
+        let view = self.map.view.unwrap_or(goal);
+        let motion = l.transform(self.active_tab, screen, view, p);
+        let pw = l.panel.0 * motion.sx;
         let mut layer = div()
             .id("session-map")
             .debug_selector(|| "session-map".into())
-            .absolute()
-            .inset_0()
-            .overflow_hidden()
+            .absolute().inset_0().overflow_hidden()
             .bg(t.background.opacity(p))
             .occlude()
-            // The map owns its touches: nothing underneath reacts.
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // One-finger drag (or trackpad scroll) pans the camera.
-            .on_scroll_wheel(cx.listener(move |this, ev: &gpui::ScrollWheelEvent, window, cx| {
-                let d = ev.delta.pixel_delta(window.line_height());
-                let screen = this.map_screen();
-                let size = this.map_layout(screen).size;
-                this.map.pan(f32::from(d.x), f32::from(d.y), size, screen);
+            // Occlusion also blocks the screen's bubble listener. Keep taking
+            // the pinch here after the first frame, including a cancelled lift.
+            .capture_pinch(cx.listener(|this, ev, _, cx| {
+                this.session_map_pinch(ev, cx);
                 cx.stop_propagation();
+            }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // GPUI delivers one-finger pans and trackpad scrolling here.
+            .on_scroll_wheel(cx.listener(move |this, ev: &gpui::ScrollWheelEvent, window, cx| {
+                cx.stop_propagation();
+                if !this.map.interactive() || fit.scale == 1. || ev.touch_phase == TouchPhase::Cancelled { return; }
+                let d = ev.delta.pixel_delta(window.line_height());
+                if d.x == px(0.) && d.y == px(0.) { return; }
+                if !this.map.detail {
+                    this.preview_map_session(cursor, cx);
+                }
+                this.map.pan(f32::from(d.x), f32::from(d.y), l.size, screen);
                 cx.notify();
             }));
-        // Strip tracks and labels behind the panels.
         for (row, track) in l.tracks.iter().enumerate() {
-            let top = track.top;
-            let (x, y) = at(PAD - 8., top - 8.);
-            let (x2, _) = at(l.size.0 - PAD + 8., top);
+            let (x, y) = motion.at(PAD - 8., track.top - 8.);
+            let h = (track.height + 16.) * motion.sy;
+            if y + h < 0. || y - 18. > self.map_height { continue; }
+            layer = layer.child(div().absolute().left(px(x)).top(px(y))
+                .w(px((l.size.0 - 2. * PAD + 16.) * motion.sx)).h(px(h))
+                .rounded(px(14.)).child(crate::ink_border::ink_frame(14., t.text_muted)).opacity(p * 0.6));
             let heading = match &track.title {
-                Some(title) => label(title.clone(), t.text_secondary, 11.)
+                Some(title) if WORKSPACE_GAP * motion.sy >= 19. => label(title.clone(), t.text_secondary, 11.)
                     .debug_selector(move || format!("map-workspace-{row}"))
-                    .absolute().left(px(PAD)).top(px(y - 18. * k))
+                    .absolute().left(px(PAD)).top(px(y - 17.))
                     .w(px((screen.0 - PAD * 2.).max(0.))).truncate(),
+                Some(_) => continue, // Tiny Fit view: the toolbar still identifies the workspace.
                 None => label(format!("{}", row + 1), t.text_muted, 10.)
-                    .absolute().left(px(x - 14.)).top(px(y + 4.)),
+                    .absolute().left(px((x - 14.).max(2.))).top(px(y + 4.)),
             };
-            layer = layer
-                .child(div().absolute().left(px(x)).top(px(y)).w(px((x2 - x).max(0.))).h(px((track.height + 16.) * k))
-                    .rounded(px(14.)).child(crate::ink_border::ink_frame(14., t.text_muted)).opacity(p * 0.6))
-                .child(heading.opacity(p));
+            layer = layer.child(heading.opacity(p));
         }
         for &(id, x, y, height) in &l.panels {
+            let (left, top) = motion.at(x, y);
+            let (w, h) = (pw, height * motion.sy);
+            if left + w <= 0. || left >= screen.0 || top + h <= 0. || top >= self.map_height { continue; }
             let Some(session) = self.tab_session(id) else { continue };
             let focused = id == self.active_tab;
-            let (mx, my) = at(x, y);
-            let ph = height * k;
-            let (left, top, w, h, alpha) = if focused {
-                (lerp(0., mx, p), lerp(0., my, p), lerp(screen.0, pw, p), lerp(screen.1, ph, p), (p * 2.5).min(1.))
-            } else {
-                (mx, my, pw, ph, p)
-            };
             let (dot, state) = status(session, t);
             let title: SharedString = session.session_title.clone().unwrap_or_else(|| "New session".into()).into();
             let tile = self.laptop_tile(id);
-            let accessibility = match tile {
-                Some(tile) => format!("Open {title}, {}, {state}", tile.description()),
-                None => format!("Open {title}, {state}"),
-            };
-            let lines = snippet(session);
-            layer = layer.child(
-                div()
-                    .id(("map-card", id))
-                    .debug_selector(move || format!("map-card-{id}"))
-                    .a11y_button(accessibility)
-                    .absolute()
-                    .left(px(left)).top(px(top)).w(px(w)).h(px(h))
-                    .opacity(alpha)
-                    .rounded(px(lerp(0., 10., p)))
-                    .child(crate::ink_border::ink_frame(0., if focused { t.accent } else { t.border }))
-                    .bg(if focused { t.raised } else { t.surface })
-                    .overflow_hidden()
-                    .p(px(7.))
-                    .flex().flex_col().gap(px(4.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.zoom_into(id, cx)))
-                    .child(div().flex().items_center().gap(px(4.))
-                        .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
-                        .child(label(title, t.text_strong, 10.).w(px((w - 24.).max(0.))).truncate()))
-                    .when_some(tile, |card, tile| {
-                        let pos = tile.position;
-                        let color = if pos.focused { t.accent } else { t.text_muted };
-                        card.child(label(format!("C{} · R{}", pos.column, pos.row), color, 9.)
-                            .debug_selector(move || format!("map-position-{id}"))
-                            .w(px((w - 14.).max(0.))).truncate())
-                    })
-                    .child(div().flex_1().min_h_0().overflow_hidden().flex().flex_col().justify_end().gap(px(3.))
-                        .children(lines.into_iter().map(|(user, text)| {
-                            label(text, if user { t.text_strong } else { t.text_secondary }, 7.5)
-                                .w(px((w - 14.).max(0.)))
-                                .line_clamp(if user { 2 } else { 4 })
-                                .when(user, |d| d.px(px(3.)).py(px(2.)).rounded(px(3.)).bg(t.surface_elevated))
-                        }))),
-            );
+            let location = tile.map(Tile::description).unwrap_or_else(|| format!("strip {}", self.map.row(id) + 1));
+            let current = if focused { ", current session" } else { "" };
+            let compact = w < 44. || h < 32.;
+            let radius = (10. * p).min(w / 4.).min(h / 4.);
+            let card = div()
+                .id(("map-card", id))
+                .debug_selector(move || format!("map-card-{id}"))
+                .a11y_button(format!("Open {title}, {location}, {state}{current}"))
+                .absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h))
+                .opacity(if focused { (p * 2.5).min(1.) } else { p })
+                .rounded(px(radius))
+                .child(crate::ink_border::ink_frame(radius, if id == cursor { t.accent } else { t.border }))
+                .bg(if focused { t.raised } else { t.surface })
+                .overflow_hidden().flex().flex_col()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.zoom_into(id, cx)));
+            if compact {
+                layer = layer.child(card.items_center().justify_center()
+                    .child(div().size(px(6_f32.min(w / 2.).min(h / 2.))).rounded_full().bg(dot)));
+                continue;
+            }
+            let lines = if h > 54. { snippet(session) } else { vec![] };
+            layer = layer.child(card.p(px(6.)).gap(px(3.))
+                .child(div().flex().items_center().gap(px(4.))
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                    .child(label(title, t.text_strong, 11.).w(px(w - 22.)).truncate()))
+                .when_some(tile, |card, tile| {
+                    let pos = tile.position;
+                    let color = if pos.focused { t.accent } else { t.text_muted };
+                    card.child(label(format!("C{} · R{}", pos.column, pos.row), color, 9.)
+                        .debug_selector(move || format!("map-position-{id}"))
+                        .w(px(w - 12.)).truncate())
+                })
+                .child(div().flex_1().min_h_0().overflow_hidden().flex().flex_col().justify_end().gap(px(3.))
+                    .children(lines.into_iter().map(|(user, text)| {
+                        label(text, if user { t.text_strong } else { t.text_secondary }, 8.)
+                            .w(px(w - 12.)).line_clamp(if user { 2 } else { 4 })
+                            .when(user, |d| d.px(px(3.)).py(px(2.)).rounded(px(3.)).bg(t.surface_elevated))
+                    }))));
         }
         for &(row, x, y) in &l.adds {
-            let (x, y) = at(x, y);
-            layer = layer.child(
-                div()
-                    .id(("map-add", row))
-                    .debug_selector(move || format!("map-add-{row}"))
-                    .a11y_button(format!("New session on strip {}", row + 1))
-                    .absolute()
-                    .left(px(x)).top(px(y)).w(px(ADD_W * k)).h(px(ph))
-                    .opacity(p)
-                    .rounded(px(10.))
-                    .child(crate::ink_border::ink_frame(10., t.text_muted))
-                    .flex().items_center().justify_center()
-                    .cursor_pointer()
-                    .child(label("+", t.text_muted, 20.))
-                    .on_click(cx.listener(move |this, _, _, cx| this.add_on_strip(row, cx))),
-            );
+            let (x, y) = motion.at(x, y);
+            let (w, h) = (ADD_W * motion.sx, l.panel.1 * motion.sy);
+            if x + w <= 0. || x >= screen.0 || y + h <= 0. || y >= self.map_height { continue; }
+            layer = layer.child(div()
+                .id(("map-add", row))
+                .debug_selector(move || format!("map-add-{row}"))
+                .a11y_button(format!("New session on strip {}", row + 1))
+                .absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
+                .opacity(p).overflow_hidden().rounded(px(10.))
+                .child(crate::ink_border::ink_frame(10., t.text_muted))
+                .flex().items_center().justify_center().cursor_pointer()
+                .child(label("+", t.text_muted, 20.))
+                .on_click(cx.listener(move |this, _, _, cx| this.add_on_strip(row, cx))));
         }
-        // The overview only helps when part of the map is off screen.
-        let overflows = l.size.0 > screen.0 + 1. || l.size.1 > screen.1 + 1.;
-        Some(layer.when(overflows, |d| d.child(self.render_map_inset(&l, screen, p, t))).into_any_element())
+        Some(layer.child(self.render_map_toolbar(&l, index, t, cx)).into_any_element())
     }
 
-    /// Corner overview: the whole canvas in miniature with a lens for what
-    /// the screen shows, like desktop's minimap.
-    fn render_map_inset(&self, l: &Layout, screen: (f32, f32), p: f32, t: &Theme) -> AnyElement {
-        const W: f32 = 96.;
-        let s = (W / l.size.0).min(64. / l.size.1);
+    /// A full-size tap path to every card, even when the fitted desktop is
+    /// tiny. Arrows move only the lens. Open commits and Done returns to chat.
+    fn render_map_toolbar(&self, l: &Layout, index: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let n = l.panels.len();
+        let id = l.panels[index].0;
+        let title = self.tab_session(id).and_then(|s| s.session_title.as_deref()).unwrap_or("New session");
+        let mut caption = format!("{} of {n}", index + 1);
+        if let Some(tile) = self.laptop_tile(id) {
+            caption.push_str(&format!(" · {}", tile.caption()));
+        }
+        let arrow = |key: &'static str, name, glyph, target| {
+            div().id(key).debug_selector(move || key.to_string()).a11y_button(name)
+                .flex_none().size(px(44.)).flex().items_center().justify_center().cursor_pointer()
+                .child(label(glyph, t.accent, 24.))
+                .on_click(cx.listener(move |this, _, _, cx| this.preview_map_session(target, cx)))
+        };
+        let mut bar = div().absolute().top_0().left_0().right_0().h(px(TOOLBAR))
+            .bg(t.raised).px(px(6.)).flex().items_center().opacity(self.map.progress);
+        if n > 1 {
+            bar = bar.child(arrow("map-prev", "Previous session", "‹", l.panels[(index + n - 1) % n].0));
+        }
+        bar = bar.child(div().id("map-open").debug_selector(|| "map-open".into())
+            .a11y_button(format!("Open {title}, session {caption}"))
+            .flex_1().min_w_0().h(px(44.)).px(px(6.)).rounded(px(10.)).bg(t.surface)
+            .flex().flex_col().justify_center().overflow_hidden().cursor_pointer()
+            .child(label(title.to_owned(), t.text_strong, 13.).truncate())
+            .child(label(caption, t.text_secondary, 10.).truncate())
+            .on_click(cx.listener(move |this, _, _, cx| this.zoom_into(id, cx))));
+        if n > 1 {
+            bar = bar.child(arrow("map-next", "Next session", "›", l.panels[(index + 1) % n].0));
+        }
+        let screen = self.map_screen();
+        if View::fit(l.size, screen).scale < 1. {
+            let detail = self.map.detail;
+            bar = bar.child(div().id("map-fit").debug_selector(|| "map-fit".into())
+                .a11y_button(if detail { "Fit all workspaces and sessions" } else { "Zoom to selected session" })
+                .flex_none().h(px(44.)).min_w(px(48.)).px(px(6.)).gap(px(5.)).flex().items_center().justify_center().cursor_pointer()
+                .child(self.render_map_inset(l, screen, t))
+                .child(label(if detail { "Fit" } else { "Zoom" }, t.accent, 13.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.map.interactive() { return; }
+                    if detail {
+                        this.map.detail = false;
+                        this.map.last = Some(Instant::now());
+                        cx.notify();
+                    } else {
+                        this.preview_map_session(id, cx);
+                    }
+                })));
+        }
+        bar.child(div().id("map-done").debug_selector(|| "map-done".into())
+            .a11y_button("Close overview and return to current session")
+            .flex_none().min_w(px(54.)).h(px(44.)).flex().items_center().justify_center().cursor_pointer()
+            .child(label("Done", t.accent, 14.))
+            .on_click(cx.listener(|this, _, _, cx| this.zoom_into(this.active_tab, cx))))
+            .into_any_element()
+    }
+
+    /// Keep the lens in the toolbar so it never covers a card or + target.
+    fn render_map_inset(&self, l: &Layout, screen: (f32, f32), t: &Theme) -> AnyElement {
+        let s = (32. / l.size.0).min(28. / l.size.1);
         let (w, h) = (l.size.0 * s, l.size.1 * s);
-        let (cx_, cy_) = self.map.camera;
-        let mut inset = div()
-            .absolute().right(px(12.)).bottom(px(12.)).w(px(w + 8.)).h(px(h + 8.)).p(px(4.))
-            .rounded(px(8.)).child(crate::ink_border::ink_frame(8., t.text_muted)).opacity(p)
-            .child(div().relative().size_full()
-                .children(l.panels.iter().map(|&(id, x, y, height)| {
-                    div().absolute().left(px(x * s)).top(px(y * s)).w(px(l.panel.0 * s)).h(px(height * s))
-                        .rounded(px(1.5)).bg(if id == self.active_tab { t.accent } else { t.text_muted.opacity(0.6) })
-                }))
-                .child(div().absolute()
-                    .left(px(cx_.max(0.) * s)).top(px(cy_.max(0.) * s))
-                    .w(px((screen.0 * s).min(w))).h(px((screen.1 * s).min(h)))
-                    .rounded(px(2.)).child(crate::ink_border::ink_frame(2., t.text_strong.opacity(0.7)))));
-        inset = inset.debug_selector(|| "map-inset".into());
-        inset.into_any_element()
+        let view = self.map.view.unwrap_or_else(|| View::fit(l.size, screen));
+        let lens = s / view.scale;
+        div().debug_selector(|| "map-inset".into()).relative().w(px(w)).h(px(h))
+            .children(l.panels.iter().map(|&(id, x, y, height)| {
+                div().absolute().left(px(x * s)).top(px(y * s)).w(px(l.panel.0 * s)).h(px(height * s))
+                    .rounded(px(1.)).bg(if id == self.active_tab { t.accent } else { t.text_muted.opacity(0.7) })
+            }))
+            .child(div().absolute()
+                .left(px(view.offset.0.max(0.) * lens)).top(px(view.offset.1.max(0.) * lens))
+                .w(px((screen.0 * lens).min(w))).h(px((screen.1 * lens).min(h)))
+                .rounded(px(2.)).child(crate::ink_border::ink_frame(2., t.text_strong.opacity(0.7))))
+            .into_any_element()
     }
 }
+
+#[cfg(test)]
+#[path = "session_map_tests.rs"]
+mod session_map_tests;
 
 #[cfg(test)]
 mod tests {
