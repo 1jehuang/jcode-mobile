@@ -210,7 +210,7 @@ pub struct MobileApp {
     todos_expanded: bool,
     expanded_completion: Option<u64>,
     scroll_perf_started: Option<std::time::Instant>,
-    expanded_tools: std::collections::HashSet<String>,
+    expanded_notices: std::collections::HashSet<String>,
     follow: bool,
     stream_presentation: stream_presentation::Presentation,
     stream_motion: stream_motion::StreamMotion,
@@ -483,7 +483,7 @@ impl MobileApp {
             todos_expanded: false,
             expanded_completion: None,
             scroll_perf_started: None,
-            expanded_tools: Default::default(),
+            expanded_notices: Default::default(),
             follow: true,
             stream_presentation: Default::default(),
             stream_motion: Default::default(),
@@ -1190,7 +1190,7 @@ impl MobileApp {
             connection: self.connection.take(),
             session: std::mem::take(&mut self.session),
             scroll: std::mem::replace(&mut self.transcript_scroll, ScrollHandle::new()),
-            expanded_tools: std::mem::take(&mut self.expanded_tools),
+            expanded_notices: std::mem::take(&mut self.expanded_notices),
             follow: self.follow,
             draft,
             preview_composer,
@@ -1223,7 +1223,7 @@ impl MobileApp {
         self.connection = p.connection;
         self.session = p.session;
         self.transcript_scroll = p.scroll;
-        self.expanded_tools = p.expanded_tools;
+        self.expanded_notices = p.expanded_notices;
         self.follow = p.follow;
         self.auto_send = p.auto_send;
         self.attach.pending = p.attachments;
@@ -1793,7 +1793,7 @@ struct ParkedTab {
     preview_activity_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     preview_status_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     auto_send: Option<String>,
-    expanded_tools: std::collections::HashSet<String>,
+    expanded_notices: std::collections::HashSet<String>,
     follow: bool,
 }
 
@@ -2668,7 +2668,7 @@ impl MobileApp {
                     self.active_tab,
                     e,
                     prompt_n,
-                    &self.expanded_tools,
+                    &self.expanded_notices,
                     self.content_width(),
                     text,
                     reasoning,
@@ -2678,7 +2678,7 @@ impl MobileApp {
                     self.active_tab,
                     e,
                     prompt_n,
-                    &self.expanded_tools,
+                    &self.expanded_notices,
                     self.content_width(),
                 )
             };
@@ -2714,7 +2714,7 @@ impl MobileApp {
                 let el = self.render_entry(
                     e,
                     layout.prompt,
-                    &self.expanded_tools,
+                    &self.expanded_notices,
                     presentation.rows.get(&e.id),
                     self.session.images_for(e.id),
                     t,
@@ -2740,7 +2740,7 @@ impl MobileApp {
             .session
             .notices
             .iter()
-            .map(|notice| self.render_live_notice(notice, &self.expanded_tools, t, cx))
+            .map(|notice| self.render_live_notice(notice, &self.expanded_notices, t, cx))
             .collect();
         if let Some(a) = self.activity() {
             self.activity_orb
@@ -3185,7 +3185,7 @@ impl MobileApp {
         &self,
         e: &TranscriptEntry,
         prompt_n: usize,
-        expanded_tools: &std::collections::HashSet<String>,
+        expanded_notices: &std::collections::HashSet<String>,
         visible: Option<&stream_presentation::Row>,
         images: &[jcode_mobile_core::SessionImage],
         t: &Theme,
@@ -3197,19 +3197,19 @@ impl MobileApp {
                 notice,
                 format!("notice-{}", e.id),
                 crate::transcript_notice::expansion_key(e.id),
-                expanded_tools,
+                expanded_notices,
                 images,
                 t,
                 cx,
             );
         }
-        self.render_regular_entry(e, prompt_n, expanded_tools, visible, images, t, cx)
+        self.render_regular_entry(e, prompt_n, visible, images, t, cx)
     }
 
     fn render_live_notice(
         &self,
         notice: &jcode_mobile_core::session::Notice,
-        expanded_tools: &std::collections::HashSet<String>,
+        expanded_notices: &std::collections::HashSet<String>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3235,7 +3235,7 @@ impl MobileApp {
             parsed,
             format!("live-notice-{}", notice.id),
             format!("live-notice:{}", notice.id),
-            expanded_tools,
+            expanded_notices,
             &[],
             t,
             cx,
@@ -3247,12 +3247,12 @@ impl MobileApp {
         notice: crate::transcript_notice::Notice<'_>,
         id: String,
         key: String,
-        expanded_tools: &std::collections::HashSet<String>,
+        expanded_notices: &std::collections::HashSet<String>,
         images: &[jcode_mobile_core::SessionImage],
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let expanded = notice.initially_expanded ^ expanded_tools.contains(&key);
+        let expanded = notice.initially_expanded ^ expanded_notices.contains(&key);
         let token_label = crate::transcript_notice::token_badge(notice.estimated_tokens());
         let header_id = id.clone();
         let selector = |part: &str| {
@@ -3286,8 +3286,8 @@ impl MobileApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.stream_motion.release(&this.transcript_scroll);
                         this.follow = false;
-                        if !this.expanded_tools.remove(&key) {
-                            this.expanded_tools.insert(key.clone());
+                        if !this.expanded_notices.remove(&key) {
+                            this.expanded_notices.insert(key.clone());
                         }
                         haptics::play(Haptic::Selection);
                         cx.notify();
@@ -3345,7 +3345,6 @@ impl MobileApp {
         &self,
         e: &TranscriptEntry,
         prompt_n: usize,
-        expanded_tools: &std::collections::HashSet<String>,
         visible: Option<&stream_presentation::Row>,
         images: &[jcode_mobile_core::SessionImage],
         t: &Theme,
@@ -3383,7 +3382,7 @@ impl MobileApp {
                         None => crate::markdown::render_reasoning(reasoning, t),
                     });
                 }
-                col = col.children(self.tool_rows(&e.tool_calls, expanded_tools, t, cx));
+                col = col.children(self.tool_rows(&e.tool_calls, t));
                 col = col.children(self.render_assistant_photos(images, t, cx));
                 if !text.is_empty() {
                     let body = match visible {
@@ -3397,15 +3396,9 @@ impl MobileApp {
         }
     }
 
-    /// Desktop/TUI tool row: `✓ name · headline`, tap to expand output.
-    fn tool_line(
-        &self,
-        call: &jcode_mobile_core::ToolCall,
-        expanded_tools: &std::collections::HashSet<String>,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let expanded = expanded_tools.contains(&call.id);
+    /// Inert tool history. The headline yields to the output estimate, and
+    /// the trailing column stays aligned even when there's no headline.
+    fn tool_line(&self, call: &jcode_mobile_core::ToolCall, t: &Theme) -> AnyElement {
         let (glyph, color) = match &call.status {
             ToolStatus::StreamingInput | ToolStatus::Running => {
                 (spinner_glyph(self.spinner_step), t.warning)
@@ -3414,86 +3407,37 @@ impl MobileApp {
             ToolStatus::Succeeded => ("✓", t.ok),
             ToolStatus::Failed(_) => ("✗", t.error),
         };
-        let headline = crate::tool_summary::cached_headline(&call.input).unwrap_or_default();
-        let id = call.id.clone();
+        let headline = crate::tool_summary::cached_headline(&call.input);
+        let tokens = crate::tool_summary::output_badge(call, t);
         div()
-            .id(SharedString::from(format!("tool-{}", call.id)))
             .debug_selector({
                 let id = call.id.clone();
                 move || format!("tool-{id}")
             })
             .flex()
-            .flex_col()
             .w_full()
             .min_w_0()
-            .overflow_hidden()
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                // Opening output is a reading action, not new streamed content.
-                // Keep the shared tool header in view while reading output.
-                this.stream_motion.release(&this.transcript_scroll);
-                this.follow = false;
-                if !this.expanded_tools.remove(&id) {
-                    this.expanded_tools.insert(id.clone());
-                }
-                haptics::play(Haptic::Selection);
-                cx.notify()
-            }))
+            .flex_none()
+            .h(transcript_layout::tool_header_height())
+            .line_height(transcript_layout::tool_header_height())
+            .items_center()
+            .gap(px(6.))
+            .text_size(crate::system::fs(12.))
+            .child(div().flex_none().text_color(color).child(glyph))
             .child(
-                div()
+                div().min_w_0().max_w(px(104.)).truncate()
+                    .text_color(t.text).child(call.name.clone()),
+            )
+            .child(
+                div().flex_1().min_w_0().truncate().text_color(t.text_secondary)
+                    .when_some(headline, |d, text| d.child(format!("· {text}"))),
+            )
+            .when_some(tokens, |d, (text, color)| {
+                d.child(label(text, color, 10.5).flex_none().whitespace_nowrap()
                     .debug_selector({
                         let id = call.id.clone();
-                        move || format!("tool-header-{id}")
-                    })
-                    .flex()
-                    .w_full()
-                    .min_w_0()
-                    .flex_none()
-                    .h(transcript_layout::tool_header_height())
-                    .line_height(transcript_layout::tool_header_height())
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(crate::system::fs(12.))
-                    .child(div().flex_none().text_color(color).child(glyph))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .max_w(px(104.))
-                            .truncate()
-                            .text_color(t.text)
-                            .child(call.name.clone()),
-                    )
-                    .when(!headline.is_empty(), |d| {
-                        d.child(div().flex_none().text_color(t.text_muted).child("·"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(t.text_secondary)
-                                    .child(headline),
-                            )
-                    }),
-            )
-            .when(expanded, |d| {
-                let failure = match &call.status {
-                    ToolStatus::Failed(message) => Some(message.as_str()),
-                    _ => None,
-                };
-                let body =
-                    crate::tool_output::body(&call.output, failure, &call.input).into_owned();
-                d.child(
-                    div()
-                        .mt(px(4.))
-                        .ml(px(6.))
-                        .pl(px(10.))
-                        .py(px(4.))
-                        .border_l_1()
-                        .border_color(t.border_focus)
-                        .text_size(crate::system::fs(11.))
-                        .text_color(t.text_secondary)
-                        .child(body),
-                )
+                        move || format!("tool-tokens-{id}")
+                    }))
             })
             .into_any_element()
     }
@@ -3573,7 +3517,9 @@ impl MobileApp {
         let git = if compact || preview { None } else { self.render_git_summary(t, cx) };
         let top_padding = if compact || git.is_some() { 2. } else { 6. };
         let metadata = composer_context::line_height() + 2. * gap;
-        let editor_height = 44.; // The full send/attach hit targets, without an extra outer inset.
+        // Reserve both the full button targets and the bare input’s 10pt
+        // insets on the first frame after a Dynamic Type change.
+        let editor_height = (line_height + 20.).max(44.);
         let reserve = editor_height + top_padding + metadata
             + if git.is_some() { git_info::summary_height() + gap } else { 0. }
             + if !ready { line_height + gap } else { 0. } + tray + menu;

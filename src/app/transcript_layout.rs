@@ -7,7 +7,9 @@ use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
     LayoutId, Pixels, Window, px,
 };
-use jcode_mobile_core::{Role, ToolStatus, TranscriptEntry};
+#[cfg(test)]
+use jcode_mobile_core::ToolStatus;
+use jcode_mobile_core::{Role, TranscriptEntry};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -147,7 +149,7 @@ impl super::MobileApp {
     }
 }
 
-/// A collapsed tool is a single truncated line. Give the header and the
+/// A tool is a single truncated line. Give the header and the
 /// virtual run the very same Dynamic Type metric, including at fractional sizes.
 pub(super) fn tool_header_height() -> Pixels {
     crate::system::fs(19.5)
@@ -161,83 +163,71 @@ fn collapsed_height(count: usize) -> Pixels {
 }
 
 impl super::MobileApp {
-    /// Consecutive tool events often share *one* transcript row. Row culling
-    /// alone therefore lays out every tool in a long run on every swipe.
-    /// Expanded tools retain ordinary, variable-height native layout. Each
-    /// run between them occupies its exact full height, but only lays out
-    /// headers inside the final scroll clip, including paint-only motion.
+    /// All commands have the same one-line geometry. Reserve the full height
+    /// of long runs, but only lay out the rows inside the scroll clip.
     pub(super) fn tool_rows(
         &self,
         calls: &[jcode_mobile_core::ToolCall],
-        expanded: &std::collections::HashSet<String>,
         theme: &crate::theme::Theme,
-        cx: &mut gpui::Context<Self>,
     ) -> Vec<AnyElement> {
         use gpui::prelude::*;
         const MIN_RUN: usize = 16;
-        let mut line =
-            |call: &jcode_mobile_core::ToolCall| self.tool_line(call, expanded, theme, cx);
+        let headers: Vec<_> = calls
+            .iter()
+            .map(|call| self.tool_line(call, theme))
+            .collect();
         #[cfg(test)]
         if self.disable_transcript_windowing {
-            return calls.iter().map(line).collect();
+            return headers;
         }
-        if calls.len() < MIN_RUN {
-            return calls.iter().map(line).collect();
+        if headers.len() < MIN_RUN {
+            return headers;
         }
-        let mut rows = Vec::new();
-        for run in calls.chunk_by(|a, b| !expanded.contains(&a.id) && !expanded.contains(&b.id)) {
-            if run.len() < MIN_RUN {
-                rows.extend(run.iter().map(&mut line));
-                continue;
-            }
-            let headers: Vec<_> = run.iter().map(&mut line).collect();
-            let step = tool_header_height() + px(TOOL_GAP);
-            let height = collapsed_height(headers.len());
-            rows.push(
-                gpui::canvas(
-                    move |bounds, window, cx| {
-                        let clip = window.content_mask().bounds;
-                        let start = ((clip.top() - bounds.top()) / step).floor() as usize;
-                        let end = (((clip.bottom() - bounds.top()) / step).ceil() as usize)
-                            .min(headers.len());
-                        if start >= end {
-                            return None;
-                        }
-                        let mut visible = gpui::div()
-                            .w(bounds.size.width)
-                            .flex()
-                            .flex_col()
-                            .gap(px(TOOL_GAP))
-                            .children(headers.into_iter().skip(start).take(end - start))
-                            .into_any_element();
-                        visible.layout_as_root(
-                            gpui::size(
-                                gpui::AvailableSpace::Definite(bounds.size.width),
-                                gpui::AvailableSpace::MaxContent,
-                            ),
-                            window,
-                            cx,
-                        );
-                        visible.prepaint_at(
-                            bounds.origin + gpui::point(px(0.), step * start as f32),
-                            window,
-                            cx,
-                        );
-                        Some(visible)
-                    },
-                    |_, visible, window, cx| {
-                        if let Some(mut visible) = visible {
-                            visible.paint(window, cx);
-                        }
-                    },
-                )
-                .w_full()
-                .h(height)
-                .flex_none()
-                .into_any_element(),
-            );
-        }
-        rows
+        let step = tool_header_height() + px(TOOL_GAP);
+        let height = collapsed_height(headers.len());
+        vec![
+            gpui::canvas(
+                move |bounds, window, cx| {
+                    let clip = window.content_mask().bounds;
+                    let start = ((clip.top() - bounds.top()) / step).floor() as usize;
+                    let end = (((clip.bottom() - bounds.top()) / step).ceil() as usize)
+                        .min(headers.len());
+                    if start >= end {
+                        return None;
+                    }
+                    let mut visible = gpui::div()
+                        .w(bounds.size.width)
+                        .flex()
+                        .flex_col()
+                        .gap(px(TOOL_GAP))
+                        .children(headers.into_iter().skip(start).take(end - start))
+                        .into_any_element();
+                    visible.layout_as_root(
+                        gpui::size(
+                            gpui::AvailableSpace::Definite(bounds.size.width),
+                            gpui::AvailableSpace::MaxContent,
+                        ),
+                        window,
+                        cx,
+                    );
+                    visible.prepaint_at(
+                        bounds.origin + gpui::point(px(0.), step * start as f32),
+                        window,
+                        cx,
+                    );
+                    Some(visible)
+                },
+                |_, visible, window, cx| {
+                    if let Some(mut visible) = visible {
+                        visible.paint(window, cx);
+                    }
+                },
+            )
+            .w_full()
+            .h(height)
+            .flex_none()
+            .into_any_element(),
+        ]
     }
 }
 
@@ -330,7 +320,7 @@ pub(super) struct Key {
     scale: u32,
     density: u32,
     shareable: bool,
-    /// Nonzero only for rows made exclusively of single-line closed tools.
+    /// Nonzero only for rows made exclusively of single-line tools.
     collapsed: usize,
 }
 
@@ -403,41 +393,10 @@ pub(super) fn key_visible(
     let mut collapsed = 0;
     if entry.role == Role::Assistant {
         // Header text, glyphs and inputs cannot change the single-line height.
-        // Visible controls still use the current call, never a cached element.
+        // Visible rows still use the current call, never a cached element.
         entry.tool_calls.len().hash(&mut hash);
         if text.is_empty() && reasoning.is_empty() {
             collapsed = entry.tool_calls.len();
-        }
-        if !expanded.is_empty() {
-            for (index, call) in entry.tool_calls.iter().enumerate() {
-                if !expanded.contains(&call.id) {
-                    continue;
-                }
-                collapsed = 0;
-                index.hash(&mut hash);
-                call.id.hash(&mut hash);
-                let failure = match &call.status {
-                    ToolStatus::Failed(message) => Some(message.as_str()),
-                    _ => None,
-                };
-                let selected = if call.output.is_empty() {
-                    failure.unwrap_or("")
-                } else {
-                    &call.output
-                };
-                if selected.is_empty() {
-                    call.input.hash(&mut hash);
-                } else {
-                    // The renderer only displays this prefix. Hash it without
-                    // allocating a truncated String on every animation frame.
-                    let mut end = selected.len().min(crate::tool_output::OUTPUT_BYTES);
-                    while !selected.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    selected[..end].hash(&mut hash);
-                    (end < selected.len()).hash(&mut hash);
-                }
-            }
         }
     }
     Key {
@@ -772,28 +731,11 @@ mod tests {
             Some(px(123.)),
             "a changed headline still has the same fixed height"
         );
-        expanded.insert("tool".into());
-        let open = key(0, &entry, 0, &expanded, 362.);
-        assert_eq!(heights.get(open), None);
-        heights.record(open, px(456.));
-        // Output beyond the displayed prefix cannot change row height.
-        entry.tool_calls[0].output.push_str("more hidden bytes");
-        assert_eq!(
-            heights.get(key(0, &entry, 0, &expanded, 362.)),
-            Some(px(456.))
-        );
-        entry.tool_calls[0].output = String::new();
-        entry.tool_calls[0].status = ToolStatus::Failed("failure message".into());
-        assert_eq!(heights.get(key(0, &entry, 0, &expanded, 362.)), None);
-        entry.tool_calls[0].status = ToolStatus::Running;
-        let input_fallback = key(0, &entry, 0, &expanded, 362.);
-        entry.tool_calls[0].input.push(' ');
-        assert_ne!(
-            key(0, &entry, 0, &expanded, 362.),
-            input_fallback,
-            "expanded input fallback includes bytes past the output limit"
-        );
-        expanded.clear();
+        // An unrelated notice toggle, result arrival, and failure text cannot
+        // change command geometry or dislodge a reader's scroll position.
+        expanded.insert("notice:1".into());
+        entry.tool_calls[0].output.clear();
+        entry.tool_calls[0].status = ToolStatus::Failed("failure message".repeat(5000));
         assert_eq!(key(0, &entry, 0, &expanded, 362.), original);
         entry.tool_calls.push(entry.tool_calls[0].clone());
         assert_ne!(key(0, &entry, 0, &expanded, 362.), original);

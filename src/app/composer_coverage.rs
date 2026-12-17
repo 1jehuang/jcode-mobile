@@ -227,39 +227,40 @@ fn composer_stop_requires_ready_session_and_does_not_fake_cancel_ack(cx: &mut Te
 }
 
 #[gpui::test]
-fn transcript_tool_control_expands_and_collapses_visible_output(cx: &mut TestAppContext) {
+fn transcript_tool_badge_is_right_aligned_and_taps_do_not_expand(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         let mut message = entry(10, "Fixture tool result");
         message.tool_calls.push(jcode_mobile_core::ToolCall {
             id: "composer-fixture".into(),
             name: "Read".into(),
-            input: "{\"path\":\"fixture.rs\"}".into(),
+            input: serde_json::json!({"path":"very long Unicode 界 path".repeat(50)}).to_string(),
             output: "First output line\nSecond output line\nThird output line".into(),
             status: ToolStatus::Succeeded,
         });
         app.session.transcript.push(message);
         cx.notify();
     });
-    draw(cx);
-    let collapsed = cx.debug_bounds("tool-composer-fixture").unwrap();
-    tap(cx, "tool-composer-fixture");
-    draw(cx);
-    let expanded = cx.debug_bounds("tool-composer-fixture").unwrap();
-    assert!(
-        expanded.size.height > collapsed.size.height,
-        "expansion must reveal actual output layout"
-    );
-    view.read_with(cx, |app, _| {
-        assert!(app.expanded_tools.contains("composer-fixture"))
-    });
-    tap(cx, "tool-composer-fixture");
-    draw(cx);
-    let restored = cx.debug_bounds("tool-composer-fixture").unwrap();
-    assert_eq!(restored.size.height, collapsed.size.height);
-    view.read_with(cx, |app, _| {
-        assert!(!app.expanded_tools.contains("composer-fixture"))
-    });
+    for (width, scale) in [(390., 1.), (320., 1.6), (320., 3.1)] {
+        let _settings = crate::system::settings_fixture(scale, false, false);
+        cx.simulate_resize(gpui::size(px(width), px(844.)));
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 844.));
+            cx.notify();
+        });
+        draw(cx);
+        let row = cx.debug_bounds("tool-composer-fixture").unwrap();
+        let tokens = cx.debug_bounds("tool-tokens-composer-fixture").unwrap();
+        assert_eq!(tokens.right(), row.right());
+        assert!(tokens.left() > row.left() && tokens.size.width > px(0.));
+        assert!(row.size.height <= transcript_layout::tool_header_height() + px(1.));
+        for id in ["tool-composer-fixture", "tool-tokens-composer-fixture"] {
+            tap(cx, id);
+            draw(cx);
+            assert_eq!(cx.debug_bounds("tool-composer-fixture"), Some(row));
+            view.read_with(cx, |app, _| assert!(app.follow && app.expanded_notices.is_empty()));
+        }
+    }
 }
 
 #[gpui::test]

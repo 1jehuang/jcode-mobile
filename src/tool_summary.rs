@@ -5,6 +5,71 @@
 use serde_json::Value;
 use std::{cell::RefCell, collections::VecDeque};
 
+/// The protocol gives per-turn usage, not billed tokens per call. Estimate
+/// just the returned text, as the TUI does, never the input or the whole turn.
+pub fn output_badge(
+    call: &jcode_mobile_core::ToolCall,
+    theme: &crate::theme::Theme,
+) -> Option<(String, gpui::Hsla)> {
+    use jcode_core::util::{
+        ApproxTokenSeverity, approx_tool_output_token_severity, estimate_tokens,
+        format_approx_token_count,
+    };
+    use jcode_mobile_core::ToolStatus;
+
+    let text = match &call.status {
+        ToolStatus::Running | ToolStatus::StreamingInput => return None,
+        ToolStatus::Unknown if call.output.is_empty() => return None,
+        ToolStatus::Failed(error) if call.output.is_empty() => error,
+        _ => &call.output,
+    };
+    let tokens = estimate_tokens(text).max(usize::from(!text.is_empty()));
+    let (normal, warning, danger) = theme.metric_colors();
+    let color = match approx_tool_output_token_severity(tokens) {
+        ApproxTokenSeverity::Normal => normal,
+        ApproxTokenSeverity::Warning => warning,
+        ApproxTokenSeverity::Danger => danger,
+    };
+    Some((format!("~{}", format_approx_token_count(tokens)), color))
+}
+
+#[test]
+fn tool_badges_count_results_and_use_shared_severity_cutoffs() {
+    use crate::theme::Theme;
+    use jcode_mobile_core::{ToolCall, ToolStatus};
+    for (theme, ink) in [
+        (Theme::pure_black(), Theme::pure_black()),
+        (Theme::paper(), Theme::light_neutral()),
+        (Theme::light_neutral(), Theme::light_neutral()),
+    ] {
+        let mut call = ToolCall {
+            id: "test".into(),
+            name: "bash".into(),
+            input: "input".repeat(10000),
+            output: String::new(),
+            status: ToolStatus::Running,
+        };
+        assert!(output_badge(&call, &theme).is_none());
+        call.status = ToolStatus::Unknown;
+        assert!(output_badge(&call, &theme).is_none());
+        call.status = ToolStatus::Failed("denied!!".into());
+        assert_eq!(output_badge(&call, &theme), Some(("~2 tok".into(), ink.ok)));
+        call.status = ToolStatus::Succeeded;
+        for (bytes, label, color) in [
+            (0, "~0 tok", ink.ok),
+            (1, "~1 tok", ink.ok),
+            (6400, "~1.6k tok", ink.ok),
+            (15999, "~3.9k tok", ink.ok),
+            (16000, "~4k tok", ink.warning),
+            (47999, "~11k tok", ink.warning),
+            (48000, "~12k tok", ink.error),
+        ] {
+            call.output = "x".repeat(bytes);
+            assert_eq!(output_badge(&call, &theme), Some((label.into(), color)));
+        }
+    }
+}
+
 const SUBJECT_KEYS: [&str; 7] = [
     "command",
     "file_path",

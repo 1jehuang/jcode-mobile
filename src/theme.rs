@@ -68,7 +68,6 @@ impl Theme {
     }
 
     /// Desktop's "Light Neutral" (palettes.rs `light_neutral`).
-    #[allow(dead_code)]
     pub fn light_neutral() -> Self {
         Self {
             background: c(0xf6f6f6),
@@ -122,6 +121,16 @@ impl Theme {
 
     pub fn get(cx: &App) -> Theme {
         *cx.global::<Theme>()
+    }
+
+    /// Counts use color to distinguish levels even on monochrome paper.
+    pub fn metric_colors(&self) -> (Hsla, Hsla, Hsla) {
+        if self.background.l > 0.5 {
+            let light = Self::light_neutral();
+            (light.ok, light.warning, light.error)
+        } else {
+            (self.ok, self.warning, self.error)
+        }
     }
 
     /// Pure black sets PROMPT_TINT_STRENGTH to 0: prompts are plain USER_BG.

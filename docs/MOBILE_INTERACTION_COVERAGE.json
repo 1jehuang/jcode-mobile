@@ -324,7 +324,7 @@
       "renderer": true, "handler": false, "events": {}, "controls": {},
       "coverage_scope": "partial",
       "coverage": [
-        {"kind": "state_model_mocked", "tests": ["src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview", "src/app/synced_render_tests.rs::synced_structured_tool_expansion_starts_at_header_not_output_tail"], "note": "Ordinary prompt, assistant, image and shared tool rendering remains the unchanged fallback when no reserved machine envelope is recognized."},
+        {"kind": "state_model_mocked", "tests": ["src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview", "src/app/synced_render_tests.rs::synced_structured_tool_tap_keeps_follow_and_shows_token_count"], "note": "Ordinary prompt, assistant, image and shared tool rendering remains the unchanged fallback when no reserved machine envelope is recognized."},
         {"kind": "gap", "tests": [], "note": "Arbitrary provider content and exhaustive physical-device rendering are not proven by these fixtures."}
       ]
     },
@@ -822,7 +822,7 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Rendered assistant text, reasoning and tool fixture content checks phone constraints; this function delegates interactive tools to tool_line.",
+          "note": "Rendered assistant text, reasoning and tool fixture content checks phone constraints; command rows show a static headline and a color-coded output estimate.",
           "tests": [
             "src/app/scroll_tests.rs::attached_cloud_history_and_footer_stay_inside_phone"
           ]
@@ -1094,29 +1094,27 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:block": 2,
-        "id:macro:format:literal:tool-{}": 1
+        "debug_selector:dynamic:block": 2
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "A rendered normal-session tool row is tapped twice and visible output expansion/collapse is asserted. Legacy synced output uses the same renderer with neutral unknown status, untouched raw output and expansion-sensitive geometry. Structured synced output retains reader position when expanded. Tool IDs are a runtime family, not one static instance per tool. Linux headless GPUI input/layout only, not iOS acceptance.",
+          "note": "Raw taps on tool rows and right-aligned estimates leave follow and geometry unchanged. Includes legacy synced output and late structured results. The UI does not expose raw command output.",
           "tests": [
-            "src/app/composer_coverage.rs::transcript_tool_control_expands_and_collapses_visible_output",
+            "src/app/composer_coverage.rs::transcript_tool_badge_is_right_aligned_and_taps_do_not_expand",
             "src/app/synced_render_tests.rs::synced_legacy_output_uses_the_shared_tool_card_and_height_cache",
-            "src/app/synced_render_tests.rs::synced_structured_tool_expansion_starts_at_header_not_output_tail"
+            "src/app/synced_render_tests.rs::synced_late_failure_updates_badge_without_changing_tool_geometry",
+            "src/app/synced_render_tests.rs::synced_structured_tool_tap_keeps_follow_and_shows_token_count"
           ]
         },
         {
           "kind": "gap",
-          "note": "Every tool status, tool ID collision and long-output nesting combination is not independently exercised.",
+          "note": "Unusual tool names and every system font scale are not independently exercised.",
           "tests": []
         }
       ],
       "coverage_scope": "partial",
-      "events": {
-        "on_click": 1
-      },
+      "events": {},
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::tool_line",
       "renderer": true
@@ -3577,7 +3575,7 @@
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
     "control_site_count": 287,
-    "event_site_count": 161,
-    "owner_count": 127
+    "event_site_count": 165,
+    "owner_count": 133
   }
 }

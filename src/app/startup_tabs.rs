@@ -41,7 +41,7 @@ impl MobileApp {
             preview_activity_orb: cx.new(|_| inline_orb()),
             preview_status_orb: cx.new(|_| inline_orb()),
             auto_send: None,
-            expanded_tools: Default::default(),
+            expanded_notices: Default::default(),
             attachments: vec![],
         });
         Some(id)

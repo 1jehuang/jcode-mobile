@@ -43,7 +43,7 @@ fn tool_group(count: usize) -> TranscriptEntry {
                 input: format!(
                     r#"{{"path":"src/fixture_{index}.rs","intent":"Inspect fixture {index}"}}"#
                 ),
-                output: "An expanded output line.\n".repeat(15),
+                output: "A tool output line.\n".repeat(15),
                 status: jcode_mobile_core::ToolStatus::Succeeded,
             })
             .collect(),
@@ -167,16 +167,13 @@ fn grouped_tools_match_full_layout_and_tap_targets(cx: &mut TestAppContext) {
         draw(cx);
         compare(cx);
     }
-    let collapsed = cx.debug_bounds("tool-group-64").unwrap();
+    let row = cx.debug_bounds("tool-group-64").unwrap();
     tap(cx, "tool-group-64");
     draw(cx);
-    let expanded = cx.debug_bounds("tool-group-64").unwrap();
-    assert!(expanded.size.height > collapsed.size.height);
-    assert_eq!(cx.debug_bounds("tool-header-group-64"), Some(collapsed));
+    assert_eq!(cx.debug_bounds("tool-group-64"), Some(row));
+    let badge = cx.debug_bounds("tool-tokens-group-64").unwrap();
+    assert_eq!(badge.right(), row.right());
     compare(cx);
-    tap(cx, "tool-header-group-64");
-    draw(cx);
-    assert_eq!(cx.debug_bounds("tool-group-64"), Some(collapsed));
     for (scale, width) in [(1.3, 320.), (1.6, 430.)] {
         let _fixture = crate::system::settings_fixture(scale, true, false);
         view.update(cx, |app, cx| {
@@ -341,7 +338,6 @@ fn cold_closed_tools_use_only_exact_single_line_geometry(cx: &mut TestAppContext
                     row
                 })
                 .collect();
-            app.expanded_tools.insert("3-group-0".into());
             app.session.transcript[5].text = "Answer".into();
             app.session.transcript[7].reasoning = "Before the tool".into();
             cx.notify();
@@ -351,7 +347,7 @@ fn cold_closed_tools_use_only_exact_single_line_geometry(cx: &mut TestAppContext
         view.read_with(cx, |app, _| {
             let measured = app.transcript_heights.0.borrow();
             assert!(measured.len() < 40);
-            for id in [3, 5, 7] {
+            for id in [5, 7] {
                 assert!(measured.contains_key(&(app.active_tab, id)));
             }
             let first = &app.session.transcript[0];
@@ -360,7 +356,7 @@ fn cold_closed_tools_use_only_exact_single_line_geometry(cx: &mut TestAppContext
                 app.active_tab,
                 first,
                 0,
-                &app.expanded_tools,
+                &app.expanded_notices,
                 app.content_width(),
             );
             let image = jcode_mobile_core::SessionImage::new("image/png", vec![0]);
@@ -384,7 +380,7 @@ fn cold_long_rows_preserve_exact_geometry_through_jumps_edits_and_resize(cx: &mu
                 id: "cold-layout-tool".into(),
                 name: "read".into(),
                 input: r#"{"path":"fixture.rs"}"#.into(),
-                output: "An expanded output line.\n".repeat(40),
+                output: "A tool output line.\n".repeat(40),
                 status: jcode_mobile_core::ToolStatus::Running,
             });
         app.transcript_heights = Default::default();
@@ -417,14 +413,6 @@ fn cold_long_rows_preserve_exact_geometry_through_jumps_edits_and_resize(cx: &mu
         compare_with_full_layout(&view, cx, COUNT);
     }
     view.update(cx, |app, cx| {
-        app.expanded_tools.insert("cold-layout-tool".into());
-        cx.notify();
-    });
-    draw(cx);
-    view.update(cx, |_, cx| cx.notify());
-    draw(cx);
-    compare_with_full_layout(&view, cx, COUNT);
-    view.update(cx, |app, cx| {
         let call = &mut app.session.transcript[1].tool_calls[0];
         call.output = "Replacement output with different wrapping and height. ".repeat(200);
         call.status = jcode_mobile_core::ToolStatus::Succeeded;
@@ -435,7 +423,6 @@ fn cold_long_rows_preserve_exact_geometry_through_jumps_edits_and_resize(cx: &mu
     draw(cx);
     compare_with_full_layout(&view, cx, COUNT);
     view.update(cx, |app, cx| {
-        app.expanded_tools.remove("cold-layout-tool");
         // Same byte length, different line structure: byte counts cannot stand in for geometry.
         app.session.transcript[1].text = "\n".repeat(app.session.transcript[1].text.len());
         app.session.transcript[COUNT - 1]
@@ -893,7 +880,6 @@ fn observer_matches_legacy_canvas_across_changes_widths_and_font_scales(cx: &mut
             });
             assert_observer_matches_canvas(&view, cx);
             view.update(cx, |fixture, cx| {
-                fixture.expanded.insert("causal-tool".into());
                 fixture.entries[3].text =
                     "**Replacement**\n\n- bullet 界\n\n```rust\nfn updated() {}\n```".repeat(9);
                 fixture.entries[4]

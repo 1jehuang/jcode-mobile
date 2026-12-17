@@ -235,7 +235,7 @@ fn transcript_notice_native_live_rows_keep_images_and_use_same_disclosure(cx: &m
             app.active_tab,
             &app.session.transcript[0],
             0,
-            &app.expanded_tools,
+            &app.expanded_notices,
             app.content_width(),
         )
     });
@@ -248,7 +248,7 @@ fn transcript_notice_native_live_rows_keep_images_and_use_same_disclosure(cx: &m
             app.active_tab,
             &app.session.transcript[0],
             0,
-            &app.expanded_tools,
+            &app.expanded_notices,
             app.content_width(),
         );
         assert_ne!(
@@ -306,7 +306,7 @@ fn transcript_notice_native_expand_collapse_works_for_synced_history(cx: &mut Te
     assert!(cx.debug_bounds("notice-images-7").is_some());
     view.read_with(cx, |app, _| {
         assert!(!app.follow);
-        assert!(app.expanded_tools.contains("notice:7"));
+        assert!(app.expanded_notices.contains("notice:7"));
     });
     tap(cx, "notice-7");
     draw(cx);

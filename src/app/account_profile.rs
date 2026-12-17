@@ -34,7 +34,7 @@ impl MobileApp {
         self.feel = Default::default();
         self.swipe = Default::default();
         self.map = Default::default();
-        self.expanded_tools.clear();
+        self.expanded_notices.clear();
         self.recent_dirs_asked = None;
         self.delete_step = 0;
         self.delete_error = None;

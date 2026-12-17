@@ -43,7 +43,7 @@ impl MobileApp {
             let mut geometry = Vec::with_capacity(session.transcript.len());
             for entry in &session.transcript {
                 if crate::transcript_notice::is_prompt(entry) { prompt_n += 1; }
-                let key = super::transcript_layout::key(id, entry, prompt_n, &parked.expanded_tools, self.content_width());
+                let key = super::transcript_layout::key(id, entry, prompt_n, &parked.expanded_notices, self.content_width());
                 let key = key.with_window_scale(window.scale_factor()).with_images(session.images_for(entry.id));
                 let height = todos.height(entry.id, self.transcript_heights.get(key));
                 geometry.push(transcript_layout::Geometry { key, prompt: prompt_n, height, skip: false });
@@ -56,14 +56,14 @@ impl MobileApp {
                     let row = div().id(("preview-entry", entry.id))
                         .debug_selector({ let id = entry.id; move || format!("preview-entry-{id}") });
                     let row = row.relative()
-                        .child(self.render_entry(entry, layout.prompt, &parked.expanded_tools, None, session.images_for(entry.id), t, cx));
+                        .child(self.render_entry(entry, layout.prompt, &parked.expanded_notices, None, session.images_for(entry.id), t, cx));
                     rows.push(transcript_layout::measured_row(row.into_any_element(), layout.key, self.transcript_heights.clone()).into_any_element());
                 }
                 rows.note_prompt(index, entry, layout.prompt, layout.height);
                 if let Some(report) = todos.take_after(entry.id) { rows.push(report); }
             }
             for notice in &session.notices {
-                rows.push(self.render_live_notice(notice, &parked.expanded_tools, t, cx));
+                rows.push(self.render_live_notice(notice, &parked.expanded_notices, t, cx));
             }
             if let Some(activity) = Self::activity_for(session) {
                 parked.preview_activity_orb.update(cx, |orb, cx| orb.set_state(orb_state(activity), cx));
@@ -186,7 +186,6 @@ Second output line
 Third output line".into(),
                 status: ToolStatus::Succeeded,
             });
-            app.expanded_tools.insert("preview-fixture".into());
             app.follow = false;
             app.composer.update(cx, |input, cx| input.set_text(DRAFT, cx));
             cx.notify();
@@ -313,7 +312,7 @@ Third output line".into(),
         prepare_destination(&view, cx);
         let destination_composer = cx.debug_bounds("chat-composer").unwrap();
         let destination_left = destination_composer.left();
-        let destination_tool = cx.debug_bounds("tool-preview-fixture").expect("expanded destination tool subtree");
+        let destination_tool = cx.debug_bounds("tool-preview-fixture").expect("destination tool row");
         let destination_range = view.read_with(cx, |app, _| app.transcript_scroll.max_offset());
         let destination_offset = view.read_with(cx, |app, _| app.transcript_scroll.offset());
         let materialized: Vec<_> = ENTRY_SELECTORS.iter()
@@ -345,11 +344,11 @@ Third output line".into(),
         near(composer.origin.y, destination_composer.origin.y, "composer vertical position");
         near(composer.size.height, destination_composer.size.height, "multiline composer height");
         near(composer.size.width, destination_composer.size.width, "composer width");
-        let preview_tool = cx.debug_bounds("tool-preview-fixture").expect("expanded preview tool subtree");
-        near(preview_tool.origin.y, destination_tool.origin.y, "expanded tool vertical offset");
-        near(preview_tool.origin.x - panel.origin.x, destination_tool.origin.x - destination_left, "expanded tool horizontal inset");
-        near(preview_tool.size.width, destination_tool.size.width, "expanded tool width");
-        near(preview_tool.size.height, destination_tool.size.height, "expanded tool output height");
+        let preview_tool = cx.debug_bounds("tool-preview-fixture").expect("preview tool row");
+        near(preview_tool.origin.y, destination_tool.origin.y, "tool vertical offset");
+        near(preview_tool.origin.x - panel.origin.x, destination_tool.origin.x - destination_left, "tool horizontal inset");
+        near(preview_tool.size.width, destination_tool.size.width, "tool width");
+        near(preview_tool.size.height, destination_tool.size.height, "tool row height");
         for (selector, _) in &materialized {
             assert!(cx.debug_bounds(selector).is_some(), "destination row {selector} missing from preview");
         }
@@ -379,7 +378,7 @@ Third output line".into(),
             assert_eq!(parked.scroll.offset().y, px(-180.));
             assert_eq!(parked.scroll.max_offset(), destination_range);
             assert_eq!(parked.preview_composer.read(cx).text(), DRAFT);
-            assert!(parked.expanded_tools.contains("preview-fixture"));
+            assert!(parked.expanded_notices.is_empty());
             assert!(!parked.follow);
             app.swipe = Default::default();
             app.focus_tab(0, cx);
@@ -509,13 +508,13 @@ Third output line".into(),
             assert_eq!(app.active_tab, 1);
             assert_eq!(app.composer.read(cx).text(), "Current draft");
             assert!(app.session.transcript.is_empty());
-            assert!(app.expanded_tools.is_empty());
+            assert!(app.expanded_notices.is_empty());
             assert!(!app.composer.read(cx).is_focused(window));
             let parked = &app.parked[0];
             assert_eq!(parked.session.transcript.len(), 18);
             assert_eq!(parked.preview_composer.read(cx).text(), DRAFT);
             assert!(!parked.preview_composer.read(cx).is_focused(window));
-            assert!(parked.expanded_tools.contains("preview-fixture"));
+            assert!(parked.expanded_notices.is_empty());
             assert_eq!(parked.scroll.offset().y, px(-180.));
         }));
     }

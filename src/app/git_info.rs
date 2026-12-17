@@ -390,9 +390,30 @@ pub(super) struct GitState {
 }
 
 impl MobileApp {
-    /// Preview-only fixtures for `JCODE_MOBILE_DEMO=git[-expanded|-loading|-error|-clean]`.
+    /// Preview-only fixtures for `JCODE_MOBILE_DEMO=git[-row|-expanded|-loading|-error|-clean]`.
     pub fn seed_git_demo(&mut self, demo: &str) {
         self.git_info.open = demo != "git-row";
+        if demo == "git-row" {
+            self.session.working_dir = Some("/home/demo/jcode-mobile".into());
+            self.session.session_id = Some("demo".into());
+            self.session.is_processing = true;
+            let mut entry = TranscriptEntry {
+                id: 100, role: Role::Assistant, text: String::new(), reasoning: String::new(),
+                tool_calls: vec![], is_streaming: false, is_queued: false,
+            };
+            for (name, intent, bytes) in [
+                ("read", "Check the composer layout", 780),
+                ("agentgrep", "Find every usage of the shared Git status renderer", 18_800),
+                ("bash", "Run the mobile tests", 52_000),
+            ] {
+                entry.tool_calls.push(jcode_mobile_core::ToolCall {
+                    id: name.into(), name: name.into(),
+                    input: serde_json::json!({"intent": intent}).to_string(),
+                    output: "x".repeat(bytes), status: ToolStatus::Succeeded,
+                });
+            }
+            self.session.transcript.push(entry);
+        }
         let expanded = demo == "git-expanded";
         self.git_info.show_all_files = expanded;
         self.git_info.show_all_commits = expanded;
@@ -438,7 +459,7 @@ impl MobileApp {
             div()
                 .flex()
                 .gap(px(6.))
-                .child(label(format!("+{added}"), t.ok, 10.5))
+                .child(label(format!("+{added}"), t.metric_colors().0, 10.5))
                 .child(label(format!("−{removed}"), t.error, 10.5))
                 .into_any_element()
         });
@@ -538,7 +559,7 @@ impl MobileApp {
                         d.child(
                             label(
                                 plus.clone(),
-                                if plus == "bin" { t.text_muted } else { t.ok },
+                                if plus == "bin" { t.text_muted } else { t.metric_colors().0 },
                                 11.,
                             )
                             .flex_none()
@@ -894,7 +915,8 @@ impl MobileApp {
         // Exclude composer and row padding, branch icon, chevron and gaps.
         let cells = ((self.content_width() - 82.) / cell) as usize;
         let labels = summary_labels(git, cells);
-        let status_color = if git.changed == 0 && git.untracked == 0 { t.ok } else { t.warning };
+        let (green, amber, red) = t.metric_colors();
+        let status_color = if git.changed == 0 && git.untracked == 0 { green } else { amber };
         let stat = |s: String, color| label(s, color, SUMMARY_FONT).flex_none();
         Some(
             div()
@@ -918,7 +940,7 @@ impl MobileApp {
                 .child(stat(labels.status, status_color))
                 .when_some(labels.sync, |row, sync| row.child(stat(sync, local_color())))
                 .when_some(labels.diff, |row, (plus, minus)| {
-                    row.child(stat(plus, t.ok)).child(stat(minus, t.error))
+                    row.child(stat(plus, green)).child(stat(minus, red))
                 })
                 .child(stat("›".into(), t.text_secondary))
                 .on_click(cx.listener(|this, _, window, cx| {

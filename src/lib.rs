@@ -33,7 +33,6 @@ mod tabs;
 mod text_input;
 mod text_selection;
 mod theme;
-mod tool_output;
 mod tool_summary;
 mod transcript_notice;
 mod voice_capture;
