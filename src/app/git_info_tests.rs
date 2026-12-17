@@ -155,6 +155,7 @@ fn git_cards_fit_phone_widths_and_expand_without_touching_the_composer(cx: &mut 
         app.git_info.snapshot = Some(GitSnapshot {
             root: "/fixture".into(),
             branch: "a-very-long-branch-name-that-must-not-push-stats-off-screen".into(),
+            commits: None,
             status: (0..8).map(|i| format!(" M src/a-very-long-file-name-{i}.rs")).collect::<Vec<_>>().join("\n"),
             recent_commits: (0..8).map(|i| format!("abc123{i}\tA long commit subject that should truncate instead of wrapping\t2h")).collect::<Vec<_>>().join("\n"),
             diff_stat: "12\t3\tsrc/a-very-long-file-name-0.rs".into(),

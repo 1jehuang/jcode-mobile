@@ -107,6 +107,15 @@ pub struct GitSummary {
     pub head: Option<String>,
     pub added: Option<u64>,
     pub removed: Option<u64>,
+    /// Read via `SyncedSession::live_git` only, never inferred from edit stats.
+    #[serde(default, deserialize_with = "live_commits")]
+    pub commits: Option<Vec<crate::git_info::RecentCommit>>,
+}
+
+fn live_commits<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<crate::git_info::RecentCommit>>, D::Error> {
+    Ok(crate::git_info::commit_rows(serde_json::Value::deserialize(d)?, true))
 }
 
 fn optional_git<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GitSummary>, D::Error> {
@@ -124,6 +133,9 @@ fn optional_git<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GitSumm
     }
     git.head = git.head.filter(|s| (7..=12).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    git.commits = git.commits.filter(|rows| {
+        rows.first().is_some_and(|row| git.head.as_ref() == Some(&row.hash))
+    });
     if !matches!((git.added, git.removed), (Some(a), Some(r)) if a <= u32::MAX as u64 && r <= u32::MAX as u64) {
         git.added = None;
         git.removed = None;
@@ -195,7 +207,8 @@ impl SyncedSession {
     pub fn live_git(&self) -> Option<&GitSummary> {
         let context = self.context.as_ref()?;
         let executor = context.execution_machine.as_deref()?;
-        if !self.can_message() || executor.is_empty() || context.repo.as_deref()?.is_empty()
+        if !self.can_message() || self.session_id.trim().is_empty()
+            || executor.trim().is_empty() || context.repo.as_deref()?.trim().is_empty()
             || !self.host.as_deref()?.eq_ignore_ascii_case(executor)
         {
             return None;

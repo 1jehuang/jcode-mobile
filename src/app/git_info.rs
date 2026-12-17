@@ -426,6 +426,7 @@ impl MobileApp {
                 let clean = demo == "git-clean";
                 self.git_info.snapshot = Some(GitSnapshot {
                     root: "/home/demo/jcode-mobile".into(),
+                    commits: None,
                     branch: if clean { "main".into() } else { "feat/git-widget-redesign".into() },
                     status: if clean {
                         String::new()
@@ -1230,6 +1231,7 @@ fn cloud_summary(snapshot: &GitSnapshot) -> GitSummary {
     let diff = (!snapshot.diff_stat.is_empty()).then(|| diff_totals(&snapshot.diff_stat));
     GitSummary {
         branch: snapshot.branch.clone(), changed, untracked,
+        commits: snapshot.commits.clone(),
         ahead: snapshot.ahead, behind: snapshot.behind,
         head: snapshot.recent_commits.lines().next().map(|line| commit_columns(line).0.to_owned()),
         added: diff.map(|v| v.0), removed: diff.map(|v| v.1),

@@ -13,6 +13,7 @@ fn live_git_requires_a_matching_computer_and_survives_optional_bad_fields() {
     let parse = |value: &serde_json::Value| serde_json::from_value::<SyncedSession>(value.clone()).unwrap();
     let mut row = parse(&data);
     assert_eq!(row.live_git().unwrap().head.as_deref(), Some("abc1234"));
+    assert!(row.live_git().unwrap().commits.is_none());
     row.live = false;
     assert!(row.live_git().is_none());
     row.live = true;
@@ -29,6 +30,97 @@ fn live_git_requires_a_matching_computer_and_survives_optional_bad_fields() {
         assert!(row.live_git().is_none());
         assert_eq!(row.context.unwrap().model.as_deref(), Some("current"));
     }
+}
+
+fn commit_presence() -> serde_json::Value {
+    serde_json::json!({
+        "session_id":"desk", "source":"local", "live":true, "host":"Laptop",
+        "context":{"execution_machine":"laptop", "repo":"mobile", "model":"current",
+            "git":{"branch":"main", "changed":3, "untracked":1, "ahead":2, "behind":0,
+                "added":7, "removed":3, "head":"abcdef0123", "commits":[
+                    {"hash":"abcdef0123", "subject":"界".repeat(40), "timestamp":4102444800_u64,
+                        "added":u32::MAX, "removed":0, "session":true},
+                    {"hash":"abcdef0124", "subject":"", "timestamp":0}
+                ]}}
+    })
+}
+
+#[test]
+fn live_git_commits_only_show_explicit_attribution_on_the_owning_computer() {
+    let session: SyncedSession = serde_json::from_value(commit_presence()).unwrap();
+    let rows = session.live_git().unwrap().commits.as_ref().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].subject.len(), 120);
+    assert_eq!((rows[0].added, rows[0].removed), (Some(u32::MAX), Some(0)));
+    assert!(rows[0].session);
+    assert_eq!((rows[1].added, rows[1].removed), (None, None));
+    assert!(rows[1].subject.is_empty() && !rows[1].session);
+    // An unpushed commit is not evidence of authorship.
+    assert_eq!(session.live_git().unwrap().ahead, 2);
+
+    for (path, bad) in [
+        ("/live", false.into()),
+        ("/source", "cloud".into()),
+        ("/session_id", "".into()),
+        ("/host", "other".into()),
+        ("/context/execution_machine", "other".into()),
+        ("/context/repo", " ".into()),
+    ] {
+        let mut value = commit_presence();
+        *value.pointer_mut(path).unwrap() = bad;
+        let session: SyncedSession = serde_json::from_value(value).unwrap();
+        assert!(session.live_git().is_none(), "{path}");
+    }
+}
+
+#[test]
+fn malformed_commit_metadata_drops_only_the_optional_list() {
+    use serde_json::json;
+    let check = |data| {
+        let row: SyncedSession = serde_json::from_value(data).unwrap();
+        let git = row.live_git().unwrap();
+        assert_eq!(git.branch, "main");
+        assert_eq!((git.added, git.removed), (Some(7), Some(3)));
+        assert!(git.commits.is_none());
+        assert_eq!(row.context.unwrap().model.as_deref(), Some("current"));
+    };
+    for (path, bad) in [
+        ("/head", json!("abcdef0124")),
+        ("/head", json!("abcdef0")),
+        ("/head", json!(null)),
+        ("/commits", json!("not an array")),
+        ("/commits", json!([])),
+        ("/commits/1", json!(["abcdef0124", "", 0, 0, 0, true])),
+        ("/commits/1/hash", json!("abcdef0123")),
+        ("/commits/1/hash", json!("ABCDEF0124")),
+        ("/commits/1/hash", json!("abcdef012g")),
+        ("/commits/1/hash", json!("abcdef0")),
+        ("/commits/1/timestamp", json!(-1)),
+        ("/commits/1/timestamp", json!(4102444801_u64)),
+        ("/commits/1/subject", json!("界".repeat(41))),
+        ("/commits/1/subject", json!("do not show https://example.org")),
+        ("/commits/0/session", json!(1)),
+        ("/commits/0/added", json!(1_u64 << 32)),
+        ("/commits/0/removed", json!(null)),
+    ] {
+        let mut data = commit_presence();
+        *data["context"]["git"].pointer_mut(path).unwrap() = bad;
+        check(data);
+    }
+    let mut data = commit_presence();
+    let git = &mut data["context"]["git"];
+    git["commits"] = json!((0..10).map(|i| json!({
+        "hash":format!("{:010x}", 0xabcdef0123_u64 + i), "subject":"row", "timestamp":3
+    })).collect::<Vec<_>>());
+    let row: SyncedSession = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(row.live_git().unwrap().commits.as_ref().unwrap().len(), 10);
+    let mut too_many = data.clone();
+    too_many["context"]["git"]["commits"].as_array_mut().unwrap().push(
+        json!({"hash":"abcdef012d", "subject":"one too many", "timestamp":2}),
+    );
+    check(too_many);
+    data["context"]["git"]["commits"][9]["timestamp"] = json!(4);
+    check(data);
 }
 
 fn session(live: bool, busy: bool) -> SyncedSession {
