@@ -145,14 +145,19 @@ fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut 
     assert!(top.bottom() < below.top());
     assert!(top.right() < right.left());
     assert_eq!(top.top(), right.top());
-    assert_eq!(below.bottom(), right.bottom());
+    // GPUI rounds each stacked origin and height separately to device pixels.
+    assert!((below.bottom() - right.bottom()).abs() <= px(0.5));
     assert!(card("map-workspace-0").bottom() <= top.top());
-    assert!(card("map-position-3").top() > below.top());
+    // Stacking must not stretch the two smaller chat windows or turn them
+    // into summary labels. The same native layout fits both sizes.
+    let aspect = |b: gpui::Bounds<gpui::Pixels>| b.size.width / b.size.height;
+    assert!((aspect(top) - aspect(right)).abs() < 0.025);
+    assert_eq!(card("map-window-3"), card("map-window-4"));
     assert!(card("map-card-6").top() > below.bottom());
     assert!(card("map-card-2").top() > card("map-card-6").bottom());
     assert!(card("map-card-1").top() > card("map-card-2").bottom());
     assert!(card("map-card-7").top() > card("map-card-1").bottom());
-    assert!(card("map-inset").size.height > px(0.));
+    assert!(cx.debug_bounds("map-inset").is_none());
     tap(cx, "map-card-4");
     view.update(cx, |app, cx| {
         assert_eq!(app.active_tab, 4);

@@ -9,19 +9,24 @@ impl MobileApp {
         let parked = self.parked.iter().find(|p| p.id == id)?;
         let session = &parked.session;
         let mut todos = self.todos_for(id, session, true, t, window, cx);
-        let status = || Self::connection_status_text_for(session)
+        let local = self.computer_session(id).is_some();
+        // The preview has its own history, but must never mark a parked
+        // transport connected just to hide a transient opening indicator.
+        let loaded = self.has_local_history(id) || !session.transcript.is_empty();
+        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded;
+        let mut status = Self::connection_status_text_for(session)
+            .filter(|_| !(parked.lazy_startup && loaded))
             .map(|text| orb_row(crate::ink::Shape::Kernel, text, t.text_muted));
         let earlier = self.earlier_preview_label(id);
-        let empty = earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning;
-        let body = if empty {
-            div().flex_1().min_h_0().flex().flex_col().justify_end()
-                .px(px(16.)).pb(px(14.)).gap(px(12.))
-                .pt(px(12.))
-                .child(label(crate::app::version_label(), t.text_muted, 12.))
-                .child(div().flex_1())
-                .children(status())
+        let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
+        let empty = earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
+        let body = if empty && opening {
+            loading_screen("Opening session…", t, self.started).into_any_element()
+        } else if empty {
+            let recent = if local { None } else { self.render_recent_dirs_for(session, t, cx) };
+            self.empty_panel(recent, t)
+                .children(status.take())
                 .when_some(session.error_banner.clone(), |d, error| d.child(banner(&error, t.error, t)))
-                .children(self.render_recent_dirs_for(session, t, cx))
                 .into_any_element()
         } else {
             let mut prompt_n = 0;
@@ -34,33 +39,27 @@ impl MobileApp {
                 rows.push(div().w_full().h(px(44.)).flex_none().flex().items_center().justify_center()
                     .text_color(t.text_muted).text_size(crate::system::fs(13.)).child(label).into_any_element());
             }
-            let mut top = Some(px(if earlier.is_some() { 70. } else { 12. }));
-            // Preview layout may be taller than the saved tab (keyboard or
-            // resize) and clamp its private offset. Cover that entire possible
-            // shift conservatively, without changing the parked scroll handle.
-            let viewport = px(self.device.map_or_else(|| f32::from(window.viewport_size().height), |(_, height)| height));
-            let off = (-parked.scroll.offset().y - viewport).max(px(0.));
+            let top = px(if earlier.is_some() { 70. } else { 12. });
+            let mut geometry = Vec::with_capacity(session.transcript.len());
             for entry in &session.transcript {
                 if crate::transcript_notice::is_prompt(entry) { prompt_n += 1; }
                 let key = super::transcript_layout::key(id, entry, prompt_n, &parked.expanded_tools, self.content_width());
                 let key = key.with_window_scale(window.scale_factor()).with_images(session.images_for(entry.id));
                 let height = todos.height(entry.id, self.transcript_heights.get(key));
-                let skip = height.is_some_and(|height| super::transcript_layout::offscreen(top, height, off, viewport * 3.));
-                #[cfg(test)]
-                let skip = skip && !self.disable_transcript_windowing;
-                if skip {
-                    rows.hide(height.unwrap());
+                geometry.push(transcript_layout::Geometry { key, prompt: prompt_n, height, skip: false });
+            }
+            self.window_rows(&mut geometry, top, window.viewport_size().height, Some(parked));
+            for (entry, layout) in session.transcript.iter().zip(geometry) {
+                if layout.skip {
+                    rows.hide(layout.height.unwrap());
                 } else {
                     let row = div().id(("preview-entry", entry.id))
                         .debug_selector({ let id = entry.id; move || format!("preview-entry-{id}") });
-                    let heights = self.transcript_heights.clone();
-                    rows.push(row.relative()
-                        .child(self.render_entry(entry, prompt_n, &parked.expanded_tools, None, session.images_for(entry.id), t, cx))
-                        .child(gpui::canvas(move |bounds, _, _| heights.record(key, bounds.size.height), |_, _, _, _| {}).absolute().inset_0())
-                        .into_any_element());
+                    let row = row.relative()
+                        .child(self.render_entry(entry, layout.prompt, &parked.expanded_tools, None, session.images_for(entry.id), t, cx));
+                    rows.push(transcript_layout::measured_row(row.into_any_element(), layout.key, self.transcript_heights.clone()).into_any_element());
                 }
                 if let Some(report) = todos.take_after(entry.id) { rows.push(report); }
-                top = top.zip(height).map(|(top, height)| top + height + px(14.));
             }
             for notice in &session.notices {
                 rows.push(self.render_live_notice(notice, &parked.expanded_tools, t, cx));
@@ -71,29 +70,35 @@ impl MobileApp {
             }
             if let Some(error) = &session.error_banner {
                 rows.push(banner(error, t.error, t).into_any_element());
+                if rate_limit { rows.push(account_router_card(session, t).into_any_element()); }
             }
             // Use a private scroll handle. Laying out a preview must not clamp or
             // otherwise alter the real parked scroll when keyboard/size changes.
             let scroll = ScrollHandle::new();
-            scroll.set_offset(parked.scroll.offset());
+            if parked.follow {
+                scroll.scroll_to_bottom();
+            } else {
+                scroll.set_offset(parked.scroll.offset());
+            }
             #[cfg(test)]
             tests::observe_preview_scroll(id, scroll.clone());
-            let show_jump = parked.scroll.max_offset().y + parked.scroll.offset().y >= px(56.);
+            let max = parked.scroll.max_offset().y;
+            let offset = if parked.follow { max } else { -parked.scroll.offset().y };
+            let show_jump = max - offset >= px(56.);
             div().relative().flex_1().min_h_0()
                 .child(div().id("preview-transcript").debug_selector(|| "preview-transcript".into())
                     .size_full().overflow_y_scroll().track_scroll(&scroll)
                     .child(div().w_full().min_w_0().flex().flex_col().gap(px(14.))
                         .px(px(14.)).py(px(12.)).children(rows.finish())))
-                .when(show_jump, |d| d.child(div().absolute().right(px(14.)).bottom(px(8.))
-                    .size(px(44.)).rounded_full().flex().items_center().justify_center()
-                    .bg(t.background).child(crate::ink_border::ink_frame(999., t.border_focus))
-                    .text_color(t.text_strong).child("↓")))
+                .children(transcript_scrollbar(parked.scroll.bounds().size.height, max, offset, t))
+                .when(show_jump, |d| d.child(div().absolute().left(px(14.)).right(px(14.)).bottom(px(8.))
+                    .flex().justify_center().child(Self::jump_pill(Self::jump_status_text_for(session), t))))
                 .into_any_element()
         };
         Some(div().id(("panel-preview", id)).debug_selector(move || format!("panel-preview-{id}"))
             .relative().size_full().flex().flex_col()
-            .when(!empty && !matches!(session.phase, ConnectionPhase::Connected | ConnectionPhase::Failed { .. }), |d| {
-                d.child(div().px(px(14.)).py(px(6.)).ink_bottom(t.text_muted).children(status()))
+            .when_some(status.filter(|_| !empty), |d, status| {
+                d.child(div().px(px(14.)).py(px(6.)).ink_bottom(t.text_muted).child(status))
             })
             // Match the destination even on a lazy tab whose summary arrived
             // before its first transcript. Never reuse the active tab's board.
@@ -212,6 +217,47 @@ Third output line".into(),
 
     fn near(actual: gpui::Pixels, expected: gpui::Pixels, what: &str) {
         assert!((f32::from(actual - expected)).abs() < 1., "{what}: {actual:?} != {expected:?}");
+    }
+
+    #[gpui::test]
+    fn map_follows_new_rows_without_moving_the_parked_scroll_or_draft(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.session_id = Some("live-window".into());
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.transcript = vec![history(0)];
+            app.follow = true;
+            app.composer.update(cx, |i, cx| i.set_text(DRAFT, cx));
+            app.new_tab(cx);
+            app.show_session_map(cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("preview-entry-0").is_some());
+        assert!(cx.debug_bounds("preview-entry-63").is_none());
+        view.update(cx, |app, cx| {
+            let parked = &mut app.parked[0];
+            assert!(parked.follow);
+            parked.session.transcript.extend((1..64).map(history));
+            cx.notify();
+        });
+        // Repeat after the first measurement so culling runs on known heights.
+        for _ in 0..3 { draw(cx); }
+        let last = cx.debug_bounds("preview-entry-63").expect("the live tail must be painted");
+        let composer = cx.debug_bounds("preview-chat-composer").unwrap();
+        assert!(last.bottom() <= composer.top() && last.bottom() > composer.top() - px(48.));
+        assert!(preview_scroll().max_offset().y > px(1000.));
+        assert_eq!(-preview_scroll().offset().y, preview_scroll().max_offset().y);
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.active_tab, 1);
+            assert_eq!(app.parked[0].scroll.offset().y, px(0.));
+            assert_eq!(app.parked[0].preview_composer.read(cx).text(), DRAFT);
+        });
+        super::super::navigation_coverage::tap(cx, "map-card-0");
+        draw(cx);
+        assert_eq!(cx.debug_bounds("entry-63"), Some(last));
+        assert_eq!(cx.debug_bounds("chat-composer"), Some(composer));
+        view.read_with(cx, |app, cx| assert_eq!(app.composer.read(cx).text(), DRAFT));
     }
 
     #[gpui::test]

@@ -54,6 +54,7 @@ mod keyboard_bridge_coverage;
 mod lifecycle_coverage;
 #[cfg(test)]
 mod local_control_coverage;
+mod map_cloud;
 #[cfg(test)]
 mod modal_ownership_coverage;
 #[cfg(test)]
@@ -287,10 +288,8 @@ pub struct MobileApp {
     drawer_search: Entity<TextInput>,
     drawer_scroll: ScrollHandle,
     synced: synced_sessions::State,
-    /// Pinch-out map of every live session (session_map.rs).
+    /// Fitted overview of the live session windows (session_map.rs).
     map: session_map::State,
-    /// Viewport height the map lays out against (set each frame).
-    map_height: f32,
     transfer_input: Entity<TextInput>,
     /// Settings "Link existing Jcode account" panel (apple_sign_in.rs).
     apple_link: Option<Entity<apple_sign_in::AppleLinkPanel>>,
@@ -540,7 +539,6 @@ impl MobileApp {
             drawer_scroll: ScrollHandle::new(),
             synced: Default::default(),
             map: Default::default(),
-            map_height: 844.,
             transfer_input,
             apple_link: None,
         };
@@ -580,10 +578,19 @@ impl MobileApp {
             for _ in 1..n {
                 app.new_tab(cx);
             }
-            // Dev hook: JCODE_MOBILE_MAP=1 starts zoomed out, tabs spread over strips.
+            // Seed the desktop fixture before rendering the first focused
+            // frame. Map rendering itself never writes demo content to tabs.
             if std::env::var_os("JCODE_MOBILE_MAP").is_some() {
                 for (i, id) in app.tab_order.clone().into_iter().enumerate() {
                     app.map.set_row(id, i % 3);
+                    let session = if id == app.active_tab {
+                        Some(&mut app.session)
+                    } else {
+                        app.parked.iter_mut().find(|p| p.id == id).map(|p| &mut p.session)
+                    };
+                    if let Some(s) = session.filter(|s| s.transcript.is_empty()) {
+                        session_map::fill_demo(s, i);
+                    }
                 }
                 app.map.set_open(true);
                 app.map.progress = 1.;
@@ -2141,6 +2148,7 @@ impl MobileApp {
     /// Fixed menu and add controls flank a horizontally scrollable session strip.
     fn render_header(
         &mut self,
+        tab: u64,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2151,12 +2159,18 @@ impl MobileApp {
         let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
         let count = self.tab_order.len();
         let slots = tabs::Strip::new(viewport, count);
-        let selected = self
-            .tab_order
-            .iter()
-            .position(|id| *id == self.active_tab)
-            .unwrap_or(0);
-        let frame = self.tab_strip_frame(slots, selected, window, cx);
+        let selected = self.tab_order.iter().position(|id| *id == tab).unwrap_or(0);
+        let live = tab == self.active_tab;
+        // A parked map panel shows its settled header. It must not move the
+        // user's tab strip or advance the live selection animation.
+        let (frame, scroll) = if live {
+            (self.tab_strip_frame(slots, selected, window, cx), self.tab_strip_scroll.clone())
+        } else {
+            let frame = slots.frame(&mut None, selected, None, 0., cx.background_executor().now(), true);
+            let scroll = ScrollHandle::new();
+            scroll.set_offset(gpui::point(px(-frame.offset), px(0.)));
+            (frame, scroll)
+        };
         let mut strip = div()
             .id("session-tabs")
             .role(gpui::Role::TabList)
@@ -2165,8 +2179,13 @@ impl MobileApp {
             .w(px(slots.track))
             .h(px(44.));
         for (pos, &id) in self.tab_order.iter().enumerate() {
+            if !live && (slots.left(pos) + slots.width <= frame.offset || slots.left(pos) >= frame.offset + viewport) {
+                continue;
+            }
             let focused = pos == selected;
-            let weight = frame.emphasis(pos, self.tab_motion.entry(id).or_default());
+            let weight = if live {
+                frame.emphasis(pos, self.tab_motion.entry(id).or_default())
+            } else if focused { 1. } else { 0. };
             let tile = self.laptop_tile(id);
             let s = self.tab_session(id);
             let title: SharedString = s
@@ -2176,7 +2195,7 @@ impl MobileApp {
             // Busy tabs show the ink spinner; idle ones show only the title.
             let busy =
                 s.is_some_and(|s| matches!(s.phase, ConnectionPhase::Connected) && s.is_processing);
-            let held = self.feel.g.tab_scrub().is_some_and(|(origin, dx)| {
+            let held = live && self.feel.g.tab_scrub().is_some_and(|(origin, dx)| {
                 if dx.abs() < crate::gestures::SLOP {
                     origin == id
                 } else {
@@ -2245,7 +2264,7 @@ impl MobileApp {
                             ),
                     )
                     .child(content)
-                    .child(self.feel_tab_hit(id))
+                    .when(live, |d| d.child(self.feel_tab_hit(id)))
                     // The root recognizer owns hold-to-scrub; quick taps switch.
                     .on_mouse_up(
                         gpui::MouseButton::Left,
@@ -2292,7 +2311,7 @@ impl MobileApp {
             )
             .child(div().id("session-tab-viewport").debug_selector(|| "session-tab-viewport".into())
                 .w(px(viewport)).h(px(44.)).flex_none().overflow_x_scroll()
-                .track_scroll(&self.tab_strip_scroll).child(strip))
+                .track_scroll(&scroll).child(strip))
             .child(
                 div()
                     .id("new-session")
@@ -2562,7 +2581,7 @@ impl MobileApp {
             .flex()
             .flex_col()
             .relative()
-            .child(self.render_header(t, window, cx))
+            .child(self.render_header(self.active_tab, t, window, cx))
             .child(panels)
             .when(self.git_info.open, |d| {
                 d.child(self.render_git_panel(t, cx))
@@ -2672,7 +2691,7 @@ impl MobileApp {
         }
         // 44px touch target plus the flex column's 14px row gap.
         let top = px(if has_earlier { 70. } else { 12. });
-        self.window_rows(&mut geometry, top, window.viewport_size().height);
+        self.window_rows(&mut geometry, top, window.viewport_size().height, None);
         #[cfg(test)]
         {
             self.rendered_transcript_rows = 0;
@@ -2789,33 +2808,7 @@ impl MobileApp {
         {
             loading_screen("Opening session…", t, self.started).into_any_element()
         } else if empty {
-            // Desktop's fresh session: the question sits just above the composer,
-            // with recent cloud dirs as quick nav in the space above it.
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .px(px(16.))
-                .pb(px(14.))
-                .gap(px(12.))
-                .pt(px(12.))
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(crate::donut::animated_donut(
-                            88.,
-                            t.text_strong,
-                            self.started,
-                        ))
-                        .child(label(crate::app::version_label(), t.text_muted, 12.)),
-                )
-                .when(recent.is_none(), |d| d.child(div().flex_1()))
-                .children(recent)
+            self.empty_panel(recent, t)
                 .when(!self.feel_reconnect_visible(), |d| {
                     d.child(self.connection_status(t))
                 })
@@ -2917,32 +2910,12 @@ impl MobileApp {
                             .flex()
                             .justify_center()
                             .child(
-                                div()
+                                Self::jump_pill(self.jump_status_text(), t)
                                     .id("jump")
                                     .debug_selector(|| "jump".into())
                                     .a11y_button("Jump to latest")
-                                    .relative()
-                                    .min_h(px(44.))
-                                    .max_w_full()
-                                    .min_w_0()
-                                    .px(px(16.))
-                                    .gap(px(8.))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(t.background)
-                                    .child(crate::ink_border::ink_frame(999., t.border_focus))
-                                    .text_color(t.text_strong)
                                     .cursor_pointer()
                                     .active(|s| s.bg(t.surface))
-                                    .text_size(crate::system::fs(12.))
-                                    .child(div().flex_none().child("↓"))
-                                    // The arrow replaces orb_row's spinner here: this
-                                    // overlay has no animation clock or layout easing.
-                                    .child(
-                                        div().min_w_0().truncate().child(self.jump_status_text()),
-                                    )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.stream_motion.reset();
                                         this.follow = true;
@@ -3085,6 +3058,21 @@ impl MobileApp {
         }
     }
 
+    /// Both focused and parked chats use the same home layout. The live
+    /// panel alone owns reconnect gestures and dismissible banners.
+    fn empty_panel(&self, recent: Option<AnyElement>, t: &Theme) -> gpui::Div {
+        div()
+            .flex_1().min_h_0().flex().flex_col()
+            .px(px(16.)).pb(px(14.)).gap(px(12.)).pt(px(12.))
+            .child(
+                div().flex_none().flex().flex_col().items_center().gap(px(6.))
+                    .child(crate::donut::animated_donut(88., t.text_strong, self.started))
+                    .child(label(crate::app::version_label(), t.text_muted, 12.)),
+            )
+            .when(recent.is_none(), |d| d.child(div().flex_1()))
+            .children(recent)
+    }
+
     /// Provisioning/connecting line shown on an empty session.
     fn connection_status_text(&self) -> Option<String> {
         Self::connection_status_text_for(&self.session)
@@ -3115,14 +3103,29 @@ impl MobileApp {
         Self::activity_for(&self.session)
     }
 
+    fn jump_pill(status: String, t: &Theme) -> gpui::Div {
+        div()
+            .relative().min_h(px(44.)).max_w_full().min_w_0()
+            .px(px(16.)).gap(px(8.)).rounded_full()
+            .flex().items_center().justify_center().bg(t.background)
+            .child(crate::ink_border::ink_frame(999., t.border_focus))
+            .text_color(t.text_strong).text_size(crate::system::fs(12.))
+            .child(div().flex_none().child("↓"))
+            .child(div().min_w_0().truncate().child(status))
+    }
+
     /// Same activity precedence and tool headline as the transcript rows.
     /// Keep this purely data driven so a settled pill never schedules a frame.
     fn jump_status_text(&self) -> String {
-        match self.activity() {
+        Self::jump_status_text_for(&self.session)
+    }
+
+    fn jump_status_text_for(session: &SessionState) -> String {
+        match Self::activity_for(session) {
             None => "Latest".into(),
             Some("thinking") => "Thinking".into(),
             Some("running tools") => {
-                let call = self.session.transcript.last().and_then(|entry| {
+                let call = session.transcript.last().and_then(|entry| {
                     entry.tool_calls.iter().find(|call| {
                         matches!(
                             call.status,
@@ -4369,17 +4372,7 @@ impl Render for MobileApp {
             body
         };
         let body = self.feel_wrap(body, &t, window, cx);
-        let body = match self.render_session_map(&t, window, cx) {
-            Some(map) => div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(body)
-                .child(map)
-                .into_any_element(),
-            None => body,
-        };
+        let body = self.render_session_map(body, &t, window, cx);
         let body = self.wrap_wide(body, &t, window, cx);
         self.drawer_insets = (top, base);
         let drawer = self.render_drawer(&t, window, cx);
@@ -4415,7 +4408,7 @@ impl Render for MobileApp {
                 window.blur(cx);
                 window.dismiss_virtual_keyboard();
             })
-            // Two-finger pinch out: zoom to the map of live sessions.
+            // Pinch directly between the focused session and Fit.
             .on_pinch(
                 cx.listener(move |this, ev: &gpui::PinchEvent, _, cx| {
                     this.keep_current_tab();

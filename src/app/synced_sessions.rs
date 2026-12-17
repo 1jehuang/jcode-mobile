@@ -876,6 +876,7 @@ impl MobileApp {
         self.refresh_laptop_tiles(&sessions);
         self.synced.replace_sessions(sessions);
         self.route_fresh_layout(foreground, cx);
+        self.refresh_map_windows(cx);
         cx.notify();
         true
     }

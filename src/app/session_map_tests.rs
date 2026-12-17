@@ -93,7 +93,7 @@ fn dense_small_screen_still_has_full_size_large_type_navigation(cx: &mut TestApp
     for selector in ["map-next", "map-open"] {
         draw(cx);
         let mut edge = px(0.);
-        for key in ["map-prev", "map-open", "map-next", "map-fit", "map-done"] {
+        for key in ["map-prev", "map-open", "map-next", "map-done"] {
             let hit = cx.debug_bounds(key).unwrap();
             assert!(
                 hit.left() >= edge && hit.right() <= px(320.),
@@ -137,7 +137,7 @@ fn single_session_menu_entry_done_card_and_add_are_hit_testable(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn fit_pan_and_navigation_reach_every_card_without_switching_until_open(cx: &mut TestAppContext) {
+fn pinch_fits_every_window_and_navigation_never_enlarges_it(cx: &mut TestAppContext) {
     let _settings = settings_fixture(1., true, false);
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -146,38 +146,50 @@ fn fit_pan_and_navigation_reach_every_card_without_switching_until_open(cx: &mut
             app.new_tab(cx);
         }
         app.focus_tab(0, cx);
-        app.show_session_map(cx);
     });
     draw(cx);
+    pinch(cx, -70., TouchPhase::Ended);
+    assert!(cx.debug_bounds("map-fit").is_none());
+    assert!(cx.debug_bounds("map-inset").is_none());
     let first = cx.debug_bounds("map-card-0").unwrap();
     let last = cx.debug_bounds("map-card-8").unwrap();
     assert!(first.left() >= px(0.) && last.right() <= px(390.));
     assert!(last.left() > first.right());
-    for selector in ["map-prev", "map-next", "map-fit", "map-open", "map-done"] {
+    for selector in ["map-prev", "map-next", "map-open", "map-done"] {
         let hit = cx.debug_bounds(selector).unwrap();
         assert!(
             hit.size.width >= px(44.) && hit.size.height >= px(44.),
             "{selector}"
         );
     }
-    tap(cx, "map-fit");
-    draw(cx);
-    assert!(cx.debug_bounds("map-card-0").unwrap().size.width > first.size.width);
+    let full = cx.debug_bounds("map-window-0").unwrap();
+    macro_rules! selectors {
+        ($($id:literal),*) => { [$( (concat!("map-card-", $id), concat!("map-window-", $id)) ),*] };
+    }
+    for (card, window) in selectors!(0, 1, 2, 3, 4, 5, 6, 7, 8) {
+        let bounds = cx.debug_bounds(card).unwrap();
+        let source = cx.debug_bounds(window).unwrap();
+        assert_eq!(source, full);
+        assert!(bounds.left() >= px(0.) && bounds.right() <= px(390.));
+        assert!(bounds.top() >= px(52.) && bounds.bottom() <= px(844.));
+        assert!(bounds.size.width < full.size.width);
+    }
+    // The last finger left down after a pinch must not magnify the map.
     touch(cx, 84, TouchPhase::Started, 310.);
     touch(cx, 84, TouchPhase::Moved, 220.);
     touch(cx, 84, TouchPhase::Moved, 100.);
     touch(cx, 84, TouchPhase::Cancelled, 100.);
     view.read_with(cx, |app, _| {
-        assert!(app.map.camera.0 > 0., "drag must move the map");
         assert!(!app.swipe_engaged());
         assert_eq!(app.active_tab, 0);
     });
-    tap(cx, "map-fit");
     draw(cx);
+    assert_eq!(cx.debug_bounds("map-card-0"), Some(first));
     assert_eq!(cx.debug_bounds("map-card-8"), Some(last));
     tap(cx, "map-prev");
     draw(cx);
-    assert!(cx.debug_bounds("map-card-8").unwrap().right() <= px(390.));
+    assert_eq!(cx.debug_bounds("map-card-8"), Some(last));
+    assert_eq!(cx.debug_bounds("map-card-0"), Some(first));
     tap(cx, "map-next");
     view.read_with(cx, |app, _| assert_eq!(app.map.cursor, Some(0)));
     tap(cx, "map-prev");
@@ -199,16 +211,15 @@ fn fit_pan_and_navigation_reach_every_card_without_switching_until_open(cx: &mut
 #[test]
 fn overview_eases_through_halfway_and_reverses_without_a_snap() {
     let mut state = State::default();
-    let goal = View::fit((780., 800.), (390., 760.));
     for open in [true, false] {
         state.set_open(open);
         let mut frames = 0;
         loop {
             let before = state.progress;
-            let more = state.step(goal, 1. / 60., false);
+            let more = state.step(1. / 60., false);
             let change = state.progress - before;
             assert_eq!(change > 0., open);
-            assert!(change.abs() < 0.3, "abrupt jump from {before}");
+            assert!(change.abs() < 0.1, "abrupt jump from {before}");
             frames += 1;
             if !more {
                 break;
@@ -223,7 +234,6 @@ fn overview_eases_through_halfway_and_reverses_without_a_snap() {
 #[test]
 fn cancelling_an_interrupted_transition_respects_the_original_destination() {
     let mut state = State::default();
-    let goal = View::fit((520., 680.), (390., 760.));
     let ev = |phase, delta| PinchEvent {
         phase,
         delta,
@@ -231,11 +241,11 @@ fn cancelling_an_interrupted_transition_respects_the_original_destination() {
     };
     for open in [true, false] {
         state.set_open(open);
-        assert!(state.step(goal, 0.01, false));
+        assert!(state.step(0.01, false));
         state.pinch(&ev(TouchPhase::Started, 0.));
         assert!(state.pinch(&ev(TouchPhase::Moved, 0.4)));
         state.pinch(&ev(TouchPhase::Cancelled, 0.));
-        assert!(!state.step(goal, 0., true));
+        assert!(!state.step(0., true));
         assert_eq!(state.open(), open);
         assert_eq!(state.visible(), open);
         state.pinch(&ev(TouchPhase::Started, 0.));

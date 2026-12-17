@@ -1208,16 +1208,14 @@
       "renderer": true,
       "handler": false,
       "events": {
-        "on_click": 4
+        "on_click": 3
       },
       "controls": {
         "debug_selector:dynamic:key": 1,
         "debug_selector:literal:map-done": 1,
-        "debug_selector:literal:map-fit": 1,
         "debug_selector:literal:map-open": 1,
         "id:dynamic:key": 1,
         "id:literal:map-done": 1,
-        "id:literal:map-fit": 1,
         "id:literal:map-open": 1
       },
       "owner": "src/app/session_map.rs::impl:MobileApp::render_map_toolbar",
@@ -1225,10 +1223,10 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Fit, pan, previous, next, Open, Done, add and tap a card on the real GPUI tree. Dense phone tests check large text and accessibility-sized controls.",
+          "note": "Raw pinch goes directly to Fit. Dragging and the selection arrows leave all windows fitted. Opening a window, Done, add, and dense large-type navigation are hit-tested.",
           "tests": [
             "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
-            "src/app/session_map_tests.rs::fit_pan_and_navigation_reach_every_card_without_switching_until_open",
+            "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it",
             "src/app/session_map_tests.rs::dense_small_screen_still_has_full_size_large_type_navigation"
           ]
         }
@@ -3125,26 +3123,29 @@
         "debug_selector:literal:session-map": 1,
         "debug_selector:macro:format:literal:map-add-{row}": 1,
         "debug_selector:macro:format:literal:map-card-{id}": 1,
-        "debug_selector:macro:format:literal:map-position-{id}": 1,
+        "debug_selector:macro:format:literal:map-window-{id}": 1,
         "debug_selector:macro:format:literal:map-workspace-{row}": 1,
         "id:literal:session-map": 1,
         "id:tuple:literal:map-add": 1,
-        "id:tuple:literal:map-card": 1
+        "id:tuple:literal:map-card": 1,
+        "id:tuple:literal:map-window": 1
       },
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Pinch progress/commit/spring-back, strip layout with a + tile per strip, and camera pan clamping are unit tested. Two-finger recognition is tested in the gpui fork.",
+          "note": "Pinch progress, reversal and cancellation, release easing, and proportional geometry throughout the transition are tested without GPU timing assumptions.",
           "tests": [
             "src/app/session_map.rs::tests::pinch_out_commits_to_map_and_pinch_in_returns",
             "src/app/session_map.rs::tests::small_pinch_springs_back",
             "src/app/session_map.rs::tests::strips_hold_their_sessions_with_an_add_tile_each",
-            "src/app/session_map.rs::tests::camera_pans_within_the_canvas"
+            "src/app/session_map.rs::tests::fitted_cards_keep_chat_proportions_throughout_the_transition",
+            "src/app/session_map_tests.rs::overview_eases_through_halfway_and_reverses_without_a_snap",
+            "src/app/session_map_tests.rs::cancelling_an_interrupted_transition_respects_the_original_destination"
           ]
         },
         {
           "kind": "hit_tested",
-          "note": "Phone-size map fixtures assert separate host, output and workspace tracks, columns sharing height with stacked rows, coordinate labels, the fallback manual strips, and tap-to-focus preserving an unsent draft.",
+          "note": "The map preserves computer, output and workspace ordering, stacked window proportions and draft ownership on tap. Sessions without positions use manual strips.",
           "tests": [
             "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
             "src/app/niri_layout_tests.rs::no_positions_keep_cloud_restore_and_manual_map_strips"
@@ -3152,10 +3153,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Fit, pan, previous, next, Open, Done, add and tap a card on the real GPUI tree. Dense phone tests check large text and accessibility-sized controls.",
+          "note": "Raw pinch goes directly to Fit. Dragging and the selection arrows leave all windows fitted. Opening a window, Done, add, and dense large-type navigation are hit-tested.",
           "tests": [
             "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
-            "src/app/session_map_tests.rs::fit_pan_and_navigation_reach_every_card_without_switching_until_open",
+            "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it",
             "src/app/session_map_tests.rs::dense_small_screen_still_has_full_size_large_type_navigation"
           ]
         },
@@ -3165,6 +3166,15 @@
           "tests": [
             "src/app/session_map_tests.rs::raw_expand_and_contract_from_one_chat_cancel_or_return_without_a_tap",
             "src/app/session_map_tests.rs::normal_motion_follows_both_fingers_across_the_overlay_boundary"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Loopback computer reads conditionally validate parked rows. Cloud history only reaches its original lazy tab, without attaching it or taking over delivery.",
+          "tests": [
+            "src/app/synced_map_history_tests.rs::map_only_reads_parked_windows_and_revalidates_without_activating",
+            "src/app/synced_map_history_tests.rs::map_read_cannot_outlive_its_scope_or_overwrite_an_activation",
+            "src/app/map_cloud.rs::tests::cloud_window_installs_only_into_the_original_dormant_tab"
           ]
         }
       ],
@@ -3180,21 +3190,96 @@
       "renderer": true
     },
     {
-      "controls": {
-        "debug_selector:literal:map-inset": 1
-      },
+      "owner": "src/app.rs::impl:MobileApp::empty_panel",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
       "coverage": [
         {
-          "kind": "gap",
-          "note": "Non-interactive overview inset of the strip canvas with a lens for the visible area. Geometry comes from the unit-tested layout; pixels are only checked by desktop screenshots.",
-          "tests": []
+          "kind": "hit_tested",
+          "note": "The same start panel appears in focused and parked windows. Only focused controls own input and error dismissal.",
+          "tests": [
+            "src/app/composer_coverage.rs::transcript_and_empty_error_banners_dismiss_safely_offline",
+            "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it"
+          ]
         }
-      ],
-      "coverage_scope": "partial",
-      "events": {},
+      ]
+    },
+    {
+      "owner": "src/app.rs::impl:MobileApp::jump_pill",
+      "renderer": true,
       "handler": false,
-      "owner": "src/app/session_map.rs::impl:MobileApp::render_map_inset",
-      "renderer": true
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "The focused jump control restores follow. A parked preview preserves its own scroll position and does not receive the tap.",
+          "tests": [
+            "src/app/jump_status_tests.rs::jump_status_idle_centered_and_tap_repins",
+            "src/app/panel_preview.rs::tests::saved_scroll_and_multiline_draft_preview_match_destination_geometry"
+          ]
+        }
+      ]
+    },
+    {
+      "owner": "src/session_scene.rs::panel",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "note": "Tests compare the projected native scene with untransformed controls, and match a parked window’s live transcript and draft geometry before and after selection. GPU timing remains a device check.",
+          "tests": [
+            "src/session_scene.rs::tests::full_size_content_scales_together_but_chrome_and_native_tiles_do_not",
+            "src/app/panel_preview.rs::tests::map_follows_new_rows_without_moving_the_parked_scroll_or_draft"
+          ]
+        }
+      ]
+    },
+    {
+      "owner": "src/platform.rs::impl:PlatformWindow for MobileWindow::on_input",
+      "renderer": false,
+      "handler": true,
+      "events": {
+        "on_input": 2
+      },
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "note": "Mouse, touch and scroll coordinates are tested through the desktop scale conversion. Device gestures pass through the native window.",
+          "tests": [
+            "src/platform.rs::tests::input_stays_in_phone_points_at_different_zooms"
+          ]
+        }
+      ]
+    },
+    {
+      "owner": "src/platform.rs::impl:PlatformWindow for MobileWindow::on_resize",
+      "renderer": false,
+      "handler": true,
+      "events": {
+        "on_resize": 2
+      },
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "note": "Framed desktop resize scales fit both axes. The unframed and native paths delegate resize without conversion.",
+          "tests": [
+            "src/platform.rs::tests::fits_the_requested_frame_on_both_axes"
+          ]
+        }
+      ]
     },
     {
       "controls": {},

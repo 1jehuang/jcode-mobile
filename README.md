@@ -31,7 +31,7 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-Tabs show a single line of text. Hold a tab or chat message and choose **Show map**, or pinch or spread two fingers in the chat away from a photo. The map shows open tabs by computer, display and workspace when that information is available. Use the arrows to preview a session without switching. Tap its card or the title in the toolbar to open it. **Done** returns to the original chat.
+Tabs show a single line of text. Hold a tab or chat message and choose **Show map**, or pinch or spread two fingers in the chat away from a photo. The chat shrinks into a single fitted overview. Each window shows its own chat, tools and draft at the same proportions as when open. Windows follow the computer, display and workspace layout when available. The arrows move the selection without changing the scale or switching sessions. Tap its card or the title in the toolbar to open it. **Done** returns to the original chat.
 
 The single line below the editor shows the `/repo`, the machine running tools, the reported inference runtime, the model and the provider account as space allows. Tap Git status (`±` and a file count, or `✓` for clean) to see the branch and changes.
 

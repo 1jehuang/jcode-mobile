@@ -89,7 +89,13 @@ pub(super) struct Geometry {
 }
 
 impl super::MobileApp {
-    pub(super) fn window_rows(&self, rows: &mut [Geometry], top: Pixels, viewport: Pixels) {
+    pub(super) fn window_rows(
+        &self,
+        rows: &mut [Geometry],
+        top: Pixels,
+        viewport: Pixels,
+        parked: Option<&super::ParkedTab>,
+    ) {
         #[cfg(test)]
         if self.disable_transcript_windowing {
             return;
@@ -97,7 +103,10 @@ impl super::MobileApp {
         if viewport <= px(0.) {
             return;
         }
-        if self.follow {
+        let (follow, handle) = parked.map_or((self.follow, &self.transcript_scroll), |p| {
+            (p.follow, &p.scroll)
+        });
+        if follow {
             // Include the largest possible paint-only follow displacement.
             let extent = viewport + (viewport * 0.6).max(px(240.));
             let mut after = px(0.);
@@ -111,8 +120,8 @@ impl super::MobileApp {
         let min_height = rows.iter().fold(top + px(12.) - px(14.), |sum, row| {
             sum + row.height.unwrap_or(px(0.)) + px(14.)
         });
-        let scroll = (-self.transcript_scroll.offset().y).max(px(0.));
-        if self.stream_motion.prepending() {
+        let scroll = (-handle.offset().y).max(px(0.));
+        if parked.is_none() && self.stream_motion.prepending() {
             let Some(previous) = self.transcript_scroll.bounds_for_item(0) else {
                 return;
             };
@@ -548,19 +557,6 @@ impl Element for MeasuredRow {
 #[path = "cold_layout_tests.rs"]
 mod cold_layout_tests;
 
-/// Unknown preceding heights disable culling until layout has measured them.
-pub(super) fn offscreen(
-    top: Option<Pixels>,
-    height: Pixels,
-    scroll: Pixels,
-    viewport: Pixels,
-) -> bool {
-    viewport > px(0.)
-        && top.is_some_and(|top| {
-            top + height < scroll - px(OVERSCAN) || top > scroll + viewport + px(OVERSCAN)
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,12 +649,14 @@ mod tests {
         assert!(!before_tail(px(1000.), px(600.)));
         assert!(before_tail(px(1001.), px(600.)));
         assert!(!before_tail(px(1001.), px(0.)));
-        assert!(!offscreen(None, px(50.), px(1000.), px(600.)));
-        assert!(!offscreen(Some(px(900.)), px(200.), px(1000.), px(600.)));
-        assert!(!offscreen(Some(px(600.)), px(10.), px(1000.), px(600.)));
-        assert!(offscreen(Some(px(0.)), px(50.), px(1000.), px(600.)));
-        assert!(offscreen(Some(px(2200.)), px(50.), px(1000.), px(600.)));
-        assert!(!offscreen(Some(px(2200.)), px(50.), px(1000.), px(0.)));
+        let reader = |top| Reader::new(px(top), px(3000.), px(1000.), px(600.));
+        let mut unknown = reader(0.);
+        assert!(!unknown.skip(None));
+        assert!(!unknown.skip(Some(px(50.))));
+        assert!(!reader(900.).skip(Some(px(200.))));
+        assert!(!reader(600.).skip(Some(px(10.))));
+        assert!(reader(0.).skip(Some(px(50.))));
+        assert!(reader(2200.).skip(Some(px(50.))));
     }
 
     #[test]
