@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797494786, completed plans and provider limits, December 17, 2026 (UTC)
+
+- Apple upload `COMPLETE`, processing `VALID`, unexpired, internal `IN_BETA_TESTING`. Verified exact build `84d6d04d-0a43-4879-a9ed-339fa9291d2d` in one internal group and zero external groups at 08:16:22 UTC. External state `READY_FOR_BETA_SUBMISSION`. No external review request, App Store submission or announcement.
+- Frozen mobile source `77e38c5e8f7283f5fc5644a0ec085e5c5c57a711` combines the session-context release with the fresh-session shortcuts, crowded tabs, completed todo summary and Accounts & limits. Voice source `f73ccaa8747dd14ccd678b96078da62e443a5604`. IPA SHA-256 `80b1572838f856b9c2ca3ceff96594ceb72c07b3e30233e53c349ffb4718136f`. All four code signatures and three profiles verified. Private receipts: `~/.appstoreconnect/builds/1797494786/`.
+- App and core: 832 passed, 0 failed, 21 ignored. Native Linux preview confirmed a real archived conversation's four completion lanes and expanded details, plus live masked quota windows and login status in the drawer. Dark 390-point and light 320-point home checks used anonymized quota metadata on loopback. Not tested on a physical iPhone.
+- Live computer quota producer `f73ccaa87`, backend `082e98a`, guarded bundle `9f5aa46`. Worker 249 (`98cdee10fe75`) verified active with unchanged settings, bindings and runtime. Health, authenticated live list and metadata readback passed. Provider limits are shown only when reported.
+
 ## Build 1797492733, fresh-session shortcuts and crowded tabs, December 17, 2026 (UTC)
 
 - Apple upload `COMPLETE`, processing `VALID`, unexpired, internal `IN_BETA_TESTING` at 07:41:59 UTC. Build ID `e6d85487-deb1-472b-b566-b9662d31d37c`. External state `READY_FOR_BETA_SUBMISSION`. No external review request, App Store submission or announcement.
