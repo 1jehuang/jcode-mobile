@@ -45,9 +45,6 @@ pub(super) struct State {
     external_open: u64,
     pub(super) external_loading: bool,
     external_retry: Option<(String, Option<String>)>,
-    transcript: Option<mobile_sync::SyncedTranscript>,
-    transcript_loading: bool,
-    transcript_generation: u64,
 }
 
 impl State {
@@ -549,9 +546,6 @@ impl MobileApp {
         if self.route_known_local_chat(&id, reply.clone(), cx) {
             self.synced.external_loading = false;
             self.synced.external_retry = None;
-            if !self.is_local_chat() {
-                self.load_synced_transcript(id, cx);
-            }
             return;
         }
         let already_open = self.session.session_id.as_deref() == Some(&id)
@@ -644,47 +638,6 @@ impl MobileApp {
             self.synced.external_retry = Some((id, reply));
             self.synced.error = Some("Session is not synced yet. Enable mobile sync on its computer, then tap here to retry.".into());
         }
-    }
-
-    fn load_synced_transcript(&mut self, id: String, cx: &mut Context<Self>) {
-        self.synced.transcript_generation += 1;
-        let generation = self.synced.transcript_generation;
-        let auth_generation = self.auth_generation;
-        self.synced.transcript = None;
-        self.synced.transcript_loading = false;
-        self.synced.error = None;
-        if self.offline {
-            return;
-        }
-        let Some(account) = self.account.clone() else {
-            return;
-        };
-        self.synced.transcript_loading = true;
-        let request_account = account.clone();
-        let task =
-            cx.background_spawn(async move { mobile_sync::transcript(&request_account, &id) });
-        let selected = self.synced.selected.clone();
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.auth_generation != auth_generation
-                    || !same_account(this.account.as_ref(), &account)
-                    || this.synced.selected != selected
-                    || this.synced.transcript_generation != generation
-                {
-                    return;
-                }
-                this.synced.transcript_loading = false;
-                match result {
-                    Ok(transcript) => this.synced.transcript = Some(transcript),
-                    Err(e) => {
-                        this.synced.error = Some(format!("Could not load synced conversation: {e}"))
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn begin_startup_local(&mut self, cx: &mut Context<Self>) {
@@ -1340,7 +1293,6 @@ impl MobileApp {
                                 haptics::play(Haptic::Selection);
                                 this.transfer_input
                                     .update(cx, |input, cx| input.set_text("", cx));
-                                this.load_synced_transcript(sid.clone(), cx);
                                 cx.notify();
                             }
                         }

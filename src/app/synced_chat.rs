@@ -1,9 +1,14 @@
 //! Chat transport for sessions still running on the user's computer.
 use super::{MobileApp, same_account};
+#[path = "synced_history.rs"]
+mod history;
+use history::{History, Tail};
+#[cfg(test)]
+use jcode_mobile_core::mobile_sync::SyncedTranscript;
 use crate::app::niri_layout::Tile;
 use gpui::{AppContext, Context};
 use jcode_mobile_core::{
-    mobile_sync::{self, Command, SyncedSession, SyncedTranscript},
+    mobile_sync::{self, Command, SyncedSession},
     session::{ConnectionPhase, SessionState},
 };
 use std::time::Duration;
@@ -17,7 +22,7 @@ const COMPUTER_OFFLINE: &str =
 mod tests;
 
 enum LocalPoll {
-    Transcript(Result<SyncedTranscript, String>),
+    Transcript(Result<Tail, String>),
     Command {
         expected: String,
         result: Result<Command, String>,
@@ -29,6 +34,8 @@ async fn fetch_local_poll(
     id: String,
     pending: Option<String>,
     command_poll: bool,
+    parked: bool,
+    revision: Option<String>,
 ) -> LocalPoll {
     let request = move || {
         if command_poll {
@@ -37,9 +44,13 @@ async fn fetch_local_poll(
                 result: mobile_sync::command(&account, &expected),
                 expected,
             }
+        } else if parked {
+            // Observe completion for Android keepalive without paging history.
+            LocalPoll::Transcript(mobile_sync::lookup(&account, &id).map(Tail::metadata))
         } else {
-            // Complete snapshots retain rewritten assistant rows.
-            LocalPoll::Transcript(mobile_sync::transcript(&account, &id))
+            LocalPoll::Transcript(mobile_sync::transcript_window(
+                &account, &id, None, revision.as_deref(),
+            ).map(Tail::from))
         }
     };
     #[cfg(not(test))]
@@ -69,6 +80,7 @@ pub(super) struct LocalChat {
     uncertain: bool,
     delivery_error: Option<String>,
     poll_generation: u64,
+    history: History,
     submitted_images: Vec<jcode_mobile_core::SessionImage>,
     // A reopened tab has a new draft lifetime even when its text happens to
     // match the message submitted before closure.
@@ -85,6 +97,7 @@ impl LocalChat {
             uncertain: false,
             delivery_error: None,
             poll_generation: 0,
+            history: History::default(),
             submitted_images: Vec::new(),
             submission_closed: false,
         }
@@ -153,6 +166,9 @@ impl MobileApp {
             // Closing UI is not a delivery acknowledgement. Keep unresolved
             // commands account-scoped so reopening cannot issue duplicates.
             chat.poll_generation = chat.poll_generation.wrapping_add(1);
+            // A retained send does not retain the displayed transcript. Never
+            // validate a newly created, empty tab with the discarded page.
+            chat.history = History::default();
             if chat.submitting {
                 chat.submission_closed = true;
             }
@@ -305,8 +321,7 @@ impl MobileApp {
                 self.tab_order.contains(tab) && chat.session.session_id == session.session_id
             })
             .map(|(tab, _)| *tab);
-        let activates_on_focus =
-            existing.is_some_and(|tab| self.parked.iter().any(|p| p.id == tab && p.lazy_startup));
+        let activates_on_focus = existing.is_some_and(|tab| tab != self.active_tab);
         if let Some(tab) = existing {
             if tab != self.active_tab {
                 self.focus_tab(tab, cx);
@@ -397,7 +412,10 @@ impl MobileApp {
         self.auth_generation == generation
             && same_account(self.account.as_ref(), account)
             && self.tab_order.contains(&tab)
-            && self.synced.chats.contains_key(&tab)
+            && self.synced.chats.get(&tab).is_some_and(|chat| {
+                self.tab_session(tab).and_then(|state| state.session_id.as_ref())
+                    == Some(&chat.session.session_id)
+            })
     }
 
     fn poll_local_chat(&mut self, tab: u64, cx: &mut Context<Self>) {
@@ -427,6 +445,10 @@ impl MobileApp {
         };
         chat.poll_generation = chat.poll_generation.wrapping_add(1);
         let poll_generation = chat.poll_generation;
+        chat.history.loading_before = None;
+        if self.active_tab == tab {
+            chat.history.begin_open();
+        }
         // Joining requests would still block receipts behind slow history.
         let mut tasks = Vec::with_capacity(2);
         for command_poll in [false, true] {
@@ -442,15 +464,26 @@ impl MobileApp {
                             if chat.poll_generation != poll_generation {
                                 return None;
                             }
+                            let parked = this.active_tab != tab;
+                            let needed_while_parked = if command_poll {
+                                chat.submitting || chat.pending.is_some()
+                            } else {
+                                chat.session.busy
+                            };
+                            if parked && !needed_while_parked {
+                                return None;
+                            }
                             Some((
                                 chat.session.session_id.clone(),
                                 chat.pending.clone(),
                                 this.offline,
+                                parked,
+                                chat.history.revision.clone(),
                             ))
                         })
                         .ok()
                         .flatten();
-                    let Some((id, pending, offline)) = state else {
+                    let Some((id, pending, offline, parked, revision)) = state else {
                         break;
                     };
                     if !offline && (!command_poll || pending.is_some()) {
@@ -461,6 +494,8 @@ impl MobileApp {
                                 id,
                                 pending,
                                 command_poll,
+                                parked,
+                                revision,
                             ))
                             .await;
                         let keep = this
@@ -472,7 +507,9 @@ impl MobileApp {
                                 }
                                 match result {
                                     LocalPoll::Transcript(transcript) => {
-                                        this.apply_local_poll(tab, transcript, None)
+                                        if !this.apply_local_tail(tab, transcript, None) {
+                                            return true;
+                                        }
                                     }
                                     LocalPoll::Command { expected, result } => {
                                         if this.synced.chats[&tab].pending.as_ref()
@@ -540,6 +577,7 @@ impl MobileApp {
         error
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn apply_local_poll(
         &mut self,
         tab: u64,
@@ -547,54 +585,13 @@ impl MobileApp {
         command: Option<Result<Command, String>>,
     ) {
         let error = self.apply_local_command(tab, command);
-        let Some(chat) = self.synced.chats.get_mut(&tab) else {
-            return;
-        };
-        match transcript {
-            Ok(transcript) => {
-                if transcript.session.source != "local"
-                    || transcript.session.session_id != chat.session.session_id
-                {
-                    if let Some(state) = self.local_session_mut(tab) {
-                        state.phase = ConnectionPhase::Disconnected;
-                        state.error_banner =
-                            Some("Computer sync returned a different session or source".into());
-                    }
-                    return;
-                }
-                chat.session = transcript.session;
-                let busy = chat.session.busy;
-                let uncertain = chat.uncertain;
-                let title = Some(chat.session.display_title());
-                let live = chat.session.live;
-                if let Some(state) = self.local_session_mut(tab) {
-                    state.phase = if live {
-                        ConnectionPhase::Connected
-                    } else {
-                        ConnectionPhase::Disconnected
-                    };
-                    state.session_title = title;
-                    state.is_processing = busy;
-                    state.apply_synced_messages(transcript.messages);
-                    state.error_banner = error.or_else(|| {
-                        if uncertain {
-                            Some(DELIVERY_UNCERTAIN.into())
-                        } else if !live {
-                            Some(COMPUTER_OFFLINE.into())
-                        } else {
-                            None
-                        }
-                    });
-                }
-            }
-            Err(e) => {
-                if let Some(state) = self.local_session_mut(tab) {
-                    state.phase = ConnectionPhase::Disconnected;
-                    state.error_banner = Some(format!("Computer sync unavailable: {e}"));
-                }
-            }
-        }
-        self.sync_turn_keepalive();
+        let tail = transcript.map(|transcript| Tail::from(mobile_sync::TranscriptWindow {
+            session: transcript.session,
+            messages: Some(transcript.messages),
+            older: false,
+            revision: None,
+        }));
+        self.apply_local_tail(tab, tail, error);
     }
 
     pub(in crate::app) fn send_local_draft(&mut self, cx: &mut Context<Self>) {
