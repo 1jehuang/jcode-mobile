@@ -1271,9 +1271,10 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Raw pinch goes directly to Fit. Dragging and the selection arrows leave all windows fitted. Opening a window, Done, add, and dense large-type navigation are hit-tested.",
+          "note": "Pinches retain the released scale. Arrows bring offscreen sessions into view without switching, and do not move windows when everything fits. Open, Done, add and dense large-type controls are hit-tested.",
           "tests": [
             "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
+            "src/app/session_map_tests.rs::partial_overview_reveals_the_selected_chat_without_switching",
             "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it",
             "src/app/session_map_tests.rs::dense_small_screen_still_has_full_size_large_type_navigation"
           ]
@@ -3181,10 +3182,12 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Pinch progress, reversal and cancellation, release easing, and proportional geometry throughout the transition are tested without GPU timing assumptions.",
+          "note": "Pinch scale, late layout, Fit limits, reversal, cancellation, menu easing and proportional geometry are tested without GPU timing assumptions.",
           "tests": [
             "src/app/session_map.rs::tests::pinch_out_commits_to_map_and_pinch_in_returns",
             "src/app/session_map.rs::tests::small_pinch_springs_back",
+            "src/app/session_map.rs::tests::fit_is_a_limit_not_a_toggle_and_spreading_can_leave_it",
+            "src/app/session_map.rs::tests::pinch_scale_survives_late_layout_and_new_sessions",
             "src/app/session_map.rs::tests::strips_hold_their_sessions_with_an_add_tile_each",
             "src/app/session_map.rs::tests::fitted_cards_keep_chat_proportions_throughout_the_transition",
             "src/app/session_map_tests.rs::overview_eases_through_halfway_and_reverses_without_a_snap",
@@ -3201,9 +3204,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Raw pinch goes directly to Fit. Dragging and the selection arrows leave all windows fitted. Opening a window, Done, add, and dense large-type navigation are hit-tested.",
+          "note": "Pinches retain the released scale. Arrows bring offscreen sessions into view without switching, and do not move windows when everything fits. Open, Done, add and dense large-type controls are hit-tested.",
           "tests": [
             "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
+            "src/app/session_map_tests.rs::partial_overview_reveals_the_selected_chat_without_switching",
             "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it",
             "src/app/session_map_tests.rs::dense_small_screen_still_has_full_size_large_type_navigation"
           ]
@@ -3212,6 +3216,7 @@
           "kind": "hit_tested",
           "note": "Exercise both directions, cancelled gestures and normal-motion progress when two fingers cross from a session to the overview. Native multi-touch still needs device verification.",
           "tests": [
+            "src/app/session_map_tests.rs::partial_pinches_keep_the_released_scale_and_compose",
             "src/app/session_map_tests.rs::raw_expand_and_contract_from_one_chat_cancel_or_return_without_a_tap",
             "src/app/session_map_tests.rs::normal_motion_follows_both_fingers_across_the_overlay_boundary"
           ]

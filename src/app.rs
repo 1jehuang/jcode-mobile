@@ -291,7 +291,7 @@ pub struct MobileApp {
     drawer_search: Entity<TextInput>,
     drawer_scroll: ScrollHandle,
     synced: synced_sessions::State,
-    /// Fitted overview of the live session windows (session_map.rs).
+    /// Zoomable overview of the live session windows (session_map.rs).
     map: session_map::State,
     transfer_input: Entity<TextInput>,
     /// Settings "Link existing Jcode account" panel (apple_sign_in.rs).
@@ -4334,7 +4334,7 @@ impl Render for MobileApp {
                 window.blur(cx);
                 window.dismiss_virtual_keyboard();
             })
-            // Pinch directly between the focused session and Fit.
+            // Pinch to a chosen overview scale. Inline photos own their own pinches.
             .on_pinch(
                 cx.listener(move |this, ev: &gpui::PinchEvent, _, cx| {
                     this.keep_current_tab();

@@ -31,6 +31,76 @@ fn pinch(cx: &mut VisualTestContext, spread: f32, end: TouchPhase) {
 }
 
 #[gpui::test]
+fn partial_pinches_keep_the_released_scale_and_compose(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., false, false);
+    let (view, cx) = mount(cx);
+    draw(cx);
+    touch(cx, 71, TouchPhase::Started, 120.);
+    touch(cx, 72, TouchPhase::Started, 260.);
+    let full = cx.debug_bounds("map-card-0").unwrap().size.width;
+    // 140 points between the fingers becomes 105. No automatic trip to Fit.
+    touch(cx, 72, TouchPhase::Moved, 225.);
+    let held = cx.debug_bounds("map-card-0").unwrap();
+    assert!((held.size.width - full * 0.75).abs() <= px(1.));
+    touch(cx, 72, TouchPhase::Ended, 225.);
+    touch(cx, 71, TouchPhase::Ended, 120.);
+    view.update(cx, |app, _| {
+        assert!(app.map.interactive());
+        assert!(!app.map.step(1., false));
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("map-card-0"), Some(held));
+    assert!(held.top() >= cx.debug_bounds("map-done").unwrap().bottom());
+
+    pinch(cx, -70., TouchPhase::Ended);
+    let deeper = cx.debug_bounds("map-card-0").unwrap();
+    assert!((deeper.size.width - full * 0.375).abs() <= px(1.));
+    pinch(cx, 70., TouchPhase::Ended);
+    let closer = cx.debug_bounds("map-card-0").unwrap();
+    assert!((closer.size.width - full * 0.5625).abs() <= px(1.));
+    pinch(cx, -46., TouchPhase::Cancelled);
+    view.update(cx, |app, _| assert!(!app.map.step(1., false)));
+    draw(cx);
+    assert_eq!(cx.debug_bounds("map-card-0"), Some(closer));
+    tap(cx, "map-done");
+    view.read_with(cx, |app, _| assert!(!app.map.open()));
+}
+
+#[gpui::test]
+fn partial_overview_reveals_the_selected_chat_without_switching(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.composer.update(cx, |i, cx| i.set_text("keep this", cx));
+        for _ in 0..5 {
+            app.new_tab(cx);
+        }
+        app.focus_tab(0, cx);
+    });
+    draw(cx);
+    let full = view.read_with(cx, |app, _| px(app.content_width()));
+    pinch(cx, -42., TouchPhase::Ended);
+    let first = cx.debug_bounds("map-card-0").unwrap();
+    assert!((first.size.width - full * 0.7).abs() <= px(1.));
+    assert!(cx.debug_bounds("map-card-5").is_none());
+    tap(cx, "map-prev");
+    draw(cx);
+    let last = cx.debug_bounds("map-card-5").unwrap();
+    assert!(last.left() >= px(0.) && last.right() <= px(390.));
+    assert!((last.size.width - first.size.width).abs() <= px(1.));
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.composer.read(cx).text(), "keep this");
+    });
+    tap(cx, "map-card-5");
+    draw(cx);
+    view.read_with(cx, |app, _| {
+        assert!(!app.map.visible());
+        assert_eq!(app.active_tab, 5);
+    });
+}
+
+#[gpui::test]
 fn raw_expand_and_contract_from_one_chat_cancel_or_return_without_a_tap(cx: &mut TestAppContext) {
     let _settings = settings_fixture(1., true, false);
     let (view, cx) = mount(cx);
@@ -39,14 +109,18 @@ fn raw_expand_and_contract_from_one_chat_cancel_or_return_without_a_tap(cx: &mut
         pinch(cx, spread, TouchPhase::Cancelled);
         view.read_with(cx, |app, _| assert!(!app.map.visible()));
         pinch(cx, spread, TouchPhase::Ended);
-        view.read_with(cx, |app, _| {
+        let held = view.read_with(cx, |app, _| {
             assert!(app.map.interactive());
-            assert_eq!(app.map.progress, 1., "reduced motion must not coast");
+            assert!((MAP_START..1.).contains(&app.map.progress));
+            app.map.progress
         });
         assert!(cx.debug_bounds("map-card-0").is_some());
         pinch(cx, -spread, TouchPhase::Cancelled);
-        view.read_with(cx, |app, _| assert!(app.map.interactive()));
-        pinch(cx, -spread, TouchPhase::Ended);
+        view.read_with(cx, |app, _| {
+            assert!(app.map.interactive());
+            assert_eq!(app.map.progress, held, "cancel must restore the chosen zoom");
+        });
+        pinch(cx, 126., TouchPhase::Ended);
         view.read_with(cx, |app, _| {
             assert!(!app.map.visible());
             assert_eq!(app.tab_order, [0]);
@@ -74,7 +148,7 @@ fn normal_motion_follows_both_fingers_across_the_overlay_boundary(cx: &mut TestA
     let mini = cx.debug_bounds("map-card-0").unwrap();
     assert!(mini.size.width < midway.size.width && mini.size.height < midway.size.height);
     view.read_with(cx, |app, _| assert!(app.map.interactive()));
-    pinch(cx, -70., TouchPhase::Ended);
+    pinch(cx, 70., TouchPhase::Ended);
     view.read_with(cx, |app, _| assert!(!app.map.visible()));
 }
 
@@ -148,7 +222,8 @@ fn pinch_fits_every_window_and_navigation_never_enlarges_it(cx: &mut TestAppCont
         app.focus_tab(0, cx);
     });
     draw(cx);
-    pinch(cx, -70., TouchPhase::Ended);
+    // Bring the fingers close enough to reach the fit limit, even with nine tabs.
+    pinch(cx, -133., TouchPhase::Ended);
     assert!(cx.debug_bounds("map-fit").is_none());
     assert!(cx.debug_bounds("map-inset").is_none());
     let first = cx.debug_bounds("map-card-0").unwrap();
@@ -243,14 +318,14 @@ fn cancelling_an_interrupted_transition_respects_the_original_destination() {
         state.set_open(open);
         assert!(state.step(0.01, false));
         state.pinch(&ev(TouchPhase::Started, 0.));
-        assert!(state.pinch(&ev(TouchPhase::Moved, 0.4)));
+        state.pinch(&ev(TouchPhase::Moved, 0.4));
         state.pinch(&ev(TouchPhase::Cancelled, 0.));
         assert!(!state.step(0., true));
         assert_eq!(state.open(), open);
         assert_eq!(state.visible(), open);
         state.pinch(&ev(TouchPhase::Started, 0.));
-        assert!(state.pinch(&ev(TouchPhase::Moved, -0.2)));
-        assert!(state.pinch(&ev(TouchPhase::Moved, 0.25)));
+        state.pinch(&ev(TouchPhase::Moved, -0.2));
+        state.pinch(&ev(TouchPhase::Moved, 0.25));
         state.pinch(&ev(TouchPhase::Ended, 0.));
         assert_eq!(state.open(), open, "a reversal must disarm the transition");
     }

@@ -1,5 +1,5 @@
-//! One fitted overview of every session. The same full-size chat that was
-//! under the fingers moves into its window. Controls never move the camera.
+//! Pinch the live chat into the session map. Releasing keeps that scale;
+//! the Show map menu still fits every session in one step.
 use super::{ConnectionPhase, MobileApp, Screen, label};
 use super::a11y::A11yExt as _;
 use super::niri_layout::Tile;
@@ -9,10 +9,9 @@ use gpui::{AnyElement, Bounds, Context, PinchEvent, TouchPhase, Window, div, poi
 use jcode_mobile_core::session::{Role, SessionState};
 use std::time::Instant;
 
-/// Map progress past which a released pinch settles on the map.
-const COMMIT: f32 = 0.35;
-/// Fingers closing to this fraction of their start spread reach the full map.
-const FULL_PINCH: f32 = 0.55;
+/// Ignore two-finger jitter near full-size chat. Beyond this point the
+/// toolbar is visible and releasing keeps the exact position, not a preset.
+const MAP_START: f32 = 0.08;
 /// Strips, as on desktop.
 pub(super) const STRIPS: usize = 4;
 /// Mini panel size relative to the screen.
@@ -27,43 +26,41 @@ const MIN_STACK_HEIGHT: f32 = 62.;
 const TOOLBAR: f32 = 52.;
 
 struct Pinch {
-    /// GPUI reports a relative change since the previous sample.
-    scale: f32,
-    start: f32,
-    last_move: Instant,
-    velocity: f32,
+    /// Finger separation relative to the start of this gesture.
+    spread: f32,
+    start_scale: f32,
 }
 
 impl Pinch {
-    fn travel(&self) -> f32 {
-        // Both spreading and closing the fingers work from chat. Measure
-        // displacement, not distance travelled, so a reversal disarms it.
-        ((self.scale - 1.).abs() / (1. - FULL_PINCH)).min(1.)
+    fn progress(&self, from_chat: bool) -> f32 {
+        // Preserve spread-to-open from chat. In the map, pinching always
+        // shrinks the windows and spreading grows them, even across lifts.
+        let ratio = if from_chat && self.spread > 1. { self.spread.recip() } else { self.spread };
+        // Apply the ratio to the actual chat size, not its distance to Fit.
+        // Halving the finger gap halves a window until the whole map fits.
+        (1. - self.start_scale * ratio).max(0.)
     }
 }
 
-/// Finish a partial pinch with a cubic that matches the release velocity and
-/// reaches the destination at rest. A slope in 0..=3 guarantees no overshoot.
+/// Menu actions and cancelled gestures ease to their destination. An
+/// intentional pinch needs no animation after the fingers leave the screen.
 struct Settle {
     from: f32,
-    slope: f32,
     duration: f32,
     elapsed: f32,
 }
 
 impl Settle {
-    fn new(from: f32, to: f32, velocity: f32) -> Self {
+    fn new(from: f32, to: f32) -> Self {
         let duration = 0.11 + 0.16 * (to - from).abs().sqrt();
-        let slope = if to == from { 0. } else { (velocity * duration / (to - from)).clamp(0., 3.) };
-        Self { from, slope, duration, elapsed: 0. }
+        Self { from, duration, elapsed: 0. }
     }
 
     fn advance(&mut self, dt: f32, to: f32) -> f32 {
         self.elapsed += dt;
         let u = (self.elapsed / self.duration).min(1.);
         if u == 1. { return to; }
-        let t = smooth(u) + self.slope * u * (1. - u).powi(2);
-        lerp(self.from, to, t.clamp(0., 1.))
+        lerp(self.from, to, smooth(u))
     }
 }
 
@@ -87,10 +84,13 @@ impl View {
 
 #[derive(Default)]
 pub(super) struct State {
-    /// 0 = inside a session, 1 = full map.
+    /// Fraction of full chat size removed. 0 = chat, 1 requests Fit.
+    /// This stays independent of how many sessions have loaded so far.
     pub(super) progress: f32,
-    /// Never changes mid-gesture. A cancellation restores this destination.
-    target: bool,
+    /// Last committed progress. A cancelled pinch restores it exactly.
+    target: f32,
+    /// Selected window size at Fit relative to a full chat, from the layout.
+    fit_scale: f32,
     pinch: Option<Pinch>,
     last: Option<Instant>,
     /// Strip of each tab. Unlisted tabs live on strip 0.
@@ -126,14 +126,26 @@ impl Layout {
         self.panels.iter().position(|p| p.0 == id)
     }
 
-    /// One shared transform for the whole scene. At zero the active card
-    /// exactly covers the chat, even when it's one cell of a tall stack.
-    fn transform(&self, active: usize, screen: (f32, f32), view: View, p: f32) -> Transform {
-        let (_, x, y, h) = self.panels[active];
+    /// Anchor the selected window while zoomed in. At Fit the entire layout
+    /// is visible, so moving the selection must not move even a pixel.
+    fn transform(&self, anchor: usize, screen: (f32, f32), view: View, p: f32) -> Transform {
+        if p == 1. {
+            return Transform {
+                origin: (0., 0.),
+                destination: (-view.offset.0, TOOLBAR - view.offset.1),
+                scale: view.scale,
+            };
+        }
+        let (_, x, y, h) = self.panels[anchor];
+        let full = screen.1 + TOOLBAR;
+        let scale = lerp(full / h, view.scale, p);
+        let top = (TOOLBAR + y * view.scale - view.offset.1) * p;
+        // Reserve room for the toolbar as soon as the chat has shrunk enough.
+        let inset = (full - h * scale).clamp(0., TOOLBAR);
         Transform {
             origin: (x, y),
-            destination: ((x * view.scale - view.offset.0) * p, (TOOLBAR + y * view.scale - view.offset.1) * p),
-            scale: lerp((screen.1 + TOOLBAR) / h, view.scale, p),
+            destination: ((x * view.scale - view.offset.0) * p, top.max(inset)),
+            scale,
         }
     }
 }
@@ -229,12 +241,23 @@ fn workspace_layout(
 }
 
 impl State {
+    fn window_scale(&self) -> f32 {
+        (1. - self.progress).max(self.fit_scale)
+    }
+
+    /// A gesture can arrive before the first map frame. Convert the desired
+    /// size to camera progress here, once we know the actual layout limits.
+    fn camera_progress(&mut self, fit_scale: f32) -> f32 {
+        self.fit_scale = fit_scale;
+        (self.progress / (1. - fit_scale)).min(1.)
+    }
+
     pub(super) fn visible(&self) -> bool {
-        self.target || self.progress > 0. || self.pinch.is_some()
+        self.open() || self.progress > 0. || self.pinch.is_some()
     }
 
     pub(super) fn open(&self) -> bool {
-        self.target
+        self.target > 0.
     }
 
     fn interactive(&self) -> bool {
@@ -253,42 +276,34 @@ impl State {
         }
     }
 
-    /// Returns true when the gesture crosses the commitment threshold. Do not
+    /// Returns true when the gesture crosses the chat/map boundary. Do not
     /// switch tabs, refresh the catalog, or dismiss the keyboard until release.
     pub(super) fn pinch(&mut self, ev: &PinchEvent) -> bool {
         match ev.phase {
             TouchPhase::Started => {
                 self.begin();
                 self.settle = None;
-                self.pinch = Some(Pinch {
-                    scale: 1., start: self.progress, velocity: 0., last_move: Instant::now(),
-                });
+                self.pinch = Some(Pinch { spread: 1., start_scale: self.window_scale() });
                 false
             }
             TouchPhase::Moved => {
                 let Some(pinch) = self.pinch.as_mut() else { return false };
-                if !ev.delta.is_finite() { return false; }
-                let before = pinch.travel() >= COMMIT;
-                pinch.scale = (pinch.scale * (1. + ev.delta)).clamp(0.01, 100.);
-                let travel = pinch.travel();
-                let now = Instant::now();
-                let dt = now.duration_since(pinch.last_move).as_secs_f32();
-                let next = lerp(pinch.start, if self.target { 0. } else { 1. }, smooth(travel));
-                if dt > 0.001 {
-                    let velocity = (next - self.progress) / dt;
-                    pinch.velocity = lerp(pinch.velocity, velocity, 1. - (-45. * dt).exp());
-                }
-                pinch.last_move = now;
-                self.progress = next;
-                before != (travel >= COMMIT)
+                if !ev.delta.is_finite() || ev.delta <= -1. { return false; }
+                let before = self.progress >= MAP_START;
+                pinch.spread = (pinch.spread * (1. + ev.delta)).clamp(0.001, 1000.);
+                self.progress = pinch.progress(self.target == 0.);
+                before != (self.progress >= MAP_START)
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 let Some(pinch) = self.pinch.take() else { return false };
-                let commit = ev.phase == TouchPhase::Ended && pinch.travel() >= COMMIT;
-                let velocity = if ev.phase == TouchPhase::Ended && pinch.last_move.elapsed().as_millis() < 80 {
-                    pinch.velocity
-                } else { 0. };
-                self.settle_to(if commit { !self.target } else { self.target }, velocity);
+                let target = if ev.phase == TouchPhase::Cancelled || (pinch.spread - 1.).abs() < 0.001 {
+                    self.target
+                } else if self.progress < MAP_START {
+                    0.
+                } else {
+                    self.progress
+                };
+                self.settle_to(target);
                 false
             }
         }
@@ -303,24 +318,20 @@ impl State {
     }
 
     pub(super) fn set_open(&mut self, open: bool) {
-        self.settle_to(open, 0.);
+        self.settle_to(if open { 1. } else { 0. });
     }
 
-    fn settle_to(&mut self, open: bool, velocity: f32) {
-        if open {
+    fn settle_to(&mut self, target: f32) {
+        if target > 0. {
             self.begin();
         } else {
             self.histories = None;
             self.cloud_histories = None;
         }
-        self.target = open;
+        self.target = target;
         self.pinch = None;
         self.last = Some(Instant::now());
-        self.settle = Some(Settle::new(self.progress, self.destination(), velocity));
-    }
-
-    fn destination(&self) -> f32 {
-        if self.target { 1. } else { 0. }
+        self.settle = (self.progress != target).then(|| Settle::new(1. - self.window_scale(), target));
     }
 
     fn tick(&mut self, reduce_motion: bool) -> bool {
@@ -330,15 +341,17 @@ impl State {
     }
 
     fn step(&mut self, dt: f32, reduce_motion: bool) -> bool {
-        let goal = self.destination();
-        if reduce_motion {
-            self.progress = goal;
-        } else if self.pinch.is_some() {
+        if self.pinch.is_some() {
             return false;
-        } else if self.progress != goal && let Some(settle) = &mut self.settle {
-            self.progress = settle.advance(dt, goal);
         }
-        if self.progress == goal { self.settle = None; }
+        if reduce_motion {
+            self.progress = self.target;
+        } else if self.progress != self.target && let Some(settle) = &mut self.settle {
+            let goal = self.target.min(1. - self.fit_scale);
+            self.progress = settle.advance(dt, goal);
+            if self.progress == goal { self.progress = self.target; }
+        }
+        if self.progress == self.target { self.settle = None; }
         self.settle.is_some()
     }
 }
@@ -493,9 +506,11 @@ impl MobileApp {
         let Some(active) = l.index(self.active_tab) else { return body };
         let index = self.map.cursor.and_then(|id| l.index(id)).unwrap_or(active);
         let cursor = l.panels[index].0;
-        let p = self.map.progress;
-        let motion = l.transform(active, screen, View::fit(l.size, screen), p);
-        let chrome = smooth(((p - 0.38) / 0.62).clamp(0., 1.));
+        let anchor = if self.map.open() { index } else { active };
+        let fit = View::fit(l.size, screen);
+        let p = self.map.camera_progress(l.panels[anchor].3 * fit.scale / (screen.1 + TOOLBAR));
+        let motion = l.transform(anchor, screen, fit, p);
+        let chrome = smooth((self.map.progress / MAP_START).min(1.));
         let mut focused_body = Some(body);
         let mut windows = div().relative().size_full().overflow_hidden().bg(t.background);
         let mut layer = div()
@@ -596,7 +611,7 @@ impl MobileApp {
     }
 
     /// A full-size tap path to every card, even when the fitted desktop is
-    /// tiny. Arrows move only the selection. Open commits and Done returns to chat.
+    /// tiny. Arrows preview without switching tabs. Open commits and Done returns to chat.
     fn render_map_toolbar(&self, l: &Layout, index: usize, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let n = l.panels.len();
         let id = l.panels[index].0;
@@ -651,21 +666,61 @@ mod tests {
 
     #[test]
     fn pinch_out_commits_to_map_and_pinch_in_returns() {
-        let mut s = State::default();
+        let mut s = State { fit_scale: 0.2, ..State::default() };
         s.pinch(&ev(TouchPhase::Started, 0.));
         for _ in 0..10 {
             s.pinch(&ev(TouchPhase::Moved, -0.05));
         }
-        assert!(s.progress > COMMIT);
+        let held = s.progress;
+        assert!((s.window_scale() - 0.95_f32.powi(10)).abs() < 1e-5);
         s.pinch(&ev(TouchPhase::Ended, 0.));
-        assert!(s.open());
-        s.progress = 1.;
+        assert!(s.open() && !s.step(1., false));
+        assert_eq!(s.progress, held);
         s.pinch(&ev(TouchPhase::Started, 0.));
-        for _ in 0..4 {
-            s.pinch(&ev(TouchPhase::Moved, 0.06));
-        }
+        s.pinch(&ev(TouchPhase::Moved, 0.2));
+        assert!(s.progress < held && s.progress > MAP_START);
+        s.pinch(&ev(TouchPhase::Moved, 0.4));
         s.pinch(&ev(TouchPhase::Ended, 0.));
         assert!(!s.open());
+    }
+
+    #[test]
+    fn pinch_scale_survives_late_layout_and_new_sessions() {
+        let mut s = State::default();
+        s.pinch(&ev(TouchPhase::Started, 0.));
+        assert!(!s.pinch(&ev(TouchPhase::Moved, -0.04)));
+        assert!(s.pinch(&ev(TouchPhase::Moved, -0.25)));
+        assert!(!s.pinch(&ev(TouchPhase::Moved, -0.5)));
+        s.pinch(&ev(TouchPhase::Ended, 0.));
+        // The first frame might be delayed. More windows can also arrive
+        // from the session catalog after entry and change the Fit limit.
+        for fit in [0.18, 0.06, 0.14] {
+            let p = s.camera_progress(fit);
+            assert!((lerp(1., fit, p) - 0.36).abs() < 1e-5);
+        }
+        s.pinch(&ev(TouchPhase::Started, 0.));
+        assert!(s.pinch(&ev(TouchPhase::Moved, 2.)));
+        assert!(s.pinch(&ev(TouchPhase::Moved, -0.5)));
+        s.pinch(&ev(TouchPhase::Cancelled, 0.));
+        assert!(!s.step(1., false));
+        assert!((s.window_scale() - 0.36).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fit_is_a_limit_not_a_toggle_and_spreading_can_leave_it() {
+        let mut s = State { fit_scale: 0.15, ..State::default() };
+        s.show_for_test();
+        s.pinch(&ev(TouchPhase::Started, 0.));
+        s.pinch(&ev(TouchPhase::Moved, -0.5));
+        s.pinch(&ev(TouchPhase::Ended, 0.));
+        assert_eq!(s.window_scale(), s.fit_scale);
+        s.pinch(&ev(TouchPhase::Started, 0.));
+        for delta in [f32::NAN, f32::INFINITY, -1., -2., 1.] {
+            s.pinch(&ev(TouchPhase::Moved, delta));
+        }
+        s.pinch(&ev(TouchPhase::Ended, 0.));
+        assert!(!s.step(1., true));
+        assert!((s.window_scale() - 0.3).abs() < 1e-5);
     }
 
     #[test]
