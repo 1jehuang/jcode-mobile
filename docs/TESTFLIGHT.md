@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797497144, session-first Apple notifications, December 17, 2026 (UTC)
+
+- **Internal only.** At 08:53:24 UTC, Apple reported upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for build `00313c9f-b37f-4f99-b178-34cc3ad38389`. Verified one internal group, zero external groups and external `READY_FOR_BETA_SUBMISSION`. No external review, App Store submission or announcement.
+- Frozen mobile `cf3435acf2f8a5e8ae5beac323658bedbc0250ed` applies the iOS fallback from `45dd7e2` to the previous shipped build. Jcode source `75d908a395163ac5bf4ac50d1fc88eb37b79c7ba`. IPA SHA-256 `949440e8ef68dd43874c5491a689064f060f67e7e11bedb96fd60bbffc5511ee`. Checked ZIP CRC, four signatures, resource seals, three provisioning profiles, production push entitlement and `setSubtitle:`. Private receipts: `~/.appstoreconnect/builds/1797497144/`.
+- Serial mobile tests: 650 app and 219 core passed, 0 failed, 21 ignored. Two shared formatter, 36 daemon push and 21 Worker tests passed. A private daemon and mock iOS client produced completion and input-needed alerts. The real Worker handler with intercepted APNs transport verified title, numeric progress and prompt subtitle, reply, routing and badges. No real device push or physical lock-screen check.
+- The idle shared local daemon reloaded in place to `71da6c7cb`, which includes the formatter. The owner's managed dev host picked up `75d908a39` at its next normal start at 09:01:01 UTC. Verified the live executable digest and listening socket. No forced restarts or Worker changes. Existing independent sessions were left alone.
+
 ## Build 1797496645, workspace map and session interactions, December 17, 2026 (UTC)
 
 - **Internal only.** At 08:43:52 UTC, Apple reported upload `COMPLETE`, processing `VALID`, unexpired, internal `IN_BETA_TESTING` and external `READY_FOR_BETA_SUBMISSION`. Build `6855536e-7025-4194-bfdf-85250747d158` was in one internal group and zero external groups. No external review, public beta, App Store submission or announcement.
