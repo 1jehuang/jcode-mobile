@@ -117,6 +117,16 @@ impl MobileApp {
             chat.tile = by_id.get(chat.session.session_id.as_str())
                 .and_then(|session| Tile::from_session(session));
         }
+        // A lazy or idle tab has no transcript poll. Keep the cheap summary
+        // current without attaching it or making the preview a network client.
+        for parked in &mut self.parked {
+            let Some(chat) = self.synced.chats.get_mut(&parked.id) else { continue };
+            let Some(row) = by_id.get(chat.session.session_id.as_str()) else { continue };
+            if chat.session.todos != row.todos {
+                parked.session.todo_state = row.todo_snapshot();
+                chat.session.todos.clone_from(&row.todos);
+            }
+        }
         self.order_laptop_tabs();
     }
 
@@ -125,6 +135,7 @@ impl MobileApp {
         state.session_id = Some(session.session_id.clone());
         state.session_title = Some(session.display_title());
         state.working_dir = session.cwd.clone();
+        state.todo_state = session.todo_snapshot();
         state.is_processing = session.busy;
         state.phase = ConnectionPhase::Provisioning { message: "Opening computer session…".into() };
         // An unresolved send can retain ownership even after its tab closes.
@@ -346,6 +357,7 @@ impl MobileApp {
             self.session = SessionState::default();
             self.session.session_id = Some(session.session_id.clone());
             self.session.session_title = Some(session.display_title());
+            self.session.todo_state = session.todo_snapshot();
             self.session.phase = ConnectionPhase::Provisioning { message: "Opening computer session…".into() };
             self.synced
                 .chats

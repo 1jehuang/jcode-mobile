@@ -93,6 +93,9 @@ impl MobileApp {
             .when(!empty && !matches!(session.phase, ConnectionPhase::Connected | ConnectionPhase::Failed { .. }), |d| {
                 d.child(div().px(px(14.)).py(px(6.)).ink_bottom(t.text_muted).children(status()))
             })
+            // Match the destination even on a lazy tab whose summary arrived
+            // before its first transcript. Never reuse the active tab's board.
+            .children(self.pinned_todos_for(session, true, t, cx))
             .child(div().relative().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(body))
             .child(div().id("preview-composer").debug_selector(|| "preview-composer".into())
                 .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, true, t, window, cx)))
@@ -207,6 +210,32 @@ Third output line".into(),
 
     fn near(actual: gpui::Pixels, expected: gpui::Pixels, what: &str) {
         assert!((f32::from(actual - expected)).abs() < 1., "{what}: {actual:?} != {expected:?}");
+    }
+
+    #[gpui::test]
+    fn previous_panel_replays_its_own_board_during_swipe(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.seed_todo_demo(false);
+            assert!(app.session.todo_state.is_none(), "exercise transcript fallback");
+            cx.notify();
+        });
+        draw(cx);
+        let before = cx.debug_bounds("pinned-todos").expect("active todo card");
+        park_and_preview(&view, cx);
+        let preview = cx.debug_bounds("preview-pinned-todos").expect("previous tab's board");
+        assert_eq!(preview.size, before.size);
+        near(preview.top(), before.top(), "previous board");
+        assert!(cx.debug_bounds("pinned-todos").is_none());
+        view.update(cx, |app, cx| {
+            app.swipe = Default::default();
+            app.focus_tab(0, cx);
+            assert!(app.swipe.feed(-112., 0., std::time::Instant::now()));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("pinned-todos").is_some());
+        assert!(cx.debug_bounds("preview-pinned-todos").is_none(), "active board leaked to neighbor");
     }
 
     #[gpui::test]

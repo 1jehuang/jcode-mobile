@@ -309,6 +309,12 @@ impl MobileApp {
                 }
             }
         }
+        // Conditional transcript hits can still change the pinned board. An
+        // explicit empty snapshot clears it even if an old tool call remains.
+        if chat.session.todos != tail.session.todos {
+            state.todo_state = tail.session.todo_snapshot();
+            changed = true;
+        }
         let live = tail.session.live;
         let phase = if live {
             ConnectionPhase::Connected

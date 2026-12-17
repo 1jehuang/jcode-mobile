@@ -426,3 +426,62 @@ fn connected_launch_only_gets_inventory_receipts_and_focused_transcript(cx: &mut
     cx.dispatcher.run_until_parked();
     cx.executor().forbid_parking();
 }
+
+#[gpui::test]
+fn lazy_neighbour_board_is_visible_and_inert_before_focus(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point};
+    let (view, cx) = mount(cx);
+    let mut session: SyncedSession = serde_json::from_value(json!({
+        "session_id":"lazy-board", "source":"local", "live":true, "title":"Review",
+        "todos":[{"id":"1","content":"Review the change","status":"in_progress","priority":"high"}]
+    }))
+    .unwrap();
+    view.update(cx, |app, cx| {
+        app.seed_startup_local(&session, cx);
+        assert!(app.parked[0].session.transcript.is_empty());
+        assert!(app.swipe.feed(-116., 0., std::time::Instant::now()));
+        cx.notify();
+    });
+    draw(cx);
+    let preview = cx
+        .debug_bounds("preview-pinned-todos")
+        .expect("next tab before history");
+    assert!(cx.debug_bounds("pinned-todos").is_none());
+    let spot = point(preview.left() + px(20.), preview.center().y);
+    assert!(spot.x > px(0.) && spot.x < px(390.));
+    cx.simulate_click(spot, Modifiers::default());
+    view.update(cx, |app, cx| {
+        assert!(!app.todos_expanded);
+        assert_eq!(app.active_tab, 0);
+        app.swipe.cancel(390., std::time::Instant::now());
+        app.swipe.finish_settle();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("preview-pinned-todos").is_none());
+    assert!(cx.debug_bounds("pinned-todos").is_none());
+    view.update(cx, |app, cx| {
+        app.focus_tab(1, cx);
+        assert_eq!(
+            app.session.todo_state.as_ref().unwrap().todos[0].content,
+            "Review the change"
+        );
+    });
+    draw(cx);
+    let focused = cx.debug_bounds("pinned-todos").unwrap();
+    assert_eq!(preview.top(), focused.top());
+    assert_eq!(preview.size, focused.size);
+    view.update(cx, |app, cx| {
+        app.focus_tab(0, cx);
+        session.todos = Some(json!([]));
+        app.refresh_laptop_tiles(&[session]);
+        app.swipe = Default::default();
+        assert!(app.swipe.feed(-116., 0., std::time::Instant::now()));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(
+        cx.debug_bounds("preview-pinned-todos").is_none(),
+        "cleared board stayed in preview"
+    );
+}

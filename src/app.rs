@@ -2978,7 +2978,7 @@ impl MobileApp {
                     )
                 },
             )
-            .when(!empty, |d| d.children(self.pinned_todos(t, cx)))
+            .children(self.pinned_todos_for(&self.session, false, t, cx))
             .child(body)
             .children(self.render_camera_pane(self.camera_unobstructed(), cx))
             .child(self.render_composer(t, window, cx))
@@ -2993,13 +2993,19 @@ impl MobileApp {
     /// Collapsed: plan intention, `phase 1 ●●● phase 2 ●○` pip header, the
     /// active item and any ✋ blockers. Expanded: every phase as a section,
     /// lanes as purple headers with owner chips and per-lane pips.
-    fn pinned_todos(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn pinned_todos_for(
+        &self,
+        session: &SessionState,
+        preview: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         use jcode_mobile_core::todos::{self, Mark};
         let fallback;
-        let snapshot = match &self.session.todo_state {
+        let snapshot = match &session.todo_state {
             Some(s) => s,
             None => {
-                fallback = todos::from_transcript(&self.session.transcript);
+                fallback = todos::from_transcript(&session.transcript);
                 &fallback
             }
         };
@@ -3177,7 +3183,7 @@ impl MobileApp {
         };
         let body = if expanded {
             div()
-                .id("todo-list")
+                .id(if preview { "preview-todo-list" } else { "todo-list" })
                 .max_h(px(360.))
                 .overflow_y_scroll()
                 .flex()
@@ -3260,22 +3266,24 @@ impl MobileApp {
                 }))
                 .into_any_element()
         };
+        let id = if preview { "preview-pinned-todos" } else { "pinned-todos" };
         Some(
             div()
-                .id("pinned-todos")
-                .debug_selector(|| "pinned-todos".into())
-                .a11y_button("Todo list")
+                .id(id)
+                .debug_selector(move || id.into())
                 .mx(px(14.))
                 .my(px(6.))
                 .px(px(12.))
                 .py(px(9.))
                 .rounded(px(12.))
                 .ink_border(12., t.text_muted)
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.todos_expanded = !this.todos_expanded;
-                    cx.notify();
-                }))
+                .when(!preview, |d| {
+                    d.a11y_button("Todo list").cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.todos_expanded = !this.todos_expanded;
+                            cx.notify();
+                        }))
+                })
                 .when_some(intention, |d, i| {
                     d.child(label(i, meta_c, 11.).truncate().pb(px(4.)))
                 })
