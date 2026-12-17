@@ -1067,6 +1067,29 @@ impl MobileApp {
         self.open_started.take().map(|opened| opened.elapsed())
     }
 
+    fn can_review_cloud_account(&self) -> bool {
+        !self.is_local_chat()
+            && self.session.phase == ConnectionPhase::Connected
+            && !self.session.routes.is_empty()
+            && self.session.error_banner.as_deref().is_some_and(|error| {
+                error.contains("selected serverless account is not in the uploaded vault")
+            })
+    }
+
+    fn dismiss_chat_error(&mut self, empty: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let review = self.can_review_cloud_account();
+        self.session.apply_intent(LocalIntent::DismissError);
+        if review {
+            // A missing explicit pin is not permission to switch accounts,
+            // resend the prompt, or replace the current connection.
+            window.blur(cx);
+            self.model_picker = true;
+        } else if empty || matches!(self.session.phase, ConnectionPhase::Failed { .. }) {
+            self.reconnect(cx);
+        }
+        cx.notify();
+    }
+
     fn reconnect(&mut self, cx: &mut Context<Self>) {
         if self.is_local_chat() {
             self.reconnect_local_chat(cx);
@@ -2731,21 +2754,22 @@ impl MobileApp {
                 rows.push(notice);
             }
         }
-        if let Some(err) = self.session.error_banner.clone() {
+        let chat_error = if self.can_review_cloud_account() {
+            Some("This cloud account is unavailable. Tap to choose a model and account.".to_owned())
+        } else {
+            self.session.error_banner.clone()
+        };
+        if let Some(err) = chat_error.as_deref() {
             rows.push(
-                banner(&err, t.error, t)
+                banner(err, t.error, t)
                     .id("err")
                     .debug_selector(|| "err".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session.apply_intent(LocalIntent::DismissError);
-                        if matches!(this.session.phase, ConnectionPhase::Failed { .. }) {
-                            this.reconnect(cx);
-                        }
-                        cx.notify()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.dismiss_chat_error(false, window, cx);
                     }))
                     .into_any_element(),
             );
-            if jcode_mobile_core::account_usage::is_rate_limit(&err) {
+            if jcode_mobile_core::account_usage::is_rate_limit(err) {
                 rows.push(account_router_card(&self.session, t).into_any_element());
             }
         }
@@ -2800,14 +2824,13 @@ impl MobileApp {
                 .when(!self.feel_reconnect_visible(), |d| {
                     d.child(self.connection_status(t))
                 })
-                .when_some(self.session.error_banner.clone(), |d, e| {
+                .when_some(chat_error, |d, e| {
                     d.child(
                         banner(&e, t.error, t)
                             .id("err-empty")
                             .debug_selector(|| "err-empty".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.session.apply_intent(LocalIntent::DismissError);
-                                this.reconnect(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dismiss_chat_error(true, window, cx);
                             })),
                     )
                 })

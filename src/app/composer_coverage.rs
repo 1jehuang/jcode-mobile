@@ -337,6 +337,47 @@ fn transcript_and_empty_error_banners_dismiss_safely_offline(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn missing_cloud_account_opens_routes_without_retrying_or_changing_a_pin(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    for with_history in [false, true] {
+        view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.session_id = Some("cloud-route".into());
+            app.session.model_name = Some("fixture-model".into());
+            app.session.provider_name = Some("OpenAI".into());
+            app.session.routes = serde_json::from_value(serde_json::json!([
+                {"model":"fixture-model","provider":"OpenAI","api_method":"openai-oauth@work","available":false,"detail":"Missing account"},
+                {"model":"fixture-model","provider":"OpenAI","api_method":"serverless:openai","available":true,"detail":""}
+            ])).unwrap();
+            app.session.transcript = if with_history { vec![entry(7, "Keep history")] } else { vec![] };
+            app.session.error_banner = Some("409: selected serverless account is not in the uploaded vault".into());
+            app.composer.update(cx, |input, cx| input.set_text("Keep my draft", cx));
+            app.attach.pending = vec![jcode_mobile_core::SessionImage::new("image/jpeg", vec![9])];
+            cx.notify();
+        });
+        tap(cx, if with_history { "err" } else { "err-empty" });
+        view.update(cx, |app, cx| {
+            assert!(app.model_picker && app.session.error_banner.is_none());
+            assert_eq!(app.session.phase, ConnectionPhase::Connected);
+            assert_eq!(app.session.routes[0].api_method, "openai-oauth@work");
+            app.feel.g.sheet_y = 0.;
+            cx.notify();
+        });
+        tap(cx, "model-row-route-0");
+        view.read_with(cx, |app, _| assert!(app.model_picker));
+        tap(cx, "model-row-route-1");
+        view.read_with(cx, |app, cx| {
+            assert!(!app.model_picker);
+            assert_eq!(app.session.session_id.as_deref(), Some("cloud-route"));
+            assert_eq!(app.session.transcript.len(), usize::from(with_history));
+            assert_eq!(app.composer.read(cx).text(), "Keep my draft");
+            assert_eq!(app.attach.pending.len(), 1);
+            assert!(app.auto_send.is_none());
+        });
+    }
+}
+
+#[gpui::test]
 fn long_error_banner_wraps_inside_its_flex_slot_without_interaction(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let message = "Your message was saved, but the desktop is offline. Reconnect the desktop to continue this conversation without losing your draft or sending it twice.";
