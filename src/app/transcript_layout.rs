@@ -1,8 +1,8 @@
 //! Measured-height windowing for the existing variable-height transcript.
 //!
-//! Keep the native ScrollHandle and exact full-document geometry. The first
-//! layout measures every row. Subsequent frames replace unchanged offscreen
-//! subtrees with equal-height spacers, including during swipe/follow animations.
+//! Keep the native ScrollHandle and exact full-document geometry. Native
+//! layout measures all variable-height rows. Measured rows and fixed-height
+//! tool runs use equal-height spacers outside the visible content.
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
     LayoutId, Pixels, Window, px,
@@ -146,6 +146,11 @@ pub(super) fn tool_header_height() -> Pixels {
 
 pub(super) const TOOL_GAP: f32 = 6.;
 
+fn collapsed_height(count: usize) -> Pixels {
+    debug_assert!(count > 0);
+    (tool_header_height() + px(TOOL_GAP)) * count as f32 - px(TOOL_GAP)
+}
+
 impl super::MobileApp {
     /// Consecutive tool events often share *one* transcript row. Row culling
     /// alone therefore lays out every tool in a long run on every swipe.
@@ -178,7 +183,7 @@ impl super::MobileApp {
             }
             let headers: Vec<_> = run.iter().map(&mut line).collect();
             let step = tool_header_height() + px(TOOL_GAP);
-            let height = step * headers.len() as f32 - px(TOOL_GAP);
+            let height = collapsed_height(headers.len());
             rows.push(
                 gpui::canvas(
                     move |bounds, window, cx| {
@@ -276,6 +281,8 @@ pub(super) struct Key {
     scale: u32,
     density: u32,
     shareable: bool,
+    /// Nonzero only for rows made exclusively of single-line closed tools.
+    collapsed: usize,
 }
 
 impl Key {
@@ -291,6 +298,7 @@ impl Key {
         }
         // Image loading and dimensions are not determined by prose content.
         self.shareable = false;
+        self.collapsed = 0;
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.fingerprint.hash(&mut hash);
         for image in images {
@@ -343,15 +351,22 @@ pub(super) fn key_visible(
             .contains(&crate::transcript_notice::expansion_key(entry.id))
             .hash(&mut hash);
     }
+    let mut collapsed = 0;
     if entry.role == Role::Assistant {
-        for call in &entry.tool_calls {
-            call.id.hash(&mut hash);
-            call.name.hash(&mut hash);
-            call.input.hash(&mut hash);
-            let open = expanded.contains(&call.id);
-            open.hash(&mut hash);
-            // Status text and output only affect height when expanded.
-            if open {
+        // Header text, glyphs and inputs cannot change the single-line height.
+        // Visible controls still use the current call, never a cached element.
+        entry.tool_calls.len().hash(&mut hash);
+        if text.is_empty() && reasoning.is_empty() {
+            collapsed = entry.tool_calls.len();
+        }
+        if !expanded.is_empty() {
+            for (index, call) in entry.tool_calls.iter().enumerate() {
+                if !expanded.contains(&call.id) {
+                    continue;
+                }
+                collapsed = 0;
+                index.hash(&mut hash);
+                call.id.hash(&mut hash);
                 let failure = match &call.status {
                     ToolStatus::Failed(message) => Some(message.as_str()),
                     _ => None,
@@ -383,6 +398,7 @@ pub(super) fn key_visible(
         width: width.to_bits(),
         scale: crate::system::text_scale().to_bits(),
         density: 1f32.to_bits(),
+        collapsed,
         // Limit cross-identity reuse to settled prose. Other row types can
         // depend on identity-specific expansion or asynchronous resources.
         shareable: !activity
@@ -429,6 +445,7 @@ impl Heights {
             .get(&(key.tab, key.entry))
             .filter(|(stored, _)| *stored == key)
             .map(|(_, height)| *height)
+            .or_else(|| (key.collapsed != 0).then(|| collapsed_height(key.collapsed)))
             .or_else(|| {
                 key.geometry()
                     .and_then(|geometry| self.1.borrow().get(&geometry).copied())
@@ -708,9 +725,14 @@ mod tests {
         let original = key(0, &entry, 0, &expanded, 362.);
         heights.record(original, px(123.));
         entry.tool_calls[0].output = "large hidden output".repeat(1000);
+        entry.tool_calls[0]
+            .input
+            .push_str(&"more streamed input".repeat(5000));
+        entry.tool_calls[0].name = "renamed".into();
         assert_eq!(
             heights.get(key(0, &entry, 0, &expanded, 362.)),
-            Some(px(123.))
+            Some(px(123.)),
+            "a changed headline still has the same fixed height"
         );
         expanded.insert("tool".into());
         let open = key(0, &entry, 0, &expanded, 362.);
@@ -725,9 +747,18 @@ mod tests {
         entry.tool_calls[0].output = String::new();
         entry.tool_calls[0].status = ToolStatus::Failed("failure message".into());
         assert_eq!(heights.get(key(0, &entry, 0, &expanded, 362.)), None);
-        expanded.clear();
+        entry.tool_calls[0].status = ToolStatus::Running;
+        let input_fallback = key(0, &entry, 0, &expanded, 362.);
         entry.tool_calls[0].input.push(' ');
-        assert_eq!(heights.get(key(0, &entry, 0, &expanded, 362.)), None);
+        assert_ne!(
+            key(0, &entry, 0, &expanded, 362.),
+            input_fallback,
+            "expanded input fallback includes bytes past the output limit"
+        );
+        expanded.clear();
+        assert_eq!(key(0, &entry, 0, &expanded, 362.), original);
+        entry.tool_calls.push(entry.tool_calls[0].clone());
+        assert_ne!(key(0, &entry, 0, &expanded, 362.), original);
     }
 
     #[test]

@@ -235,16 +235,37 @@ fn compare_with_full_layout(view: &Entity<MobileApp>, cx: &mut VisualTestContext
     draw(cx);
 }
 
-#[gpui::test]
-fn unknown_prepend_does_not_rebuild_measured_long_history(cx: &mut TestAppContext) {
-    let (view, cx) = mount(cx);
+fn measure_then_read_from_top(
+    view: &Entity<MobileApp>,
+    cx: &mut VisualTestContext,
+    entry: impl Fn(usize) -> TranscriptEntry,
+) {
     view.update(cx, |app, cx| {
         app.session.phase = ConnectionPhase::Connected;
-        app.follow = false;
-        app.session.transcript = (8..64).map(long_entry).collect();
+        app.follow = true;
+        app.session.transcript = (8..64).map(entry).collect();
         cx.notify();
     });
     draw(cx);
+    // The initial empty chat may still have a native scroll-to-bottom request.
+    // Simulate the reader moving to the start after history is actually laid out.
+    view.update(cx, |app, cx| {
+        app.follow = false;
+        app.transcript_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    });
+    draw(cx);
+    let first = cx.debug_bounds("entry-8").unwrap();
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.transcript_scroll.offset().y, px(0.));
+        assert!(first.intersects(&app.transcript_scroll.bounds()));
+    });
+}
+
+#[gpui::test]
+fn unknown_prepend_does_not_rebuild_measured_long_history(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    measure_then_read_from_top(&view, cx, long_entry);
     view.update(cx, |app, cx| {
         app.session.transcript.splice(..0, (0..8).map(long_entry));
         cx.notify();
@@ -278,13 +299,7 @@ fn anchored_prepend_keeps_first_reader_frame_materialized(cx: &mut TestAppContex
         role: Role::Assistant,
         ..long_entry(index)
     };
-    view.update(cx, |app, cx| {
-        app.session.phase = ConnectionPhase::Connected;
-        app.follow = false;
-        app.session.transcript = (8..64).map(prose).collect();
-        cx.notify();
-    });
-    draw(cx);
+    measure_then_read_from_top(&view, cx, prose);
     let first = cx.debug_bounds("entry-8").unwrap();
     view.update(cx, |app, cx| {
         let old_height = app
@@ -305,6 +320,54 @@ fn anchored_prepend_keeps_first_reader_frame_materialized(cx: &mut TestAppContex
         assert!(app.rendered_transcript_rows < 20);
     });
     compare_with_full_layout(&view, cx, 64);
+}
+
+#[gpui::test]
+fn cold_closed_tools_use_only_exact_single_line_geometry(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    for scale in [1., 1.3, 1.6] {
+        let _fixture = crate::system::settings_fixture(scale, true, false);
+        view.update(cx, |app, cx| {
+            app.follow = true;
+            app.session.phase = ConnectionPhase::Connected;
+            app.transcript_heights = Default::default();
+            app.session.transcript = (0..64)
+                .map(|i| {
+                    let mut row = tool_group(i % 3 + 1);
+                    row.id = i as u64;
+                    for call in &mut row.tool_calls {
+                        call.id = format!("{i}-{}", call.id);
+                    }
+                    row
+                })
+                .collect();
+            app.expanded_tools.insert("3-group-0".into());
+            app.session.transcript[5].text = "Answer".into();
+            app.session.transcript[7].reasoning = "Before the tool".into();
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("entry-63").is_some());
+        view.read_with(cx, |app, _| {
+            let measured = app.transcript_heights.0.borrow();
+            assert!(measured.len() < 40);
+            for id in [3, 5, 7] {
+                assert!(measured.contains_key(&(app.active_tab, id)));
+            }
+            let first = &app.session.transcript[0];
+            assert!(!measured.contains_key(&(app.active_tab, first.id)));
+            let key = super::key(
+                app.active_tab,
+                first,
+                0,
+                &app.expanded_tools,
+                app.content_width(),
+            );
+            let image = jcode_mobile_core::SessionImage::new("image/png", vec![0]);
+            assert_eq!(app.transcript_heights.get(key.with_images(&[image])), None);
+        });
+        compare_with_full_layout(&view, cx, 64);
+    }
 }
 
 #[gpui::test]
