@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797500910, compact composer status, December 17, 2026 (UTC)
+
+- **Internal only.** At 10:07:19 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `ec5cc4e6-260b-4842-ac14-52c1a162c726`. One internal group, zero external groups, external `READY_FOR_BETA_SUBMISSION`. No external review or App Store submission.
+- Signed mobile `572861ba486873abde5ad216a92c47a19eaa905e` applies main's `2e03cbc` layout change to the previous internal release. Jcode `75d908a395163ac5bf4ac50d1fc88eb37b79c7ba`. IPA SHA-256 `1cb027ff5e4e20a7e816469bf1cb1e6c0db19fd6e7983ab5858587ddacfbbe0a`. Verified four signatures, resource seals and three distribution profiles. Private receipts: `~/.appstoreconnect/builds/1797500910/`.
+- The line below the editor uses 26 instead of 34 points at default text size. Short paths no longer create wide gaps, and repository names use the theme's secondary gray here and in the session list. The trailing repository keeps its wide tap target while typing.
+- Release app/core tests: 875 passed, 0 failed, 21 ignored. Main: 871 passed, 0 failed, 21 ignored. Native Linux previews covered light and dark, 320 to 430 pt, typing, Git status and text scaling up to 3.1×. No physical iPhone test.
+
 ## Build 1797497513, synced history and one-line composer, December 17, 2026 (UTC)
 
 - **Internal only.** At 09:08:22 UTC, Apple reported upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for build `61e66122-5da6-46af-84fe-f6bfb87ca8ad`. Verified one internal group, zero external groups and external `READY_FOR_BETA_SUBMISSION`. No external review or App Store submission.
