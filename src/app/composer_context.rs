@@ -233,6 +233,12 @@ impl MobileApp {
         // Reserve the machine icon first. While typing, the repository can
         // use everything else, even beside a full-length Cloud destination.
         let share = ((remaining - 24.) / fields as f32).max(0.);
+        // Width floors protect long names from truncation. Don't turn them
+        // into uneven gutters around short names like /app or @.
+        let text_width = |s: &str| (s.chars().take(24).count() as f32 * cell).ceil();
+        let repo_last = show_place && !show_route;
+        let repo_min: f32 = if repo_last { 96. } else { 56. };
+        let balance = (repo_min - text_width(line.repo)).min(share - repo_min) - gap;
         let selector = |id: &str| {
             if preview {
                 format!("preview-{id}")
@@ -261,12 +267,19 @@ impl MobileApp {
                 _ => t.text_secondary,
             };
             let interactive = cloud && matches!(id, "location" | "pill-model" | "pill-account");
+            let trailing = repo_last && id == "location";
+            let min_width = if trailing {
+                min_width
+            } else {
+                min_width.min(text_width(text).max(24.))
+            };
             div()
                 .id(id)
                 .debug_selector(|| selector(id))
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(trailing, |d| d.justify_start())
                 .gap(px(3.))
                 .h(px(line_height()))
                 .min_w(px(min_width.min(share)))
@@ -325,6 +338,9 @@ impl MobileApp {
             .justify_center()
             .gap(px(gap))
             .overflow_hidden()
+            // Mirror unused hit space at the leading edge. This spacer can
+            // shrink before the destination or the repository tap target.
+            .when(repo_last && balance > 0., |d| d.child(div().w(px(balance))))
             .when_some(line.runtime, |d, rt| {
                 let full = facts.runtime.map_or(rt, Runtime::label);
                 d.child(pill("pill-runtime", "Runtime", full, rt, 0., None))
@@ -347,7 +363,7 @@ impl MobileApp {
                     "Repository or directory",
                     &facts.repo,
                     line.repo,
-                    if show_route { 56. } else { 96. },
+                    repo_min,
                     None,
                 ))
             })
@@ -519,6 +535,43 @@ mod tests {
         "pill-model",
         "pill-account",
     ];
+
+    #[gpui::test]
+    fn short_repo_has_even_gutters_and_a_compact_footer(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., false, false);
+        let (view, cx) = mount(cx);
+        for typing in [false, true] {
+            if typing {
+                tap(cx, "composer-input");
+            }
+            for width in [320., 390., 430.] {
+                resize(&view, cx, width);
+                let footer = cx.debug_bounds("chat-composer").unwrap();
+                let meta = cx.debug_bounds("chat-metadata").unwrap();
+                let editor_bottom = cx.debug_bounds("send").unwrap().center().y + px(26.);
+                assert_eq!(meta.top() - editor_bottom, footer.bottom() - meta.bottom());
+                assert!(footer.bottom() - editor_bottom <= px(26.));
+                assert!(meta.size.height >= px(22.));
+
+                let machine = cx.debug_bounds("pill-machine").unwrap();
+                let repo = cx.debug_bounds("location").unwrap();
+                assert_eq!(repo.left() - machine.right(), px(6.));
+                if typing {
+                    assert!(repo.size.width >= px(96.), "keep the trailing tap area");
+                    if width >= 390. {
+                        let first = cx.debug_bounds("pill-runtime").unwrap().left();
+                        let last = repo.left() + px(32.); // /repo at the default size
+                        assert!(((first + last) * 0.5 - meta.center().x).abs() <= px(2.));
+                    }
+                } else {
+                    // /repo is five monospace cells, not a fixed-width column.
+                    assert!(repo.size.width <= px(33.), "{repo:?}");
+                    let account = cx.debug_bounds("pill-account").unwrap();
+                    assert_eq!(account.left() - repo.right(), px(6.));
+                }
+            }
+        }
+    }
 
     #[gpui::test]
     fn cloud_line_keeps_git_and_picker_controls_distinct_at_large_text(cx: &mut TestAppContext) {

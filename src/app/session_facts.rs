@@ -75,8 +75,8 @@ impl<'a> Location<'a> {
     }
 }
 
-/// Jcode TUI session picker directory, host, serverless badge and overscroll
-/// model colors. Use darker variants of the same hues on light paper.
+/// Keep paths neutral. Use the TUI host, runtime and model colors with
+/// darker variants of the same hues on light paper.
 pub(super) struct Ink {
     pub(super) repo: Hsla,
     pub(super) machine: Hsla,
@@ -88,7 +88,7 @@ impl Ink {
     pub(super) fn new(t: &Theme, runtime: Option<Runtime>) -> Self {
         let color = |dark, light| rgb(if t.background.l < 0.5 { dark } else { light }).into();
         Self {
-            repo: color(0x78c88c, 0x256639),
+            repo: t.text_secondary,
             machine: color(0x78d2ff, 0x08618a),
             runtime: match runtime {
                 Some(Runtime::Serverless) => color(0xa29ac2, 0x64508b),
@@ -103,6 +103,15 @@ impl Ink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repository_ink_is_neutral_in_every_theme() {
+        for theme in [Theme::pure_black(), Theme::light_neutral(), Theme::paper()] {
+            let ink = Ink::new(&theme, Some(Runtime::Serverless));
+            assert_eq!(ink.repo.s, 0.);
+            assert_ne!(ink.repo, theme.background);
+        }
+    }
 
     #[test]
     fn repo_prefix_is_single_and_does_not_turn_placeholders_into_paths() {

@@ -3823,8 +3823,13 @@ impl MobileApp {
         } else {
             0.
         };
-        let metadata = composer_context::line_height() + 4.;
-        let reserve = 62. + metadata + if !ready { line_height } else { 0. } + tray + menu;
+        // The status line already includes its touch padding. Leave the same
+        // small gap on either side, above the safe area or keyboard.
+        let gap = 2.;
+        let top_padding = if compact { 2. } else { 6. };
+        let metadata = composer_context::line_height() + 2. * gap;
+        let reserve = 52. + top_padding + metadata
+            + if !ready { line_height + gap } else { 0. } + tray + menu;
         let max_lines = ((available - reserve) / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
             composer.update(cx, |input, cx| {
@@ -3847,10 +3852,10 @@ impl MobileApp {
             .flex_col()
             .flex_none()
             .min_w_0()
-            .gap(px(4.))
+            .gap(px(gap))
             .px(px(12.))
-            .pt(px(if compact { 2. } else { 6. }))
-            .pb(px(if compact { 2. } else { 8. }))
+            .pt(px(top_padding))
+            .pb(px(gap))
             .bg(t.background)
             .when_some(
                 if preview
