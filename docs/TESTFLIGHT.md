@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797502388, shared pinned todo card, December 17, 2026 (UTC)
+
+- **Internal only.** At 10:28:21 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `4b7f29fb-563a-4a16-9698-a62da24555fd`. One internal group, zero external groups, external `READY_FOR_BETA_SUBMISSION`. No external review or App Store submission.
+- Signed Mobile `dea799959a438a670b81f8f4f96400b5302db695` carries the synced intent and shared view changes from `b9f7073` and `f2f2c75` onto the previous internal release. Jcode `94d88d11b5ad908635c0f90fa950795b76e16a7b` provides the GPUI component used by both clients. IPA SHA-256 `ed64daa88a5aa81fd4014cae9fd9e1bd75952c63a6eae044d1446af2f3c0f528`. Verified four signatures, resource seals and three distribution profiles. Private receipts: `~/.appstoreconnect/builds/1797502388/`.
+- The compact card shows the agent’s understanding of the request above its progress. Expanding reveals phases, lanes and blockers. Completed reports remain in the transcript.
+- Frozen release app/core tests: 881 passed, 0 failed, 21 ignored. Four shared view tests passed against each host’s GPUI revision. Native Linux phone previews covered expand and collapse at 390 pt in light and dark and at 320 pt in light with 1.6× text. No physical iPhone test.
+
 ## Build 1797500910, compact composer status, December 17, 2026 (UTC)
 
 - **Internal only.** At 10:07:19 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `ec5cc4e6-260b-4842-ac14-52c1a162c726`. One internal group, zero external groups, external `READY_FOR_BETA_SUBMISSION`. No external review or App Store submission.
