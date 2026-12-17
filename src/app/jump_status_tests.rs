@@ -57,6 +57,27 @@ fn jump_status_idle_centered_and_tap_repins(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn working_pill_has_a_compact_face_and_full_tap_area(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., false, false);
+    let (view, cx) = scrolled_up(cx);
+    view.update(cx, |app, cx| {
+        app.session.is_processing = true;
+        app.session.transcript.last_mut().unwrap().text.clear();
+        assert_eq!(app.jump_status_text(), "Working");
+        cx.notify();
+    });
+    assert_centered(&view, cx, 390.);
+    let target = cx.debug_bounds("jump").unwrap();
+    let face = cx.debug_bounds("jump-face").unwrap();
+    assert_eq!(face.size.height, px(26.));
+    assert!(face.size.width <= px(90.));
+    assert_eq!(face.center(), target.center());
+    cx.simulate_click(point(target.center().x, target.top() + px(3.)), gpui::Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |app, _| assert!(app.follow));
+}
+
+#[gpui::test]
 fn jump_status_running_tool_name_and_description(cx: &mut TestAppContext) {
     let (view, cx) = scrolled_up(cx);
     for (input, expected) in [

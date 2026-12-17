@@ -89,8 +89,46 @@ pub struct LiveContext {
     pub account_masked_email: Option<String>,
     pub auth_method: Option<String>,
     pub repo: Option<String>,
+    #[serde(default, deserialize_with = "optional_git")]
+    pub git: Option<GitSummary>,
     #[serde(default, deserialize_with = "crate::account_usage::live_rows")]
     pub account_usage: Vec<crate::account_usage::AccountUsageRow>,
+}
+
+/// Display facts, never a directory to inspect on the phone or Cloud VM.
+/// `changed` excludes untracked entries. Unknown line counts are not zeroes.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct GitSummary {
+    pub branch: String,
+    pub changed: u32,
+    pub untracked: u32,
+    pub ahead: u32,
+    pub behind: u32,
+    pub head: Option<String>,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+fn optional_git<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GitSummary>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let Ok(mut git) = serde_json::from_value::<GitSummary>(value) else { return Ok(None) };
+    let branch = &git.branch;
+    if branch.is_empty() || branch.len() > 128 || branch.starts_with(['/', '.'])
+        || branch.contains(['@', '\\', ':', '=', '?']) || branch.contains("..") || branch.contains("//")
+        || branch.chars().any(|c| c.is_control() || c.is_whitespace())
+        || branch.to_ascii_lowercase().split('/').any(|part| {
+            ["sk-", "jck_", "ghp_", "github_pat_"].iter().any(|prefix| part.starts_with(prefix))
+        })
+    {
+        return Ok(None);
+    }
+    git.head = git.head.filter(|s| (7..=12).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    if !matches!((git.added, git.removed), (Some(a), Some(r)) if a <= u32::MAX as u64 && r <= u32::MAX as u64) {
+        git.added = None;
+        git.removed = None;
+    }
+    Ok(Some(git))
 }
 
 // Ignore malformed optional data rather than losing an entire session list.
@@ -152,6 +190,19 @@ pub struct SyncedSession {
 }
 
 impl SyncedSession {
+    /// Historical sessions, other executors and old agents have no live Git
+    /// state. Never substitute cumulative session edits or a Cloud checkout.
+    pub fn live_git(&self) -> Option<&GitSummary> {
+        let context = self.context.as_ref()?;
+        let executor = context.execution_machine.as_deref()?;
+        if !self.can_message() || executor.is_empty() || context.repo.as_deref()?.is_empty()
+            || !self.host.as_deref()?.eq_ignore_ascii_case(executor)
+        {
+            return None;
+        }
+        context.git.as_ref()
+    }
+
     /// An uploaded metadata record (even a large one) isn't a conversation.
     /// Never require preview text: tool-only and image-only messages count too.
     pub fn has_history(&self) -> bool {

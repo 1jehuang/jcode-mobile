@@ -1,8 +1,9 @@
-//! Directory-row Git status and read-only details. Git reads never enter the conversation.
+//! Git above the editor. Computer presence is display-only, never an SSH target.
 use crate::ink_border::InkBorder;
 use super::*;
 use gpui::{Animation, AnimationExt as _, Pixels, Transformation, percentage, svg};
 use jcode_mobile_core::git_info::{self, GitSnapshot};
+use jcode_mobile_core::mobile_sync::{GitSummary, SyncedSession};
 
 
 #[cfg(test)]
@@ -13,6 +14,11 @@ mod tests;
 
 /// Folded section length. Longer lists expand in place.
 const FOLD: usize = 5;
+const SUMMARY_FONT: f32 = 11.;
+
+pub(super) fn summary_height() -> f32 {
+    (f32::from(crate::system::fs(SUMMARY_FONT)) * 1.35 + 7.).ceil().max(24.)
+}
 
 /// The pinned todo card's palette, so both overlays read as one family:
 /// purple for refs, blue for local-only work.
@@ -386,7 +392,7 @@ pub(super) struct GitState {
 impl MobileApp {
     /// Preview-only fixtures for `JCODE_MOBILE_DEMO=git[-expanded|-loading|-error|-clean]`.
     pub fn seed_git_demo(&mut self, demo: &str) {
-        self.git_info.open = true;
+        self.git_info.open = demo != "git-row";
         let expanded = demo == "git-expanded";
         self.git_info.show_all_files = expanded;
         self.git_info.show_all_commits = expanded;
@@ -790,7 +796,14 @@ impl MobileApp {
     fn open_git(&mut self, cx: &mut Context<Self>) {
         self.git_info.open = true;
         haptics::play(Haptic::Light);
-        self.refresh_git(cx);
+        if self.is_local_chat() {
+            // Changes from the next heartbeat flow directly into this card.
+            self.git_info.context = Some(self.git_context());
+        } else if self.git_info.snapshot.is_none() {
+            self.refresh_git(cx);
+        } else if !self.git_info.loading && !self.offline {
+            self.refresh_git_with(true, cx);
+        }
         cx.notify();
     }
 
@@ -838,7 +851,13 @@ impl MobileApp {
         if self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
             self.git_info = GitState::default();
         }
-        if self.offline || self.is_local_chat() || self.execution_session() || self.git_info.loading
+        if self.is_local_chat() {
+            if self.computer_git().is_none() || self.git_info.snapshot.is_some() {
+                self.git_info = GitState::default();
+            }
+            return;
+        }
+        if self.offline || self.execution_session() || self.git_info.loading
             || self.account.is_none() || self.session.working_dir.is_none()
             || self.session.phase != ConnectionPhase::Connected
         {
@@ -849,51 +868,61 @@ impl MobileApp {
         }
     }
 
-    /// Compact branch/worktree status next to the directory. Unknown and
-    /// non-repository states are omitted, never presented as a clean tree.
+    fn computer_git(&self) -> Option<&GitSummary> {
+        if self.session.phase != ConnectionPhase::Connected { return None; }
+        self.computer_session(self.active_tab).and_then(SyncedSession::live_git)
+    }
+
+    /// Unknown and non-repository states take no space. Only the active chat
+    /// owns the button, and the branch yields to counts on a narrow screen.
     pub(super) fn render_git_summary(
         &self,
-        cells: f32,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        use super::composer_context::{FONT_SIZE, line_height};
-        let snapshot = self.git_info.snapshot.as_ref()?;
-        if self.is_local_chat()
-            || self.execution_session()
-            || self
-                .git_info
-                .context
-                .as_ref()
-                .is_some_and(|c| *c != self.git_context())
-        {
-            return None;
-        }
-        let (text, detail) = summary_labels(snapshot, cells < 36.);
-        let max_width = if cells < 60. {
-            mono_width(10, FONT_SIZE)
+        let cloud;
+        let git = if self.is_local_chat() {
+            self.computer_git()?
         } else {
-            px(150.)
+            if self.execution_session() || self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
+                return None;
+            }
+            cloud = cloud_summary(self.git_info.snapshot.as_ref()?);
+            &cloud
         };
+        let cell = f32::from(crate::system::fs(SUMMARY_FONT)) * 0.6;
+        // Exclude composer and row padding, branch icon, chevron and gaps.
+        let cells = ((self.content_width() - 82.) / cell) as usize;
+        let labels = summary_labels(git, cells);
+        let status_color = if git.changed == 0 && git.untracked == 0 { t.ok } else { t.warning };
+        let stat = |s: String, color| label(s, color, SUMMARY_FONT).flex_none();
         Some(
             div()
                 .id("composer-git-status")
                 .debug_selector(|| "composer-git-status".into())
+                .w_full()
+                .min_w_0()
+                .flex_none()
                 .flex()
                 .items_center()
-                .justify_center()
-                .h(px(line_height()))
-                .min_w(px(36.))
-                .max_w(max_width)
+                .px(px(8.))
+                .gap(px(7.))
+                .h(px(summary_height()))
+                .whitespace_nowrap()
                 .overflow_hidden()
                 .cursor_pointer()
-                .a11y_button(format!("Git status: {detail}"))
-                .child(
-                    label(text, t.text_secondary, FONT_SIZE)
-                        .min_w_0()
-                        .truncate(),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .active(|s| s.opacity(0.65))
+                .a11y_button(format!("Git status: {}", git_detail(git)))
+                .child(svg().path("icons/git-branch.svg").size(px(13.)).flex_none().text_color(ref_color()))
+                .child(label(git.branch.clone(), ref_color(), SUMMARY_FONT).flex_1().min_w_0().truncate())
+                .child(stat(labels.status, status_color))
+                .when_some(labels.sync, |row, sync| row.child(stat(sync, local_color())))
+                .when_some(labels.diff, |row, (plus, minus)| {
+                    row.child(stat(plus, t.ok)).child(stat(minus, t.error))
+                })
+                .child(stat("›".into(), t.text_secondary))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.blur(cx);
                     this.open_git(cx);
                     cx.stop_propagation();
                 }))
@@ -929,6 +958,7 @@ impl MobileApp {
             }
             Err(e) if e == jcode_mobile_core::git_info::NOT_A_REPOSITORY => {
                 self.session.repo_root = None;
+                self.git_info.snapshot = None;
                 self.git_info.error = Some(format!(
                     "{e}. Open a session in a project folder to see its Git status."
                 ))
@@ -941,6 +971,9 @@ impl MobileApp {
     pub(super) fn render_git_panel(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.git_info;
         let snapshot = state.snapshot.as_ref();
+        let computer = self.computer_git();
+        let cloud = snapshot.map(cloud_summary);
+        let summary = computer.or(cloud.as_ref());
         let calm = crate::system::reduce_motion();
         let pressed = t.surface_elevated;
         // Ids stay literal at each call site so coverage inventory names them.
@@ -1005,8 +1038,8 @@ impl MobileApp {
             )
             .child(
                 label(
-                    snapshot.map_or_else(|| "Git".to_owned(), |s| s.branch.clone()),
-                    if snapshot.is_some() {
+                    summary.map_or_else(|| "Git".to_owned(), |s| s.branch.clone()),
+                    if summary.is_some() {
                         ref_color()
                     } else {
                         t.text_secondary
@@ -1017,14 +1050,14 @@ impl MobileApp {
                 .min_w_0()
                 .truncate(),
             )
-            .when_some(snapshot.filter(|s| s.ahead > 0), |d, s| {
+            .when_some(summary.filter(|s| s.ahead > 0), |d, s| {
                 d.child(chip(format!("↑{}", s.ahead), local_color()))
             })
-            .when_some(snapshot.filter(|s| s.behind > 0), |d, s| {
+            .when_some(summary.filter(|s| s.behind > 0), |d, s| {
                 d.child(chip(format!("↓{}", s.behind), t.warning))
             })
             .child(div().flex_1())
-            .child(
+            .when(computer.is_none(), |d| d.child(
                 icon_button(
                     div()
                         .id("refresh-git")
@@ -1038,7 +1071,7 @@ impl MobileApp {
                     }))
                 })
                 .child(refresh_icon),
-            )
+            ))
             .child(
                 icon_button(
                     div().id("close-git").debug_selector(|| "close-git".into()),
@@ -1059,7 +1092,16 @@ impl MobileApp {
             .flex()
             .flex_col()
             .pb(px(8.));
-        let body = if let Some(error) = state.error.clone() {
+        let body = if let Some(git) = computer {
+            // Only aggregates and the short HEAD are shared by the computer.
+            // No file names, subjects or fabricated empty history.
+            body.child(git_section("git-computer", "LIVE ON COMPUTER", None, None, t)
+                .gap(px(6.))
+                .child(label(git_detail(git), t.text_secondary, 12.5))
+                .when_some(git.head.as_ref(), |d, head| {
+                    d.child(label(format!("HEAD  {head}"), local_color(), 12.5))
+                }))
+        } else if let Some(error) = state.error.clone() {
             body.child(
                 div()
                     .px(px(14.))
@@ -1153,24 +1195,66 @@ impl MobileApp {
     }
 }
 
-/// Keep the TUI change count ahead of a potentially very long branch name.
-/// Even in count-only mode the button announces the full repository state.
-fn summary_labels(snapshot: &GitSnapshot, count_only: bool) -> (String, String) {
-    let changed = snapshot.status.lines().filter_map(status_columns).count();
-    let (mut text, state) = if changed == 0 {
-        ("✓".to_string(), "clean".to_string())
-    } else {
-        (format!("±{changed}"), format!("{changed} changed"))
+fn cloud_summary(snapshot: &GitSnapshot) -> GitSummary {
+    let mut changed = 0;
+    let mut untracked = 0;
+    for line in snapshot.status.lines() {
+        if line.starts_with("?? ") { untracked += 1; } else { changed += 1; }
+    }
+    let diff = (!snapshot.diff_stat.is_empty()).then(|| diff_totals(&snapshot.diff_stat));
+    GitSummary {
+        branch: snapshot.branch.clone(), changed, untracked,
+        ahead: snapshot.ahead, behind: snapshot.behind,
+        head: snapshot.recent_commits.lines().next().map(|line| commit_columns(line).0.to_owned()),
+        added: diff.map(|v| v.0), removed: diff.map(|v| v.1),
+    }
+}
+
+fn git_detail(git: &GitSummary) -> String {
+    let mut parts = vec![git.branch.clone()];
+    if git.changed == 0 && git.untracked == 0 { parts.push("Working tree clean".into()); }
+    for (count, label) in [(git.changed, "changed"), (git.untracked, "untracked"),
+                           (git.ahead, "ahead"), (git.behind, "behind")] {
+        if count > 0 { parts.push(format!("{count} {label}")); }
+    }
+    if let (Some(added), Some(removed)) = (git.added, git.removed) {
+        parts.push(format!("{added} additions, {removed} deletions"));
+    }
+    parts.join(" · ")
+}
+
+struct SummaryLabels {
+    status: String,
+    sync: Option<String>,
+    diff: Option<(String, String)>,
+}
+
+/// Keep the status and at least a short branch visible before optional counts.
+/// The button always announces the complete summary, even at large text sizes.
+fn summary_labels(git: &GitSummary, cells: usize) -> SummaryLabels {
+    let mut status = match (git.changed, git.untracked) {
+        (0, 0) => "✓ clean".to_owned(),
+        (0, n) => format!("?{n}"),
+        (n, 0) => format!("~{n}"),
+        (n, m) => format!("~{n} ?{m}"),
     };
-    let mut sync = String::new();
-    if snapshot.ahead > 0 {
-        sync.push_str(&format!(" ↑{}", snapshot.ahead));
+    let mut remaining = cells.saturating_sub(6);
+    if status.chars().count() > remaining {
+        let total = u64::from(git.changed) + u64::from(git.untracked);
+        status = if total == 0 { "✓".into() } else { format!("±{total}") };
+        if status.chars().count() > remaining.max(4) { status = "±".into(); }
     }
-    if snapshot.behind > 0 {
-        sync.push_str(&format!(" ↓{}", snapshot.behind));
-    }
-    if !count_only {
-        text.push_str(&format!(" {}{sync}", snapshot.branch));
-    }
-    (text, format!("{} · {state}{sync}", snapshot.branch))
+    remaining = remaining.saturating_sub(status.chars().count());
+    let sync = match (git.ahead, git.behind) {
+        (0, 0) => None,
+        (n, 0) => Some(format!("↑{n}")),
+        (0, n) => Some(format!("↓{n}")),
+        (n, m) => Some(format!("↑{n} ↓{m}")),
+    }.filter(|s| s.chars().count() + 2 <= remaining);
+    if let Some(s) = &sync { remaining -= s.chars().count() + 2; }
+    let diff = git.added.zip(git.removed)
+        .filter(|&(a, r)| a != 0 || r != 0)
+        .map(|(a, r)| (format!("+{a}"), format!("−{r}")))
+        .filter(|(a, r)| a.chars().count() + r.chars().count() + 4 <= remaining);
+    SummaryLabels { status, sync, diff }
 }

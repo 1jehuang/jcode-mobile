@@ -3,24 +3,27 @@ use super::*;
 #[test]
 fn composer_git_summary_is_honest_about_clean_and_changed_worktrees() {
     let mut s = GitSnapshot { branch: "main".into(), ..Default::default() };
-    let (text, detail) = summary_labels(&s, false);
-    assert_eq!(text, "✓ main");
-    assert_eq!(detail, "main · clean");
+    let clean = cloud_summary(&s);
+    assert_eq!(summary_labels(&clean, 45).status, "✓ clean");
+    assert_eq!(git_detail(&clean), "main · Working tree clean");
     s.status = " M src/a.rs\n?? new.txt\nR  a -> b".into();
+    s.diff_stat = "10\t3\tsrc/a.rs\n4\t1\tb\n-\t-\timage".into();
     s.ahead = 2;
     s.behind = 1;
-    let (text, detail) = summary_labels(&s, false);
-    assert_eq!(text, "±3 main ↑2 ↓1");
-    assert_eq!(detail, "main · 3 changed ↑2 ↓1");
     s.branch = "feature/very-long-branch-name".into();
-    assert!(summary_labels(&s, false).0.starts_with("±3 feature/"));
-    let (text, detail) = summary_labels(&s, true);
-    assert_eq!(text, "±3");
-    assert_eq!(detail, "feature/very-long-branch-name · 3 changed ↑2 ↓1");
+    let git = cloud_summary(&s);
+    let labels = summary_labels(&git, 36);
+    assert_eq!(labels.status, "~2 ?1");
+    assert_eq!(labels.sync.as_deref(), Some("↑2 ↓1"));
+    assert_eq!(labels.diff, Some(("+14".into(), "−4".into())));
+    let small = summary_labels(&git, 10);
+    assert_eq!(small.status, "±3");
+    assert!(small.sync.is_none() && small.diff.is_none());
+    assert_eq!(git_detail(&git), "feature/very-long-branch-name · 2 changed · 1 untracked · 2 ahead · 1 behind · 14 additions, 4 deletions");
 }
 
 #[gpui::test]
-fn composer_git_badge_fits_next_to_repo_and_opens_only_git(cx: &mut TestAppContext) {
+fn composer_git_row_above_editor_opens_only_git(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::{draw, mount, tap};
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -32,14 +35,68 @@ fn composer_git_badge_fits_next_to_repo_and_opens_only_git(cx: &mut TestAppConte
         cx.notify();
     });
     draw(cx);
-    let badge = cx.debug_bounds("composer-git-status").expect("Git summary beside the repo");
-    assert!(badge.left() >= px(0.) && badge.right() <= px(390.));
-    assert!(badge.size.width > px(0.) && badge.size.width <= px(150.));
+    let row = cx.debug_bounds("composer-git-status").expect("Git summary above the editor");
+    assert_eq!(row.left(), cx.debug_bounds("attach-photo").unwrap().left());
+    assert_eq!(row.right(), cx.debug_bounds("send").unwrap().right());
+    assert_eq!(row.bottom() + px(2.), cx.debug_bounds("send").unwrap().top());
+    assert!(row.size.height <= px(26.));
+    tap(cx, "composer-input");
     tap(cx, "composer-git-status");
+    draw(cx);
+    assert!(cx.debug_bounds("git-overview").is_some());
+    assert!(cx.debug_bounds("git-commits").is_some());
     view.read_with(cx, |app, _| {
         assert!(app.git_info.open);
         assert!(!app.dir_picker, "Git status tap also opened the directory picker");
     });
+}
+
+#[gpui::test]
+fn computer_git_tracks_live_session_and_never_inspects_cloud(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, tap};
+    use jcode_mobile_core::mobile_sync::SyncedTranscript;
+    use serde_json::json;
+    let (view, cx) = mount(cx);
+    let session = |live, changed| -> SyncedSession {
+        serde_json::from_value(json!({
+            "source":"local", "session_id":"desktop", "host":"xps14", "live":live,
+            "cwd":"/computer/project", "context":{
+                "runtime":"serverless", "execution_machine":"xps14", "repo":"project",
+                "git":{"branch":"main", "changed":changed, "untracked":1, "ahead":82,
+                       "behind":0, "added":811, "removed":404, "head":"a1373c0"}
+            }
+        })).unwrap()
+    };
+    let poll = |app: &mut MobileApp, session| {
+        app.apply_local_poll(app.active_tab, Ok(SyncedTranscript { session, messages: vec![] }), None);
+    };
+    view.update(cx, |app, cx| {
+        app.open_local_chat(session(true, 18), Some("my draft".into()), cx);
+        poll(app, session(true, 18));
+        cx.notify();
+    });
+    tap(cx, "composer-git-status");
+    draw(cx);
+    assert!(cx.debug_bounds("git-computer").is_some());
+    assert!(cx.debug_bounds("refresh-git").is_none());
+    view.update(cx, |app, cx| {
+        assert_eq!(app.computer_git().unwrap().changed, 18);
+        assert_eq!(app.git_info.generation, 0);
+        assert!(app.git_info.snapshot.is_none());
+        poll(app, session(true, 3));
+        assert_eq!(app.computer_git().unwrap().changed, 3);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("git-computer").is_some());
+    view.update(cx, |app, cx| {
+        poll(app, session(false, 3));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("composer-git-status").is_none());
+    assert!(cx.debug_bounds("git-overlay").is_none());
+    view.read_with(cx, |app, cx| assert_eq!(app.composer.read(cx).text(), "my draft"));
 }
 
 #[gpui::test]

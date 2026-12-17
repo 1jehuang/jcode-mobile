@@ -91,7 +91,6 @@ impl<'a> Line<'a> {
         failover: bool,
         show_route: bool,
         effort: Option<&'a str>,
-        git: bool,
         cells: usize,
     ) -> Self {
         let mut line = Self {
@@ -117,7 +116,7 @@ impl<'a> Line<'a> {
         let len = |s: &str| s.chars().take(14).count();
         // Allow two extra cells for rounding and minimum hit widths so a
         // long email compacts before it squeezes both the host and model.
-        let fixed = 3 + 2 + if git { 10 } else { 0 };
+        let fixed = 3 + 2;
         let crowded = |l: &Self| {
             fixed
                 + len(l.repo)
@@ -204,16 +203,10 @@ impl MobileApp {
         let show_place = !failover || room >= 8.;
         let effort = clean(session.reasoning_effort.as_deref())
             .filter(|_| show_route && cloud && session.model_name.is_some());
-        let git = if show_route && cloud && !preview {
-            self.render_git_summary(available / cell, t, cx)
-        } else {
-            None
-        };
-        let fields = 1 // repository, then the optional route and Git
+        let fields = 1 // repository, then the optional route
             + usize::from(show_route)
             + usize::from(show_route && !saved)
-            + usize::from(effort.is_some())
-            + usize::from(git.is_some());
+            + usize::from(effort.is_some());
         let gaps = fields + usize::from(facts.runtime.is_some() || failover);
         let width = (available - gap * gaps as f32).max(0.);
         let line = Line::fit(
@@ -221,7 +214,6 @@ impl MobileApp {
             failover,
             show_route,
             effort,
-            git.is_some(),
             (width / cell) as usize,
         );
         // Leave the destination intact. In extreme widths even minimum tap
@@ -367,7 +359,6 @@ impl MobileApp {
                     None,
                 ))
             })
-            .children(git)
             .when(!line.account.is_empty(), |d| {
                 d.child(pill(
                     "pill-account",
@@ -473,16 +464,16 @@ mod tests {
     #[test]
     fn compaction_preserves_the_mask_and_never_abbreviates_the_destination() {
         let facts = Labels::for_session(&SessionState::default(), Some(&row()));
-        let full = Line::fit(&facts, false, true, None, false, 90);
+        let full = Line::fit(&facts, false, true, None, 90);
         assert_eq!(full.account, "w***k@example.com");
         assert_eq!(full.machine, "buildbox");
         assert_eq!(full.runtime, Some("Serverless"));
-        let tight = Line::fit(&facts, false, true, None, false, 25);
+        let tight = Line::fit(&facts, false, true, None, 25);
         assert_eq!(tight.account, "w***k");
         assert_eq!(tight.machine, ""); // retain only the laptop icon
         assert_eq!(tight.runtime, Some("SLS"));
         for cells in [18, 32, 90] {
-            let sending = Line::fit(&facts, true, false, None, false, cells);
+            let sending = Line::fit(&facts, true, false, None, cells);
             assert_eq!(sending.runtime, Some("Sends to Cloud"));
         }
     }
@@ -548,7 +539,9 @@ mod tests {
                 resize(&view, cx, width);
                 let footer = cx.debug_bounds("chat-composer").unwrap();
                 let meta = cx.debug_bounds("chat-metadata").unwrap();
-                let editor_bottom = cx.debug_bounds("send").unwrap().center().y + px(26.);
+                let send = cx.debug_bounds("send").unwrap();
+                let editor_bottom = send.bottom();
+                assert_eq!(send.size.height, px(44.));
                 assert_eq!(meta.top() - editor_bottom, footer.bottom() - meta.bottom());
                 assert!(footer.bottom() - editor_bottom <= px(26.));
                 assert!(meta.size.height >= px(22.));
@@ -595,18 +588,16 @@ mod tests {
                         "pill-runtime",
                         "pill-machine",
                         "location",
-                        "composer-git-status",
                         "pill-account",
                         "pill-model",
                         "pill-effort",
                     ],
                 );
-                let badge = cx.debug_bounds("composer-git-status").unwrap();
-                assert!(badge.size.width >= px(36.), "{badge:?}");
-                assert_eq!(
-                    badge.size.height,
-                    cx.debug_bounds("chat-metadata").unwrap().size.height
-                );
+                let row = cx.debug_bounds("composer-git-status").unwrap();
+                let meta = cx.debug_bounds("chat-metadata").unwrap();
+                assert_eq!(row.size.width, meta.size.width);
+                assert!(row.bottom() <= cx.debug_bounds("attach-photo").unwrap().top());
+                assert!(row.bottom() <= cx.debug_bounds("composer-input").unwrap().top());
             }
         }
         let _settings = crate::system::settings_fixture(1.6, false, false);

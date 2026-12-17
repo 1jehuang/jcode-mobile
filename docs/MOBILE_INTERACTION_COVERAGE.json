@@ -3212,14 +3212,15 @@
       "renderer": true,
       "handler": false,
       "events": {},
-      "controls": {},
+      "controls": {"debug_selector:literal:jump-face": 1},
       "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "The focused jump control restores follow. A parked preview preserves its own scroll position and does not receive the tap.",
+          "note": "The focused jump control restores follow even from the transparent edge outside its 26pt face. A parked preview preserves its own scroll position and does not receive the tap.",
           "tests": [
             "src/app/jump_status_tests.rs::jump_status_idle_centered_and_tap_repins",
+            "src/app/jump_status_tests.rs::working_pill_has_a_compact_face_and_full_tap_area",
             "src/app/panel_preview.rs::tests::saved_scroll_and_multiline_draft_preview_match_destination_geometry"
           ]
         }
@@ -3387,10 +3388,11 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Rendered fixtures check the Git control beside the repository, including a long branch and a count-only or clean indicator. Taps open Git, not the folder or model picker, even at 320pt with large text.",
+          "note": "Rendered fixtures check the separate Git row above the editor, including Cloud details, live computer updates and loss of presence. Taps open Git, not the folder or model picker, even at 320pt with large text.",
           "tests": [
             "src/app/composer_context.rs::tests::cloud_line_keeps_git_and_picker_controls_distinct_at_large_text",
-            "src/app/git_info_tests.rs::composer_git_badge_fits_next_to_repo_and_opens_only_git"
+            "src/app/git_info_tests.rs::composer_git_row_above_editor_opens_only_git",
+            "src/app/git_info_tests.rs::computer_git_tracks_live_session_and_never_inspects_cloud"
           ]
         },
         {
@@ -3403,7 +3405,7 @@
         },
         {
           "kind": "gap",
-          "note": "Automatic refresh/backoff timing, every missing/non-repository/local-session branch, accessibility activation and all viewport combinations lack focused evidence here. Real authenticated cloud inspection requires an authorized service run.",
+          "note": "Automatic refresh/backoff timing, every missing/non-repository/transport branch, accessibility activation and all viewport combinations lack focused evidence here. Real authenticated cloud inspection requires an authorized service run.",
           "tests": []
         }
       ],

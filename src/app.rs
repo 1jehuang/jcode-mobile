@@ -2915,7 +2915,7 @@ impl MobileApp {
                                     .debug_selector(|| "jump".into())
                                     .a11y_button("Jump to latest")
                                     .cursor_pointer()
-                                    .active(|s| s.bg(t.surface))
+                                    .active(|s| s.opacity(0.7))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.stream_motion.reset();
                                         this.follow = true;
@@ -3104,14 +3104,22 @@ impl MobileApp {
     }
 
     fn jump_pill(status: String, t: &Theme) -> gpui::Div {
+        // Keep the button easy to hit without obscuring two lines of chat.
         div()
-            .relative().min_h(px(44.)).max_w_full().min_w_0()
-            .px(px(16.)).gap(px(8.)).rounded_full()
-            .flex().items_center().justify_center().bg(t.background)
-            .child(crate::ink_border::ink_frame(999., t.border_focus))
-            .text_color(t.text_strong).text_size(crate::system::fs(12.))
-            .child(div().flex_none().child("↓"))
-            .child(div().min_w_0().truncate().child(status))
+            .min_h(px(44.)).max_w_full().min_w_0()
+            .flex().items_center().justify_center()
+            .child(
+                div()
+                    .debug_selector(|| "jump-face".into())
+                    .relative().min_w_0().max_w_full().min_h(px(26.))
+                    .px(px(10.)).py(px(4.)).gap(px(5.)).rounded_full()
+                    .flex().items_center().bg(t.background)
+                    .child(crate::ink_border::ink_frame(999., t.border_focus))
+                    .text_color(t.text_strong).text_size(crate::system::fs(11.))
+                    .line_height(crate::system::fs(16.))
+                    .child(div().flex_none().child("↓"))
+                    .child(div().min_w_0().truncate().child(status)),
+            )
     }
 
     /// Same activity precedence and tool headline as the transcript rows.
@@ -3594,9 +3602,12 @@ impl MobileApp {
         // The status line already includes its touch padding. Leave the same
         // small gap on either side, above the safe area or keyboard.
         let gap = 2.;
-        let top_padding = if compact { 2. } else { 6. };
+        let git = if compact || preview { None } else { self.render_git_summary(t, cx) };
+        let top_padding = if compact || git.is_some() { 2. } else { 6. };
         let metadata = composer_context::line_height() + 2. * gap;
-        let reserve = 52. + top_padding + metadata
+        let editor_height = 44.; // The full send/attach hit targets, without an extra outer inset.
+        let reserve = editor_height + top_padding + metadata
+            + if git.is_some() { git_info::summary_height() + gap } else { 0. }
             + if !ready { line_height + gap } else { 0. } + tray + menu;
         let max_lines = ((available - reserve) / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
@@ -3685,18 +3696,18 @@ impl MobileApp {
                     )
                 },
             )
+            .children(git)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .px(px(4.))
-                    .min_h(px(52.))
+                    .min_h(px(editor_height))
                     .relative()
-                    .rounded(px(26.))
+                    .rounded(px(editor_height / 2.))
                     .child(self.composer_recorder())
                     .child(crate::ink_border::ink_frame(
-                        26.,
+                        editor_height / 2.,
                         if focused { t.text } else { t.text_muted },
                     ))
                     .child(

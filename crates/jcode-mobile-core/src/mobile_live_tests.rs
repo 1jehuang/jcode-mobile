@@ -3,6 +3,34 @@ use std::io::{Read, Write};
 
 const COMMAND: &str = "12345678-1234-1234-1234-123456789abc";
 
+#[test]
+fn live_git_requires_a_matching_computer_and_survives_optional_bad_fields() {
+    use serde_json::json;
+    let mut data = json!({"session_id":"desk", "source":"local", "live":true, "host":"Laptop",
+        "context":{"execution_machine":"laptop", "repo":"mobile", "model":"current",
+            "git":{"branch":"feature/row", "changed":1, "untracked":0, "ahead":0, "behind":2,
+                "added":5, "removed":1, "head":"abc1234"}}});
+    let parse = |value: &serde_json::Value| serde_json::from_value::<SyncedSession>(value.clone()).unwrap();
+    let mut row = parse(&data);
+    assert_eq!(row.live_git().unwrap().head.as_deref(), Some("abc1234"));
+    row.live = false;
+    assert!(row.live_git().is_none());
+    row.live = true;
+    row.host = Some("other".into());
+    assert!(row.live_git().is_none());
+    data["context"]["git"]["head"] = json!("untrusted");
+    data["context"]["git"]["added"] = json!(null);
+    let row = parse(&data);
+    let git = row.live_git().unwrap();
+    assert_eq!((git.head.as_ref(), git.added, git.removed), (None, None, None));
+    for bad in [json!(null), json!("/path"), json!("no\nwrap"), json!("abc/ghp_secret"), json!("x".repeat(129))] {
+        data["context"]["git"]["branch"] = bad;
+        let row = parse(&data);
+        assert!(row.live_git().is_none());
+        assert_eq!(row.context.unwrap().model.as_deref(), Some("current"));
+    }
+}
+
 fn session(live: bool, busy: bool) -> SyncedSession {
     serde_json::from_value(
         serde_json::json!({"session_id":"local:work","source":"local","live":live,"busy":busy}),
