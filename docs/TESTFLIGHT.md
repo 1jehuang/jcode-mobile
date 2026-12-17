@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797522666, compact chat and live Git, December 17, 2026 (UTC)
+
+- **Internal only.** At 16:03:15 UTC Apple confirmed upload `COMPLETE`, processing `VALID`, unexpired and internal `IN_BETA_TESTING` for `3f3e7d62-9a3e-4f99-91f6-6623ebb9db08`. One internal group, zero external groups. No external review or App Store submission.
+- Signed mobile `fdc3db26f25464c87d14f8693e84346bf646baaf` applies `9e3aaa7` and `409f693` to `0f469c8`, preserving pinned prompts, delivery status and directory-scoped Git roots. Jcode dependency `94d88d11b5ad908635c0f90fa950795b76e16a7b`. IPA SHA-256 `bddbdf678224a81d882b3da651e5eb3c31afe9072866707f1b2008c366c89a51`. Four signatures, sealed resources and three distribution profiles verified. Private receipts: `~/.appstoreconnect/builds/1797522666/`.
+- Git sits above a 44 pt default editor. The Working pill has a 26 pt face and 44 pt tap target. Command rows stay on one line and do not expand. Right-aligned output token estimates are green below 4k, amber from 4k and red from 12k. System notices retain disclosure.
+- App and core: 897 passed on the signed source, 893 on clean main and 895 in the combined checkout. Each run had zero failures and 20 ignored. Native Linux previews covered 320, 390 and 430 pt widths, both appearances, 1.6× text, the simulated keyboard and scrolling. No physical iPhone test.
+- Desktop `f1e03eb32` and Worker 250 (`1287a30`, guarded bundle `0cbd714`, SHA-256 prefix `e4cd673e4a77`) are live. The Worker retained its runtime, settings and 48 bindings. A local repository, isolated daemon, exact Worker and D1 produced the expected branch, short HEAD and counts on the native phone preview. Tapping the command or estimate left the pixels unchanged. Production health and authenticated list/metadata checks passed with Git reported by 16 live sessions.
+
 ## Build 1797521497, pinned chat prompts, December 17, 2026 (UTC)
 
 - **Internal only.** At 15:57:20 UTC Apple confirmed upload `COMPLETE`, processing `VALID` and internal `IN_BETA_TESTING` in one internal group and zero external groups. No external review or App Store submission.
