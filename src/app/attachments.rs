@@ -101,6 +101,18 @@ pub(super) fn caption(items: &[SessionImage]) -> String {
 }
 
 impl MobileApp {
+    /// A picker for a parked tab must not block sends in the foreground tab.
+    pub(super) fn attaching_media(&self) -> bool {
+        self.attach.target == Some(self.active_tab)
+    }
+
+    pub(super) fn cancel_media_for_tab(&mut self, tab: u64) {
+        if self.attach.target == Some(tab) {
+            self.close_camera();
+            self.attach.target = None;
+        }
+    }
+
     pub(super) fn install_media(&mut self, cx: &mut Context<Self>) {
         let mut rx = media::install();
         cx.spawn(async move |this, cx| {
@@ -703,7 +715,7 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let menu = self.attach.menu && !preview;
-        let attaching = !preview && self.attach.target == Some(self.active_tab);
+        let attaching = !preview && self.attaching_media();
         if !menu && !attaching && pending.is_empty() {
             return None;
         }

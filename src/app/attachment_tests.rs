@@ -255,6 +255,29 @@ fn attachment_menu_and_remove_work_through_controls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn in_flight_camera_blocks_submit_and_closes_with_its_tab(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("camera-owner".into());
+        app.composer.update(cx, |input, cx| input.set_text("draft", cx));
+        app.open_camera(cx);
+        assert!(app.attaching_media());
+    });
+    tap(cx, "send");
+    view.update(cx, |app, cx| {
+        app.send_draft(cx); // The keyboard submit path.
+        assert!(app.session.transcript.is_empty());
+        assert_eq!(app.composer.read(cx).text(), "draft");
+        app.close_tab(app.active_tab, cx);
+        assert!(!app.attach.camera);
+        assert!(app.attach.target.is_none());
+        assert!(!app.attaching_media());
+    });
+}
+
+#[gpui::test]
 fn late_picker_result_stays_with_parked_tab_and_signout_drops_it(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
