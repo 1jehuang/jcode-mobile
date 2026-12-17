@@ -24,8 +24,8 @@ mod perf;
 mod scroll_follow;
 mod share;
 mod sim_keyboard;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod simulator;
+mod platform;
+mod session_scene;
 mod stream_reveal;
 mod swipe;
 mod system;
@@ -184,10 +184,7 @@ pub extern "system" fn Java_org_jcode_mobile_JcodeActivity_nativeConfigureDebugD
 }
 
 pub fn run() {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    run_with_application(simulator::application);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    run_with_application(gpui_platform::application);
+    run_with_application(|| platform::application(gpui_platform::current_platform(false)));
 }
 
 /// Android's NativeActivity glue enters the exact same app and renderer.
@@ -196,7 +193,9 @@ pub fn run() {
 fn android_main(app: gpui_platform::android_activity::AndroidApp) {
     android_logging::init();
     log::info!("jcode-mobile: shared GPUI NativeActivity bootstrap");
-    run_with_application(|| gpui_platform::android_application(app));
+    run_with_application(|| {
+        platform::application(std::rc::Rc::new(gpui_platform::android::AndroidPlatform::new(app)))
+    });
 }
 
 #[cfg(target_os = "android")]

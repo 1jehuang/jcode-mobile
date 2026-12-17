@@ -1,5 +1,5 @@
-//! Zoom the framed desktop preview at GPUI's window boundary. The app still
-//! lays out in phone points, including its safe areas, fonts and keyboard.
+//! Present session panels using the window's own GPU atlas. On desktops only,
+//! also fit the framed preview to the available window, in phone points.
 
 use delegate::delegate;
 use futures::channel::oneshot;
@@ -13,12 +13,8 @@ use std::{
     sync::Arc,
 };
 
-pub(super) fn application() -> Application {
-    if std::env::var_os("JCODE_MOBILE_FRAMELESS").is_some() {
-        return gpui_platform::application();
-    }
-    let platform = gpui_platform::current_platform(false);
-    Application::with_platform(Rc::new(PreviewPlatform(platform)))
+pub(super) fn application(platform: Rc<dyn Platform>) -> Application {
+    Application::with_platform(Rc::new(MobilePlatform(platform)))
 }
 
 fn fit_zoom(requested: Size<Pixels>, available: Size<Pixels>) -> f32 {
@@ -74,13 +70,24 @@ fn preview_input(mut event: PlatformInput, zoom: f32) -> PlatformInput {
     event
 }
 
-struct PreviewWindow {
+struct MobileWindow {
     inner: Box<dyn PlatformWindow>,
-    requested: Size<Pixels>,
+    requested: Option<Size<Pixels>>,
     zoom: Rc<Cell<f32>>,
+    projected: std::cell::RefCell<Scene>,
 }
 
-impl PlatformWindow for PreviewWindow {
+impl PlatformWindow for MobileWindow {
+    fn draw(&self, scene: &Scene) {
+        let mut projected = self.projected.borrow_mut();
+        if crate::session_scene::project(scene, &mut projected) {
+            self.inner.draw(&projected);
+            projected.clear();
+        } else {
+            self.inner.draw(scene);
+        }
+    }
+
     // The viewport and display scale change inversely, so the rendered scene
     // fills exactly the native surface even on fractional-DPI displays.
     fn content_size(&self) -> Size<Pixels> {
@@ -92,7 +99,9 @@ impl PlatformWindow for PreviewWindow {
     }
 
     fn on_resize(&self, mut callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
-        let requested = self.requested;
+        let Some(requested) = self.requested else {
+            return self.inner.on_resize(callback);
+        };
         let zoom = self.zoom.clone();
         self.inner.on_resize(Box::new(move |size, scale| {
             let factor = fit_zoom(requested, size);
@@ -106,6 +115,9 @@ impl PlatformWindow for PreviewWindow {
     }
 
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
+        if self.requested.is_none() {
+            return self.inner.on_input(callback);
+        }
         let zoom = self.zoom.clone();
         self.inner.on_input(Box::new(move |event| {
             callback(preview_input(event, zoom.get()))
@@ -157,7 +169,13 @@ impl PlatformWindow for PreviewWindow {
             fn on_close(&self, callback: Box<dyn FnOnce()>);
             fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
             fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>);
-            fn draw(&self, scene: &Scene);
+            fn insets(&self) -> WindowInsets;
+            fn on_insets_changed(&self, callback: Box<dyn FnMut(WindowInsets)>);
+            fn set_back_handler(&self, callback: Box<dyn FnMut()>);
+            fn set_back_enabled(&self, enabled: bool);
+            fn show_soft_keyboard(&self);
+            fn hide_soft_keyboard(&self);
+            fn text_input_state_changed(&self, change: TextInputStateChange);
             fn schedule_frame(&self);
             fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
             fn is_subpixel_rendering_supported(&self) -> bool;
@@ -179,21 +197,21 @@ impl PlatformWindow for PreviewWindow {
     }
 }
 
-impl HasWindowHandle for PreviewWindow {
+impl HasWindowHandle for MobileWindow {
     fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, HandleError> {
         self.inner.window_handle()
     }
 }
 
-impl HasDisplayHandle for PreviewWindow {
+impl HasDisplayHandle for MobileWindow {
     fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
         self.inner.display_handle()
     }
 }
 
-struct PreviewPlatform(Rc<dyn Platform>);
+struct MobilePlatform(Rc<dyn Platform>);
 
-impl Platform for PreviewPlatform {
+impl Platform for MobilePlatform {
     fn open_window(
         &self,
         handle: AnyWindowHandle,
@@ -201,13 +219,16 @@ impl Platform for PreviewPlatform {
     ) -> Result<Box<dyn PlatformWindow>> {
         // Use the requested size (phone plus its existing margin), not the
         // initial native size: tiling compositors can override it at launch.
-        let requested = options.bounds.size;
+        let framed = cfg!(any(target_os = "linux", target_os = "macos"))
+            && std::env::var_os("JCODE_MOBILE_FRAMELESS").is_none();
+        let requested = framed.then_some(options.bounds.size);
         let inner = self.0.open_window(handle, options)?;
-        let zoom = Rc::new(Cell::new(fit_zoom(requested, inner.content_size())));
-        Ok(Box::new(PreviewWindow {
+        let zoom = requested.map_or(1., |size| fit_zoom(size, inner.content_size()));
+        Ok(Box::new(MobileWindow {
             inner,
             requested,
-            zoom,
+            zoom: Rc::new(Cell::new(zoom)),
+            projected: Default::default(),
         }))
     }
 
@@ -242,6 +263,8 @@ impl Platform for PreviewPlatform {
             fn on_reopen(&self, callback: Box<dyn FnMut()>);
             fn on_system_sleep(&self, callback: Box<dyn FnMut()>);
             fn on_system_wake(&self, callback: Box<dyn FnMut()>);
+            fn on_app_lifecycle(&self, callback: Box<dyn FnMut(AppLifecyclePhase)>);
+            fn on_memory_warning(&self, callback: Box<dyn FnMut()>);
             fn gestures(&self) -> Option<Rc<dyn PlatformGestures>>;
             fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap);
             fn get_menus(&self) -> Option<Vec<OwnedMenu>>;
