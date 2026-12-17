@@ -2176,6 +2176,28 @@
     },
     {
       "controls": {
+        "debug_selector:literal:earlier-history": 1,
+        "id:tuple:literal:earlier-history": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "A 44-point top control retries a failed loopback page and loads earlier rows. The previous first row stays fixed, a new moving window waits until the latest button is tapped, and the draft survives. No physical-device scrolling is asserted.",
+          "tests": [
+            "src/app/synced_history_tests.rs::earlier_history_tap_retries_preserves_position_and_jumps_to_new_tail"
+          ]
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {
+        "on_click": 1
+      },
+      "handler": false,
+      "owner": "src/app/synced_history.rs::impl:MobileApp::earlier_history_control",
+      "renderer": false
+    },
+    {
+      "controls": {
         "debug_selector:dynamic:block": 3,
         "debug_selector:literal:drawer-local-see-more": 1,
         "debug_selector:literal:drawer-local-status": 1,
