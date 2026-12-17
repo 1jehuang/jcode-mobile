@@ -1,0 +1,10 @@
+[Unit]
+Description=Check queued Jcode Mobile TestFlight announcements
+ConditionPathExistsGlob=%h/.local/share/jcode-mobile/testflight-announcements/*.pending
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/jcode-mobile-release-notes --pending --execute
+TimeoutStartSec=4min
+UMask=0077
+NoNewPrivileges=yes
