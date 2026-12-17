@@ -2,7 +2,9 @@
 # App-menu entry point for the native Linux phone preview.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
-export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+# The installer updates ~/.local/bin. An older cargo-installed justrust can
+# otherwise reject hosted builds and silently leave us on the fallback UI.
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 case "${1:-}" in
   --help|-h)
