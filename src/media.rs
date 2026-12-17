@@ -103,8 +103,9 @@ pub fn pick(request: u64, source: Source, limit: usize, local: bool) -> bool {
 pub(crate) fn cancel_pick(request: u64) {
     #[cfg(target_os = "ios")]
     imp::cancel_pick(request);
-    // Android owns its external activity. Its late callbacks are still fenced.
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    crate::android_services::cancel_pick(request);
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let _ = request;
 }
 

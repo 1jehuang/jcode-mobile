@@ -38,9 +38,9 @@ public final class AndroidServices {
     private static final int SYNC_PHOTO_BYTES = 240 * 1024;
     private static final int MAX_VIDEO_BYTES = 16 * 1024 * 1024;
     private volatile boolean picking;
-    private long mediaRequest;
+    private volatile long mediaRequest;
     private int mediaResultCode = -1;
-    private boolean mediaLocal;
+    private volatile boolean mediaLocal;
     private int mediaLimit;
     private Uri cameraUri;
     private File cameraFile;
@@ -94,12 +94,8 @@ public final class AndroidServices {
     public void onPause() { foreground = false; stopObservingSettings(); audioStop(); }
     public void onDestroy() {
         foreground = false; TurnKeepAliveService.cancel(activity); stopObservingSettings(); audioStop();
-        if (picking) {
-            mediaResultCode = -1;
-            picking = false;
-            nativeMedia(mediaRequest, 2, null, null);
-        }
-        cleanupCamera();
+        if (picking) finishMedia(mediaRequest, 2);
+        else cleanupCamera();
     }
     public boolean keepAlive(String busy) {
         if (!"true".equals(busy) && !"false".equals(busy)) return false;
@@ -289,13 +285,35 @@ public final class AndroidServices {
         }
         if (file != null && file.exists() && !file.delete()) android.util.Log.w("jcode", "Camera temporary file cleanup failed");
     }
+    private boolean currentMedia(long request) { return picking && mediaRequest == request; }
+
+    // Activity thread only. Never let cleanup from a canceled provider read
+    // revoke the grant or release the picker belonging to a newer request.
+    private void finishMedia(long request, int status) {
+        if (!currentMedia(request)) return;
+        picking = false;
+        mediaResultCode = -1;
+        cleanupCamera();
+        nativeMedia(request, status, null, null);
+    }
+    public void cancelMedia(long request) {
+        activity.runOnUiThread(() -> {
+            if (!currentMedia(request)) return;
+            int code = mediaResultCode;
+            finishMedia(request, 2);
+            if (code >= 0) {
+                try { activity.finishActivity(code); }
+                catch (RuntimeException ignored) { /* Late activity results are fenced too. */ }
+            }
+        });
+    }
     public boolean onActivityResult(int requestCode, int result, Intent data) {
         if (!picking || mediaResultCode < 0 || requestCode != mediaResultCode) return false;
         mediaResultCode = -1; // Ignore duplicate replies while decoding.
         final long request = mediaRequest;
         final boolean camera = cameraUri != null;
         if (camera) android.util.Log.i("jcode", "Camera activity result=" + result + ", outputBytes=" + (cameraFile == null ? 0 : cameraFile.length()));
-        if (result != Activity.RESULT_OK) { picking = false; cleanupCamera(); nativeMedia(request, 2, null, null); return true; }
+        if (result != Activity.RESULT_OK) { finishMedia(request, 2); return true; }
         ArrayList<Uri> uris = new ArrayList<>();
         if (cameraUri != null) uris.add(cameraUri);
         else if (data != null && data.getClipData() != null) {
@@ -306,6 +324,7 @@ public final class AndroidServices {
         new Thread(() -> {
             boolean failed = uris.isEmpty();
             for (Uri uri : uris) {
+                if (!currentMedia(request)) return;
                 boolean video = false;
                 try {
                     if (!camera) {
@@ -319,18 +338,23 @@ public final class AndroidServices {
                         }
                     }
                     byte[] bytes = jpeg(uri);
+                    if (!currentMedia(request)) return;
                     nativeMedia(request, 0, bytes, "image/jpeg");
                     if (camera) android.util.Log.i("jcode", "Camera JPEG delivered to native media, bytes=" + bytes.length);
                 }
                 catch (Exception | OutOfMemoryError e) {
+                    if (!currentMedia(request)) return;
                     failed = true;
                     nativeMedia(request, video ? 5 : 6, null, null);
                     android.util.Log.w("jcode", "Cannot read media: " + e.getClass().getSimpleName());
                 }
             }
-            cleanupCamera(); picking = false;
-            nativeMedia(request, uris.isEmpty() ? 3 : 1, null, null);
-            if (camera) android.util.Log.i("jcode", "Camera media completion=" + (failed ? "unavailable" : "done"));
+            final boolean cameraFailed = failed;
+            activity.runOnUiThread(() -> {
+                if (!currentMedia(request)) return;
+                finishMedia(request, uris.isEmpty() ? 3 : 1);
+                if (camera) android.util.Log.i("jcode", "Camera media completion=" + (cameraFailed ? "unavailable" : "done"));
+            });
         }, "jcode-media").start();
         return true;
     }
@@ -348,17 +372,20 @@ public final class AndroidServices {
             byte[] buf = new byte[64 * 1024];
             int n;
             while ((n = in.read(buf, 0, Math.min(buf.length, MAX_VIDEO_BYTES + 1 - out.size()))) != -1) {
+                if (!currentMedia(request)) return;
                 if (out.size() + n > MAX_VIDEO_BYTES) {
                     nativeMedia(request, 4, null, null);
                     return;
                 }
                 out.write(buf, 0, n);
             }
+            if (!currentMedia(request)) return;
             if (out.size() == 0) nativeMedia(request, 5, null, null);
             else nativeMedia(request, 0, out.toByteArray(), mime);
         }
     }
     private byte[] jpeg(Uri uri) throws IOException {
+        final boolean local = mediaLocal;
         Bitmap bitmap;
         if (Build.VERSION.SDK_INT >= 28) {
             bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(activity.getContentResolver(), uri), (decoder, info, source) -> {
@@ -400,9 +427,9 @@ public final class AndroidServices {
         // Match the iOS and paste budget on computer-sync drafts. Cloud
         // photos keep their higher resolution and independent byte limit.
         int edge = Math.max(bitmap.getWidth(), bitmap.getHeight());
-        int maxSide = mediaLocal ? 1440 : 2048;
-        int maxBytes = mediaLocal ? SYNC_PHOTO_BYTES : MAX_BYTES;
-        int[] qualities = mediaLocal ? new int[]{78, 58, 45} : new int[]{88, 78};
+        int maxSide = local ? 1440 : 2048;
+        int maxBytes = local ? SYNC_PHOTO_BYTES : MAX_BYTES;
+        int[] qualities = local ? new int[]{78, 58, 45} : new int[]{88, 78};
         try {
             if (edge > maxSide || bitmap.hasAlpha()) {
                 int width = Math.max(1, bitmap.getWidth() * Math.min(maxSide, edge) / edge);

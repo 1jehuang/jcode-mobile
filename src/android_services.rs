@@ -123,6 +123,12 @@ pub fn pick(request: u64, camera: bool, limit: usize, local: bool) -> bool {
     })
     .unwrap_or(false)
 }
+pub fn cancel_pick(request: u64) {
+    let _ = with(|env, obj| {
+        env.call_method(obj, "cancelMedia", "(J)V", &[JValue::Long(request as i64)])
+            .map(|_| ())
+    });
+}
 pub fn settings() -> (f32, bool, bool) {
     with(|env, obj| {
         let scale = env.call_method(obj, "fontScale", "()F", &[])?.f()?;
