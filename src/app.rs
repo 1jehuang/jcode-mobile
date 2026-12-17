@@ -630,7 +630,7 @@ impl MobileApp {
             "Planning the work.",
             vec![todo(
                 "t1",
-                r#"{"plan":{"user_intention":"Bring the TUI pinned todo card to mobile"},"phases":[
+                r#"{"plan":{"user_intention":"Share the pinned todo card","understands_user_intent":"clear"},"phases":[
             {"phase":1,"lanes":[{"lane":"core","items":[{"name":"Read TUI todo card renderer","status":"pending"},{"name":"Use server todo_state","status":"pending"}]}]},
             {"phase":2,"lanes":[{"lane":"ui","owner":"worker","items":[{"name":"Phase and lane sections","status":"pending"},{"name":"Blocker glyphs","status":"pending"}]},{"lane":"git","items":[{"name":"Right-edge pull tab","status":"pending"}]}]},
             {"phase":3,"lanes":[{"lane":"verify","items":[{"name":"Screenshot preview","status":"pending"},{"name":"Ship TestFlight build","status":"pending"}]}]}]}"#,
@@ -2618,7 +2618,7 @@ impl MobileApp {
         let earlier = self.earlier_history_control(t, cx);
         let has_earlier = earlier.is_some();
         let entries = &self.session.transcript;
-        let mut todos = self.todos_for(self.active_tab, &self.session, false, t, cx);
+        let mut todos = self.todos_for(self.active_tab, &self.session, false, t, window, cx);
         let mut prompt_n = 0;
         let mut rows = transcript_layout::Rows::default();
         if let Some(control) = earlier {
@@ -2984,34 +2984,25 @@ impl MobileApp {
         self.feel_voice_surface(content, t, cx)
     }
 
-    /// Pinned todo board, the mobile form of the TUI's pinned todo card.
-    /// Source is the server's todo state (phases, lanes, owners, blockers,
-    /// plan, goals); older servers fall back to replaying todo tool calls.
-    ///
-    /// Collapsed: plan intention, `phase 1 ●●● phase 2 ●○` pip header, the
-    /// active item and any ✋ blockers. Expanded: every phase as a section,
-    /// lanes as purple headers with owner chips and per-lane pips.
+    /// The clients share the card. Mobile owns touch, swipe previews, keyboard
+    /// clearance and the placement of a finished report below its reply.
     fn todos_for(
         &self,
         tab: u64,
         session: &SessionState,
         preview: bool,
         t: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> todo_completion::Placement {
-        use jcode_mobile_core::todos::{self, Mark};
-        let fallback;
-        let snapshot = match &session.todo_state {
-            Some(s) => s,
-            None => {
-                fallback = todos::from_transcript(&session.transcript);
-                &fallback
-            }
-        };
+        use jcode_gpui_components::pinned_todo::{PinnedTodo, Task};
+        use jcode_mobile_core::{jcode_sdk::todo::canonical_todo_status, todos};
+
+        let snapshot = todos::snapshot(session);
         if snapshot.todos.is_empty() {
             return Default::default();
         }
-        let lanes = todos::finished_lanes(snapshot);
+        let lanes = todos::finished_lanes(&snapshot);
         let finished = lanes.is_some();
         let expanded = if finished { self.expanded_completion == Some(tab) } else { self.todos_expanded };
         let id = match (preview, finished) {
@@ -3042,277 +3033,51 @@ impl MobileApp {
                 .child(compact).into_any_element();
             return todo_completion::Placement::completed(&session.transcript, report);
         }
-        let board = todos::board(snapshot);
-        let c = |r: u8, g: u8, b: u8| -> Hsla {
-            gpui::Rgba {
-                r: r as f32 / 255.,
-                g: g as f32 / 255.,
-                b: b as f32 / 255.,
-                a: 1.,
-            }
-            .into()
-        };
-        let done_c = c(100, 180, 100);
-        let active_c = c(110, 160, 245);
-        let self_c = c(255, 200, 100);
-        let warn_c = c(225, 165, 90);
-        let lane_c = c(190, 165, 235);
-        let meta_c = c(155, 165, 180);
-        let dim_c = c(120, 120, 135);
-        let pip_of = move |m: Mark| match m {
-            Mark::Done => ("●", done_c),
-            Mark::Cancelled => ("✗", c(190, 105, 115)),
-            Mark::SelfActive => ("●", self_c),
-            Mark::Active => ("●", active_c),
-            Mark::Blocked => ("⊘", warn_c),
-            Mark::CompletelyBlocked => ("✋", warn_c),
-            Mark::Open => ("○", c(90, 90, 105)),
-        };
-        let pips = move |items: Vec<&jcode_mobile_core::jcode_sdk::todo::TodoItem>| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .children(items.into_iter().map(move |x| {
-                    let (g, col) = pip_of(todos::mark(x));
-                    label(g, col, 11.)
-                }))
-        };
-        let item_row = move |x: &jcode_mobile_core::jcode_sdk::todo::TodoItem| {
-            let m = todos::mark(x);
-            let (g, gc) = match m {
-                Mark::Done => ("✓", c(105, 190, 125)),
-                Mark::Open => ("○", c(135, 145, 160)),
-                _ => pip_of(m),
-            };
-            let tc = match m {
-                Mark::Done => c(135, 150, 145),
-                Mark::Cancelled => c(145, 130, 135),
-                Mark::Active | Mark::SelfActive => c(170, 190, 220),
-                _ => c(155, 170, 195),
-            };
-            let note = x
-                .requires_user_auth
-                .as_ref()
-                .filter(|_| !m.finished())
-                .map(|b| b.reason.clone())
-                .or_else(|| {
-                    (!x.blocked_by.is_empty() && !m.finished())
-                        .then(|| format!("after {}", x.blocked_by.join(", ")))
-                });
-            div()
-                .flex()
-                .items_start()
-                .gap(px(8.))
-                .min_w_0()
-                .child(label(g, gc, 13.).flex_none().w(px(14.)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            label(x.content.clone(), tc, 13.)
-                                .when(m == Mark::Cancelled, |d| d.line_through()),
-                        )
-                        .when_some(note, |d, n| d.child(label(n, warn_c, 11.))),
-                )
-        };
-        let current = board.current_phase();
-        let staged = board.staged();
-        let total = board.items().count();
-        let done = board.items().filter(|x| todos::mark(x).finished()).count();
-        let all_done = done == total;
-
-        // Header pips, labelled per phase like the TUI (`phase 1 ●●●  phase 2 ●○`).
-        let header_pips = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(10.))
-            .gap_y(px(2.))
-            .flex_1()
-            .min_w_0()
-            .children(board.phases.iter().enumerate().map(|(i, p)| {
-                let lc = if Some(i) == current {
-                    active_c
-                } else if p.done() {
-                    done_c
-                } else {
-                    dim_c
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .when_some(p.number.filter(|_| staged), |d, n| {
-                        d.child(label(format!("{n}"), lc, 11.))
-                    })
-                    .child(pips(p.items().collect()))
-            }));
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .min_w_0()
-            .child(header_pips)
-            .child(
-                label(
-                    if all_done {
-                        "✓ done".to_string()
-                    } else {
-                        format!("{done}/{total}")
-                    },
-                    if all_done { done_c } else { meta_c },
-                    12.,
-                )
-                .flex_none(),
-            )
-            .child(label(if expanded { "▴" } else { "▾" }, meta_c, 12.).flex_none());
-        let intention = board.intention.clone().or(board.title.clone());
-        let blockers: Vec<_> = board
-            .blockers()
-            .map(|(x, r)| format!("✋ {}: {r}", x.content))
+        let tasks: Vec<_> = snapshot.todos.iter()
+            .map(|item| Task {
+                text: &item.content,
+                status: canonical_todo_status(&item.status).unwrap_or("pending"),
+                phase: item.stage,
+                lane: item.group.as_deref(),
+                owner: item.assigned_to.as_deref().or(item.lane_owner.as_deref()),
+                auth: item.requires_user_auth.as_ref().map(|auth| auth.reason.as_str()),
+                waiting: !item.waiting_on.is_empty(),
+                waiting_reason: item.waiting_reason.as_deref(),
+                blocked_by: &item.blocked_by,
+            })
             .collect();
-
-        let lane_view = |lane: &todos::Lane, named: bool| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .when(named, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .child(
-                                label(
-                                    lane.name.clone().unwrap_or_else(|| "other".into()),
-                                    lane_c,
-                                    12.,
-                                )
-                                .font_weight(gpui::FontWeight::BOLD),
-                            )
-                            .when_some(lane.owner.clone(), |d, o| {
-                                d.child(
-                                    div()
-                                        .px(px(5.))
-                                        .rounded(px(4.))
-                                        .ink_border(4., t.text_muted)
-                                        .child(label(o, meta_c, 10.)),
-                                )
-                            })
-                            .child(pips(lane.items.iter().collect())),
-                    )
-                })
-                .children(lane.items.iter().map(|x| item_row(x)))
-        };
-        let body = if expanded {
-            div()
-                .id(if preview { "preview-todo-list" } else { "todo-list" })
-                .max_h(px(360.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .pt(px(8.))
-                .children(board.phases.iter().enumerate().map(|(i, p)| {
-                    let named = p.lanes.iter().any(|l| l.name.is_some());
-                    let n_done = p.items().filter(|x| todos::mark(x).finished()).count();
-                    let n = p.items().count();
-                    let lc = if Some(i) == current {
-                        active_c
-                    } else if p.done() {
-                        done_c
-                    } else {
-                        dim_c
-                    };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .when_some(p.number.filter(|_| staged), |d, num| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .pb(px(2.))
-                                    .ink_bottom(t.text_muted)
-                                    .child(
-                                        label(format!("Phase {num}"), lc, 12.)
-                                            .font_weight(gpui::FontWeight::BOLD),
-                                    )
-                                    .child(label(
-                                        if p.done() {
-                                            "✓".into()
-                                        } else {
-                                            format!("{n_done}/{n}")
-                                        },
-                                        lc,
-                                        11.,
-                                    ))
-                                    .when(Some(i) == current, |d| {
-                                        d.child(label("current", active_c, 10.))
-                                    }),
-                            )
-                        })
-                        .children(p.lanes.iter().map(|l| lane_view(l, named)))
-                }))
-                .children(board.goals.iter().map(|(g, f)| {
-                    label(
-                        format!(
-                            "{}↻ {f}",
-                            g.as_ref().map(|g| format!("{g} · ")).unwrap_or_default()
-                        ),
-                        meta_c,
-                        11.,
-                    )
-                }))
-                .into_any_element()
-        } else {
-            div()
-                .pt(px(6.))
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .children(board.focus().map(|x| {
-                    let lane = board
-                        .phases
-                        .iter()
-                        .flat_map(|p| &p.lanes)
-                        .find(|l| l.items.iter().any(|i| i.id == x.id))
-                        .and_then(|l| l.name.clone());
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .when_some(lane, |d, l| d.child(label(l, lane_c, 11.)))
-                        .child(item_row(x))
-                }))
-                .into_any_element()
-        };
+        let plan = &snapshot.plan;
+        let body = PinnedTodo {
+            title: plan.title.as_deref(),
+            intention: plan.user_intention.as_deref(),
+            understanding: plan.understands_user_intent.map(|state| state.as_str()),
+            tasks: &tasks,
+            expanded,
+            dark: t.background.l < 0.5,
+            font_size: crate::system::fs,
+        }.render(&()).when(expanded, |d| {
+            d.children(snapshot.goals.iter().filter_map(|goal| {
+                let note = goal.feedback_loop.as_deref()?.trim();
+                let lane = goal.group.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let prefix = lane.map(|name| format!("{name} · ")).unwrap_or_default();
+                (!note.is_empty()).then(|| label(format!("{prefix}↻ {note}"), t.text_secondary, 11.))
+            }))
+        });
+        let height = self.device.map_or(f32::from(window.viewport_size().height), |(_, h)| h);
+        let available = height - self.inset_anim.unwrap_or_default() - self.safe.top;
         let card = card
-                .when(!finished || session.transcript.is_empty(), |d| d.mx(px(14.)))
-                .my(px(6.))
-                .px(px(12.))
-                .py(px(9.))
-                .rounded(px(12.))
-                .ink_border(12., t.text_muted)
-                .when_some(intention, |d, i| {
-                    d.child(label(i, meta_c, 11.).truncate().pb(px(4.)))
-                })
-                .child(header)
-                .when(!all_done || expanded, |d| d.child(body))
-                .children(
-                    blockers
-                        .into_iter()
-                        .map(|b| label(b, warn_c, 11.).pt(px(4.))),
-                )
-                .into_any_element();
+            .when(!finished || session.transcript.is_empty(), |d| d.mx(px(14.)))
+            .my(px(6.))
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(12.))
+            .ink_border(12., t.text_muted)
+            .child(div()
+                .id(if preview { "preview-todo-list" } else { "todo-list" })
+                .max_h(px((available * 0.55).clamp(44., 420.)))
+                .overflow_y_scroll()
+                .child(body))
+            .into_any_element();
         if finished {
             todo_completion::Placement::completed(&session.transcript, card)
         } else {

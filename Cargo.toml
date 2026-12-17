@@ -25,6 +25,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 gpui.workspace = true
 jcode-mobile-core.workspace = true
+jcode-gpui-components = { path = "../jcode/crates/jcode-gpui-components" }
 jcode-core = { path = "../jcode/crates/jcode-core" }
 jcode-voice = { path = "../jcode/crates/jcode-voice", default-features = false }
 tokio = { version = "1", features = ["rt", "sync", "time", "net"] }
@@ -60,7 +61,7 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNNotificationTrigger", "UNNotification", "UNNotificationResponse", "UNNotificationAction", "UNNotificationCategory"] }
 
 [patch.crates-io]
-# Keep the orb library on the exact GPUI instance the app uses.
+# Keep the shared components and thinking orbs on the app's GPUI instance.
 gpui = { git = "https://github.com/1jehuang/gpui", rev = "3589779ef865497a475632dd6be232d6bfc1a97c" }
 cgl = { git = "https://github.com/1jehuang/gpui", rev = "3589779ef865497a475632dd6be232d6bfc1a97c" }
 

@@ -8,7 +8,7 @@ impl MobileApp {
         let _perf = crate::perf::span("panel.preview_build");
         let parked = self.parked.iter().find(|p| p.id == id)?;
         let session = &parked.session;
-        let mut todos = self.todos_for(id, session, true, t, cx);
+        let mut todos = self.todos_for(id, session, true, t, window, cx);
         let status = || Self::connection_status_text_for(session)
             .map(|text| orb_row(crate::ink::Shape::Kernel, text, t.text_muted));
         let earlier = self.earlier_preview_label(id);

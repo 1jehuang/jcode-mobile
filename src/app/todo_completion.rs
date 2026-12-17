@@ -153,6 +153,49 @@ mod tests {
     use serde_json::json;
 
     #[gpui::test]
+    fn pinned_todo_keeps_intent_and_progress_when_tapped(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1.6, true, true);
+        let (view, cx) = mount(cx);
+        cx.simulate_resize(gpui::size(px(320.), px(568.)));
+        view.update(cx, |app, cx| {
+            app.device = Some((320., 568.));
+            app.seed_todo_demo(false);
+            cx.notify();
+        });
+        draw(cx);
+        let compact = cx.debug_bounds("pinned-todos").unwrap();
+        let state = cx.debug_bounds("pinned-todo-intent-state").unwrap();
+        let text = cx.debug_bounds("pinned-todo-intention").unwrap();
+        let progress = cx.debug_bounds("pinned-todo-count").unwrap();
+        assert!(state.right() <= compact.right() && state.bottom() <= text.top());
+        assert!(progress.top() >= text.bottom() && progress.right() <= compact.right());
+        assert!(cx.debug_bounds("pinned-todo-blocker").unwrap().bottom() <= compact.bottom());
+        assert!(cx.debug_bounds("pinned-todo-phase-1").is_none());
+        tap(cx, "pinned-todo-chevron");
+        draw(cx);
+        assert!(cx.debug_bounds("pinned-todo-phase-1").is_some());
+        assert!(cx.debug_bounds("pinned-todo-intent-state").is_some());
+        tap(cx, "pinned-todo-chevron");
+        draw(cx);
+        assert_eq!(cx.debug_bounds("pinned-todos").unwrap(), compact);
+        assert!(cx.debug_bounds("pinned-todo-phase-1").is_none());
+    }
+
+    #[gpui::test]
+    fn pinned_todo_legacy_title_does_not_invent_intent(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            let mut snapshot = Default::default();
+            todos::apply(&mut snapshot, r#"{"plan":{"title":"Review"},"todos":[{"name":"Look at changes","status":"pending"}]}"#);
+            app.session.todo_state = Some(snapshot);
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("pinned-todo-intention").is_some());
+        assert!(cx.debug_bounds("pinned-todo-intent-state").is_none());
+    }
+
+    #[gpui::test]
     fn completed_report_follows_reply_toggles_details_and_reopens(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
         view.update(cx, |app, cx| {

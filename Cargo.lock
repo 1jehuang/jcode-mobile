@@ -3567,6 +3567,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-gpui-components"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+]
+
+[[package]]
 name = "jcode-harness-api"
 version = "0.1.0"
 source = "git+https://github.com/1jehuang/jcode?rev=5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef#5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef"
@@ -3629,6 +3636,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "jcode-core 0.1.0",
+ "jcode-gpui-components",
  "jcode-mobile-core",
  "jcode-voice",
  "jni 0.21.1",

@@ -502,7 +502,10 @@
         "id:dynamic:if": 1
       },
       "coverage_scope": "partial",
-      "coverage": [{ "kind": "hit_tested", "tests": ["src/app/todo_completion.rs::tests::completed_report_follows_reply_toggles_details_and_reopens"], "note": "Tap the inline completion twice to expand and collapse, reopen work, tap the pinned board and clear it. The preview is inert, not a separate action." }]
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/todo_completion.rs::tests::completed_report_follows_reply_toggles_details_and_reopens",
+        "src/app/todo_completion.rs::tests::pinned_todo_keeps_intent_and_progress_when_tapped"
+      ], "note": "Tap a narrow large-text board to expand and collapse with visible intent, progress and blocker. Toggle the inline completion, reopen work and clear it. The preview is inert." }]
     },
     {
       "owner": "src/app/todo_completion.rs::summary",
