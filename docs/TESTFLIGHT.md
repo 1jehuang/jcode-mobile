@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797596891, opening tab and laptop closes, December 18, 2026 (UTC)
+
+- **Internal only.** At 12:34:58 UTC Apple confirmed `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING` for `09a7baa7-e927-465b-8946-333542faf22b`. One internal group, zero external groups. No external review or App Store submission.
+- **Settings → Opening tab** defaults to **Latest focus**. A newer Jcode focus on Niri wins when opening the app. Otherwise the last available phone tab wins. **Last on phone** opts out. Confirmed laptop closes remove eligible tabs without deleting history. Phone dismissals persist without terminating desktop work.
+- Signed Mobile `66584d0dc6aae973cda33910e3f7b4a9495d5bc7` integrates main `db93735`, `53a2fe9` and `0ef6946` on the previous release `54d6f0b`, with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. IPA SHA-256 `26ba66b06d82b9a6342ee7e6123f6925f85789b7ae11463f21be687486da978d`. Verified four signatures, resource seals, three distribution profiles and `0.1.0-dev.20261218-1221+66584d0d`.
+- Worker 253 (`40f9257`) and the laptop reporter (`8e6c6b3d0`) are live. All 31 live sessions matched Niri and reported focus times in the production readback. The reporter's isolated loopback and ephemeral D1 tests covered close detection and delivery without closing real windows.
+- Hosted suites: 932 passed on main and 935 on the signed source, each with 0 failures, 20 ignored and 0 filtered. A 390-point native Linux preview verified 11 displayed selections with a synthetic account, including actual process restarts, the settings toggle, long-press dismissal, close fallback and refocus. No physical iPhone test.
+
 ## Build 1797595289, development version labels, December 18, 2026 (UTC)
 
 - **Internal only.** At 12:14:30 UTC Apple confirmed `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING` for build `0d313ae7-3397-4172-8aa5-8521505320cf`. One internal group and zero external groups. No external review or App Store submission.
