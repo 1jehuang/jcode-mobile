@@ -1,0 +1,229 @@
+[
+  {
+    "name": "Mixed",
+    "state": {
+      "running": 1,
+      "waiting": 1,
+      "errored": 1,
+      "items": [
+        {
+          "id": "session_preview_notes",
+          "title": "Release notes",
+          "state": "waiting",
+          "detail": "Awaiting input",
+          "origin": "Cloud",
+          "since": 1797580762,
+          "done": 2,
+          "active": 1,
+          "total": 4
+        },
+        {
+          "id": "session_preview_build",
+          "title": "iOS build",
+          "state": "error",
+          "detail": "Signing failed",
+          "origin": "Laptop",
+          "since": 1797580749,
+          "done": 1,
+          "active": 0,
+          "total": 3
+        },
+        {
+          "id": "session_preview_login",
+          "title": "Fix login",
+          "state": "running",
+          "detail": "Running tests",
+          "origin": "Cloud",
+          "since": 1797580548,
+          "plan": "Fix sign-in",
+          "done": 7,
+          "active": 1,
+          "total": 12
+        }
+      ],
+      "todosDone": 10,
+      "todosTotal": 19,
+      "more": 0,
+      "updatedAt": 1797580800
+    }
+  },
+  {
+    "name": "Running",
+    "state": {
+      "running": 1,
+      "waiting": 0,
+      "errored": 0,
+      "items": [
+        {
+          "id": "session_preview_checks",
+          "title": "Watch CI",
+          "state": "running",
+          "detail": "Checking results",
+          "origin": "Cloud",
+          "since": 1797580704
+        }
+      ],
+      "todosDone": 0,
+      "todosTotal": 0,
+      "more": 0,
+      "updatedAt": 1797580800
+    }
+  },
+  {
+    "name": "Waiting",
+    "state": {
+      "running": 0,
+      "waiting": 1,
+      "errored": 0,
+      "items": [
+        {
+          "id": "session_preview_notes",
+          "title": "Release notes",
+          "state": "waiting",
+          "detail": "Awaiting input",
+          "origin": "Cloud",
+          "since": 1797580762
+        }
+      ],
+      "todosDone": 0,
+      "todosTotal": 0,
+      "more": 0,
+      "updatedAt": 1797580800
+    }
+  },
+  {
+    "name": "Failed",
+    "state": {
+      "running": 0,
+      "waiting": 0,
+      "errored": 1,
+      "items": [
+        {
+          "id": "session_preview_build",
+          "title": "iOS build",
+          "state": "error",
+          "detail": "Signing failed",
+          "origin": "Laptop",
+          "since": 1797580749
+        }
+      ],
+      "todosDone": 0,
+      "todosTotal": 0,
+      "more": 0,
+      "updatedAt": 1797580800
+    }
+  },
+  {
+    "name": "Plan",
+    "state": {
+      "running": 1,
+      "waiting": 0,
+      "errored": 0,
+      "items": [
+        {
+          "id": "session_preview_login",
+          "title": "Fix login",
+          "state": "running",
+          "detail": "Running tests",
+          "origin": "Cloud",
+          "since": 1797580548,
+          "plan": "Fix sign-in",
+          "done": 3,
+          "active": 1,
+          "total": 7
+        }
+      ],
+      "todosDone": 3,
+      "todosTotal": 7,
+      "more": 0,
+      "updatedAt": 1797580800
+    }
+  },
+  {
+    "name": "Busy",
+    "state": {
+      "running": 6,
+      "waiting": 2,
+      "errored": 0,
+      "items": [
+        {
+          "id": "session_preview_notes",
+          "title": "Release notes",
+          "state": "waiting",
+          "detail": "Awaiting input",
+          "origin": "Cloud",
+          "since": 1797580762,
+          "done": 5,
+          "active": 1,
+          "total": 8
+        },
+        {
+          "id": "session_preview_review",
+          "title": "Review API changes",
+          "state": "waiting",
+          "detail": "Awaiting approval"
+        },
+        {
+          "id": "session_preview_build",
+          "title": "iOS build",
+          "state": "running",
+          "detail": "Packaging app",
+          "origin": "Laptop",
+          "since": 1797580749,
+          "plan": "Fix provisioning and package the next beta for testers",
+          "done": 1,
+          "active": 1,
+          "total": 3
+        },
+        {
+          "id": "session_preview_checks",
+          "title": "Watch CI",
+          "state": "running",
+          "detail": "Checking results",
+          "origin": "Cloud",
+          "since": 1797580704
+        },
+        {
+          "id": "session_preview_docs",
+          "title": "Update docs",
+          "state": "running",
+          "detail": "Checking links",
+          "origin": "Laptop",
+          "since": 1797580645,
+          "done": 2,
+          "active": 1,
+          "total": 6
+        },
+        {
+          "id": "session_preview_login",
+          "title": "Fix login",
+          "state": "running",
+          "detail": "Running tests",
+          "origin": "Cloud",
+          "since": 1797580548,
+          "plan": "Fix sign-in",
+          "done": 7,
+          "active": 1,
+          "total": 12
+        }
+      ],
+      "todosDone": 19,
+      "todosTotal": 36,
+      "more": 2,
+      "updatedAt": 1797580800
+    }
+  },
+  {
+    "name": "Ended",
+    "state": {
+      "running": 0,
+      "waiting": 0,
+      "errored": 0,
+      "items": [],
+      "todosDone": 0,
+      "todosTotal": 0,
+      "more": 0,
+      "updatedAt": 1797580800
+    }
+  }
+]
