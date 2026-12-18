@@ -572,6 +572,56 @@
       ]
     },
     {
+      "owner": "src/app/notification_demo.rs::impl:MobileApp::notification_action",
+      "renderer": false,
+      "handler": false,
+      "events": { "on_push": 1 },
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
+        "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel",
+        "src/app/notification_demo/tests.rs::notification_reply_keyboard_and_replay_after_tab_close"
+      ], "note": "Offline sample notifications route through the app's push handler. Verify the target session, draft isolation, synthetic completion and reopening a closed tab without transport. Does not exercise the native delegate or APNs." }]
+    },
+    {
+      "owner": "src/app/notification_demo.rs::impl:State::card",
+      "renderer": true,
+      "handler": false,
+      "events": { "on_click": 4 },
+      "controls": {
+        "debug_selector:macro:format:literal:alert-{i}": 1,
+        "debug_selector:macro:format:literal:alert-{name}-{i}": 1,
+        "id:tuple:dynamic:name": 1,
+        "id:tuple:literal:alert": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
+        "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel"
+      ], "note": "Tap cards and expanded Open, Continue, Reply and Answer controls. Verify the input-needed card omits Continue. GPUI simulates the presentation, not iOS pixels." }]
+    },
+    {
+      "owner": "src/app/notification_demo.rs::impl:State::render",
+      "renderer": true,
+      "handler": false,
+      "events": { "on_click": 2 },
+      "controls": {
+        "debug_selector:literal:alert-send": 1,
+        "debug_selector:literal:alerts-toggle": 1,
+        "id:dynamic:if": 1,
+        "id:literal:alert-send": 1,
+        "id:literal:alerts-toggle": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
+        "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel",
+        "src/app/notification_demo/tests.rs::notification_reply_keyboard_and_replay_after_tab_close",
+        "src/app/notification_demo/tests.rs::notification_center_scrolls_and_preserves_reply_on_rotation"
+      ], "note": "Switch between the desktop Notification Center and chat, cancel and send inline input, scroll to the last sample at 2x text, rotate with a draft, and check whitespace rejection and keyboard submission." }]
+    },
+    {
       "owner": "src/app.rs::impl:MobileApp::todos_for",
       "renderer": false,
       "handler": false,

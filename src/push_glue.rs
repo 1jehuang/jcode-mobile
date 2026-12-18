@@ -193,7 +193,7 @@ impl MobileApp {
         .detach();
     }
 
-    fn on_push(&mut self, event: PushEvent, cx: &mut Context<Self>) {
+    pub(super) fn on_push(&mut self, event: PushEvent, cx: &mut Context<Self>) {
         match event {
             PushEvent::Token(token) => {
                 self.push_token = Some(token);

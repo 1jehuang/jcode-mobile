@@ -2,7 +2,7 @@
   "Simulator Target Bundle": "sh.jcode.mobile.rust",
   "aps": {
     "alert": {
-      "title": "Release build · 51s",
+      "title": "iOS build · 51s",
       "subtitle": "1/3 Build the iPhone app",
       "body": "Signing failed. The distribution certificate has expired."
     },

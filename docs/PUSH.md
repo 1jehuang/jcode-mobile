@@ -192,6 +192,31 @@ The app suppresses banners in the foreground only for the session on screen.
 
 ## Simulating alerts
 
+### Desktop preview (offline)
+
+```sh
+scripts/mobile-simulator.sh --notifications
+```
+
+On Linux this opens a simulated Notification Center in the phone preview.
+The installed `jcode-mobile-simulator` command takes the same option. The
+launcher may need to build the executable first. The demo itself needs no
+credentials or network. With an up-to-date Linux or macOS desktop binary,
+run `JCODE_MOBILE_DEMO=notifications target/release/jcode-mobile` directly.
+
+- Tap a card or **Open** to visit its sample conversation. The cards show
+  completion, error, input needed and wake, with their actions already expanded.
+- Try **Reply**, **Answer** or **Continue**. The app routes the response to
+  the matching in-memory tab and shows it there. **Cancel** discards only the
+  inline reply. **Notifications** returns to the samples for another pass.
+- **Done** goes back to the current tab without opening an alert. Scroll to
+  reach later cards on smaller screens or at larger text sizes.
+
+This is an approximation of iOS presentation using the same `.apns` examples
+as below. It exercises the app's `PushEvent` handling, not the iOS delegate,
+foreground suppression, badges, sounds, Live Activities or APNs delivery.
+No simulated action is sent to a device or a server.
+
 ### Apple Simulator (Mac with Xcode)
 
 The [four `.apns` files](../src/app/notification_demo/) are synthetic examples

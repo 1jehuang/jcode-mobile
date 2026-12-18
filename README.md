@@ -67,6 +67,9 @@ justrust run
 On Linux and macOS, resize the preview window to zoom the entire iPhone in or out. The phone stays centered and keeps its proportions. To change the simulated screen size instead, set `JCODE_MOBILE_SIZE` (default `390x844`). Frameless screenshot mode does not zoom.
 
 The desktop app can connect to a real backend. Launching it is not an offline test.
+To try the four iOS alerts and their actions with **offline sample chats** on
+Linux, run `scripts/mobile-simulator.sh --notifications`. See
+[Simulating alerts](docs/PUSH.md#simulating-alerts) for the Apple Simulator files.
 
 For the native Wayland touch-preview workflow using pinned dependencies:
 

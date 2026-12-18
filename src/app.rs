@@ -61,6 +61,8 @@ mod modal_ownership_coverage;
 mod navigation_coverage;
 mod new_session_overscroll;
 mod niri_layout;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod notification_demo;
 #[cfg(test)]
 mod offline_tests;
 #[cfg(test)]
@@ -184,6 +186,8 @@ pub struct MobileApp {
     cloud_machine: cloud_machine::MachineState,
     /// Desktop preview's simulated software keyboard state.
     sim_kb: crate::sim_keyboard::SimKeyboard,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    notification_demo: Option<Box<notification_demo::State>>,
     /// Animated bottom inset (keyboard slide), eased toward the target.
     inset_anim: Option<f32>,
     inset_last: std::time::Instant,
@@ -461,6 +465,8 @@ impl MobileApp {
             open_resumes: false,
             first_frame_pending: true,
             sim_kb: Default::default(),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            notification_demo: None,
             inset_anim: None,
             inset_last: std::time::Instant::now(),
             kb_lift: 0.,
@@ -4367,6 +4373,14 @@ impl Render for MobileApp {
         let viewer = self.image_viewer(&t, cx);
         let viewing = viewer.is_some();
         let body = viewer.unwrap_or(body);
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        let body = match &self.notification_demo {
+            Some(demo) => {
+                let short = self.device.is_some_and(|(_, h)| h - top - bottom < 210.);
+                demo.render(body, self.safe, short, &t, cx)
+            }
+            None => body,
+        };
         let screen = div()
             .relative()
             .flex()
@@ -4563,6 +4577,10 @@ impl MobileApp {
     /// Keep keyboard visibility, configuration, and keystroke routing on the
     /// same field inventory, including fields in transient overlays.
     fn focused_text_input(&self, window: &Window, cx: &App) -> Option<Entity<TextInput>> {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let Some(demo) = &self.notification_demo && demo.reply.read(cx).is_focused(window) {
+            return Some(demo.reply.clone());
+        }
         [
             &self.email,
             &self.code,

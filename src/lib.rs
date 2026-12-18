@@ -240,32 +240,40 @@ mod android_logging {
 }
 
 fn run_with_application(make_application: impl FnOnce() -> gpui::Application) {
+    // The desktop notification demo is offline even before MobileApp::new:
+    // diagnostics and the pending-crash uploader can read saved credentials.
+    let notification_demo = !cfg!(any(target_os = "ios", target_os = "android"))
+        && std::env::var("JCODE_MOBILE_DEMO").as_deref() == Ok("notifications");
     let _ = jcode_mobile_core::timing::process_start();
     // Open the opt-in local sink before input arrives, not on the first scroll.
     let _ = perf::start();
-    if std::env::var_os("JCODE_VOICE_DEMO").is_some() {
+    if !notification_demo && std::env::var_os("JCODE_VOICE_DEMO").is_some() {
         voice_demo::run();
         return;
     }
-    // First thing: capture panics to disk, upload last run's report in the background.
-    let crash_path = jcode_mobile_core::crash::default_path();
-    jcode_mobile_core::crash::install_hook(crash_path.clone());
-    if !android_debug_demo_enabled() {
-        jcode_mobile_core::diagnostics::start();
-        std::thread::spawn(move || {
-            let account = jcode_mobile_core::cloud::AccountStore::default_location().load();
-            // Startup may go straight to a computer. Don't dial SSH until
-            // discovery selects Cloud or the user explicitly asks for it.
-            if let Err(e) = jcode_mobile_core::crash::upload_pending(&crash_path, account.as_ref())
-            {
-                log::warn!("jcode-mobile: crash upload failed: {e}");
-            }
-        });
+    if !notification_demo {
+        // Don't let an offline demo panic replace a report uploaded on a later launch.
+        let crash_path = jcode_mobile_core::crash::default_path();
+        jcode_mobile_core::crash::install_hook(crash_path.clone());
+        if !android_debug_demo_enabled() {
+            jcode_mobile_core::diagnostics::start();
+            std::thread::spawn(move || {
+                let account = jcode_mobile_core::cloud::AccountStore::default_location().load();
+                // Startup may go straight to a computer. Don't dial SSH until
+                // discovery selects Cloud or the user explicitly asks for it.
+                if let Err(e) = jcode_mobile_core::crash::upload_pending(&crash_path, account.as_ref())
+                {
+                    log::warn!("jcode-mobile: crash upload failed: {e}");
+                }
+            });
+        }
     }
     let application = make_application().with_assets(Assets);
     // jcode:// deep links (share extension, Shortcuts, Live Activity taps).
-    application.on_open_urls(ios_ext::handle_urls);
-    application.run(|cx: &mut App| {
+    if !notification_demo {
+        application.on_open_urls(ios_ext::handle_urls);
+    }
+    application.run(move |cx: &mut App| {
         jcode_mobile_core::timing::stage(
             "app launched",
             jcode_mobile_core::timing::process_start().elapsed(),
@@ -328,6 +336,10 @@ fn run_with_application(make_application: impl FnOnce() -> gpui::Application) {
                     let mut app = MobileApp::new(safe, window, cx);
                     if !cfg!(any(target_os = "ios", target_os = "android")) {
                         app.device = Some((w, h));
+                        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                        if notification_demo {
+                            app.seed_notification_demo(cx);
+                        }
                         if let Ok(demo) = std::env::var("JCODE_MOBILE_DEMO").as_deref()
                             && demo.starts_with("todos")
                         {
@@ -354,7 +366,7 @@ fn run_with_application(make_application: impl FnOnce() -> gpui::Application) {
         )
         .expect("open window");
         // Dev hook: JCODE_MOBILE_OPEN_URL=jcode://new?text=hi simulates a deep link.
-        if let Ok(url) = std::env::var("JCODE_MOBILE_OPEN_URL") {
+        if !notification_demo && let Ok(url) = std::env::var("JCODE_MOBILE_OPEN_URL") {
             ios_ext::handle_urls(vec![url]);
         }
         log::info!("jcode-mobile: window opened");
