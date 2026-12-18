@@ -66,6 +66,21 @@ pub struct SessionLayout {
     pub row: NonZeroU16,
     pub focused: bool,
     pub active: bool,
+    /// Last actual window focus, not the time of a layout refresh. A browser
+    /// may be foreground now while this is still the most recent Jcode window.
+    #[serde(default, deserialize_with = "optional_event_ms")]
+    pub focused_at_ms: Option<u64>,
+}
+
+// An invalid optional timestamp must not drop a usable legacy position or
+// turn a future value into a permanent winner over this device's selections.
+fn optional_event_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    Ok(value.as_u64().filter(|&ms| ms > 0 && ms <= now))
 }
 
 // A bad or newer layout must not make the entire session list unreadable.
@@ -190,6 +205,8 @@ pub struct SyncedSession {
     pub context: Option<LiveContext>,
     #[serde(default, deserialize_with = "optional_layout")]
     layout: Option<SessionLayout>,
+    #[serde(default, deserialize_with = "optional_event_ms")]
+    window_closed_at_ms: Option<u64>,
     pub last_message_preview: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
@@ -238,6 +255,14 @@ impl SyncedSession {
     pub fn live_layout(&self) -> Option<SessionLayout> {
         self.layout
             .filter(|_| self.can_message() && !self.session_id.trim().is_empty())
+    }
+
+    /// Missing rows, expired heartbeats and missing layout are not closes.
+    pub fn window_closed_at_ms(&self) -> Option<u64> {
+        self.window_closed_at_ms.filter(|_| {
+            self.can_transfer() && !self.live && !self.busy && self.layout.is_none()
+                && !self.session_id.trim().is_empty()
+        })
     }
 
     /// Whole-plan counts, excluding cancellations. A projected window must
@@ -1253,6 +1278,30 @@ mod tests {
         );
         assert!(p.focused && !p.active);
         assert!(sessions[1..].iter().all(|s| s.live_layout().is_none()));
+    }
+
+    #[test]
+    fn window_events_are_optional_and_never_inferred_from_presence_or_activity() {
+        use serde_json::json;
+        let mut row = json!({"source":"local", "session_id":"live", "live":true,
+            "updated_at_ms":200, "window_closed_at_ms":140,
+            "layout":{"output":1,"workspace":2,"column":1,"row":3,"focused":false,
+                "active":false,"focused_at_ms":100}});
+        let read = |value: &serde_json::Value| serde_json::from_value::<SyncedSession>(value.clone()).unwrap();
+        assert_eq!(read(&row).live_layout().unwrap().focused_at_ms, Some(100));
+        assert_eq!(read(&row).window_closed_at_ms(), None);
+        for invalid in [json!(null), json!(-1), json!(0), json!("123"), json!(u64::MAX)] {
+            row["layout"]["focused_at_ms"] = invalid.clone();
+            assert_eq!(read(&row).live_layout().unwrap().focused_at_ms, None);
+            let closed = json!({"source":"local","session_id":"offline","window_closed_at_ms":invalid});
+            assert_eq!(read(&closed).window_closed_at_ms(), None);
+        }
+        row["live"] = json!(false);
+        assert_eq!(read(&row).window_closed_at_ms(), None);
+        row["layout"] = json!(null);
+        assert_eq!(read(&row).window_closed_at_ms(), Some(140));
+        row["source"] = json!("cloud");
+        assert_eq!(read(&row).window_closed_at_ms(), None);
     }
 
     #[test]

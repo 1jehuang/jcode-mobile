@@ -1,7 +1,84 @@
 //! Shared policy for startup attach and parked cloud tabs.
 use jcode_sdk::SessionInfo;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Tab numbers are process-local. Never treat a computer transcript ID as
+/// permission to attach to a Cloud workspace with the same ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tab {
+    Computer(String),
+    Cloud(String),
+}
+
+impl Tab {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Computer(id) | Self::Cloud(id) => id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabHistory {
+    pub selected: Option<Tab>,
+    pub selected_at_ms: u64,
+    /// Older reporters only identify the currently focused session.
+    pub last_laptop: Option<String>,
+    dismissed: BTreeMap<String, u64>,
+}
+
+impl TabHistory {
+    pub fn select(&mut self, tab: Tab, at: u64) {
+        self.dismissed.remove(tab.id());
+        self.selected = Some(tab);
+        self.selected_at_ms = at;
+    }
+
+    pub fn dismiss(&mut self, id: String, now: u64) {
+        if self.selected.as_ref().is_some_and(|tab| tab.id() == id) {
+            self.selected = None;
+        }
+        self.dismissed.insert(id, now);
+        // Bound the device-side record to one inventory's worth of closes.
+        if self.dismissed.len() > 500 {
+            let oldest = self
+                .dismissed
+                .iter()
+                .min_by_key(|(_, time)| **time)
+                .unwrap()
+                .0
+                .clone();
+            self.dismissed.remove(&oldest);
+        }
+    }
+
+    pub fn dismissed(&self, id: &str) -> bool {
+        self.dismissed.contains_key(id)
+    }
+
+    pub fn refocused(&mut self, id: &str, at: u64) -> bool {
+        if self.dismissed.get(id).is_some_and(|&closed| at > closed) {
+            self.dismissed.remove(id);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn cloud_target(&self, sessions: &[SessionInfo], now: u64) -> Option<String> {
+        let preferred = match &self.selected {
+            Some(Tab::Cloud(id)) => Some(id),
+            _ => None,
+        };
+        recent(sessions, now)
+            .into_iter()
+            .filter(|s| !self.dismissed(&s.session_id))
+            .min_by_key(|s| preferred != Some(&s.session_id))
+            .map(|s| s.session_id.clone())
+    }
+}
 
 /// A fresh cloud connection has an ID, directory and last-active timestamp
 /// before there is a saved conversation. Don't restore that placeholder on
@@ -56,6 +133,34 @@ pub fn recent(sessions: &[SessionInfo], now: u64) -> Vec<&SessionInfo> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prefer_the_last_mobile_cloud_tab_only_in_the_eligible_live_catalog() {
+        let rows: Vec<SessionInfo> = serde_json::from_value(json!([
+            {"session_id":"newest", "status":"idle", "updated_at_ms":99},
+            {"session_id":"chosen", "status":"idle", "updated_at_ms":88},
+            {"session_id":"archived", "status":"idle", "updated_at_ms":90, "archived":true}
+        ]))
+        .unwrap();
+        let mut tabs = TabHistory::default();
+        for tab in [
+            Tab::Computer("chosen".into()),
+            Tab::Cloud("gone".into()),
+            Tab::Cloud("archived".into()),
+        ] {
+            tabs.select(tab, 100);
+            assert_eq!(tabs.cloud_target(&rows, 100).as_deref(), Some("newest"));
+        }
+        tabs.select(Tab::Cloud("chosen".into()), 100);
+        assert_eq!(tabs.cloud_target(&rows, 100).as_deref(), Some("chosen"));
+        tabs.dismiss("chosen".into(), 101);
+        assert_eq!(tabs.cloud_target(&rows, 102).as_deref(), Some("newest"));
+        tabs.dismiss("newest".into(), 102);
+        assert_eq!(tabs.cloud_target(&rows, 103), None);
+        assert!(!tabs.refocused("chosen", 101));
+        assert!(tabs.refocused("chosen", 102));
+        assert!(!tabs.dismissed("chosen"));
+    }
 
     #[test]
     fn empty_attachments_are_not_restored_but_old_catalogs_still_work() {

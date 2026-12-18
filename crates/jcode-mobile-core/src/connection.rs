@@ -51,6 +51,8 @@ pub struct Config {
     pub workspace: Workspace,
     /// Only the implicit startup connection may pick an existing cloud conversation.
     pub restore_recent_on_startup: bool,
+    /// A hint only. The live, workspace-filtered catalog decides eligibility.
+    pub startup_tabs: crate::startup_sessions::TabHistory,
     /// Create an independent fork of this session on the first connection.
     /// Once created, reconnects attach to the fork rather than forking again.
     pub fork_from: Option<String>,
@@ -92,6 +94,7 @@ impl Config {
             directory_workspace: None,
             workspace: Workspace::Discover,
             restore_recent_on_startup: false,
+            startup_tabs: Default::default(),
             fork_from: None,
         }
     }
@@ -552,7 +555,7 @@ fn run(
                 }
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
-                target_session = crate::startup_sessions::recent(&sessions, now).first().map(|s| s.session_id.clone());
+                target_session = config.startup_tabs.cloud_target(&sessions, now);
                 startup_catalog = Some(sessions);
                 listed_this_link = true;
             }

@@ -1,6 +1,7 @@
 //! User preferences that outlive a session. Kept separate from the account
 //! (which lives in the Keychain on iOS) because none of it is secret.
 
+use crate::{Account, cloud_direct::account_id, startup_sessions::TabHistory};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -13,6 +14,9 @@ pub struct Prefs {
     /// Existing choices predate on-demand execution and point to the VM.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default_dir_execution: bool,
+    /// Off by default: a newer laptop focus can hand off to this phone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mobile_tab_only: bool,
 }
 
 impl Prefs {
@@ -63,6 +67,32 @@ impl PrefsStore {
     }
 
     pub fn save(&self, prefs: &Prefs) -> std::io::Result<()> {
+        self.save_json(prefs)
+    }
+
+    // Keep the account-scoped file separate from device-wide settings. A
+    // stale record must not restore a different login's IDs or dismissals.
+    fn tabs(&self) -> Self {
+        Self::new(self.path.with_file_name("tabs.json"))
+    }
+
+    pub fn load_tabs(&self, account: &Account) -> TabHistory {
+        std::fs::read(self.tabs().path).ok()
+            .and_then(|bytes| serde_json::from_slice::<(u64, TabHistory)>(&bytes).ok())
+            .filter(|(owner, _)| *owner == account_id(account))
+            .map(|(_, tabs)| tabs)
+            .unwrap_or_default()
+    }
+
+    pub fn save_tabs(&self, account: &Account, tabs: &TabHistory) -> std::io::Result<()> {
+        self.tabs().save_json(&(account_id(account), tabs))
+    }
+
+    pub fn clear_tabs(&self) {
+        self.tabs().clear();
+    }
+
+    fn save_json(&self, prefs: &impl Serialize) -> std::io::Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -89,6 +119,30 @@ mod tests {
     fn missing_file_is_default() {
         let (s, dir) = store();
         assert_eq!(s.load(), Prefs::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tab_history_survives_restart_but_not_account_changes_or_logout() {
+        use crate::startup_sessions::Tab;
+        let (s, dir) = store();
+        let account = Account { given_name: None, name: None, api_key: "test-private-key".into(), email: None, api_base: "https://a".into() };
+        let mut tabs = s.load_tabs(&account);
+        tabs.select(Tab::Computer("chosen".into()), 123);
+        tabs.last_laptop = Some("desktop".into());
+        tabs.dismiss("dismissed".into(), 120);
+        s.save_tabs(&account, &tabs).unwrap();
+        let reopened = PrefsStore::new(s.path.clone());
+        assert_eq!(reopened.load_tabs(&account), tabs);
+        assert!(!std::fs::read_to_string(s.tabs().path).unwrap().contains(&account.api_key));
+        for other in [Account { api_key: "other".into(), ..account.clone() },
+                      Account { api_base: "https://b".into(), ..account.clone() }] {
+            assert_eq!(reopened.load_tabs(&other), TabHistory::default());
+        }
+        s.clear_tabs();
+        assert_eq!(reopened.load_tabs(&account), TabHistory::default());
+        std::fs::write(s.tabs().path, "broken").unwrap();
+        assert_eq!(reopened.load_tabs(&account), TabHistory::default());
         let _ = std::fs::remove_dir_all(dir);
     }
 
