@@ -140,18 +140,45 @@ class TestFlightEligibilityTests(unittest.TestCase):
 
     def test_message_contains_release_identity_notes_and_link(self):
         item = release.load_release(BUILD, FakeASC())
+        self.assertEqual(release.format_message(item), (
+            f'## Jcode Mobile 0.9.0 (build {BUILD})\niOS TestFlight beta\n\n'
+            '**What changed**\n- Faster chat\n- Voice fixes\n\n'
+            f'[Join the TestFlight beta](<{PUBLIC_LINK}>)'))
+
+    def test_apple_bullets_and_plain_lines_use_one_marker(self):
+        item = release.load_release(BUILD, FakeASC())
+        item['notes'] = '• Faster chat\r\n•Voice fixes\r\n\r\n* New themes\nBetter reconnects'
+        self.assertIn('**What changed**\n- Faster chat\n- Voice fixes\n- New themes\n- Better reconnects\n',
+                      release.format_message(item))
+
+    def test_existing_bold_sections_are_not_rewrapped(self):
+        item = release.load_release(BUILD, FakeASC())
+        item['notes'] = '**What changed**\n- Faster chat\n\n**What to test**\nTry a voice call.'
         message = release.format_message(item)
-        for expected in ('0.9.0', BUILD, '- Faster chat', '- Voice fixes', PUBLIC_LINK):
-            self.assertIn(expected, message)
-        self.assertLessEqual(len(message), 2000)
+        self.assertIn(item['notes'], message)
+        self.assertEqual(message.count('**What changed**'), 1)
 
     def test_long_notes_preserve_identity_and_public_link(self):
         item = release.load_release(BUILD, FakeASC())
-        item['notes'] = 'A useful release note. ' * 1000
+        item['notes'] = 'Reconnecting ' * 1000
         message = release.format_message(item)
-        self.assertLessEqual(len(message), 2000)
-        for expected in ('0.9.0', BUILD, 'A useful release note.', PUBLIC_LINK):
-            self.assertIn(expected, message)
+        self.assertLessEqual(len(message.encode('utf-16-le')) // 2, 2000)
+        self.assertTrue(message.startswith(f'## Jcode Mobile 0.9.0 (build {BUILD})\niOS TestFlight beta\n'))
+        self.assertTrue(message.endswith(f'Reconnecting…\n\n[Join the TestFlight beta](<{PUBLIC_LINK}>)'))
+
+    def test_single_oversized_emoji_bullet_retains_text_and_link(self):
+        item = release.load_release(BUILD, FakeASC())
+        item['notes'] = '• ' + '📱' * 2000
+        message = release.format_message(item)
+        self.assertLessEqual(len(message.encode('utf-16-le')) // 2, 2000)
+        self.assertIn('**What changed**\n- 📱', message)
+        self.assertTrue(message.endswith(f'📱…\n\n[Join the TestFlight beta](<{PUBLIC_LINK}>)'))
+
+    def test_oversized_metadata_is_not_silently_truncated(self):
+        item = release.load_release(BUILD, FakeASC())
+        item['version'] = '📱' * 1000
+        with self.assertRaises(ValueError):
+            release.format_message(item)
 
 
 class TestFlightAnnouncementTests(unittest.TestCase):

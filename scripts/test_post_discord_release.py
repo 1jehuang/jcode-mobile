@@ -104,17 +104,43 @@ def fixture(**kwargs):
 
 class ReleaseTests(unittest.TestCase):
     def test_mobile_title_beta_and_notes(self):
-        text = release.format_message(fixture(prerelease=True))
-        self.assertIn('**Jcode Mobile v0.1.0** (beta)', text)
-        self.assertIn('- Faster chat', text)
+        item = fixture(prerelease=True)
+        self.assertEqual(release.format_message(item), (
+            '## Jcode Mobile v0.1.0\nGitHub release (beta)\n\n'
+            '**What changed**\n- Faster chat\n- Voice fixes\n\n'
+            f"[Download & release notes](<{item['html_url']}>)"))
+
+    def test_stable_release_preserves_sectioned_markdown(self):
+        item = fixture()
+        item['body'] = '### Chat\n* Faster replies\n  * On slow connections\n\n### Fixes\n- `Voice` reconnects'
+        self.assertEqual(release.format_message(item), (
+            f"## Jcode Mobile v0.1.0\nGitHub release\n\n{item['body']}\n\n"
+            f"[Download & release notes](<{item['html_url']}>)"))
+
+    def test_truncation_keeps_complete_lines_without_orphaned_headings(self):
+        item = fixture()
+        item['body'] = '## Chat\n- Faster replies\n\n## Voice\n- ' + 'more changes ' * 500
+        text = release.format_message(item)
+        self.assertIn('## Chat\n- Faster replies\n…\n\n[Download', text)
+
+    def test_exact_utf16_limit_keeps_all_notes(self):
+        item = fixture()
+        item['body'] = '🚀' * 900
+        remaining = 2000 - len(release.format_message(item).encode('utf-16-le')) // 2
+        item['body'] += 'x' * remaining
+        text = release.format_message(item)
+        self.assertEqual(len(text.encode('utf-16-le')) // 2, 2000)
+        self.assertIn(item['body'], text)
 
     def test_truncation_keeps_link_and_hides_markers(self):
         item = fixture()
-        item['body'] = '<!-- private marker -->' + 'x' * 10000
+        item['tag_name'] = 'v0.1.0🚀'
+        item['body'] = '<!-- private\nmarker -->' + '🚀' * 10000
         text = release.format_message(item)
-        self.assertLessEqual(len(text), 2000)
-        self.assertNotIn('private marker', text)
-        self.assertTrue(text.endswith('<' + item['html_url'] + '>'))
+        self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 2000)
+        self.assertTrue(text.startswith('## Jcode Mobile v0.1.0🚀\n'))
+        self.assertNotIn('private', text)
+        self.assertTrue(text.endswith(f"🚀…\n\n[Download & release notes](<{item['html_url']}>)"))
 
     def test_empty_notes_rejected(self):
         item = fixture()
@@ -126,8 +152,9 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release, 'github_request')
     def test_dry_run_never_posts(self, github, post):
         github.return_value = fixture()
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
             release.announce('owner/repo', 'v0.1.0', 'token')
+        self.assertEqual(out.getvalue(), release.format_message(github.return_value) + '\n')
         post.assert_not_called()
         self.assertEqual(github.call_count, 1)
 
@@ -176,15 +203,23 @@ class ReleaseTests(unittest.TestCase):
         post.assert_called_once()
 
     @patch.object(release.urllib.request, 'urlopen')
-    def test_no_mentions_and_wait_for_acknowledgement(self, urlopen):
+    @patch.object(release, 'github_request')
+    def test_one_message_no_mentions_and_wait_for_acknowledgement(self, github, urlopen):
+        item = fixture()
+        item['body'] = '@everyone\n' + '- More changes 🚀\n' * 500
+        github.side_effect = [item, item, {}]
         response = MagicMock()
         response.read.return_value = b'{"id": "123"}'
         urlopen.return_value.__enter__.return_value = response
-        release.post_to_discord('https://discord.com/api/webhooks/1/token?wait=false', '@everyone')
+        release.announce('owner/repo', 'v0.1.0', 'token',
+                         'https://discord.com/api/webhooks/1/token?wait=false', execute=True)
+        urlopen.assert_called_once()
         request = urlopen.call_args.args[0]
         self.assertIn('wait=true', request.full_url)
         self.assertNotIn('wait=false', request.full_url)
-        self.assertEqual(json.loads(request.data)['allowed_mentions'], {'parse': []})
+        self.assertEqual(json.loads(request.data), {
+            'content': release.format_message(item), 'allowed_mentions': {'parse': []}})
+        self.assertIn('Discord message: 123', github.call_args.args[3]['body'])
 
     @patch.object(release.urllib.request, 'urlopen')
     def test_invalid_webhook_rejected_before_network(self, urlopen):

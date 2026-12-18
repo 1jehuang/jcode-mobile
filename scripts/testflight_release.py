@@ -10,7 +10,7 @@ import sys
 import tempfile
 from urllib.parse import urlencode, urlsplit
 
-from post_discord_release import load_webhook, post_to_discord
+from post_discord_release import format_announcement, load_webhook, post_to_discord
 
 APP = '6830033634'
 
@@ -129,15 +129,10 @@ def load_release(build_number, call, *, queued_id=None):
 
 
 def format_message(release):
-    title = f"**Jcode Mobile {release['version']} (build {release['build_number']})**\niOS TestFlight beta\n"
-    suffix = f"\n\nTestFlight: <{release['public_link']}>"
-    budget = 2000 - len(title) - len(suffix)
-    if budget < 1:
-        raise ValueError('Build metadata is too long for Discord')
-    notes = release['notes']
-    if len(notes) > budget:
-        notes = notes[:budget - 1] + '…'
-    return title + notes + suffix
+    return format_announcement(
+        version=f"{release['version']} (build {release['build_number']})",
+        channel='iOS TestFlight beta', notes=release['notes'],
+        label='Join the TestFlight beta', link=release['public_link'])
 
 
 def announce(build_number, call, webhook=None, execute=False, state_dir=None, *, queued_id=None):

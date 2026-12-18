@@ -12,6 +12,7 @@ import urllib.request
 
 MARKER = 'jcode-mobile-discord-announced'
 LIMIT = 2000
+SECTION = re.compile(r'^(?:#{1,6}[ \t]+.+|\*\*.+\*\*:?)[ \t]*$', re.MULTILINE)
 
 
 def load_webhook():
@@ -45,21 +46,52 @@ def marker(tag):
     return f'<!-- {MARKER}:{tag} -->'
 
 
-def format_message(release):
-    tag = release['tag_name']
-    notes = re.sub(r'<!--.*?-->', '', release.get('body') or '', flags=re.DOTALL).strip()
+def _fit_notes(notes, budget):
+    encoded = notes.encode('utf-16-le')
+    if len(encoded) <= budget * 2:
+        return notes
+    # Reserve the ellipsis and drop a trailing half of a surrogate pair.
+    excerpt = encoded[:(budget - 1) * 2].decode('utf-16-le', errors='ignore')
+    complete, _, last = excerpt.rpartition('\n')
+    complete = complete.rstrip()
+    while complete and SECTION.fullmatch(complete.rpartition('\n')[2]):
+        complete = complete.rpartition('\n')[0].rstrip()
+    if complete:
+        return complete + '\n…'
+    # A single oversized line: prefer a whole word, but keep more than a list marker.
+    words = last.rpartition(' ')[0]
+    if words and words not in ('-', '*', '+') and not notes[len(excerpt)].isspace():
+        excerpt = excerpt[:-len(last)] + words
+    return excerpt.rstrip() + '…'
+
+
+def format_announcement(*, version, channel, notes, label, link):
+    """Fit one Mobile announcement, always preserving the heading and destination."""
+    notes = re.sub(r'<!--.*?-->', '', notes, flags=re.DOTALL).strip().replace('\r\n', '\n')
     if not notes:
         raise ValueError('Release must contain release notes before announcing')
-    title = f"**Jcode Mobile {tag[:120]}**" + (' (beta)' if release.get('prerelease') else '')
-    # Always retain the full notes link, even when the body must be shortened.
+    prefix = f'## Jcode Mobile {version}\n{channel}\n\n'
+    if not SECTION.search(notes):
+        prefix += '**What changed**\n'
+        if not re.search(r'^(?:\d+[.)]\s|>|```)', notes, re.MULTILINE):
+            lines = (line.strip() for line in notes.splitlines())
+            notes = '\n'.join('- ' + re.sub(r'^(?:[-*+]\s+|•\s*)', '', line)
+                              for line in lines if line)
+    suffix = f'\n\n[{label}](<{link}>)'
+    budget = LIMIT - len((prefix + suffix).encode('utf-16-le')) // 2
+    if budget < 1:
+        raise ValueError('Build metadata is too long for Discord')
+    return prefix + _fit_notes(notes, budget) + suffix
+
+
+def format_message(release):
     link = release['html_url']
     if len(link) > 500:
         raise ValueError('Release URL is too long')
-    suffix = f'\n\nFull release notes: <{link}>'
-    budget = LIMIT - len(title) - 1 - len(suffix)
-    if len(notes) > budget:
-        notes = notes[:budget - 1] + '…'
-    return title + '\n' + notes + suffix
+    return format_announcement(
+        version=release['tag_name'][:120],
+        channel='GitHub release' + (' (beta)' if release.get('prerelease') else ''),
+        notes=release.get('body') or '', label='Download & release notes', link=link)
 
 
 def github_request(repository, path, token, payload=None):
