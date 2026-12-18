@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797595289, development version labels, December 18, 2026 (UTC)
+
+- **Internal only.** At 12:14:30 UTC Apple confirmed `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING` for build `0d313ae7-3397-4172-8aa5-8521505320cf`. One internal group and zero external groups. No external review or App Store submission.
+- A blank chat shows `v0.1.0-dev.20261218-1200`, commit `54d6f0bf` and the installed build number. The UTC dev tag is independent of Apple's `1.0` marketing version. Crash and diagnostic metadata retain the source version separately from the build number.
+- Signed Mobile `54d6f0bfe7e5fc3cee06efaf02f1aa57c2f27d46` applies `5e9595f` to the previous internal release `585ab0b` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. IPA SHA-256 `73a5408919af7d50202dbd7830808924dd063f999b0c71266563d1f7af3d31d4`. Verified all four signatures, resource seals, three distribution profiles, matching versions and the embedded dev tag.
+- Signed source: 921 tests passed, zero failed, 20 ignored. All 17 focused tests passed on both main and the internal source. Linux previews checked the label with and without bundle metadata at 320 and 390 points, including 1.6× text. No physical iPhone test.
+
 ## Build 1797529236, pinned prompts, plans and Git, December 17, 2026 (UTC)
 
 - **Internal only.** At 18:33:37 UTC Apple reported upload `COMPLETE`, processing `VALID`, unexpired and `IN_BETA_TESTING` for build `44e50975-0984-4440-a110-be6d4013fad6`. One internal group, zero external groups. No external review or App Store submission.
