@@ -133,9 +133,9 @@ class PublicBetaTests(unittest.TestCase):
             self.assertEqual(release.main(), 0)
             self.assertEqual(release.main(), 0)
         self.assertTrue(all(method == 'GET' for method, _, _ in self.requests))
-        post.assert_called_once_with('private-webhook', '**Jcode Mobile 1.0 (build 123)**\n'
-                                     'iOS TestFlight beta\nBuild fixes\n\n'
-                                     'TestFlight: <https://testflight.apple.com/join/abc>')
+        post.assert_called_once_with('private-webhook', '## Jcode Mobile 1.0 (build 123)\n'
+                                     'iOS TestFlight beta\n\n**What changed**\n- Build fixes\n\n'
+                                     '[Join the TestFlight beta](<https://testflight.apple.com/join/abc>)')
         self.assertFalse((self.state / 'build-id.pending').exists())
 
     @patch('testflight_release.announce', side_effect=ValueError('Not available yet'))
