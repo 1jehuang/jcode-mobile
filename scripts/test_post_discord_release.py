@@ -9,6 +9,8 @@ from unittest.mock import patch, MagicMock
 
 import post_discord_release as release
 
+WEBHOOK = 'https://discord.com/api/webhooks/1/token?wait=false'
+
 
 class WebhookConfigTests(unittest.TestCase):
     def setUp(self):
@@ -161,12 +163,12 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release, 'post_to_discord')
     @patch.object(release, 'github_request')
     def test_draft_and_unpublished_rejected(self, github, post):
-        for field, value in [('draft', True), ('published_at', None)]:
+        for field, value in [('draft', True), ('published_at', None), ('tag_name', 'v0.1.1')]:
             item = fixture()
             item[field] = value
             github.return_value = item
             with self.assertRaises(ValueError):
-                release.announce('owner/repo', 'v0.1.0', 'token', 'webhook', True)
+                release.announce('owner/repo', 'v0.1.0', 'token', WEBHOOK, True)
         post.assert_not_called()
 
     @patch.object(release, 'post_to_discord')
@@ -182,11 +184,13 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release, 'github_request')
     def test_marks_success_preserving_new_edits(self, github, post):
         latest = fixture()
-        latest['body'] += '\nNew edit'
-        github.side_effect = [fixture(), latest, {}]
-        release.announce('owner/repo', 'v0.1.0', 'token', 'webhook', True)
+        latest['body'] += '\n' + release.pending_marker('v0.1.0') + '\nNew edit'
+        github.side_effect = [fixture(), {}, latest, {}]
+        release.announce('owner/repo', 'v0.1.0', 'token', WEBHOOK, True)
         post.assert_called_once()
+        self.assertIn(release.pending_marker('v0.1.0'), github.call_args_list[1].args[3]['body'])
         body = github.call_args.args[3]['body']
+        self.assertNotIn(release.pending_marker('v0.1.0'), body)
         self.assertIn('New edit', body)
         self.assertIn(release.marker('v0.1.0'), body)
         self.assertIn('Discord message: 123', body)
@@ -194,25 +198,50 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release, 'post_to_discord', return_value='123')
     @patch.object(release, 'github_request')
     def test_marker_failure_warns_without_retry(self, github, post):
-        github.side_effect = [fixture(), OSError('private webhook token')]
+        github.side_effect = [fixture(), {}, OSError('private webhook token')]
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            release.announce('owner/repo', 'v0.1.0', 'token', 'webhook', True)
+            release.announce('owner/repo', 'v0.1.0', 'token', WEBHOOK, True)
         self.assertIn('123 posted', stderr.getvalue())
         self.assertNotIn('private webhook token', stderr.getvalue())
         post.assert_called_once()
+
+    @patch.object(release, 'post_to_discord', side_effect=TimeoutError('lost response'))
+    @patch.object(release, 'github_request')
+    def test_uncertain_delivery_blocks_reruns_before_another_post(self, github, post):
+        item = fixture()
+        def github_api(repository, path, token, payload=None):
+            if payload:
+                item.update(payload)
+            return item.copy()
+        github.side_effect = github_api
+        with self.assertRaises(TimeoutError):
+            release.announce('owner/repo', 'v0.1.0', 'token', WEBHOOK, True)
+        self.assertIn(release.pending_marker('v0.1.0'), item['body'])
+        self.assertNotIn(release.marker('v0.1.0'), item['body'])
+        with self.assertRaisesRegex(ValueError, 'Uncertain Discord delivery'):
+            release.announce('owner/repo', 'v0.1.0', 'token', WEBHOOK, True)
+        post.assert_called_once()
+
+    @patch.object(release, 'post_to_discord')
+    @patch.object(release, 'github_request')
+    def test_failed_checkpoint_never_posts(self, github, post):
+        github.side_effect = [fixture(), OSError('release not writable')]
+        with self.assertRaises(OSError):
+            release.announce('owner/repo', 'v0.1.0', 'token', WEBHOOK, True)
+        post.assert_not_called()
 
     @patch.object(release.urllib.request, 'urlopen')
     @patch.object(release, 'github_request')
     def test_one_message_no_mentions_and_wait_for_acknowledgement(self, github, urlopen):
         item = fixture()
         item['body'] = '@everyone\n' + '- More changes 🚀\n' * 500
-        github.side_effect = [item, item, {}]
+        pending = dict(item, body=item['body'] + '\n' + release.pending_marker('v0.1.0'))
+        github.side_effect = [item, {}, pending, {}]
         response = MagicMock()
         response.read.return_value = b'{"id": "123"}'
         urlopen.return_value.__enter__.return_value = response
-        release.announce('owner/repo', 'v0.1.0', 'token',
-                         'https://discord.com/api/webhooks/1/token?wait=false', execute=True)
+        release.announce('owner/repo', 'v0.1.0', 'token', WEBHOOK, execute=True)
         urlopen.assert_called_once()
         request = urlopen.call_args.args[0]
         self.assertIn('wait=true', request.full_url)

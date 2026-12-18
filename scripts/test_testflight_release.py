@@ -192,7 +192,7 @@ class TestFlightAnnouncementTests(unittest.TestCase):
 
     def retry_without_posting(self, directory, post):
         try:
-            release.announce(BUILD, FakeASC(), webhook='webhook', execute=True, state_dir=directory)
+            release.announce(BUILD, FakeASC(), webhook=WEBHOOK, execute=True, state_dir=directory)
         except (ValueError, RuntimeError):
             pass
         self.assertEqual(post.call_count, 1)
@@ -209,8 +209,9 @@ class TestFlightAnnouncementTests(unittest.TestCase):
     @patch.object(release, 'post_to_discord')
     def test_execute_requires_webhook_before_writing_receipt(self, post):
         with tempfile.TemporaryDirectory() as root:
-            with self.assertRaises(ValueError):
-                release.announce(BUILD, FakeASC(), execute=True, state_dir=root)
+            for webhook in (None, 'invalid'):
+                with self.assertRaises(ValueError):
+                    release.announce(BUILD, FakeASC(), webhook=webhook, execute=True, state_dir=root)
             self.assertEqual(list(Path(root).iterdir()), [])
             post.assert_not_called()
 
@@ -220,7 +221,7 @@ class TestFlightAnnouncementTests(unittest.TestCase):
         asc.responses[BUILDS][1]['data'][0]['attributes']['expired'] = True
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaises(ValueError):
-                release.announce(BUILD, asc, webhook='webhook', execute=True, state_dir=root)
+                release.announce(BUILD, asc, webhook=WEBHOOK, execute=True, state_dir=root)
             self.assertEqual(list(Path(root).iterdir()), [])
             post.assert_not_called()
 
@@ -228,13 +229,13 @@ class TestFlightAnnouncementTests(unittest.TestCase):
     def test_pending_is_durable_before_send_and_success_is_not_reposted(self, post):
         with tempfile.TemporaryDirectory() as root:
             def send(webhook, content):
-                self.assertEqual(webhook, 'webhook')
+                self.assertEqual(webhook, WEBHOOK)
                 self.assertIn(PUBLIC_LINK, content)
                 self.assertIn('- Faster chat', content)
                 self.assertEqual(self.receipt_state(self.receipt(root)), 'posting_uncertain')
                 return 'discord-message-123'
             post.side_effect = send
-            release.announce(BUILD, FakeASC(), webhook='webhook', execute=True, state_dir=root)
+            release.announce(BUILD, FakeASC(), webhook=WEBHOOK, execute=True, state_dir=root)
             receipt = self.receipt(root)
             self.assertEqual(self.receipt_state(receipt), 'announced')
             self.assertEqual(receipt['message_id'], 'discord-message-123')
@@ -245,7 +246,7 @@ class TestFlightAnnouncementTests(unittest.TestCase):
     def test_uncertain_delivery_keeps_pending_receipt_and_prevents_retry(self, post):
         with tempfile.TemporaryDirectory() as root:
             try:
-                release.announce(BUILD, FakeASC(), webhook='webhook', execute=True, state_dir=root)
+                release.announce(BUILD, FakeASC(), webhook=WEBHOOK, execute=True, state_dir=root)
             except (OSError, ValueError, RuntimeError):
                 pass
             self.assertEqual(self.receipt_state(self.receipt(root)), 'posting_uncertain')
@@ -267,6 +268,57 @@ class TestFlightQueueTests(unittest.TestCase):
     def drain(self, *, webhook=WEBHOOK, status=0):
         result = release.drain_pending(self.asc, webhook, execute=True, state_dir=self.root)
         self.assertEqual(result, status, self.err.getvalue())
+
+    def test_queue_cli_follows_an_external_submission_without_apple_writes(self):
+        detail = self.asc.responses[DETAIL][1]['data']['attributes']
+        detail['externalBuildState'] = 'WAITING_FOR_BETA_REVIEW'
+        args = ['testflight_release.py', '--queue', BUILD, '--state-dir', str(self.root)]
+        with patch('asc.call', self.asc), patch.object(release, 'load_webhook', return_value=WEBHOOK):
+            with patch('sys.argv', args):
+                self.assertEqual(release.main(), 0)
+                self.assertIn('Preview only', self.out.getvalue())
+                self.assertIn('Faster chat', self.out.getvalue())
+                self.assertFalse(self.root.exists())
+            with patch('sys.argv', args + ['--execute']):
+                self.assertEqual(release.main(), 0)
+                self.assertTrue(self.receipt.with_suffix('.pending').is_file())
+                self.post.assert_not_called()
+                self.asc.responses[NOTES][1]['data'][1]['attributes']['whatsNew'] = 'Final notes'
+                detail['externalBuildState'] = 'IN_BETA_TESTING'
+                self.drain()
+                self.assertEqual(release.main(), 0)
+                self.drain()
+        self.assertTrue(all(method == 'GET' for method, _, _ in self.asc.calls))
+        self.post.assert_called_once()
+        self.assertIn('Final notes', self.post.call_args.args[1])
+        self.assertEqual(list(self.root.iterdir()), [self.receipt])
+
+    def test_adoption_requires_a_real_submission_notes_group_and_webhook(self):
+        for state in ('READY_FOR_BETA_SUBMISSION', 'EXPIRED', 'BETA_REJECTED', None):
+            asc = FakeASC()
+            asc.responses[DETAIL][1]['data']['attributes']['externalBuildState'] = state
+            with self.subTest(state=state), self.assertRaises(ValueError):
+                release.follow_public_beta(BUILD, asc, WEBHOOK, True, self.root)
+        for missing in (MEMBERS, NOTES, GROUPS):
+            asc = FakeASC()
+            asc.responses[missing][1]['data'] = []
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                release.follow_public_beta(BUILD, asc, WEBHOOK, True, self.root)
+        for webhook in (None, 'invalid'):
+            with self.assertRaises(ValueError):
+                release.follow_public_beta(BUILD, self.asc, webhook, True, self.root)
+        self.assertFalse(self.root.exists())
+        self.post.assert_not_called()
+
+    def test_explicit_handoff_never_rebinds_a_pending_job(self):
+        job = self.queue()
+        original = job.read_bytes()
+        self.assertEqual(self.queue(), job)
+        with self.assertRaisesRegex(ValueError, 'different build or webhook'):
+            release.follow_public_beta(BUILD, self.asc, WEBHOOK + '-other', True, self.root)
+        self.assertEqual(list(self.root.iterdir()), [job])
+        self.assertEqual(job.read_bytes(), original)
+        self.post.assert_not_called()
 
     def test_waits_for_review_and_group_then_posts_fresh_notes_once(self):
         job = self.queue()

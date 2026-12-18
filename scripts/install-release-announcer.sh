@@ -25,7 +25,9 @@ done
 
 # Check dependencies and the owner's existing config without sending anything.
 (cd "$dest" && /usr/bin/python3 -B -c 'import asc_public_beta, post_discord_release as d
-if not d.load_webhook(): raise SystemExit("Missing release webhook")')
+webhook = d.load_webhook()
+if not webhook: raise SystemExit("Missing release webhook")
+d.webhook_url(webhook)')
 ln -s "$revision" "$stage/current"
 mv -Tf "$stage/current" "$root/current"
 wrapper() {

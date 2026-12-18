@@ -46,6 +46,10 @@ def marker(tag):
     return f'<!-- {MARKER}:{tag} -->'
 
 
+def pending_marker(tag):
+    return f'<!-- jcode-mobile-discord-pending:{tag} -->'
+
+
 def _fit_notes(notes, budget):
     encoded = notes.encode('utf-16-le')
     if len(encoded) <= budget * 2:
@@ -105,15 +109,21 @@ def github_request(repository, path, token, payload=None):
         return json.load(response)
 
 
-def post_to_discord(webhook, content):
-    parts = urllib.parse.urlsplit(webhook)
-    if (parts.scheme != 'https' or parts.hostname not in ('discord.com', 'discordapp.com')
-            or not parts.path.startswith('/api/webhooks/')):
+def webhook_url(webhook):
+    try:
+        parts = urllib.parse.urlsplit(webhook)
+    except ValueError:
+        raise ValueError('Expected a Discord HTTPS webhook URL') from None
+    if (parts.scheme != 'https' or parts.netloc not in ('discord.com', 'discordapp.com')
+            or not re.fullmatch(r'/api/webhooks/[0-9]+/[^/\s]+', parts.path)):
         raise ValueError('Expected a Discord HTTPS webhook URL')
     query = [(key, value) for key, value in urllib.parse.parse_qsl(parts.query) if key != 'wait']
-    url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
-                                  urllib.parse.urlencode(query + [('wait', 'true')]), ''))
-    request = urllib.request.Request(url, data=json.dumps({
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                   urllib.parse.urlencode(query + [('wait', 'true')]), ''))
+
+
+def post_to_discord(webhook, content):
+    request = urllib.request.Request(webhook_url(webhook), data=json.dumps({
         'content': content, 'allowed_mentions': {'parse': []},
     }).encode(), headers={'Content-Type': 'application/json', 'User-Agent': 'jcode-mobile-release-bot'})
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -126,26 +136,37 @@ def post_to_discord(webhook, content):
 def announce(repository, tag, token, webhook=None, execute=False):
     path = 'tags/' + urllib.parse.quote(tag, safe='')
     release = github_request(repository, path, token)
-    if release.get('draft') or not release.get('published_at'):
-        raise ValueError('Only published releases can be announced')
-    if marker(tag) in (release.get('body') or ''):
+    if release.get('tag_name') != tag or release.get('draft') or not release.get('published_at'):
+        raise ValueError('Only the requested published release can be announced')
+    body = release.get('body') or ''
+    if marker(tag) in body:
         print(f'{tag} already announced, skipping')
         return
+    pending = pending_marker(tag)
+    if pending in body:
+        raise ValueError('Uncertain Discord delivery. Inspect the release and channel before retrying')
     content = format_message(release)
     if not execute:
         print(content)
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
+    webhook_url(webhook)
+    # The workflow serializes runs by tag. Persist intent before the only POST:
+    # a lost reply or failed final PATCH must not allow a second announcement.
+    github_request(repository, str(release['id']), token, {'body': body.rstrip() + f'\n\n{pending}\n'})
     message_id = post_to_discord(webhook, content)
     print(f'Posted Jcode Mobile {tag} as Discord message {message_id}')
     try:
         # Preserve edits made while posting. Include message ID for manual recovery.
         latest = github_request(repository, path, token)
         body = latest.get('body') or ''
+        if latest['id'] != release['id'] or pending not in body:
+            raise ValueError('Discord checkpoint changed during delivery')
+        receipt = f'<!-- Discord message: {message_id} -->'
         if marker(tag) not in body:
-            github_request(repository, str(release['id']), token,
-                           {'body': body.rstrip() + f'\n\n{marker(tag)}\n<!-- Discord message: {message_id} -->\n'})
+            receipt = f'{marker(tag)}\n{receipt}'
+        github_request(repository, str(release['id']), token, {'body': body.replace(pending, receipt)})
     except Exception:
         # Do not invite an automatic retry after the public side effect succeeded.
         print(f'::warning::Discord message {message_id} posted, but recording the release marker failed. '
