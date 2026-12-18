@@ -21,6 +21,8 @@ const FIXTURES: [&str; 5] = [
     include_str!("notification_demo/wake.apns"),
     include_str!("notification_demo/quiet.apns"),
 ];
+const WAKE: usize = 3;
+const LOCAL_WAKE: usize = FIXTURES.len();
 
 #[derive(Clone)]
 struct Sample {
@@ -54,6 +56,28 @@ impl Sample {
             self.body.to_string(),
         );
     }
+
+    fn local_wake(&self) -> Self {
+        let mut session = SessionState::default();
+        self.seed(&mut session);
+        session.apply(ConnectionOutput::Event(ApiEvent::WakeRequested {
+            session_id: self.session.clone(),
+            reason: "task".into(),
+            notification: self.body.to_string(),
+        }));
+        let alert = session
+            .alerts
+            .pop()
+            .expect("offline wake produces a local alert");
+        Self {
+            session: alert.session_id.unwrap(),
+            title: jcode_core::notification::title(&alert.title, None).into(),
+            subtitle: "".into(),
+            body: alert.body.into(),
+            input: false,
+            quiet: false,
+        }
+    }
 }
 
 fn seed_chat(session: &mut SessionState, id: String, title: String, body: String) {
@@ -71,14 +95,34 @@ fn seed_chat(session: &mut SessionState, id: String, title: String, body: String
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Center,
+    Banner { slot: usize, expanded: bool },
     Actions(usize),
     Activity,
     Reply(usize),
     Chat,
 }
 
+// These are presentation scenarios, not additional APNs kinds. The same wake
+// can be posted locally when APNs is unavailable, but without an Update subtitle.
+#[derive(Clone, Copy)]
+enum Banner {
+    Remote(usize),
+    LocalWake,
+    VisibleSession,
+}
+
+const BANNERS: [(&str, Banner); 7] = [
+    ("Finished", Banner::Remote(0)),
+    ("Error", Banner::Remote(1)),
+    ("Needs input", Banner::Remote(2)),
+    ("Wake", Banner::Remote(WAKE)),
+    ("Quiet", Banner::Remote(4)),
+    ("Chat on screen", Banner::VisibleSession),
+    ("Local wake", Banner::LocalWake),
+];
+
 pub(super) struct State {
-    samples: [Sample; FIXTURES.len()],
+    samples: Vec<Sample>,
     page: Page,
     pub(super) reply: Entity<TextInput>,
     icon: Arc<gpui::Image>,
@@ -104,7 +148,7 @@ impl MobileApp {
             name: None,
             given_name: None,
         });
-        let samples = FIXTURES.map(Sample::from_fixture);
+        let mut samples = Vec::from(FIXTURES.map(Sample::from_fixture));
         let live = live::Live::new();
         self.synced.replace_sessions(live.computers());
         for (index, sample) in samples.iter().enumerate() {
@@ -119,6 +163,8 @@ impl MobileApp {
             }
             sample.seed(&mut self.session);
         }
+        // Same conversation, alternative transport. Don't seed another tab.
+        samples.push(samples[WAKE].local_wake());
         let reply = cx.new(|cx| {
             let mut field = TextInput::new("Message jcode", cx);
             field.config.input_action = gpui::TextInputAction::Send;
@@ -212,7 +258,11 @@ impl MobileApp {
         let sample = demo.samples[index].clone();
         let session_id = sample.session.clone();
         let responding = reply.is_some();
-        let continued = demo.page == Page::Actions(index) && responding;
+        let continued = !matches!(demo.page, Page::Reply(_)) && responding;
+        let expected_draft = reply
+            .as_ref()
+            .filter(|_| demo.live.is_computer(&session_id))
+            .cloned();
         let event = match reply {
             Some(text) => PushEvent::Reply { session_id, text },
             None => PushEvent::Open { session_id },
@@ -235,10 +285,14 @@ impl MobileApp {
             }
         }
         let local = self.is_local_chat();
+        let kept_draft = expected_draft.is_some_and(|text| self.composer.read(cx).text() != text);
         if let Some(demo) = &mut self.notification_demo {
-            demo.dismissed[index] = true;
+            if let Some(dismissed) = demo.dismissed.get_mut(index) {
+                *dismissed = true;
+            }
             demo.result = match (responding, local, continued) {
                 (false, _, _) => None,
+                (true, true, _) if kept_draft => Some("Laptop · Kept existing draft"),
                 (true, true, _) => Some("Laptop · Draft only"),
                 (true, false, true) => Some("Cloud · “Continue” simulated"),
                 (true, false, false) => Some("Cloud · Reply simulated"),
@@ -258,7 +312,16 @@ enum Hold {
 impl Hold {
     fn expand(self, app: &mut MobileApp, cx: &mut Context<MobileApp>) {
         match self {
-            Self::Alert(i) => app.notification_page(Page::Actions(i), cx),
+            Self::Alert(i) => {
+                let page = match app.notification_demo.as_ref().map(|d| d.page) {
+                    Some(Page::Banner { slot, .. }) => Page::Banner {
+                        slot,
+                        expanded: true,
+                    },
+                    _ => Page::Actions(i),
+                };
+                app.notification_page(page, cx);
+            }
             Self::Island => {
                 if let Some(demo) = &mut app.notification_demo {
                     demo.live.surface = live::Surface::Expanded;
@@ -344,7 +407,19 @@ impl State {
         cx: &mut Context<MobileApp>,
     ) -> gpui::Stateful<gpui::Div> {
         let sample = &self.samples[i];
-        let collapsed = self.page == Page::Center;
+        let collapsed = matches!(
+            self.page,
+            Page::Center
+                | Page::Banner {
+                    expanded: false,
+                    ..
+                }
+        );
+        let age = if matches!(self.page, Page::Banner { .. }) || i == LOCAL_WAKE {
+            "now"
+        } else {
+            ["now", "1m ago", "3m ago", "7m ago", "9m ago"][i]
+        };
         let rule = gpui::rgba(if light { 0xffffff99 } else { 0xffffff36 });
         let text = div()
             .pl(px(50.))
@@ -376,16 +451,18 @@ impl State {
                             .top_0()
                             .text_size(px(12.))
                             .opacity(0.7)
-                            .child(["now", "1m ago", "3m ago", "7m ago", "9m ago"][i]),
+                            .child(age),
                     ),
             )
-            .child(
-                div()
-                    .w_full()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(collapsed, |d| d.truncate())
-                    .child(sample.subtitle.clone()),
-            )
+            .when(!sample.subtitle.is_empty(), |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .when(collapsed, |d| d.truncate())
+                        .child(sample.subtitle.clone()),
+                )
+            })
             .child(
                 div()
                     .w_full()
@@ -430,6 +507,9 @@ impl State {
 
     fn actions(&self, i: usize, light: bool, cx: &mut Context<MobileApp>) -> gpui::Div {
         let input = self.samples[i].input;
+        // UNNotificationCategory.actions: a banner displays the first two
+        // registered actions. The notification body is still an Open target.
+        let show_open = input || !matches!(self.page, Page::Banner { .. });
         let action = |name: &'static str| {
             div()
                 .id((name, i))
@@ -441,7 +521,9 @@ impl State {
                 .items_center()
                 .justify_center()
                 .text_size(fs(17.).min(px(23.)))
-                .when(name != "Open", |d| d.border_b_1())
+                .when(name != "Open" && (show_open || name != "Continue"), |d| {
+                    d.border_b_1()
+                })
                 .border_color(gpui::rgba(0x88888855))
                 .active(|d| d.bg(gpui::rgba(0x88888844)))
                 .child(name)
@@ -467,11 +549,110 @@ impl State {
                     })),
                 )
             })
-            .child(
-                action("Open").on_click(
+            .when(show_open, |d| {
+                d.child(action("Open").on_click(
                     cx.listener(move |app, _, _, cx| app.notification_action(i, None, cx)),
-                ),
-            )
+                ))
+            })
+    }
+
+    fn banner(
+        &self,
+        slot: usize,
+        expanded: bool,
+        light: bool,
+        cx: &mut Context<MobileApp>,
+    ) -> impl IntoElement {
+        let (title, example) = BANNERS[slot];
+        let (target, hint) = match example {
+            Banner::VisibleSession => (None, "No banner: this chat is already on screen."),
+            Banner::Remote(i) if self.samples[i].quiet => {
+                (None, "Quiet delivery: check Notification Center.")
+            }
+            Banner::LocalWake => (
+                Some(LOCAL_WAKE),
+                "Background fallback when APNs is unavailable.",
+            ),
+            Banner::Remote(i) if !expanded => (Some(i), "Tap to open · Hold for actions"),
+            Banner::Remote(i) if self.live.is_computer(&self.samples[i].session) => {
+                (Some(i), "Laptop replies stay in the draft field.")
+            }
+            Banner::Remote(i) if self.samples[i].input => {
+                (Some(i), "Answer inline or open the conversation.")
+            }
+            Banner::Remote(i) => (Some(i), "Continue sends “Continue” to the Cloud chat."),
+        };
+        let arrow = |id, label, step| {
+            control(id, label)
+                .w(px(48.))
+                .text_size(px(25.))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.notification_page(
+                        Page::Banner {
+                            slot: (slot + step) % BANNERS.len(),
+                            expanded: false,
+                        },
+                        cx,
+                    )
+                }))
+        };
+        let controls =
+            div()
+                .flex_none()
+                .p(px(12.))
+                .rounded(px(26.))
+                .bg(gpui::rgba(0x080e1ddb))
+                .text_color(gpui::white())
+                .text_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(6.))
+                        .child(div().text_size(px(13.)).child("Offline · Alert banners"))
+                        .child(
+                            control("banner-back", "Notifications")
+                                .text_color(rgb(0x93caff))
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.notification_page(Page::Center, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(arrow("banner-prev", "‹", BANNERS.len() - 1))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                            "{title}   ·   {} of {}",
+                            slot + 1,
+                            BANNERS.len()
+                        )))
+                        .child(arrow("banner-next", "›", 1usize)),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(0xc6ccda))
+                        .child(hint),
+                );
+        div()
+            .id("banner-stage")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .when_some(target, |d, i| {
+                d.child(self.card(i, light, cx))
+                    .when(expanded, |d| d.child(self.actions(i, light, cx)))
+            })
+            .child(div().flex_1())
+            .child(controls)
     }
 
     fn toolbar(&self, t: &Theme, cx: &mut Context<MobileApp>) -> gpui::Div {
@@ -560,7 +741,7 @@ impl State {
                     }),
             )
             .children(
-                (0..self.samples.len())
+                (0..self.dismissed.len())
                     .filter(|i| !self.dismissed[*i])
                     .map(|i| self.card(i, light, cx)),
             )
@@ -645,7 +826,10 @@ impl State {
                             .object_fit(gpui::ObjectFit::Cover),
                     )
                     .when(
-                        matches!(self.page, Page::Reply(_) | Page::Actions(_)),
+                        matches!(
+                            self.page,
+                            Page::Reply(_) | Page::Actions(_) | Page::Banner { expanded: true, .. }
+                        ),
                         |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0x0105168c))),
                     ),
             );
@@ -661,6 +845,11 @@ impl State {
         });
         if activity {
             return surface.child(self.live.render(safe, cx)).into_any_element();
+        }
+        if let Page::Banner { slot, expanded } = self.page {
+            return surface
+                .child(self.banner(slot, expanded, light, cx))
+                .into_any_element();
         }
         let surface = surface.child(self.toolbar(t, cx));
         match self.page {
@@ -682,13 +871,33 @@ impl State {
                                 .child("Tap to open · Hold for actions"),
                         )
                         .child(
-                            control("alerts-live", "Live Activity & Dynamic Island")
-                                .px(px(18.))
-                                .bg(gpui::rgba(0x10172baa))
-                                .rounded_full()
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    app.notification_page(Page::Activity, cx)
-                                })),
+                            div().flex().gap(px(6.)).children(
+                                [
+                                    (
+                                        "alerts-banners",
+                                        "Banners",
+                                        Page::Banner {
+                                            slot: 0,
+                                            expanded: false,
+                                        },
+                                    ),
+                                    (
+                                        "alerts-live",
+                                        "Live Activity & Dynamic Island",
+                                        Page::Activity,
+                                    ),
+                                ]
+                                .map(|(id, title, target)| {
+                                    control(id, title)
+                                        .px(px(10.))
+                                        .text_size(px(13.))
+                                        .bg(gpui::rgba(0x10172baa))
+                                        .rounded_full()
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.notification_page(target, cx)
+                                        }))
+                                }),
+                            ),
                         ),
                 )
                 .into_any_element(),

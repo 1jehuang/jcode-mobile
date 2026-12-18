@@ -299,6 +299,65 @@ fn notification_center_scrolls_and_preserves_reply_on_rotation(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn notification_banners_limit_actions_and_model_suppression(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    tap(cx, "alerts-banners");
+    draw(cx);
+    assert!(cx.debug_bounds("alert-Reply-0").is_none());
+    assert!(cx.debug_bounds("alert-0").unwrap().top() < px(75.));
+    hold(cx, "alert-0");
+    assert!(cx.debug_bounds("alert-Reply-0").is_some());
+    assert!(cx.debug_bounds("alert-Continue-0").is_some());
+    assert!(cx.debug_bounds("alert-Open-0").is_none());
+    tap(cx, "alert-0");
+    view.read_with(cx, |app, _| check_chat(app, "session_preview_login", None));
+    tap(cx, "alerts-toggle");
+    tap(cx, "alerts-banners");
+    tap(cx, "banner-next");
+    hold(cx, "alert-1");
+    assert!(cx.debug_bounds("alert-Open-1").is_none());
+    tap(cx, "banner-next");
+    hold(cx, "alert-2");
+    assert!(cx.debug_bounds("alert-Answer-2").is_some());
+    assert!(cx.debug_bounds("alert-Open-2").is_some());
+    assert!(cx.debug_bounds("alert-Continue-2").is_none());
+    tap(cx, "banner-next");
+    draw(cx);
+    let remote = cx.debug_bounds("alert-3").unwrap();
+    for _ in 0..2 {
+        tap(cx, "banner-next");
+        draw(cx);
+        for selector in [
+            "alert-0", "alert-1", "alert-2", "alert-3", "alert-4", "alert-5",
+        ] {
+            assert!(cx.debug_bounds(selector).is_none(), "unexpected {selector}");
+        }
+    }
+    tap(cx, "banner-next");
+    draw(cx);
+    assert!(cx.debug_bounds("alert-5").unwrap().size.height < remote.size.height);
+    view.read_with(cx, |app, _| {
+        let samples = &app.notification_demo.as_ref().unwrap().samples;
+        assert_eq!(samples[LOCAL_WAKE].session, samples[WAKE].session);
+        assert_eq!(samples[LOCAL_WAKE].body, samples[WAKE].body);
+        assert!(samples[LOCAL_WAKE].subtitle.is_empty());
+    });
+    tap(cx, "banner-back");
+    tap(cx, "alerts-banners");
+    tap(cx, "banner-prev");
+    hold(cx, "alert-5");
+    tap(cx, "alert-Continue-5");
+    draw(cx);
+    assert!(cx.debug_bounds("alert-3").is_some());
+    assert!(cx.debug_bounds("alert-5").is_none());
+    tap(cx, "alerts-toggle");
+    view.read_with(cx, |app, _| {
+        check_chat(app, "session_preview_checks", Some("Continue"))
+    });
+}
+
+#[gpui::test]
 fn notification_laptop_action_leaves_a_draft_and_never_overwrites_it(cx: &mut TestAppContext) {
     let _settings = crate::system::settings_fixture(1., true, false);
     let (view, cx) = mount(cx);
@@ -317,6 +376,12 @@ fn notification_laptop_action_leaves_a_draft_and_never_overwrites_it(cx: &mut Te
     draw(cx);
     cx.simulate_input("This must not replace my earlier draft");
     tap(cx, "alert-send");
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.notification_demo.as_ref().unwrap().result,
+            Some("Laptop · Kept existing draft")
+        );
+    });
     tap(cx, "alerts-toggle");
     view.read_with(cx, |app, cx| {
         check_chat(app, "session_preview_build", None);

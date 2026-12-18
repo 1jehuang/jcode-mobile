@@ -658,6 +658,17 @@
       ], "note": "Expand one card and select each action, including the input category without Continue. No claim about system placement." }]
     },
     {
+      "owner": "src/app/notification_demo.rs::impl:State::banner",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":2},
+      "controls": {"id:literal:banner-stage":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_banners_limit_actions_and_model_suppression"
+      ], "note": "Navigate all alert banners, expand to two actions, open by tapping, check passive and foreground omissions and route a local wake response. No system delivery or timing." }]
+    },
+    {
       "owner": "src/app/notification_demo.rs::impl:State::card",
       "renderer": true,
       "handler": false,
