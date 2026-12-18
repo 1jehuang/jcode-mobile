@@ -6,14 +6,18 @@ ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 # otherwise reject hosted builds and silently leave us on the fallback UI.
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
-notifications=0
+is_offline_demo() {
+  [[ "$1" == --notifications || "$1" == --activities ]]
+}
+
+offline_demo=''
 stale_stamp=''
-if [[ "${1:-}" == --notifications ]]; then
+if is_offline_demo "${1:-}"; then
+  offline_demo="$1"
   shift
-  notifications=1
-  # Never let a no-build override bypass the freshness check for this demo.
+  # Never let a no-build override bypass the freshness check for either demo.
   if (( $# > 1 )) || [[ $# == 1 && "$1" != --dry-run && "$1" != --rebuild ]]; then
-    printf 'Usage: %s --notifications [--dry-run | --rebuild]\n' "$0" >&2
+    printf 'Usage: %s %s [--dry-run | --rebuild]\n' "$0" "$offline_demo" >&2
     exit 2
   fi
   # Suppress other demos, account shortcuts and injected content, not styling.
@@ -21,15 +25,23 @@ if [[ "${1:-}" == --notifications ]]; then
     JCODE_MOBILE_DRAFT JCODE_MOBILE_SEARCH JCODE_MOBILE_DRAWER JCODE_MOBILE_MAP JCODE_MOBILE_TABS
     JCODE_MOBILE_ERROR JCODE_MOBILE_KEYBOARD JCODE_MOBILE_ATTACH JCODE_MOBILE_INLINE_CAMERA
     JCODE_MOBILE_APPLE_TOKEN JCODE_MOBILE_APPLE_NONCE JCODE_MOBILE_PERF JCODE_MOBILE_PERF_LOG)
+  demo_env=(JCODE_MOBILE_DEMO=notifications)
+  if [[ "$offline_demo" == --activities ]]; then
+    demo_env+=(JCODE_MOBILE_ACTIVITY_PREVIEW=1)
+  elif [[ -v JCODE_MOBILE_ACTIVITY_PREVIEW ]]; then
+    # Keep the normal notification dry-run unchanged unless there's a flag to clear.
+    hooks+=(JCODE_MOBILE_ACTIVITY_PREVIEW)
+  fi
   unset "${hooks[@]}"
-  export JCODE_MOBILE_DEMO=notifications
+  export "${demo_env[@]}"
   if [[ "${1:-}" == --dry-run ]]; then
-    printf 'unset %s\nexport JCODE_MOBILE_DEMO=%s\n' "${hooks[*]}" "$JCODE_MOBILE_DEMO"
+    printf 'unset %s\n' "${hooks[*]}"
+    printf 'export %s\n' "${demo_env[@]}"
   fi
 fi
 for option in "$@"; do
-  if [[ "$option" == --notifications ]]; then
-    printf '%s\n' 'mobile-simulator: --notifications must be the first option.' >&2
+  if is_offline_demo "$option"; then
+    printf 'mobile-simulator: %s must be the first option.\n' "$option" >&2
     exit 2
   fi
 done
@@ -38,9 +50,11 @@ case "${1:-}" in
   --help|-h)
     printf '%s\n' 'Usage: scripts/mobile-simulator.sh [--install | --dry-run | --rebuild | preview options...]' \
       '       scripts/mobile-simulator.sh --notifications [--dry-run | --rebuild]' \
+      '       scripts/mobile-simulator.sh --activities [--dry-run | --rebuild]' \
       'Launches the desktop phone preview using touch-preview.sh.' \
       '--install adds an app-menu entry, Desktop shortcut and jcode-mobile-simulator command.' \
       '--notifications opens the offline notification demo without stale build fallback.' \
+      '--activities opens the same offline demo with the activity preview enabled.' \
       'With no arguments, opens an existing release preview when available.' \
       '--rebuild builds current source before launching.' \
       'Other options, such as --release, are forwarded to touch-preview.sh.'
@@ -105,7 +119,7 @@ ENTRY
       if newer="$(find "$ROOT/src" "$ROOT/crates" "$ROOT/assets" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" \
             -newer "$binary" -type f -not -path '*/target/*' -print -quit 2>/dev/null)" && [[ -z "$newer" ]]; then
         set -- --no-build
-      elif (( ! notifications )); then
+      elif [[ -z "$offline_demo" ]]; then
         stale_stamp="$(stat -c %Y "$binary")"
       fi
     fi

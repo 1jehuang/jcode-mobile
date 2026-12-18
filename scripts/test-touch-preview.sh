@@ -15,7 +15,8 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-mkdir -p "$TMP/bin" "$TMP/runtime" "$TMP/target"
+mkdir -p "$TMP/bin" "$TMP/runtime" "$TMP/target" "$TMP/home"
+export HOME="$TMP/home" XDG_STATE_HOME="$TMP/state"
 export XDG_RUNTIME_DIR="$TMP/runtime" WAYLAND_DISPLAY=wayland-test
 export CARGO_TARGET_DIR="$TMP/target"
 unset GPUI_LOCAL GPUI_DIR TEST_DEMO_HOOKS
@@ -70,6 +71,11 @@ if [[ -n "${TEST_DEMO_HOOKS:-}" ]]; then
   for hook in $TEST_DEMO_HOOKS; do
     [[ ! -v "$hook" ]] || { printf 'Inherited preview hook: %s\n' "$hook" >&2; exit 94; }
   done
+  case "$TEST_DEMO_MODE" in
+    --notifications) [[ ! -v JCODE_MOBILE_ACTIVITY_PREVIEW ]] || exit 95 ;;
+    --activities) [[ "${JCODE_MOBILE_ACTIVITY_PREVIEW:-}" == 1 ]] || exit 96 ;;
+    *) exit 97 ;;
+  esac
 fi
 SH
 cat > "$TMP/bin/notify-send" <<'SH'
@@ -140,9 +146,6 @@ bash "$LAUNCHER" --no-build -- 'existing preview' > "$TMP/output" 2>&1 || fail '
 printf 'PASS: no-build opens existing executable without compilation\n'
 
 reset_case
-export XDG_STATE_HOME="$TMP/state"
-export HOME="$TMP/home"
-mkdir -p "$HOME"
 bash "$ROOT/scripts/mobile-simulator.sh" --rebuild > "$TMP/output" 2>&1 || fail 'desktop rebuild failed'
 assert_build_args
 rm -f "$TEST_BUILD_LOG" "$TEST_APP_LOG"
@@ -153,58 +156,85 @@ printf 'PASS: desktop launches existing preview, while --rebuild compiles\n'
 
 # Mirror --install's symlink without running any desktop integration utilities.
 simulator="$HOME/.local/bin/jcode-mobile-simulator"
+simulator_log="$XDG_STATE_HOME/jcode-mobile/simulator.log"
 mkdir -p "$HOME/.local/bin"
 ln -s "$ROOT/scripts/mobile-simulator.sh" "$simulator"
-"$simulator" --help | grep -q -- '--notifications' || fail 'missing notification preview help'
-reset_case
+reject_demo_args() {
+  if "$simulator" "$@" > "$TMP/output" 2>&1; then
+    fail "accepted unsafe demo arguments: $*"
+  else
+    [[ $? == 2 ]] || fail "expected usage error for: $*"
+  fi
+}
 export TEST_DEMO_HOOKS='JCODE_VOICE_DEMO JCODE_MOBILE_OPEN_URL JCODE_MOBILE_SEND JCODE_MOBILE_USE_CLI_ACCOUNT
   JCODE_MOBILE_DRAFT JCODE_MOBILE_DRAWER JCODE_MOBILE_MAP JCODE_MOBILE_SEARCH JCODE_MOBILE_TABS
   JCODE_MOBILE_KEYBOARD JCODE_MOBILE_ERROR JCODE_MOBILE_ATTACH JCODE_MOBILE_INLINE_CAMERA
   JCODE_MOBILE_APPLE_TOKEN JCODE_MOBILE_APPLE_NONCE JCODE_MOBILE_PERF JCODE_MOBILE_PERF_LOG'
 for hook in $TEST_DEMO_HOOKS; do export "$hook=1"; done
+export JCODE_MOBILE_PERF_LOG="$TMP/perf.log"
 export JCODE_MOBILE_DEMO=git JCODE_MOBILE_SIZE=375x667 JCODE_MOBILE_APPEARANCE=light
-"$simulator" --notifications --dry-run > "$TMP/output" 2>&1 || fail 'notification dry-run failed'
-[[ ! -e "$TEST_EVENTS" && ! -e "$TEST_NOTIFY_LOG" ]] || fail 'notification dry-run built, launched or notified'
-grep -Fq 'JCODE_MOBILE_DEMO=notifications' "$TMP/output" || fail 'dry-run omitted the notification demo'
-grep -Fq 'justrust build' "$TMP/output" || fail 'notification dry-run omitted the build command'
-if grep -q -- '--notifications' "$TMP/output"; then fail 'notification option leaked into commands'; fi
-printf 'PASS: installed notification dry-run shows offline mode without running commands\n'
+for mode in --notifications --activities; do
+  reset_case
+  export TEST_DEMO_MODE="$mode"
+  unset JCODE_MOBILE_ACTIVITY_PREVIEW
+  "$simulator" --help | grep -Fq -- "$mode [--dry-run | --rebuild]" || fail "missing $mode preview help"
+  rm -f "$simulator_log"
+  "$simulator" "$mode" --dry-run > "$TMP/output" 2>&1 || fail "$mode dry-run failed"
+  grep -Fxq 'export JCODE_MOBILE_DEMO=notifications' "$TMP/output" || fail "$mode dry-run omitted the notification demo"
+  grep -Fq 'justrust build' "$TMP/output" || fail "$mode dry-run omitted the build command"
+  if grep -Fq -- "$mode" "$TMP/output"; then fail "$mode leaked into commands"; fi
+  # Launch with the opposite setting inherited to exercise both override and unset.
+  if [[ "$mode" == --activities ]]; then
+    grep -Fxq 'export JCODE_MOBILE_ACTIVITY_PREVIEW=1' "$TMP/output" || fail 'missing activity preview export'
+    export JCODE_MOBILE_ACTIVITY_PREVIEW=0
+  else
+    if grep -Fq 'JCODE_MOBILE_ACTIVITY_PREVIEW' "$TMP/output"; then fail 'notification dry-run changed'; fi
+    export JCODE_MOBILE_ACTIVITY_PREVIEW=1
+    "$simulator" "$mode" --dry-run > "$TMP/output" 2>&1 || fail 'notification dry-run with inherited flag failed'
+    grep -Eq '^unset .*JCODE_MOBILE_ACTIVITY_PREVIEW( |$)' "$TMP/output" || fail 'dry-run did not clear activity preview'
+  fi
+  [[ ! -e "$TEST_EVENTS" && ! -e "$TEST_NOTIFY_LOG" && ! -e "$simulator_log" ]] || fail "$mode dry-run had side effects"
+  printf 'PASS: installed %s dry-run shows offline mode without running commands\n' "$mode"
 
-bash "$ROOT/scripts/mobile-simulator.sh" --notifications > "$TMP/output" 2>&1 || {
-  cat "$XDG_STATE_HOME/jcode-mobile/simulator.log" >&2
-  fail 'desktop notification demo used incorrect arguments or environment'
-}
-assert_build_args
-[[ -e "$TEST_APP_LOG" ]] || fail 'did not launch notification demo after build'
-rm -f "$TEST_BUILD_LOG" "$TEST_APP_LOG"
-export TEST_BUILD_MODE=failure
-"$simulator" --notifications > "$TMP/output" 2>&1 || fail 'installed notification preview failed'
-[[ ! -e "$TEST_BUILD_LOG" && -e "$TEST_APP_LOG" ]] || fail 'notification preview did not reuse fresh binary'
-rm -f "$TEST_APP_LOG"
-TEST_BUILD_MODE=success "$simulator" --notifications --rebuild > "$TMP/output" 2>&1 || fail 'demo rebuild failed'
-assert_build_args
-[[ -e "$TEST_APP_LOG" ]] || fail 'rebuilt notification demo did not launch'
-printf 'PASS: notification mode clears intrusive hooks, preserves styling and reuses a current build\n'
+  bash "$ROOT/scripts/mobile-simulator.sh" "$mode" > "$TMP/output" 2>&1 || {
+    cat "$simulator_log" >&2
+    fail "$mode used incorrect arguments or environment"
+  }
+  assert_build_args
+  [[ -e "$TEST_APP_LOG" ]] || fail "$mode did not launch after build"
+  rm -f "$TEST_BUILD_LOG" "$TEST_APP_LOG"
+  unset JCODE_MOBILE_ACTIVITY_PREVIEW
+  export TEST_BUILD_MODE=failure
+  "$simulator" "$mode" > "$TMP/output" 2>&1 || fail "installed $mode preview failed"
+  [[ ! -e "$TEST_BUILD_LOG" && -e "$TEST_APP_LOG" ]] || fail "$mode did not reuse fresh binary"
+  rm -f "$TEST_APP_LOG"
+  TEST_BUILD_MODE=success "$simulator" "$mode" --rebuild > "$TMP/output" 2>&1 || fail "$mode rebuild failed"
+  assert_build_args
+  [[ -e "$TEST_APP_LOG" ]] || fail "rebuilt $mode demo did not launch"
+  printf 'PASS: %s isolates preview flags, preserves styling and reuses a current build\n' "$mode"
 
-touch -d @1 "$CARGO_TARGET_DIR/release/jcode-mobile"
-rm -f "$TEST_BUILD_LOG" "$TEST_APP_LOG" "$TEST_NOTIFY_LOG"
-for override in --no-build --no-rebuild; do
-  if "$simulator" --notifications "$override" > "$TMP/output" 2>&1; then fail "accepted $override in demo"; fi
+  touch -d @1 "$CARGO_TARGET_DIR/release/jcode-mobile"
+  rm -f "$TEST_BUILD_LOG" "$TEST_APP_LOG" "$TEST_NOTIFY_LOG"
+  for override in --no-build --no-rebuild --notifications --activities --; do
+    reject_demo_args "$mode" "$override"
+  done
+  reject_demo_args "$mode" --dry-run --rebuild
+  reject_demo_args --no-rebuild "$mode"
+  reject_demo_args --no-build -- "$mode"
+  [[ ! -e "$TEST_NOTIFY_LOG" && ! -e "$TEST_APP_LOG" && ! -e "$TEST_BUILD_LOG" ]] || fail "ran unsafe $mode override"
+  if "$simulator" "$mode" > "$TMP/output" 2>&1; then
+    fail "$mode build failure unexpectedly succeeded"
+  else
+    [[ $? == 23 ]] || fail "$mode build failure lost its status"
+  fi
+  assert_build_args
+  [[ ! -e "$TEST_APP_LOG" ]] || fail "$mode build failure opened an older simulator"
+  grep -Fq 'could not start' "$TEST_NOTIFY_LOG" || fail "desktop did not report $mode build failure"
+  printf 'PASS: %s rejects unsafe overrides and never falls back to a stale demo\n' "$mode"
 done
-if "$simulator" --no-rebuild --notifications > "$TMP/output" 2>&1; then fail 'accepted misplaced demo flag'; fi
-if "$simulator" --no-build -- --notifications > "$TMP/output" 2>&1; then fail 'forwarded demo flag to app'; fi
-[[ ! -e "$TEST_NOTIFY_LOG" && ! -e "$TEST_APP_LOG" && ! -e "$TEST_BUILD_LOG" ]] || fail 'ran unsafe demo override'
-if "$simulator" --notifications > "$TMP/output" 2>&1; then
-  fail 'notification build failure unexpectedly succeeded'
-else
-  [[ $? == 23 ]] || fail 'notification build failure lost its status'
-fi
-assert_build_args
-[[ ! -e "$TEST_APP_LOG" ]] || fail 'notification build failure opened an older simulator'
-grep -Fq 'could not start' "$TEST_NOTIFY_LOG" || fail 'desktop did not report notification build failure'
-unset TEST_DEMO_HOOKS
+unset TEST_DEMO_HOOKS TEST_DEMO_MODE JCODE_MOBILE_ACTIVITY_PREVIEW
 "$simulator" > "$TMP/output" 2>&1 || fail 'ordinary desktop fallback failed'
 [[ -e "$TEST_APP_LOG" ]] || fail 'ordinary stale fallback missing'
 grep -Fq 'out of date' "$TEST_NOTIFY_LOG" || fail 'ordinary stale fallback warning missing'
-printf 'PASS: failed rebuild never opens an older notification demo, ordinary desktop fallback still works\n'
+printf 'PASS: ordinary desktop fallback still works\n'
 printf 'All touch-preview launcher regression tests passed.\n'
