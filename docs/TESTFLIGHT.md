@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797599528, free session map dragging, December 18, 2026 (UTC)
+
+- **Internal only.** At 13:17:55 UTC Apple confirmed `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING` for `e98a1c21-da2f-4a6c-8230-cc6fba5415f0`. One internal group, zero external groups. No external review or App Store submission.
+- Drag with one finger in any direction, including diagonally, at any zoom or Fit. Starting on a card or **+** moves the map without opening or creating a tab. Lift to keep your place. The toolbar stays fixed, and the arrows bring the selected session back into view.
+- Signed Mobile `568ea7108e450651b0eb2c146b6bc2630cffa062` applies main `71c74f33` to the prior release `66584d0` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. IPA SHA-256 `8d967877fc9320e53d077196760a08fea786c8f7ca6036de50102acfa37125d3`. Verified four signatures, resource seals, three distribution profiles and `0.1.0-dev.20261218-1305+568ea710`.
+- Hosted suites: 937 passed on main and 940 on the signed source, each with 0 failures, 20 ignored and 0 filtered. Tests covered a 37-session layout and switching from a drag to a pinch. Six native Linux preview runs checked motion at 40% and Fit, changes of direction, release position and tapping a moved card. No physical iPhone test.
+
 ## Build 1797596891, opening tab and laptop closes, December 18, 2026 (UTC)
 
 - **Internal only.** At 12:34:58 UTC Apple confirmed `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING` for `09a7baa7-e927-465b-8946-333542faf22b`. One internal group, zero external groups. No external review or App Store submission.
