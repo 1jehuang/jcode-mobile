@@ -4,8 +4,12 @@ use super::{ConnectionPhase, MobileApp, Screen, label};
 use super::a11y::A11yExt as _;
 use super::niri_layout::Tile;
 use crate::haptics::{self, Haptic};
+use crate::platform::PanInput;
 use crate::theme::Theme;
-use gpui::{AnyElement, Bounds, Context, PinchEvent, TouchPhase, Window, div, point, prelude::*, px, size};
+use gpui::{
+    AnyElement, Bounds, Context, MouseButton, PinchEvent, Pixels, Point, ScrollWheelEvent,
+    TouchPhase, Window, div, point, prelude::*, px, size,
+};
 use jcode_mobile_core::session::{Role, SessionState};
 use std::time::Instant;
 
@@ -97,6 +101,7 @@ pub(super) struct State {
     rows: std::collections::HashMap<u64, usize>,
     /// The navigation cursor previews a card without waking a parked tab.
     cursor: Option<u64>,
+    pan: Pan,
     settle: Option<Settle>,
     histories: Option<gpui::Task<()>>,
     cloud_histories: Option<gpui::Task<()>>,
@@ -160,6 +165,86 @@ impl Transform {
     fn at(&self, x: f32, y: f32) -> (f32, f32) {
         (self.destination.0 + (x - self.origin.0) * self.scale,
          self.destination.1 + (y - self.origin.1) * self.scale)
+    }
+}
+
+#[derive(Default)]
+struct Pan {
+    /// Canvas point under the middle of the viewport. None follows the cursor.
+    center: Option<(f32, f32)>,
+    /// Screen-space movement since the previous paint, including coalesced events.
+    delta: Point<Pixels>,
+    drag: Option<Drag>,
+    mouse: Option<Point<Pixels>>,
+}
+
+struct Drag {
+    before: Option<(f32, f32)>,
+    last: Point<Pixels>,
+}
+
+impl Pan {
+    fn shift(&mut self, delta: Point<Pixels>) -> bool {
+        if delta == Point::default() || !f32::from(delta.x).is_finite() || !f32::from(delta.y).is_finite() {
+            return false;
+        }
+        self.delta += delta;
+        true
+    }
+
+    fn scroll(&mut self, event: &ScrollWheelEvent, input: Option<&PanInput>) -> bool {
+        let contact = input.and_then(PanInput::free_pan);
+        let phase = match contact {
+            Some((TouchPhase::Ended, _)) => TouchPhase::Ended,
+            _ => event.touch_phase,
+        };
+        match phase {
+            TouchPhase::Started => {
+                self.drag = Some(Drag { before: self.center, last: event.position });
+            }
+            TouchPhase::Cancelled => {
+                let Some(drag) = self.drag.take() else { return false };
+                // A second finger cancels GPUI's pan before starting a pinch.
+                // Zoom from the spot we reached, not where the drag began.
+                if matches!(contact, Some((TouchPhase::Started, _))) { return false; }
+                self.center = drag.before;
+                self.delta = Point::default();
+                return true;
+            }
+            _ => {}
+        }
+        let delta = match contact {
+            Some((_, at)) => {
+                let Some(drag) = &mut self.drag else { return false };
+                at - std::mem::replace(&mut drag.last, at)
+            }
+            None => event.delta.pixel_delta(px(20.)),
+        };
+        if phase == TouchPhase::Ended { self.drag = None; }
+        self.shift(delta)
+    }
+
+    fn finish_mouse(&mut self) -> bool {
+        self.mouse.take().is_some() && self.drag.take().is_some()
+    }
+
+    fn apply(&mut self, motion: &mut Transform, screen: (f32, f32), size: (f32, f32), amount: f32) {
+        let delta = std::mem::take(&mut self.delta);
+        if self.center.is_none() && delta == Point::default() { return; }
+        let mid = (screen.0 / 2., TOOLBAR + screen.1 / 2.);
+        let origin = motion.at(0., 0.);
+        let (x, y) = self.center.unwrap_or_else(|| (
+            (mid.0 - origin.0) / motion.scale,
+            (mid.1 - origin.1) / motion.scale,
+        ));
+        // Allow even an edge card to move to the middle, but never drag the
+        // entire canvas away. Consume overshoot so reversals respond at once.
+        let x = (x - f32::from(delta.x) / motion.scale).clamp(PAD, size.0 - PAD);
+        let y = (y - f32::from(delta.y) / motion.scale).clamp(PAD, size.1 - PAD);
+        self.center = Some((x, y));
+        let at = motion.at(x, y);
+        motion.destination.0 += (mid.0 - at.0) * amount;
+        motion.destination.1 += (mid.1 - at.1) * amount;
     }
 }
 
@@ -273,6 +358,7 @@ impl State {
     fn begin(&mut self) {
         if !self.visible() {
             self.cursor = None;
+            self.pan = Pan::default();
         }
     }
 
@@ -282,6 +368,8 @@ impl State {
         match ev.phase {
             TouchPhase::Started => {
                 self.begin();
+                self.pan.drag = None;
+                self.pan.mouse = None;
                 self.settle = None;
                 self.pinch = Some(Pinch { spread: 1., start_scale: self.window_scale() });
                 false
@@ -463,6 +551,7 @@ impl MobileApp {
     fn preview_map_session(&mut self, id: u64, cx: &mut Context<Self>) {
         if !self.map.interactive() { return; }
         self.map.cursor = Some(id);
+        self.map.pan = Pan::default();
         cx.notify();
     }
 
@@ -509,8 +598,14 @@ impl MobileApp {
         let anchor = if self.map.open() { index } else { active };
         let fit = View::fit(l.size, screen);
         let p = self.map.camera_progress(l.panels[anchor].3 * fit.scale / (screen.1 + TOOLBAR));
-        let motion = l.transform(anchor, screen, fit, p);
+        let mut motion = l.transform(anchor, screen, fit, p);
         let chrome = smooth((self.map.progress / MAP_START).min(1.));
+        // Return smoothly to the chosen full-size chat on Done or a card tap.
+        let amount = match &self.map.settle {
+            Some(s) if !self.map.open() => smooth((self.map.progress / s.from).min(1.)),
+            _ => chrome,
+        };
+        self.map.pan.apply(&mut motion, screen, l.size, amount);
         let mut focused_body = Some(body);
         let mut windows = div().relative().size_full().overflow_hidden().bg(t.background);
         let mut layer = div()
@@ -525,9 +620,39 @@ impl MobileApp {
                 this.session_map_pinch(ev, cx);
                 cx.stop_propagation();
             }))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // A stray remaining finger must not pan, zoom, or scroll a preview.
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+            .on_scroll_wheel(cx.listener(|this, event, _, cx| {
+                if this.map.interactive() && this.map.pan.scroll(event, cx.try_global::<PanInput>()) {
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }))
+            // Plain mouse mode bypasses GPUI's touch recognizer. Leave small
+            // movements to on_click, but never click a card that was dragged.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                if this.map.interactive() {
+                    this.map.pan.drag = None;
+                    this.map.pan.mouse = Some(e.position);
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                let pan = &mut this.map.pan;
+                let Some(start) = pan.mouse else { return };
+                if !e.dragging() { pan.finish_mouse(); return; }
+                if pan.drag.is_none() && (e.position - start).magnitude() <= 5. { return; }
+                let drag = pan.drag.get_or_insert(Drag { before: pan.center, last: start });
+                let delta = e.position - std::mem::replace(&mut drag.last, e.position);
+                if pan.shift(delta) { cx.notify(); }
+                cx.stop_propagation();
+            }))
+            .capture_any_mouse_up(cx.listener(|this, e: &gpui::MouseUpEvent, _, cx| {
+                if e.button == MouseButton::Left && this.map.pan.finish_mouse() {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
+                this.map.pan.finish_mouse();
+            }));
         // These bounds change every frame. Native strokes avoid rasterizing
         // and caching a separate full-screen ink texture at every zoom level.
         for (row, track) in l.tracks.iter().enumerate() {

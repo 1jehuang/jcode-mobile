@@ -173,6 +173,55 @@ fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut 
 }
 
 #[gpui::test]
+fn dragging_workspace_background_reveals_other_tabs_at_the_same_zoom(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::touch_at;
+    use gpui::{TouchPhase::*, point};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        let mut rows = desktop();
+        for i in 8..=36 {
+            let mut row = legacy();
+            row.session_id = format!("other-{i}");
+            rows.push(row);
+        }
+        catalog(app, rows, false, cx);
+        app.focus_tab(1, cx); // The last workspace has just one card above Other tabs.
+    });
+    draw(cx);
+    // Pinch to 32% rather than fitting all 37 tabs.
+    let at = |x| point(px(x), px(310.));
+    touch_at(cx, 1, Started, at(100.));
+    touch_at(cx, 2, Started, at(300.));
+    touch_at(cx, 2, Moved, at(164.));
+    touch_at(cx, 2, Ended, at(164.));
+    touch_at(cx, 1, Ended, at(100.));
+
+    let toolbar = cx.debug_bounds("map-done").unwrap();
+    let workspace = cx.debug_bounds("map-card-1").unwrap();
+    let before = cx.debug_bounds("map-card-9").unwrap();
+    assert!(cx.debug_bounds("map-card-10").is_none());
+    assert!(workspace.right() < px(320.));
+    let start = point(px(320.), workspace.center().y);
+    let end = start - point(px(220.), px(180.));
+    touch_at(cx, 3, Started, start);
+    touch_at(cx, 3, Moved, start - point(px(20.), px(15.)));
+    touch_at(cx, 3, Moved, end);
+    touch_at(cx, 3, Ended, end);
+
+    let after = cx.debug_bounds("map-card-9").unwrap();
+    assert_eq!(after.origin - before.origin, end - start);
+    assert_eq!(cx.debug_bounds("map-done"), Some(toolbar));
+    let revealed = cx.debug_bounds("map-card-10").unwrap();
+    assert!((revealed.size.width - before.size.width).abs() <= px(1.));
+    tap(cx, "map-card-10");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.session.session_id.as_deref(), Some("other-10"));
+        assert!(!app.map.open());
+    });
+}
+
+#[gpui::test]
 fn touching_the_current_tab_keeps_focus_when_discovery_arrives(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, begin);

@@ -13,8 +13,10 @@ use std::{
     sync::Arc,
 };
 
-pub(super) fn application(platform: Rc<dyn Platform>) -> Application {
-    Application::with_platform(Rc::new(MobilePlatform(platform)))
+pub(super) fn application(platform: Rc<dyn Platform>) -> (Application, PanInput) {
+    let input = PanInput::default();
+    let app = Application::with_platform(Rc::new(MobilePlatform(platform, input.clone())));
+    (app, input)
 }
 
 fn fit_zoom(requested: Size<Pixels>, available: Size<Pixels>) -> f32 {
@@ -70,8 +72,74 @@ fn preview_input(mut event: PlatformInput, zoom: f32) -> PlatformInput {
     event
 }
 
+// GPUI locks touch scrolls to one axis. Expose the original point during
+// synchronous dispatch, but let GPUI decide between a tap, pan and pinch.
+// Claiming a raw TouchDrag instead would prevent second-finger pinches.
+#[derive(Clone, Copy, PartialEq)]
+enum Pointer {
+    Finger(TouchId),
+    Mouse,
+}
+
+type Contact = (Pointer, TouchPhase, Point<Pixels>);
+
+#[derive(Clone, Default)]
+pub(crate) struct PanInput {
+    contact: Rc<Cell<Option<Contact>>>,
+    panning: Rc<Cell<Option<Pointer>>>,
+}
+
+impl Global for PanInput {}
+
+impl PanInput {
+    /// Called only by the 2D canvas, after GPUI has recognized a scroll.
+    pub(crate) fn free_pan(&self) -> Option<(TouchPhase, Point<Pixels>)> {
+        let (pointer, phase, position) = self.contact.get()?;
+        if phase == TouchPhase::Moved {
+            self.panning.set(Some(pointer));
+        }
+        Some((phase, position))
+    }
+
+    pub(crate) fn dispatch(
+        &self,
+        mut event: PlatformInput,
+        dispatch: impl FnOnce(PlatformInput) -> DispatchEventResult,
+    ) -> DispatchEventResult {
+        use TouchPhase::*;
+        let sample = match &event {
+            PlatformInput::Touch(e) => Some((Pointer::Finger(e.id), e.phase, e.position)),
+            // The desktop preview emulates a finger inside Window::dispatch_event.
+            PlatformInput::MouseDown(e) if e.button == MouseButton::Left => Some((Pointer::Mouse, Started, e.position)),
+            PlatformInput::MouseMove(e) if e.dragging() => Some((Pointer::Mouse, Moved, e.position)),
+            PlatformInput::MouseUp(e) if e.button == MouseButton::Left => Some((Pointer::Mouse, Ended, e.position)),
+            PlatformInput::MouseExited(e) => Some((Pointer::Mouse, Cancelled, e.position)),
+            _ => None,
+        };
+        if let Some((pointer, phase, position)) = sample && phase != Moved {
+            // End a free pan at the real lift point. Cancel GPUI's underlying
+            // axis-locked scroll so it won't fling and eat the next tap. For
+            // mouse emulation, a move without a pressed button is a cancel.
+            if self.panning.take() == Some(pointer) && phase == Ended {
+                match &mut event {
+                    PlatformInput::Touch(e) => e.phase = Cancelled,
+                    PlatformInput::MouseUp(e) => event = PlatformInput::MouseMove(MouseMoveEvent {
+                        position, modifiers: e.modifiers, pressed_button: None,
+                    }),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let previous = self.contact.replace(sample);
+        let result = dispatch(event);
+        self.contact.set(previous);
+        result
+    }
+}
+
 struct MobileWindow {
     inner: Box<dyn PlatformWindow>,
+    input: PanInput,
     requested: Option<Size<Pixels>>,
     zoom: Rc<Cell<f32>>,
     projected: std::cell::RefCell<Scene>,
@@ -115,12 +183,11 @@ impl PlatformWindow for MobileWindow {
     }
 
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
-        if self.requested.is_none() {
-            return self.inner.on_input(callback);
-        }
         let zoom = self.zoom.clone();
+        let input = self.input.clone();
         self.inner.on_input(Box::new(move |event| {
-            callback(preview_input(event, zoom.get()))
+            let event = if zoom.get() == 1. { event } else { preview_input(event, zoom.get()) };
+            input.dispatch(event, &mut callback)
         }));
     }
 
@@ -209,7 +276,7 @@ impl HasDisplayHandle for MobileWindow {
     }
 }
 
-struct MobilePlatform(Rc<dyn Platform>);
+struct MobilePlatform(Rc<dyn Platform>, PanInput);
 
 impl Platform for MobilePlatform {
     fn open_window(
@@ -226,6 +293,7 @@ impl Platform for MobilePlatform {
         let zoom = requested.map_or(1., |size| fit_zoom(size, inner.content_size()));
         Ok(Box::new(MobileWindow {
             inner,
+            input: self.1.clone(),
             requested,
             zoom: Rc::new(Cell::new(zoom)),
             projected: Default::default(),
@@ -308,10 +376,41 @@ impl Platform for MobilePlatform {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_zoom, preview_input};
+    use super::{PanInput, fit_zoom, preview_input};
     use gpui::{
-        MouseDownEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchEvent, point, px, size,
+        MouseDownEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchId,
+        TouchPhase, point, px, size,
     };
+
+    #[test]
+    fn only_a_recognized_free_pan_suppresses_scroll_momentum() {
+        use TouchPhase::*;
+        let input = PanInput::default();
+        let touch = |id, phase, claim| {
+            let position = point(px(32.), px(80.));
+            let event = PlatformInput::Touch(TouchEvent {
+                id: TouchId(id), phase, position, ..Default::default()
+            });
+            let mut received = None;
+            input.dispatch(event, |event| {
+                received = Some(event.touch_event().unwrap().phase);
+                if claim { assert_eq!(input.free_pan(), Some((phase, position))); }
+                Default::default()
+            });
+            assert_eq!(input.free_pan(), None);
+            received.unwrap()
+        };
+        for claim in [false, true] {
+            assert_eq!(touch(1, Started, false), Started);
+            assert_eq!(touch(1, Moved, claim), Moved);
+            assert_eq!(touch(1, Ended, claim), if claim { Cancelled } else { Ended });
+        }
+        touch(1, Started, false);
+        touch(1, Moved, true);
+        touch(2, Started, false); // transition to a pinch
+        assert_eq!(touch(2, Ended, false), Ended);
+        assert_eq!(touch(1, Ended, false), Ended);
+    }
 
     #[test]
     fn fits_the_requested_frame_on_both_axes() {

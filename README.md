@@ -33,7 +33,7 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 Tabs show a single line of text. Pinch two fingers together in chat, away from a photo, to zoom out. Lift to keep that zoom. Pinch again to see more sessions, or spread to zoom back in. To see all sessions at once, hold a tab or chat message and choose **Show map**.
 
-Each window shows its own chat, tools and draft. Windows follow the computer, display and workspace layout when available. Use the arrows to bring another session into view without switching to it. Tap a card or the toolbar title to open it. **Done** returns to the original chat.
+Each window shows its own chat, tools and draft. Windows follow the computer, display and workspace layout when available. Drag anywhere below the toolbar with one finger to move the map in any direction, even starting on a card. Lift to keep your place. Use the arrows to bring another session into view without switching to it. Tap a card or the toolbar title to open it. **Done** returns to the original chat.
 
 The single line below the editor shows the `/repo`, the machine running tools, the reported inference runtime, the model and the provider account as space allows. Tap Git status (`±` and a file count, or `✓` for clean) to see the branch and changes.
 

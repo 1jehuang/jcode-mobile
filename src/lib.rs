@@ -239,7 +239,7 @@ mod android_logging {
     }
 }
 
-fn run_with_application(make_application: impl FnOnce() -> gpui::Application) {
+fn run_with_application(make_application: impl FnOnce() -> (gpui::Application, platform::PanInput)) {
     // The desktop notification demo is offline even before MobileApp::new:
     // diagnostics and the pending-crash uploader can read saved credentials.
     let notification_demo = !cfg!(any(target_os = "ios", target_os = "android"))
@@ -268,12 +268,14 @@ fn run_with_application(make_application: impl FnOnce() -> gpui::Application) {
             });
         }
     }
-    let application = make_application().with_assets(Assets);
+    let (application, pan_input) = make_application();
+    let application = application.with_assets(Assets);
     // jcode:// deep links (share extension, Shortcuts, Live Activity taps).
     if !notification_demo {
         application.on_open_urls(ios_ext::handle_urls);
     }
     application.run(move |cx: &mut App| {
+        cx.set_global(pan_input);
         jcode_mobile_core::timing::stage(
             "app launched",
             jcode_mobile_core::timing::process_start().elapsed(),

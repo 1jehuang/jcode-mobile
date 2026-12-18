@@ -36,6 +36,30 @@ pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// Headless windows bypass MobileWindow. Include its dispatch scope when
+/// testing gestures that need both axes of the original contact.
+pub(super) fn input(cx: &mut VisualTestContext, event: gpui::PlatformInput) {
+    cx.update(|window, cx| {
+        let pointer = cx.default_global::<crate::platform::PanInput>().clone();
+        pointer.dispatch(event, |input| window.dispatch_event(input, cx));
+        window.draw(cx).clear(cx);
+    });
+}
+
+pub(super) fn touch_at(
+    cx: &mut VisualTestContext,
+    id: u64,
+    phase: gpui::TouchPhase,
+    position: gpui::Point<gpui::Pixels>,
+) {
+    input(cx, gpui::PlatformInput::Touch(gpui::TouchEvent {
+        id: gpui::TouchId(id),
+        phase,
+        position,
+        ..Default::default()
+    }));
+}
+
 /// Raw mouse down/up is translated by GPUI into the phone touch path.
 pub(super) fn tap(cx: &mut VisualTestContext, selector: &'static str) {
     draw(cx);

@@ -3261,9 +3261,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "The map preserves computer, output and workspace ordering, stacked window proportions and draft ownership on tap. Sessions without positions use manual strips.",
+          "note": "The map preserves computer, output and workspace ordering, stacked window proportions and draft ownership. A background drag reveals an offscreen tab at the same zoom without moving the toolbar.",
           "tests": [
             "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
+            "src/app/niri_layout_tests.rs::dragging_workspace_background_reveals_other_tabs_at_the_same_zoom",
             "src/app/niri_layout_tests.rs::no_positions_keep_cloud_restore_and_manual_map_strips"
           ]
         },
@@ -3279,8 +3280,11 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Exercise both directions, cancelled gestures and normal-motion progress when two fingers cross from a session to the overview. Native multi-touch still needs device verification.",
+          "note": "Pan diagonally on cards and add tiles, change direction, hand off to pinch and cancel. Test mouse and wheel input, bounds and normal-motion transitions. Native multi-touch still needs device verification.",
           "tests": [
+            "src/app/session_map_tests.rs::card_drag_changes_direction_and_hands_off_to_pinch",
+            "src/app/session_map_tests.rs::dragging_add_tile_at_fit_never_creates_a_tab",
+            "src/app/session_map_tests.rs::wheel_pan_stops_at_canvas_edges_and_reverses_immediately",
             "src/app/session_map_tests.rs::partial_pinches_keep_the_released_scale_and_compose",
             "src/app/session_map_tests.rs::raw_expand_and_contract_from_one_chat_cancel_or_return_without_a_tap",
             "src/app/session_map_tests.rs::normal_motion_follows_both_fingers_across_the_overlay_boundary"
@@ -3298,9 +3302,12 @@
       ],
       "coverage_scope": "partial",
       "events": {
+        "capture_any_mouse_up": 1,
         "capture_pinch": 1,
         "on_click": 2,
         "on_mouse_down": 1,
+        "on_mouse_move": 1,
+        "on_mouse_up_out": 1,
         "on_scroll_wheel": 1
       },
       "handler": false,
@@ -3367,16 +3374,18 @@
       "renderer": false,
       "handler": true,
       "events": {
-        "on_input": 2
+        "on_input": 1
       },
       "controls": {},
       "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Mouse, touch and scroll coordinates are tested through the desktop scale conversion. Device gestures pass through the native window.",
+          "note": "Mouse, touch and scroll coordinates are tested through the desktop scale conversion. Two-axis coordinates are available during GPUI gesture dispatch.",
           "tests": [
-            "src/platform.rs::tests::input_stays_in_phone_points_at_different_zooms"
+            "src/platform.rs::tests::input_stays_in_phone_points_at_different_zooms",
+            "src/platform.rs::tests::only_a_recognized_free_pan_suppresses_scroll_momentum",
+            "src/app/session_map_tests.rs::dragging_add_tile_at_fit_never_creates_a_tab"
           ]
         }
       ]

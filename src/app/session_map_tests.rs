@@ -1,24 +1,12 @@
 //! Raw GPUI touches exercise the same two-finger recognizer and hitboxes as
 //! the phone. Draw between events: the map replaces the first hit target.
 use super::*;
-use crate::app::navigation_coverage::{draw, mount, tap};
+use crate::app::navigation_coverage::{draw, input, mount, tap, touch_at};
 use crate::system::settings_fixture;
-use gpui::{PlatformInput, TestAppContext, TouchEvent, TouchId, VisualTestContext, point};
+use gpui::{PlatformInput, TestAppContext, VisualTestContext, point};
 
 fn touch(cx: &mut VisualTestContext, id: u64, phase: TouchPhase, x: f32) {
-    cx.update(|window, cx| {
-        window.dispatch_event(
-            PlatformInput::Touch(TouchEvent {
-                id: TouchId(id),
-                phase,
-                position: point(px(x), px(310.)),
-                predicted_position: None,
-                force: None,
-            }),
-            cx,
-        );
-        window.draw(cx).clear(cx);
-    });
+    touch_at(cx, id, phase, point(px(x), px(310.)));
 }
 
 fn pinch(cx: &mut VisualTestContext, spread: f32, end: TouchPhase) {
@@ -28,6 +16,97 @@ fn pinch(cx: &mut VisualTestContext, spread: f32, end: TouchPhase) {
     touch(cx, 72, TouchPhase::Moved, 260. + spread);
     touch(cx, 72, end, 260. + spread);
     touch(cx, 71, TouchPhase::Ended, 120.);
+}
+
+#[gpui::test]
+fn card_drag_changes_direction_and_hands_off_to_pinch(cx: &mut TestAppContext) {
+    use TouchPhase::*;
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.focus_tab(0, cx);
+        app.composer.update(cx, |i, cx| i.set_text("unsent", cx));
+    });
+    draw(cx);
+    pinch(cx, -70., Ended);
+    let card = |cx: &mut VisualTestContext| cx.debug_bounds("map-card-0").unwrap();
+    let initial = card(cx);
+    let start = initial.center();
+    touch_at(cx, 8, Started, start);
+    for delta in [point(px(-55.), px(-10.)), point(px(-25.), px(-64.))] {
+        touch_at(cx, 8, Moved, start + delta);
+        assert_eq!(card(cx).origin - initial.origin, delta);
+    }
+    let held = card(cx);
+    // Adding a second finger must not roll back the pan. Cancelling just
+    // the zoom should leave the user exactly where they were looking.
+    let second = start + point(px(120.), px(-64.));
+    touch_at(cx, 9, Started, second);
+    assert_eq!(card(cx), held);
+    touch_at(cx, 9, Moved, second - point(px(34.), px(0.)));
+    assert!(card(cx).size.width < held.size.width);
+    touch_at(cx, 9, Cancelled, second);
+    touch_at(cx, 8, Ended, start);
+    assert_eq!(card(cx), held);
+    view.read_with(cx, |app, cx| {
+        assert!(app.map.interactive() && !app.swipe_engaged());
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.composer.read(cx).text(), "unsent");
+    });
+    tap(cx, "map-next");
+    tap(cx, "map-prev");
+    draw(cx);
+    assert_eq!(card(cx), initial);
+}
+
+#[gpui::test]
+fn dragging_add_tile_at_fit_never_creates_a_tab(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    for emulate in [false, true] {
+        cx.update(|window, _| window.set_emulate_touch_from_mouse(emulate));
+        view.update(cx, |app, cx| app.show_session_map(cx));
+        draw(cx);
+        let tile = cx.debug_bounds("map-add-1").unwrap();
+        let delta = point(px(27.), px(42.));
+        let position = tile.center() + delta;
+        input(cx, PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: MouseButton::Left, position: tile.center(), ..Default::default()
+        }));
+        input(cx, PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            pressed_button: Some(MouseButton::Left), position, ..Default::default()
+        }));
+        input(cx, PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: MouseButton::Left, position, ..Default::default()
+        }));
+        draw(cx);
+        assert_eq!(cx.debug_bounds("map-add-1").unwrap().center(), position);
+        view.read_with(cx, |app, _| assert_eq!(app.tab_order, [0]));
+        tap(cx, "map-done");
+        draw(cx);
+        view.read_with(cx, |app, _| assert!(!app.map.visible()));
+    }
+}
+
+#[gpui::test]
+fn wheel_pan_stops_at_canvas_edges_and_reverses_immediately(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| app.show_session_map(cx));
+    draw(cx);
+    let position = cx.debug_bounds("session-map").unwrap().center();
+    let wheel = |cx: &mut VisualTestContext, delta| {
+        input(cx, PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position, delta: gpui::ScrollDelta::Pixels(delta),
+            touch_phase: TouchPhase::Moved, ..Default::default()
+        }));
+        cx.debug_bounds("map-card-0").unwrap()
+    };
+    let limit = wheel(cx, point(px(20_000.), px(20_000.)));
+    assert_eq!(wheel(cx, point(px(80.), px(80.))), limit);
+    let reverse = point(px(-14.), px(-31.));
+    assert_eq!(wheel(cx, reverse).origin - limit.origin, reverse);
 }
 
 #[gpui::test]
