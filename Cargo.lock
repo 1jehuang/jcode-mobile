@@ -3660,6 +3660,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "core-foundation 0.10.1",
  "dirs 6.0.0",
  "jcode-harness-api",
  "jcode-sdk",

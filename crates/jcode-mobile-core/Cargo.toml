@@ -1,6 +1,6 @@
 [package]
 name = "jcode-mobile-core"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "GPUI-free core of jcode mobile: wire protocol, session reducer, pairing, connection. Port of the Swift JCodeKit."
@@ -24,7 +24,11 @@ log = "0.4"
 base64 = "0.22"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+core-foundation = "0.10"
 security-framework = { version = "3", default-features = false }
+
+[build-dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 jcode-harness-api = { git = "https://github.com/1jehuang/jcode", rev = "462019b6e2e8c2ad16e9753dd68fc21823768931" }

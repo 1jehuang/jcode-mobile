@@ -21,18 +21,36 @@ pub fn default_path() -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir).join(FILE_NAME)
 }
 
-/// CFBundleVersion from the app bundle's Info.plist next to the executable.
+/// Ask the installed bundle, not an XML parser: iOS also uses binary plists.
+#[cfg(target_os = "ios")]
+pub fn bundle_version() -> Option<String> {
+    use core_foundation::{bundle::CFBundle, string::CFString};
+    CFBundle::main_bundle()
+        .info_dictionary()
+        .find(&CFString::new("CFBundleVersion"))?
+        .downcast::<CFString>()
+        .map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty())
+}
+
+#[cfg(not(target_os = "ios"))]
 pub fn bundle_version() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let text = std::fs::read_to_string(exe.parent()?.join("Info.plist")).ok()?;
     plist_string(&text, "CFBundleVersion")
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 fn plist_string(text: &str, key: &str) -> Option<String> {
     let rest = &text[text.find(&format!("<key>{key}</key>"))?..];
     let start = rest.find("<string>")? + "<string>".len();
     let end = rest[start..].find("</string>")?;
-    Some(rest[start..start + end].trim().to_string())
+    let value = rest[start..start + end].trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+pub(crate) fn build_identifier() -> String {
+    bundle_version().unwrap_or_else(|| concat!("dev.", env!("JCODE_MOBILE_DEV_ID")).into())
 }
 
 pub fn os_description() -> String {
@@ -43,9 +61,10 @@ pub fn os_description() -> String {
 pub fn format_report(message: &str, location: Option<&str>, backtrace: &str, build: &str, os: &str) -> String {
     let thread = std::thread::current();
     let mut out = format!(
-        "panic: {message}\nlocation: {}\nthread: {}\nbuild: {build}\nos: {os}\ntime_unix: {}\n\nbacktrace:\n",
+        "panic: {message}\nlocation: {}\nthread: {}\nbuild: {build}\napp_version: {}\nos: {os}\ntime_unix: {}\n\nbacktrace:\n",
         location.unwrap_or("unknown"),
         thread.name().unwrap_or("<unnamed>"),
+        crate::APP_VERSION,
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
     );
     out.push_str(backtrace);
@@ -74,7 +93,7 @@ fn payload_message(info: &std::panic::PanicHookInfo<'_>) -> String {
 
 /// Installs the hook writing to `path`, then chains to the previous hook.
 pub fn install_hook(path: PathBuf) {
-    let build = bundle_version().unwrap_or_else(|| "dev".into());
+    let build = build_identifier();
     let os = os_description();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -123,6 +142,8 @@ fn write_report(path: &Path, report: &str) -> std::io::Result<()> {
 pub fn upload_pending(path: &Path, account: Option<&Account>) -> Result<bool, String> {
     let Ok(report) = std::fs::read_to_string(path) else { return Ok(false) };
     let build = field(&report, "build: ").unwrap_or_default();
+    // An update may have been installed between the crash and this upload.
+    let version = field(&report, "app_version: ").unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
     let os = field(&report, "os: ").unwrap_or_default();
     let base = account.map(|a| a.api_base.as_str()).unwrap_or(DEFAULT_API_BASE).trim_end_matches('/');
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -136,7 +157,7 @@ pub fn upload_pending(path: &Path, account: Option<&Account>) -> Result<bool, St
         req = req.header("Authorization", &format!("Bearer {}", a.api_key));
     }
     let status = req
-        .send_json(serde_json::json!({ "report": report, "build": build, "os": os, "app_version": env!("CARGO_PKG_VERSION") }))
+        .send_json(serde_json::json!({ "report": report, "build": build, "os": os, "app_version": version }))
         .map_err(|e| e.to_string())?
         .status()
         .as_u16();
@@ -158,6 +179,7 @@ mod tests {
     fn plist_parsing() {
         let p = "<dict>\n  <key>CFBundleShortVersionString</key><string>1.0</string>\n  <key>CFBundleVersion</key><string>1793919915</string>\n</dict>";
         assert_eq!(plist_string(p, "CFBundleVersion").as_deref(), Some("1793919915"));
+        assert_eq!(plist_string("<key>CFBundleVersion</key><string> </string>", "CFBundleVersion"), None);
         assert_eq!(plist_string(p, "Missing"), None);
     }
 
@@ -168,6 +190,7 @@ mod tests {
         assert!(r.len() <= MAX_REPORT_BYTES);
         assert!(r.starts_with("panic: boom\nlocation: src/a.rs:1:2\n"));
         assert_eq!(field(&r, "build: ").as_deref(), Some("42"));
+        assert_eq!(field(&r, "app_version: ").as_deref(), Some(crate::APP_VERSION));
         assert_eq!(field(&r, "os: ").as_deref(), Some("ios aarch64"));
     }
 

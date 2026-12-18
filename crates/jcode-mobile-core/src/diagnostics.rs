@@ -306,7 +306,7 @@ fn batch(run_id: &str, build: &str, mut events: Vec<Event>) -> Batch {
         batch_id: uuid::Uuid::new_v4().to_string(),
         run_id: run_id.into(),
         build: build.into(),
-        app_version: env!("CARGO_PKG_VERSION").into(),
+        app_version: crate::APP_VERSION.into(),
         os: platform_description(),
         events,
     }
@@ -383,7 +383,7 @@ fn describe_apple_platform(base: &str, version: Option<&str>, model: Option<&str
 
 fn run(path: PathBuf, rx: mpsc::Receiver<Event>) {
     let run_id = uuid::Uuid::new_v4().to_string();
-    let build = crate::crash::bundle_version().unwrap_or_else(|| "dev".into());
+    let build = crate::crash::build_identifier();
     let mut queue = Queue::load(&path);
     let mut account = AccountStore::default_location().load();
     queue.bind(account.as_ref());
@@ -500,6 +500,18 @@ fn upload(agent: &ureq::Agent, account: &Account, batch: &Batch) -> Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_version_identifies_source_separately_from_build() {
+        let b = batch("run", "1793919915", vec![event(now_ms())]);
+        assert_eq!(b.build, "1793919915");
+        assert_eq!(b.app_version, crate::APP_VERSION);
+        let tag = b.app_version.strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "-dev.")).unwrap();
+        let date = tag.split('+').next().unwrap();
+        assert!(chrono::NaiveDateTime::parse_from_str(date, "%Y%m%d-%H%M").is_ok());
+        assert!(b.app_version.len() <= 64);
+        assert!(b.app_version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c)));
+    }
 
     #[test]
     fn mobile_sync_labels_are_fixed_and_survive_durable_serialization() {

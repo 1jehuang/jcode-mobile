@@ -27,6 +27,9 @@ pub mod todos;
 pub mod transcript_cache;
 pub mod voice;
 
+/// Source identity, not Apple's marketing version or build number.
+pub const APP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-dev.", env!("JCODE_MOBILE_DEV_ID"));
+
 /// The harness API client this core is built on.
 pub use jcode_sdk;
 

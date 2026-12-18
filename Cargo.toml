@@ -3,6 +3,7 @@ members = [".", "crates/jcode-mobile-core"]
 resolver = "2"
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
@@ -14,7 +15,7 @@ jcode-mobile-core = { path = "crates/jcode-mobile-core" }
 
 [package]
 name = "jcode-mobile"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Jcode shared GPUI mobile app for iOS and Android, with desktop preview."

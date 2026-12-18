@@ -3090,7 +3090,7 @@ impl MobileApp {
             .child(
                 div().flex_none().flex().flex_col().items_center().gap(px(6.))
                     .child(crate::donut::animated_donut(88., t.text_strong, self.started))
-                    .child(label(crate::app::version_label(), t.text_muted, 12.)),
+                    .child(label(version_label(), t.text_muted, 12.).max_w_full().text_center()),
             )
             .when(recent.is_none(), |d| d.child(div().flex_1()))
             .children(recent)
@@ -4881,17 +4881,45 @@ mod monkey_tests {
     }
 }
 
-/// "Jcode Mobile v0.1.0 · build 1793919915": the build number is the
-/// CFBundleVersion TestFlight lists, so installs are told apart on screen.
+/// The dev version identifies the source. Only an installed bundle has a
+/// separate build number to match against TestFlight.
 pub(crate) fn version_label() -> &'static str {
     static LABEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LABEL.get_or_init(|| {
-        let build = jcode_mobile_core::crash::bundle_version().unwrap_or_else(|| "dev".into());
-        format!(
-            "Jcode Mobile v{} · build {build}",
-            env!("CARGO_PKG_VERSION")
+        format_version_label(
+            jcode_mobile_core::APP_VERSION,
+            jcode_mobile_core::crash::bundle_version().as_deref(),
         )
     })
+}
+
+fn format_version_label(version: &str, build: Option<&str>) -> String {
+    let (version, revision) = version.split_once('+').unwrap_or((version, ""));
+    let title = format!("Jcode Mobile v{version}");
+    match (revision, build) {
+        ("", None) => title,
+        ("", Some(build)) => format!("{title}\nbuild {build}"),
+        (revision, None) => format!("{title}\ncommit {revision}"),
+        (revision, Some(build)) => format!("{title}\n{revision} · build {build}"),
+    }
+}
+
+#[test]
+fn mobile_version_distinguishes_source_and_apple_build() {
+    let version = "0.1.0-dev.20261218-1154+abcd1234";
+    assert_eq!(
+        format_version_label(version, None),
+        "Jcode Mobile v0.1.0-dev.20261218-1154\ncommit abcd1234"
+    );
+    assert_eq!(
+        format_version_label(version, Some("1793919915")),
+        "Jcode Mobile v0.1.0-dev.20261218-1154\nabcd1234 · build 1793919915"
+    );
+    let standalone = "0.1.0-dev.20261218-1154";
+    assert_eq!(format_version_label(standalone, None), format!("Jcode Mobile v{standalone}"));
+    assert_eq!(format_version_label(standalone, Some("42")), format!("Jcode Mobile v{standalone}\nbuild 42"));
+    assert!(version_label().contains(concat!(env!("CARGO_PKG_VERSION"), "-dev.")));
+    assert!(!version_label().contains("build dev"));
 }
 
 /// Full-area loading state: the spinning ink donut over a quiet caption.
