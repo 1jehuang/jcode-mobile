@@ -1,0 +1,21 @@
+{
+  "Simulator Target Bundle": "sh.jcode.mobile.rust",
+  "aps": {
+    "alert": {
+      "title": "Release build · 51s",
+      "subtitle": "1/3 Build the iPhone app",
+      "body": "Signing failed. The distribution certificate has expired."
+    },
+    "sound": "default",
+    "badge": 2,
+    "category": "JCODE_TURN",
+    "interruption-level": "active",
+    "relevance-score": 0.8,
+    "thread-id": "session_preview_build",
+    "target-content-id": "session_preview_build"
+  },
+  "kind": "turn_error",
+  "session_id": "session_preview_build",
+  "turn_id": 43,
+  "duration_secs": 51
+}

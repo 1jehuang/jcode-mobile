@@ -1,0 +1,21 @@
+{
+  "Simulator Target Bundle": "sh.jcode.mobile.rust",
+  "aps": {
+    "alert": {
+      "title": "Fix login · 4m 12s",
+      "subtitle": "3/4 Can you fix the login bug?",
+      "body": "Fixed token refresh. All 12 tests pass."
+    },
+    "sound": "default",
+    "badge": 1,
+    "category": "JCODE_TURN",
+    "interruption-level": "active",
+    "relevance-score": 0.6,
+    "thread-id": "session_preview_login",
+    "target-content-id": "session_preview_login"
+  },
+  "kind": "turn_done",
+  "session_id": "session_preview_login",
+  "turn_id": 42,
+  "duration_secs": 252
+}

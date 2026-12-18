@@ -1,0 +1,21 @@
+{
+  "Simulator Target Bundle": "sh.jcode.mobile.rust",
+  "aps": {
+    "alert": {
+      "title": "Release notes · 38s",
+      "subtitle": "Draft the release notes",
+      "body": "Should I include the new keyboard shortcuts?"
+    },
+    "sound": "default",
+    "badge": 3,
+    "category": "JCODE_INPUT",
+    "interruption-level": "time-sensitive",
+    "relevance-score": 1,
+    "thread-id": "session_preview_notes",
+    "target-content-id": "session_preview_notes"
+  },
+  "kind": "needs_input",
+  "session_id": "session_preview_notes",
+  "turn_id": 44,
+  "duration_secs": 38
+}

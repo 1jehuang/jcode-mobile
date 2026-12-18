@@ -183,11 +183,33 @@ when turn_id present, max 64 bytes).
 
 ## Categories registered by the app
 
-- `JCODE_TURN`: actions `REPLY` (text input, "Reply") and `OPEN` ("Open", foreground).
+- `JCODE_TURN`: actions `REPLY` (text input, "Reply"), `CONTINUE` (reply with
+  the text "Continue") and `OPEN` ("Open", foreground).
 - `JCODE_INPUT`: actions `REPLY` (text input, "Answer") and `OPEN`.
 
 Tapping opens the app on `session_id`. Reply sends the text to that session.
 The app suppresses banners in the foreground only for the session on screen.
+
+## Simulating alerts
+
+### Apple Simulator (Mac with Xcode)
+
+The [four `.apns` files](../src/app/notification_demo/) are synthetic examples
+of the Worker's `buildApnsPayload` output, plus `Simulator Target Bundle` for
+drag and drop. Install and open the Simulator build, allow notifications (the
+app asks on the first message send), then background it. Drag a file onto
+Simulator, or run from the repo root with one Simulator booted:
+
+```sh
+xcrun simctl push booted sh.jcode.mobile.rust src/app/notification_demo/needs_input.apns
+```
+
+Substitute `turn_done`, `turn_error`, or `wake` for `needs_input`. This
+injects the alert into Simulator, not APNs. The sample IDs don't refer to
+real chats. The installed app can still use real services, so only use a
+test account. To check routing there, use a private copy with `session_id`,
+`aps.thread-id` and `aps.target-content-id` set to the same test session ID.
+Reply, Answer and Continue can send real prompts in a signed-in app.
 
 ## Local fallback previews
 

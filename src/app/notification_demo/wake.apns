@@ -1,0 +1,19 @@
+{
+  "Simulator Target Bundle": "sh.jcode.mobile.rust",
+  "aps": {
+    "alert": {
+      "title": "Watch CI",
+      "subtitle": "Update",
+      "body": "All checks passed. The pull request is ready for review."
+    },
+    "sound": "default",
+    "badge": 4,
+    "category": "JCODE_TURN",
+    "interruption-level": "active",
+    "relevance-score": 0.5,
+    "thread-id": "session_preview_checks",
+    "target-content-id": "session_preview_checks"
+  },
+  "kind": "wake",
+  "session_id": "session_preview_checks"
+}
