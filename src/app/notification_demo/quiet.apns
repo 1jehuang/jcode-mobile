@@ -1,0 +1,20 @@
+{
+  "Simulator Target Bundle": "sh.jcode.mobile.rust",
+  "aps": {
+    "alert": {
+      "title": "Restore conversation history when switching between two computers · 12m 16s",
+      "subtitle": "6/6 Keep my place in the conversation when I reconnect on my laptop",
+      "body": "Restored scroll position and unsent drafts when you reconnect. All six checks passed, including switching computers during a reply. No saved conversations were changed."
+    },
+    "badge": 5,
+    "category": "JCODE_TURN",
+    "interruption-level": "passive",
+    "relevance-score": 0.2,
+    "thread-id": "session_preview_history",
+    "target-content-id": "session_preview_history"
+  },
+  "kind": "turn_done",
+  "session_id": "session_preview_history",
+  "turn_id": 45,
+  "duration_secs": 736
+}

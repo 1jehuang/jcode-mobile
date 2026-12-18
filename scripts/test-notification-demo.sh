@@ -54,7 +54,14 @@ for (const [index, [kind, session, turn_id, duration, session_name, body]] of al
   }, index + 1);
   assert.deepEqual(read(`${kind}.apns`), { 'Simulator Target Bundle': 'sh.jcode.mobile.rust', ...payload });
 }
-console.log('Worker: 7 activities and 4 alerts match');
+const quiet=buildApnsPayload({
+  kind:'turn_done', session_id:'session_preview_history', turn_id:45, duration_secs:736,
+  session_title:'Restore conversation history when switching between two computers · 12m 16s',
+  session_name:'6/6 Keep my place in the conversation when I reconnect on my laptop',
+  body:'Restored scroll position and unsent drafts when you reconnect. All six checks passed, including switching computers during a reply. No saved conversations were changed.',
+}, 5, {demoted:true});
+assert.deepEqual(read('quiet.apns'), {'Simulator Target Bundle': 'sh.jcode.mobile.rust', ...quiet});
+console.log('Worker: 7 activities, 4 alerts and 1 quiet variant match');
 NODE
 
 # Make canImport(ActivityKit) true without changing a line of the shared Swift helpers.
