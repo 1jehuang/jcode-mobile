@@ -10,7 +10,7 @@ impl MobileApp {
         let sid = session.session_id.as_deref()?;
         if self.account.is_none()
             || sid.trim().is_empty()
-            || self.startup_dismissed.contains(sid)
+            || self.synced.layout.history.dismissed(sid)
             || self.session.session_id.as_deref() == Some(sid)
             || self
                 .parked

@@ -678,6 +678,7 @@ impl MobileApp {
     }
 
     pub(super) fn refresh_foreground_layout(&mut self, cx: &mut Context<Self>) {
+        self.begin_foreground_route();
         // A request which started before suspension may describe a completely
         // different desktop. Its callbacks must not undo a fresher result.
         self.request_synced_refresh(true, cx);
@@ -858,12 +859,23 @@ impl MobileApp {
             }
         };
         // Keep the initial non-niri behavior, but discover newly positioned
-        // clients on each fresh list. Closed IDs are suppressed by seed_startup_tab.
+        // clients on each fresh list. A closed phone tab stays dismissed until
+        // explicitly reopened or a later laptop focus event targets it.
         let first = std::mem::take(&mut self.synced.startup_list_pending);
+        let mut reopened = false;
         // Empty live reports may still carry computer-wide account limits.
         // Keep the inventory for those, but never create tabs for them.
-        for session in sessions.iter().filter(|s| s.has_history() && s.live_layout().is_some()) {
-            self.seed_startup_local(session, cx);
+        for session in sessions.iter().filter(|s| s.has_history()) {
+            let layout = session.live_layout();
+            if let Some(at) = layout.and_then(|p| p.focused_at_ms) {
+                reopened |= self.synced.layout.history.refocused(&session.session_id, at);
+            }
+            if layout.is_some() || self.remembered_computer(session) {
+                self.seed_startup_local(session, cx);
+            }
+        }
+        if reopened {
+            self.save_tab_history();
         }
         if first {
             for session in sessions
@@ -876,6 +888,7 @@ impl MobileApp {
         self.refresh_laptop_tiles(&sessions);
         self.synced.replace_sessions(sessions);
         self.route_fresh_layout(foreground, cx);
+        self.mirror_laptop_closes(foreground, cx);
         self.refresh_map_windows(cx);
         cx.notify();
         true

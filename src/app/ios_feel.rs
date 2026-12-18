@@ -96,6 +96,17 @@ fn recorder(
 }
 
 impl MobileApp {
+    pub(super) fn has_tab_interaction(&self) -> bool {
+        self.feel.menu.is_some()
+            || self.feel.rename.is_some()
+            || self.feel.selection.is_some()
+            || self.feel.g.tab_scrub().is_some()
+            || self.feel.voice_gesture.active()
+            || self.tab_hold.is_some()
+            || self.tab_menu.is_some()
+            || self.swipe_engaged()
+    }
+
     /// Android's back key dismisses the most local surface before navigating.
     /// Return false only at the root so the OS can leave the activity.
     pub(super) fn system_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

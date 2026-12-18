@@ -1,5 +1,7 @@
 //! Exercise the same live inventory and GPUI paths as startup, never a cached
 //! sidebar list. The one connected test uses only a loopback computer fixture.
+#[path = "tab_handoff_tests.rs"]
+mod handoff;
 use super::*;
 use crate::app::navigation_coverage::{draw, mount, tap};
 use gpui::TestAppContext;

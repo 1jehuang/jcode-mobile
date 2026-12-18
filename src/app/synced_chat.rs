@@ -207,6 +207,18 @@ impl MobileApp {
         })
     }
 
+    pub(in crate::app) fn pending_computer_delivery(&self, tab: u64) -> bool {
+        self.synced.chats.get(&tab).is_some_and(|chat| {
+            chat.uncertain || chat.submitting || chat.pending.is_some()
+                || self.local_transfer_in_flight(&chat.session.session_id)
+                || (self.synced.uncertain_submission
+                    && (self.synced.submitted_draft.as_ref()
+                        .is_some_and(|(id, _)| *id == chat.session.session_id)
+                        || self.synced.uncertain_command.as_ref()
+                            .is_some_and(|(_, id)| *id == chat.session.session_id)))
+        })
+    }
+
     /// Acknowledge uncertainty without resending anything. The user must check
     /// the computer and explicitly press send again if still needed.
     pub(in crate::app) fn acknowledge_local_delivery(&mut self, cx: &mut Context<Self>) {
@@ -397,6 +409,7 @@ impl MobileApp {
         // polling generation may have ended. Opening is also a read-only
         // reconnect, never a resend of a retained command.
         if !activates_on_focus {
+            self.remember_active_tab();
             self.reconnect_local_chat(cx);
         }
         // A notification reply is a draft, never an automatic command.

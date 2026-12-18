@@ -202,7 +202,6 @@ pub struct MobileApp {
     next_tab: u64,
     /// Background tabs, in tab order alongside the active one (see `tab_order`).
     parked: Vec<ParkedTab>,
-    startup_dismissed: std::collections::HashSet<String>,
     startup_cloud_seeded: bool,
     /// Tab ids in display order (includes `active_tab`).
     tab_order: Vec<u64>,
@@ -479,7 +478,6 @@ impl MobileApp {
             active_tab: 0,
             next_tab: 1,
             parked: Vec::new(),
-            startup_dismissed: Default::default(),
             startup_cloud_seeded: false,
             tab_order: vec![0],
             tab_motion: Default::default(),
@@ -1025,6 +1023,7 @@ impl MobileApp {
         // second navigation can open a duplicate of the in-flight resume.
         if self.session.session_id.is_none() && resume.is_some() {
             self.session.session_id.clone_from(&resume);
+            self.remember_active_tab();
         }
         // Discovery can complete while the user is already dictating into
         // this very tab. A startup fallback is not a manual target change.
@@ -1053,6 +1052,9 @@ impl MobileApp {
             } else { Workspace::Persistent });
         }
         config.restore_recent_on_startup = startup;
+        if startup {
+            config.startup_tabs = self.synced.layout.history.clone();
+        }
         config.working_dir = working_dir;
         config.fork_from = fork_from;
         config.max_reconnect_attempts = Some(6);
@@ -1212,12 +1214,18 @@ impl MobileApp {
     }
 
     fn focus_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        if id == self.active_tab {
+            self.keep_current_tab();
+            self.remember_active_tab();
+            return;
+        }
         let Some(i) = self.parked.iter().position(|p| p.id == id) else {
             return;
         };
         self.park_active(cx);
         let p = self.parked.swap_remove(i);
         self.activate_parked(p, cx);
+        self.remember_active_tab();
         crate::haptics::play(crate::haptics::Haptic::Selection);
         cx.notify();
     }
@@ -1257,17 +1265,21 @@ impl MobileApp {
     }
 
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.remove_tab(id, true, cx);
+    }
+
+    fn remove_tab(&mut self, id: u64, manual: bool, cx: &mut Context<Self>) {
         if self.tab_order.len() <= 1 {
             return;
         }
         let Some(pos) = self.tab_order.iter().position(|t| *t == id) else {
             return;
         };
-        self.keep_current_tab();
-        haptics::play(Haptic::Rigid);
-        if let Some(sid) = self.tab_session(id).and_then(|s| s.session_id.clone()) {
-            self.startup_dismissed.insert(sid);
+        if manual {
+            self.keep_current_tab();
+            haptics::play(Haptic::Rigid);
         }
+        self.forget_tab_focus(id, manual);
         self.tab_order.remove(pos);
         self.cancel_media_for_tab(id);
         self.forget_local_chat(id);
@@ -1283,6 +1295,7 @@ impl MobileApp {
             let p = self.parked.swap_remove(i);
             self.attach.menu = false;
             self.activate_parked(p, cx);
+            self.remember_active_tab();
         } else if let Some(i) = self.parked.iter().position(|p| p.id == id) {
             if let Some(c) = self.parked.swap_remove(i).connection {
                 c.stop();
@@ -1546,9 +1559,15 @@ impl MobileApp {
                             return false;
                         }
                         let was = this.session.is_processing;
+                        let newly_attached = batch.iter().any(|output| matches!(output,
+                            ConnectionOutput::Event(jcode_mobile_core::ApiEvent::Attached { session })
+                                if this.session.session_id.as_ref() != Some(&session.session_id)));
                         for o in batch {
                             this.retire_open_latency_for(&o);
                             this.session.apply(o);
+                        }
+                        if newly_attached {
+                            this.remember_active_tab();
                         }
                         if let Some(sessions) = catalog {
                             this.seed_startup_cloud(&sessions, cx);
@@ -1774,6 +1793,7 @@ impl MobileApp {
         self.unregister_push(cx);
         if !self.offline {
             self.store.clear();
+            PrefsStore::default_location().clear_tabs();
             jcode_mobile_core::transcript_cache::clear_session_list();
         }
         self.account = None;
@@ -4003,6 +4023,7 @@ impl MobileApp {
                         })))
                         .child(div().h(px(1.)).bg(t.border))
                         .child(default_dir)
+                        .child(self.render_opening_tab(t, cx))
                         .child(div().h(px(1.)).bg(t.border))
                         .child(outline_button("new", "New session", true, t).on_click(cx.listener(
                             |this, _, _, cx| {

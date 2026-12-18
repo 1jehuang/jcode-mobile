@@ -95,6 +95,11 @@ pub(super) fn caption(items: &[SessionImage]) -> String {
 }
 
 impl MobileApp {
+    pub(super) fn media_owns_tab(&self, tab: u64) -> bool {
+        self.attach.target.is_some_and(|pick| pick.tab == tab)
+            || self.attach.viewer.as_ref().is_some_and(|view| view.tab == tab)
+    }
+
     /// A picker for a parked tab must not block sends in the foreground tab.
     pub(super) fn attaching_media(&self) -> bool {
         self.attach

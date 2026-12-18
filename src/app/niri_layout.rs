@@ -1,8 +1,13 @@
 //! Positions belong to live computer clients, never to cloud IDs or stored
 //! transcripts. The same ordering drives tab taps, swipes, scrubbing and the map.
-use super::{ConnectionPhase, MobileApp, Screen};
-use gpui::Context;
-use jcode_mobile_core::mobile_sync::{SessionLayout, SyncedSession};
+use super::{ConnectionPhase, MobileApp, Screen, a11y::A11yExt as _};
+use gpui::{AnyElement, Context, div, prelude::*, px};
+use jcode_mobile_core::{
+    PrefsStore,
+    mobile_sync::{SessionLayout, SyncedSession},
+    startup_sessions::{Tab, TabHistory},
+};
+use std::cmp::Reverse;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Tile {
@@ -54,20 +59,63 @@ impl Tile {
 pub(super) struct State {
     /// The empty launch tab is the only tab automatic discovery may dispatch.
     startup_tab: Option<u64>,
-    /// After the first interaction, refreshing layout never moves the user.
-    follow_focus: bool,
+    /// A touch, link, or navigation wins against the current in-flight list,
+    /// not every subsequent activation of the app.
+    claimed: bool,
+    pub(super) history: TabHistory,
+    /// Explicitly reopening history must win over a delayed close receipt.
+    opened: std::collections::HashMap<u64, u64>,
 }
 
 impl MobileApp {
+    pub(super) fn render_opening_tab(
+        &self,
+        t: &crate::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (title, hint) = if self.prefs.mobile_tab_only {
+            (
+                "Opening tab: Last on phone",
+                "Keep the last tab you used here, even when focus moves on your computer.",
+            )
+        } else {
+            (
+                "Opening tab: Latest focus",
+                "Keep your last tab unless you focused another Jcode window on your computer more recently.",
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                super::outline_button("opening-tab", title, true, t)
+                    .a11y_button(title)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.mobile_tab_only = !this.prefs.mobile_tab_only;
+                        if !this.offline {
+                            let _ = PrefsStore::default_location().save(&this.prefs);
+                        }
+                        crate::haptics::play(crate::haptics::Haptic::Selection);
+                        cx.notify();
+                    })),
+            )
+            .child(super::label(hint, t.text_muted, 11.))
+            .into_any_element()
+    }
+
     pub(super) fn prepare_startup_route(&mut self, cx: &mut Context<Self>) {
+        if !self.offline
+            && let Some(account) = &self.account
+        {
+            self.synced.layout.history = PrefsStore::default_location().load_tabs(account);
+        }
         if self.auto_send.is_some() || !self.composer.read(cx).text().is_empty() {
             self.open_cloud_connection(None, None, None, true, super::Workspace::Discover, cx);
             return;
         }
-        self.synced.layout = State {
-            startup_tab: Some(self.active_tab),
-            follow_focus: true,
-        };
+        self.synced.layout.startup_tab = Some(self.active_tab);
+        self.synced.layout.claimed = false;
         self.session.phase = ConnectionPhase::Provisioning {
             message: "Looking for sessions…".into(),
         };
@@ -85,18 +133,162 @@ impl MobileApp {
     }
 
     pub(super) fn keep_current_tab(&mut self) {
-        self.synced.layout.follow_focus = false;
+        self.synced.layout.claimed = true;
+    }
+
+    pub(super) fn begin_foreground_route(&mut self) {
+        if !self.waiting_for_layout() {
+            self.synced.layout.claimed = false;
+        }
     }
 
     pub(super) fn claim_cloud_tab(&mut self) {
-        self.synced.layout = State::default();
+        self.synced.layout.startup_tab = None;
+        self.keep_current_tab();
+    }
+
+    pub(super) fn save_tab_history(&self) {
+        if !self.offline
+            && let Some(account) = &self.account
+        {
+            let _ = PrefsStore::default_location().save_tabs(account, &self.synced.layout.history);
+        }
+    }
+
+    /// Only actual selection/attachment changes count. Polls, message arrivals,
+    /// layout reordering and rendering must never advance the phone's clock.
+    pub(super) fn remember_active_tab(&mut self) {
+        let Some(id) = self
+            .session
+            .session_id
+            .as_ref()
+            .filter(|id| !id.trim().is_empty())
+        else {
+            return;
+        };
+        let now = super::sidebar::now_ms();
+        if let Some(focused) = self
+            .preferred_laptop_tab()
+            .filter(|&tab| self.laptop_tile(tab).is_some_and(|t| t.position.focused))
+            .and_then(|tab| self.computer_session(tab))
+        {
+            self.synced.layout.history.last_laptop = Some(focused.session_id.clone());
+        }
+        let tab = if self.is_local_chat() {
+            self.synced.layout.opened.insert(self.active_tab, now);
+            Tab::Computer(id.clone())
+        } else {
+            Tab::Cloud(id.clone())
+        };
+        self.synced.layout.history.select(tab, now);
+        self.save_tab_history();
+    }
+
+    pub(super) fn forget_tab_focus(&mut self, tab: u64, manual: bool) {
+        self.synced.layout.opened.remove(&tab);
+        if let Some(id) = self.tab_session(tab).and_then(|s| s.session_id.clone()) {
+            if manual {
+                self.synced
+                    .layout
+                    .history
+                    .dismiss(id, super::sidebar::now_ms());
+            } else if self.active_tab == tab {
+                self.synced.layout.history.selected = None;
+            }
+            self.save_tab_history();
+        }
+    }
+
+    pub(super) fn remembered_computer(&self, row: &SyncedSession) -> bool {
+        // A sleeping computer can still have a readable conversation. Resolve
+        // it against THIS account's fresh response, never a cached sidebar row.
+        let history = &self.synced.layout.history;
+        self.waiting_for_layout()
+            && row.can_transfer()
+            && matches!(&history.selected, Some(Tab::Computer(id)) if *id == row.session_id)
+            && row
+                .window_closed_at_ms()
+                .is_none_or(|closed| closed < history.selected_at_ms)
+    }
+
+    /// Close only a matched computer tab, never a Cloud namesake or an
+    /// explicitly reopened history. Parked tabs can disappear on a normal
+    /// refresh, but moving the visible chat requires an untouched foreground.
+    pub(super) fn mirror_laptop_closes(&mut self, foreground: bool, cx: &mut Context<Self>) {
+        if self.map.visible() || self.has_tab_interaction() || self.synced.external_loading {
+            return;
+        }
+        let closed: std::collections::HashMap<_, _> = self
+            .synced
+            .sessions
+            .iter()
+            .filter_map(|s| {
+                Some((
+                    s.session_id.as_str(),
+                    (s.host.as_deref()?, s.window_closed_at_ms()?),
+                ))
+            })
+            .collect();
+        if closed.is_empty() {
+            return;
+        }
+        let mut remove = Vec::new();
+        for &tab in &self.tab_order {
+            let Some(session) = self.computer_session(tab) else {
+                continue;
+            };
+            let Some(&(host, at)) = closed.get(session.session_id.as_str()) else {
+                continue;
+            };
+            if host.trim().is_empty()
+                || session.host.as_deref() != Some(host)
+                || self.laptop_tile(tab).is_some()
+                || self
+                    .synced
+                    .layout
+                    .opened
+                    .get(&tab)
+                    .is_some_and(|&opened| opened >= at)
+                || self.media_owns_tab(tab)
+                || self.pending_computer_delivery(tab)
+            {
+                continue;
+            }
+            if tab == self.active_tab {
+                if foreground && self.may_follow_laptop(cx) && !self.session.is_processing {
+                    remove.push(tab);
+                }
+            } else if self.parked.iter().any(|p| {
+                p.id == tab
+                    && (p.lazy_startup || !p.session.is_processing)
+                    && p.auto_send.is_none()
+                    && p.attachments.is_empty()
+                    && p.preview_composer.read(cx).text().is_empty()
+            }) {
+                remove.push(tab);
+            }
+        }
+        // Never attach a lazy neighbor that is itself about to disappear.
+        remove.sort_by_key(|&id| id == self.active_tab);
+        for tab in remove {
+            // The phone always needs one tab. The user may have dismissed
+            // even the deferred Cloud launcher while on this last window.
+            let last = self.tab_order.len() == 1 && self.insert_empty_tab_after(tab, cx);
+            if last {
+                self.synced.layout.history.selected = None;
+            }
+            self.remove_tab(tab, false, cx);
+            if last {
+                self.open_cloud_connection(None, None, None, true, super::Workspace::Discover, cx);
+            }
+        }
     }
 
     /// Preserve normal cloud restore as an explicit destination. This also
     /// handles a deep link or manual tab switch beating the initial list.
     pub(super) fn park_pending_cloud(&mut self) -> bool {
         let lazy = self.owns_empty_launch_tab();
-        self.synced.layout = State::default();
+        self.claim_cloud_tab();
         if lazy {
             self.session.session_title = Some("Cloud".into());
             self.session.phase = ConnectionPhase::Provisioning {
@@ -137,22 +329,29 @@ impl MobileApp {
         }
     }
 
-    fn preferred_laptop_tab(&self, cold: bool) -> Option<u64> {
+    fn preferred_laptop_tab(&self) -> Option<u64> {
         self.tab_order
             .iter()
             .filter_map(|&id| {
                 let p = self.laptop_tile(id)?.position;
-                (cold || p.focused || p.active).then_some((id, (!p.focused, !p.active)))
+                Some((id, (Reverse(p.focused_at_ms), !p.focused, !p.active)))
             })
             .min_by_key(|&(_, rank)| rank)
             .map(|(id, _)| id)
     }
 
     fn may_follow_laptop(&self, cx: &Context<Self>) -> bool {
-        self.synced.layout.follow_focus
+        !self.synced.layout.claimed
             && self.screen == Screen::Chat
+            && !self.synced.external_loading
             && !self.drawer_open
             && !self.map.visible()
+            && !self.git_info.open
+            && !self.model_picker
+            && !self.dir_picker
+            && !self.has_tab_interaction()
+            && !self.media_owns_tab(self.active_tab)
+            && !self.pending_computer_delivery(self.active_tab)
             && !self.voice.busy
             && !self.voice.starting
             && self.voice.recording.is_none()
@@ -160,26 +359,70 @@ impl MobileApp {
             && !self.attach.camera
             && self.attach.pending.is_empty()
             && self.auto_send.is_none()
+            && self.waking_draft.is_none()
             && self.composer.read(cx).text().is_empty()
     }
 
-    /// A normal launch starts on the focused client (then active, then the
-    /// first positioned client). An ordinary drawer refresh only updates the
-    /// layout. A foreground refresh may follow an untouched laptop launch.
+    /// Only a newer focus event beats a phone selection. On old reporters a
+    /// change of focused session is the only evidence we have. Active workspace,
+    /// layout order, disappearing windows and heartbeat times are not events.
+    fn opening_tab(&mut self, cold: bool) -> Option<u64> {
+        let laptop = self.preferred_laptop_tab();
+        let focus = laptop.and_then(|tab| {
+            let p = self.laptop_tile(tab)?.position;
+            let id = &self.computer_session(tab)?.session_id;
+            (p.focused || p.focused_at_ms.is_some()).then(|| (id.clone(), p.focused_at_ms))
+        });
+        let history = &mut self.synced.layout.history;
+        let moved = focus.is_some_and(|(id, time)| {
+            let changed = history.last_laptop.as_ref() != Some(&id);
+            // The newest event can be a return to the tab already on screen.
+            // If that window goes offline, do not replay an older focus from
+            // a different window simply because it now ranks first.
+            if let Some(at) = time
+                && matches!(&history.selected, Some(Tab::Computer(s)) if *s == id)
+            {
+                history.selected_at_ms = history.selected_at_ms.max(at);
+            }
+            history.last_laptop = Some(id);
+            time.map_or(changed, |at| at > history.selected_at_ms)
+        });
+        if moved && !self.prefs.mobile_tab_only {
+            return laptop;
+        }
+        if !cold {
+            return None;
+        }
+        match &self.synced.layout.history.selected {
+            Some(Tab::Cloud(_)) => None, // Validate against Cloud's live catalog.
+            Some(Tab::Computer(id)) => self
+                .parked
+                .iter()
+                .find(|p| {
+                    self.computer_session(p.id)
+                        .is_some_and(|s| &s.session_id == id)
+                })
+                .map(|p| p.id)
+                .or(laptop),
+            None => laptop,
+        }
+    }
+
     pub(super) fn route_fresh_layout(&mut self, foreground: bool, cx: &mut Context<Self>) {
         let cold = self.waiting_for_layout();
-        if !cold && !(foreground && self.is_local_chat()) {
+        if !cold && (!foreground || self.session.session_id.is_none()) {
             return;
         }
         if cold && !self.owns_empty_launch_tab() {
             self.claim_cloud_tab();
             return;
         }
-        let Some(index) = self
-            .preferred_laptop_tab(cold)
+        let target = self.opening_tab(cold);
+        let Some(index) = target
             .filter(|_| self.may_follow_laptop(cx))
             .and_then(|target| self.parked.iter().position(|p| p.id == target))
         else {
+            self.save_tab_history();
             self.fallback_startup_cloud(cx);
             return;
         };
@@ -190,7 +433,24 @@ impl MobileApp {
         self.park_active(cx);
         let next = self.parked.swap_remove(index);
         self.activate_parked(next, cx);
-        self.synced.layout.follow_focus = true;
+        // A restore is not a fresh mobile gesture. Do not move the comparison
+        // clock forward just because a startup request took a while to arrive.
+        if let Some(id) = self.session.session_id.clone() {
+            let at = self
+                .laptop_tile(self.active_tab)
+                .and_then(|t| t.position.focused_at_ms);
+            let history = &mut self.synced.layout.history;
+            let selected = Tab::Computer(id);
+            if history.selected.as_ref() != Some(&selected) {
+                history.select(selected, at.unwrap_or_else(super::sidebar::now_ms));
+            }
+            self.synced
+                .layout
+                .opened
+                .insert(self.active_tab, history.selected_at_ms);
+            self.save_tab_history();
+        }
+        self.synced.layout.claimed = false;
     }
 
     pub(super) fn fallback_startup_cloud(&mut self, cx: &mut Context<Self>) {

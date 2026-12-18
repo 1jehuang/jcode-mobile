@@ -572,6 +572,27 @@
       ]
     },
     {
+      "controls": {
+        "outline_button:literal:opening-tab": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "A touch in Settings changes the opening-tab mode. The fixture verifies it over a foreground refresh and a new launch with a newer computer focus. Native lifecycle delivery remains a device check.",
+          "tests": [
+            "src/app/tab_handoff_tests.rs::phone_only_setting_is_hit_tested_and_newer_niri_cannot_override_it"
+          ]
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {
+        "on_click": 1
+      },
+      "handler": false,
+      "owner": "src/app/niri_layout.rs::impl:MobileApp::render_opening_tab",
+      "renderer": true
+    },
+    {
       "owner": "src/app/notification_demo.rs::impl:MobileApp::notification_action",
       "renderer": false,
       "handler": false,
