@@ -10,9 +10,10 @@ import sys
 import tempfile
 from urllib.parse import urlencode, urlsplit
 
-from post_discord_release import load_webhook, post_to_discord
+from post_discord_release import format_announcement, load_webhook, post_to_discord, webhook_url
 
 APP = '6830033634'
+REVIEW_STATES = {'WAITING_FOR_BETA_REVIEW', 'IN_BETA_REVIEW', 'BETA_APPROVED', 'READY_FOR_BETA_TESTING'}
 
 
 class NotReady(ValueError):
@@ -42,13 +43,18 @@ def job_data(build_number, webhook):
 def queue_release(bid, build_number, webhook, state_dir=None):
     path = receipt_path(state_dir, bid).with_suffix('.pending')
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # The timer can run concurrently with distribution. Publish only complete jobs.
+    data = job_data(build_number, webhook)
+    # Publish a complete job atomically, never redirect an existing one.
     with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as tmp:
         try:
-            json.dump(job_data(build_number, webhook), tmp)
+            json.dump(data, tmp)
             tmp.flush()
             os.fsync(tmp.fileno())
-            os.replace(tmp.name, path)
+            try:
+                os.link(tmp.name, path)
+            except FileExistsError:
+                if json.loads(path.read_text()) != data:
+                    raise ValueError('Queued release already has a different build or webhook') from None
         finally:
             Path(tmp.name).unlink(missing_ok=True)
     return path
@@ -58,7 +64,7 @@ def cancel_pending(bid, state_dir=None):
     receipt_path(state_dir, bid).with_suffix('.pending').unlink(missing_ok=True)
 
 
-def load_release(build_number, call, *, queued_id=None):
+def load_release(build_number, call, *, queued_id=None, for_queue=False):
     def get_page(path):
         status, response = call('GET', path)
         if status != 200:
@@ -104,7 +110,9 @@ def load_release(build_number, call, *, queued_id=None):
     external = detail['attributes'].get('externalBuildState')
     if external in ('EXPIRED', 'BETA_REJECTED'):
         raise BuildEnded('TestFlight beta review rejected or expired')
-    if external != 'IN_BETA_TESTING':
+    # The queue preview may inspect a submitted build. Every actual send goes
+    # back through this function with the stricter, live-only default.
+    if external != 'IN_BETA_TESTING' and not (for_queue and external in REVIEW_STATES):
         raise NotReady('Build is not yet available to external TestFlight testers')
     version = get(f'/v1/builds/{bid}/preReleaseVersion')['attributes']['version']
     localizations = all_items(f'/v1/builds/{bid}/betaBuildLocalizations')
@@ -129,15 +137,25 @@ def load_release(build_number, call, *, queued_id=None):
 
 
 def format_message(release):
-    title = f"**Jcode Mobile {release['version']} (build {release['build_number']})**\niOS TestFlight beta\n"
-    suffix = f"\n\nTestFlight: <{release['public_link']}>"
-    budget = 2000 - len(title) - len(suffix)
-    if budget < 1:
-        raise ValueError('Build metadata is too long for Discord')
-    notes = release['notes']
-    if len(notes) > budget:
-        notes = notes[:budget - 1] + '…'
-    return title + notes + suffix
+    return format_announcement(
+        version=f"{release['version']} (build {release['build_number']})",
+        channel='iOS TestFlight beta', notes=release['notes'],
+        label='Join the TestFlight beta', link=release['public_link'])
+
+
+def follow_public_beta(build_number, call, webhook=None, execute=False, state_dir=None):
+    """Adopt a specific externally submitted build without redistributing it."""
+    release = load_release(build_number, call, for_queue=True)
+    content = format_message(release)
+    if not execute:
+        print('Preview only. Delivery waits for verified external availability.')
+        print(content)
+        return
+    if not webhook:
+        raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
+    webhook_url(webhook)
+    job = queue_release(release['build_id'], build_number, webhook, state_dir)
+    check_pending(job, call, webhook, execute=True)
 
 
 def announce(build_number, call, webhook=None, execute=False, state_dir=None, *, queued_id=None):
@@ -149,6 +167,7 @@ def announce(build_number, call, webhook=None, execute=False, state_dir=None, *,
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
+    webhook_url(webhook)  # A bad URL is not an uncertain delivery.
     receipt = receipt_path(state_dir, bid)
     receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if queued_id is not None:
@@ -225,15 +244,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument('--build', help='Exact CFBundleVersion, never defaults to newest')
+    target.add_argument('--queue', metavar='BUILD', help='Follow a Public Beta build submitted outside the release tool')
     target.add_argument('--pending', action='store_true', help='Check only explicitly queued public builds')
-    parser.add_argument('--execute', action='store_true', help='Post to Discord, default previews only')
+    parser.add_argument('--execute', action='store_true', help='Queue or post to Discord, default previews only')
     parser.add_argument('--state-dir', help='Persistent shared receipt directory on the release machine')
     args = parser.parse_args()
     from asc import call
     try:
         if args.pending:
             return drain_pending(call, load_webhook(), args.execute, args.state_dir)
-        announce(args.build, call, load_webhook(), args.execute, args.state_dir)
+        if args.queue is not None:
+            follow_public_beta(args.queue, call, load_webhook(), args.execute, args.state_dir)
+        else:
+            announce(args.build, call, load_webhook(), args.execute, args.state_dir)
         return 0
     except ValueError as error:
         print(str(error), file=sys.stderr)

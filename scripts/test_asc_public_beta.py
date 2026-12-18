@@ -10,6 +10,8 @@ from unittest.mock import patch
 import asc_public_beta as beta
 import testflight_release as release
 
+WEBHOOK = 'https://discord.com/api/webhooks/123/private-test-token'
+
 
 class PublicBetaTests(unittest.TestCase):
     def setUp(self):
@@ -62,7 +64,7 @@ class PublicBetaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             notes = Path(directory) / 'notes.md'
             notes.write_text('- Voice improvements\n- Faster chat\n')
-            self.run_beta(['123', '--notes-file', str(notes)])
+            self.run_beta(['123', '--notes-file', str(notes), '--no-discord'])
         post = next(req for req in self.requests if req[:2] == ('POST', '/v1/betaBuildLocalizations'))
         self.assertEqual(post[2]['data']['attributes']['whatsNew'], '- Voice improvements\n- Faster chat')
         self.assertEqual(post[2]['data']['relationships']['build']['data']['id'], 'build-id')
@@ -71,7 +73,7 @@ class PublicBetaTests(unittest.TestCase):
 
     def test_updates_existing_build_notes(self):
         self.localizations = [{'id': 'loc-id', 'attributes': {'locale': 'en-US'}}]
-        self.run_beta(['123', '--notes', 'Build-specific fixes'])
+        self.run_beta(['123', '--notes', 'Build-specific fixes', '--no-discord'])
         request = next(req for req in self.requests if req[0] == 'PATCH')
         self.assertEqual(request[1], '/v1/betaBuildLocalizations/loc-id')
         self.assertEqual(request[2]['data']['attributes']['whatsNew'], 'Build-specific fixes')
@@ -79,10 +81,10 @@ class PublicBetaTests(unittest.TestCase):
     @patch('testflight_release.announce')
     def test_private_config_announces(self, announce):
         self.config.parent.mkdir()
-        self.config.write_text(' private-test-webhook\n', encoding='utf-8')
+        self.config.write_text(f' {WEBHOOK}\n', encoding='utf-8')
         self.config.chmod(0o600)
         self.run_beta(['123', '--notes', 'Build fixes'])
-        self.assertEqual(announce.call_args.args[2], 'private-test-webhook')
+        self.assertEqual(announce.call_args.args[2], WEBHOOK)
 
     @patch('asc_public_beta.load_webhook')
     @patch('testflight_release.announce')
@@ -108,7 +110,7 @@ class PublicBetaTests(unittest.TestCase):
 
     @patch('testflight_release.post_to_discord', return_value='message-id')
     def test_configured_webhook_announces_even_if_already_reviewed(self, post):
-        os.environ['DISCORD_RELEASE_WEBHOOK'] = 'private-webhook'
+        os.environ['DISCORD_RELEASE_WEBHOOK'] = WEBHOOK
         custom = self.config.parent / 'state'
         self.run_beta(['123', '--notes', 'Build fixes', '--announcement-state-dir', str(custom)])
         post.assert_called_once()
@@ -120,7 +122,7 @@ class PublicBetaTests(unittest.TestCase):
 
     @patch('testflight_release.post_to_discord', return_value='message-id')
     def test_submission_queues_then_timer_posts_without_another_apple_write(self, post):
-        os.environ['DISCORD_RELEASE_WEBHOOK'] = 'private-webhook'
+        os.environ['DISCORD_RELEASE_WEBHOOK'] = WEBHOOK
         self.review_status, self.review = 404, {}
         self.external = 'WAITING_FOR_BETA_REVIEW'
         self.run_beta(['123', '--notes', 'Build fixes'])
@@ -133,21 +135,21 @@ class PublicBetaTests(unittest.TestCase):
             self.assertEqual(release.main(), 0)
             self.assertEqual(release.main(), 0)
         self.assertTrue(all(method == 'GET' for method, _, _ in self.requests))
-        post.assert_called_once_with('private-webhook', '**Jcode Mobile 1.0 (build 123)**\n'
-                                     'iOS TestFlight beta\nBuild fixes\n\n'
-                                     'TestFlight: <https://testflight.apple.com/join/abc>')
+        post.assert_called_once_with(WEBHOOK, '## Jcode Mobile 1.0 (build 123)\n'
+                                    'iOS TestFlight beta\n\n**What changed**\n- Build fixes\n\n'
+                                    '[Join the TestFlight beta](<https://testflight.apple.com/join/abc>)')
         self.assertFalse((self.state / 'build-id.pending').exists())
 
     @patch('testflight_release.announce', side_effect=ValueError('Not available yet'))
     def test_pending_review_does_not_fail_distribution(self, announce):
-        os.environ['DISCORD_RELEASE_WEBHOOK'] = 'private-webhook'
+        os.environ['DISCORD_RELEASE_WEBHOOK'] = WEBHOOK
         self.review_status, self.review = 404, {}
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             self.run_beta(['123', '--notes', 'Build fixes'])
         self.assertTrue(any(req[1] == '/v1/betaAppReviewSubmissions' for req in self.requests))
-        self.assertIn('--build 123 --execute', stderr.getvalue())
-        self.assertNotIn('private-webhook', stderr.getvalue())
+        self.assertIn('--queue 123 --execute', stderr.getvalue())
+        self.assertNotIn('private-test-token', stderr.getvalue())
 
     def test_empty_notes_fail_before_network(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -155,19 +157,29 @@ class PublicBetaTests(unittest.TestCase):
         self.assertFalse(self.requests)
 
     def test_announcement_requires_exact_build_and_notes(self):
-        os.environ['DISCORD_RELEASE_WEBHOOK'] = 'webhook'
+        os.environ['DISCORD_RELEASE_WEBHOOK'] = WEBHOOK
         for args in [[], ['123'], ['--notes', 'Fixes']]:
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.run_beta(args)
         self.assertFalse(self.requests)
 
-    def test_explicit_announcement_requires_webhook(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            self.run_beta(['123', '--notes', 'Fixes', '--announce-discord'])
-        self.assertFalse(self.requests)
+    def test_no_silent_publication_if_announcement_config_is_missing_or_invalid(self):
+        for flags in ([], ['--announce-discord']):
+            for value in (None, '', 'https://example.com/api/webhooks/123/private-test-token'):
+                if value is None:
+                    os.environ.pop('DISCORD_RELEASE_WEBHOOK', None)
+                else:
+                    os.environ['DISCORD_RELEASE_WEBHOOK'] = value
+                error = io.StringIO()
+                with self.subTest(flags=flags, value=value), contextlib.redirect_stderr(error), self.assertRaises(SystemExit):
+                    self.run_beta(['123', '--notes', 'Fixes', *flags])
+                self.assertIn('Discord' if value else '--no-discord', error.getvalue())
+                self.assertNotIn('private-test-token', error.getvalue())
+                self.assertFalse(self.requests)
+                self.assertFalse(self.state.exists())
 
     def test_review_read_error_never_submits(self):
-        os.environ['DISCORD_RELEASE_WEBHOOK'] = 'private-webhook'
+        os.environ['DISCORD_RELEASE_WEBHOOK'] = WEBHOOK
         self.review_status, self.review = 503, {}
         with self.assertRaises(SystemExit):
             self.run_beta(['123', '--notes', 'Fixes'])
@@ -175,6 +187,7 @@ class PublicBetaTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_wrong_or_missing_build_never_writes(self):
+        os.environ['DISCORD_RELEASE_WEBHOOK'] = WEBHOOK
         for builds in [[], [{'id': 'wrong', 'attributes': {'version': '456'}}]]:
             self.requests.clear()
             self.builds = builds

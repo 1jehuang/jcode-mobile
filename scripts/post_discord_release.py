@@ -12,6 +12,7 @@ import urllib.request
 
 MARKER = 'jcode-mobile-discord-announced'
 LIMIT = 2000
+SECTION = re.compile(r'^(?:#{1,6}[ \t]+.+|\*\*.+\*\*:?)[ \t]*$', re.MULTILINE)
 
 
 def load_webhook():
@@ -45,21 +46,56 @@ def marker(tag):
     return f'<!-- {MARKER}:{tag} -->'
 
 
-def format_message(release):
-    tag = release['tag_name']
-    notes = re.sub(r'<!--.*?-->', '', release.get('body') or '', flags=re.DOTALL).strip()
+def pending_marker(tag):
+    return f'<!-- jcode-mobile-discord-pending:{tag} -->'
+
+
+def _fit_notes(notes, budget):
+    encoded = notes.encode('utf-16-le')
+    if len(encoded) <= budget * 2:
+        return notes
+    # Reserve the ellipsis and drop a trailing half of a surrogate pair.
+    excerpt = encoded[:(budget - 1) * 2].decode('utf-16-le', errors='ignore')
+    complete, _, last = excerpt.rpartition('\n')
+    complete = complete.rstrip()
+    while complete and SECTION.fullmatch(complete.rpartition('\n')[2]):
+        complete = complete.rpartition('\n')[0].rstrip()
+    if complete:
+        return complete + '\n…'
+    # A single oversized line: prefer a whole word, but keep more than a list marker.
+    words = last.rpartition(' ')[0]
+    if words and words not in ('-', '*', '+') and not notes[len(excerpt)].isspace():
+        excerpt = excerpt[:-len(last)] + words
+    return excerpt.rstrip() + '…'
+
+
+def format_announcement(*, version, channel, notes, label, link):
+    """Fit one Mobile announcement, always preserving the heading and destination."""
+    notes = re.sub(r'<!--.*?-->', '', notes, flags=re.DOTALL).strip().replace('\r\n', '\n')
     if not notes:
         raise ValueError('Release must contain release notes before announcing')
-    title = f"**Jcode Mobile {tag[:120]}**" + (' (beta)' if release.get('prerelease') else '')
-    # Always retain the full notes link, even when the body must be shortened.
+    prefix = f'## Jcode Mobile {version}\n{channel}\n\n'
+    if not SECTION.search(notes):
+        prefix += '**What changed**\n'
+        if not re.search(r'^(?:\d+[.)]\s|>|```)', notes, re.MULTILINE):
+            lines = (line.strip() for line in notes.splitlines())
+            notes = '\n'.join('- ' + re.sub(r'^(?:[-*+]\s+|•\s*)', '', line)
+                              for line in lines if line)
+    suffix = f'\n\n[{label}](<{link}>)'
+    budget = LIMIT - len((prefix + suffix).encode('utf-16-le')) // 2
+    if budget < 1:
+        raise ValueError('Build metadata is too long for Discord')
+    return prefix + _fit_notes(notes, budget) + suffix
+
+
+def format_message(release):
     link = release['html_url']
     if len(link) > 500:
         raise ValueError('Release URL is too long')
-    suffix = f'\n\nFull release notes: <{link}>'
-    budget = LIMIT - len(title) - 1 - len(suffix)
-    if len(notes) > budget:
-        notes = notes[:budget - 1] + '…'
-    return title + '\n' + notes + suffix
+    return format_announcement(
+        version=release['tag_name'][:120],
+        channel='GitHub release' + (' (beta)' if release.get('prerelease') else ''),
+        notes=release.get('body') or '', label='Download & release notes', link=link)
 
 
 def github_request(repository, path, token, payload=None):
@@ -73,15 +109,21 @@ def github_request(repository, path, token, payload=None):
         return json.load(response)
 
 
-def post_to_discord(webhook, content):
-    parts = urllib.parse.urlsplit(webhook)
-    if (parts.scheme != 'https' or parts.hostname not in ('discord.com', 'discordapp.com')
-            or not parts.path.startswith('/api/webhooks/')):
+def webhook_url(webhook):
+    try:
+        parts = urllib.parse.urlsplit(webhook)
+    except ValueError:
+        raise ValueError('Expected a Discord HTTPS webhook URL') from None
+    if (parts.scheme != 'https' or parts.netloc not in ('discord.com', 'discordapp.com')
+            or not re.fullmatch(r'/api/webhooks/[0-9]+/[^/\s]+', parts.path)):
         raise ValueError('Expected a Discord HTTPS webhook URL')
     query = [(key, value) for key, value in urllib.parse.parse_qsl(parts.query) if key != 'wait']
-    url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
-                                  urllib.parse.urlencode(query + [('wait', 'true')]), ''))
-    request = urllib.request.Request(url, data=json.dumps({
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                   urllib.parse.urlencode(query + [('wait', 'true')]), ''))
+
+
+def post_to_discord(webhook, content):
+    request = urllib.request.Request(webhook_url(webhook), data=json.dumps({
         'content': content, 'allowed_mentions': {'parse': []},
     }).encode(), headers={'Content-Type': 'application/json', 'User-Agent': 'jcode-mobile-release-bot'})
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -94,26 +136,37 @@ def post_to_discord(webhook, content):
 def announce(repository, tag, token, webhook=None, execute=False):
     path = 'tags/' + urllib.parse.quote(tag, safe='')
     release = github_request(repository, path, token)
-    if release.get('draft') or not release.get('published_at'):
-        raise ValueError('Only published releases can be announced')
-    if marker(tag) in (release.get('body') or ''):
+    if release.get('tag_name') != tag or release.get('draft') or not release.get('published_at'):
+        raise ValueError('Only the requested published release can be announced')
+    body = release.get('body') or ''
+    if marker(tag) in body:
         print(f'{tag} already announced, skipping')
         return
+    pending = pending_marker(tag)
+    if pending in body:
+        raise ValueError('Uncertain Discord delivery. Inspect the release and channel before retrying')
     content = format_message(release)
     if not execute:
         print(content)
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
+    webhook_url(webhook)
+    # The workflow serializes runs by tag. Persist intent before the only POST:
+    # a lost reply or failed final PATCH must not allow a second announcement.
+    github_request(repository, str(release['id']), token, {'body': body.rstrip() + f'\n\n{pending}\n'})
     message_id = post_to_discord(webhook, content)
     print(f'Posted Jcode Mobile {tag} as Discord message {message_id}')
     try:
         # Preserve edits made while posting. Include message ID for manual recovery.
         latest = github_request(repository, path, token)
         body = latest.get('body') or ''
+        if latest['id'] != release['id'] or pending not in body:
+            raise ValueError('Discord checkpoint changed during delivery')
+        receipt = f'<!-- Discord message: {message_id} -->'
         if marker(tag) not in body:
-            github_request(repository, str(release['id']), token,
-                           {'body': body.rstrip() + f'\n\n{marker(tag)}\n<!-- Discord message: {message_id} -->\n'})
+            receipt = f'{marker(tag)}\n{receipt}'
+        github_request(repository, str(release['id']), token, {'body': body.replace(pending, receipt)})
     except Exception:
         # Do not invite an automatic retry after the public side effect succeeded.
         print(f'::warning::Discord message {message_id} posted, but recording the release marker failed. '
