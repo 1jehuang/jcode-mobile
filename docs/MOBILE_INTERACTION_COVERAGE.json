@@ -593,54 +593,250 @@
       "renderer": true
     },
     {
+      "owner": "src/app/notification_demo.rs::clock",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending"
+      ], "note": "The simulated Lock Screen clock is a fixed visual reference, not device time. Exercise the stage and its live row links." }]
+    },
+    {
+      "owner": "src/app/notification_demo.rs::control",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {"debug_selector:dynamic:id":1,"id:dynamic:id":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel",
+        "src/app/notification_demo/tests.rs::live_minimal_placement_and_long_alert_details"
+      ], "note": "Hit-test Cancel, replay, opening a chat, switching surfaces and switching minimal placement." }]
+    },
+    {
+      "owner": "src/app/notification_demo.rs::hold_to_expand",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_mouse_event":1},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::live_minimal_placement_and_long_alert_details"
+      ], "note": "Inject the real GPUI long-press event inside clipped cards and both Island placements. Native iPhone recognition is not covered." }]
+    },
+    {
       "owner": "src/app/notification_demo.rs::impl:MobileApp::notification_action",
       "renderer": false,
       "handler": false,
-      "events": { "on_push": 1 },
+      "events": {"on_push":1},
       "controls": {},
       "coverage_scope": "partial",
       "coverage": [{ "kind": "hit_tested", "tests": [
         "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
         "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel",
-        "src/app/notification_demo/tests.rs::notification_reply_keyboard_and_replay_after_tab_close"
-      ], "note": "Offline sample notifications route through the app's push handler. Verify the target session, draft isolation, synthetic completion and reopening a closed tab without transport. Does not exercise the native delegate or APNs." }]
+        "src/app/notification_demo/tests.rs::notification_reply_keyboard_and_replay_after_tab_close",
+        "src/app/notification_demo/tests.rs::notification_laptop_action_leaves_a_draft_and_never_overwrites_it"
+      ], "note": "Offline PushEvent handling covers Cloud replies and preset messages, kept laptop drafts, cancellation and reopening a closed tab. No APNs." }]
+    },
+    {
+      "owner": "src/app/notification_demo.rs::impl:State::actions",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":3},
+      "controls": {"debug_selector:macro:format:literal:alert-{name}-{i}":1,"id:tuple:dynamic:name":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
+        "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel",
+        "src/app/notification_demo/tests.rs::notification_laptop_action_leaves_a_draft_and_never_overwrites_it"
+      ], "note": "Expand one card and select each action, including the input category without Continue. No claim about system placement." }]
     },
     {
       "owner": "src/app/notification_demo.rs::impl:State::card",
       "renderer": true,
       "handler": false,
-      "events": { "on_click": 4 },
-      "controls": {
-        "debug_selector:macro:format:literal:alert-{i}": 1,
-        "debug_selector:macro:format:literal:alert-{name}-{i}": 1,
-        "id:tuple:dynamic:name": 1,
-        "id:tuple:literal:alert": 1
-      },
+      "events": {"on_click":1,"on_mouse_down":1},
+      "controls": {"debug_selector:macro:format:literal:alert-{i}":1,"id:tuple:literal:alert":1},
       "coverage_scope": "partial",
       "coverage": [{ "kind": "hit_tested", "tests": [
         "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
-        "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel"
-      ], "note": "Tap cards and expanded Open, Continue, Reply and Answer controls. Verify the input-needed card omits Continue. GPUI simulates the presentation, not iOS pixels." }]
+        "src/app/notification_demo/tests.rs::live_minimal_placement_and_long_alert_details"
+      ], "note": "Verify a tap visits the right chat, hold reveals only one alert, and a long passive preview expands. Right-click fallback needs desktop interaction." }]
+    },
+    {
+      "owner": "src/app/notification_demo.rs::impl:State::center",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":1},
+      "controls": {"id:literal:alerts-list":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
+        "src/app/notification_demo/tests.rs::notification_center_scrolls_and_preserves_reply_on_rotation"
+      ], "note": "Visit all cards, replay a dismissed notification and scroll the longer passive sample into view at 2x text." }]
+    },
+    {
+      "owner": "src/app/notification_demo.rs::impl:State::input",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":1},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel",
+        "src/app/notification_demo/tests.rs::notification_reply_keyboard_and_replay_after_tab_close",
+        "src/app/notification_demo/tests.rs::notification_center_scrolls_and_preserves_reply_on_rotation"
+      ], "note": "Send custom text, reject whitespace, press keyboard Send and rotate a narrow display without hiding the reply controls." }]
     },
     {
       "owner": "src/app/notification_demo.rs::impl:State::render",
       "renderer": true,
       "handler": false,
-      "events": { "on_click": 2 },
-      "controls": {
-        "debug_selector:literal:alert-send": 1,
-        "debug_selector:literal:alerts-toggle": 1,
-        "id:dynamic:if": 1,
-        "id:literal:alert-send": 1,
-        "id:literal:alerts-toggle": 1
-      },
+      "events": {"on_click":1},
+      "controls": {"id:dynamic:if":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel",
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::notification_center_scrolls_and_preserves_reply_on_rotation"
+      ], "note": "Exercise the desktop-only alert, reply and activity pages under touch emulation, including rotation while editing." }]
+    },
+    {
+      "owner": "src/app/notification_demo.rs::impl:State::toolbar",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":1},
+      "controls": {},
       "coverage_scope": "partial",
       "coverage": [{ "kind": "hit_tested", "tests": [
         "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab",
         "src/app/notification_demo/tests.rs::notification_answer_is_separate_from_drafts_and_cancel",
-        "src/app/notification_demo/tests.rs::notification_reply_keyboard_and_replay_after_tab_close",
-        "src/app/notification_demo/tests.rs::notification_center_scrolls_and_preserves_reply_on_rotation"
-      ], "note": "Switch between the desktop Notification Center and chat, cancel and send inline input, scroll to the last sample at 2x text, rotate with a draft, and check whitespace rejection and keyboard submission." }]
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending"
+      ], "note": "Return from a sample chat to the correct preview, cancel an inline draft and inspect a reply without automatically opening a conversation." }]
+    },
+    {
+      "owner": "src/app/notification_demo/art.rs::mark",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "state_model_mocked", "tests": [
+        "src/app/notification_demo/live.rs::tests::activity_projection_matches_swift_contract"
+      ], "note": "Verify the progress fraction and urgency behind the stand-in vector artwork. SF Symbols rendering requires a native comparison." }]
+    },
+    {
+      "owner": "src/app/notification_demo/art.rs::status_bar",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_minimal_placement_and_long_alert_details"
+      ], "note": "Display the static sample status strip beside compact controls. Indicator graphics are illustrative and do not read hardware." }]
+    },
+    {
+      "owner": "src/app/notification_demo/live.rs::caption",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "state_model_mocked", "tests": [
+        "src/app/notification_demo/live.rs::tests::activity_projection_matches_swift_contract"
+      ], "note": "Exercise snapshot counts and timer availability for the small labels. Exact SwiftUI typography needs a native device." }]
+    },
+    {
+      "owner": "src/app/notification_demo/live.rs::impl:Live::controls",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":5},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::live_activity_limits_and_ended_state",
+        "src/app/notification_demo/tests.rs::live_minimal_placement_and_long_alert_details"
+      ], "note": "Hit-test the five surfaces, previous/next case, both minimal placements, full widget inspection and return to alerts." }]
+    },
+    {
+      "owner": "src/app/notification_demo/live.rs::impl:Live::island",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":1,"on_mouse_down":1},
+      "controls": {"debug_selector:literal:live-island":1,"id:literal:live-island":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::live_minimal_placement_and_long_alert_details"
+      ], "note": "Tap compact and minimal content, hold to expand and use a non-first row. Desktop hit tests do not verify OS arbitration." }]
+    },
+    {
+      "owner": "src/app/notification_demo/live.rs::impl:Live::lock",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":1},
+      "controls": {"debug_selector:literal:live-lock":1,"id:literal:live-lock":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_activity_limits_and_ended_state",
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::live_minimal_placement_and_long_alert_details"
+      ], "note": "Verify a header tap opens the highest priority session, a row opens its own chat and ending removes the active island." }]
+    },
+    {
+      "owner": "src/app/notification_demo/live.rs::impl:Live::render",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {"id:literal:live-stage":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::live_activity_limits_and_ended_state"
+      ], "note": "Switch between the Lock Screen, non-Island activity banner, three Island variants and the ended state. The OS may choose a different height." }]
+    },
+    {
+      "owner": "src/app/notification_demo/live.rs::impl:Live::row",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click":1},
+      "controls": {"debug_selector:macro:format:literal:live-row-{i}":1,"id:tuple:literal:live-row":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::live_activity_limits_and_ended_state"
+      ], "note": "Check links from Lock Screen and expanded Island, including opening an unseen laptop sample with no network or message." }]
+    },
+    {
+      "owner": "src/app/notification_demo/live.rs::impl:MobileApp::open_activity_row",
+      "renderer": false,
+      "handler": false,
+      "events": {"on_deep_link":1},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
+        "src/app/notification_demo/tests.rs::live_activity_limits_and_ended_state"
+      ], "note": "Use the real session URL parser and deep-link route for aggregate and individual item taps. Apple system URL delivery is not simulated." }]
+    },
+    {
+      "owner": "src/app/notification_demo/live.rs::todo_progress",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "state_model_mocked", "tests": [
+        "src/app/notification_demo/live.rs::tests::activity_projection_matches_swift_contract"
+      ], "note": "Validate mixed, heavy and plan aggregate values for compact and full rows. Dot and bar geometry still require visual comparison." }]
     },
     {
       "owner": "src/app.rs::impl:MobileApp::todos_for",

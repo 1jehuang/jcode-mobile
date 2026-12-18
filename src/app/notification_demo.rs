@@ -9,14 +9,17 @@ use gpui::{FontWeight, img, rgb};
 use jcode_mobile_core::ApiEvent;
 use std::sync::Arc;
 
+mod art;
+mod live;
 #[cfg(test)]
 mod tests;
 
-const FIXTURES: [&str; 4] = [
+const FIXTURES: [&str; 5] = [
     include_str!("notification_demo/turn_done.apns"),
     include_str!("notification_demo/turn_error.apns"),
     include_str!("notification_demo/needs_input.apns"),
     include_str!("notification_demo/wake.apns"),
+    include_str!("notification_demo/quiet.apns"),
 ];
 
 #[derive(Clone)]
@@ -26,6 +29,7 @@ struct Sample {
     subtitle: SharedString,
     body: SharedString,
     input: bool,
+    quiet: bool,
 }
 
 impl Sample {
@@ -38,25 +42,37 @@ impl Sample {
             subtitle: alert["subtitle"].as_str().unwrap().to_owned().into(),
             body: alert["body"].as_str().unwrap().to_owned().into(),
             input: data["aps"]["category"] == "JCODE_INPUT",
+            quiet: data["aps"]["interruption-level"] == "passive",
         }
     }
 
     fn seed(&self, session: &mut SessionState) {
-        session.session_id = Some(self.session.clone());
-        session.session_title = Some(self.title.split(" · ").next().unwrap().into());
-        session.phase = ConnectionPhase::Connected;
-        session.apply_synced_messages(
-            serde_json::from_value(serde_json::json!([
-                {"seq": 1, "role": "assistant", "text": self.body.as_ref()}
-            ]))
-            .unwrap(),
+        seed_chat(
+            session,
+            self.session.clone(),
+            self.title.split(" · ").next().unwrap().into(),
+            self.body.to_string(),
         );
     }
+}
+
+fn seed_chat(session: &mut SessionState, id: String, title: String, body: String) {
+    session.session_id = Some(id);
+    session.session_title = Some(title);
+    session.phase = ConnectionPhase::Connected;
+    session.apply_synced_messages(
+        serde_json::from_value(serde_json::json!([
+            {"seq":1,"role":"assistant","text":body}
+        ]))
+        .unwrap(),
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Center,
+    Actions(usize),
+    Activity,
     Reply(usize),
     Chat,
 }
@@ -66,6 +82,11 @@ pub(super) struct State {
     page: Page,
     pub(super) reply: Entity<TextInput>,
     icon: Arc<gpui::Image>,
+    wallpaper: Arc<gpui::Image>,
+    live: live::Live,
+    from_activity: bool,
+    dismissed: [bool; FIXTURES.len()],
+    result: Option<&'static str>,
 }
 
 impl MobileApp {
@@ -84,7 +105,15 @@ impl MobileApp {
             given_name: None,
         });
         let samples = FIXTURES.map(Sample::from_fixture);
+        let live = live::Live::new();
+        self.synced.replace_sessions(live.computers());
         for (index, sample) in samples.iter().enumerate() {
+            // The build sample is a real offline computer tab. Its notification
+            // replies must remain drafts, unlike replies to the Cloud samples.
+            if self.route_known_local_chat(&sample.session, None, cx) {
+                sample.seed(&mut self.session);
+                continue;
+            }
             if index != 0 {
                 self.insert_empty_tab_after(self.active_tab, cx);
             }
@@ -100,15 +129,52 @@ impl MobileApp {
             _ => cx.notify(),
         })
         .detach();
+        let activities =
+            !cfg!(test) && std::env::var("JCODE_MOBILE_ACTIVITY_PREVIEW").as_deref() == Ok("1");
         self.notification_demo = Some(Box::new(State {
             samples,
-            page: Page::Center,
+            live,
+            from_activity: false,
+            dismissed: [false; FIXTURES.len()],
+            result: None,
+            wallpaper: Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Jpeg,
+                include_bytes!("notification_demo/wallpaper.jpg").to_vec(),
+            )),
+            page: if activities {
+                Page::Activity
+            } else {
+                Page::Center
+            },
             reply,
             icon: Arc::new(gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
                 include_bytes!("../../ios-res/AppIcon60x60@2x.png").to_vec(),
             )),
         }));
+        // Timers for the activity rows are relative to each fixture's timestamp.
+        // Avoid continuous frame requests and never start this source in tests.
+        if !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this
+                        .update(cx, |app, cx| {
+                            if let Some(demo) = &app.notification_demo
+                                && demo.page == Page::Activity
+                                && demo.live.ticking()
+                            {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
     }
 
     fn notification_page(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -116,7 +182,9 @@ impl MobileApp {
             return;
         };
         demo.reply.update(cx, |input, cx| input.set_text("", cx));
+        demo.from_activity = demo.page == Page::Activity;
         demo.page = page;
+        self.drawer_open = false;
         self.blur_on_render = !matches!(page, Page::Reply(_));
         cx.notify();
     }
@@ -144,6 +212,7 @@ impl MobileApp {
         let sample = demo.samples[index].clone();
         let session_id = sample.session.clone();
         let responding = reply.is_some();
+        let continued = demo.page == Page::Actions(index) && responding;
         let event = match reply {
             Some(text) => PushEvent::Reply { session_id, text },
             None => PushEvent::Open { session_id },
@@ -165,67 +234,178 @@ impl MobileApp {
                 self.session.alerts.clear();
             }
         }
-        self.notification_page(Page::Chat, cx);
+        let local = self.is_local_chat();
+        if let Some(demo) = &mut self.notification_demo {
+            demo.dismissed[index] = true;
+            demo.result = match (responding, local, continued) {
+                (false, _, _) => None,
+                (true, true, _) => Some("Laptop · Draft only"),
+                (true, false, true) => Some("Cloud · “Continue” simulated"),
+                (true, false, false) => Some("Cloud · Reply simulated"),
+            };
+        }
+        // Neither text input nor the preset reply foregrounds the iOS app.
+        self.notification_page(if responding { Page::Center } else { Page::Chat }, cx);
     }
 }
 
+#[derive(Clone, Copy)]
+enum Hold {
+    Alert(usize),
+    Island,
+}
+
+impl Hold {
+    fn expand(self, app: &mut MobileApp, cx: &mut Context<MobileApp>) {
+        match self {
+            Self::Alert(i) => app.notification_page(Page::Actions(i), cx),
+            Self::Island => {
+                if let Some(demo) = &mut app.notification_demo {
+                    demo.live.surface = live::Surface::Expanded;
+                    cx.notify();
+                }
+            }
+        }
+    }
+}
+
+// Use the same recognizer as phone gestures, so a scroll can't trigger an
+// action and releasing after a hold doesn't also open the chat.
+fn hold_to_expand(hold: Hold, cx: &mut Context<MobileApp>) -> impl IntoElement {
+    let view = cx.entity().downgrade();
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let clip = window.content_mask().bounds;
+            window.on_mouse_event(move |e: &gpui::LongPressEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture
+                    && e.phase == gpui::TouchPhase::Started
+                    && bounds.contains(&e.start_position)
+                    && clip.contains(&e.start_position)
+                {
+                    let _ = view.update(cx, |app, cx| hold.expand(app, cx));
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn control(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .a11y_text_button()
+        .cursor_pointer()
+        .flex()
+        .h(px(44.))
+        .items_center()
+        .justify_center()
+        .text_size(px(15.))
+        .child(title)
+}
+
+fn clock() -> gpui::Div {
+    // Static wallpaper clock, not the time of a logged notification.
+    div()
+        .flex_none()
+        .text_center()
+        .text_color(gpui::white())
+        .font_weight(FontWeight::MEDIUM)
+        .child(
+            div()
+                .text_size(px(18.))
+                .line_height(px(24.))
+                .child("Friday, December 18"),
+        )
+        .child(
+            div()
+                .text_size(px(85.))
+                .line_height(px(93.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("9:41"),
+        )
+}
+
 impl State {
-    fn card(&self, i: usize, t: &Theme, blue: Hsla, cx: &mut Context<MobileApp>) -> gpui::Div {
+    pub(super) fn replaces_camera(&self) -> bool {
+        self.page == Page::Activity
+            && (self.live.surface == live::Surface::Banner
+                || self.live.surface != live::Surface::Lock && !self.live.current().is_empty())
+    }
+
+    fn card(
+        &self,
+        i: usize,
+        light: bool,
+        cx: &mut Context<MobileApp>,
+    ) -> gpui::Stateful<gpui::Div> {
         let sample = &self.samples[i];
-        // Like app::banner, keep the labels in a width-constrained block. GPUI
-        // can measure wrapped height but paint unwrapped text in a flex item.
-        let title = div()
-            .relative()
-            .pr(px(32.))
-            .child(
-                div()
-                    .w_full()
-                    .whitespace_normal()
-                    .text_size(fs(15.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(t.text_strong)
-                    .child(sample.title.clone()),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .text_size(px(12.))
-                    .text_color(t.text_secondary)
-                    .child("now"),
-            );
+        let collapsed = self.page == Page::Center;
+        let rule = gpui::rgba(if light { 0xffffff99 } else { 0xffffff36 });
         let text = div()
-            .pl(px(51.))
-            .text_size(fs(14.))
+            .pl(px(50.))
+            .text_size(fs(15.))
             .line_height(fs(19.))
             .when(sample.input, |d| {
                 d.child(
                     div()
                         .text_size(fs(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(blue)
                         .child("TIME SENSITIVE"),
                 )
             })
-            .child(title)
+            .child(
+                div()
+                    .relative()
+                    .pr(px(48.))
+                    .child(
+                        div()
+                            .w_full()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(collapsed, |d| d.truncate())
+                            .child(sample.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .text_size(px(12.))
+                            .opacity(0.7)
+                            .child(["now", "1m ago", "3m ago", "7m ago", "9m ago"][i]),
+                    ),
+            )
             .child(
                 div()
                     .w_full()
-                    .whitespace_normal()
                     .font_weight(FontWeight::SEMIBOLD)
+                    .when(collapsed, |d| d.truncate())
                     .child(sample.subtitle.clone()),
             )
             .child(
                 div()
                     .w_full()
                     .whitespace_normal()
+                    .when(collapsed, |d| d.line_clamp(3).text_ellipsis())
                     .child(sample.body.clone()),
             );
-        let content = div()
+        div()
+            .id(("alert", i))
+            .debug_selector(move || format!("alert-{i}"))
+            .a11y_text_button()
             .relative()
+            .flex_none()
             .w_full()
+            .cursor_pointer()
+            .rounded(px(26.))
+            .border_1()
+            .border_color(rule)
             .p(px(13.))
+            .bg(gpui::rgba(if light { 0xf8f9ffdc } else { 0x121623c9 }))
             .child(
                 div()
                     .absolute()
@@ -236,69 +416,196 @@ impl State {
                     .items_center()
                     .child(img(self.icon.clone()).size(px(40.)).rounded(px(9.))),
             )
-            .child(text);
-        let rule = with_alpha(t.text, 0.12);
-        let card = div()
-            .flex_none()
-            .bg(with_alpha(t.raised, 0.82))
-            .rounded(px(21.))
-            .border_1()
-            .border_color(rule);
-        if self.page == Page::Reply(i) {
-            return card.child(content);
-        }
-
-        // Expose the category's actions directly instead of requiring a long press.
-        let open = || {
-            cx.listener(move |app, _: &gpui::ClickEvent, _, cx| {
-                app.notification_action(i, None, cx)
+            .child(text)
+            .when(collapsed, |d| {
+                d.child(hold_to_expand(Hold::Alert(i), cx)).on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |app, _, _, cx| Hold::Alert(i).expand(app, cx)),
+                )
             })
-        };
+            .when(self.page != Page::Reply(i), |d| {
+                d.on_click(cx.listener(move |app, _, _, cx| app.notification_action(i, None, cx)))
+            })
+    }
+
+    fn actions(&self, i: usize, light: bool, cx: &mut Context<MobileApp>) -> gpui::Div {
+        let input = self.samples[i].input;
         let action = |name: &'static str| {
             div()
                 .id((name, i))
                 .debug_selector(move || format!("alert-{name}-{i}"))
                 .a11y_text_button()
+                .cursor_pointer()
+                .h(px(50.))
                 .flex()
-                .flex_1()
                 .items_center()
                 .justify_center()
-                .h(px(44.))
-                .cursor_pointer()
-                .text_size(fs(15.).min(px(18.)))
-                .text_color(blue)
-                .active(|d| d.bg(t.selection))
+                .text_size(fs(17.).min(px(23.)))
+                .when(name != "Open", |d| d.border_b_1())
+                .border_color(gpui::rgba(0x88888855))
+                .active(|d| d.bg(gpui::rgba(0x88888844)))
                 .child(name)
         };
         let focus = self.reply.focus_handle(cx);
-        let reply = action(if sample.input { "Answer" } else { "Reply" }).on_click(cx.listener(
-            move |app, _, window, cx| {
-                app.notification_page(Page::Reply(i), cx);
-                window.focus(&focus, cx);
-            },
-        ));
-        let actions = div()
-            .flex()
-            .border_t_1()
-            .border_color(rule)
-            .child(reply)
-            .when(!sample.input, |d| {
+        div()
+            .flex_none()
+            .rounded(px(25.))
+            .overflow_hidden()
+            .bg(gpui::rgba(if light { 0xf5f6ffea } else { 0x1f2334ec }))
+            .child(
+                action(if input { "Answer" } else { "Reply" }).on_click(cx.listener(
+                    move |app, _, window, cx| {
+                        app.notification_page(Page::Reply(i), cx);
+                        window.focus(&focus, cx);
+                    },
+                )),
+            )
+            .when(!input, |d| {
                 d.child(
                     action("Continue").on_click(cx.listener(move |app, _, _, cx| {
-                        app.notification_action(i, Some("Continue".into()), cx);
+                        app.notification_action(i, Some("Continue".into()), cx)
                     })),
                 )
             })
-            .child(action("Open").on_click(open()));
-        card.child(
-            content
-                .id(("alert", i))
-                .debug_selector(move || format!("alert-{i}"))
-                .a11y_text_button()
-                .cursor_pointer()
-                .on_click(open()),
-        )
-        .child(actions)
+            .child(
+                action("Open").on_click(
+                    cx.listener(move |app, _, _, cx| app.notification_action(i, None, cx)),
+                ),
+            )
+    }
+
+    fn toolbar(&self, t: &Theme, cx: &mut Context<MobileApp>) -> gpui::Div {
+        let chat = self.page == Page::Chat;
+        let (button, target) = match self.page {
+            Page::Center => ("View chat", Page::Chat),
+            Page::Chat if self.from_activity => ("Live Activity", Page::Activity),
+            Page::Chat => ("Notifications", Page::Center),
+            _ => ("Cancel", Page::Center),
+        };
+        let hint = match self.page {
+            Page::Center => self.result.unwrap_or("Offline preview"),
+            Page::Reply(i) | Page::Actions(i)
+                if self.live.is_computer(&self.samples[i].session) =>
+            {
+                "Offline · Laptop draft"
+            }
+            Page::Reply(i) | Page::Actions(i) if self.samples[i].quiet => {
+                "Offline · Quiet Cloud alert"
+            }
+            Page::Reply(_) | Page::Actions(_) => "Offline · Cloud reply",
+            _ => "Offline preview",
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(18.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if chat {
+                        t.text_secondary
+                    } else {
+                        gpui::white().into()
+                    })
+                    .child(hint),
+            )
+            .child(
+                control("alerts-toggle", button)
+                    .px(px(4.))
+                    .text_color(if chat { t.text } else { gpui::white().into() })
+                    .on_click(cx.listener(move |app, _, _, cx| app.notification_page(target, cx))),
+            )
+    }
+
+    fn center(&self, light: bool, cx: &mut Context<MobileApp>) -> impl IntoElement {
+        let any = self.dismissed.iter().any(|d| *d);
+        div()
+            .id("alerts-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .px(px(11.))
+            .pb(px(12.))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(gpui::white())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(25.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Notifications"),
+                    )
+                    .when(any, |d| {
+                        d.child(control("alerts-reset", "Replay all").on_click(cx.listener(
+                            |app, _, _, cx| {
+                                if let Some(demo) = &mut app.notification_demo {
+                                    demo.dismissed.fill(false);
+                                    demo.result = None;
+                                    cx.notify();
+                                }
+                            },
+                        )))
+                    }),
+            )
+            .children(
+                (0..self.samples.len())
+                    .filter(|i| !self.dismissed[*i])
+                    .map(|i| self.card(i, light, cx)),
+            )
+            .when(self.dismissed.iter().all(|d| *d), |d| {
+                d.child(
+                    div()
+                        .py(px(30.))
+                        .text_center()
+                        .text_color(gpui::white())
+                        .child("No notifications"),
+                )
+            })
+    }
+
+    fn input(&self, short: bool, t: &Theme, cx: &mut Context<MobileApp>) -> gpui::Div {
+        let enabled = !self.reply.read(cx).text().trim().is_empty();
+        div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(if short { 3. } else { 12. }))
+            .bg(t.background)
+            .text_color(t.text)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT)
+                    .child(self.reply.clone()),
+            )
+            .child(
+                control("alert-send", "Send")
+                    .px(px(8.))
+                    .text_color(if t.background.l > 0.5 {
+                        rgb(0x0058c1)
+                    } else {
+                        rgb(0x92caff)
+                    })
+                    .when(!enabled, |d| d.opacity(0.5))
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(|app, _, _, cx| app.submit_notification_reply(cx)))
+                    }),
+            )
     }
 
     pub(super) fn render(
@@ -310,144 +617,117 @@ impl State {
         cx: &mut Context<MobileApp>,
     ) -> AnyElement {
         let light = t.background.l > 0.5;
-        let blue: Hsla = rgb(if light { 0x0058c1 } else { 0x92caff }).into();
-        let (button, target) = match self.page {
-            Page::Center => ("Done", Page::Chat),
-            Page::Reply(_) => ("Cancel", Page::Center),
-            Page::Chat => ("Notifications", Page::Center),
-        };
-        // In landscape, a keyboard can leave less than one card's height.
-        // Keep the destination and the message instead of clipping the card.
-        let caption: SharedString = match self.page {
-            Page::Reply(i) if short => self.samples[i].title.clone(),
-            _ => "Offline preview".into(),
-        };
-        let header = div()
-            .font_family(".SystemUIFont")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .px(px(18.))
-            .child(
-                div()
-                    .text_size(fs(13.).min(px(16.)))
-                    .text_color(t.text_secondary)
-                    .child(caption),
-            )
-            .child(
-                div()
-                    .id("alerts-toggle")
-                    .debug_selector(|| "alerts-toggle".into())
-                    .a11y_text_button()
-                    .flex()
-                    .items_center()
-                    .h(px(44.))
-                    .px(px(6.))
-                    .cursor_pointer()
-                    .text_size(fs(15.).min(px(18.)))
-                    .text_color(blue)
-                    .child(button)
-                    .on_click(cx.listener(move |app, _, _, cx| app.notification_page(target, cx))),
-            );
-        let root = div().flex().flex_col().flex_1().min_h_0();
+        let root = div().relative().flex().flex_col().flex_1().min_h_0();
         if self.page == Page::Chat {
-            return root.child(header).child(chat).into_any_element();
+            return root
+                .child(self.toolbar(t, cx))
+                .child(chat)
+                .into_any_element();
         }
-
-        let replying = matches!(self.page, Page::Reply(_));
-        let list = div()
-            .id(if replying {
-                "alert-detail"
+        let surface = root
+            .font_family(if cfg!(target_os = "linux") {
+                "Inter"
             } else {
-                "alerts-list"
+                ".SystemUIFont"
             })
-            .min_h_0()
-            .flex_1()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .px(px(12.))
-            .pb(px(12.));
-        let list = if let Page::Reply(i) = self.page {
-            if short {
-                list.child(
-                    div()
-                        .w_full()
-                        .whitespace_normal()
-                        .text_size(fs(14.))
-                        .line_height(fs(19.))
-                        .child(self.samples[i].body.clone()),
-                )
-            } else {
-                list.child(self.card(i, t, blue, cx))
-            }
-        } else {
-            list.child(
+            .text_color(rgb(if light { 0x121421 } else { 0xffffff }))
+            .child(
                 div()
-                    .flex_none()
-                    .pl(px(6.))
-                    .text_size(fs(26.).min(px(33.)))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(t.text_strong)
-                    .child("Notifications"),
-            )
-            .children((0..self.samples.len()).map(|i| self.card(i, t, blue, cx)))
-        };
-        let backdrop: Hsla = rgb(if light { 0xbdd8fa } else { 0x304060 }).into();
-        let background = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .top(px(-safe.top))
-            .bottom(px(-safe.bottom))
-            .bg(gpui::linear_gradient(
-                160.,
-                gpui::linear_color_stop(t.background, 0.),
-                gpui::linear_color_stop(backdrop, 1.),
-            ));
-        root.relative()
-            .font_family(".SystemUIFont")
-            .child(background)
-            .child(header)
-            .child(list)
-            .when(replying, |d| {
-                let enabled = !self.reply.read(cx).text().trim().is_empty();
-                let send = div()
-                    .id("alert-send")
-                    .debug_selector(|| "alert-send".into())
-                    .a11y_text_button()
-                    .h(px(44.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .text_color(blue)
-                    .child("Send")
-                    .when(!enabled, |d| d.opacity(0.5))
-                    .when(enabled, |d| {
-                        d.cursor_pointer().on_click(
-                            cx.listener(|app, _, _, cx| app.submit_notification_reply(cx)),
-                        )
-                    });
-                d.child(
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-safe.top))
+                    .bottom(px(-safe.bottom))
+                    .bg(rgb(0x24345e))
+                    .child(
+                        img(self.wallpaper.clone())
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Cover),
+                    )
+                    .when(
+                        matches!(self.page, Page::Reply(_) | Page::Actions(_)),
+                        |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0x0105168c))),
+                    ),
+            );
+        let activity = self.page == Page::Activity;
+        let expanded = activity
+            && self.live.surface == live::Surface::Expanded
+            && !self.live.current().is_empty();
+        let surface = surface.when(safe.top >= 47. && !expanded, |d| {
+            d.child(art::status_bar(
+                safe,
+                activity && self.live.surface == live::Surface::Lock,
+            ))
+        });
+        if activity {
+            return surface.child(self.live.render(safe, cx)).into_any_element();
+        }
+        let surface = surface.child(self.toolbar(t, cx));
+        match self.page {
+            Page::Center => surface
+                .child(self.center(light, cx))
+                .child(
                     div()
-                        .flex()
                         .flex_none()
+                        .flex()
+                        .flex_col()
                         .items_center()
-                        .gap(px(10.))
-                        .px(px(12.))
-                        .py(px(if short { 3. } else { 12. }))
+                        .pt(px(7.))
+                        .when(safe.bottom == 0., |d| d.pb(px(9.)))
+                        .gap(px(4.))
+                        .text_color(gpui::white())
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(FONT)
-                                .child(self.reply.clone()),
+                                .text_size(px(13.))
+                                .child("Tap to open · Hold for actions"),
                         )
-                        .child(send),
+                        .child(
+                            control("alerts-live", "Live Activity & Dynamic Island")
+                                .px(px(18.))
+                                .bg(gpui::rgba(0x10172baa))
+                                .rounded_full()
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.notification_page(Page::Activity, cx)
+                                })),
+                        ),
                 )
-            })
-            .into_any_element()
+                .into_any_element(),
+            Page::Actions(i) | Page::Reply(i) => {
+                let replying = self.page == Page::Reply(i);
+                surface
+                    .child(
+                        div()
+                            .id(if replying {
+                                "alert-reply"
+                            } else {
+                                "alert-detail"
+                            })
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .px(px(12.))
+                            .pb(px(12.))
+                            .child(div().flex_1())
+                            .when(replying && short, |d| {
+                                d.child(
+                                    div()
+                                        .text_color(gpui::white())
+                                        .text_size(fs(14.))
+                                        .child(self.samples[i].body.clone()),
+                                )
+                            })
+                            .when(!replying || !short, |d| d.child(self.card(i, light, cx)))
+                            .when(!replying, |d| {
+                                d.child(self.actions(i, light, cx)).child(div().flex_1())
+                            }),
+                    )
+                    .when(replying, |d| d.child(self.input(short, t, cx)))
+                    .into_any_element()
+            }
+            _ => unreachable!(),
+        }
     }
 }

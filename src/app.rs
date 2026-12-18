@@ -4470,6 +4470,9 @@ impl Render for MobileApp {
         if self.device.is_some() && std::env::var_os("JCODE_MOBILE_FRAMELESS").is_some() {
             return screen.size_full().into_any_element();
         }
+        let paint_cutout = self.safe.top >= 47.;
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        let paint_cutout = paint_cutout && !self.notification_demo.as_ref().is_some_and(|demo| demo.replaces_camera());
         match self.device {
             // Preview: an exact-size device screen centred in whatever window
             // the compositor gives us (tiling WMs ignore the requested size).
@@ -4488,7 +4491,7 @@ impl Render for MobileApp {
                         .rounded(px(48.))
                         .border_1()
                         .border_color(t.input_border)
-                        .when(self.safe.top >= 47., |d| {
+                        .when(paint_cutout, |d| {
                             d.child(
                                 // Only paint hardware inside its reserved safe area.
                                 div()
