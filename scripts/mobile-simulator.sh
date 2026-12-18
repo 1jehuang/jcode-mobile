@@ -6,11 +6,41 @@ ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 # otherwise reject hosted builds and silently leave us on the fallback UI.
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
+notifications=0
+stale_stamp=''
+if [[ "${1:-}" == --notifications ]]; then
+  shift
+  notifications=1
+  # Never let a no-build override bypass the freshness check for this demo.
+  if (( $# > 1 )) || [[ $# == 1 && "$1" != --dry-run && "$1" != --rebuild ]]; then
+    printf 'Usage: %s --notifications [--dry-run | --rebuild]\n' "$0" >&2
+    exit 2
+  fi
+  # Suppress other demos, account shortcuts and injected content, not styling.
+  hooks=(JCODE_VOICE_DEMO JCODE_MOBILE_OPEN_URL JCODE_MOBILE_SEND JCODE_MOBILE_USE_CLI_ACCOUNT
+    JCODE_MOBILE_DRAFT JCODE_MOBILE_SEARCH JCODE_MOBILE_DRAWER JCODE_MOBILE_MAP JCODE_MOBILE_TABS
+    JCODE_MOBILE_ERROR JCODE_MOBILE_KEYBOARD JCODE_MOBILE_ATTACH JCODE_MOBILE_INLINE_CAMERA
+    JCODE_MOBILE_APPLE_TOKEN JCODE_MOBILE_APPLE_NONCE JCODE_MOBILE_PERF JCODE_MOBILE_PERF_LOG)
+  unset "${hooks[@]}"
+  export JCODE_MOBILE_DEMO=notifications
+  if [[ "${1:-}" == --dry-run ]]; then
+    printf 'unset %s\nexport JCODE_MOBILE_DEMO=%s\n' "${hooks[*]}" "$JCODE_MOBILE_DEMO"
+  fi
+fi
+for option in "$@"; do
+  if [[ "$option" == --notifications ]]; then
+    printf '%s\n' 'mobile-simulator: --notifications must be the first option.' >&2
+    exit 2
+  fi
+done
+
 case "${1:-}" in
   --help|-h)
     printf '%s\n' 'Usage: scripts/mobile-simulator.sh [--install | --dry-run | --rebuild | preview options...]' \
+      '       scripts/mobile-simulator.sh --notifications [--dry-run | --rebuild]' \
       'Launches the desktop phone preview using touch-preview.sh.' \
-      '--install adds an app-menu entry, Desktop shortcut and command.' \
+      '--install adds an app-menu entry, Desktop shortcut and jcode-mobile-simulator command.' \
+      '--notifications opens the offline notification demo without stale build fallback.' \
       'With no arguments, opens an existing release preview when available.' \
       '--rebuild builds current source before launching.' \
       'Other options, such as --release, are forwarded to touch-preview.sh.'
@@ -68,14 +98,14 @@ ENTRY
   '')
     # Open the existing binary only when it is current with the source tree.
     # A stale binary silently drifts from the real app, so rebuild it first and
-    # fall back to the old binary only if that build fails (battery, outage).
+    # fall back only for ordinary launches. Older builds may not know the demo.
     binary="${CARGO_TARGET_DIR:-$ROOT/target}/release/jcode-mobile"
+    [[ "$binary" == /* ]] || binary="$ROOT/$binary"
     if [[ -x "$binary" ]]; then
-      if [[ -z "$(find "$ROOT/src" "$ROOT/crates" "$ROOT/assets" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" \
-            -newer "$binary" -type f -not -path '*/target/*' -print -quit 2>/dev/null)" ]]; then
+      if newer="$(find "$ROOT/src" "$ROOT/crates" "$ROOT/assets" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" \
+            -newer "$binary" -type f -not -path '*/target/*' -print -quit 2>/dev/null)" && [[ -z "$newer" ]]; then
         set -- --no-build
-      else
-        FALLBACK_BINARY=1
+      elif (( ! notifications )); then
         stale_stamp="$(stat -c %Y "$binary")"
       fi
     fi
@@ -98,14 +128,15 @@ fi
 # GUI launchers have no terminal. Keep build/runtime failures discoverable.
 if "$ROOT/scripts/touch-preview.sh" "$@" > "$log" 2>&1; then
   exit 0
-elif [[ "${FALLBACK_BINARY:-}" == 1 && "$(stat -c %Y "$binary" 2>/dev/null)" == "$stale_stamp" ]]; then
+else
+  status=$?
+fi
+if [[ -n "$stale_stamp" && "$(stat -c %Y "$binary" 2>/dev/null)" == "$stale_stamp" ]]; then
   # Build failed before replacing the binary. Better an old preview than none.
   notify --urgency=critical 'Jcode Mobile Simulator is out of date' \
     "Rebuild failed (see $log). Opening the older build, which may differ from the app."
   exec "$ROOT/scripts/touch-preview.sh" --no-build >> "$log" 2>&1
-else
-  status=$?
-  notify --urgency=critical 'Jcode Mobile Simulator could not start' "See $log"
-  printf 'Simulator exited with status %s. Log: %s\n' "$status" "$log" >&2
-  exit "$status"
 fi
+notify --urgency=critical 'Jcode Mobile Simulator could not start' "See $log"
+printf 'Simulator exited with status %s. Log: %s\n' "$status" "$log" >&2
+exit "$status"
