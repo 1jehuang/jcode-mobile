@@ -442,7 +442,10 @@ impl MobileApp {
             let history = &mut self.synced.layout.history;
             let selected = Tab::Computer(id);
             if history.selected.as_ref() != Some(&selected) {
-                history.select(selected, at.unwrap_or_else(super::sidebar::now_ms));
+                // Falling back after a close must not rewind the comparison
+                // clock and replay an older event when a computer wakes up.
+                let at = at.unwrap_or_else(super::sidebar::now_ms);
+                history.select(selected, history.selected_at_ms.max(at));
             }
             self.synced
                 .layout

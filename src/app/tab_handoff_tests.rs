@@ -96,6 +96,27 @@ fn losing_the_refocused_window_never_replays_an_older_focus(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn fallback_after_close_does_not_replay_old_focus_from_a_sleeping_computer(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        app.synced
+            .layout
+            .history
+            .select(Tab::Computer("a".into()), 150);
+        catalog(app, vec![closed("a", 160), window("b", 1, 90)], false, cx);
+        assert_eq!(active(app), "b");
+        assert_eq!(app.synced.layout.history.selected_at_ms, 150);
+        resume(app, vec![window("b", 1, 90), window("c", 2, 120)], cx);
+        assert_eq!(active(app), "b");
+        resume(app, vec![window("b", 1, 90), window("c", 2, 170)], cx);
+        assert_eq!(active(app), "c");
+    });
+}
+
+#[gpui::test]
 fn transfers_and_transient_surfaces_keep_ownership_until_the_next_open(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
