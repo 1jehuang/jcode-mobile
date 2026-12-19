@@ -1,0 +1,428 @@
+//! Adapt the SDK's NDJSON duplex stream to the gateway's request/response and
+//! SSE endpoints. Only ApiRequest crosses HTTP, never the local frame envelope.
+use super::*;
+use jcode_sdk::api::{API_VERSION_MAJOR, ClientFrame, ErrorCode, ServerFrame};
+use jcode_sdk::{ApiEvent, ApiRequest, RuntimeCommand, Transport};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+
+mod stream;
+
+const GRANT: &str = "X-Jcode-Tenant-Grant";
+const LIMIT: u64 = 32 * 1024 * 1024;
+const UNSUPPORTED: &str = "This action is not available in serverless chats.";
+const NO_TURN: &str = "No active turn. Check the transcript before sending again.";
+
+pub(super) struct Direct {
+    link: Arc<Link>,
+    frames: mpsc::Receiver<ServerFrame>,
+}
+
+struct Link {
+    gateway: Gateway,
+    // Taken on SDK shutdown. A blocked SSE read never owns credentials, the
+    // frame sender, or the SDK client itself, and cannot keep them alive.
+    state: Mutex<Option<State>>,
+}
+
+struct State {
+    frames: mpsc::Sender<ServerFrame>,
+    token: String,
+    grant: Grant,
+    provider: Provider,
+    attached: Option<String>,
+    active: Option<Arc<Turn>>,
+    // Fence slow History replies against intervening local turns and reattachments.
+    generation: u64,
+}
+
+struct Turn {
+    session: String,
+    id: String,
+    cancelled: AtomicBool,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn valid_session(id: &str) -> bool {
+    is_execution_session(id) && valid_id(id)
+}
+
+impl Turn {
+    fn new(session: &str, id: String) -> Result<Arc<Self>> {
+        if !valid_session(session) || !valid_id(&id) {
+            return Err(fatal(INVALID));
+        }
+        Ok(Arc::new(Self { session: session.into(), id, cancelled: AtomicBool::new(false) }))
+    }
+
+    fn path(&self, action: &'static str) -> String {
+        format!("/v1/sessions/{}/turns/{}/{action}", self.session, self.id)
+    }
+}
+
+impl Direct {
+    pub(super) fn new(gateway: Gateway, token: String, grant: Grant) -> Self {
+        let (tx, frames) = mpsc::channel();
+        let state =
+            State { frames: tx, token, provider: grant.provider, grant, attached: None, active: None, generation: 0 };
+        Self { link: Arc::new(Link { gateway, state: Mutex::new(Some(state)) }), frames }
+    }
+}
+
+impl Transport for Direct {
+    fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let link = self.link.clone();
+        Some(Arc::new(move || link.close()))
+    }
+
+    fn split(self: Box<Self>) -> Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
+        let reader = Reader { frames: self.frames, buffer: Cursor::default() };
+        let writer = Writer { link: self.link, buffer: Vec::new() };
+        Ok((Box::new(BufReader::new(reader)), Box::new(writer)))
+    }
+}
+
+struct Reader {
+    frames: mpsc::Receiver<ServerFrame>,
+    buffer: Cursor<Vec<u8>>,
+}
+
+impl Read for Reader {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        if self.buffer.position() == self.buffer.get_ref().len() as u64 {
+            // Release a potentially large history or image before going idle.
+            self.buffer = Cursor::default();
+            let Ok(frame) = self.frames.recv() else { return Ok(0) };
+            let mut bytes = serde_json::to_vec(&frame).map_err(|_| io::ErrorKind::InvalidData)?;
+            bytes.push(b'\n');
+            self.buffer = Cursor::new(bytes);
+        }
+        self.buffer.read(dst)
+    }
+}
+
+struct Writer {
+    link: Arc<Link>,
+    buffer: Vec<u8>,
+}
+
+impl Write for Writer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // The SDK normally writes one complete frame. Avoid another copy of
+        // the user's base64 attachments; also accept fragmented writes.
+        for line in bytes.split_inclusive(|b| *b == b'\n') {
+            if !line.ends_with(b"\n") {
+                self.buffer.extend_from_slice(line);
+                continue;
+            }
+            let frame: ClientFrame = if self.buffer.is_empty() {
+                serde_json::from_slice(line)
+            } else {
+                self.buffer.extend_from_slice(line);
+                serde_json::from_slice(&std::mem::take(&mut self.buffer))
+            }
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+            self.link.dispatch(frame).map_err(|_| io::ErrorKind::BrokenPipe)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn disconnected() -> Error {
+    Error::new(ErrorKind::Disconnected, "Cloud connection closed.")
+}
+
+fn error_event(error: Error) -> ApiEvent {
+    let code = if let ErrorKind::Harness(code) = error.kind { code } else { ErrorCode::Internal };
+    ApiEvent::Error { code, message: error.message }
+}
+
+impl Link {
+    fn close(&self) {
+        self.state.lock().unwrap().take();
+    }
+
+    fn state<T>(&self, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+        f(self.state.lock().unwrap().as_mut().ok_or_else(disconnected)?)
+    }
+
+    fn send(&self, frame: ServerFrame) -> Result<()> {
+        self.state(|s| s.frames.send(frame).map_err(|_| disconnected()))
+    }
+
+    // The idle boundary normally renews a link. A long running turn can outlive
+    // its grant, though. Also re-exchange on a provider switch before dispatch,
+    // never in response to a worker or a vault-sync flag in the stream.
+    fn grant(&self, for_turn: bool) -> Result<HeaderValue> {
+        let refresh = self.state(|s| {
+            let provider = if for_turn { s.provider } else { s.grant.provider };
+            Ok((s.grant.renew_at <= Instant::now() || provider != s.grant.provider)
+                .then(|| (s.token.clone(), provider, s.grant.tenant.clone())))
+        })?;
+        let next = refresh
+            .map(|(token, provider, tenant)| self.gateway.authorize(&token, Some(provider), Some(&tenant)))
+            .transpose()?;
+        self.state(|s| {
+            if let Some(grant) = next {
+                s.grant = grant;
+            }
+            if for_turn && s.grant.provider != s.provider {
+                return Err(fatal(INVALID));
+            }
+            Ok(s.grant.header.clone())
+        })
+    }
+
+    fn dispatch(self: &Arc<Self>, frame: ClientFrame) -> Result<()> {
+        use ApiRequest as A;
+        let id = frame.id;
+        let event = match frame.request {
+            A::Hello { .. } => ApiEvent::HelloOk {
+                version: API_VERSION_MAJOR,
+                server: "jcode-serverless".into(),
+                capabilities: vec!["mobile.cloud.v1".into(), "soft_interrupt_ids".into()],
+            },
+            A::Ping => ApiEvent::Pong,
+            // send_message is an SDK notification. Its acceptance or failure
+            // goes to the event stream, not to a nonexistent reply waiter.
+            A::SendMessage { ref session_id, .. } => {
+                let turn = self.state(|s| {
+                    if s.attached.as_ref() != Some(session_id) || s.active.is_some() {
+                        return Err(fatal("Cloud session is not attached or already running. No message was sent."));
+                    }
+                    let turn = Turn::new(session_id, uuid::Uuid::new_v4().to_string())?;
+                    s.generation += 1;
+                    s.active = Some(turn.clone());
+                    Ok(turn)
+                });
+                return match turn {
+                    Ok(turn) => {
+                        self.run_turn(turn, Some(frame.request));
+                        Ok(())
+                    }
+                    Err(e) => self.send(ServerFrame::event(error_event(e))),
+                };
+            }
+            A::Cancel { ref session_id } | A::SoftInterrupt { ref session_id, urgent: false, .. } => {
+                // Capture the exact turn now, not after a newer send can run.
+                let target =
+                    self.state(|s| s.active.clone().filter(|t| &t.session == session_id).ok_or_else(|| fatal(NO_TURN)));
+                let link = self.clone();
+                std::thread::spawn(move || {
+                    let result = target.and_then(|turn| link.control(&turn, frame.request));
+                    let _ = link.send(ServerFrame::reply(id, result.unwrap_or_else(error_event)));
+                });
+                return Ok(());
+            }
+            // Snapshots must not hold the SDK writer while a Stop is queued.
+            A::ListSessions { .. }
+            | A::PeekSession { .. }
+            | A::GetHistory { .. }
+            | A::ListModels { .. }
+            | A::RuntimeCommand { command: RuntimeCommand::Usage, .. } => {
+                let link = self.clone();
+                std::thread::spawn(move || {
+                    let event = link.metadata(&frame.request).unwrap_or_else(error_event);
+                    let _ = link.send(ServerFrame::reply(id, event));
+                });
+                return Ok(());
+            }
+            // Serialize attachment and route changes with the next turn.
+            A::AttachSession { .. }
+            | A::CreateSession { .. }
+            | A::ForkSession { .. }
+            | A::GetRuntimeInfo { .. }
+            | A::SetModel { .. }
+            | A::SetReasoningEffort { .. }
+            | A::Clear { .. }
+            | A::RenameSession { .. }
+            | A::Compact { .. } => self.metadata(&frame.request).unwrap_or_else(error_event),
+            // In particular, never forward credential writes, or pretend a
+            // v1 interleave can be expedited or withdrawn from the inbox.
+            _ => ApiEvent::Error { code: ErrorCode::UnknownRequest, message: UNSUPPORTED.into() },
+        };
+        self.send(ServerFrame::reply(id, event))
+    }
+
+    fn control(&self, turn: &Turn, request: ApiRequest) -> Result<ApiEvent> {
+        let post = |action| -> Result<_> {
+            Ok(self.gateway.agent.post(self.gateway.url(&turn.path(action))).header(GRANT, self.grant(false)?))
+        };
+        match request {
+            ApiRequest::Cancel { .. } => {
+                #[derive(Deserialize)]
+                struct Cancelled {
+                    cancelled: bool,
+                }
+                let reply: Cancelled = read(post("cancel")?.send_empty().map_err(unreachable)?, 202, SMALL)?;
+                if !reply.cancelled {
+                    return Err(fatal(NO_TURN));
+                }
+                turn.cancelled.store(true, Ordering::Release);
+            }
+            ApiRequest::SoftInterrupt { content, images, client_id, .. } => {
+                #[derive(Deserialize)]
+                struct Queued {
+                    queued: bool,
+                }
+                let reply: Queued = read(
+                    post("interleave")?
+                        .send_json(serde_json::json!({
+                            "content": content, "images": images, "client_id": client_id, "display_role": "user",
+                        }))
+                        .map_err(unreachable)?,
+                    202,
+                    SMALL,
+                )?;
+                if !reply.queued {
+                    return Err(fatal(NO_TURN));
+                }
+            }
+            _ => return Err(fatal(UNSUPPORTED)),
+        }
+        Ok(ApiEvent::Ok)
+    }
+
+    fn metadata(self: &Arc<Self>, request: &ApiRequest) -> Result<ApiEvent> {
+        use ApiEvent as E;
+        use ApiRequest as A;
+        #[derive(Deserialize)]
+        struct Reply {
+            event: ApiEvent,
+            provider: Option<Provider>,
+            active_turn_id: Option<String>,
+        }
+        let requested = match request {
+            A::ListSessions { .. } | A::CreateSession { .. } => None,
+            A::PeekSession { session_id, .. } | A::AttachSession { session_id } => Some(session_id),
+            A::GetHistory { session_id }
+            | A::GetRuntimeInfo { session_id }
+            | A::ListModels { session_id }
+            | A::SetModel { session_id, .. }
+            | A::SetReasoningEffort { session_id, .. }
+            | A::Compact { session_id }
+            | A::RenameSession { session_id, .. }
+            | A::Clear { session_id }
+            | A::ForkSession { session_id }
+            | A::RuntimeCommand { session_id, .. } => {
+                if !self.state(|s| Ok(s.attached.as_ref() == Some(session_id)))? {
+                    return Err(fatal(INVALID));
+                }
+                Some(session_id)
+            }
+            _ => return Err(fatal(UNSUPPORTED)),
+        };
+        if requested.is_some_and(|id| !valid_session(id)) {
+            return Err(fatal(INVALID));
+        }
+        let history_generation = if matches!(request, A::GetHistory { .. }) {
+            self.state(|s| Ok(s.active.is_none().then_some(s.generation)))?
+        } else {
+            None
+        };
+        let reply: Reply = read(
+            self.gateway
+                .agent
+                .post(self.gateway.url("/v1/mobile/cloud"))
+                .header(GRANT, self.grant(false)?)
+                .send_json(request)
+                .map_err(unreachable)?,
+            200,
+            LIMIT,
+        )?;
+        // Validate RPC type and session before exposing content to SDK errors,
+        // the local transcript cache or an attached conversation's reducer.
+        let mut event = reply.event;
+        match (request, &mut event) {
+            (_, E::Error { code, .. }) => {
+                let message = match code {
+                    ErrorCode::UnknownSession => "Cloud session not found.",
+                    ErrorCode::UnknownRequest => UNSUPPORTED,
+                    _ => "The serverless runtime could not complete this action.",
+                };
+                return Err(Error::new(ErrorKind::Harness(*code), message));
+            }
+            (A::ListSessions { .. }, E::Sessions { sessions }) => sessions.retain(|s| valid_session(&s.session_id)),
+            (A::CreateSession { .. } | A::AttachSession { .. }, E::Attached { session })
+                if valid_session(&session.session_id) && requested.is_none_or(|id| id == &session.session_id) =>
+            {
+                let active = reply.active_turn_id.map(|id| Turn::new(&session.session_id, id)).transpose()?;
+                if active.is_some() {
+                    session.status = "running".into();
+                }
+                self.state(|s| {
+                    s.generation += 1;
+                    s.attached = Some(session.session_id.clone());
+                    s.provider = reply.provider.unwrap_or(s.grant.provider);
+                    s.active = active.clone();
+                    Ok(())
+                })?;
+                if let Some(turn) = active {
+                    self.run_turn(turn, None);
+                }
+            }
+            (A::ForkSession { .. }, E::SessionForked { session }) if valid_session(&session.session_id) => {}
+            (A::GetHistory { .. }, E::History { session_id, .. }) if requested == Some(session_id) => {
+                // Another phone may have started a turn since attachment.
+                // Peeking at an unrelated session must never change our target.
+                if let (Some(generation), Some(id)) = (history_generation, reply.active_turn_id) {
+                    let turn = Turn::new(session_id, id)?;
+                    let joined = self.state(|s| {
+                        if s.generation != generation || s.attached.as_ref() != Some(session_id) {
+                            return Ok(false);
+                        }
+                        s.generation += 1;
+                        s.active = Some(turn.clone());
+                        Ok(true)
+                    })?;
+                    if joined {
+                        self.send(ServerFrame::event(E::SessionStatus {
+                            session_id: session_id.clone(),
+                            status: "running".into(),
+                            pending_soft_interrupts: None,
+                        }))?;
+                        self.run_turn(turn, None);
+                    }
+                }
+            }
+            (A::PeekSession { .. }, E::History { session_id, .. })
+            | (A::GetRuntimeInfo { .. }, E::RuntimeInfo { session_id, .. })
+            | (A::ListModels { .. }, E::Models { session_id, .. })
+            | (A::Compact { .. }, E::Compacted { session_id, .. })
+            | (A::RuntimeCommand { .. }, E::RuntimeCommandResult { session_id, command: RuntimeCommand::Usage, .. })
+                if requested == Some(session_id) => {}
+            (A::SetModel { .. } | A::SetReasoningEffort { .. }, E::Ok) => {}
+            (A::RenameSession { .. }, E::SessionRenamed { session_id, .. }) if requested == Some(session_id) => {
+                self.send(ServerFrame::event(event.clone()))?;
+            }
+            (A::Clear { session_id }, E::Ok) => {
+                self.send(ServerFrame::event(E::History {
+                    session_id: session_id.clone(),
+                    messages: vec![],
+                    images: vec![],
+                }))?;
+            }
+            _ => return Err(fatal(INVALID)),
+        }
+        if let Some(provider) = reply.provider
+            && matches!(request, A::GetRuntimeInfo { .. } | A::SetModel { .. } | A::SetReasoningEffort { .. })
+        {
+            self.state(|s| {
+                s.provider = provider;
+                Ok(())
+            })?;
+        }
+        Ok(event)
+    }
+}
