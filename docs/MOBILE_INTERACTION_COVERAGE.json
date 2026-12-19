@@ -4,7 +4,9 @@
       "renderer": true,
       "handler": false,
       "events": {},
-      "controls": {},
+      "controls": {
+        "debug_selector:macro:format:literal:prompt-badge-{n}": 1
+      },
       "owner": "src/app/pinned_prompt.rs::card",
       "coverage_scope": "partial",
       "coverage": [
@@ -12,9 +14,11 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail",
-            "src/app/synced_history_tests.rs::pinned_prompt_outside_the_window_loads_the_real_user_row"
+            "src/app/synced_history_tests.rs::synced_prompt_count_correction_withdrawal_and_parked_parity",
+            "src/app/pinned_prompt_tests.rs::peek_and_photo_only_prompts_remain_tappable_without_an_ordinal",
+            "src/app/transcript_layout.rs::tests::prompt_badge_presence_and_width_invalidate_only_prompt_heights"
           ],
-          "note": "After a pin tap the full inline user row returns at the top inset, both from a windowed spacer and from loopback history. These are row bounds, not checks of the number badge or photo pixels."
+          "note": "A tap restores the inline card from a spacer. Inline badge selectors track 99, 100 and unknown, including a photo-only turn. Measured heights distinguish absent badges from single-digit ones. Not a check of photo pixels."
         }
       ]
     },
@@ -23,7 +27,7 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:macro:format:literal:prompt-preview-{number}": 1
+        "debug_selector:dynamic:block": 1
       },
       "owner": "src/app/pinned_prompt.rs::preview",
       "coverage_scope": "partial",
@@ -32,10 +36,13 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/app/pinned_prompt_tests.rs::pinned_prompt_fits_narrow_phone_with_todos",
+            "src/app/pinned_prompt_tests.rs::cloud_history_offset_numbers_active_and_parked_pins",
+            "src/app/synced_map_history_tests.rs::map_only_reads_parked_windows_and_revalidates_without_activating",
+            "src/app/synced_history_tests.rs::legacy_prompt_overlap_requires_matching_text_roles_and_media",
             "src/app/synced_history_tests.rs::pinned_number_survives_a_sliding_tail_and_restored_prompt",
             "src/app/pinned_prompt.rs::pinned_prompt_compacts_voice_and_pastes_without_splitting_graphemes"
           ],
-          "note": "At 320 points the numbered preview spans the pin between its 14-point insets. The same turn keeps its number as the synced window slides past it and restores it. Text fixtures check whitespace and grapheme-safe truncation, not native line breaking."
+          "note": "Checks 320-point insets, grapheme-safe truncation, a Cloud offset across a swipe, old and replaced prompt identities, and a parked loopback correction and withdrawal with unchanged prose. No device screen reader or live backend."
         }
       ]
     },
@@ -57,9 +64,11 @@
           "kind": "hit_tested",
           "tests": [
             "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail",
-            "src/app/pinned_prompt_tests.rs::pinned_prompt_tracks_scroll_and_latest_turn"
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_tracks_scroll_and_latest_turn",
+            "src/app/synced_history_tests.rs::synced_prompt_count_correction_withdrawal_and_parked_parity",
+            "src/app/pinned_prompt_tests.rs::peek_and_photo_only_prompts_remain_tappable_without_an_ordinal"
           ],
-          "note": "Taps through a coalesced history spacer and back to the tail, and scrolls over the pin. Physical touch momentum is not exercised."
+          "note": "Taps numbered and unnumbered pins, including a Cloud peek and a photo-only turn, restores a coalesced row and returns to the tail. Physical touch momentum is not exercised."
         },
         {
           "kind": "state_model_mocked",
@@ -72,9 +81,10 @@
         {
           "kind": "hit_tested",
           "tests": [
-            "src/app/synced_history_tests.rs::pinned_prompt_outside_the_window_loads_the_real_user_row"
+            "src/app/synced_history_tests.rs::pinned_prompt_outside_the_window_loads_the_real_user_row",
+            "src/app/synced_history_tests.rs::verified_prior_prompt_keeps_100_across_a_split_page_jump"
           ],
-          "note": "Tap the earlier hint, load two loopback history pages, reveal the original text and jump back with the draft intact."
+          "note": "Tap a verified or unnumbered prior hint, walk two loopback pages and jump back with the draft intact. A cut from the first page establishes #3. A verified #100 stays #100 on a clipped page."
         }
       ]
     },
@@ -2916,7 +2926,7 @@
             "src/app/synced_history_tests.rs::earlier_history_starts_before_the_edge_and_keeps_the_visible_row",
             "src/app/synced_history_tests.rs::short_history_fills_automatically_without_releasing_follow"
           ],
-          "note": "A modeled offset starts a loopback read before the top edge and keeps a partially visible row fixed. A short history fills across two pages without releasing follow or losing the draft. Device momentum is not simulated."
+          "note": "A loopback read starts before the top edge and keeps a partially visible row fixed when new badges rewrap a long prompt below it. Short histories fill across two pages. Device momentum is not simulated."
         }
       ],
       "coverage_scope": "partial",

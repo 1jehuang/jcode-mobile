@@ -13,7 +13,11 @@ use std::time::Instant;
 /// quoted marker in user/assistant text or a later notice is not metadata.
 fn hidden_user_prompts(messages: &[HistoryMessage]) -> Option<usize> {
     let first = messages.first()?;
-    if first.role != "system" || first.content.len() > 256 {
+    if first.role != "system"
+        || first.content.len() > 256
+        || first.tool.is_some()
+        || first.response_stats.is_some()
+    {
         return None;
     }
     let (marker, count) = first.content.rsplit_once(" Hidden user prompts: ")?;
@@ -23,6 +27,12 @@ fn hidden_user_prompts(messages: &[HistoryMessage]) -> Option<usize> {
         Some(window) => (window, true),
         None => (marker.strip_prefix("Earlier remote history - ")?, false),
     };
+    if compacted && let Some(all) = window.strip_prefix("showing all ") {
+        let total = all.strip_suffix(
+            " compacted historical messages. Redraw may be slower while this view is open.",
+        )?;
+        return (number(total)? > 0 && count == 0).then_some(0);
+    }
     let (hidden, description) = window.split_once(' ')?;
     let hidden = number(hidden)?;
     // A recent window may itself have omitted an archive marker. Its prompt
@@ -345,14 +355,51 @@ fn synced_snapshot(
 
 type DecodedMessage = (crate::mobile_sync::SyncedMessage, Vec<SessionImage>);
 
+// The daemon's is_attached_image_label_text is not exported by the SDK.
+pub(crate) fn tool_image_label(text: &str) -> bool {
+    text.trim()
+        .strip_prefix("[Attached image associated with the preceding tool result: ")
+        .and_then(|s| s.strip_suffix(']'))
+        .is_some_and(|label| !label.trim().is_empty())
+}
+
+/// Use the same human-turn test for the wire tally, jump target and projection.
+/// Older senders can put tool traffic in a provider `user` envelope.
+pub fn synced_user_prompt(message: &crate::mobile_sync::SyncedMessage) -> bool {
+    let text = message.display_text.as_deref().unwrap_or(&message.content);
+    transcript::is_human(transcript::history_role(&message.role, text))
+        && message.tool_calls.is_empty()
+        && message.tool_results.is_empty()
+        && !tool_image_label(text)
+        && (!text.trim().is_empty() || !message.images.is_empty())
+}
+
 fn decode_synced(messages: Vec<crate::mobile_sync::SyncedMessage>) -> Vec<DecodedMessage> {
     messages
         .into_iter()
         .map(|mut message| {
-            let images = std::mem::take(&mut message.images)
+            if transcript::is_human(&message.role) && !synced_user_prompt(&message) {
+                message.role = "system".into();
+            }
+            let images: Vec<_> = std::mem::take(&mut message.images)
                 .into_iter()
                 .filter_map(|image| SessionImage::from_wire(&image.media_type, &image.data))
+                .filter(|image| image.validate_attachment().is_ok())
                 .collect();
+            // A photo-only turn still occupies its wire ordinal if every
+            // attachment failed to decode. Do not silently move that number
+            // onto another prompt, or expose a path or payload as a fallback.
+            if transcript::is_human(&message.role)
+                && images.is_empty()
+                && message
+                    .display_text
+                    .as_deref()
+                    .unwrap_or(&message.content)
+                    .trim()
+                    .is_empty()
+            {
+                message.display_text = Some("Attachment unavailable.".into());
+            }
             if message.display_text.is_some()
                 || !message.tool_calls.is_empty()
                 || !message.tool_results.is_empty()
@@ -370,11 +417,16 @@ fn decode_synced(messages: Vec<crate::mobile_sync::SyncedMessage>) -> Vec<Decode
 #[derive(Clone, Default)]
 pub struct SyncedPages {
     pages: Vec<std::sync::Arc<[DecodedMessage]>>,
+    // Tool grouping can hide the last wire sequence in the visible projection.
+    last_seq: Option<u64>,
     pub prior_prompt: Option<crate::mobile_sync::PriorPrompt>,
+    /// Latest-tail authority travels with these pages, including deferred tails.
+    pub prompt_count: Option<usize>,
 }
 
 pub struct SyncedSnapshot {
     pub pages: SyncedPages,
+    visible_prompts: usize,
     todo_finished_at_ms: Option<u64>,
     todo_replay: Box<jcode_sdk::todo::TodoSnapshot>,
     entries: Vec<TranscriptEntry>,
@@ -386,6 +438,10 @@ impl SyncedPages {
         Some(self.pages.first()?.first()?.0.seq)
     }
 
+    pub fn last_seq(&self) -> Option<u64> {
+        self.last_seq
+    }
+
     /// Project across page boundaries: the first row of the old window may
     /// be the result of a tool call in the newly loaded page.
     pub fn prepend(
@@ -394,6 +450,9 @@ impl SyncedPages {
         older: bool,
     ) -> SyncedSnapshot {
         self.prior_prompt = None;
+        if self.pages.is_empty() {
+            self.last_seq = rows.last().map(|row| row.seq);
+        }
         let todo_finished_at_ms = crate::todos::completion_time(rows.iter().chain(
             self.pages.iter().flat_map(|page| page.iter().map(|(message, _)| message)),
         ));
@@ -408,9 +467,11 @@ impl SyncedPages {
         };
         if !older {
             self.pages.clear();
+            self.prompt_count = None;
         }
         SyncedSnapshot {
             pages: self,
+            visible_prompts: entries.iter().filter(|e| e.role == Role::User).count(),
             todo_finished_at_ms,
             todo_replay: Box::new(crate::todos::from_transcript(&entries)),
             entries,
@@ -420,8 +481,22 @@ impl SyncedPages {
 }
 
 impl SyncedSnapshot {
+    pub fn entries(&self) -> &[TranscriptEntry] {
+        &self.entries
+    }
+
+    pub fn images_for(&self, id: u64) -> &[SessionImage] {
+        self.images.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     pub fn install(self, state: &mut SessionState) -> SyncedPages {
-        state.hidden_user_prompts = 0;
+        state.hidden_user_prompts = if self.pages.first_seq().is_none() {
+            Some(0)
+        } else {
+            self.pages
+                .prompt_count
+                .and_then(|total| total.checked_sub(self.visible_prompts))
+        };
         state.todo_finished_at_ms = self.todo_finished_at_ms;
         state.synced_todo_replay = Some(self.todo_replay);
         state.transcript = self.entries;
@@ -590,8 +665,9 @@ pub struct Notice {
 pub struct SessionState {
     pub phase: ConnectionPhase,
     pub transcript: Vec<TranscriptEntry>,
-    /// Human prompts outside the daemon's rendered history, not an image offset.
-    pub hidden_user_prompts: usize,
+    /// Human prompts before this projection, not an image offset. A filtered
+    /// preview or clipped window with no verified prefix has no absolute base.
+    pub hidden_user_prompts: Option<usize>,
     /// Photos attached to user prompts, keyed by transcript entry id.
     pub images: HashMap<u64, Vec<SessionImage>>,
     /// Explicit Cloud destination before the first attach has supplied an ID.
@@ -663,7 +739,7 @@ impl Default for SessionState {
         Self {
             phase: ConnectionPhase::Disconnected,
             transcript: vec![],
-            hidden_user_prompts: 0,
+            hidden_user_prompts: Some(0),
             images: HashMap::new(),
             requested_workspace: crate::Workspace::Discover,
             requested_home: false,
@@ -736,6 +812,19 @@ impl SessionState {
         self.turn_finished_at_ms = synced_reply_at_ms(&messages);
         SyncedPages::default().prepend(messages, false).install(self);
     }
+
+    /// PeekSession filters stored rows before taking the tail. Even one row
+    /// can follow earlier attachment-only prompts. Keep that uncertainty on
+    /// landing until the real attached History replaces this projection.
+    pub fn apply_peek_history(&mut self, event: ApiEvent) {
+        let ApiEvent::History { ref messages, .. } = event else {
+            return;
+        };
+        let base = hidden_user_prompts(messages);
+        self.apply(ConnectionOutput::Event(event));
+        self.hidden_user_prompts = base;
+    }
+
     pub fn title_for(&self, session_id: &str) -> Option<&str> {
         self.session_titles.get(session_id).map(String::as_str)
     }
@@ -834,7 +923,7 @@ impl SessionState {
             LocalIntent::ClearedConversation => {
                 self.turn_finished_at_ms = None;
                 self.transcript.clear();
-                self.hidden_user_prompts = 0;
+                self.hidden_user_prompts = Some(0);
                 self.pending_interrupts.clear();
                 self.interrupt_receipts.clear();
                 self.synced_todo_replay = None;
@@ -999,7 +1088,7 @@ impl SessionState {
                 self.account_usage.clear();
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
-                    self.hidden_user_prompts = 0;
+                    self.hidden_user_prompts = Some(0);
                     self.local_turn = LocalTurn::default();
                     self.server_phase = None;
                     self.status_detail = None;
@@ -1280,7 +1369,15 @@ impl SessionState {
 
     fn apply_history(&mut self, session_id: String, messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
         self.synced_todo_replay = None;
-        self.hidden_user_prompts = hidden_user_prompts(&messages).unwrap_or(0);
+        self.hidden_user_prompts = if messages.first().is_some_and(|row| {
+            row.role == "system"
+                && (row.content.starts_with("Earlier conversation compacted - ")
+                    || row.content.starts_with("Earlier remote history - "))
+        }) {
+            hidden_user_prompts(&messages)
+        } else {
+            Some(0)
+        };
         let same_session = self.session_id.as_ref().is_none_or(|id| id == &session_id);
         if !same_session {
             self.local_turn = LocalTurn::default();
@@ -1386,6 +1483,7 @@ impl SessionState {
                 continue;
             }
             let role = match transcript::history_role(&m.role, &m.content) {
+                "user" | "jarvis_user" if tool_image_label(&m.content) => Role::System,
                 "user" | "jarvis_user" => Role::User,
                 "assistant" => Role::Assistant,
                 "system" | "background_task" | "file_activity" | "swarm" => Role::System,
@@ -2685,19 +2783,103 @@ mod tests {
             let messages = vec![hm("system", marker), hm("user", "DM from fox: ready"),
                 hm("jarvis_user", "look"), hm("assistant", "done")];
             s.apply_history(sid(), messages, vec![rendered(0, &photo(8)), generated(4, Some(0))]);
-            assert_eq!(s.hidden_user_prompts, hidden);
+            assert_eq!(s.hidden_user_prompts, Some(hidden));
             assert_eq!(s.transcript[1].text, marker);
             let prompt = s.transcript.iter().find(|entry| entry.role == Role::User).unwrap();
             assert_eq!(s.images_for(prompt.id), [photo(8)]);
         }
         s.apply_history(sid(), vec![hm("user", "from the start")], vec![]);
-        assert_eq!(s.hidden_user_prompts, 0);
+        assert_eq!(s.hidden_user_prompts, Some(0));
         s.apply_history(sid(), vec![hm("system", compact)], vec![]);
         s.apply_intent(LocalIntent::ClearedConversation);
-        assert_eq!(s.hidden_user_prompts, 0);
+        assert_eq!(s.hidden_user_prompts, Some(0));
         s.apply_history(sid(), vec![hm("system", compact)], vec![]);
         s.apply_synced_messages(vec![]);
-        assert_eq!(s.hidden_user_prompts, 0);
+        assert_eq!(s.hidden_user_prompts, Some(0));
+    }
+
+    #[test]
+    fn cloud_prompt_offset_distinguishes_peek_and_incomplete_attached_history() {
+        let mut state = SessionState::default();
+        let full = "Earlier conversation compacted - showing all 80 compacted historical messages. Redraw may be slower while this view is open. Hidden user prompts: 0.";
+        let remote = "Earlier remote history - 8 older historical messages hidden. Showing 2 of 10 messages. Scroll to the top to load more. Hidden user prompts: 7.";
+        for (marker, expected) in [
+            (remote, Some(7)),
+            (full, Some(0)),
+            ("Earlier conversation compacted - old server", None),
+            ("Earlier remote history - unknown", None),
+        ] {
+            let snapshot = || E::History {
+                session_id: sid(),
+                images: vec![rendered(0, &photo(8))],
+                messages: vec![
+                    hm("system", marker),
+                    hm(
+                        "user",
+                        "[Attached image associated with the preceding tool result: test.jpg]",
+                    ),
+                    hm("user", "question"),
+                ],
+            };
+            state.apply_peek_history(snapshot());
+            assert_eq!(state.hidden_user_prompts, expected);
+            ev(&mut state, snapshot());
+            assert_eq!(state.hidden_user_prompts, expected);
+            assert_eq!(state.transcript[1].role, Role::System);
+            assert_eq!(state.images_for(state.transcript[2].id), [photo(8)]);
+        }
+        assert_eq!(
+            hidden_user_prompts(&[hm("system", &full.replace("0.", "1."))]),
+            None
+        );
+        let mut tool = hm("system", remote);
+        tool.tool = Some(jcode_sdk::HistoryTool {
+            id: "id".into(),
+            name: "read".into(),
+            input: serde_json::Value::Null,
+        });
+        assert_eq!(hidden_user_prompts(&[tool]), None);
+    }
+
+    #[test]
+    fn synced_prompt_projection_keeps_media_ordinals_without_exposing_bad_data() {
+        let rows: Vec<crate::mobile_sync::SyncedMessage> = serde_json::from_value(serde_json::json!([
+            {"seq":200,"role":"user","text":"hello"},
+            {"seq":201,"role":"user","text":"[Attached image associated with the preceding tool result: x]"},
+            {"seq":205,"role":"user","text":"output","tool_results":[{"tool_use_id":"x","content":"test"}]},
+            {"seq":208,"role":"user","text":""},
+            {"seq":209,"role":"user","text":"","images":[{"media_type":"image/png","data":"not base64!"}]},
+            {"seq":213,"role":"user","text":"legacy summary","display_text":"","images":[{"media_type":"video/webm","data":"AAAA"}]},
+            {"seq":218,"role":"user","text":"","images":[{"media_type":"image/jpeg","data":"AQID"}]}
+        ])).unwrap();
+        let prompts: Vec<_> = rows
+            .iter()
+            .filter(|m| synced_user_prompt(m))
+            .map(|m| m.seq)
+            .collect();
+        assert_eq!(prompts, [200, 209, 213, 218]);
+        let mut snapshot = SyncedPages::default().prepend(rows, true);
+        snapshot.pages.prompt_count = Some(100);
+        let mut state = SessionState::default();
+        snapshot.install(&mut state);
+        assert_eq!(state.hidden_user_prompts, Some(96));
+        assert_eq!(
+            state
+                .transcript
+                .iter()
+                .filter(|e| e.role == Role::User)
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            prompts
+        );
+        for id in [209, 213] {
+            assert!(state.images_for(id).is_empty());
+            assert_eq!(
+                state.transcript.iter().find(|e| e.id == id).unwrap().text,
+                "Attachment unavailable."
+            );
+        }
+        assert_eq!(state.images_for(218).len(), 1);
     }
 
     #[test]

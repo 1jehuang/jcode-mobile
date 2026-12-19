@@ -29,22 +29,41 @@ impl MobileApp {
                 .when_some(session.error_banner.clone(), |d, error| d.child(banner(&error, t.error, t)))
                 .into_any_element()
         } else {
-            let mut prompt_n = self.prompt_base(id);
             let mut rows = super::transcript_layout::Rows::default();
             #[cfg(test)]
             { rows.uncoalesced = self.disable_transcript_coalescing; }
             // Keep the inert neighbor's scroll geometry identical to the active
             // panel, including the pager's touch target and one column gap.
             if let Some(label) = earlier {
-                rows.push(div().w_full().h(px(44.)).flex_none().flex().items_center().justify_center()
-                    .text_color(t.text_muted).text_size(crate::system::fs(13.)).child(label).into_any_element());
+                let prior = self.earlier_prompt_preview(id, t);
+                rows.push(
+                    div()
+                        .w_full()
+                        .h(px(44.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(t.text_muted)
+                        .text_size(crate::system::fs(13.))
+                        .when(prior.is_none(), |d| d.child(label))
+                        .children(prior)
+                        .into_any_element(),
+                );
             }
             let top = px(if earlier.is_some() { 70. } else { 12. });
             let mut geometry = Vec::with_capacity(session.transcript.len());
-            for entry in &session.transcript {
-                if crate::transcript_notice::is_prompt(entry) { prompt_n += 1; }
-                let key = super::transcript_layout::key(id, entry, prompt_n, &parked.expanded_notices, self.content_width());
-                let key = key.with_window_scale(window.scale_factor()).with_images(session.images_for(entry.id));
+            for (entry, prompt_n) in transcript_layout::numbered_entries(session) {
+                let key = super::transcript_layout::key(
+                    id,
+                    entry,
+                    prompt_n.unwrap_or_default(),
+                    &parked.expanded_notices,
+                    self.content_width(),
+                );
+                let key = key
+                    .with_window_scale(window.scale_factor())
+                    .with_images(session.images_for(entry.id));
                 let height = todos.height(entry.id, self.transcript_heights.get(key));
                 geometry.push(transcript_layout::Geometry { key, prompt: prompt_n, height, skip: false });
             }

@@ -648,6 +648,7 @@ impl MobileApp {
             older: false,
             revision: None,
             prior_prompt: None,
+            prompt_count: None,
         }));
         self.apply_local_tail(tab, tail, error);
     }

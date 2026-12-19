@@ -3,7 +3,7 @@
 use super::{Account, Connection, ConnectionPhase, MobileApp, ParkedTab, Screen, account_profile};
 use futures::StreamExt;
 use gpui::{AppContext as _, Context};
-use jcode_mobile_core::{ApiEvent, ConnectionOutput, connection::WindowHistory};
+use jcode_mobile_core::{ApiEvent, connection::WindowHistory};
 
 struct Window {
     tab: u64,
@@ -91,7 +91,7 @@ impl Window {
         let Some(p) = app.parked.iter_mut().find(|p| p.id == self.tab) else {
             return false;
         };
-        p.session.apply(ConnectionOutput::Event(history));
+        p.session.apply_peek_history(history);
         true
     }
 }
@@ -288,11 +288,15 @@ mod tests {
             assert_eq!(p.session.phase, ConnectionPhase::Disconnected);
             assert_eq!(p.session.transcript[0].role, Role::User);
             assert_eq!(p.session.transcript[1].text, "answer");
+            assert_eq!(p.session.hidden_user_prompts, None, "a short peek is not a full history");
             assert_eq!(app.active_tab, origin);
             assert_eq!(app.session, active);
             assert_eq!(app.composer.read(cx).text(), "keep editing");
             app.offline = true;
             app.focus_tab(tab, cx);
+            assert_eq!(app.session.hidden_user_prompts, None, "still showing the peek");
+            app.session.apply(jcode_mobile_core::ConnectionOutput::Event(reply("window")));
+            assert_eq!(app.session.hidden_user_prompts, Some(0), "full attached history");
             app.offline = false;
             assert!(!install(app), "activated target");
             app.offline = true;

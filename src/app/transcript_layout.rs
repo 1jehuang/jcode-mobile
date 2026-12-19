@@ -83,9 +83,23 @@ impl Reader {
     }
 }
 
+/// Inline rows, coalesced anchors and their swipe previews all advance the
+/// same counter. An unknown prefix stays unknown, even on the first row.
+pub(super) fn numbered_entries(
+    session: &jcode_mobile_core::SessionState,
+) -> impl Iterator<Item = (&TranscriptEntry, Option<usize>)> {
+    let mut number = session.hidden_user_prompts;
+    session.transcript.iter().map(move |entry| {
+        if crate::transcript_notice::is_prompt(entry) {
+            number = number.and_then(|n| n.checked_add(1));
+        }
+        (entry, number)
+    })
+}
+
 pub(super) struct Geometry {
     pub key: Key,
-    pub prompt: usize,
+    pub prompt: Option<usize>,
     pub height: Option<Pixels>,
     pub skip: bool,
 }
@@ -115,6 +129,29 @@ impl super::MobileApp {
             for row in rows.iter_mut().rev() {
                 row.skip = row.height.is_some() && before_tail(after, extent);
                 after += row.height.unwrap_or(px(0.)) + px(14.);
+            }
+            return;
+        }
+        if parked.is_none()
+            && let Some((entry, old_top)) = self.stream_motion.prepend_anchor()
+            && let Some(index) = rows.iter().position(|row| row.key.entry == entry)
+        {
+            // The anchor moves with the reader, not the end of the document.
+            // Count only known heights on each side, including a full screen
+            // above it in case a shorter suffix clamps us to the new bottom.
+            let inside = -handle.offset().y - old_top;
+            let (before, after) = rows.split_at_mut(index);
+            let mut distance = px(0.);
+            for row in before.iter_mut().rev() {
+                row.skip =
+                    row.height.is_some() && before_tail(distance, viewport + (-inside).max(px(0.)));
+                distance += row.height.unwrap_or(px(0.)) + px(14.);
+            }
+            distance = px(0.);
+            for row in after {
+                row.skip =
+                    row.height.is_some() && before_tail(distance, viewport + inside.max(px(0.)));
+                distance += row.height.unwrap_or(px(0.)) + px(14.);
             }
             return;
         }
@@ -247,7 +284,7 @@ pub(super) struct Rows {
 
 pub(super) struct PromptAnchor {
     pub entry: usize,
-    pub number: usize,
+    pub number: Option<usize>,
     pub child: usize,
     pub inset: Pixels,
 }
@@ -260,13 +297,11 @@ impl Rows {
         &mut self,
         index: usize,
         entry: &TranscriptEntry,
-        number: usize,
+        number: Option<usize>,
         height: Option<Pixels>,
     ) {
-        if entry.is_queued
-            || !crate::transcript_notice::is_prompt(entry)
-            || jcode_mobile_core::session::user_prompt_text(&entry.text)
-                .is_none_or(|text| text.trim().is_empty())
+        if !crate::transcript_notice::is_prompt(entry)
+            || jcode_mobile_core::session::user_prompt_text(&entry.text).is_none()
         {
             return;
         }
@@ -388,7 +423,8 @@ pub(super) fn key_visible(
         entry.is_queued.hash(&mut hash);
         // Only ordinary prompts display the badge. Inserting older prompts
         // across a digit boundary must not invalidate assistant prose.
-        (if prompt == 0 { 1 } else { prompt.ilog10() + 1 }).hash(&mut hash);
+        // Zero means no badge at all, which gives the text more room.
+        prompt.checked_ilog10().hash(&mut hash);
     }
     if activity {
         expanded
@@ -493,6 +529,7 @@ pub(super) fn measured_row(child: AnyElement, key: Key, heights: Heights) -> Mea
         child,
         key,
         heights,
+        reader: None,
     }
 }
 
@@ -500,6 +537,17 @@ pub(super) struct MeasuredRow {
     child: AnyElement,
     key: Key,
     heights: Heights,
+    reader: Option<super::stream_motion::StreamMotion>,
+}
+
+impl MeasuredRow {
+    pub(super) fn track_reader(
+        mut self,
+        motion: Option<&super::stream_motion::StreamMotion>,
+    ) -> Self {
+        self.reader = motion.cloned();
+        self
+    }
 }
 
 impl IntoElement for MeasuredRow {
@@ -527,7 +575,11 @@ impl Element for MeasuredRow {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
+        let layout = self.child.request_layout(window, cx);
+        if let Some(motion) = &self.reader {
+            motion.reader_layout(self.key.entry, layout);
+        }
+        (layout, ())
     }
 
     fn prepaint(
@@ -539,6 +591,9 @@ impl Element for MeasuredRow {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(motion) = &self.reader {
+            motion.observe_reader(self.key.entry, bounds);
+        }
         self.heights.record(self.key, bounds.size.height);
         self.child.prepaint(window, cx);
     }
@@ -646,6 +701,18 @@ mod tests {
         let mut scaled = original;
         scaled.scale = 1.3f32.to_bits();
         assert_eq!(heights.get(scaled), None);
+    }
+
+    #[test]
+    fn prompt_badge_presence_and_width_invalidate_only_prompt_heights() {
+        let mut row = entry();
+        let expanded = Default::default();
+        let geometry = |e: &TranscriptEntry, n| key(1, e, n, &expanded, 292.).geometry();
+        assert_eq!(geometry(&row, 0), geometry(&row, 100));
+        row.role = Role::User;
+        assert_ne!(geometry(&row, 0), geometry(&row, 1));
+        assert_ne!(geometry(&row, 99), geometry(&row, 100));
+        assert_eq!(geometry(&row, 100), geometry(&row, 101));
     }
 
     #[test]

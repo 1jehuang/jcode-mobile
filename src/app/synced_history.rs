@@ -7,7 +7,7 @@ use crate::theme::Theme;
 use futures::StreamExt as _;
 use gpui::{AnyElement, div, prelude::*, px};
 use jcode_mobile_core::{
-    Account,
+    Account, TranscriptEntry,
     mobile_sync::TranscriptWindow,
     session::{SyncedPages, SyncedSnapshot},
     timing,
@@ -21,9 +21,9 @@ const PREFETCH_PAGES: u8 = 3;
 #[derive(Default)]
 pub(super) struct History {
     pages: SyncedPages,
-    // Keep only identities when the live tail slides past a user turn. Wire
-    // sequences count tools and notices too, so they are never display numbers.
-    prompts: Vec<u64>,
+    // A text-only lookback can skip a newer photo. Never infer its number
+    // just from the number of turns before the first loaded row.
+    prior_number: Option<usize>,
     reading_earlier: bool,
     pub(super) revision: Option<String>,
     waiting: Option<SyncedSnapshot>,
@@ -39,29 +39,138 @@ pub(super) struct History {
     uploaded_at_ms: Option<i64>,
 }
 
-fn prompt_ids(entries: &[jcode_mobile_core::TranscriptEntry]) -> impl Iterator<Item = u64> {
-    entries.iter()
-        .filter(|entry| crate::transcript_notice::is_prompt(entry))
-        .map(|entry| entry.id)
+fn prompts(entries: &[TranscriptEntry]) -> impl Iterator<Item = &TranscriptEntry> {
+    entries
+        .iter()
+        .filter(|e| crate::transcript_notice::is_prompt(e))
+}
+
+// Mirror the text-only lookback: it takes 1024 characters, then removes
+// the model-only suffix. A reused ID or a common first word is not a match.
+fn matches_hint(hint: &mobile_sync::PriorPrompt, id: u64, text: &str) -> bool {
+    let end = text.char_indices().nth(1024).map_or(text.len(), |(i, _)| i);
+    let prefix = &text[..end];
+    hint.seq == id
+        && hint.text
+            == prefix
+                .split_once("<system-reminder>")
+                .map_or(prefix, |(s, _)| s)
+                .trim()
 }
 
 impl History {
-    fn remember_prompts(&mut self, start: u64, ids: impl IntoIterator<Item = u64>) {
-        self.prompts.truncate(self.prompts.partition_point(|&id| id < start));
-        self.prompts.extend(ids);
+    // Reuse an ordinal only when the old window actually numbered that
+    // prompt. Compare the whole human overlap, including attachment identity.
+    // No session-wide index, guessed seq offset, or extra read is needed.
+    fn known_number(&self, state: &SessionState, snapshot: &SyncedSnapshot) -> Option<usize> {
+        let start = snapshot.pages.first_seq()?;
+        if let Some(number) = self.prior_number {
+            let prior = self.pages.prior_prompt.as_ref()?;
+            let same = match prompts(snapshot.entries()).next() {
+                Some(first) => {
+                    snapshot.images_for(first.id).is_empty()
+                        && matches_hint(prior, first.id, &first.text)
+                }
+                None => snapshot.pages.prior_prompt.as_ref() == Some(prior),
+            };
+            return same.then_some(number);
+        }
+        let base = state.hidden_user_prompts?;
+        let mut previous = prompts(&state.transcript).enumerate();
+        let mut incoming = prompts(snapshot.entries());
+        let Some(first) = incoming.next() else {
+            let prior = snapshot.pages.prior_prompt.as_ref()?;
+            let (i, entry) = previous.find(|(_, e)| e.id == prior.seq)?;
+            if !state.images_for(entry.id).is_empty()
+                || !matches_hint(prior, entry.id, &entry.text)
+                || previous.any(|(_, e)| e.id >= start)
+            {
+                return None;
+            }
+            return base.checked_add(i + 1);
+        };
+        let (i, old) = previous.find(|(_, e)| e.id >= start)?;
+        let same = |a: &TranscriptEntry, b: &TranscriptEntry| {
+            a.id == b.id
+                && a.text == b.text
+                && state
+                    .images_for(a.id)
+                    .iter()
+                    .map(|image| (image.id, &image.media_type))
+                    .eq(snapshot
+                        .images_for(b.id)
+                        .iter()
+                        .map(|image| (image.id, &image.media_type)))
+        };
+        if !same(old, first)
+            || previous.any(|(_, old)| !incoming.next().is_some_and(|new| same(old, new)))
+        {
+            return None;
+        }
+        // Only treat an extra prompt as appended beyond the old wire tail.
+        if let Some(extra) = incoming.next()
+            && extra.id <= self.pages.last_seq()?
+        {
+            return None;
+        }
+        base.checked_add(i + 1)
     }
 
     fn install(&mut self, snapshot: SyncedSnapshot, state: &mut SessionState) {
+        // A changed response withdrawing an uploader tally revokes its
+        // evidence, even for identical rows. An unchanged hit never installs.
+        let has_prompt = prompts(snapshot.entries()).next().is_some();
+        let overlap = if snapshot.pages.prompt_count.is_none() && self.pages.prompt_count.is_none()
+        {
+            self.known_number(state, &snapshot)
+        } else {
+            None
+        };
+        self.prior_number = if !has_prompt && snapshot.pages.prior_prompt.is_some() {
+            snapshot.pages.prompt_count.or(overlap)
+        } else {
+            None
+        };
         self.pages = snapshot.install(state);
-        // Replace the window's entire suffix, including rewritten roles. A
-        // complete snapshot (no cursor) is authoritative from the beginning.
-        let prior = self.pages.prior_prompt.as_ref().map(|p| p.seq);
-        let start = prior.or_else(|| self.pages.first_seq()).unwrap_or(0);
-        self.remember_prompts(start, prior.into_iter().chain(prompt_ids(&state.transcript)));
+        if has_prompt && let Some(number) = overlap {
+            state.hidden_user_prompts = number.checked_sub(1);
+        }
     }
 
-    fn prompt_base(&self) -> usize {
-        self.pages.first_seq().map_or(0, |start| self.prompts.partition_point(|&id| id < start))
+    fn prepend(
+        &mut self,
+        mut snapshot: SyncedSnapshot,
+        state: &mut SessionState,
+        cursor: u64,
+        skipped: Option<usize>,
+    ) {
+        let (added, latest) = prompts(snapshot.entries())
+            .take_while(|e| e.id < cursor)
+            .fold((0, None), |(count, _), e| (count + 1, Some(e)));
+        let mut base = state.hidden_user_prompts;
+        if let Some(number) = self.prior_number {
+            let prior = self.pages.prior_prompt.as_ref();
+            if added > 0 || prior != snapshot.pages.prior_prompt.as_ref() {
+                self.prior_number = None;
+                if latest.zip(prior).is_some_and(|(e, p)| {
+                    snapshot.images_for(e.id).is_empty() && matches_hint(p, e.id, &e.text)
+                }) {
+                    base = Some(number);
+                } else {
+                    // A newer photo or a rewritten hint contradicts the
+                    // previous anchor. Never transfer its number to another turn.
+                    base = None;
+                    snapshot.pages.prompt_count = None;
+                }
+            }
+        }
+        self.pages = snapshot.install(state);
+        if let Some(start) = self.pages.first_seq() {
+            // Only a cut from the true first page proves a new absolute base.
+            state.hidden_user_prompts = skipped
+                .or_else(|| base?.checked_sub(added))
+                .filter(|&n| n as u64 <= start);
+        }
     }
 
     fn earlier_label(&self) -> &'static str {
@@ -131,6 +240,7 @@ impl From<TranscriptWindow> for Tail {
             snapshot: window.messages.map(|rows| {
                 let mut snapshot = SyncedPages::default().prepend(rows, window.older);
                 snapshot.pages.prior_prompt = window.prior_prompt;
+                snapshot.pages.prompt_count = window.prompt_count;
                 snapshot
             }),
             preview_only: false,
@@ -312,11 +422,8 @@ impl MobileApp {
             .as_ref()
     }
 
-    pub(in crate::app) fn prompt_base(&self, tab: u64) -> usize {
-        self.synced.chats.get(&tab).map_or_else(
-            || self.tab_session(tab).map_or(0, |state| state.hidden_user_prompts),
-            |chat| chat.history.prompt_base(),
-        )
+    pub(in crate::app) fn prior_prompt_number(&self, tab: u64) -> Option<usize> {
+        self.synced.chats.get(&tab)?.history.prior_number
     }
 
     pub(in crate::app) fn show_prior_prompt(&mut self, tab: u64, seq: u64, cx: &mut Context<Self>) {
@@ -356,6 +463,26 @@ impl MobileApp {
         }
     }
 
+    pub(in crate::app) fn earlier_prompt_preview(&self, tab: u64, t: &Theme) -> Option<gpui::Div> {
+        let h = &self.synced.chats.get(&tab)?.history;
+        let prior = h
+            .pages
+            .prior_prompt
+            .as_ref()
+            .filter(|_| h.loading_before.is_none() && !h.retry)?;
+        let text = jcode_mobile_core::session::user_prompt_text(&prior.text)?;
+        Some(
+            crate::app::pinned_prompt::preview(
+                h.prior_number,
+                crate::app::pinned_prompt::preview_text(text),
+                1,
+                t,
+            )
+            .min_w_0()
+            .flex_1(),
+        )
+    }
+
     pub(in crate::app) fn earlier_history_control(
         &self,
         t: &Theme,
@@ -369,8 +496,11 @@ impl MobileApp {
         let label = if auto { "Loading earlier messages…" } else { h.earlier_label() };
         // When the page is short the pager itself may never scroll off the
         // top. Use it for the same jump rather than obscuring it with a pin.
-        let prior = h.pages.prior_prompt.as_ref().filter(|_| !loading && !h.retry);
-        let target = prior.map(|p| p.seq);
+        let prior = self.earlier_prompt_preview(tab, t);
+        let target = prior
+            .as_ref()
+            .and(h.pages.prior_prompt.as_ref())
+            .map(|p| p.seq);
         Some(
             div()
                 .id(("earlier-history", tab))
@@ -405,21 +535,8 @@ impl MobileApp {
                         }
                     }, |_, _, _, _| {}).absolute().inset_0())
                 })
-                .when_some(prior, |d, p| {
-                    let text =
-                        jcode_mobile_core::session::user_prompt_text(&p.text).unwrap_or_default();
-                    d.child(
-                        crate::app::pinned_prompt::preview(
-                            h.prompt_base(),
-                            crate::app::pinned_prompt::preview_text(text),
-                            1,
-                            t,
-                        )
-                        .min_w_0()
-                        .flex_1(),
-                    )
-                })
                 .when(prior.is_none(), |d| d.child(label))
+                .children(prior)
                 .when(!loading && (!auto || target.is_some()), |d| {
                     d.cursor_pointer()
                         .active(|s| s.bg(t.surface))
@@ -484,20 +601,21 @@ impl MobileApp {
             let found = target.and_then(|(seq, _)| {
                 messages
                     .iter()
-                    .position(|m| m.seq == seq && m.role == "user")
+                    .position(|m| m.seq == seq && jcode_mobile_core::session::synced_user_prompt(m))
             });
-            // A jump can cut a fetched page in half. Keep the discarded
-            // prefix's real turn IDs, not its text, images or synthetic notices.
-            let prefix = found.filter(|&index| index > 0).map(|index| {
-                let start = if page.older { messages[0].seq } else { 0 };
-                let entries = jcode_mobile_core::session::synced_transcript_entries(
-                    messages.drain(..index).collect(),
-                );
-                (start, prompt_ids(&entries).collect::<Vec<_>>())
+            let cut = found.unwrap_or(0);
+            let skipped = (!page.older && cut > 0).then(|| {
+                messages[..cut]
+                    .iter()
+                    .filter(|m| jcode_mobile_core::session::synced_user_prompt(m))
+                    .count()
             });
-            let mut snapshot = pages.prepend(messages, page.older || prefix.is_some());
-            snapshot.pages.prior_prompt = page.prior_prompt;
-            Ok::<_, String>((snapshot, found.is_some(), prefix))
+            messages.drain(..cut);
+            let mut snapshot = pages.prepend(messages, page.older || cut > 0);
+            if found.is_none() {
+                snapshot.pages.prior_prompt = page.prior_prompt;
+            }
+            Ok::<_, String>((snapshot, found.is_some(), skipped))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -515,7 +633,7 @@ impl MobileApp {
                     return;
                 }
                 match result {
-                    Ok((older, found, prefix)) => {
+                    Ok((older, found, skipped)) => {
                         if this.follow {
                             // The newly measured maximum includes the prefix.
                             // Do not animate it as an incoming assistant chunk.
@@ -533,15 +651,14 @@ impl MobileApp {
                         } else if let Some(prior) = this.transcript_scroll.bounds_for_item(0) {
                             this.stream_motion.prepend(prior.size.height);
                         }
-                        if let Some((start, ids)) = prefix {
-                            h.remember_prompts(start, ids);
-                        }
-                        h.install(older, &mut this.session);
+                        let same_hint = older.pages.prior_prompt == h.pages.prior_prompt;
+                        h.prepend(older, &mut this.session, cursor, skipped);
                         h.reading_earlier = !this.follow;
                         // Only continue if the fresh page confirms the same
                         // target. Each request rechecks the account, session,
                         // active tab, cursor, generation and follow state.
-                        if let Some((seq, remaining)) = target.filter(|(_, n)| !found && *n > 1)
+                        if let Some((seq, remaining)) =
+                            target.filter(|(_, n)| !found && same_hint && *n > 1)
                             && let Some(next) = h
                                 .pages
                                 .first_seq()
@@ -597,11 +714,16 @@ impl MobileApp {
             Ok(tail) => tail,
         };
         let h = &mut chat.history;
-        if tail.preview_only && tail.session.updated_at_ms < h.uploaded_at_ms {
+        let window = tail.snapshot.is_some() || tail.revision.is_some();
+        // An equal timestamp is not a validator: a count-only correction
+        // can leave every row and the last upload time unchanged.
+        let stale = (tail.preview_only || tail.session.updated_at_ms.is_some())
+            && tail.session.updated_at_ms < h.uploaded_at_ms;
+        let wrong_hit = tail.snapshot.is_none() && tail.revision != h.revision;
+        if window && (stale || wrong_hit) {
             return false;
         }
         let mut changed = false;
-        let window = tail.snapshot.is_some() || tail.revision.is_some();
         if let Some(snapshot) = tail.snapshot {
             // The jump pill describes the newest reply, even while its rows
             // wait offscreen. Loading an older page must not roll this back.

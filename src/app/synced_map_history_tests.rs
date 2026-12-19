@@ -49,6 +49,7 @@ fn map_read_cannot_outlive_its_scope_or_overwrite_an_activation(cx: &mut TestApp
             older: false,
             revision: None,
             prior_prompt: None,
+            prompt_count: None,
         };
         app.apply_local_tail(tab, Ok(window.into()), None);
         assert!(
@@ -76,8 +77,8 @@ fn map_only_reads_parked_windows_and_revalidates_without_activating(cx: &mut Tes
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        let revision = "a".repeat(64);
-        for step in 0..3 {
+        let mut revision = "a".repeat(64);
+        for step in 0..5 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -98,12 +99,25 @@ fn map_only_reads_parked_windows_and_revalidates_without_activating(cx: &mut Tes
                     .iter()
                     .any(|s| s.eq_ignore_ascii_case("Authorization: Bearer navigation-fixture"))
             );
-            let body = json!({
-                "session":{"session_id":"map-tab","source":"local","live":true,"busy":true,"updated_at_ms":step+1},
+            if step == 2 {
+                revision = "b".repeat(64);
+            }
+            if step == 3 {
+                revision = "c".repeat(64);
+            }
+            let mut body = json!({
+                "session":{"session_id":"map-tab","source":"local","live":true,"busy":true,"updated_at_ms":if step==0 {1} else {2}},
                 "revision":revision, "more":false, "older":true, "unchanged":step==1,
-                "messages":if step==1 { json!([]) } else { json!([{"seq":9,"role":"assistant","text":"Ready"}]) }
-            }).to_string();
-            let status = if step == 2 { 503 } else { 200 };
+                "messages":if step==1 { json!([]) } else { json!([{"seq":400,"role":"user","text":"Ready"}]) }
+            });
+            if step == 0 {
+                body["prompt_count"] = json!(99);
+            }
+            if step == 2 {
+                body["prompt_count"] = json!(100);
+            }
+            let body = body.to_string();
+            let status = if step == 4 { 503 } else { 200 };
             write!(stream, "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         }
     });
@@ -127,17 +141,18 @@ fn map_only_reads_parked_windows_and_revalidates_without_activating(cx: &mut Tes
         (app.active_tab, tab, app.load_map_histories(cx).unwrap())
     });
     cx.foreground_executor().clone().block_test(task);
-    let buffer = view.read_with(cx, |app, _| {
+    let mut buffer = view.read_with(cx, |app, _| {
         assert!(app.has_local_history(tab));
         assert_eq!(
             app.earlier_preview_label(tab),
             Some("Load earlier messages")
         );
+        assert_eq!(app.tab_session(tab).unwrap().hidden_user_prompts, Some(98));
         let rows = &app.tab_session(tab).unwrap().transcript;
         assert_eq!(rows[0].text, "Ready");
         rows.as_ptr()
     });
-    for step in 1..=2 {
+    for step in 1..=4 {
         let task = view.update(cx, |app, cx| {
             assert!(app.load_map_histories(cx).is_none(), "fresh window");
             if step == 1 {
@@ -153,7 +168,17 @@ fn map_only_reads_parked_windows_and_revalidates_without_activating(cx: &mut Tes
         cx.foreground_executor().clone().block_test(task);
         view.read_with(cx, |app, cx| {
             let p = app.parked.iter().find(|p| p.id == tab).unwrap();
-            assert_eq!(p.session.transcript.as_ptr(), buffer);
+            if matches!(step, 1 | 4) {
+                assert_eq!(p.session.transcript.as_ptr(), buffer);
+            }
+            buffer = p.session.transcript.as_ptr();
+            let expected = match step {
+                1 => Some(98),
+                2 => Some(99),
+                _ => None,
+            };
+            assert_eq!(p.session.hidden_user_prompts, expected, "step {step}");
+            assert_eq!(p.session.transcript[0].text, "Ready");
             assert!(p.lazy_startup && p.connection.is_none());
             assert!(matches!(
                 p.session.phase,

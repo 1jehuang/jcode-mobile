@@ -194,6 +194,7 @@ impl WindowHistory {
 
     /// Blocking, for a background executor only. GetHistory is attachment-only.
     /// PeekSession returns a bounded History directly to this request's waiter.
+    /// Install with `SessionState::apply_peek_history`, not as a full attach.
     pub fn read(&self) -> Option<ApiEvent> {
         const MESSAGES: u32 = 24;
         // A dismissed map may still have a blocking SDK request in flight.

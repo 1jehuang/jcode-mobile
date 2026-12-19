@@ -10,15 +10,26 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Keep the number in the preview's text run. A separate flex child would
 /// reserve a blank gutter under the number on every continuation line.
-pub(super) fn preview(number: usize, text: String, lines: usize, t: &Theme) -> Div {
-    let prefix = format!("#{number}");
-    let number_style = gpui::HighlightStyle {
-        color: Some(t.text_secondary),
-        font_weight: Some(gpui::FontWeight::SEMIBOLD),
-        ..Default::default()
+pub(super) fn preview(number: Option<usize>, text: String, lines: usize, t: &Theme) -> Div {
+    let content = if let Some(n) = number {
+        let prefix = format!("#{n}");
+        let style = gpui::HighlightStyle {
+            color: Some(t.text_secondary),
+            font_weight: Some(gpui::FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        gpui::StyledText::new(format!("{prefix}  {text}"))
+            .with_highlights([(0..prefix.len(), style)])
+    } else {
+        gpui::StyledText::new(text)
     };
     div()
-        .debug_selector(move || format!("prompt-preview-{number}"))
+        .debug_selector(move || {
+            number.map_or_else(
+                || "prompt-preview-unknown".into(),
+                |n| format!("prompt-preview-{n}"),
+            )
+        })
         .min_w_0()
         .max_w_full()
         .px(px(8.))
@@ -31,22 +42,20 @@ pub(super) fn preview(number: usize, text: String, lines: usize, t: &Theme) -> D
         .line_clamp(lines)
         .text_ellipsis()
         .overflow_hidden()
-        .child(
-            gpui::StyledText::new(format!("{prefix}  {text}"))
-                .with_highlights([(0..prefix.len(), number_style)]),
-        )
+        .child(content)
 }
 
 /// Full inline prompts may also contain photos.
-pub(super) fn card(number: usize, text: String, photos: Option<Div>, t: &Theme) -> Div {
+pub(super) fn card(number: Option<usize>, text: String, photos: Option<Div>, t: &Theme) -> Div {
     let bg = Theme::prompt_background(0);
-    let number = number.to_string();
     div()
         .flex()
         .items_start()
         .gap(px(6.))
-        .child(
+        .children(number.map(|n| {
+            let number = n.to_string();
             div()
+                .debug_selector(move || format!("prompt-badge-{n}"))
                 .flex_none()
                 .mt(px(4.))
                 .w(fs((number.len() as f32 * 7. + 8.).max(20.)))
@@ -57,8 +66,8 @@ pub(super) fn card(number: usize, text: String, photos: Option<Div>, t: &Theme) 
                 .text_size(fs(10.))
                 .line_height(fs(20.))
                 .text_color(t.text_secondary)
-                .child(number),
-        )
+                .child(number)
+        }))
         .child(
             div()
                 .min_w_0()
@@ -146,27 +155,40 @@ pub(super) fn transcript(
                 if rows[0].bottom() > viewport.top() {
                     return None;
                 }
-                (prior.seq, app.prompt_base(tab), &prior.text)
+                (prior.seq, app.prior_prompt_number(tab), &prior.text)
             };
-            let text = preview_text(user_prompt_text(text)?.trim());
+            let text = user_prompt_text(text)?.trim();
+            let text = if !text.is_empty() {
+                preview_text(text)
+            } else if !session.images_for(id).is_empty() {
+                super::attachments::caption(session.images_for(id))
+            } else {
+                return None;
+            };
             let preview = tab != app.active_tab;
             let lines = if viewport.size.height < fs(240.) {
                 1
             } else {
                 2
             };
-            let label = if earlier.is_some() {
-                format!("Load earlier prompt {number}: {text}")
+            let action = if earlier.is_some() {
+                "Load earlier prompt"
             } else {
-                format!("Show prompt {number}: {text}")
+                "Show prompt"
+            };
+            let label = match number {
+                Some(n) => format!("{action} {n}: {text}"),
+                None => format!("{action}: {text}"),
             };
             let pin = div()
                 .debug_selector(move || {
                     let prefix = if preview { "preview-" } else { "" };
                     if earlier.is_some() {
                         format!("{prefix}pinned-earlier-{id}")
-                    } else {
+                    } else if let Some(number) = number {
                         format!("{prefix}pinned-prompt-{id}-{number}")
+                    } else {
+                        format!("{prefix}pinned-prompt-{id}-unknown")
                     }
                 })
                 .w(viewport.size.width)

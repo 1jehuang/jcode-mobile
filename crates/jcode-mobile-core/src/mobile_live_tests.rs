@@ -388,6 +388,98 @@ fn recent_transcript_roundtrip_uses_wire_sequences_and_exact_revisions() {
 }
 
 #[test]
+fn prompt_count_is_optional_and_only_labels_an_anchored_newest_tail() {
+    use serde_json::json;
+    let get = "GET /v1/mobile/sessions/local%3Awork?after_seq=-1&tail=1&prompt_hint=1";
+    let token = "d".repeat(64);
+    let page = json!({
+        "session":{"session_id":"local:work", "source":"local", "message_count":106},
+        "messages":[
+            {"seq":500,"role":"user","text":"<system-reminder>not a prompt"},
+            {"seq":700,"role":"user","text":"","images":[{"media_type":"image/png","data":"AQID"}]},
+            {"seq":703,"role":"user","text":"[Scheduled task]\nwake"},
+            {"seq":800,"role":"user","text":"Latest question"},
+            {"seq":900,"role":"assistant","text":"Answer"}
+        ],
+        "older":true,"more":false,"revision":token,"unchanged":false,"prompt_count":100
+    });
+    let mut prior = page.clone();
+    prior["messages"] = json!([{"seq":900,"role":"assistant","text":"Reply"}]);
+    prior["prior_prompt"] = json!({"seq":545,"text":"Latest question"});
+    let mut hit = prior.clone();
+    hit["unchanged"] = true.into();
+    hit["messages"] = json!([]);
+    let (account, server) = serve(vec![
+        (format!("{get} HTTP/1.1"), 200, page.clone()),
+        (format!("{get} HTTP/1.1"), 200, prior.clone()),
+        (format!("{get}&if_window={token} HTTP/1.1"), 200, hit),
+        (format!("{get}&before_seq=901 HTTP/1.1"), 200, prior.clone()),
+    ]);
+    let tail = transcript_window(&account, "local:work", None, None).unwrap();
+    assert_eq!(tail.prompt_count, Some(100));
+    let peek = preview_window(&account, "local:work", None).unwrap();
+    assert_eq!(peek.prior_prompt.unwrap().seq, 545);
+    assert_eq!(peek.prompt_count, Some(100));
+    let hit = preview_window(&account, "local:work", Some(&token)).unwrap();
+    assert!(hit.messages.is_none() && hit.prompt_count.is_none());
+    let older = transcript_window(&account, "local:work", Some(901), None).unwrap();
+    assert!(older.prior_prompt.is_some() && older.prompt_count.is_none());
+    assert_eq!(server.join().unwrap().len(), 4);
+
+    let mut invalid = Vec::new();
+    for bad in [
+        json!(null),
+        json!(0),
+        json!(-1),
+        json!(1),
+        json!(1.5),
+        json!("100"),
+        json!({"count":100}),
+        json!(true),
+        json!(104),
+        json!(4294967296_u64),
+    ] {
+        let mut row = page.clone();
+        row["prompt_count"] = bad;
+        invalid.push(row);
+    }
+    let mut complete = page.clone();
+    complete["older"] = false.into();
+    invalid.push(complete);
+    let mut impossible = page.clone();
+    impossible["messages"][0]["seq"] = 1.into();
+    invalid.push(impossible);
+    let mut synthetic = page;
+    synthetic["messages"][3]["text"] = "DM from fox: ready".into();
+    invalid.push(synthetic);
+    for bad in [
+        json!(null),
+        json!({"seq":1,"text":"too few earlier rows"}),
+        json!({"seq":901,"text":"outside"}),
+        json!({"seq":201,"text":"<system-reminder>hidden"}),
+    ] {
+        let mut row = prior.clone();
+        row["prior_prompt"] = bad;
+        invalid.push(row);
+    }
+    let n = invalid.len();
+    let (account, server) = serve(
+        invalid
+            .into_iter()
+            .map(|v| (format!("{get} HTTP/1.1"), 200, v))
+            .collect(),
+    );
+    for i in 0..n {
+        let tail = transcript_window(&account, "local:work", None, None).unwrap();
+        assert!(
+            tail.prompt_count.is_none() && !tail.messages.unwrap().is_empty(),
+            "case {i}"
+        );
+    }
+    assert_eq!(server.join().unwrap().len(), n);
+}
+
+#[test]
 fn legacy_window_fallback_reuses_page_one_and_never_loses_the_tail() {
     let page = |seq, more| {
         serde_json::json!({"session":{"session_id":"local:work","source":"local"},

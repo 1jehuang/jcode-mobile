@@ -145,12 +145,62 @@ fn cloud_history_offset_numbers_active_and_parked_pins(cx: &mut TestAppContext) 
         app.new_tab(cx);
         app.swipe.touch_phase(TouchPhase::Started);
         assert!(app.swipe.feed(100., 0., std::time::Instant::now()));
-        assert_eq!(app.prompt_base(app.active_tab), 0);
+        assert_eq!(app.session.hidden_user_prompts, Some(0));
         cx.notify();
     });
     draw(cx);
     let parked = cx.debug_bounds("preview-pinned-prompt-4-100").unwrap();
     assert_eq!(parked.size, pin.size);
+}
+
+#[gpui::test]
+fn peek_and_photo_only_prompts_remain_tappable_without_an_ordinal(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.apply_peek_history(
+            serde_json::from_value(serde_json::json!({
+                "ev":"history", "session_id":"peek", "messages":[
+                    {"role":"user", "content":"Check this photo"},
+                    {"role":"assistant", "content":long_answer(2).text}
+                ]
+            }))
+            .unwrap(),
+        );
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    assert!(cx.debug_bounds("prompt-preview-unknown").is_some());
+    tap(cx, "pinned-prompt-1-unknown");
+    draw(cx);
+    assert!(cx.debug_bounds("entry-1").is_some());
+    assert!(cx.debug_bounds("prompt-badge-1").is_none());
+    tap(cx, "jump");
+    view.update(cx, |app, cx| {
+        app.session.transcript = vec![entry(880, Role::User, ""), long_answer(900)];
+        app.session.images.insert(
+            880,
+            vec![jcode_mobile_core::SessionImage::new(
+                "image/png",
+                vec![1, 2, 3],
+            )],
+        );
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    tap(cx, "pinned-prompt-880-unknown");
+    draw(cx);
+    assert!(cx.debug_bounds("entry-880").is_some());
+    assert!(cx.debug_bounds("prompt-badge-1").is_none());
+    tap(cx, "jump");
+    view.update(cx, |app, cx| {
+        app.session.hidden_user_prompts = Some(99);
+        assert_eq!(app.session.images_for(880).len(), 1);
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    tap(cx, "pinned-prompt-880-100");
+    draw(cx);
+    assert!(cx.debug_bounds("prompt-badge-100").is_some());
 }
 
 #[gpui::test]

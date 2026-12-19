@@ -30,6 +30,7 @@ fn tail(first: u64, end: u64) -> Tail {
         older: first > 0,
         revision: Some("a".repeat(64)),
         prior_prompt: None,
+        prompt_count: None,
     }
     .into()
 }
@@ -98,6 +99,344 @@ fn pump(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext)
 }
 
 const TAIL: &str = "after_seq=-1&tail=1&prompt_hint=1";
+
+fn numbered_window(seq: u64, count: Option<usize>) -> TranscriptWindow {
+    let mut session = live();
+    session.updated_at_ms = Some(10);
+    TranscriptWindow {
+        session,
+        messages: Some(
+            serde_json::from_value(json!([
+                {"seq":seq,"role":"user","text":"Which route should we take?"},
+                {"seq":seq+4,"role":"assistant","text":"A long reply.\n\n".repeat(90)}
+            ]))
+            .unwrap(),
+        ),
+        older: true,
+        revision: Some(format!("{:064x}", count.unwrap_or_default())),
+        prior_prompt: None,
+        prompt_count: count,
+    }
+}
+
+#[gpui::test]
+fn synced_prompt_count_correction_withdrawal_and_parked_parity(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.open_local_chat(live(), Some("keep draft".into()), cx);
+        app.active_tab
+    });
+    for (count, pin, preview, badge) in [
+        (
+            Some(99),
+            "pinned-prompt-480-99",
+            "prompt-preview-99",
+            Some("prompt-badge-99"),
+        ),
+        (
+            Some(100),
+            "pinned-prompt-480-100",
+            "prompt-preview-100",
+            Some("prompt-badge-100"),
+        ),
+        (
+            None,
+            "pinned-prompt-480-unknown",
+            "prompt-preview-unknown",
+            None,
+        ),
+    ] {
+        view.update(cx, |app, cx| {
+            assert!(app.apply_local_tail(tab, Ok(numbered_window(480, count).into()), None));
+            assert_eq!(app.session.hidden_user_prompts, count.map(|n| n - 1));
+            let buffer = app.session.transcript.as_ptr();
+            let mut window = numbered_window(480, count);
+            window.messages = None;
+            window.prompt_count = None;
+            assert!(!app.apply_local_tail(tab, Ok(window.into()), None));
+            assert_eq!(app.session.transcript.as_ptr(), buffer);
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(pin).is_some(), "{pin}");
+        assert!(cx.debug_bounds(preview).is_some(), "{preview}");
+        tap(cx, pin);
+        draw(cx);
+        assert!(cx.debug_bounds("entry-480").is_some());
+        if let Some(selector) = badge {
+            assert!(cx.debug_bounds(selector).is_some());
+        } else {
+            for selector in [
+                "prompt-badge-0",
+                "prompt-badge-1",
+                "prompt-badge-99",
+                "prompt-badge-100",
+            ] {
+                assert!(cx.debug_bounds(selector).is_none());
+            }
+        }
+        tap(cx, "jump");
+        draw(cx);
+        assert!(cx.debug_bounds(pin).is_some());
+    }
+    let unknown = cx.debug_bounds("pinned-prompt-480-unknown").unwrap();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "keep draft");
+        app.new_tab(cx);
+        app.swipe.touch_phase(gpui::TouchPhase::Started);
+        assert!(app.swipe.feed(100., 0., Instant::now()));
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("preview-pinned-prompt-480-unknown")
+            .unwrap()
+            .size,
+        unknown.size
+    );
+    view.update(cx, |app, cx| {
+        let mut parked = Tail::from(numbered_window(480, Some(100)));
+        parked.preview_only = true;
+        assert!(app.apply_local_tail(tab, Ok(parked), None));
+        assert_eq!(app.tab_session(tab).unwrap().hidden_user_prompts, Some(99));
+        assert_eq!(app.session.hidden_user_prompts, Some(0));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("preview-pinned-prompt-480-100").is_some());
+}
+
+#[gpui::test]
+fn prompt_count_stays_with_its_deferred_snapshot_and_ignores_stale_replies(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        app.apply_local_tail(tab, Ok(numbered_window(400, Some(98)).into()), None);
+        app.follow = false;
+        for n in [99, 100] {
+            app.apply_local_tail(tab, Ok(numbered_window(500, Some(n)).into()), None);
+            assert!(app.local_tail_waiting());
+            assert_eq!(app.session.transcript[0].id, 400);
+            assert_eq!(app.session.hidden_user_prompts, Some(97));
+        }
+        let checked = app.synced.chats[&tab].history.validated;
+        for preview in [false, true] {
+            let mut stale = Tail::from(numbered_window(300, Some(70)));
+            stale.session.updated_at_ms = Some(9);
+            stale.preview_only = preview;
+            assert!(!app.apply_local_tail(tab, Ok(stale), None));
+        }
+        let mut stale_hit = numbered_window(500, Some(99));
+        stale_hit.messages = None;
+        assert!(!app.apply_local_tail(tab, Ok(stale_hit.into()), None));
+        assert_eq!(app.synced.chats[&tab].history.validated, checked);
+        app.follow = true;
+        app.resume_local_tail_if_following();
+        assert_eq!(app.session.transcript[0].id, 500);
+        assert_eq!(app.session.hidden_user_prompts, Some(99));
+        app.follow = false;
+        app.apply_local_tail(tab, Ok(numbered_window(600, None).into()), None);
+        assert_eq!(app.session.hidden_user_prompts, Some(99));
+        app.follow = true;
+        app.resume_local_tail_if_following();
+        assert_eq!(app.session.hidden_user_prompts, None);
+    });
+}
+
+#[test]
+fn legacy_prompt_overlap_requires_matching_text_roles_and_media() {
+    let original = json!([
+        {"seq":1, "role":"user", "text":"start"},
+        {"seq":4, "role":"user", "text":"keep this"},
+        {"seq":10,"role":"user", "text":"", "images":[{"media_type":"image/png","data":"AQID"}]},
+        {"seq":19,"role":"assistant", "text":"reply"}
+    ]);
+    let initial = || {
+        let mut h = History::default();
+        let mut state = SessionState::default();
+        h.install(
+            SyncedPages::default()
+                .prepend(serde_json::from_value(original.clone()).unwrap(), false),
+            &mut state,
+        );
+        (h, state)
+    };
+    let overlap = || Value::Array(original.as_array().unwrap()[1..].to_vec());
+    let refresh = |rows: Value| {
+        let (mut h, mut state) = initial();
+        h.install(
+            SyncedPages::default().prepend(serde_json::from_value(rows).unwrap(), true),
+            &mut state,
+        );
+        state.hidden_user_prompts
+    };
+    let mut valid = overlap();
+    valid[2]["text"] = json!("updated answer");
+    valid
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"seq":30,"role":"user","text":"next question"}));
+    assert_eq!(refresh(valid), Some(1));
+    for (i, field, replacement) in [
+        (0, "text", json!("keep this but rewritten")),
+        (0, "role", json!("system")),
+        (1, "role", json!("assistant")),
+        (
+            1,
+            "images",
+            json!([{"media_type":"image/png","data":"BAUG"}]),
+        ),
+        (1, "seq", json!(9)),
+        (2, "role", json!("user")),
+    ] {
+        let mut updated = overlap();
+        updated[i][field] = replacement;
+        assert_eq!(refresh(updated), None, "changed {i}.{field}");
+    }
+    assert_eq!(
+        refresh(json!([{"seq":24,"role":"user","text":"keep this"}])),
+        None
+    );
+    let mut h = History::default();
+    let mut state = SessionState::default();
+    let mut hidden_tail = original.clone();
+    hidden_tail
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"seq":32,"role":"assistant","text":""}));
+    let full = SyncedPages::default().prepend(serde_json::from_value(hidden_tail).unwrap(), false);
+    h.install(full, &mut state);
+    let mut rewritten = overlap();
+    rewritten
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"seq":32,"role":"user","text":"not appended"}));
+    h.install(
+        SyncedPages::default().prepend(serde_json::from_value(rewritten).unwrap(), true),
+        &mut state,
+    );
+    assert_eq!(state.hidden_user_prompts, None);
+    let (mut h, mut state) = initial();
+    let mut hint = tail(21, 23).snapshot.unwrap();
+    hint.pages.prior_prompt = Some(mobile_sync::PriorPrompt {
+        seq: 4,
+        text: "keep".into(),
+    });
+    h.install(hint, &mut state);
+    assert_eq!(
+        h.prior_number, None,
+        "a common prefix isn't a verified hint"
+    );
+}
+
+#[test]
+fn prompt_count_prepend_preserves_tail_ordinals_and_rejects_conflicting_hints() {
+    let mut h = History::default();
+    let mut state = SessionState::default();
+    h.install(
+        Tail::from(numbered_window(480, Some(100)))
+            .snapshot
+            .unwrap(),
+        &mut state,
+    );
+    let older = h.pages.clone().prepend(serde_json::from_value(json!([
+        {"seq":200,"role":"user","text":"first"},
+        {"seq":201,"role":"user","text":"<system-reminder>ignore"},
+        {"seq":235,"role":"user","text":"", "images":[{"media_type":"image/png","data":"AQID"}]},
+        {"seq":240,"role":"assistant","text":"reply"}
+    ])).unwrap(), true);
+    h.prepend(older, &mut state, 480, None);
+    assert_eq!(state.hidden_user_prompts, Some(97));
+    assert_eq!(state.images_for(235).len(), 1);
+    assert_eq!(h.pages.prompt_count, Some(100));
+    let full = h.pages.clone().prepend(vec![], false);
+    h.prepend(full, &mut state, 200, None);
+    assert_eq!(state.hidden_user_prompts, Some(0));
+    assert_eq!(
+        h.pages.prompt_count, None,
+        "the real start supersedes stale metadata"
+    );
+
+    let hint = mobile_sync::PriorPrompt {
+        seq: 200,
+        text: "first".into(),
+    };
+    for earlier in [
+        json!([{"seq":200,"role":"user","text":"first rewritten"}]),
+        json!([{"seq":230,"role":"user","text":"", "images":[{"media_type":"image/png","data":"AQID"}]}]),
+        json!([{"seq":200,"role":"assistant","text":"first"}]),
+    ] {
+        let mut initial = tail(300, 305).snapshot.unwrap();
+        initial.pages.prior_prompt = Some(hint.clone());
+        initial.pages.prompt_count = Some(100);
+        h.install(initial, &mut state);
+        assert_eq!(h.prior_number, Some(100));
+        let mut page = h
+            .pages
+            .clone()
+            .prepend(serde_json::from_value(earlier).unwrap(), true);
+        if page.pages.first_seq() == Some(230) {
+            page.pages.prior_prompt = Some(hint.clone());
+        }
+        h.prepend(page, &mut state, 300, None);
+        assert_eq!(state.hidden_user_prompts, None);
+        assert_eq!(h.pages.prompt_count, None);
+        assert_eq!(h.prior_number, None);
+    }
+}
+
+#[gpui::test]
+fn verified_prior_prompt_keeps_100_across_a_split_page_jump(cx: &mut TestAppContext) {
+    let hint = json!({"seq":220,"text":"Show these changes"});
+    let mut last = page(300, 364);
+    last["prior_prompt"] = hint.clone();
+    last["prompt_count"] = json!(100);
+    last["session"]["message_count"] = json!(300);
+    let mut intermediate = page(260, 300);
+    intermediate["prior_prompt"] = hint;
+    let mut previous = page(200, 260);
+    previous["messages"][5] = json!({"seq":205,"role":"user","text":"earlier question"});
+    previous["messages"][20] = json!({"seq":220,"role":"user","text":"Show these changes"});
+    let (base, seen, server) = requests(vec![
+        (TAIL.into(), last),
+        (format!("{TAIL}&before_seq=300"), intermediate),
+        (format!("{TAIL}&before_seq=260"), previous),
+    ]);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let account = app.account.as_mut().unwrap();
+        account.api_base = base;
+        let tail = mobile_sync::transcript_window(account, "paged", None, None).unwrap();
+        app.open_local_chat(live(), Some("keep draft".into()), cx);
+        app.offline = false;
+        app.apply_local_tail(app.active_tab, Ok(tail.into()), None);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("prompt-preview-100").is_some());
+    tap(cx, "pinned-earlier-220");
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.transcript[0].id == 220)
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("prompt-badge-100").is_some());
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.session.hidden_user_prompts, Some(99));
+        assert_eq!(app.composer.read(cx).text(), "keep draft");
+        assert_eq!(
+            app.synced.chats[&app.active_tab].history.pages.first_seq(),
+            Some(220)
+        );
+    });
+    tap(cx, "jump");
+    draw(cx);
+    assert!(cx.debug_bounds("pinned-prompt-220-100").is_some());
+    server.join().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
+}
 
 #[gpui::test]
 fn pinned_number_survives_a_sliding_tail_and_restored_prompt(cx: &mut TestAppContext) {
@@ -177,6 +516,7 @@ fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppCont
     });
     draw(cx);
     assert!(cx.debug_bounds("entry-12").is_none());
+    assert!(cx.debug_bounds("prompt-preview-unknown").is_some());
     tap(cx, "pinned-earlier-12");
     pump(cx, |cx| {
         view.read_with(cx, |app, _| app.session.transcript[0].id == 12)
@@ -393,6 +733,7 @@ fn synced_latest_age_tracks_deferred_replies_while_reading_back(cx: &mut TestApp
         older: first > 0,
         revision: Some(format!("{first:064x}")),
         prior_prompt: None,
+        prompt_count: None,
     };
 
     let (view, cx) = mount(cx);
@@ -452,7 +793,16 @@ fn earlier_history_starts_before_the_edge_and_keeps_the_visible_row(cx: &mut Tes
         app.account.as_mut().unwrap().api_base = base;
         app.open_local_chat(live(), None, cx);
         app.offline = false;
-        app.apply_local_tail(app.active_tab, Ok(tail(32, 96)), None);
+        let mut window = tail(32, 96);
+        let mut data = rows(32..96);
+        // A resolved badge below the reader can rewrap many lines. Anchoring
+        // by total height alone would also shift the current assistant row.
+        data[2] =
+            json!({"seq":34, "role":"user", "text":"Wrap after the next phrase. ".repeat(150)});
+        window.snapshot =
+            Some(SyncedPages::default().prepend(serde_json::from_value(data).unwrap(), true));
+        app.apply_local_tail(app.active_tab, Ok(window), None);
+        assert_eq!(app.session.hidden_user_prompts, None);
         cx.notify();
     });
     draw(cx);
@@ -473,6 +823,9 @@ fn earlier_history_starts_before_the_edge_and_keeps_the_visible_row(cx: &mut Tes
     });
     draw(cx);
     assert_eq!(cx.debug_bounds("entry-32"), Some(anchor));
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.session.hidden_user_prompts, Some(0))
+    });
     assert_eq!(seen.load(Ordering::SeqCst), 1);
     server.join().unwrap();
 }

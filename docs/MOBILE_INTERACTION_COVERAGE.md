@@ -23,7 +23,7 @@ Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
 The reviewed snapshot records **163 owners, 190 static event-call sites, and
-322 control/helper-family sites**. Of those owners, 142 have named regression
+323 control/helper-family sites**. Of those owners, 142 have named regression
 evidence and 21 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -65,7 +65,7 @@ external entry points.
 | Browser login cancellation | `browser_cancel_old_failure_and_old_success_cannot_replace_new_login` injects old/current completion identities | Native browser launch, OAuth return URLs, and real cancellation timing need a platform run. |
 | Interactive sign-in illustration | `raw_touch_rotates_the_rendered_donut` drives touch through the rendered illustration | Cross-platform mouse capture, multi-pointer conflicts, and animation smoothness need manual checks. |
 | Chat transcript and follow state | `live_tools_release_follow_on_small_upward_scroll`, `attached_cloud_history_and_footer_stay_inside_phone` check scroll/follow and narrow layouts | Live socket streaming and every tool/markdown branch are not implied by fixture rendering. |
-| Numbered prompt preview | `pinned_prompt_fits_narrow_phone_with_todos` checks the preview insets at 320 points. `pinned_number_survives_a_sliding_tail_and_restored_prompt` checks the same number before, outside and back inside the loaded window. | Fixture bounds and turn identity, not native text wrapping or VoiceOver. |
+| Prompt numbers and previews | `cloud_history_offset_numbers_active_and_parked_pins` and `synced_prompt_count_correction_withdrawal_and_parked_parity` check #100 on screen and during a swipe. `peek_and_photo_only_prompts_remain_tappable_without_an_ordinal` and `verified_prior_prompt_keeps_100_across_a_split_page_jump` exercise both jump paths. | Cloud events are injected. Computer counts come from fixtures, not a deployed backend. Verify VoiceOver and physical scrolling on device. |
 | Earlier messages | `earlier_history_starts_before_the_edge_and_keeps_the_visible_row` checks the scroll anchor during prefetch. `earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail` taps retry after a failed read and jumps to the latest window. `short_history_fills_automatically_without_releasing_follow` checks automatic fill. | Loopback pages and modeled offsets, not device momentum or live service latency. |
 | Turn activity | `narrow_synced_row_keeps_time_and_one_line_across_phase_changes` checks elapsed time at narrow widths. `provider_phases_and_usage_are_scoped_to_this_turn` and `synced_tools_and_progress_never_borrow_cloud_metrics` distinguish reported Cloud usage from computer progress. | Synthetic status events, not live provider reporting or device timer accuracy. |
 | Latest pill | `latest_age_refreshes_only_at_label_changes_and_never_replaces_activity` checks the idle age and live label. `visible_latest_age_wakes_once_and_jump_cancels_the_next_wakeup` checks the timer and jump. | A simulated clock and GPUI taps do not verify native screen-reader announcements. |

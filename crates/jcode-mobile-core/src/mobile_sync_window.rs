@@ -3,7 +3,7 @@
 use super::*;
 
 /// A preview outside this window, never a synthetic message or a page cursor.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct PriorPrompt {
     pub seq: u64,
     pub text: String,
@@ -17,6 +17,46 @@ pub struct TranscriptWindow {
     pub older: bool,
     pub revision: Option<String>,
     pub prior_prompt: Option<PriorPrompt>,
+    /// Number of human turns through the last prompt in this newest window
+    /// (or its exact prior anchor when the window has no human turns).
+    pub prompt_count: Option<usize>,
+}
+
+// A tally can only label the anchor the uploader counted. Sequence numbers
+// and row counts bound the possible prefix, but never supply its value.
+fn prompt_count(
+    raw: Option<serde_json::Value>,
+    session: &SyncedSession,
+    rows: &[SyncedMessage],
+    prior: Option<&PriorPrompt>,
+) -> Option<usize> {
+    let count = u32::try_from(raw?.as_u64()?).ok()? as usize;
+    let first = rows.first()?.seq;
+    let mut visible = 0;
+    let mut last = None;
+    for row in rows {
+        if crate::session::synced_user_prompt(row) {
+            visible += 1;
+            last = Some(row.seq);
+        }
+    }
+    let anchor = last.or_else(|| prior.map(|p| p.seq))?;
+    let hidden = count.checked_sub(visible)? as u64;
+    if count == 0
+        || first == 0
+        || hidden > first
+        || count as u64 > anchor + 1
+        || (prior.is_some() && hidden == 0)
+        || rows.iter().rev().find(|m| m.role == "user").map(|m| m.seq) != last
+        || session.message_count.is_some_and(|total| {
+            total <= rows.len() as u64
+                || total - rows.len() as u64 > first
+                || hidden > total - rows.len() as u64
+        })
+    {
+        return None;
+    }
+    Some(count)
 }
 
 fn valid_revision(token: &str) -> bool {
@@ -86,6 +126,7 @@ fn read_window(
             older: false,
             revision: None,
             prior_prompt: None,
+            prompt_count: None,
         });
     }
     #[derive(Deserialize)]
@@ -97,6 +138,7 @@ fn read_window(
         revision: String,
         unchanged: bool,
         prior_prompt: Option<serde_json::Value>,
+        prompt_count: Option<serde_json::Value>,
     }
     let page: WindowResponse = serde_json::from_value(value).map_err(|e| e.to_string())?;
     if page.session.session_id != id || !page.session.can_transfer() {
@@ -125,13 +167,25 @@ fn read_window(
             page.older
                 && page.messages.first().is_some_and(|first| p.seq < first.seq)
                 && p.text.chars().take(1025).count() <= 1024
+                && !crate::session::tool_image_label(&p.text)
                 && crate::session::user_prompt_text(&p.text).is_some_and(|s| !s.trim().is_empty())
         });
+    let prompt_count = if before.is_none() && page.older && !page.unchanged {
+        prompt_count(
+            page.prompt_count,
+            &page.session,
+            &page.messages,
+            prior_prompt.as_ref(),
+        )
+    } else {
+        None
+    };
     Ok(TranscriptWindow {
         session: page.session,
         messages: (!page.unchanged).then_some(page.messages),
         older: page.older,
         revision: Some(page.revision),
         prior_prompt,
+        prompt_count,
     })
 }

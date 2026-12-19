@@ -2696,7 +2696,6 @@ impl MobileApp {
         let has_earlier = earlier.is_some();
         let entries = &self.session.transcript;
         let mut todos = self.todos_for(None, t, window, cx);
-        let mut prompt_n = self.prompt_base(self.active_tab);
         let mut rows = transcript_layout::Rows::default();
         if let Some(control) = earlier {
             rows.push(control);
@@ -2709,10 +2708,7 @@ impl MobileApp {
         // Native layout is authoritative for unknown heights. Window measured
         // rows from the reader's anchored edge, not the last painted offset.
         let mut geometry = Vec::with_capacity(entries.len());
-        for e in entries {
-            if crate::transcript_notice::is_prompt(e) {
-                prompt_n += 1;
-            }
+        for (e, prompt_n) in transcript_layout::numbered_entries(&self.session) {
             let visible = presentation.rows.get(&e.id);
             let text = visible.map_or(e.text.as_str(), |row| &e.text[..row.text_len]);
             let reasoning = visible.map_or(e.reasoning.as_str(), |row| {
@@ -2722,7 +2718,7 @@ impl MobileApp {
                 transcript_layout::key_visible(
                     self.active_tab,
                     e,
-                    prompt_n,
+                    prompt_n.unwrap_or_default(),
                     &self.expanded_notices,
                     self.content_width(),
                     text,
@@ -2732,7 +2728,7 @@ impl MobileApp {
                 transcript_layout::key(
                     self.active_tab,
                     e,
-                    prompt_n,
+                    prompt_n.unwrap_or_default(),
                     &self.expanded_notices,
                     self.content_width(),
                 )
@@ -2750,6 +2746,8 @@ impl MobileApp {
         // 44px touch target plus the flex column's 14px row gap.
         let top = px(if has_earlier { 70. } else { 12. });
         self.window_rows(&mut geometry, top, window.viewport_size().height, None);
+        let reader = (!self.follow && (has_earlier || self.stream_motion.prepending()))
+            .then_some(&self.stream_motion);
         #[cfg(test)]
         {
             self.rendered_transcript_rows = 0;
@@ -2783,6 +2781,7 @@ impl MobileApp {
                         layout.key,
                         self.transcript_heights.clone(),
                     )
+                    .track_reader(reader)
                     .into_any_element(),
                 );
             }
@@ -3303,7 +3302,7 @@ impl MobileApp {
     fn render_entry(
         &self,
         e: &TranscriptEntry,
-        prompt_n: usize,
+        prompt_n: Option<usize>,
         expanded_notices: &std::collections::HashSet<String>,
         visible: Option<&stream_presentation::Row>,
         images: &[jcode_mobile_core::SessionImage],
@@ -3492,7 +3491,7 @@ impl MobileApp {
     fn render_regular_entry(
         &self,
         e: &TranscriptEntry,
-        prompt_n: usize,
+        prompt_n: Option<usize>,
         visible: Option<&stream_presentation::Row>,
         images: &[jcode_mobile_core::SessionImage],
         t: &Theme,
