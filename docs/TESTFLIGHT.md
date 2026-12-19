@@ -1,5 +1,15 @@
 # TestFlight release record
 
+## Build 1797709088, session navigation and voice photos, December 19, 2026 (UTC)
+
+- **Internal only.** At 19:47:53 UTC Apple confirmed one completed upload for iOS 1.0 build `24a23368-4594-4d50-a94e-9954fbf8fe0b`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group, no external groups. No public submission or distribution.
+- The watcher recorded one internal receipt. Discord message `1583934492366741515` matched the staged summary and internal-only label at 19:50:11 UTC, with no join link.
+- Swipe left on a sidebar tab to close it without deleting history. Branch names appear beside repositories and are searchable. The top-right **+** opens a new session. Map zoom opens the highlighted card, and inserting a laptop neighbor opens an editable draft while the computer confirms creation.
+- Transcript blur follows the pinned prompt, jump button and editor edges. Voice sends use the photos attached at gesture start, leaving unrelated text and later photos in the composer.
+- Signed Mobile `d063d8e8400da4263d929b432042e3866315767e` on the previous release source, with iOS dependency `272b0b4bbad0f9765919979440532b9c90a93eb4`. Main integration `2a07c91` excludes unrelated work in progress. Managed build `20261219-194105458-15`, stamp `20261219-1936+d063d8e8`, IPA SHA-256 `f4da99dd9dab1f52a70e9f15b3a55ed37657efd908b47eea193580b43b9b7fc8`. Matched both source archives, four signatures, 36 resource seals, three distribution profiles and the arm64 symbol UUID.
+- Locked workspace passes: 1,089 on signed source, 1,102 on clean mainline and 1,105 with the working overlay. Ten simulator-driver checks passed. Linux GPUI checks included 167 paired transcript frames, 45 fractional-scale comparisons and navigation on the signed source with synthetic sessions. No physical iPhone test.
+- Laptop `3019061d0` passed 186 serial runner and sync tests. The first-upload loopback rechecked presence in 177 ms instead of 5.002 s. The idle shared server completed a non-forced reload and its listener matched the verified executable. The timing is a local fixture result, not device latency.
+
 ## Build 1797705560, inline images and laptop gestures, December 19, 2026 (UTC)
 
 - **Internal only.** At 18:49:27 UTC Apple confirmed iOS 1.0 build `0ee0f10e-b4ee-49a8-9a87-bd7da1282491` was `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. No public review or distribution.
