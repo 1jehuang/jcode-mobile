@@ -303,12 +303,17 @@ impl Rows {
     pub fn note_prompt(
         &mut self,
         index: usize,
-        entry: &TranscriptEntry,
+        session: &jcode_mobile_core::SessionState,
         number: Option<usize>,
         height: Option<Pixels>,
     ) {
+        let entry = &session.transcript[index];
+        // An empty row must not evict the previous anchor from a coalesced
+        // run. Photo-only prompts still have a caption and a real tap target.
         if !crate::transcript_notice::is_prompt(entry)
-            || jcode_mobile_core::session::user_prompt_text(&entry.text).is_none()
+            || !jcode_mobile_core::session::user_prompt_text(&entry.text).is_some_and(|text| {
+                !text.trim().is_empty() || !session.images_for(entry.id).is_empty()
+            })
         {
             return;
         }

@@ -78,7 +78,7 @@ impl MobileApp {
                         .child(self.render_entry(entry, layout.prompt, &parked.expanded_notices, None, session.images_for(entry.id), t, cx));
                     rows.push(transcript_layout::measured_row(row.into_any_element(), layout.key, self.transcript_heights.clone()).into_any_element());
                 }
-                rows.note_prompt(index, entry, layout.prompt, layout.height);
+                rows.note_prompt(index, session, layout.prompt, layout.height);
                 if let Some(report) = todos.take_after(entry.id) { rows.push(report); }
             }
             for notice in &session.notices {

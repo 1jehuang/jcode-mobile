@@ -87,7 +87,8 @@ fn pinned_prompt_tracks_scroll_and_latest_turn(cx: &mut TestAppContext) {
     let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
     let latest = cx.debug_bounds("entry-3").unwrap();
     assert!(latest.top() > viewport.top() && latest.bottom() <= viewport.bottom());
-    assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+    let first_pin = cx.debug_bounds("pinned-prompt-1-1").unwrap();
+    assert!(first_pin.bottom() <= latest.top());
     assert!(cx.debug_bounds("pinned-prompt-3-2").is_none());
     view.update(cx, |app, cx| {
         app.session.transcript.push(long_answer(4));
@@ -108,13 +109,110 @@ fn pinned_prompt_tracks_scroll_and_latest_turn(cx: &mut TestAppContext) {
     };
     scroll(cx, px(100_000.));
     let first = cx.debug_bounds("entry-1").unwrap();
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
     scroll(cx, viewport.top() - first.bottom() + px(8.));
     let partial = cx.debug_bounds("entry-1").unwrap();
     assert!(partial.top() < viewport.top() && partial.bottom() > viewport.top());
-    assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_some());
     scroll(cx, px(-16.));
     assert!(cx.debug_bounds("pinned-prompt-1-1").is_some());
     assert!(cx.debug_bounds("pinned-prompt-3-2").is_none());
+}
+
+#[gpui::test]
+fn pinned_prompt_hands_off_without_covering_the_incoming_turn(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.transcript = vec![
+            entry(
+                1,
+                Role::User,
+                "A longer prompt for a two-line pin. ".repeat(8),
+            ),
+            long_answer(2),
+            entry(
+                3,
+                Role::User,
+                "Keep this multiline question readable. ".repeat(5),
+            ),
+            long_answer(4),
+        ];
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    tap(cx, "pinned-prompt-3-2");
+    draw(cx);
+    let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
+    let place_next = |cx: &mut VisualTestContext, y| {
+        let delta = viewport.top() + y - cx.debug_bounds("entry-3").unwrap().top();
+        view.update(cx, |app, cx| {
+            let scroll = &app.transcript_scroll;
+            scroll.set_offset(point(px(0.), scroll.offset().y + delta));
+            cx.notify();
+        });
+        draw(cx);
+        let next = cx.debug_bounds("entry-3").unwrap();
+        assert!((next.top() - viewport.top() - y).abs() <= px(1.));
+        next
+    };
+    place_next(cx, px(100.));
+    let full = cx.debug_bounds("pinned-prompt-1-1").unwrap();
+    let incoming = place_next(cx, px(44.));
+    let compact = cx.debug_bounds("pinned-prompt-1-1").unwrap();
+    assert!(compact.size.height >= px(44.) && compact.size.height < full.size.height);
+    assert!(compact.bottom() <= incoming.top());
+    for y in [px(43.), px(12.), px(0.), px(-18.)] {
+        let next = place_next(cx, y);
+        assert!(next.bottom() > viewport.top() + px(44.));
+        assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+        assert!(cx.debug_bounds("pinned-prompt-3-2").is_none());
+    }
+    place_next(cx, px(6.) - incoming.size.height);
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+    tap(cx, "pinned-prompt-3-2");
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("entry-3").unwrap().top(),
+        viewport.top() + px(12.)
+    );
+}
+
+#[gpui::test]
+fn pinned_prompt_keeps_one_line_until_the_viewport_is_too_short(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.transcript = vec![
+            entry(1, Role::User, "A long question. ".repeat(12)),
+            long_answer(2),
+        ];
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    let chrome = view.read_with(cx, |app, _| {
+        px(844.) - app.transcript_scroll.bounds().size.height
+    });
+    for available in [px(100.), px(60.)] {
+        let height = chrome + available;
+        cx.simulate_resize(gpui::size(px(390.), height));
+        view.update(cx, |app, cx| {
+            app.device = Some((390., f32::from(height)));
+            cx.notify();
+        });
+        draw_measured(&view, cx);
+        let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
+        assert_eq!(viewport.size.height, available);
+        let pin = cx.debug_bounds("pinned-prompt-1-1");
+        if available == px(100.) {
+            let pin = pin.unwrap();
+            assert!(pin.size.height >= px(44.) && pin.size.height <= available * 0.5);
+        } else {
+            assert!(pin.is_none());
+        }
+    }
 }
 
 #[gpui::test]
@@ -127,7 +225,8 @@ fn cloud_history_offset_numbers_active_and_parked_pins(cx: &mut TestAppContext) 
                 {"role":"user", "content":"First visible prompt"},
                 {"role":"user", "content":"[Scheduled task]\ncheck later"},
                 {"role":"user", "content":"One hundred"},
-                {"role":"assistant", "content":long_answer(5).text}
+                {"role":"assistant", "content":long_answer(5).text},
+                {"role":"user", "content":"One hundred and one"}
             ]
         })).unwrap();
         app.session.phase = ConnectionPhase::Connected;
@@ -136,6 +235,7 @@ fn cloud_history_offset_numbers_active_and_parked_pins(cx: &mut TestAppContext) 
     });
     draw_measured(&view, cx);
     let pin = cx.debug_bounds("pinned-prompt-4-100").unwrap();
+    assert!(pin.bottom() <= cx.debug_bounds("entry-6").unwrap().top());
     tap(cx, "pinned-prompt-4-100");
     draw(cx);
     assert!(cx.debug_bounds("entry-4").is_some());
@@ -151,6 +251,7 @@ fn cloud_history_offset_numbers_active_and_parked_pins(cx: &mut TestAppContext) 
     draw(cx);
     let parked = cx.debug_bounds("preview-pinned-prompt-4-100").unwrap();
     assert_eq!(parked.size, pin.size);
+    assert!(parked.bottom() <= cx.debug_bounds("preview-entry-6").unwrap().top());
 }
 
 #[gpui::test]
@@ -176,7 +277,11 @@ fn peek_and_photo_only_prompts_remain_tappable_without_an_ordinal(cx: &mut TestA
     assert!(cx.debug_bounds("prompt-badge-1").is_none());
     tap(cx, "jump");
     view.update(cx, |app, cx| {
-        app.session.transcript = vec![entry(880, Role::User, ""), long_answer(900)];
+        app.session.transcript = vec![
+            entry(880, Role::User, ""),
+            long_answer(900),
+            entry(901, Role::User, "What about the next one?"),
+        ];
         app.session.images.insert(
             880,
             vec![jcode_mobile_core::SessionImage::new(
@@ -216,9 +321,12 @@ fn pinned_prompt_ignores_queued_notices_and_auto_continuations(cx: &mut TestAppC
             {"seq":2,"role":"user","text":"DM from fox: ready"},
             {"seq":3,"role":"user","text":"[Scheduled task]\ncheck later"},
             {"seq":4,"role":"user","text":auto}
-        ])).unwrap();
+        ]))
+        .unwrap();
         app.session.apply_synced_messages(messages);
-        app.session.transcript.extend([queued, long_answer(6)]);
+        app.session
+            .transcript
+            .extend([queued, entry(6, Role::User, "   "), long_answer(7)]);
         cx.notify();
     });
     draw_measured(&view, cx);

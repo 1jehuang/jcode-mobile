@@ -2734,7 +2734,7 @@ impl MobileApp {
                     .into_any_element(),
                 );
             }
-            rows.note_prompt(index, e, layout.prompt, layout.height);
+            rows.note_prompt(index, &self.session, layout.prompt, layout.height);
             if let Some(report) = todos.take_after(e.id) {
                 rows.push(report);
             }

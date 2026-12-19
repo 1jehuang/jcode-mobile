@@ -152,8 +152,8 @@ pub(super) fn transcript(
         .px(px(14.))
         .py(px(12.))
         .children(rows.finish());
-    let earlier = prior.filter(|_| prompts.is_empty()).map(|p| p.seq);
-    if prompts.is_empty() && earlier.is_none() {
+    let prior_seq = prior.map(|p| p.seq);
+    if prompts.is_empty() && prior_seq.is_none() {
         return (column, None, glass);
     }
 
@@ -169,12 +169,22 @@ pub(super) fn transcript(
             let rows = positions.take();
             // The column may have been skipped by a hidden ancestor.
             rows.get(prompts.last().map_or(0, |p| p.child))?;
-            let first = prompts.partition_point(|p| rows[p.child].bottom() <= viewport.top());
+            // A new prompt near the bottom doesn't replace the turn at the top,
+            // even when following. Keep a tall inline prompt readable until
+            // less than one line of its text (above the bottom padding) remains.
+            let line = fs(21.);
+            let first = prompts.partition_point(|p| {
+                let row = &rows[p.child];
+                row.top() + p.inset < viewport.top()
+                    && row.bottom() < viewport.top() + line + px(4.)
+            });
             let prompt = first.checked_sub(1).map(|i| &prompts[i]);
-            let next = prompts.get(first).map(|p| rows[p.child].top());
-            // At the live end never pin an older turn above the new inline prompt.
-            let at_end = scroll.max_offset().y + scroll.offset().y <= px(1.);
-            if next.is_some() && at_end {
+            let next = prompts.get(first).map(|p| rows[p.child].top() + p.inset);
+            // Compact before yielding the top to the incoming inline card.
+            // Always leave at least half the viewport for the conversation.
+            let room = (viewport.size.height * 0.5)
+                .min(next.unwrap_or(viewport.bottom()) - viewport.top());
+            if room < px(44.) {
                 return None;
             }
             let owner = view.upgrade()?;
@@ -184,7 +194,7 @@ pub(super) fn transcript(
                 let entry = session.transcript.get(prompt.entry)?;
                 (entry.id, prompt.number, &entry.text)
             } else {
-                let prior = app.prior_prompt(tab).filter(|p| Some(p.seq) == earlier)?;
+                let prior = app.prior_prompt(tab).filter(|p| Some(p.seq) == prior_seq)?;
                 // Keep the ordinary Load earlier control tappable at the top.
                 if rows[0].bottom() > viewport.top() {
                     return None;
@@ -200,12 +210,14 @@ pub(super) fn transcript(
                 return None;
             };
             let preview = tab != app.active_tab;
-            let lines = if viewport.size.height < fs(240.) {
+            // The card and pin have 4pt and 5pt of padding on each side.
+            let lines = if viewport.size.height < fs(240.) || room < line * 2. + px(18.) {
                 1
             } else {
                 2
             };
-            let action = if earlier.is_some() {
+            let earlier = prompt.is_none();
+            let action = if earlier {
                 "Load earlier prompt"
             } else {
                 "Show prompt"
@@ -217,7 +229,7 @@ pub(super) fn transcript(
             let pin = div()
                 .debug_selector(move || {
                     let prefix = if preview { "preview-" } else { "" };
-                    if earlier.is_some() {
+                    if earlier {
                         format!("{prefix}pinned-earlier-{id}")
                     } else if let Some(number) = number {
                         format!("{prefix}pinned-prompt-{id}-{number}")
@@ -285,7 +297,7 @@ pub(super) fn transcript(
                             cx.notify();
                         });
                     });
-                if earlier.is_some() {
+                if earlier {
                     pin.into_any_element()
                 } else {
                     app.feel_hit(crate::gestures::Target::Message(id), pin.into_any_element())
@@ -299,10 +311,7 @@ pub(super) fn transcript(
                 window,
                 cx,
             );
-            // Leave room for reading and never cover the incoming prompt.
-            if measured.height > viewport.size.height * 0.4
-                || next.is_some_and(|y| y < viewport.top() + measured.height + px(4.))
-            {
+            if measured.height > room {
                 return None;
             }
             underlay.pin(measured.height);
