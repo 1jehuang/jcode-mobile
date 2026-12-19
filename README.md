@@ -32,6 +32,8 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
+In an empty chat, scroll through **Common directories**. **Resume** opens the most recent live chat in that folder on the named computer, or its latest synced chat if none is live. **Start** opens a new Cloud session in the listed folder. The directory picker below the editor only changes Cloud folders.
+
 Tabs show a single line of text. Pinch two fingers together in chat, away from a photo, to zoom out. Lift to keep that zoom. Pinch again to see more sessions, or spread to zoom back in. To see all sessions at once, hold a tab or chat message and choose **Show map**.
 
 Each window shows its own chat, tools and draft. Windows follow the computer, display and workspace layout when available. Drag anywhere below the toolbar with one finger to move the map in any direction, even starting on a card. Lift to keep your place. Use the arrows to bring another session into view without switching to it. Tap a card or the toolbar title to open it. **Done** returns to the original chat.

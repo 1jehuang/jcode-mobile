@@ -87,11 +87,19 @@ type Contact = (Pointer, TouchPhase, Point<Pixels>);
 pub(crate) struct PanInput {
     contact: Rc<Cell<Option<Contact>>>,
     panning: Rc<Cell<Option<Pointer>>>,
+    pressed: Rc<Cell<Option<(Pointer, std::time::Instant)>>>,
 }
 
 impl Global for PanInput {}
 
 impl PanInput {
+    /// GPUI can synthesize both mouse events on lift. Expose the actual
+    /// press time to hit targets that can move during a background refresh.
+    pub(crate) fn tap_started(&self) -> Option<std::time::Instant> {
+        let (pointer, TouchPhase::Ended, _) = self.contact.get()? else { return None };
+        self.pressed.get().filter(|(id, _)| *id == pointer).map(|(_, at)| at)
+    }
+
     /// Called only by the 2D canvas, after GPUI has recognized a scroll.
     pub(crate) fn free_pan(&self) -> Option<(TouchPhase, Point<Pixels>)> {
         let (pointer, phase, position) = self.contact.get()?;
@@ -117,6 +125,9 @@ impl PanInput {
             _ => None,
         };
         if let Some((pointer, phase, position)) = sample && phase != Moved {
+            if phase == Started {
+                self.pressed.set(Some((pointer, std::time::Instant::now())));
+            }
             // End a free pan at the real lift point. Cancel GPUI's underlying
             // axis-locked scroll so it won't fling and eat the next tap. For
             // mouse emulation, a move without a pressed button is a cancel.
