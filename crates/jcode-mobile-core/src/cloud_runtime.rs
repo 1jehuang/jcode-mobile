@@ -3,7 +3,7 @@ use jcode_sdk::ApiEvent;
 
 pub(super) const UPGRADE_REQUIRED: &str = "This cloud workspace is not connected to the Jcode serverless runtime. Update Jcode on the cloud workspace and reconnect. No mobile prompt was sent.";
 
-pub(super) fn require_serverless(event: &ApiEvent, expected_session: &str) -> Result<(), String> {
+pub(crate) fn require_serverless(event: &ApiEvent, expected_session: &str) -> Result<(), String> {
     match event {
         ApiEvent::RuntimeInfo {
             session_id,

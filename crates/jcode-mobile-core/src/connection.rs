@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 #[path = "cloud_runtime.rs"]
 mod cloud_runtime;
+pub(crate) use cloud_runtime::require_serverless;
 
 /// Opens a fresh transport for each (re)connect attempt.
 pub type TransportFactory = Arc<dyn Fn() -> jcode_sdk::Result<Box<dyn Transport>> + Send + Sync>;
@@ -594,7 +595,7 @@ fn run(
                     let frame = client.request(jcode_sdk::ApiRequest::GetRuntimeInfo {
                         session_id: session.session_id.clone(),
                     }).map_err(classify)?;
-                    cloud_runtime::require_serverless(&frame.event, &session.session_id)
+                    require_serverless(&frame.event, &session.session_id)
                         .map_err(Failure::Fatal)?;
                     Ok(frame)
                 })?;
