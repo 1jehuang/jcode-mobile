@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797676526, continuous numbered prompt bubbles, December 19, 2026 (UTC)
+
+- **Internal only.** At 10:45:17 UTC Apple confirmed upload and build `03d1744a-7417-4ef0-a4a6-c95d993ff4e4` was `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING` for iOS 1.0. One internal group, zero external groups. No external review or App Store submission.
+- The managed watcher recorded one internal announcement. Discord message `1583797336864456728` matched the staged summary and internal-only label, with no join link.
+- The pinned prompt stays compact until the original scrolls into view. Its bottom edge then follows the original bubble while the number and text stay aligned. Prompt and queue numbers sit inside the bubble. Photo controls stay tappable until the thumbnails scroll away and the caption docks.
+- Signed Mobile `d10e174b306108c6f269d26422806f05238a016e` includes the production patch from `e6b8218` via `b852665` on `928c470` (build `1797671787`, receipt `5576d8b`). Jcode `272b0b4bbad0f9765919979440532b9c90a93eb4`. Managed build `20261219-103614725-16`. IPA SHA-256 `8ff7ddf3a322e0e1f2462fb8414beda37a66665318e4e967209d9e7fd498c930`. Verified four signatures, 37 resource seals, three distribution profiles, source stamp `20261219-1034+d10e174b` and matching arm64 symbols.
+- Locked workspace suites: 1,038 passed on main and 1,031 on the signed source, each with zero failures and 20 ignored. Native Linux GPUI scroll captures showed zero differing pixels in the fixed text and number regions at contact and on reversal for standard text, enlarged text, a long paste, a photo gallery, an image-only prompt and a wrapped gallery. No physical iPhone test.
+
 ## Build 1797671550, lower ink animation CPU, December 19, 2026 (UTC)
 
 - **Internal only.** Upload `COMPLETE`. At 09:19:57 UTC Apple confirmed `a3e80633-be20-43ad-8a4b-d272b71dd4e9` was `VALID`, unexpired and `IN_BETA_TESTING`, with one internal group and zero external groups. No external review or App Store submission. The managed receipt and Discord message `1583775950909472889` matched the staged summary and internal-only label, with no join link.
