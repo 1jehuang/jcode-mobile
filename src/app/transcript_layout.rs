@@ -431,8 +431,7 @@ pub(super) fn key_visible(
     text.hash(&mut hash);
     reasoning.hash(&mut hash);
     std::mem::discriminant(&entry.role).hash(&mut hash);
-    let activity = crate::transcript_notice::for_entry(entry).is_some();
-    if entry.role == Role::User && !activity {
+    if entry.role == Role::User {
         // Unknown and ordinary numbers share a wrap width. An unusually long
         // label can narrow the body, and delivery removes the status line.
         entry.is_queued.hash(&mut hash);
@@ -440,7 +439,7 @@ pub(super) fn key_visible(
             .to_bits()
             .hash(&mut hash);
     }
-    if activity {
+    if crate::transcript_notice::for_entry(entry).is_some_and(|notice| !notice.swarm) {
         expanded
             .contains(&crate::transcript_notice::expansion_key(entry.id))
             .hash(&mut hash);
@@ -464,8 +463,7 @@ pub(super) fn key_visible(
         collapsed,
         // Limit cross-identity reuse to settled prose. Other row types can
         // depend on identity-specific expansion or asynchronous resources.
-        shareable: !activity
-            && matches!(entry.role, Role::User | Role::Assistant)
+        shareable: matches!(entry.role, Role::User | Role::Assistant)
             && entry.tool_calls.is_empty()
             && entry.reasoning.is_empty()
             && !entry.is_streaming,

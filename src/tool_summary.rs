@@ -11,10 +11,6 @@ pub fn output_badge(
     call: &jcode_mobile_core::ToolCall,
     theme: &crate::theme::Theme,
 ) -> Option<(String, gpui::Hsla)> {
-    use jcode_core::util::{
-        ApproxTokenSeverity, approx_tool_output_token_severity, estimate_tokens,
-        format_approx_token_count,
-    };
     use jcode_mobile_core::ToolStatus;
 
     let text = match &call.status {
@@ -23,6 +19,15 @@ pub fn output_badge(
         ToolStatus::Failed(error) if call.output.is_empty() => error,
         _ => &call.output,
     };
+    Some(text_badge(text, theme))
+}
+
+/// Tool results and swarm deliveries use the same scale, including in light themes.
+pub(crate) fn text_badge(text: &str, theme: &crate::theme::Theme) -> (String, gpui::Hsla) {
+    use jcode_core::util::{
+        ApproxTokenSeverity, approx_tool_output_token_severity, estimate_tokens,
+        format_approx_token_count,
+    };
     let tokens = estimate_tokens(text).max(usize::from(!text.is_empty()));
     let (normal, warning, danger) = theme.metric_colors();
     let color = match approx_tool_output_token_severity(tokens) {
@@ -30,7 +35,7 @@ pub fn output_badge(
         ApproxTokenSeverity::Warning => warning,
         ApproxTokenSeverity::Danger => danger,
     };
-    Some((format!("~{}", format_approx_token_count(tokens)), color))
+    (format!("~{}", format_approx_token_count(tokens)), color)
 }
 
 #[test]

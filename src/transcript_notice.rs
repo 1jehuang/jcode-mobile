@@ -9,10 +9,18 @@ pub(crate) struct Notice<'a> {
     pub title: String,
     pub detail: &'a str,
     pub glyph: &'static str,
-    pub initially_expanded: bool,
+    pub swarm: bool,
 }
 
 impl Notice<'_> {
+    pub fn badge(&self, t: &crate::theme::Theme) -> (String, gpui::Hsla) {
+        if self.swarm {
+            crate::tool_summary::text_badge(self.detail, t)
+        } else {
+            (token_badge(self.estimated_tokens()), t.text_muted)
+        }
+    }
+
     /// Character heuristic only, not provider usage or billed tokens.
     pub fn estimated_tokens(&self) -> usize {
         self.detail.chars().count().div_ceil(4)
@@ -35,9 +43,12 @@ pub(crate) fn token_badge(tokens: usize) -> String {
 }
 
 pub(crate) fn for_entry(entry: &TranscriptEntry) -> Option<Notice<'_>> {
-    (entry.role == Role::System)
-        .then(|| parse(&entry.text, true))
-        .flatten()
+    if !matches!(entry.role, Role::System | Role::Swarm) {
+        return None;
+    }
+    let mut notice = parse(&entry.text, true)?;
+    notice.swarm |= entry.role == Role::Swarm;
+    Some(notice)
 }
 
 pub(crate) fn is_prompt(entry: &TranscriptEntry) -> bool {
@@ -50,7 +61,8 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
     let delivery = transcript::delivery(text);
     let first = |s: &str| s.lines().next().unwrap_or_default().to_owned();
     let mut detail = text;
-    let mut initially_expanded = false;
+    let swarm = matches!(delivery, Some(Delivery::Direct { .. } | Delivery::Broadcast { .. }
+        | Delivery::Channel { .. } | Delivery::Report(_) | Delivery::Collapsible { .. } | Delivery::Await));
     let (title, glyph) = match delivery {
         Some(Delivery::Direct { sender, body } | Delivery::Broadcast { sender, body }) => {
             (format!("{sender} · {}", first(body)), "✉")
@@ -72,12 +84,11 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
             )
         }
         Some(Delivery::Collapsible {
-            expanded,
             summary,
             body,
+            ..
         }) => {
             detail = if body.is_empty() { summary } else { body };
-            initially_expanded = expanded;
             (
                 if summary.is_empty() {
                     "Agent message".to_owned()
@@ -122,7 +133,7 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
         title,
         detail,
         glyph,
-        initially_expanded,
+        swarm,
     })
 }
 

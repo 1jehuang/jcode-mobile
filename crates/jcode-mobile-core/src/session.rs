@@ -182,6 +182,7 @@ pub enum Role {
     User,
     Assistant,
     System,
+    Swarm,
 }
 
 /// Resolve legacy envelopes in the SDK before projecting either history source.
@@ -189,7 +190,8 @@ fn history_role(role: &str, text: &str) -> Option<Role> {
     match transcript::history_role(role, text) {
         role if transcript::is_human(role) => Some(Role::User),
         "assistant" => Some(Role::Assistant),
-        "system" | "background_task" | "file_activity" | "swarm" => Some(Role::System),
+        "swarm" => Some(Role::Swarm),
+        "system" | "background_task" | "file_activity" => Some(Role::System),
         _ => None,
     }
 }
@@ -1479,7 +1481,7 @@ impl SessionState {
             .take_while(|e| match e.role {
                 Role::User => !e.is_queued,
                 Role::Assistant => processing,
-                Role::System => false,
+                Role::System | Role::Swarm => false,
             })
             .count();
         let tail: Vec<_> = self.transcript.split_off(self.transcript.len() - tail_len);
@@ -2659,7 +2661,7 @@ mod tests {
             ("system", "DM from fox: done", Role::System),
             ("background_task", "worker report", Role::System),
             ("file_activity", "edit", Role::System),
-            ("swarm", "another update", Role::System),
+            ("swarm", "another update", Role::Swarm),
             ("user", "Agent fox stopped.", Role::User),
             ("user", "<system-reminder>model only", Role::System),
             ("assistant", report, Role::Assistant),

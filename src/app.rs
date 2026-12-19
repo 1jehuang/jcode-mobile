@@ -3291,7 +3291,7 @@ impl MobileApp {
                     ),
                     detail: &notice.message,
                     glyph: "·",
-                    initially_expanded: false,
+                    swarm: false,
                 }
             });
         if notice.kind == jcode_mobile_core::session::NoticeKind::Compaction {
@@ -3321,8 +3321,9 @@ impl MobileApp {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let expanded = notice.initially_expanded ^ expanded_notices.contains(&key);
-        let token_label = crate::transcript_notice::token_badge(notice.estimated_tokens());
+        let expandable = !notice.swarm;
+        let expanded = expandable && expanded_notices.contains(&key);
+        let (token_label, token_color) = notice.badge(t);
         let header_id = id.clone();
         let selector = |part: &str| {
             if let Some(n) = id.strip_prefix("notice-") {
@@ -3349,10 +3350,9 @@ impl MobileApp {
                     .min_w_0()
                     .items_center()
                     .gap(px(6.))
-                    .cursor_pointer()
                     .text_size(crate::system::fs(12.))
                     .text_color(t.text_secondary)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .when(expandable, |row| row.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         this.stream_motion.release(&this.transcript_scroll);
                         this.follow = false;
                         if !this.expanded_notices.remove(&key) {
@@ -3360,7 +3360,7 @@ impl MobileApp {
                         }
                         haptics::play(Haptic::Selection);
                         cx.notify();
-                    }))
+                    })))
                     .child(
                         div()
                             .flex_none()
@@ -3381,16 +3381,16 @@ impl MobileApp {
                     .child(
                         div()
                             .flex_none()
-                            .text_color(t.text_muted)
+                            .text_color(token_color)
                             .debug_selector(move || tokens_id.clone())
                             .child(token_label),
                     )
-                    .child(
+                    .when(expandable, |row| row.child(
                         div()
                             .flex_none()
                             .text_color(t.text_muted)
                             .child(if expanded { "▴" } else { "▾" }),
-                    ),
+                    )),
             )
             // Images remain available even when the machine text is collapsed.
             .children(
@@ -3458,7 +3458,7 @@ impl MobileApp {
                 t,
             )
             .into_any_element(),
-            Role::System => label(e.text.clone(), t.text_muted, 12.).into_any_element(),
+            Role::System | Role::Swarm => label(e.text.clone(), t.text_muted, 12.).into_any_element(),
             Role::Assistant => {
                 let mut col = div()
                     .w_full()

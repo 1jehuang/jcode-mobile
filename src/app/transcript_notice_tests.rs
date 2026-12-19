@@ -143,7 +143,7 @@ fn transcript_notice_machine_envelopes_preserve_complete_markdown() {
     ] {
         let notice = parse(text, false).expect(text);
         assert_eq!(notice.detail, text);
-        assert!(!notice.initially_expanded);
+        assert_eq!(notice.swarm, !text.starts_with("**Background task") && !text.starts_with('⚠'));
         assert!(!is_prompt(&entry(Role::System, text)));
         assert!(is_prompt(&entry(Role::User, text)), "UI must not reinterpret explicit user entries");
         assert!(for_entry(&entry(Role::Assistant, text)).is_none());
@@ -173,14 +173,14 @@ fn transcript_notice_does_not_classify_quoted_or_arbitrary_user_prose() {
 
 #[test]
 fn transcript_notice_zero_width_swarm_roundtrip() {
-    for (state, expanded) in [("collapsed", false), ("expanded", true)] {
+    for state in ["collapsed", "expanded"] {
         let text = format!(
             "\u{200b}\u{200b}swarm-tldr:{state}\u{200b}\u{200b}Tests passed\n## Validation\n\nFull report 🦀"
         );
         let notice = parse(&text, false).unwrap();
         assert_eq!(notice.title, "Tests passed");
         assert_eq!(notice.detail, "## Validation\n\nFull report 🦀");
-        assert_eq!(notice.initially_expanded, expanded);
+        assert!(notice.swarm);
     }
 }
 
@@ -204,7 +204,7 @@ fn transcript_notice_estimates_are_not_provider_usage_and_failed_tasks_are_not_s
 }
 
 #[gpui::test]
-fn transcript_notice_native_live_rows_keep_images_and_use_same_disclosure(cx: &mut TestAppContext) {
+fn swarm_rows_keep_images_and_ignore_taps_and_stale_expansion(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::{draw, tap};
     cx.update(init);
     let (view, cx) = cx.add_window_view(lifecycle_coverage::fixture_app);
@@ -213,6 +213,8 @@ fn transcript_notice_native_live_rows_keep_images_and_use_same_disclosure(cx: &m
             Role::System,
             "DM from fox: Tests pass\n\n**Validation**\n\n- all good",
         )];
+        app.follow = true;
+        app.expanded_notices.insert("notice:7".into());
         app.session.images.insert(
             7,
             vec![jcode_mobile_core::SessionImage::new(
@@ -227,6 +229,7 @@ fn transcript_notice_native_live_rows_keep_images_and_use_same_disclosure(cx: &m
     draw(cx);
     assert!(cx.debug_bounds("notice-7").is_some());
     assert!(cx.debug_bounds("notice-images-7").is_some());
+    assert!(cx.debug_bounds("notice-detail-7").is_none());
     let header = cx.debug_bounds("notice-7").unwrap();
     assert!(
         header.size.height <= crate::system::fs(28.),
@@ -243,20 +246,18 @@ fn transcript_notice_native_live_rows_keep_images_and_use_same_disclosure(cx: &m
     });
     tap(cx, "notice-7");
     draw(cx);
-    assert!(cx.debug_bounds("notice-detail-7").is_some());
+    assert!(cx.debug_bounds("notice-detail-7").is_none());
     assert!(cx.debug_bounds("notice-images-7").is_some());
     view.read_with(cx, |app, _| {
+        assert!(app.follow && app.expanded_notices.contains("notice:7"));
         let after = transcript_layout::key(
             app.active_tab,
             &app.session.transcript[0],
             0,
-            &app.expanded_notices,
+            &Default::default(),
             app.content_width(),
         );
-        assert_ne!(
-            before, after,
-            "notice disclosure invalidates measured heights"
-        );
+        assert_eq!(before, after, "old disclosure state cannot invalidate a swarm row");
         assert_eq!(
             app.session
                 .transcript
@@ -269,6 +270,21 @@ fn transcript_notice_native_live_rows_keep_images_and_use_same_disclosure(cx: &m
     tap(cx, "notice-7");
     draw(cx);
     assert!(cx.debug_bounds("notice-detail-7").is_none());
+}
+
+#[test]
+fn swarm_counts_share_the_tool_palette_including_the_exact_thresholds() {
+    for t in [Theme::pure_black(), Theme::light_neutral(), Theme::paper()] {
+        let (ok, warning, danger) = t.metric_colors();
+        for (bytes, expected) in [(15_999, ok), (16_000, warning), (47_999, warning), (48_000, danger)] {
+            let message = entry(Role::Swarm, &"x".repeat(bytes));
+            let notice = for_entry(&message).unwrap();
+            assert!(notice.swarm);
+            assert_eq!(notice.badge(&t).1, expected);
+            assert_eq!(notice.badge(&t), crate::tool_summary::text_badge(&message.text, &t));
+        }
+        assert_eq!(parse(DONE, true).unwrap().badge(&t).1, t.text_muted);
+    }
 }
 
 #[gpui::test]
