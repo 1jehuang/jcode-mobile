@@ -21,7 +21,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.
-  Cloud inference uses the shared serverless runtime through a workspace relay.
+  Enrolled Cloud chats connect directly to the serverless runtime. No sandbox starts until the agent explicitly calls the **env** tool with **action=start** for workspace access. Existing Cloud VMs keep their separate relay.
   See [the runtime boundary and rollout requirements](docs/CLOUD_RUNTIME.md).
 - Mobile session synchronization and continuation.
 - iOS integrations for notifications, sharing, deep links, and extensions.

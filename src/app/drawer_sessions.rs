@@ -566,7 +566,7 @@ mod tests {
             let rows = app.drawer_rows("", cx);
             assert_eq!(rows.iter().map(|row| row.source.session_id().unwrap()).collect::<Vec<_>>(),
                 ["new", "session_exec-middle", "old"]);
-            assert_eq!(rows[1].source.details().machine, "Sandbox");
+            assert_eq!(rows[1].source.details().machine, "Cloud");
             assert_eq!(rows[2].presence(240000), "3m ago");
             assert_eq!(app.drawer_rows("pinned", cx).len(), 1);
             assert_eq!(app.drawer_rows("/a", cx).len(), 2);

@@ -537,11 +537,21 @@ fn run(
         let outcome = open(&config, &mut workspace, &inbox, &emit).map_err(classify).and_then(|(client, renew_at)| {
             renewal = renew_at;
             crate::timing::stage("session connect", started.elapsed());
+            // A missing direct Cloud source cannot reappear by reconnecting.
+            // Apply this to both halves of a fork, as well as normal resume.
+            let classify_attach = |e: jcode_sdk::Error| {
+                if renewal.is_some() && matches!(e.kind, ErrorKind::Harness(jcode_sdk::api::ErrorCode::UnknownSession)) {
+                    record_error(&e.kind);
+                    Failure::Fatal(e.message)
+                } else {
+                    classify(e)
+                }
+            };
             if let Some(source) = fork_from.as_deref() {
                 // Attach exactly the requested source. Never fall back to a new
                 // empty session when the source no longer exists.
                 startup_progress(cloud, StartupStage::Attach, &emit);
-                client.attach_session(source).map_err(classify)?;
+                client.attach_session(source).map_err(classify_attach)?;
                 startup_progress(cloud, StartupStage::Fork, &emit);
                 let fork = crate::timing::timed("session fork", || client.fork_session(source)).map_err(|e| {
                     record_error(&e.kind);
@@ -553,7 +563,7 @@ fn run(
                 fork_from = None;
                 let stream = client.events(target_session.as_deref());
                 startup_progress(cloud, StartupStage::Attach, &emit);
-                let session = client.attach_session(target_session.as_deref().unwrap()).map_err(classify)?;
+                let session = client.attach_session(target_session.as_deref().unwrap()).map_err(classify_attach)?;
                 return Ok((client, session, stream));
             }
             if config.restore_recent_on_startup && target_session.is_none() {
@@ -577,7 +587,7 @@ fn run(
             startup_progress(cloud, if target_session.is_some() { StartupStage::Attach } else { StartupStage::Create }, &emit);
             let session = if config.fork_from.is_some() {
                 // A fork must never silently become a blank conversation.
-                client.attach_session(target_session.as_deref().unwrap()).map_err(classify)?
+                client.attach_session(target_session.as_deref().unwrap()).map_err(classify_attach)?
             } else {
                 crate::timing::timed("session attach", || {
                     let dir = config.working_dir.clone().filter(|_| config.directory_workspace.is_none_or(|owner| owner == workspace));
@@ -586,12 +596,11 @@ fn run(
                 .map_err(|e| {
                     // A lost create reply is ambiguous. Do not open another
                     // empty Cloud chat on every reconnect or retry a missing id.
-                    if renewal.is_some() && (target_session.is_none()
-                        || matches!(e.kind, ErrorKind::Harness(jcode_sdk::api::ErrorCode::UnknownSession))) {
+                    if renewal.is_some() && target_session.is_none() {
                         record_error(&e.kind);
                         Failure::Fatal(e.message)
                     } else {
-                        classify(e)
+                        classify_attach(e)
                     }
                 })?
             };

@@ -519,6 +519,34 @@ fn direct_loopback_mobile_connection_renders_a_turn() {
 }
 
 #[test]
+fn missing_direct_session_is_terminal_for_resume_and_fork() {
+    for fork in [false, true] {
+        let (port, server) = fixture(|s| {
+            s.login();
+            s.rpc("attach_session").event(json!({"ev":"error","code":"unknown_session","message":PRIVATE}));
+        });
+        let mut config = config(port);
+        config.max_reconnect_attempts = None;
+        config.base_backoff = Duration::from_millis(5);
+        config.fork_from = fork.then(|| SID.into());
+        let (_connection, rx) = Connection::start_with_channel(config, (!fork).then(|| SID.into()));
+        loop {
+            match rx.recv_timeout(WAIT).unwrap() {
+                ConnectionOutput::Phase(ConnectionPhase::Failed { reason }) => {
+                    assert!(reason.contains("Cloud session not found.") && !reason.contains(PRIVATE));
+                    break;
+                }
+                ConnectionOutput::Phase(ConnectionPhase::Connected | ConnectionPhase::Reconnecting { .. }) => {
+                    panic!("missing session was retried or replaced")
+                }
+                _ => {}
+            }
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn direct_loopback_resume_retries_same_gateway_and_rejects_non_serverless_before_send() {
     let (port, server) = fixture(|s| {
         // Existing execution ids skip enrollment entirely, even on retry.

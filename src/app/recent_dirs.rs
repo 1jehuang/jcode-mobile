@@ -445,7 +445,7 @@ impl MobileApp {
             let (machine, icon, action) = match dir.resume {
                 Some(s) => (clean(s.host.as_deref()).unwrap_or("Computer"), "icons/laptop.svg", "Resume"),
                 None => (match workspace {
-                    Workspace::Execution => "Cloud · Sandbox",
+                    Workspace::Execution => "Cloud · Serverless",
                     Workspace::Persistent => "Cloud VM",
                     Workspace::Discover => "Jcode Cloud",
                 }, "icons/cloud.svg", "Start"),

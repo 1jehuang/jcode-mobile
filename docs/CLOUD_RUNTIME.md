@@ -33,6 +33,12 @@ Grants belong to the connection, not the transcript cache or a guest.
 - SSE progress carries text, reasoning, tools, todo cards and interrupt receipts.
   Stop and interleave address the exact active turn. Urgent injection and
   withdrawing a queued interrupt are unavailable in v1, not silently acknowledged.
+- Ordinary turns run without a sandbox. Workspace tools report that no environment
+  is attached until the agent explicitly uses `env` with `action=start`. `action=list`
+  only reports status. Chats reuse the same account sandbox over independent
+  connections. The runtime releases each connection after 60 seconds with no
+  outstanding tool calls. The guest has a further 180-second idle grace period
+  and a four-hour maximum lifetime.
 - Losing the link does not cancel or replay a turn. A partial stream or active
   attachment uses the read-only `/v1/sessions/{session}/turns/{turn}/result`
   lookup. An unknown outcome is shown as such, not retried as a new prompt.
@@ -90,12 +96,13 @@ python3 scripts/cloud-runtime-readiness.py
 python3 scripts/cloud-runtime-readiness.py --companion /path/to/candidate/jcode
 ```
 
-This checks the persistent relay prerequisites using only a public health GET
-and, optionally, a local CLI help check. Direct Cloud also checks the four
-runtime capabilities above on every connection.
+This checks the direct Cloud and persistent relay prerequisites using only a
+public health GET and, optionally, a local CLI help check. Direct Cloud also
+checks the four runtime capabilities above on every connection.
 It never wakes a VM, starts a session, uploads credentials, or runs inference.
-A nonzero exit blocks rollout when the gateway lacks native context or explicit
-Stop support, or the companion lacks the guarded launcher flag. A successful
+A nonzero exit blocks rollout when the gateway lacks direct Cloud, streaming,
+native context, worker or explicit Stop support, or the companion lacks the
+guarded launcher flag. A successful
 result proves protocol compatibility, not a deployed mobile inference round trip.
 Upgrade the shared runtime first, then cloud companions, then the mobile app.
 Retain existing VMs and session state throughout this transition.
