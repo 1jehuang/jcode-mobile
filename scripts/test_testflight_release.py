@@ -182,6 +182,9 @@ class TestFlightEligibilityTests(unittest.TestCase):
 
 
 class TestFlightAnnouncementTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('discord_gallery.catalog', return_value={}))
+
     def receipt(self, directory):
         files = list(Path(directory).rglob('*.json'))
         self.assertEqual(len(files), 1, files)
@@ -255,12 +258,20 @@ class TestFlightAnnouncementTests(unittest.TestCase):
 
 class TestFlightQueueTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('discord_gallery.catalog', return_value={}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'state'
         self.receipt = self.root / f'{BUILD_ID}.json'
         self.asc = FakeASC()
         self.post = self.enterContext(patch.object(release, 'post_to_discord', return_value='msg-102'))
+        self.edit = self.enterContext(patch.object(release, 'edit_discord_message'))
         self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.err = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def deliver_internal(self):
+        self.post.return_value = self.edit.return_value = '123456789'
+        release.deliver({'audience': 'internal', 'build_id': BUILD_ID, 'build_number': BUILD,
+                         'version': '0.9.0'}, 'internal content', WEBHOOK, self.root)
+        return self.receipt.read_bytes()
 
     def queue(self, bid=BUILD_ID):
         return release.queue_release(bid, BUILD, WEBHOOK, state_dir=self.root)
@@ -353,6 +364,76 @@ class TestFlightQueueTests(unittest.TestCase):
         self.assertFalse(job.exists())
         self.assertEqual(self.asc.calls, [])
         self.post.assert_called_once()
+
+    def test_internal_post_waits_for_review_then_promotes_once_even_if_requeued(self):
+        original = self.deliver_internal()
+        job = self.queue()
+        detail = self.asc.responses[DETAIL][1]['data']['attributes']
+        detail['externalBuildState'] = 'WAITING_FOR_BETA_REVIEW'
+        self.drain()
+        self.assertTrue(job.is_file())
+        self.assertEqual(self.receipt.read_bytes(), original)
+        self.edit.assert_not_called()
+
+        detail['externalBuildState'] = 'IN_BETA_TESTING'
+        self.asc.responses[NOTES][1]['data'][1]['attributes']['whatsNew'] = 'Final public notes'
+        self.drain()
+        self.assertFalse(job.exists())
+        receipt = json.loads(self.receipt.read_text())
+        self.assertEqual((receipt['state'], receipt['message_id']), ('announced', self.post.return_value))
+        self.assertEqual(receipt['public_link'], PUBLIC_LINK)
+
+        self.queue()
+        self.drain()
+        self.assertFalse(job.exists())
+        self.post.assert_called_once_with(WEBHOOK, 'internal content')
+        self.edit.assert_called_once()
+        webhook, message_id, content = self.edit.call_args.args
+        self.assertEqual((webhook, message_id), (WEBHOOK, self.post.return_value))
+        self.assertIn('Final public notes', content)
+        self.assertIn(PUBLIC_LINK, content)
+
+    def test_failed_promotion_preserves_internal_receipt_and_retries_same_edit(self):
+        original = self.deliver_internal()
+        job = self.queue()
+        self.edit.side_effect = [OSError('Edit timed out'), self.post.return_value]
+        self.drain(status=1)
+        self.assertTrue(job.is_file())
+        self.assertEqual(self.receipt.read_bytes(), original)
+        self.edit.assert_called_once()
+        attempt = self.edit.call_args
+        self.assertEqual(attempt.args[:2], (WEBHOOK, self.post.return_value))
+
+        self.drain()
+        self.assertFalse(job.exists())
+        self.assertEqual(json.loads(self.receipt.read_text())['public_link'], PUBLIC_LINK)
+        self.assertEqual(self.edit.call_args_list, [attempt, attempt])
+        self.post.assert_called_once_with(WEBHOOK, 'internal content')
+
+    def test_promotion_rejects_a_queued_webhook_different_from_internal_receipt(self):
+        original = self.deliver_internal()
+        other = WEBHOOK + '-other'
+        job = release.queue_release(BUILD_ID, BUILD, other, state_dir=self.root)
+        self.drain(webhook=other, status=1)
+        self.assertTrue(job.is_file())
+        self.assertEqual(self.receipt.read_bytes(), original)
+        self.edit.assert_not_called()
+        self.post.assert_called_once_with(WEBHOOK, 'internal content')
+
+    def test_watched_cancellation_blocks_promotion_even_if_requeued(self):
+        original = self.deliver_internal()
+        (self.root / 'watch').touch()
+        job = self.queue()
+        release.cancel_pending(BUILD_ID, state_dir=self.root)
+        self.assertFalse(job.exists())
+        self.assertTrue(self.receipt.with_suffix('.skip').is_file())
+
+        self.queue()
+        self.drain()
+        self.assertFalse(job.exists())
+        self.assertEqual(self.receipt.read_bytes(), original)
+        self.edit.assert_not_called()
+        self.post.assert_called_once_with(WEBHOOK, 'internal content')
 
     def test_no_backfill_from_apple_or_historical_receipts(self):
         self.drain()

@@ -1,11 +1,86 @@
 # Mobile release visuals
 
-Use a **Linux GPUI phone preview** to illustrate a change in a public Mobile
-release. These are real frames of the shared Rust app, not iPhone screenshots,
+Use a **Linux GPUI phone preview** for every demonstrable change in Mobile
+release notes. These are real frames of the shared Rust app, not iPhone screenshots,
 Apple Simulator evidence or a test of a physical gesture. Keep that label with
-the pictures. This is a **post-release editorial step**, independent of
+the pictures. Public comparisons are a **post-release editorial step**, independent of
 [distribution and announcements](RELEASE_NOTES.md). It requires no Apple or
 Discord access and cannot upload or announce anything.
+
+## Internal TestFlight announcements
+
+Keep the **internal** ledger, captures and review files separate from the
+public changelog. Use the last relevant internal build as the baseline. Never
+send internal captures to the website importer, even if a build is promoted.
+The same offline prerequisites as [public capture](#capture-and-check) apply.
+
+1. Pin both builds in `changelog/discord-visuals/sources.json` with the four
+   source fields described below and `ipa_sha256` for each exact signed IPA.
+   In each `## Build <number>` section of `docs/TESTFLIGHT.md` record the
+   full **Signed Mobile** revision, **Jcode** revision and **IPA SHA-256** in
+   backticks. A confirmed baseline needs `**Internal only.**`, the actual
+   `IN_BETA_TESTING` status and confirmation of no external groups. For an
+   unuploaded candidate use a line `- **Signed for internal testing.**` instead.
+   Confirm its actual status separately after upload. Never infer eligibility
+   from an upload, local pin or a previous build's receipt.
+2. Write `changelog/discord-visuals/build-<number>.json` as an ordered list of
+   notes. The `text` fields **are** the Discord summary. For an existing post
+   keep its exact words. Assign every demonstrable change one or more scenes.
+   Include all distinct states (for example zoom, pan and fit). A scene shared
+   across items appears once. A `text_only` explanation is for things a matched
+   still cannot prove, not a way to choose only the highlights. For example:
+
+   ```json
+   [
+     {"text": "Tap an image to zoom in place.", "scenes": ["tap-to-zoom"]},
+     {"text": "Faster startup.", "text_only": "A still cannot demonstrate elapsed time."}
+   ]
+   ```
+
+   If **every** item is text-only, omit the source pins and recipes, run
+   `python3 -S scripts/discord_visuals.py --validate --build NUMBER` and use
+   `--discord-notes-file` with the same words. Do not create a placeholder
+   picture. Keep internal plans and source pins out of public exports.
+
+3. For each scene use `changelog/discord-visuals/build-<number>/<slug>.json`
+   with a named internal fixture, empty draft, matched crop, caption and both
+   alt texts. Omit `published_at`. `internal.py` supplies synthetic inputs,
+   never UI pixels. For the photo-refresh fixture the disposable simulator
+   serves the same tool first with the photo, then without its bytes after a
+   real pull. Both app binaries are unmodified. No microphone, real chat, real
+   file or user account is needed. Never invent UI for unavailable gestures.
+4. Render both sides twice and replay them. Use a fresh private directory:
+
+   ```sh
+   n=${BUILD:?Set BUILD to the exact signed build number}
+   work=$(mktemp -d)
+   set -- changelog/discord-visuals/build-"$n"/*.json
+   python3 -S scripts/discord_visuals.py --validate --build "$n"
+   python3 scripts/release_visuals/render.py --internal --prepare --jcode ../jcode \
+     --artifacts "$work/bins" "$@"
+   python3 scripts/release_visuals/render.py --internal --artifacts "$work/bins" \
+     --output "$work/captures" "$@"
+   python3 scripts/release_visuals/render.py --internal --check --artifacts "$work/bins" \
+     --output "$work/captures" "$@"
+   set -- --build "$n" --captures "$work/captures" --website ../jcode-website --review "$work/cards"
+   python3 scripts/discord_visuals.py "$@"
+   ```
+
+5. Check every source pair and every PNG at native size, plus `notes.txt` and
+   `embeds.json`. The trusted website checkout provides just the compositor
+   and fonts. It groups neighboring scenes into at most ten cards without
+   discarding any. Reject mismatched states, clipped copy or private content.
+   Then create a bundle. This rechecks all reviewed bytes and refuses edits:
+
+   ```sh
+   python3 scripts/discord_visuals.py "$@" --reviewed --output "$work/reviewed.json"
+   jcode-mobile-testflight-watch --prepare-visuals "$n" < "$work/reviewed.json"
+   ```
+
+6. Follow [the uploader or late-edit instructions](RELEASE_NOTES.md#upload-an-ios-build).
+   A preview is not an upload. Confirm delivery using the existing Discord ID,
+   unchanged copy and actual image count. Do not commit the bundle, binaries,
+   setup output or internal PNGs. This tooling is not a reason to ship an IPA.
 
 ## Choose a comparison
 

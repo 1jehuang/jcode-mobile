@@ -244,6 +244,7 @@ class ReleaseTests(unittest.TestCase):
         release.announce('owner/repo', 'v0.1.0', 'token', WEBHOOK, execute=True)
         urlopen.assert_called_once()
         request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_method(), 'POST')
         self.assertIn('wait=true', request.full_url)
         self.assertNotIn('wait=false', request.full_url)
         self.assertEqual(json.loads(request.data), {
@@ -252,9 +253,47 @@ class ReleaseTests(unittest.TestCase):
 
     @patch.object(release.urllib.request, 'urlopen')
     def test_invalid_webhook_rejected_before_network(self, urlopen):
+        invalid = 'https://example.com/api/webhooks/1/token'
         with self.assertRaises(ValueError):
-            release.post_to_discord('https://example.com/api/webhooks/1/token', 'notes')
+            release.post_to_discord(invalid, 'notes')
+        with self.assertRaises(ValueError):
+            release.edit_discord_message(invalid, '123', 'notes')
         urlopen.assert_not_called()
+
+    @patch.object(release.urllib.request, 'urlopen')
+    def test_edit_patches_original_message_without_wait_or_mentions(self, urlopen):
+        content = '@everyone now public 🚀'
+        endpoint = 'https://discord.com/api/webhooks/1/token/messages/123'
+        urlopen.return_value.__enter__.return_value.read.return_value = b'{"id": "123"}'
+        for webhook, expected in [(WEBHOOK, endpoint),
+                                  (WEBHOOK + '&thread_id=456&wait=true', endpoint + '?thread_id=456')]:
+            with self.subTest(webhook=webhook):
+                urlopen.reset_mock()
+                self.assertEqual(release.edit_discord_message(webhook, '123', content), '123')
+                urlopen.assert_called_once()
+                request = urlopen.call_args.args[0]
+                self.assertEqual(request.get_method(), 'PATCH')
+                self.assertEqual(request.full_url, expected)
+                self.assertEqual(json.loads(request.data), {
+                    'content': content, 'allowed_mentions': {'parse': []}})
+
+    @patch.object(release.urllib.request, 'urlopen')
+    def test_edit_rejects_invalid_message_id_before_network(self, urlopen):
+        for message_id in (None, '', '-1', '１２３', '123\n', '123/456', '123?wait=true', '@original'):
+            with self.subTest(message_id=message_id), self.assertRaises(ValueError):
+                release.edit_discord_message(WEBHOOK, message_id, 'notes')
+        urlopen.assert_not_called()
+
+    @patch.object(release.urllib.request, 'urlopen')
+    def test_edit_requires_matching_acknowledgement(self, urlopen):
+        for message in (None, {}, {'id': ''}, {'id': '456'}):
+            with self.subTest(message=message):
+                urlopen.reset_mock()
+                urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(message).encode()
+                with self.assertRaises(ValueError) as caught:
+                    release.edit_discord_message(WEBHOOK, '123', 'notes')
+                self.assertNotIn('token', str(caught.exception))
+                urlopen.assert_called_once()
 
 
 if __name__ == '__main__':

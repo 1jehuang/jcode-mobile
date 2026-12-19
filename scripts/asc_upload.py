@@ -2,7 +2,7 @@
 """Upload a distribution-signed .ipa to App Store Connect (TestFlight) from
 Linux via the documented Build Uploads API. No Transporter, no Mac.
 
-Usage: asc_upload.py path/to/App.ipa
+Usage: asc_upload.py path/to/App.ipa [--discord-visuals-file PATH | --discord-notes-file PATH | --no-discord]
 Finds the app by the .ipa's bundle id; version/build come from Info.plist.
 """
 import hashlib, os, plistlib, sys, time, urllib.request, zipfile, json
@@ -21,13 +21,44 @@ def must(status, data, what):
     return data
 
 
-def main(ipa):
+def stage_discord(app_id, build, notes_file, visuals_file=None, *, ipa=None):
+    try:
+        import testflight_release as tf
+        import testflight_watch
+
+        if app_id != tf.APP:
+            raise SystemExit("Discord options are only available for the Jcode Mobile app")
+        if visuals_file is not None:
+            import discord_media
+
+            with open(visuals_file, 'rb') as fh:
+                bundle = discord_media.read_bundle(fh)
+            with open(ipa, 'rb') as fh:
+                if not isinstance(bundle, dict) or bundle.get('ipa_sha256') != hashlib.file_digest(fh, 'sha256').hexdigest():
+                    raise ValueError('Visual bundle is for a different signed IPA')
+            testflight_watch.prepare(tf.state_root(None), build, bundle=bundle, execute=True)
+            return
+        notes = None
+        if notes_file is not None:
+            with open(notes_file, encoding="utf-8") as fh:
+                notes = fh.read()
+        testflight_watch.prepare(tf.state_root(None), build, notes, execute=True)
+    except Exception:
+        # File and host errors may contain sensitive details. Never echo the notes.
+        raise SystemExit("Discord staging failed. Check the notes or reviewed visuals, build and announcement host before retrying.") from None
+
+
+def main(ipa, *, discord_notes_file=None, discord_visuals_file=None, no_discord=False):
+    if sum((no_discord, discord_notes_file is not None, discord_visuals_file is not None)) > 1:
+        raise SystemExit("Choose only one Discord option")
     info = info_plist(ipa)
     bundle, version, build = info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"]
     apps = must(*asc.call("GET", f"/v1/apps?filter[bundleId]={bundle}"), "find app")["data"]
     if not apps:
         sys.exit(f"no App Store Connect app record for {bundle}; create it in the web UI first")
     app_id = apps[0]["id"]
+    if discord_notes_file is not None or discord_visuals_file is not None or no_discord:
+        stage_discord(app_id, build, discord_notes_file, discord_visuals_file, ipa=ipa)
     print(f"app {app_id} {bundle} {version} ({build})")
 
     upload = must(*asc.call("POST", "/v1/buildUploads", {"data": {
@@ -72,5 +103,22 @@ def main(ipa):
     return 1
 
 
+def cli(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) == 1 and not argv[0].startswith("-"):
+        return main(argv[0])
+
+    import argparse
+    parser = argparse.ArgumentParser(description="Upload a signed IPA to TestFlight.", allow_abbrev=False)
+    parser.add_argument("ipa", metavar="IPA")
+    discord = parser.add_mutually_exclusive_group()
+    discord.add_argument("--discord-visuals-file", metavar="PATH",
+                         help="Stage a reviewed bundle of public-safe notes and before/after PNGs")
+    discord.add_argument("--discord-notes-file", metavar="PATH",
+                         help="Stage a public-safe UTF-8 summary for the internal Discord announcement")
+    discord.add_argument("--no-discord", action="store_true", help="Skip Discord announcements for this build")
+    return main(**vars(parser.parse_args(argv)))
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(cli())

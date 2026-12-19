@@ -1,6 +1,7 @@
 """Source pins and hosted builds for Linux phone previews, never iOS bundles."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -15,32 +16,77 @@ else:
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENES = ROOT / 'changelog/visuals'
+INTERNAL_SCENES = ROOT / 'changelog/discord-visuals'
 # One stock, zero-message loopback server is shared by both November previews.
 FIXTURE_SOURCE = 'build-1794827452'
 FIXTURE = 'mobile_latency_fixture'
+# The synced HTTP transcript is not the native History event. For the refresh
+# regression only, reuse the after revision's stock loopback simulator with a
+# canned reply. Both *applications* are built from untouched Git archives.
+PHOTO_FIXTURE = 'mobile_photo_fixture'
+PHOTO_REPLY = '''
+                    let mut reply: Value = serde_json::from_slice(
+                        &std::fs::read("/tmp/history.json").unwrap()).unwrap();
+                    reply["session_id"] = json!(sid);
+                    self.state.stage(if reply["images"] == json!([]) { "photo_refresh" } else { "photo_initial" });
+                    reply
+'''
+PHOTO_PREFIX = PHOTO_FIXTURE + '-' + hashlib.sha256(PHOTO_REPLY.encode()).hexdigest()[:16] + '-'
 APP = 'jcode-mobile'
 PIN_LENGTHS = {'revision': 40, 'jcode_revision': 40, 'gpui_revision': 40, 'lock_sha256': 64}
 
 
-def sources():
-    """A build number isn't proof of a public release. Check its own ledger section."""
+def _ledger(directory, lengths):
     records = (ROOT / 'docs/TESTFLIGHT.md').read_text(encoding='utf-8')
-    pins = json.loads((SCENES / 'sources.json').read_bytes())
+    pins = json.loads((directory / 'sources.json').read_bytes())
     if not isinstance(pins, dict) or not pins:
-        raise ValueError('Expected a nonempty public build ledger')
+        raise ValueError('Expected a nonempty build ledger')
     for version, pin in pins.items():
         if not re.fullmatch(r'build-[0-9]+', version):
-            raise ValueError(f'Expected a public build number: {version}')
-        if not isinstance(pin, dict) or pin.keys() != PIN_LENGTHS.keys() or not all(
+            raise ValueError(f'Expected a build number: {version}')
+        if not isinstance(pin, dict) or pin.keys() != lengths.keys() or not all(
                 isinstance(pin[k], str) and re.fullmatch(rf'[0-9a-f]{{{n}}}', pin[k])
-                for k, n in PIN_LENGTHS.items()):
+                for k, n in lengths.items()):
             raise ValueError(f'Invalid source pins for {version}')
         section = re.search(rf'^## Build {version[6:]}\b.*?(?=^## |\Z)', records, re.M | re.S)
-        if not (section and 'Public Beta' in section[0]
-                and re.search(r'\bexternal\s+`IN_BETA_TESTING`', section[0], re.I)
-                and f"mobile source `{pin['revision']}`" in section[0].lower()):
+        yield version, pin, section[0] if section else ''
+
+
+def sources():
+    """A build number isn't proof of a public release. Check its own ledger section."""
+    pins = {}
+    for version, pin, section in _ledger(SCENES, PIN_LENGTHS):
+        if not ('Public Beta' in section
+                and re.search(r'\bexternal\s+`IN_BETA_TESTING`', section, re.I)
+                and f"mobile source `{pin['revision']}`" in section.lower()):
             raise ValueError(f'No matching external Public Beta and mobile source for {version}')
+        pins[version] = pin
     return pins
+
+
+def internal_sources():
+    """Opt-in review of signed internal builds. Never a fallback for sources()."""
+    pins = {}
+    for version, pin, section in _ledger(INTERNAL_SCENES, PIN_LENGTHS | {'ipa_sha256': 64}):
+        staged = bool(re.search(r'^- \*\*Signed for internal testing\.\*\*$', section, re.M))
+        if staged:
+            evidence = not re.search(r'Internal only\.|IN_BETA_TESTING|\bexternal\b', section, re.I)
+        else:
+            evidence = ('**Internal only.**' in section and '`IN_BETA_TESTING`' in section
+                        and re.search(r'\b(?:no|zero) external groups\b', section, re.I))
+        if not (evidence and not re.search(r'public beta|\bexternal\s+`IN_BETA_TESTING`', section, re.I)
+                and f"Signed Mobile `{pin['revision']}`" in section
+                and re.search(rf"\b(?:Jcode(?: iOS dependency)?|iOS dependency) `{pin['jcode_revision']}`", section)
+                and f"IPA SHA-256 `{pin['ipa_sha256']}`" in section):
+            raise ValueError(f'No matching internal-only signed Mobile and Jcode sources for {version}')
+        pins[version] = pin | {'staged': staged}
+    return pins
+
+
+def _linux_pin(pin):
+    # Signing and distribution evidence gates the recipe, not the Linux build.
+    # A staged IPA becoming eligible does not change its preview executable.
+    return {key: pin[key] for key in PIN_LENGTHS}
 
 
 def _archive(repo, revision, dest, *paths):
@@ -54,6 +100,17 @@ def _archive(repo, revision, dest, *paths):
             tar.extractall(dest, filter='data')
 
 
+def _photo_example(mobile):
+    examples = mobile / 'crates/jcode-mobile-core/examples'
+    original = (examples / (FIXTURE + '.rs')).read_text()
+    head, marker, rest = original.partition('"get_history" => {')
+    history_arm, end, tail = rest.partition('"list_models" => {')
+    if not marker or not end or 'self.state.stage("api_history");' not in history_arm:
+        raise ValueError('Unexpected latency simulator. Review the History reply separately')
+    variant = head + marker + PHOTO_REPLY + '                }\n                ' + end + tail
+    (examples / (PHOTO_FIXTURE + '.rs')).write_text(variant)
+
+
 def prepare(artifacts, jcode, versions, pins):
     """Explicit opt-in. Only this step runs JustRust. Never reuse an unverified binary."""
     import tomllib
@@ -61,9 +118,10 @@ def prepare(artifacts, jcode, versions, pins):
     artifacts.mkdir(parents=True, exist_ok=True)
     for version in sorted(versions):
         target = artifacts / version
-        pin = pins[version]
+        photo = version.startswith(PHOTO_PREFIX)
+        pin = _linux_pin(pins[version.removeprefix(PHOTO_PREFIX)])
         if target.exists():
-            verified(artifacts, version, pin)
+            verified(artifacts, version, pin, PHOTO_FIXTURE if photo else APP)
             if version == FIXTURE_SOURCE:
                 verified(artifacts, version, pin, FIXTURE)
             continue
@@ -80,7 +138,10 @@ def prepare(artifacts, jcode, versions, pins):
             ready = stage / 'ready'
             ready.mkdir()
             builds = {APP: ['--bin', APP]}
-            if version == FIXTURE_SOURCE:
+            if photo:
+                _photo_example(mobile)
+                builds = {'examples/' + PHOTO_FIXTURE: ['-p', 'jcode-mobile-core', '--example', PHOTO_FIXTURE]}
+            elif version == FIXTURE_SOURCE:
                 builds['examples/' + FIXTURE] = ['-p', 'jcode-mobile-core', '--example', FIXTURE]
             hashes = {}
             for path, flags in builds.items():
@@ -96,6 +157,7 @@ def prepare(artifacts, jcode, versions, pins):
 
 
 def verified(artifacts, version, pin, name=APP):
+    pin = _linux_pin(pin)
     folder = artifacts / version
     path = folder / name
     receipt = json.loads((folder / 'receipt.json').read_bytes())

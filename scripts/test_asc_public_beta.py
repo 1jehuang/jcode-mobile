@@ -15,6 +15,7 @@ WEBHOOK = 'https://discord.com/api/webhooks/123/private-test-token'
 
 class PublicBetaTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('discord_gallery.catalog', return_value={}))
         self.requests = []
         self.localizations = []
         self.review_status = 200
@@ -97,6 +98,30 @@ class PublicBetaTests(unittest.TestCase):
         self.assertTrue(other.exists())
         load.assert_not_called()
         announce.assert_not_called()
+
+    @patch('testflight_release.subprocess.run')
+    @patch('testflight_release.post_to_discord')
+    def test_managed_client_hands_off_public_build_without_second_post(self, post, run):
+        self.state.mkdir(parents=True)
+        (self.state / 'managed-host').touch()
+        self.config.parent.mkdir()
+        self.config.write_text(WEBHOOK)
+        self.config.chmod(0o600)
+        self.run_beta(['123', '--notes', 'Build fixes'])
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-3:], ['--queue', '123', '--execute'])
+        self.assertNotIn(WEBHOOK, str(run.call_args))
+        self.assertFalse((self.state / 'build-id.pending').exists())
+        post.assert_not_called()
+
+    @patch('testflight_release.subprocess.run', side_effect=OSError('offline'))
+    def test_managed_client_opt_out_fails_closed_before_apple_writes(self, run):
+        self.state.mkdir(parents=True)
+        (self.state / 'managed-host').touch()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_beta(['123', '--no-discord'])
+        self.assertEqual(run.call_args.args[0][-3:], ['--skip', '123', '--execute'])
+        self.assertTrue(all(method == 'GET' for method, _, _ in self.requests))
 
     def test_insecure_config_fails_before_apple_changes(self):
         self.config.parent.mkdir()

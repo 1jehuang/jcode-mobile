@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """Preview or announce one TestFlight build or drain pending public releases."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 
-from post_discord_release import format_announcement, load_webhook, post_to_discord, webhook_url
+import discord_media
+from post_discord_release import (edit_discord_message, format_announcement, load_webhook,
+                                  post_to_discord, read_discord_message, webhook_url)
 
 APP = '6830033634'
+BUILD_NUMBER = re.compile(r'[0-9]+(?:\.[0-9]+){0,2}')
 REVIEW_STATES = {'WAITING_FOR_BETA_REVIEW', 'IN_BETA_REVIEW', 'BETA_APPROVED', 'READY_FOR_BETA_TESTING'}
 
 
@@ -28,68 +34,126 @@ def state_root(state_dir):
     return Path(state_dir or Path.home() / '.local/share/jcode-mobile/testflight-announcements')
 
 
+def delegate(state_dir, action, number, *, notes=None):
+    """Only a configured client forwards actions. Never fall back to a second POST."""
+    if not (state_root(state_dir) / 'managed-host').is_file():
+        return False
+    staging = ('--prepare', '--prepare-visuals', '--skip')
+    if action not in (*staging, '--queue', '--build') or not number or not BUILD_NUMBER.fullmatch(number):
+        raise ValueError('Invalid managed TestFlight operation')
+    if action != '--skip' and 'DISCORD_RELEASE_WEBHOOK' in os.environ:
+        raise ValueError('A local webhook override cannot redirect the managed watcher')
+    tool = 'testflight-watch' if action in staging else 'release-notes'
+    # Remote command arguments must be fixed strings or strictly numeric. Only
+    # reviewed notes and their optional PNGs go over stdin, never credentials or the IPA.
+    subprocess.run(['ssh', '-F', str(Path.home() / '.jcode/cloud/ssh_config'), '-o', 'BatchMode=yes',
+                    'jcode-cloud', f'.local/bin/jcode-mobile-{tool}', action, number, '--execute'],
+                   input=notes or '', text=True, timeout=90, check=True)
+    return True
+
+
+def opted_out(receipt, number):
+    if not BUILD_NUMBER.fullmatch(number):
+        raise ValueError('Invalid TestFlight build number')
+    return receipt.with_suffix('.skip').exists() or (receipt.parent / f'build-{number}.skip').exists()
+
+
 def receipt_path(state_dir, bid):
     if not re.fullmatch(r'[a-zA-Z0-9-]+', bid):
         raise ValueError('Invalid App Store Connect build ID')
     return state_root(state_dir) / f'{bid}.json'
 
 
+def webhook_hash(webhook):
+    return hashlib.sha256(webhook.encode()).hexdigest()
+
+
+def check_destination(state_dir, webhook):
+    root = state_root(state_dir)
+    if (root / 'managed-host').exists() and 'DISCORD_RELEASE_WEBHOOK' in os.environ:
+        raise ValueError('A local webhook override cannot redirect the managed watcher')
+    watch = root / 'watch'
+    if watch.exists() and json.loads(watch.read_text())['webhook_sha256'] != webhook_hash(webhook):
+        raise ValueError('Configured webhook does not match the TestFlight watcher')
+
+
 def job_data(build_number, webhook):
     # An override used during distribution must never silently fall back to a
     # different webhook in the service. Do not persist the URL or release notes.
-    return {'build_number': build_number, 'webhook_sha256': hashlib.sha256(webhook.encode()).hexdigest()}
+    return {'build_number': build_number, 'webhook_sha256': webhook_hash(webhook)}
 
 
-def queue_release(bid, build_number, webhook, state_dir=None):
-    path = receipt_path(state_dir, bid).with_suffix('.pending')
+def save_state(path, data, *, replace=False):
+    """Publish complete owner-only state. By default an existing record wins."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    data = job_data(build_number, webhook)
-    # Publish a complete job atomically, never redirect an existing one.
     with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as tmp:
         try:
             json.dump(data, tmp)
             tmp.flush()
             os.fsync(tmp.fileno())
-            try:
+            if replace:
+                os.replace(tmp.name, path)
+            else:
                 os.link(tmp.name, path)
-            except FileExistsError:
-                if json.loads(path.read_text()) != data:
-                    raise ValueError('Queued release already has a different build or webhook') from None
+            directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
+
+
+def queue_release(bid, build_number, webhook, state_dir=None):
+    path = receipt_path(state_dir, bid).with_suffix('.pending')
+    data = job_data(build_number, webhook)
+    try:
+        save_state(path, data)
+    except FileExistsError:
+        if json.loads(path.read_text()) != data:
+            raise ValueError('Queued release already has a different build or webhook') from None
     return path
 
 
 def cancel_pending(bid, state_dir=None):
-    receipt_path(state_dir, bid).with_suffix('.pending').unlink(missing_ok=True)
+    receipt = receipt_path(state_dir, bid)
+    if (receipt.parent / 'watch').exists():
+        # The discovery pass must not undo an explicit --no-discord later.
+        save_state(receipt.with_suffix('.skip'), {}, replace=True)
+    receipt.with_suffix('.pending').unlink(missing_ok=True)
+
+
+def get_page(call, path):
+    status, response = call('GET', path)
+    if status != 200:
+        raise ValueError(f'App Store Connect read failed (HTTP {status})')
+    return response
+
+
+def pages(call, path):
+    seen = set()
+    while path:
+        if path in seen:
+            raise ValueError('App Store Connect pagination loop')
+        seen.add(path)
+        page = get_page(call, path)
+        yield page
+        next_url = page.get('links', {}).get('next')
+        if not next_url:
+            return
+        parts = urlsplit(next_url)
+        if parts.scheme != 'https' or parts.netloc != 'api.appstoreconnect.apple.com':
+            raise ValueError('Unexpected App Store Connect pagination URL')
+        path = parts.path + ('?' + parts.query if parts.query else '')
 
 
 def load_release(build_number, call, *, queued_id=None, for_queue=False):
-    def get_page(path):
-        status, response = call('GET', path)
-        if status != 200:
-            raise ValueError(f'App Store Connect read failed (HTTP {status})')
-        return response
-
     def get(path):
-        return get_page(path)['data']
+        return get_page(call, path)['data']
 
     def all_items(path):
-        seen = set()
-        while path:
-            if path in seen:
-                raise ValueError('App Store Connect pagination loop')
-            seen.add(path)
-            page = get_page(path)
+        for page in pages(call, path):
             yield from page['data']
-            next_url = page.get('links', {}).get('next')
-            if next_url:
-                parts = urlsplit(next_url)
-                if parts.scheme != 'https' or parts.netloc != 'api.appstoreconnect.apple.com':
-                    raise ValueError('Unexpected App Store Connect pagination URL')
-                path = parts.path + ('?' + parts.query if parts.query else '')
-            else:
-                path = None
 
     builds = get('/v1/builds?' + urlencode({'filter[app]': APP,
                  'filter[version]': build_number, 'limit': 2}))
@@ -137,6 +201,11 @@ def load_release(build_number, call, *, queued_id=None, for_queue=False):
 
 
 def format_message(release):
+    if release.get('audience') == 'internal':
+        title = f"{release['version']} (build {release['build_number']})"
+        channel = 'iOS TestFlight · **Internal testers only**'
+        return (format_announcement(version=title, channel=channel, notes=release['notes'])
+                if release['notes'] else f'## Jcode Mobile {title}\n{channel}')
     return format_announcement(
         version=f"{release['version']} (build {release['build_number']})",
         channel='iOS TestFlight beta', notes=release['notes'],
@@ -150,6 +219,7 @@ def follow_public_beta(build_number, call, webhook=None, execute=False, state_di
     if not execute:
         print('Preview only. Delivery waits for verified external availability.')
         print(content)
+        discord_media.preview(discord_media.public_media(build_number))
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
@@ -160,43 +230,107 @@ def follow_public_beta(build_number, call, webhook=None, execute=False, state_di
 
 def announce(build_number, call, webhook=None, execute=False, state_dir=None, *, queued_id=None):
     release = load_release(build_number, call, queued_id=queued_id)
-    bid = release['build_id']
     content = format_message(release)
     if not execute:
         print(content)
+        discord_media.preview(discord_media.public_media(build_number))
         return
+    return deliver(release, content, webhook, state_dir, queued_id is not None)
+
+
+def deliver(release, content, webhook, state_dir, queued=False, *, media=None, visuals_only=False):
+    """One POST per Apple build. Public availability upgrades the same message."""
+    bid, build_number = release['build_id'], release['build_number']
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
     webhook_url(webhook)  # A bad URL is not an uncertain delivery.
     receipt = receipt_path(state_dir, bid)
+    if (receipt.parent / 'managed-host').exists():
+        raise ValueError('Discord delivery is managed on jcode-cloud')
+    if media is None:
+        media = discord_media.public_media(build_number) if release.get('public_link') else {}
+    # Serialize edits as well as posts. A late internal comparison must not race
+    # a queue worker promoting that very message to a public announcement.
     receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if queued_id is not None:
+    fd = os.open(receipt.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _deliver_locked(receipt, release, content, webhook, queued, media, visuals_only)
+    finally:
+        os.close(fd)
+
+
+def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_only):
+    bid, build_number = release['build_id'], release['build_number']
+    if opted_out(receipt, build_number):
+        raise ValueError('Discord explicitly disabled for this build')
+    check_destination(receipt.parent, webhook)
+    if queued:
         # Distribution may have been cancelled or redirected during Apple reads.
         pending = receipt.with_suffix('.pending')
         if not pending.exists() or json.loads(pending.read_text()) != job_data(build_number, webhook):
             raise ValueError('Queued announcement cancelled or webhook configuration changed')
-    record = {**release, 'state': 'posting_uncertain'}
+    record = {**release, 'webhook_sha256': webhook_hash(webhook), 'state': 'posting_uncertain'}
+    if media:
+        record.update(visuals_sha256=discord_media.fingerprint(media), visual_count=len(media['embeds']))
+    if visuals_only:
+        # Never create a receipt or fall through to POST from a refresh.
+        saved = json.loads(receipt.read_text())
+        if (not media or saved.get('state') != 'announced' or not saved.get('message_id')
+                or any(saved.get(k) != record.get(k) for k in (
+                    'build_id', 'build_number', 'version', 'audience', 'webhook_sha256'))
+                or saved.get('notes', '').split() != release['notes'].split()):
+            raise ValueError('Visuals do not match the confirmed announcement')
+        if saved.get('visuals_sha256') == record['visuals_sha256']:
+            return
+        message = read_discord_message(webhook, saved['message_id'])
+        if message.get('content') != format_message(saved):
+            raise ValueError('The original announcement changed. Inspect it before updating visuals.')
+        # A previous PATCH may have reached Discord but lost its reply. Reconcile
+        # that delivery without re-uploading the same files or rewriting copy.
+        message_id = saved['message_id']
+        if not discord_media.matches(message, media['embeds']):
+            if media.get('files') and any(not re.fullmatch(
+                    rf'mobile-{re.escape(build_number)}-[a-z0-9-]+-[a-f0-9]{{16}}\.png', f.get('filename', ''))
+                    for f in message.get('attachments', [])):
+                raise ValueError('Unexpected attachment on the internal announcement')
+            message_id = edit_discord_message(webhook, message_id, None, **media)
+        saved.update(visuals_sha256=record['visuals_sha256'], visual_count=record['visual_count'])
+        save_state(receipt, saved, replace=True)
+        print(f'Updated visuals for TestFlight build {build_number} on Discord message {message_id}')
+        return message_id
     try:
-        # Exclusive creation is a cross-process lock and a durable retry barrier.
-        fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        save_state(receipt, record)
     except FileExistsError:
         saved = json.loads(receipt.read_text())
-        if saved.get('state') == 'announced':
+        if saved.get('state') != 'announced':
+            raise ValueError('Previous post may have succeeded. Inspect Discord and receipt before retrying') from None
+        if saved.get('audience') != 'internal' or not release.get('public_link'):
             print(f"TestFlight build {build_number} already announced, skipping")
             return
-        raise ValueError('Previous post may have succeeded. Inspect Discord and receipt before retrying') from None
-    with os.fdopen(fd, 'w') as handle:
-        json.dump(record, handle, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-    # Do not automatically retry an ambiguous timeout, even across invocations.
-    message_id = post_to_discord(webhook, content)
+        if (saved['build_id'] != bid or saved['build_number'] != build_number
+                or saved['webhook_sha256'] != record['webhook_sha256']):
+            raise ValueError('Internal receipt does not match build or webhook')
+        # If an edit times out the original ID remains safe to edit again.
+        # A visual PATCH could have succeeded just before its receipt write
+        # failed. Never rely on that receipt to decide whether to clear files.
+        media = {'files': [], 'embeds': [], **media}
+        message_id = edit_discord_message(webhook, saved['message_id'], content, **media)
+        verb = 'Updated'
+    else:
+        # Do not automatically retry an ambiguous POST, even across invocations.
+        try:
+            message_id = post_to_discord(webhook, content, **media)
+        except HTTPError as error:
+            if error.code == 429:
+                # Discord explicitly rejected this request. Let the next timer
+                # tick try again instead of treating it like a lost response.
+                receipt.unlink()
+            raise
+        verb = 'Posted'
     record.update(state='announced', message_id=str(message_id))
-    with receipt.open('w') as handle:
-        json.dump(record, handle, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-    print(f'Posted TestFlight build {build_number} as Discord message {message_id}')
+    save_state(receipt, record, replace=True)
+    print(f'{verb} TestFlight build {build_number} as Discord message {message_id}')
     return message_id
 
 
@@ -204,14 +338,22 @@ def check_pending(path, call, webhook, execute):
     """Retry eligibility checks only, never an unacknowledged Discord POST."""
     receipt = receipt_path(path.parent, path.stem)
     try:
-        if receipt.exists():
-            if json.loads(receipt.read_text()).get('state') != 'announced':
-                raise ValueError('Inspect uncertain Discord delivery before retrying')
+        if receipt.with_suffix('.skip').exists():
+            if execute:
+                path.unlink(missing_ok=True)
             return
+        if receipt.exists():
+            saved = json.loads(receipt.read_text())
+            if saved.get('state') != 'announced':
+                raise ValueError('Inspect uncertain Discord delivery before retrying')
+            if saved.get('audience') != 'internal':
+                return
         data = json.loads(path.read_text())
         number = data['build_number']
-        if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', number):
-            raise ValueError('Invalid queued TestFlight build number')
+        if opted_out(receipt, number):
+            if execute:
+                path.unlink(missing_ok=True)
+            return
         if execute and (not webhook or data != job_data(number, webhook)):
             raise ValueError('Missing or changed Discord webhook for queued release')
         announce(number, call, webhook, execute=execute, state_dir=path.parent, queued_id=path.stem)
@@ -222,9 +364,11 @@ def check_pending(path, call, webhook, execute):
         if execute:
             path.unlink(missing_ok=True)
     finally:
-        # Once a receipt exists, even posting_uncertain, the timer is done.
+        # Internal receipts may still have a pending Public Beta promotion.
         if execute and receipt.exists():
-            path.unlink(missing_ok=True)
+            saved = json.loads(receipt.read_text())
+            if saved.get('state') != 'announced' or saved.get('audience') != 'internal':
+                path.unlink(missing_ok=True)
 
 
 def drain_pending(call, webhook, execute=False, state_dir=None):
@@ -266,6 +410,9 @@ def main():
     try:
         if args.pending:
             return drain_pending(call, load_webhook(), args.execute, args.state_dir)
+        if args.execute and delegate(args.state_dir, '--queue' if args.queue else '--build',
+                                     args.queue or args.build):
+            return 0
         if args.queue is not None:
             follow_public_beta(args.queue, call, load_webhook(), args.execute, args.state_dir)
         else:

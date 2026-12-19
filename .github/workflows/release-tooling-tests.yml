@@ -3,12 +3,18 @@ name: Mobile release tooling tests
 on:
   push:
     paths:
+      - 'changelog/discord-visuals/**'
+      - 'scripts/discord_*.py'
       - 'changelog/visuals/**'
       - 'docs/TESTFLIGHT.md'
       - 'scripts/release_visuals/**'
       - 'scripts/cloud-runtime-readiness*.py'
       - 'scripts/asc.py'
       - 'scripts/asc_public_beta.py'
+      - 'scripts/asc_upload.py'
+      - 'scripts/testflight_watch.py'
+      - 'scripts/install-release-announcer.sh'
+      - 'scripts/systemd/jcode-mobile-discord.*'
       - 'scripts/post_discord_release.py'
       - 'scripts/testflight_release.py'
       - 'scripts/test_*release.py'
@@ -16,12 +22,18 @@ on:
       - '.github/workflows/release-tooling-tests.yml'
   pull_request:
     paths:
+      - 'changelog/discord-visuals/**'
+      - 'scripts/discord_*.py'
       - 'changelog/visuals/**'
       - 'docs/TESTFLIGHT.md'
       - 'scripts/release_visuals/**'
       - 'scripts/cloud-runtime-readiness*.py'
       - 'scripts/asc.py'
       - 'scripts/asc_public_beta.py'
+      - 'scripts/asc_upload.py'
+      - 'scripts/testflight_watch.py'
+      - 'scripts/install-release-announcer.sh'
+      - 'scripts/systemd/jcode-mobile-discord.*'
       - 'scripts/post_discord_release.py'
       - 'scripts/testflight_release.py'
       - 'scripts/test_*release.py'
@@ -42,6 +54,9 @@ jobs:
           python-version: '3.12'
       - name: Validate public Mobile visual recipes without third-party packages
         run: python3 -S scripts/release_visuals/render.py --validate
+      - name: Check every internal Mobile announcement item has comparisons or an explanation
+        if: hashFiles('changelog/discord-visuals/**') != ''
+        run: python3 -S scripts/discord_visuals.py --validate
       - name: Install offline test dependencies
         run: python3 -m pip install cryptography Pillow
       - name: Test Mobile visual provenance and capture safeguards offline
@@ -50,5 +65,7 @@ jobs:
         run: python3 scripts/cloud-runtime-readiness-test.py
       - name: Test release formatting and delivery safety offline
         run: python3 -m unittest discover -s scripts -p 'test_*release.py' -v
+      - name: Check release installer syntax
+        run: bash -n scripts/install-release-announcer.sh
       - name: Test TestFlight notes and distribution integration offline
         run: python3 -m unittest discover -s scripts -p 'test_asc_public_beta.py' -v

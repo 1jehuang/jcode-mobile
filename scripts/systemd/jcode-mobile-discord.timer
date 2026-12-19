@@ -1,5 +1,5 @@
 [Unit]
-Description=Follow up on Jcode Mobile public beta reviews
+Description=Check Jcode Mobile TestFlight availability every five minutes
 
 [Timer]
 OnCalendar=*:0/5

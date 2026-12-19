@@ -9,6 +9,9 @@ import stat
 import sys
 import urllib.parse
 import urllib.request
+import uuid
+
+import discord_media
 
 MARKER = 'jcode-mobile-discord-announced'
 LIMIT = 2000
@@ -69,7 +72,7 @@ def _fit_notes(notes, budget):
     return excerpt.rstrip() + '…'
 
 
-def format_announcement(*, version, channel, notes, label, link):
+def format_announcement(*, version, channel, notes, label=None, link=None):
     """Fit one Mobile announcement, always preserving the heading and destination."""
     notes = re.sub(r'<!--.*?-->', '', notes, flags=re.DOTALL).strip().replace('\r\n', '\n')
     if not notes:
@@ -81,7 +84,7 @@ def format_announcement(*, version, channel, notes, label, link):
             lines = (line.strip() for line in notes.splitlines())
             notes = '\n'.join('- ' + re.sub(r'^(?:[-*+]\s+|•\s*)', '', line)
                               for line in lines if line)
-    suffix = f'\n\n[{label}](<{link}>)'
+    suffix = f'\n\n[{label}](<{link}>)' if link is not None else ''
     budget = LIMIT - len((prefix + suffix).encode('utf-16-le')) // 2
     if budget < 1:
         raise ValueError('Build metadata is too long for Discord')
@@ -122,15 +125,75 @@ def webhook_url(webhook):
                                    urllib.parse.urlencode(query + [('wait', 'true')]), ''))
 
 
-def post_to_discord(webhook, content):
-    request = urllib.request.Request(webhook_url(webhook), data=json.dumps({
-        'content': content, 'allowed_mentions': {'parse': []},
-    }).encode(), headers={'Content-Type': 'application/json', 'User-Agent': 'jcode-mobile-release-bot'})
+def _multipart(payload, files):
+    boundary = '----mobile-' + uuid.uuid4().hex
+    chunks = [f'--{boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
+              'Content-Type: application/json\r\n\r\n'.encode(), json.dumps(payload).encode()]
+    for index, (name, data) in enumerate(files):
+        if not re.fullmatch(r'[a-z0-9-]+\.png', name):
+            raise ValueError('Invalid comparison file name')
+        chunks.extend([f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="files[{index}]"; '
+                       f'filename="{name}"\r\nContent-Type: image/png\r\n\r\n'.encode(), data])
+    chunks.append(f'\r\n--{boundary}--\r\n'.encode())
+    return b''.join(chunks), f'multipart/form-data; boundary={boundary}'
+
+
+def _discord_request(url, method, content, *, embeds=None, files=None):
+    payload = {'allowed_mentions': {'parse': []}}
+    if content is not None:
+        payload['content'] = content
+    if embeds is not None:
+        payload['embeds'] = embeds
+    # Passing [] explicitly removes the old files during a public promotion.
+    # PATCH with files but without this list would append duplicates on retry.
+    if files is not None:
+        payload['attachments'] = [{'id': i, 'filename': name, 'description': embeds[i]['description']}
+                                  for i, (name, _) in enumerate(files)]
+    data, mime = _multipart(payload, files) if files else (json.dumps(payload).encode(), 'application/json')
+    request = urllib.request.Request(url, method=method, data=data,
+                                     headers={'Content-Type': mime, 'User-Agent': 'jcode-mobile-release-bot'})
     with urllib.request.urlopen(request, timeout=30) as response:
         message = json.load(response)
-    if not message.get('id'):
+    if not isinstance(message, dict) or not message.get('id'):
         raise ValueError('Discord did not acknowledge the announcement. Inspect channel before retrying')
+    if embeds is not None and not discord_media.matches(message, embeds):
+        raise ValueError('Discord did not acknowledge the reviewed comparisons')
+    if files == [] and message.get('attachments'):
+        raise ValueError('Discord did not remove the internal files')
     return message['id']
+
+
+def post_to_discord(webhook, content, **media):
+    return _discord_request(webhook_url(webhook), 'POST', content, **media)
+
+
+def _message_url(webhook, message_id):
+    message_id = str(message_id)
+    if not re.fullmatch(r'[0-9]+', message_id):
+        raise ValueError('Expected a numeric Discord message ID')
+    parts = urllib.parse.urlsplit(webhook_url(webhook))
+    query = [(key, value) for key, value in urllib.parse.parse_qsl(parts.query) if key == 'thread_id']
+    url = parts._replace(path=f'{parts.path}/messages/{message_id}', query=urllib.parse.urlencode(query))
+    return url.geturl()
+
+
+def read_discord_message(webhook, message_id):
+    request = urllib.request.Request(_message_url(webhook, message_id),
+                                     headers={'User-Agent': 'jcode-mobile-release-bot'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        message = json.load(response)
+    if (not isinstance(message, dict) or message.get('id') != str(message_id)
+            or message.get('webhook_id') != urllib.parse.urlsplit(webhook).path.split('/')[3]):
+        raise ValueError('Discord returned a different message')
+    return message
+
+
+def edit_discord_message(webhook, message_id, content, **media):
+    """Update the original announcement and verify Discord acknowledged that message."""
+    message_id = str(message_id)
+    if _discord_request(_message_url(webhook, message_id), 'PATCH', content, **media) != message_id:
+        raise ValueError('Discord acknowledged a different message. Inspect channel before retrying')
+    return message_id
 
 
 def announce(repository, tag, token, webhook=None, execute=False):
@@ -146,8 +209,12 @@ def announce(repository, tag, token, webhook=None, execute=False):
     if pending in body:
         raise ValueError('Uncertain Discord delivery. Inspect the release and channel before retrying')
     content = format_message(release)
+    # A marketing version is not a TestFlight build number. Never guess which
+    # comparison to show for a GitHub release without an exact build tag.
+    media = discord_media.public_media(tag[6:]) if re.fullmatch(r'build-[0-9]+', tag) else {}
     if not execute:
         print(content)
+        discord_media.preview(media)
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
@@ -155,7 +222,7 @@ def announce(repository, tag, token, webhook=None, execute=False):
     # The workflow serializes runs by tag. Persist intent before the only POST:
     # a lost reply or failed final PATCH must not allow a second announcement.
     github_request(repository, str(release['id']), token, {'body': body.rstrip() + f'\n\n{pending}\n'})
-    message_id = post_to_discord(webhook, content)
+    message_id = post_to_discord(webhook, content, **media)
     print(f'Posted Jcode Mobile {tag} as Discord message {message_id}')
     try:
         # Preserve edits made while posting. Include message ID for manual recovery.
