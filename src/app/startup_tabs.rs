@@ -36,6 +36,8 @@ impl MobileApp {
             connection: None,
             preview_composer,
             scroll: ScrollHandle::new(),
+            todos_expanded: false,
+            todo_scroll: ScrollHandle::new(),
             draft: InputDraft::default(),
             follow: true,
             preview_activity_orb: cx.new(|_| inline_orb()),

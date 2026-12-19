@@ -320,6 +320,99 @@ mod tests {
     }
 
     #[gpui::test]
+    fn sideways_drag_over_tall_board_moves_only_the_panel(cx: &mut TestAppContext) {
+        use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase, VisualTestContext, point};
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.new_tab(cx);
+            app.focus_tab(0, cx);
+            app.session.todo_state = projected_plan(5005).todo_snapshot();
+            app.todos_expanded = true;
+            cx.notify();
+        });
+        draw(cx);
+        let card = cx.debug_bounds("pinned-todos").unwrap();
+        let heading = cx.debug_bounds("pinned-todo-progress").unwrap();
+        let wheel = |cx: &mut VisualTestContext, phase, x, y| {
+            cx.simulate_event(ScrollWheelEvent {
+                position: card.center(),
+                delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                modifiers: Default::default(),
+                touch_phase: phase,
+            });
+            draw(cx);
+        };
+        wheel(cx, TouchPhase::Started, 0., 0.);
+        for (dx, dy) in [(-35., 0.), (17., -2.), (12., 1.)] {
+            wheel(cx, TouchPhase::Moved, dx, dy);
+            let moved = cx.debug_bounds("pinned-todos").unwrap();
+            let progress = cx.debug_bounds("pinned-todo-progress").unwrap();
+            assert!(moved.left() < card.left());
+            assert_eq!(moved.size, card.size);
+            assert_eq!(progress.origin - moved.origin, heading.origin - card.origin);
+        }
+        wheel(cx, TouchPhase::Cancelled, 0., 0.);
+        wheel(cx, TouchPhase::Started, 0., 0.);
+        wheel(cx, TouchPhase::Moved, 0., -26.);
+        assert!(cx.debug_bounds("pinned-todo-progress").unwrap().top() < heading.top());
+        wheel(cx, TouchPhase::Ended, 0., 0.);
+
+        // Leave a scrolled card, then reveal and land on it again. The other
+        // tab has no card so all progress bounds belong to the tall board.
+        let scrolled = cx.debug_bounds("pinned-todo-progress").unwrap();
+        wheel(cx, TouchPhase::Started, 0., 0.);
+        wheel(cx, TouchPhase::Moved, -140., 0.);
+        wheel(cx, TouchPhase::Ended, 0., 0.);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.active_tab, 1);
+            assert!(!app.todos_expanded);
+            assert_eq!(app.todo_scroll.offset().y, px(0.));
+        });
+        wheel(cx, TouchPhase::Started, 0., 0.);
+        wheel(cx, TouchPhase::Moved, 140., 0.);
+        let preview = cx.debug_bounds("preview-pinned-todos").unwrap();
+        let progress = cx.debug_bounds("pinned-todo-progress").unwrap();
+        assert_eq!(preview.size, card.size);
+        assert_eq!(progress.origin - preview.origin, scrolled.origin - card.origin);
+        wheel(cx, TouchPhase::Ended, 0., 0.);
+        assert_eq!(cx.debug_bounds("pinned-todos"), Some(card));
+        assert_eq!(cx.debug_bounds("pinned-todo-progress"), Some(scrolled));
+    }
+
+    #[gpui::test]
+    fn expanded_board_and_compact_neighbor_keep_their_own_height(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.seed_todo_demo(false);
+            cx.notify();
+        });
+        draw(cx);
+        let compact = cx.debug_bounds("pinned-todos").unwrap();
+        view.update(cx, |app, cx| {
+            app.new_tab(cx);
+            app.seed_todo_demo(true);
+            app.swipe.touch_phase(gpui::TouchPhase::Started);
+            assert!(app.swipe.feed(80., 0., std::time::Instant::now()));
+            cx.notify();
+        });
+        draw(cx);
+        let expanded = cx.debug_bounds("pinned-todos").unwrap();
+        assert!(expanded.size.height > compact.size.height);
+        assert_eq!(cx.debug_bounds("preview-pinned-todos").unwrap().size, compact.size);
+        view.update(cx, |app, cx| {
+            app.swipe = Default::default();
+            app.focus_tab(0, cx);
+            app.swipe.touch_phase(gpui::TouchPhase::Started);
+            assert!(app.swipe.feed(-80., 0., std::time::Instant::now()));
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(cx.debug_bounds("pinned-todos").unwrap().size, compact.size);
+        assert_eq!(cx.debug_bounds("preview-pinned-todos").unwrap().size, expanded.size);
+    }
+
+    #[gpui::test]
     fn pinned_todo_keeps_intent_and_progress_when_tapped(cx: &mut TestAppContext) {
         let _settings = crate::system::settings_fixture(1.6, true, true);
         let (view, cx) = mount(cx);

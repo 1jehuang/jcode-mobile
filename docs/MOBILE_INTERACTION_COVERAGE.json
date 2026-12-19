@@ -911,13 +911,29 @@
       "controls": {
         "debug_selector:dynamic:id": 1,
         "id:dynamic:id": 1,
-        "id:dynamic:if": 1
+        "id:tuple:literal:todo-list": 1
       },
       "coverage_scope": "partial",
-      "coverage": [{ "kind": "hit_tested", "tests": [
-        "src/app/todo_completion.rs::tests::completed_report_follows_reply_toggles_details_and_reopens",
-        "src/app/todo_completion.rs::tests::pinned_todo_keeps_intent_and_progress_when_tapped"
-      ], "note": "Tap a narrow large-text board to expand and collapse with visible intent, progress and blocker. Toggle the inline completion, reopen work and clear it. The preview is inert." }]
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": ["src/app/todo_completion.rs::tests::sideways_drag_over_tall_board_moves_only_the_panel"],
+          "note": "Wheel input over a tall board checks horizontal reversal, cancel, vertical scrolling and a round trip through the scrolled preview. These are simulated gestures, not device pixels."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": ["src/app/todo_completion.rs::tests::expanded_board_and_compact_neighbor_keep_their_own_height"],
+          "note": "The compact and expanded boards keep their own bounds when each becomes the neighbor."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/todo_completion.rs::tests::completed_report_follows_reply_toggles_details_and_reopens",
+            "src/app/todo_completion.rs::tests::pinned_todo_keeps_intent_and_progress_when_tapped"
+          ],
+          "note": "Tap a narrow large-text board to expand and collapse with visible intent, progress and blocker. Toggle the inline completion, reopen work and clear it. The preview is inert."
+        }
+      ]
     },
     {
       "owner": "src/app/todo_completion.rs::summary",
@@ -3654,6 +3670,39 @@
       ]
     },
     {
+      "owner": "src/app.rs::impl:MobileApp::jump_overlay",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/jump_status_tests.rs::jump_status_idle_centered_and_tap_repins",
+            "src/app/jump_status_tests.rs::working_pill_has_a_compact_face_and_full_tap_area"
+          ],
+          "note": "The face sits 4pt above the transcript bottom. Its 44pt target stays clear of the composer and repins the transcript when tapped above the face."
+        }
+      ]
+    },
+    {
+      "owner": "src/session_scene/glass.rs::impl:Glass::jump_face",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": ["src/session_scene/glass.rs::glass_blurs_only_covered_transcript_slices"],
+          "note": "A synthetic scene checks the transcript blur under the jump face and sharp glyphs beside and above it. Physical display quality and GPU timing are not tested."
+        }
+      ]
+    },
+    {
       "owner": "src/app.rs::impl:MobileApp::jump_pill",
       "renderer": true,
       "handler": false,
@@ -3661,6 +3710,15 @@
       "controls": {"debug_selector:literal:jump-face": 1},
       "coverage_scope": "partial",
       "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/jump_status_tests.rs::latest_age_refreshes_only_at_label_changes_and_never_replaces_activity",
+            "src/app/jump_status_tests.rs::visible_latest_age_wakes_once_and_jump_cancels_the_next_wakeup",
+            "src/app/synced_history_tests.rs::synced_latest_age_tracks_deferred_replies_while_reading_back"
+          ],
+          "note": "Fixtures check idle age boundaries, live status precedence, deferred reply timestamps and timer cancellation after jumping."
+        },
         {
           "kind": "hit_tested",
           "note": "The focused jump control restores follow even from the transparent edge outside its 26pt face. A parked preview preserves its own scroll position and does not receive the tap.",
@@ -4072,6 +4130,6 @@
   "snapshot": {
     "control_site_count": 322,
     "event_site_count": 190,
-    "owner_count": 161
+    "owner_count": 163
   }
 }

@@ -213,6 +213,7 @@ pub struct MobileApp {
     tab_strip_anchor: Option<crate::tabs::Anchor>,
     transcript_scroll: ScrollHandle,
     todos_expanded: bool,
+    todo_scroll: ScrollHandle,
     expanded_completion: Option<u64>,
     scroll_perf_started: Option<std::time::Instant>,
     expanded_notices: std::collections::HashSet<String>,
@@ -488,6 +489,7 @@ impl MobileApp {
             tab_strip_anchor: None,
             transcript_scroll: ScrollHandle::new(),
             todos_expanded: false,
+            todo_scroll: ScrollHandle::new(),
             expanded_completion: None,
             scroll_perf_started: None,
             expanded_notices: Default::default(),
@@ -1202,6 +1204,8 @@ impl MobileApp {
             connection: self.connection.take(),
             session: std::mem::take(&mut self.session),
             scroll: std::mem::replace(&mut self.transcript_scroll, ScrollHandle::new()),
+            todos_expanded: std::mem::take(&mut self.todos_expanded),
+            todo_scroll: std::mem::replace(&mut self.todo_scroll, ScrollHandle::new()),
             expanded_notices: std::mem::take(&mut self.expanded_notices),
             follow: self.follow,
             draft,
@@ -1241,6 +1245,8 @@ impl MobileApp {
         self.connection = p.connection;
         self.session = p.session;
         self.transcript_scroll = p.scroll;
+        self.todos_expanded = p.todos_expanded;
+        self.todo_scroll = p.todo_scroll;
         self.expanded_notices = p.expanded_notices;
         self.follow = p.follow;
         self.auto_send = p.auto_send;
@@ -1817,6 +1823,8 @@ struct ParkedTab {
     connection: Option<Connection>,
     session: SessionState,
     scroll: ScrollHandle,
+    todos_expanded: bool,
+    todo_scroll: ScrollHandle,
     draft: InputDraft,
     /// Separate, unfocused viewer so a swipe never mounts the active editor twice.
     preview_composer: Entity<TextInput>,
@@ -2615,7 +2623,7 @@ impl MobileApp {
                         } else {
                             -width + offset
                         }))
-                        .w(px(width))
+                        .w_full()
                         .overflow_hidden()
                         .bg(t.background)
                         .child(preview),
@@ -2687,7 +2695,7 @@ impl MobileApp {
         let earlier = self.earlier_history_control(t, cx);
         let has_earlier = earlier.is_some();
         let entries = &self.session.transcript;
-        let mut todos = self.todos_for(self.active_tab, &self.session, false, t, window, cx);
+        let mut todos = self.todos_for(None, t, window, cx);
         let mut prompt_n = self.prompt_base(self.active_tab);
         let mut rows = transcript_layout::Rows::default();
         if let Some(control) = earlier {
@@ -3019,9 +3027,7 @@ impl MobileApp {
     /// clearance and the placement of a finished report below its reply.
     fn todos_for(
         &self,
-        tab: u64,
-        session: &SessionState,
-        preview: bool,
+        parked: Option<&ParkedTab>,
         t: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -3029,6 +3035,8 @@ impl MobileApp {
         use jcode_gpui_components::pinned_todo::{PinnedTodo, Task};
         use jcode_mobile_core::{jcode_sdk::todo::canonical_todo_status, todos};
 
+        let preview = parked.is_some();
+        let (tab, session) = parked.map_or((self.active_tab, &self.session), |p| (p.id, &p.session));
         let snapshot = todos::snapshot(session);
         if snapshot.todos.is_empty() {
             return Default::default();
@@ -3039,7 +3047,11 @@ impl MobileApp {
             .and_then(|_| self.computer_session(tab)?.todo_progress());
         let completion = todo_completion::finished(&snapshot, progress);
         let finished = completion.is_some();
-        let expanded = if finished { self.expanded_completion == Some(tab) } else { self.todos_expanded };
+        let expanded = if finished {
+            self.expanded_completion == Some(tab)
+        } else {
+            parked.map_or(self.todos_expanded, |p| p.todos_expanded)
+        };
         let height = self.device.map_or(f32::from(window.viewport_size().height), |(_, h)| h);
         let top = if self.device.is_some() { self.safe.top } else { f32::from(window.window_insets().safe_area.top) };
         let available = height - self.inset_anim.unwrap_or_default() - top;
@@ -3105,7 +3117,13 @@ impl MobileApp {
                     .child(view.render_inline(progress)).into_any_element(),
             );
         }
-        let body = view.render_with_progress(&(), progress).when(expanded, |d| {
+        let margin = px(14.);
+        let padding = px(12.);
+        // A percentage inside the scroll view can reflow the heading and
+        // status when a neighbor mounts. Measure against the full chat column
+        // even when only a slice is visible. Inline reports use their row.
+        let width = (px(self.content_width()) - (margin + padding) * 2.).max(px(1.));
+        let body = view.render_with_progress(&(), progress).when(!finished, |d| d.w(width)).when(expanded, |d| {
             d.children(snapshot.goals.iter().filter_map(|goal| {
                 let note = goal.feedback_loop.as_deref()?.trim();
                 let lane = goal.group.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -3113,17 +3131,27 @@ impl MobileApp {
                 (!note.is_empty()).then(|| label(format!("{prefix}↻ {note}"), t.text_secondary, 11.))
             }))
         });
+        // A preview must show the same part of a tall board without mutating
+        // its scroll geometry or taking over a horizontal panel gesture.
+        let scroll = if let Some(p) = parked {
+            let preview = ScrollHandle::new();
+            preview.set_offset(p.todo_scroll.offset());
+            preview
+        } else {
+            self.todo_scroll.clone()
+        };
         let card = card
-            .when(!finished || session.transcript.is_empty(), |d| d.mx(px(14.)))
+            .when(!finished || session.transcript.is_empty(), |d| d.mx(margin))
             .my(px(6.))
-            .px(px(12.))
+            .px(padding)
             .py(px(9.))
             .rounded(px(12.))
             .ink_border(12., t.text_muted)
             .child(div()
-                .id(if preview { "preview-todo-list" } else { "todo-list" })
+                .id(("todo-list", tab))
+                .w_full().min_w_0()
                 .max_h(px((available * 0.55).clamp(44., 420.)))
-                .overflow_y_scroll()
+                .overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&scroll)
                 .child(body))
             .into_any_element();
         if finished {
