@@ -39,20 +39,25 @@ pub(super) struct History {
     uploaded_at_ms: Option<i64>,
 }
 
+fn prompt_ids(entries: &[jcode_mobile_core::TranscriptEntry]) -> impl Iterator<Item = u64> {
+    entries.iter()
+        .filter(|entry| crate::transcript_notice::is_prompt(entry))
+        .map(|entry| entry.id)
+}
+
 impl History {
+    fn remember_prompts(&mut self, start: u64, ids: impl IntoIterator<Item = u64>) {
+        self.prompts.truncate(self.prompts.partition_point(|&id| id < start));
+        self.prompts.extend(ids);
+    }
+
     fn install(&mut self, snapshot: SyncedSnapshot, state: &mut SessionState) {
         self.pages = snapshot.install(state);
         // Replace the window's entire suffix, including rewritten roles. A
         // complete snapshot (no cursor) is authoritative from the beginning.
-        let start = self.pages.first_seq().unwrap_or(0);
-        self.prompts.truncate(self.prompts.partition_point(|&id| id < start));
-        if let Some(prior) = &self.pages.prior_prompt {
-            self.prompts.truncate(self.prompts.partition_point(|&id| id < prior.seq));
-            self.prompts.push(prior.seq);
-        }
-        self.prompts.extend(state.transcript.iter()
-            .filter(|entry| crate::transcript_notice::is_prompt(entry))
-            .map(|entry| entry.id));
+        let prior = self.pages.prior_prompt.as_ref().map(|p| p.seq);
+        let start = prior.or_else(|| self.pages.first_seq()).unwrap_or(0);
+        self.remember_prompts(start, prior.into_iter().chain(prompt_ids(&state.transcript)));
     }
 
     fn prompt_base(&self) -> usize {
@@ -478,11 +483,18 @@ impl MobileApp {
                     .iter()
                     .position(|m| m.seq == seq && m.role == "user")
             });
-            let skipped = found.unwrap_or(0);
-            messages.drain(..skipped);
-            let mut snapshot = pages.prepend(messages, page.older || skipped != 0);
+            // A jump can cut a fetched page in half. Keep the discarded
+            // prefix's real turn IDs, not its text, images or synthetic notices.
+            let prefix = found.filter(|&index| index > 0).map(|index| {
+                let start = if page.older { messages[0].seq } else { 0 };
+                let entries = jcode_mobile_core::session::synced_transcript_entries(
+                    messages.drain(..index).collect(),
+                );
+                (start, prompt_ids(&entries).collect::<Vec<_>>())
+            });
+            let mut snapshot = pages.prepend(messages, page.older || prefix.is_some());
             snapshot.pages.prior_prompt = page.prior_prompt;
-            Ok::<_, String>((snapshot, found.is_some()))
+            Ok::<_, String>((snapshot, found.is_some(), prefix))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -500,7 +512,7 @@ impl MobileApp {
                     return;
                 }
                 match result {
-                    Ok((older, found)) => {
+                    Ok((older, found, prefix)) => {
                         if this.follow {
                             // The newly measured maximum includes the prefix.
                             // Do not animate it as an incoming assistant chunk.
@@ -517,6 +529,9 @@ impl MobileApp {
                                 .set_offset(gpui::point(px(0.), px(-inset)));
                         } else if let Some(prior) = this.transcript_scroll.bounds_for_item(0) {
                             this.stream_motion.prepend(prior.size.height);
+                        }
+                        if let Some((start, ids)) = prefix {
+                            h.remember_prompts(start, ids);
                         }
                         h.install(older, &mut this.session);
                         h.reading_earlier = !this.follow;

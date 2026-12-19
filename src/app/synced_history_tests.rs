@@ -152,6 +152,9 @@ fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppCont
     let mut intermediate = page(20, 25);
     intermediate["prior_prompt"] = json!({"seq": 12, "text": "What changed?"});
     let mut previous = page(0, 20);
+    previous["messages"][0] = json!({"seq":0,"role":"user","text":"Run the tests."});
+    previous["messages"][3] = json!({"seq":3,"role":"user","text":"<system-reminder>hidden"});
+    previous["messages"][7] = json!({"seq":7,"role":"user","text":"Fix the failure."});
     previous["messages"][12] = json!({"seq":12,"role":"user","text":"What changed? Show details."});
     let (base, seen, server) = requests(vec![
         (format!("{TAIL}&before_seq=25"), intermediate),
@@ -194,7 +197,9 @@ fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppCont
     });
     tap(cx, "jump");
     draw(cx);
-    assert!(cx.debug_bounds("pinned-prompt-12-1").is_some());
+    // Jumping past other prompts in the same fetched page must still count
+    // them, without counting the hidden reminder or changing the scroll anchor.
+    assert!(cx.debug_bounds("pinned-prompt-12-3").is_some());
     server.join().unwrap();
     assert_eq!(seen.load(Ordering::SeqCst), 2);
 }
