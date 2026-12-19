@@ -289,6 +289,9 @@ fn attaching_indicator_cancel_preserves_draft_and_fences_old_callbacks(cx: &mut 
         app.composer.update(cx, |input, cx| input.set_text("keep this", cx));
         let pick = app.begin_pick(Source::Library).unwrap();
         app.on_media(pick.request, Event::Attachment(video()), cx);
+        app.offline = false;
+        assert!(!app.scene_allows_voice(), "must not send a partial media batch");
+        app.offline = true;
         pick.request
     });
     tap(cx, "attaching-photo-indicator");
@@ -311,6 +314,9 @@ fn attaching_indicator_cancel_preserves_draft_and_fences_old_callbacks(cx: &mut 
         app.on_media(new, Event::Done, cx);
         assert_eq!(app.attach.pending, [video(), photo()]);
         assert!(!app.attaching_media());
+        app.offline = false;
+        assert!(app.scene_allows_voice());
+        app.offline = true;
     });
 }
 

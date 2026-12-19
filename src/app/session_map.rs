@@ -47,6 +47,7 @@ struct Pinch {
     start_scale: f32,
     midpoint: Point<Pixels>,
     before: Option<(f32, f32)>,
+    before_hover: Option<u64>,
 }
 
 /// Two-finger movement since the last paint. GPUI reports the contacts one
@@ -123,6 +124,10 @@ pub(super) struct State {
     rows: std::collections::HashMap<u64, usize>,
     /// The navigation cursor previews a card without waking a parked tab.
     cursor: Option<u64>,
+    /// Hover changes the ring and the landing target, never the camera anchor
+    /// or the active chat. Hit-test the actual projected cards, not row order.
+    hover: Option<u64>,
+    cards: Vec<(u64, Bounds<Pixels>)>,
     pan: Pan,
     settle: Option<Settle>,
     histories: Option<gpui::Task<()>>,
@@ -203,6 +208,15 @@ impl Transform {
         (self.destination.0 + (x - self.origin.0) * self.scale,
          self.destination.1 + (y - self.origin.1) * self.scale)
     }
+
+    /// Settle the ringed card (including a shorter stacked window) into the
+    /// chat frame during the last part of the spread, before changing tabs.
+    fn land(&mut self, (_, x, y, h): (u64, f32, f32, f32), full: f32, remaining: f32) {
+        let (left, top) = self.at(x, y);
+        self.origin = (x, y);
+        self.destination = (left * remaining, top * remaining);
+        self.scale = lerp(full / h, self.scale, remaining);
+    }
 }
 
 #[derive(Default)]
@@ -218,6 +232,7 @@ struct Pan {
 
 struct Drag {
     before: Option<(f32, f32)>,
+    before_hover: Option<u64>,
     last: Point<Pixels>,
 }
 
@@ -230,7 +245,7 @@ impl Pan {
         true
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent, input: Option<&PanInput>) -> bool {
+    fn scroll(&mut self, event: &ScrollWheelEvent, input: Option<&PanInput>, hover: &mut Option<u64>) -> bool {
         let contact = input.and_then(PanInput::free_pan);
         let phase = match contact {
             Some((TouchPhase::Ended, _)) => TouchPhase::Ended,
@@ -238,7 +253,7 @@ impl Pan {
         };
         match phase {
             TouchPhase::Started => {
-                self.drag = Some(Drag { before: self.center, last: event.position });
+                self.drag = Some(Drag { before: self.center, before_hover: *hover, last: event.position });
             }
             TouchPhase::Cancelled => {
                 let Some(drag) = self.drag.take() else { return false };
@@ -246,6 +261,7 @@ impl Pan {
                 // Zoom from the spot we reached, not where the drag began.
                 if matches!(contact, Some((TouchPhase::Started, _))) { return false; }
                 self.center = drag.before;
+                *hover = drag.before_hover;
                 self.delta = Point::default();
                 return true;
             }
@@ -430,8 +446,15 @@ impl State {
     fn begin(&mut self) {
         if !self.visible() {
             self.cursor = None;
+            self.hover = None;
+            self.cards.clear();
             self.pan = Pan::default();
         }
+    }
+
+    fn card_at(&self, at: Point<Pixels>) -> Option<u64> {
+        if at.y < px(TOOLBAR) { return None; }
+        self.cards.iter().find(|(_, bounds)| bounds.contains(&at)).map(|(id, _)| *id)
     }
 
     /// Returns true when the gesture crosses the chat/map boundary. Do not
@@ -444,8 +467,13 @@ impl State {
                 self.pan.drag = None;
                 self.pan.mouse = None;
                 self.settle = None;
+                let before_hover = self.hover;
+                if self.open() {
+                    self.hover = self.card_at(ev.position).or(before_hover);
+                }
                 self.pinch = Some(Pinch {
                     spread: 1., start_scale: self.window_scale(), midpoint: ev.position, before: self.pan.center,
+                    before_hover,
                 });
                 false
             }
@@ -468,6 +496,7 @@ impl State {
                 if ev.phase == TouchPhase::Cancelled {
                     self.pan.zoom = None;
                     self.pan.center = pinch.before;
+                    self.hover = pinch.before_hover;
                 }
                 let target = if ev.phase == TouchPhase::Cancelled || (pinch.spread - 1.).abs() < 0.001 {
                     self.target
@@ -612,8 +641,15 @@ impl MobileApp {
         // (below the safe area, to the right of a docked tablet sidebar).
         let mut local = ev.clone();
         local.position -= self.feel.g.screen.origin;
-        if self.map.pinch(&local) {
+        let crossed = self.map.pinch(&local);
+        if crossed && (self.map.progress >= MAP_START || !was_open) {
             haptics::play(Haptic::Selection);
+        }
+        if ev.phase == TouchPhase::Ended && was_open && !self.map.open()
+            && let Some(id) = self.map.hover.or(self.map.cursor)
+            && self.tab_session(id).is_some()
+        {
+            self.focus_tab(id, cx);
         }
         if ev.phase == TouchPhase::Ended && self.map.open()
             && let Some(input) = cx.try_global::<PanInput>() {
@@ -651,6 +687,7 @@ impl MobileApp {
     fn preview_map_session(&mut self, id: u64, cx: &mut Context<Self>) {
         if !self.map.interactive() { return; }
         self.map.cursor = Some(id);
+        self.map.hover = None;
         self.map.pan = Pan::default();
         cx.notify();
     }
@@ -694,7 +731,6 @@ impl MobileApp {
         let l = self.map_layout(screen);
         let Some(active) = l.index(self.active_tab) else { return body };
         let index = self.map.cursor.and_then(|id| l.index(id)).unwrap_or(active);
-        let cursor = l.panels[index].0;
         let anchor = if self.map.open() { index } else { active };
         let fit = View::fit(l.size, screen);
         let p = self.map.camera_progress(l.panels[anchor].3 * fit.scale / (screen.1 + TOOLBAR));
@@ -706,7 +742,31 @@ impl MobileApp {
             Some(s) if !self.map.open() => smooth((self.map.progress / s.from).min(1.)),
             _ => chrome,
         };
-        self.map.pan.apply(&mut motion, screen, l.size, amount);
+        let panning = self.map.pan.delta != Point::default();
+        let landing = self.map.open() && self.map.pinch.is_some() && chrome < 1.;
+        self.map.pan.apply(&mut motion, screen, l.size, if landing { 1. } else { amount });
+        // Freeze the choice while landing. The camera is now moving the
+        // selected panel to the chat frame, not following the fingers.
+        if landing {
+            let target = self.map.hover.and_then(|id| l.index(id)).unwrap_or(index);
+            motion.land(l.panels[target], map_height, chrome);
+        }
+        self.map.cards.clear();
+        // Use the same projected rectangles for hover, drawing and activation.
+        for &(id, x, y, height) in &l.panels {
+            let (left, top) = motion.at(x, y);
+            let h = height * motion.scale;
+            let w = h * screen.0 / (screen.1 + TOOLBAR);
+            if left + w <= 0. || left >= screen.0 || top + h <= 0. || top >= map_height { continue; }
+            self.map.cards.push((id, Bounds::new(point(px(left), px(top)), size(px(w), px(h)))));
+        }
+        if panning && !landing {
+            self.map.hover = self.map.card_at(point(px(screen.0 / 2.), px(TOOLBAR + screen.1 / 2.)));
+        } else if !landing && let Some(pinch) = &self.map.pinch {
+            self.map.hover = self.map.card_at(pinch.midpoint).or(self.map.hover);
+        }
+        let preview = self.map.hover.and_then(|id| l.index(id)).unwrap_or(index);
+        let cursor = l.panels[preview].0;
         let mut focused_body = Some(body);
         let mut windows = div().relative().size_full().overflow_hidden().bg(t.background);
         let mut layer = div()
@@ -722,7 +782,7 @@ impl MobileApp {
                 cx.stop_propagation();
             }))
             .on_scroll_wheel(cx.listener(|this, event, _, cx| {
-                if this.map.interactive() && this.map.pan.scroll(event, cx.try_global::<PanInput>()) {
+                if this.map.interactive() && this.map.pan.scroll(event, cx.try_global::<PanInput>(), &mut this.map.hover) {
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -737,11 +797,21 @@ impl MobileApp {
                 cx.stop_propagation();
             }))
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                if !e.dragging() && this.map.interactive() {
+                    let at = e.position - this.feel.g.screen.origin;
+                    if at.y >= px(TOOLBAR) {
+                        let hovered = this.map.card_at(at);
+                        if this.map.hover != hovered {
+                            this.map.hover = hovered;
+                            cx.notify();
+                        }
+                    }
+                }
                 let pan = &mut this.map.pan;
                 let Some(start) = pan.mouse else { return };
                 if !e.dragging() { pan.finish_mouse(); return; }
                 if pan.drag.is_none() && (e.position - start).magnitude() <= 5. { return; }
-                let drag = pan.drag.get_or_insert(Drag { before: pan.center, last: start });
+                let drag = pan.drag.get_or_insert(Drag { before: pan.center, before_hover: this.map.hover, last: start });
                 let delta = e.position - std::mem::replace(&mut drag.last, e.position);
                 if pan.shift(delta) { cx.notify(); }
                 cx.stop_propagation();
@@ -774,11 +844,8 @@ impl MobileApp {
             };
             layer = layer.child(heading.opacity(chrome));
         }
-        for &(id, x, y, height) in &l.panels {
-            let (left, top) = motion.at(x, y);
-            let h = height * motion.scale;
-            let w = h * screen.0 / (screen.1 + TOOLBAR);
-            if left + w <= 0. || left >= screen.0 || top + h <= 0. || top >= map_height { continue; }
+        for i in 0..self.map.cards.len() {
+            let (id, bounds) = self.map.cards[i];
             let focused = id == self.active_tab;
             let content = if focused {
                 focused_body.take().expect("the active tab has one window")
@@ -789,7 +856,6 @@ impl MobileApp {
                     .child(div().flex_1().min_h_0().overflow_hidden().child(preview))
                     .into_any_element()
             };
-            let bounds = Bounds::new(point(px(left), px(top)), size(px(w), px(h)));
             windows = windows.child(crate::session_scene::panel(content, bounds, t.background)
                 .id(("map-window", id)).debug_selector(move || format!("map-window-{id}")));
 
@@ -810,15 +876,22 @@ impl MobileApp {
                 _ => "Connecting",
             };
             let selected = id == cursor;
-            let stroke = if selected { t.accent } else { t.text_muted.opacity(0.55) };
+            let radius = (5. * p).min(f32::from(bounds.size.width) / 5.);
+            let ring = gpui::rgb(if t.background.l < 0.5 { 0x80caff } else { 0x12628b }).into();
+            let stroke = if selected { ring } else { t.text_muted.opacity(0.55) };
             layer = layer.child(div()
                 .id(("map-card", id))
                 .debug_selector(move || format!("map-card-{id}"))
                 .a11y_button(format!("Open {title}, {location}, {state}"))
                 .aria_selected(focused)
-                .absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h))
+                .absolute().left(bounds.origin.x).top(bounds.origin.y).w(bounds.size.width).h(bounds.size.height)
                 .opacity(chrome)
-                .child(map_frame((5. * p).min(w / 5.), stroke, selected))
+                .child(map_frame(radius, stroke, selected))
+                .when(selected, |card| {
+                    card.child(div().debug_selector(move || format!("map-ring-{id}"))
+                        .absolute().inset(px(-3.))
+                        .child(map_frame(radius + 3., ring, true)))
+                })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.open_map_session(id, cx))));
         }
@@ -841,7 +914,7 @@ impl MobileApp {
                 .child(label("+", t.text_muted, 20.))
                 .on_click(cx.listener(move |this, _, _, cx| this.add_on_strip(row, cx))));
         }
-        windows.child(layer.child(self.render_map_toolbar(&l, index, t, cx).opacity(chrome))).into_any_element()
+        windows.child(layer.child(self.render_map_toolbar(&l, preview, t, cx).opacity(chrome))).into_any_element()
     }
 
     /// A full-size tap path to every card, even when the fitted desktop is

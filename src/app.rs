@@ -274,6 +274,7 @@ pub struct MobileApp {
     /// Drawer touch phases seen, and whether a finger is on the drawer now.
     drawer_phased: bool,
     drawer_finger: bool,
+    drawer_tab_swipe: Option<sidebar::TabSwipe>,
     /// Pull-to-open from the left zone of the chat: rightward travel (px)
     /// and its last event. See `sidebar.rs`.
     drawer_pull: Option<f32>,
@@ -530,6 +531,7 @@ impl MobileApp {
             drawer_drag_last: None,
             drawer_phased: false,
             drawer_finger: false,
+            drawer_tab_swipe: None,
             drawer_pull: None,
             drawer_pull_last: None,
             pan_origin: None,
@@ -1806,6 +1808,7 @@ fn gesture_map(t: &Theme) -> gpui::Div {
         .child(label("Chat gesture map", t.text_strong, 14.))
         .child(label(format!("Sessions: swipe right from the left edge ({:.0}%).",
             sidebar::PULL_ZONE_SHARE * 100.), t.text_secondary, 12.).whitespace_normal())
+        .child(label("In Sessions, swipe left on an open tab to close it. Tap outside the sidebar to dismiss it.", t.text_secondary, 12.).whitespace_normal())
         .child(div().debug_selector(|| "gesture-zones".into()).flex().gap(px(4.)).h(px(124.))
             .child(zone(t.ok).debug_selector(|| "gesture-drawer-zone".into())
                 .w(gpui::relative(sidebar::PULL_ZONE_SHARE)).flex_none()
@@ -2151,7 +2154,7 @@ impl MobileApp {
             .into_any_element()
     }
 
-    /// Fit every workspace's tabs across the full inset chat width.
+    /// Reserve one full tap target to the right of the fitted workspace strip.
     fn render_header(
         &mut self,
         tab: u64,
@@ -2160,8 +2163,10 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use crate::ink_border::tab_mark;
-        const INSET: f32 = 10.;
-        let viewport = (self.content_width() - 2. * INSET).max(40.);
+        const LEFT: f32 = 10.;
+        const RIGHT: f32 = 2.;
+        const ADD: f32 = 44.;
+        let viewport = (self.content_width() - LEFT - RIGHT - ADD).max(40.);
         let live = tab == self.active_tab;
         let slots = self.tab_strip_slots(tab, viewport, window, cx);
         let mut strip = div()
@@ -2264,13 +2269,35 @@ impl MobileApp {
                     })),
             );
         }
+        let connected = self.account.is_some();
         div()
             .flex()
             .items_center()
-            .px(px(INSET))
+            .pl(px(LEFT))
+            .pr(px(RIGHT))
             .h(px(48.))
             .bg(t.background)
             .child(strip)
+            .child(
+                div()
+                    .id("new-session")
+                    .debug_selector(|| "new-session".into())
+                    .flex_none()
+                    .size(px(ADD))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::ink_border::ink_icon(
+                        "icons/plus.svg", 22., 22., if connected { t.text_strong } else { t.text_muted },
+                    ))
+                    .when(live && connected, |d| {
+                        d.a11y_button("New session")
+                            .cursor_pointer()
+                            .active(|s| s.bg(t.surface))
+                            .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx)))
+                    }),
+            )
     }
 
     /// Ignore interleaved slots from other map rows. In particular, a manually
@@ -2718,6 +2745,11 @@ impl MobileApp {
                 rows.push(notice);
             }
         }
+        let voice_cards = self.pending_voice_prompts(t, cx);
+        let has_voice_cards = !voice_cards.is_empty();
+        for card in voice_cards {
+            rows.push(card.into_any_element());
+        }
         let chat_error = if self.can_review_cloud_account() {
             Some("This cloud account is unavailable. Tap to choose a model and account.".to_owned())
         } else {
@@ -2738,6 +2770,7 @@ impl MobileApp {
             }
         }
         let empty = !has_earlier
+            && !has_voice_cards
             && entries.is_empty()
             && self.session.notices.is_empty()
             && !self.session.is_reasoning
@@ -3122,7 +3155,7 @@ impl MobileApp {
                     .debug_selector(|| "jump-face".into())
                     .relative().min_w_0().max_w_full().min_h(px(26.))
                     .px(px(10.)).py(px(4.)).gap(px(5.)).rounded_full()
-                    .flex().items_center().bg(glass::wash(t.surface, 0.76, 0.58)).shadow_sm()
+                    .flex().items_center().bg(glass::pill(t.surface)).shadow_sm()
                     .child(glass.jump_face())
                     .child(crate::ink_border::ink_frame(999., t.border_focus.opacity(0.8)))
                     .text_color(t.text_strong).text_size(crate::system::fs(11.))
@@ -3516,8 +3549,10 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let preview = preview_tab.is_some();
+        let editable = (!preview && self.voice.sending()).then(|| self.unreserved_attachments());
+        let pending = editable.as_deref().unwrap_or(pending);
         let computer = self.computer_session(preview_tab.unwrap_or(self.active_tab));
-        let local = computer.is_some();
+        let local = session.computer_draft.is_some() || computer.is_some();
         let moving_to_cloud = local
             && session
                 .session_id
@@ -3589,8 +3624,14 @@ impl MobileApp {
                 cx.notify();
             });
         }
-        let (repository, metadata) =
-            self.render_composer_context(session, computer, preview, cloud_failover, t, cx);
+        let (repository, metadata) = if let Some(host) = &session.computer_draft {
+            // The computer has not returned a route yet. No Cloud defaults
+            // or clickable folder/model controls belong to this editor.
+            let machine = label(host.clone(), t.text_muted, 10.5).truncate();
+            (div(), div().id("chat-metadata").child(machine))
+        } else {
+            self.render_composer_context(session, computer, preview, cloud_failover, t, cx)
+        };
         div()
             .id("chat-composer")
             .children(self.render_attachment_tray(pending, preview, t, cx))
@@ -3610,7 +3651,7 @@ impl MobileApp {
             .px(px(12.))
             .py(px(gap))
             .relative()
-            .bg(glass::wash(t.background, glass::FOOT, 0.74))
+            .bg(glass::editor(t.background))
             .when_some(
                 if preview
                     || self.voice.auto_send
@@ -3636,6 +3677,8 @@ impl MobileApp {
                             "Preparing attachment…"
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
+                        } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
+                            "Starting session… You can keep typing."
                         } else if local && compact {
                             "Waiting for your computer"
                         } else if local {
@@ -3672,6 +3715,18 @@ impl MobileApp {
                     )
                 },
             )
+            .when_some((!preview && local).then(|| self.local_voice_review_ready(cx)).flatten(), |d, ready| {
+                let title = if ready {
+                    "Restore voice message to review"
+                } else {
+                    "Finish this draft to review an earlier voice message"
+                };
+                d.child(outline_button("review-computer-message", title, ready, t)
+                    .a11y_button(title)
+                    .when(ready, |button| button.on_click(
+                        cx.listener(|this, _, _, cx| this.review_local_voice(cx)),
+                    )))
+            })
             .when(show_repository, |d| d.child(repository))
             .child(
                 div()
@@ -4707,7 +4762,7 @@ mod monkey_tests {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
             });
-            for selector in ["tab-0", "send"] {
+            for selector in ["tab-0", "new-session", "send"] {
                 let bounds = cx.debug_bounds(selector).expect("primary control rendered");
                 assert!(
                     bounds.size.width >= px(44.) && bounds.size.height >= px(44.),

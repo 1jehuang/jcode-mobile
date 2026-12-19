@@ -32,7 +32,8 @@ pub(super) struct State {
     inventory_timer: bool,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
     pub(super) shortcut_sheet: Option<shortcuts::Sheet>,
-    starting_sessions: std::collections::HashSet<u64>,
+    // A source can be closed and reopened under another tab ID mid-command.
+    starting_sessions: std::collections::HashSet<String>,
     pub(super) sessions: Vec<SyncedSession>,
     pub(super) accounts_expanded: bool,
     commands: Vec<Command>,

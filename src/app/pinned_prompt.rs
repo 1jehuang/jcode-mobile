@@ -268,7 +268,7 @@ pub(super) fn transcript(
             let prompt = first.checked_sub(1).map(|i| &prompts[i]);
             let next = prompts.get(first).map(|p| rows[p.child].top() + p.inset);
             // Keep the approaching row sharp even before there is a pin.
-            underlay.pin(px(0.), next);
+            underlay.approaching(next);
             let limit = viewport.size.height * 0.5;
             if limit < px(44.) {
                 return None;
@@ -300,7 +300,7 @@ pub(super) fn transcript(
             // Only the caption docks. Keep native photo controls live, with
             // no blurred band sliding over the caption before contact.
             if source.is_some_and(|row| row.top() >= dock) {
-                underlay.pin(px(0.), Some(viewport.top()));
+                underlay.approaching(Some(viewport.top()));
                 return None;
             }
             let bottom = source.map_or(viewport.top(), |r| r.bottom());
@@ -322,20 +322,26 @@ pub(super) fn transcript(
             } else {
                 leading_text(&raw)
             };
-            let overlap = (height / line).min(1.);
+            let feather = if crate::system::reduce_transparency() { px(0.) } else {
+                extra.min(natural - height).clamp(px(0.), line * 0.5)
+            };
             let pin = Pin {
                 text_height: if joined { lines } else { lines + extra },
-                height,
+                // Only the leading lines own paper in the joined state.
+                // Normalizing its gradient to the entire paste instead makes
+                // the fill disappear through those lines long before the seam.
+                height: if joined { lines + px(PADDING) + feather } else { height },
                 gallery_width: gallery.width,
-                opacity: 0.55 + 0.45 * overlap,
-                feather: if crate::system::reduce_transparency() { px(0.) } else {
-                    extra.min(natural - height).clamp(px(0.), line * 0.5)
-                },
+                // Use the same solid, stepped paper as the inline row. Only
+                // the surrounding backdrop lets the answer show through.
+                opacity: 1.,
+                feather,
                 joined,
             };
             let seam = joined.then_some(lines + px(INSET + PADDING));
-            let face = bubble(number, None, text.clone(), None, Some(pin), &t);
-            let wash = glass::HEAD + (1. - glass::HEAD) * overlap;
+            let face = bubble(number, None, text.clone(), None, Some(pin), &t)
+                .relative()
+                .child(underlay.pin_face(source, seam.map(|y| viewport.top() + y)));
             let card = div()
                 .flex_none()
                 .w_full()
@@ -343,9 +349,7 @@ pub(super) fn transcript(
                 .px(px(COLUMN_PADDING))
                 .py(px(INSET))
                 .when_some(seam, |d, y| d.max_h(y + pin.feather).overflow_hidden())
-                .when(!joined || crate::system::reduce_transparency(), |d| {
-                    d.bg(glass::wash(t.background, wash, wash))
-                })
+                .when(crate::system::reduce_transparency(), |d| d.bg(t.background))
                 .child(face);
             // Bottom-align in the remaining space so an incoming prompt pushes
             // the previous one out continuously rather than swapping line counts.
@@ -430,14 +434,6 @@ pub(super) fn transcript(
             );
             if measured.height > limit {
                 return None;
-            }
-            // Glass belongs to the answer, never to the continuing prompt.
-            let covered = seam.unwrap_or(measured.height);
-            let edge = viewport.top() + covered;
-            let fade_end = edge + (edge - bottom - px(INSET)).max(px(0.));
-            underlay.pin(covered, Some(fade_end.min(next.unwrap_or(viewport.bottom()))));
-            if let Some(row) = source {
-                underlay.pinned_row(row);
             }
             pin.prepaint_at(viewport.origin, window, cx);
             Some(pin)

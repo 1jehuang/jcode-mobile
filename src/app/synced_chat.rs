@@ -8,6 +8,7 @@ use jcode_mobile_core::mobile_sync::SyncedTranscript;
 use crate::app::niri_layout::Tile;
 use gpui::{AppContext, Context};
 use jcode_mobile_core::{
+    SessionImage,
     mobile_sync::{self, Command, SyncedSession},
     session::{ConnectionPhase, SessionState},
 };
@@ -82,7 +83,11 @@ pub(super) struct LocalChat {
     delivery_error: Option<String>,
     poll_generation: u64,
     history: History,
-    submitted_images: Vec<jcode_mobile_core::SessionImage>,
+    submitted_images: Vec<SessionImage>,
+    // A pulled message, unlike a typed one, never borrows the composer.
+    // Preserve the single submission until receipt or explicit review.
+    submitted_voice: Option<String>,
+    voice_review: Option<(String, Vec<SessionImage>)>,
     // A reopened tab has a new draft lifetime even when its text happens to
     // match the message submitted before closure.
     submission_closed: bool,
@@ -101,7 +106,18 @@ impl LocalChat {
             poll_generation: 0,
             history: History::default(),
             submitted_images: Vec::new(),
+            submitted_voice: None,
+            voice_review: None,
             submission_closed: false,
+        }
+    }
+
+    fn finish_voice_submission(&mut self, delivered: bool) {
+        if let Some(text) = self.submitted_voice.take() {
+            let images = std::mem::take(&mut self.submitted_images);
+            if !delivered {
+                self.voice_review = Some((text, images));
+            }
         }
     }
 }
@@ -150,7 +166,7 @@ impl MobileApp {
         self.order_laptop_tabs();
     }
 
-    pub(super) fn seed_startup_local(&mut self, session: &SyncedSession, cx: &mut Context<Self>) {
+    fn opening_computer_session(session: &SyncedSession) -> SessionState {
         let mut state = SessionState::default();
         state.session_id = Some(session.session_id.clone());
         state.session_title = Some(session.display_title());
@@ -158,6 +174,60 @@ impl MobileApp {
         state.todo_state = session.todo_snapshot();
         state.is_processing = session.busy;
         state.phase = ConnectionPhase::Provisioning { message: "Opening computer session…".into() };
+        state
+    }
+
+    /// The editor already owns its tab, draft, and attachments. Only install
+    /// the confirmed identity and transport. A parked editor stays parked.
+    pub(super) fn bind_computer_draft(
+        &mut self,
+        tab: u64,
+        session: SyncedSession,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let id = &session.session_id;
+        if self.synced.layout.history.dismissed(id) {
+            return Err("Computer session closed".into());
+        }
+        // Inventory can beat the receipt. Absorb only a new, unopened row
+        // from this same computer. Never replace a user-owned or Cloud tab,
+        // or take over an unresolved delivery from a previously closed chat.
+        let conflict = "Session already open. Your draft was not sent.";
+        if self.session.session_id.as_ref() == Some(id) {
+            return Err(conflict.into());
+        }
+        let mut discovered_tile = None;
+        if let Some(p) = self.parked.iter().find(|p| p.session.session_id.as_ref() == Some(id)) {
+            let other = p.id;
+            if other <= tab || !p.lazy_startup || p.connection.is_some()
+                || p.auto_send.is_some() || !p.attachments.is_empty() || self.media_owns_tab(other)
+                || !p.preview_composer.read(cx).text().is_empty()
+                || !self.computer_session(other).is_some_and(|s| s.session_id == *id && s.host == session.host)
+                || self.pending_computer_delivery(other)
+            {
+                return Err(conflict.into());
+            }
+            discovered_tile = self.synced.chats.get_mut(&other).and_then(|chat| chat.tile.take());
+            self.remove_tab(other, false, cx);
+        }
+        if self.synced.chats.values().any(|chat| chat.session.session_id == *id) {
+            return Err("Session already has a pending delivery".into());
+        }
+        let state = self.local_session_mut(tab).ok_or("Session closed")?;
+        *state = Self::opening_computer_session(&session);
+        let mut chat = LocalChat::new(session);
+        chat.tile = discovered_tile.or(chat.tile);
+        self.synced.chats.insert(tab, chat);
+        self.order_laptop_tabs();
+        if tab == self.active_tab {
+            self.remember_active_tab();
+            self.reconnect_local_chat(cx);
+        }
+        Ok(())
+    }
+
+    pub(super) fn seed_startup_local(&mut self, session: &SyncedSession, cx: &mut Context<Self>) {
+        let state = Self::opening_computer_session(session);
         // An unresolved send can retain ownership even after its tab closes.
         if self
             .synced
@@ -203,7 +273,7 @@ impl MobileApp {
             if chat.submitting {
                 chat.submission_closed = true;
             }
-            if chat.submitting || chat.pending.is_some() || chat.uncertain {
+            if chat.submitting || chat.pending.is_some() || chat.uncertain || chat.voice_review.is_some() {
                 return;
             }
         }
@@ -272,6 +342,9 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn session_is_local_chat(&self, session: &SessionState) -> bool {
+        if session.computer_draft.is_some() {
+            return true;
+        }
         session.session_id.as_ref().is_some_and(|id| {
             self.synced
                 .chats
@@ -340,16 +413,12 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn is_local_chat(&self) -> bool {
-        self.synced.chats.contains_key(&self.active_tab)
+        self.session.computer_draft.is_some() || self.synced.chats.contains_key(&self.active_tab)
     }
 
     pub(in crate::app) fn local_chat_host(&self) -> Option<&str> {
-        self.synced
-            .chats
-            .get(&self.active_tab)?
-            .session
-            .host
-            .as_deref()
+        self.session.computer_draft.as_deref()
+            .or_else(|| self.computer_session(self.active_tab)?.host.as_deref())
     }
 
     pub(in crate::app) fn open_local_chat(
@@ -410,7 +479,9 @@ impl MobileApp {
             self.order_laptop_tabs();
             // Closing an in-flight tab is not proof of delivery. Its retained
             // command owns the submitted photos until an actual acknowledgement.
-            if let Some(chat) = self.synced.chats.get(&tab) {
+            if let Some(chat) = self.synced.chats.get(&tab)
+                && chat.submitted_voice.is_none()
+            {
                 self.attach.pending = chat.submitted_images.clone();
             }
         }
@@ -435,7 +506,7 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn local_session_mut(&mut self, tab: u64) -> Option<&mut SessionState> {
+    pub(super) fn local_session_mut(&mut self, tab: u64) -> Option<&mut SessionState> {
         if self.active_tab == tab {
             Some(&mut self.session)
         } else {
@@ -482,7 +553,7 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn reconnect_local_chat(&mut self, cx: &mut Context<Self>) {
-        if self.offline || self.account.is_none() || !self.is_local_chat() {
+        if self.offline || self.account.is_none() || !self.synced.chats.contains_key(&self.active_tab) {
             return;
         }
         // The session may have reopened on the computer while this tab was
@@ -616,6 +687,7 @@ impl MobileApp {
                 Ok(command) => match command.message_complete(&chat.session.session_id) {
                     Ok(true) => {
                         chat.pending = None;
+                        chat.finish_voice_submission(true);
                         delivered_images = std::mem::take(&mut chat.submitted_images);
                     }
                     Ok(false) => {}
@@ -625,6 +697,7 @@ impl MobileApp {
                             && command.status == "failed"
                         {
                             chat.pending = None;
+                            chat.finish_voice_submission(false);
                             chat.submitted_images.clear();
                             chat.delivery_error = Some(e.clone());
                         }
@@ -662,19 +735,83 @@ impl MobileApp {
         self.apply_local_tail(tab, tail, error);
     }
 
-    pub(in crate::app) fn send_local_draft(&mut self, cx: &mut Context<Self>) {
-        if self.offline || !self.local_chat_ready(&self.session) {
+    pub(in crate::app) fn pending_local_voice(&self) -> Option<(&str, &[SessionImage])> {
+        let chat = self.synced.chats.get(&self.active_tab)?;
+        Some((chat.submitted_voice.as_deref()?, &chat.submitted_images))
+    }
+
+    pub(in crate::app) fn local_voice_review_ready(&self, cx: &Context<Self>) -> Option<bool> {
+        let chat = self.synced.chats.get(&self.active_tab)?;
+        if chat.uncertain || chat.voice_review.is_none() {
+            return None;
+        }
+        Some(self.composer.read(cx).text().is_empty()
+            && self.attach.pending.is_empty()
+            && !self.attaching_media()
+            && !self.voice.starting
+            && self.voice.recording.is_none()
+            && !self.voice.busy
+            && !self.voice.sending())
+    }
+
+    pub(in crate::app) fn review_local_voice(&mut self, cx: &mut Context<Self>) {
+        if self.local_voice_review_ready(cx) != Some(true) {
             return;
         }
+        let Some(chat) = self.synced.chats.get_mut(&self.active_tab) else { return };
+        if let Some((text, images)) = chat.voice_review.take() {
+            self.composer.update(cx, |input, cx| input.set_text(text, cx));
+            self.attach.pending = images;
+            if self.session.error_banner == chat.delivery_error {
+                self.session.error_banner = None;
+            }
+            chat.delivery_error = None;
+            cx.notify();
+        }
+    }
+
+    pub(in crate::app) fn local_voice_ready(&self) -> bool {
+        !self.offline && self.account.is_some()
+            && self.session.phase == ConnectionPhase::Connected
+            && !self.session.is_processing
+            && !self.pending_computer_delivery(self.active_tab)
+            && self.synced.chats.get(&self.active_tab).is_some_and(|chat| {
+                chat.session.can_message() && !chat.session.busy
+                    && self.session.session_id.as_ref() == Some(&chat.session.session_id)
+                    && chat.voice_review.is_none()
+            })
+    }
+
+    pub(in crate::app) fn send_local_voice(
+        &mut self,
+        text: &str,
+        images: &[SessionImage],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.local_voice_ready() && self.submit_local_message(text.to_owned(), images.to_vec(), true, cx)
+    }
+
+    pub(in crate::app) fn send_local_draft(&mut self, cx: &mut Context<Self>) {
         let submitted = self.composer.read(cx).text().trim().to_string();
-        let images = self.attach.pending.clone();
-        if submitted.is_empty() && images.is_empty() {
-            return;
+        self.submit_local_message(submitted, self.attach.pending.clone(), false, cx);
+    }
+
+    fn submit_local_message(
+        &mut self,
+        submitted: String,
+        images: Vec<SessionImage>,
+        voice: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.offline || !self.local_chat_ready(&self.session)
+            || (submitted.is_empty() && images.is_empty())
+        {
+            return false;
         }
         if let Err(error) = mobile_sync::validate_message_images(&images) {
             self.session.error_banner = Some(error);
             cx.notify();
-            return;
+            return false;
         }
         let text = if submitted.is_empty() {
             crate::app::attachments::caption(&images)
@@ -682,18 +819,19 @@ impl MobileApp {
             submitted.clone()
         };
         let Some(account) = self.account.clone() else {
-            return;
+            return false;
         };
         let tab = self.active_tab;
         let Some(chat) = self.synced.chats.get_mut(&tab) else {
-            return;
+            return false;
         };
         if chat.submitting || chat.pending.is_some() || chat.uncertain {
-            return;
+            return false;
         }
         if !chat.session.can_message() {
-            if !chat.session.can_transfer() {
-                return;
+            // A pull may never authorize a Cloud transfer.
+            if voice || !chat.session.can_transfer() {
+                return false;
             }
             if !images.is_empty() {
                 self.session.error_banner = Some(
@@ -701,14 +839,14 @@ impl MobileApp {
                         .into(),
                 );
                 cx.notify();
-                return;
+                return false;
             }
             let session = chat.session.clone();
             self.submit_local_chat_cloud_failover(session, submitted, cx);
-            return;
+            return false;
         }
         if self.session.phase != ConnectionPhase::Connected {
-            return;
+            return false;
         }
         #[cfg(any(test, all(target_os = "android", debug_assertions)))]
         {
@@ -717,6 +855,7 @@ impl MobileApp {
         chat.submitting = true;
         chat.submission_closed = false;
         chat.submitted_images = images.clone();
+        chat.submitted_voice = voice.then(|| submitted.clone());
         chat.delivery_error = None;
         self.session.error_banner = None;
         let session = chat.session.clone();
@@ -733,6 +872,7 @@ impl MobileApp {
         })
         .detach();
         cx.notify();
+        true
     }
 
     fn complete_local_submission(
@@ -755,6 +895,7 @@ impl MobileApp {
         let chat = self.synced.chats.get_mut(&tab).unwrap();
         chat.submitting = false;
         let submission_closed = chat.submission_closed;
+        let voice = chat.submitted_voice.is_some();
         let result = result.and_then(|command| {
             let complete = command.message_complete(&chat.session.session_id)?;
             Ok((command, complete))
@@ -765,11 +906,12 @@ impl MobileApp {
                 // queued/running commands need another status poll.
                 chat.pending = (!complete).then_some(command.command_id);
                 if complete {
+                    chat.finish_voice_submission(true);
                     let images = std::mem::take(&mut chat.submitted_images);
                     self.remove_submitted_photos(tab, &images);
                 }
                 if self.active_tab == tab && !submission_closed {
-                    if self.composer.read(cx).text().trim() == submitted {
+                    if !voice && self.composer.read(cx).text().trim() == submitted {
                         self.composer.update(cx, |input, cx| input.set_text("", cx));
                     }
                     self.feel_sent();
@@ -779,7 +921,7 @@ impl MobileApp {
                     .iter_mut()
                     .find(|p| p.id == tab && !submission_closed)
                 {
-                    if p.preview_composer.read(cx).text().trim() == submitted {
+                    if !voice && p.preview_composer.read(cx).text().trim() == submitted {
                         p.draft = Default::default();
                         p.preview_composer
                             .update(cx, |input, cx| input.set_text("", cx));
@@ -787,6 +929,7 @@ impl MobileApp {
                 }
             }
             Err(e) => {
+                chat.finish_voice_submission(false);
                 chat.uncertain = true;
                 if let Some(state) = self.local_session_mut(tab) {
                     state.error_banner = Some(format!(

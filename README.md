@@ -36,21 +36,29 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-Tabs fill the header. The tallest, underlined mark is the current tab. Gaps separate workspaces. Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer completely, swipe it left or tap the dimmed chat.
+The tallest, underlined mark in the header is the current tab. Gaps separate workspaces. Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer, tap the dimmed chat or swipe left outside an open tab.
 
-- **New phone tab:** Pull left past the last tab in a phone row. Release when the **+** at the right edge fills in. A linked computer's row stops at its last window.
+- **Close a tab:** In the sidebar, swipe left on an open session until **Close tab** fills in, then lift. Slide back to cancel. The sidebar stays open, saved history is not deleted, and the last tab stays open.
+
+- **New phone tab:** Tap **+** at the top right. You can also pull left past the last tab in a phone row and release when the **+** fills in. A linked computer's row stops at its last window.
 - **New session on the same laptop:** Long-press a tab or chat message from a supported live laptop session. Choose a new session in that repo or in the laptop's home directory, or fork the session. If the menu offers a Cloud alternative instead, it asks for confirmation before using Cloud.
 - **Settings:** Open the sessions drawer and tap the account row with the gear at the bottom.
 
+### Sending photos with voice
+
+Attach photos before starting a voice message. Pull to send, and the photos go with the spoken message once. Text already in the editor and photos added later stay in your draft.
+
 ### Exploring the session map
 
-Pinch in chat, away from a photo, to zoom out. Move both fingers together to pan as you pinch. The map follows their midpoint from the first pinch. Lift one finger and keep dragging with the other, or lift both to keep your position and zoom. Spread to zoom back in. To see all sessions at once, long-press a tab or chat message and choose **Show map**.
+Pinch in chat, away from a photo, to zoom out. Move both fingers together to pan as you pinch. The map follows their midpoint from the first pinch. Lift one finger and keep dragging with the other, or lift both to keep your position and zoom. The blue ring marks the session under the pointer, the center of a pan or the midpoint of a pinch. Spread to full size and lift to open the highlighted session. To see all sessions at once, long-press a tab or chat message and choose **Show map**.
 
 Each card shows its own chat, tools and draft. Cards follow the computer, display and workspace layout when available. Drag anywhere below the toolbar, even on a card, to pan. Use the arrows to bring another session into view without switching to it. Tap a card or the toolbar title to open it. **Done** returns to the original chat.
 
-Tap a small **+** between cards to insert a tab there. The card on the left (or above in a stack) supplies the repo. Cloud uses your home directory if the repo is unknown. On a supported live laptop, the session starts on that laptop, not in Cloud. Inserting a tab in the phone map doesn't move or create desktop windows.
+Tap a small **+** between cards to insert a tab there. The card on the left (or above in a stack) supplies the repo. Cloud uses your home directory if the repo is unknown. On a supported live laptop, the editor opens immediately while the laptop starts the session. You can type and attach photos while you wait. Nothing is sent automatically or redirected to Cloud. Inserting a tab in the phone map doesn't move or create desktop windows.
 
 ### Reading session details
+
+The sidebar shows the Git branch next to the repo on the second line when a live computer reports it or the Cloud tab has inspected its checkout. Search by branch name to find matching sessions.
 
 Below the editor, the left side shows the inference runtime and the machine running tools. A purple ink cloud means **Serverless**. With the keyboard closed, the right side shows the model and authentication method (such as OAuth or API key) as space allows, not an email address. Tap Git status next to the `/repo` (`±` and a file count, or `✓` for clean) to see the branch and changes.
 

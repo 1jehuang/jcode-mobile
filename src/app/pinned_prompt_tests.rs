@@ -68,6 +68,66 @@ fn pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail(cx: &mut T
 }
 
 #[gpui::test]
+fn pinned_prompt_glass_meets_the_paper_not_the_hit_target(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.seed_todo_demo(false);
+        app.session.hidden_user_prompts = None;
+        app.session.transcript.push(long_answer(20));
+        app.follow = false;
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    let handle = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+    for text in ["First line\nSecond line", "One line"] {
+        view.update(cx, |app, cx| {
+            app.session.transcript[0].text = text.into();
+            handle.set_offset(point(px(0.), px(-160.)));
+            cx.notify();
+        });
+        draw_measured(&view, cx);
+        let paper = cx.debug_bounds("prompt-preview-unknown").unwrap();
+        let hit = cx.debug_bounds("pinned-prompt-1-unknown").unwrap();
+        let viewport = handle.bounds();
+        assert!(cx.debug_bounds("pinned-todos").unwrap().bottom() <= hit.top());
+        assert!(cx.debug_bounds("jump-face").is_some());
+        assert!(hit.size.height >= px(44.) && hit.bottom() > paper.bottom());
+        assert_eq!(handle.offset().y, px(-160.));
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            let mut strip = viewport;
+            for (y, height) in [
+                (viewport.top(), paper.bottom() - viewport.top()),
+                (paper.bottom(), px(6.)),
+                (paper.bottom() + px(6.), px(26.)),
+                (viewport.bottom() - px(32.), px(32.)),
+            ] {
+                strip.origin.y = y;
+                strip.size.height = height;
+                assert_eq!(
+                    quads
+                        .iter()
+                        .filter(|q| q.bounds == strip.scale(scale))
+                        .count(),
+                    1,
+                    "adjoining washes at the visual edge, not at the tap padding: {strip:?}"
+                );
+            }
+            assert!(!quads.iter().any(|q| q.bounds == hit.scale(scale)));
+        });
+    }
+    tap(cx, "pinned-prompt-1-unknown");
+    draw(cx);
+    assert!(cx.debug_bounds("pinned-prompt-1-unknown").is_none());
+    assert_eq!(
+        cx.debug_bounds("entry-1").unwrap().top(),
+        handle.bounds().top() + px(12.)
+    );
+}
+
+#[gpui::test]
 fn pinned_prompt_tracks_scroll_and_latest_turn(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -286,6 +346,10 @@ fn pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line(cx: &mut TestAp
             assert_eq!(cx.debug_bounds("pinned-body-1000").unwrap(), text);
             let hit = cx.debug_bounds("pinned-prompt-1-1000").unwrap();
             assert!(hit.size.height >= px(44.) && hit.size.height < handle.bounds().size.height * 0.5);
+            if past == 30. {
+                assert!((face.bottom() - hit.bottom()).abs() <= px(1.),
+                    "the joined paper must end at its feather, not at the bottom of the paste");
+            }
         }
     }
 }

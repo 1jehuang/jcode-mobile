@@ -717,6 +717,9 @@ pub struct SessionState {
     /// An explicit Home launch must bypass both the saved directory and recent
     /// session restore, even when the first connection needs a retry.
     pub requested_home: bool,
+    /// Unbound computer editor. This host is for display and layout only,
+    /// never a session ID or authority to attach, send or fall back to Cloud.
+    pub computer_draft: Option<String>,
     /// Events from a stopped transport can outlive a same-tab replacement.
     pub connection_epoch: u64,
     pub session_id: Option<String>,
@@ -745,6 +748,9 @@ pub struct SessionState {
     pub working_dir: Option<String>,
     /// Last verified Git root for this directory, retained while the tab is parked.
     pub repo_root: Option<String>,
+    /// Last inspected (working directory, Git branch) for this Cloud tab.
+    /// Kept with the session, never shared across tabs with similar paths.
+    pub git_branch: Option<(String, String)>,
     pub server_version: Option<String>,
     pub token_input: u64,
     pub token_output: u64,
@@ -787,6 +793,7 @@ impl Default for SessionState {
             tool_images: HashMap::new(),
             requested_workspace: crate::Workspace::Discover,
             requested_home: false,
+            computer_draft: None,
             connection_epoch: 0,
             session_id: None,
             session_title: None,
@@ -800,6 +807,7 @@ impl Default for SessionState {
             provider_name: None,
             working_dir: None,
             repo_root: None,
+            git_branch: None,
             available_models: vec![],
             routes: vec![],
             reasoning_effort: None,
@@ -1207,6 +1215,7 @@ impl SessionState {
                     self.todo_finished_at_ms = None;
                     self.account_masked_email = None;
                     self.repo_root = None;
+                    self.git_branch = None;
                 }
                 if let Some(t) = session.title.clone() {
                     self.session_title = Some(t.clone());
@@ -1215,6 +1224,7 @@ impl SessionState {
                 if let Some(d) = session.working_dir.clone().filter(|d| !d.trim().is_empty()) {
                     if self.working_dir.as_ref() != Some(&d) {
                         self.repo_root = None;
+                        self.git_branch = None;
                     }
                     self.working_dir = Some(d);
                 }
@@ -2557,12 +2567,17 @@ mod tests {
         attach(&mut s, "a", "/repo/src");
         assert!(!s.requested_home);
         s.repo_root = Some("/repo".into());
+        s.git_branch = Some(("/repo/src".into(), "feature/sidebar".into()));
         attach(&mut s, "a", "/repo/src");
+        assert_eq!(s.git_branch.as_ref().unwrap().1, "feature/sidebar");
         assert_eq!(s.repo_root.as_deref(), Some("/repo"));
         attach(&mut s, "b", "/repo/src");
+        assert!(s.git_branch.is_none());
+        s.git_branch = Some(("/repo/src".into(), "main".into()));
         assert!(s.repo_root.is_none());
         s.repo_root = Some("/repo".into());
         attach(&mut s, "b", "/other");
+        assert!(s.git_branch.is_none());
         assert!(s.repo_root.is_none());
     }
 

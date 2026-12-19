@@ -25,6 +25,7 @@ type Tab<'a> = (u64, &'a SessionState);
 struct Row<'a> {
     source: Source<'a>,
     tab: Option<Tab<'a>>,
+    branch: Option<&'a str>,
     live: bool,
     working: bool,
     activity: Option<u64>,
@@ -86,8 +87,27 @@ impl<'a> Source<'a> {
                 s.save_label.as_deref().is_some_and(contains)
                     || s.working_dir.as_deref().is_some_and(contains)
             }
-            Self::Tab(_, s) => s.working_dir.as_deref().is_some_and(contains),
+            Self::Tab(_, s) => s.computer_draft.as_deref().or(s.working_dir.as_deref()).is_some_and(contains),
         }
+    }
+
+    // Computer context has its own host and liveness checks. Never borrow a
+    // Cloud checkout for a computer or infer a ref from a folder name.
+    fn branch(self, tab: Option<Tab<'a>>) -> Option<&'a str> {
+        if let Self::Computer(s) = self {
+            return Some(&s.live_git()?.branch);
+        }
+        let (_, state) = tab?;
+        if state.computer_draft.is_some() {
+            return None;
+        }
+        let (cwd, branch) = state.git_branch.as_ref()?;
+        if state.working_dir.as_ref() != Some(cwd)
+            || matches!(self, Self::Cloud(s) if s.working_dir.as_ref().is_some_and(|d| d != cwd))
+        {
+            return None;
+        }
+        clean(Some(branch))
     }
 
     fn details(self) -> Details<'a> {
@@ -103,13 +123,16 @@ impl<'a> Source<'a> {
                 ),
                 s.edit_stats.map(|e| (e.added, e.removed)),
             ),
-            Self::Tab(_, s) => (
-                Location::cloud(
-                    s.cloud_workspace(),
-                    s.repo_root.as_deref().or(s.working_dir.as_deref()),
-                ),
-                None,
-            ),
+            Self::Tab(_, s) => {
+                let location = match s.computer_draft.as_deref() {
+                    Some(machine) => Location { repo: None, machine, runtime: None },
+                    None => Location::cloud(
+                        s.cloud_workspace(),
+                        s.repo_root.as_deref().or(s.working_dir.as_deref()),
+                    ),
+                };
+                (location, None)
+            }
         };
         Details {
             repo: location.repo.unwrap_or_else(|| "No folder".into()),
@@ -240,7 +263,6 @@ impl MobileApp {
                 || matches!(source, Source::Cloud(s) if !jcode_mobile_core::startup_sessions::has_history(s))
                 || id.is_some_and(|id| id.trim().is_empty() || !seen.insert(id))
                 || matches!(source, Source::Cloud(s) if s.archived || s.parent_session_id.is_some())
-                || !source.matches(query)
             {
                 continue;
             }
@@ -248,6 +270,10 @@ impl MobileApp {
                 Source::Tab(id, state) => Some((id, state)),
                 _ => id.and_then(|id| open.get(id).copied()),
             };
+            let branch = source.branch(tab);
+            if !source.matches(query) && !branch.is_some_and(|b| b.to_lowercase().contains(query)) {
+                continue;
+            }
             let processing = tab.is_some_and(|(_, s)| s.is_processing);
             let connected = tab.is_some_and(|(_, s)| s.phase == ConnectionPhase::Connected);
             let (live, working, activity) = match source {
@@ -276,6 +302,7 @@ impl MobileApp {
             rows.push(Row {
                 source,
                 tab,
+                branch,
                 live,
                 working,
                 activity: activity.or_else(|| id.and_then(created_ms)),
@@ -286,10 +313,18 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn render_session_list(
-        &self,
+        &mut self,
         t: &Theme,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if let Some(start) = self.drawer_tab_swipe.as_ref().and_then(|s| s.returning) {
+            if start.elapsed() >= crate::swipe::SETTLE {
+                self.drawer_tab_swipe = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
         let query = self.drawer_search.read(cx).text().trim().to_lowercase();
         let rows = self.drawer_rows(&query, cx);
         // Never hide live work behind older history. Filter the full catalog,
@@ -306,6 +341,7 @@ impl MobileApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.drawer_scroll)
             .flex()
             .flex_col()
@@ -379,6 +415,9 @@ impl MobileApp {
         let sid = row.source.session_id().map(str::to_owned);
         let tab = row.tab.map(|(id, _)| id);
         let selected = tab == Some(self.active_tab);
+        let closable = tab.filter(|_| self.tab_order.len() > 1);
+        let swipe = self.drawer_tab_swipe.as_ref().filter(|s| Some(s.tab) == closable);
+        let reveal = swipe.map_or(0., super::TabSwipe::reveal);
         let title = row.source.title().replace(['\n', '\r'], " ");
         let details = row.source.details();
         let ink = Ink::new(t, details.runtime);
@@ -420,7 +459,10 @@ impl MobileApp {
                     .font_weight(gpui::FontWeight::MEDIUM),
                 )
                 .flex_1(),
-            );
+            )
+            .when(tab.is_some() && !selected, |d| {
+                d.child(label("Open", t.text_muted, 11.).flex_none())
+            });
         // Keep the path and runtime legible on small phones and with larger
         // type. The status line has room for counters without adding a row.
         let edits = details.edits.map(|(added, removed)| {
@@ -429,7 +471,7 @@ impl MobileApp {
                 .child(div().text_color(t.ok).child(format!("+{added}")))
                 .child(div().text_color(t.error).child(format!("−{removed}")))
         });
-        let compact = self.drawer_width() < 310. || crate::system::text_scale() > 1.1
+        let compact = row.branch.is_some() || self.drawer_width() < 310. || crate::system::text_scale() > 1.1
             || details.edits.is_some_and(|(a, b)| a >= 1000 || b >= 1000);
         let mut meta = line()
             .gap(px(2.))
@@ -438,6 +480,13 @@ impl MobileApp {
             .child(field(
                 div().text_color(ink.repo).child(details.repo.clone()),
             ))
+            .when_some(row.branch, |d, branch| {
+                let color = crate::app::git_info::ref_color();
+                d.child(crate::ink_border::ink_icon("icons/git-branch.svg", 12., 12., color))
+                    .child(field(div().text_color(color).child(branch.to_owned()))
+                        .debug_selector(|| "drawer-branch".into())
+                        .max_w(relative(0.36)))
+            })
             .child("·")
             .child(
                 field(
@@ -468,7 +517,11 @@ impl MobileApp {
         } else {
             meta = meta.children(edits);
         }
-        let mut description = format!("{title}, {}, {}", details.repo, details.machine);
+        let mut description = format!("{title}, {}", details.repo);
+        if let Some(branch) = row.branch {
+            description.push_str(&format!(", branch {branch}"));
+        }
+        description.push_str(&format!(", {}", details.machine));
         if let Some(runtime) = details.runtime {
             description.push_str(&format!(", {}", runtime.label()));
         }
@@ -479,10 +532,18 @@ impl MobileApp {
         if let Some((added, removed)) = details.edits {
             description.push_str(&format!(", {added} added, {removed} removed"));
         }
+        if tab.is_some() {
+            description.push_str(if selected { ", current tab" } else { ", open tab" });
+        }
+        if closable.is_some() {
+            description.push_str(", swipe left to close tab");
+        }
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .a11y_button(description)
+            .relative()
+            .overflow_hidden()
             .mx(px(5.))
             .flex_none()
             .min_h(px(64.))
@@ -492,6 +553,11 @@ impl MobileApp {
             .cursor_pointer()
             .when(selected, |d| d.bg(t.surface_elevated))
             .active(|d| d.bg(t.surface))
+            .when_some(closable, |d, id| {
+                d.on_scroll_wheel(cx.listener(move |this, ev, window, cx| {
+                    this.begin_drawer_tab_swipe(id, ev, window, cx);
+                }))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.screen = Screen::Chat;
                 if let Some(id) = tab {
@@ -505,36 +571,41 @@ impl MobileApp {
             }))
             .child(
                 div()
+                    .relative()
+                    .left(px(-reveal))
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(3.))
                     .line_height(relative(1.22))
-                    .pl(px(8.))
-                    .pr(px(4.))
+                    .px(px(8.))
                     .py(px(9.))
                     .child(heading)
                     .child(meta)
                     .child(status),
             )
-            .when_some(tab.filter(|_| self.tab_order.len() > 1), |d, id| {
+            .when(reveal > 0., |d| {
+                let ready = reveal >= super::TAB_CLOSE && swipe.is_some_and(|s| s.returning.is_none());
                 d.child(
                     div()
-                        .id(("drawer-tab-close", id))
-                        .debug_selector(move || format!("drawer-tab-close-{id}"))
-                        .a11y_button("Close tab")
-                        .cursor_pointer()
-                        .flex_none()
-                        .size(px(44.))
+                        .debug_selector(|| "drawer-close-cue".into())
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(reveal))
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(label("×", t.text_muted, 16.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(id, cx);
-                        })),
+                        .bg(if ready { t.error } else { t.error.opacity(0.15) })
+                        .when(reveal >= 48., |d| {
+                            let size = f32::from(crate::system::fs(12.));
+                            let text = if reveal >= 6. * size { "Close tab" } else { "Close" };
+                            d.child(label(text, if ready { t.background } else { t.error }, 12.)
+                                .max_w_full().truncate())
+                        }),
                 )
             })
             .into_any_element()
@@ -546,6 +617,88 @@ mod tests {
     use super::Runtime;
     use crate::app::navigation_coverage::mount;
     use serde_json::json;
+
+    #[gpui::test]
+    fn pending_computer_tab_never_borrows_cloud_metadata(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.computer_draft = Some("Laptop".into());
+            app.session.working_dir = Some("/old".into());
+            app.session.git_branch = Some(("/old".into(), "stale".into()));
+            assert!(app.drawer_rows("laptop", cx).is_empty(), "keep blank tabs out of history");
+            app.composer.update(cx, |i, cx| i.set_text("draft", cx));
+            assert!(app.drawer_rows("old", cx).is_empty());
+            let rows = app.drawer_rows("laptop", cx);
+            assert_eq!(rows.len(), 1);
+            let details = rows[0].source.details();
+            assert_eq!(details.machine, "Laptop");
+            assert_eq!(details.repo, "No folder");
+            assert_eq!(details.runtime, None);
+            assert_eq!(rows[0].branch, None);
+        });
+    }
+
+    #[gpui::test]
+    fn drawer_branches_follow_their_checkout_not_the_active_tab(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.session_list = serde_json::from_value(json!([
+                {"session_id":"cloud", "status":"idle", "working_dir":"/repo"},
+                {"session_id":"closed", "status":"idle", "working_dir":"/repo"}
+            ])).unwrap();
+            app.session.session_id = Some("cloud".into());
+            app.session.git_branch = Some(("/repo".into(), "fix/Sidebar".into()));
+            app.new_tab(cx);
+            app.synced.sessions = serde_json::from_value(json!([{
+                "session_id":"desk", "source":"local", "host":"laptop", "live":true,
+                "context":{"execution_machine":"laptop", "repo":"repo", "runtime":"local",
+                    "git":{"branch":"release/chat", "changed":1, "untracked":0, "ahead":0, "behind":0}}
+            }])).unwrap();
+            let rows = app.drawer_rows("sidebar", cx);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].branch, Some("fix/Sidebar"));
+            assert_eq!(rows[0].tab.unwrap().0, 0);
+            assert_eq!(app.drawer_rows("release", cx)[0].branch, Some("release/chat"));
+            app.synced.sessions[0].live = false;
+            assert!(app.drawer_rows("release", cx).is_empty());
+            app.synced.sessions[0].live = true;
+            app.synced.sessions[0].host = Some("unrelated".into());
+            assert!(app.drawer_rows("release", cx).is_empty());
+            app.parked[0].session.working_dir = Some("/different".into());
+            assert!(app.drawer_rows("sidebar", cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn drawer_branch_fits_second_line_on_small_phones(cx: &mut gpui::TestAppContext) {
+        use crate::app::navigation_coverage::{draw, drawer};
+        use gpui::{px, size};
+        let _settings = crate::system::settings_fixture(1.3, false, false);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.device = Some((320., 720.));
+            app.synced.sessions = serde_json::from_value(json!([{
+                "session_id":"desk", "source":"local", "host":"laptop", "live":true,
+                "context":{"execution_machine":"laptop", "repo":"long-project-name", "runtime":"serverless",
+                    "git":{"branch":"feature/a-very-long-branch-which-must-not-wrap", "changed":1,
+                        "untracked":0, "ahead":0, "behind":0}}, "edit_stats":{"added":5321,"removed":135}
+            }])).unwrap();
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(320.), px(720.)));
+        drawer(&view, cx);
+        draw(cx);
+        let row = cx.debug_bounds("drawer-local-session-desk").unwrap();
+        let branch = cx.debug_bounds("drawer-branch").unwrap();
+        assert!(branch.size.width >= px(30.) && row.intersect(&branch) == branch, "{row:?} {branch:?}");
+        assert!((row.center().y - branch.center().y).abs() < px(6.), "{row:?} {branch:?}");
+        view.update(cx, |app, cx| {
+            app.synced.sessions[0].live = false;
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("drawer-branch").is_none());
+    }
 
     #[gpui::test]
     fn drawer_interleaves_repos_and_workspaces_by_activity(cx: &mut gpui::TestAppContext) {

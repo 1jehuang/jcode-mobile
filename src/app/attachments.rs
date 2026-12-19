@@ -411,6 +411,7 @@ impl MobileApp {
             haptics::play(Haptic::Light);
             self.waking_draft = None;
             self.attach.pending.remove(index);
+            self.voice.removed_attachment(id);
             cx.notify();
         }
     }

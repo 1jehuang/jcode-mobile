@@ -908,6 +908,10 @@ impl MobileApp {
                     let p = e.position;
                     let consumed = h
                         .update(cx, |this, cx| {
+                            // The feed can reorder between the initial hit and lift.
+                            if this.continue_drawer_tab_swipe(e, cx) {
+                                return true;
+                            }
                             // The lift can land outside the chat panel (header,
                             // composer, home indicator) or be consumed below.
                             // Finish the tab swipe here so it never stays parked

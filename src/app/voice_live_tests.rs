@@ -221,6 +221,9 @@ fn authoritative_final_replaces_preview_instead_of_duplicating_it(cx: &mut TestA
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
     view.update(cx, |app, cx| {
         seed(app, "Typed draft", cx);
+        let photo = SessionImage::new("image/jpeg", vec![1]);
+        app.paste_photo(photo.clone(), cx);
+        app.prepare_voice_draft(false, cx);
         revision(app, "provisional words", cx);
         app.voice.busy = true;
         app.finish_dictation(
@@ -235,7 +238,131 @@ fn authoritative_final_replaces_preview_instead_of_duplicating_it(cx: &mut TestA
         );
         assert!(app.voice.live.transcript.is_empty());
         assert!(app.voice.live.shown.is_none());
+        assert_eq!(app.attach.pending, [photo]);
         assert!(!app.voice.busy);
+        assert!(app.session.transcript.is_empty());
+    });
+}
+
+#[gpui::test]
+fn release_before_mic_start_keeps_original_photos_and_later_edits_separate(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    let originals = [1, 2].map(|n| SessionImage::new("image/jpeg", vec![n]));
+    let later = SessionImage::new("image/png", vec![3]);
+    view.update(cx, |app, cx| {
+        app.session.session_id = Some("voice-permission".into());
+        app.session.phase = ConnectionPhase::Connected;
+        app.attach.pending = originals.to_vec();
+        app.prepare_voice_draft(true, cx);
+        app.voice.starting = true;
+        app.voice.busy = true;
+        app.finish_overscroll_voice(cx);
+        app.paste_photo(later.clone(), cx);
+        app.composer.update(cx, |input, cx| input.set_text("new draft", cx));
+        app.voice_started(
+            app.voice.generation,
+            app.active_tab,
+            Ok(Recording::test_delayed(Duration::ZERO, Ok("compare".into()))),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.session.transcript.len(), 1);
+        let sent = &app.session.transcript[0];
+        assert_eq!(sent.text, "compare");
+        assert_eq!(app.session.images_for(sent.id), originals);
+        assert_eq!(app.composer.read(cx).text(), "new draft");
+        assert_eq!(app.attach.pending, [later]);
+    });
+}
+
+#[gpui::test]
+fn removing_then_reattaching_a_photo_revokes_the_original_pull(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{mount, tap};
+    let (view, cx) = mount(cx);
+    let photo = SessionImage::new("image/jpeg", vec![1]);
+    view.update(cx, |app, cx| {
+        app.session.session_id = Some("voice-photo".into());
+        app.session.phase = ConnectionPhase::Connected;
+        app.paste_photo(photo.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok("describe".into())));
+    });
+    tap(cx, "attachment-0");
+    view.update(cx, |app, cx| {
+        assert!(app.attach.pending.is_empty());
+        app.paste_photo(photo.clone(), cx);
+        app.finish_overscroll_voice(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        assert_eq!(app.composer.read(cx).text(), "describe");
+        assert_eq!(app.attach.pending, [photo]);
+        assert!(app.voice.status().unwrap().contains("Attachments changed"));
+    });
+}
+
+#[gpui::test]
+fn failed_speech_does_not_lend_photos_to_a_following_pull(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    let first = SessionImage::new("image/jpeg", vec![1]);
+    let later = SessionImage::new("image/png", vec![2]);
+    view.update(cx, |app, cx| {
+        app.session.session_id = Some("voice-photo".into());
+        app.session.phase = ConnectionPhase::Connected;
+        app.paste_photo(first.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        revision(app, "partial", cx);
+        app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Err("lost".into())));
+        app.finish_overscroll_voice(cx);
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok("second".into())));
+        app.paste_photo(later.clone(), cx);
+        app.finish_overscroll_voice(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.session.transcript.len(), 1);
+        let sent = &app.session.transcript[0];
+        assert_eq!(sent.text, "second");
+        assert!(app.session.images_for(sent.id).is_empty());
+        assert_eq!(app.composer.read(cx).text(), "partial");
+        assert_eq!(app.unreserved_attachments(), [first, later]);
+        assert!(app.voice.has_error());
+    });
+}
+
+#[gpui::test]
+fn pending_voice_photo_parks_with_its_own_tab_and_ignores_late_completion(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    let original = SessionImage::new("image/png", vec![1]);
+    let other = SessionImage::new("image/png", vec![2]);
+    let tab = view.update(cx, |app, cx| {
+        let tab = app.active_tab;
+        app.session.session_id = Some("voice-original".into());
+        app.session.phase = ConnectionPhase::Connected;
+        app.paste_photo(original.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok("stale".into())));
+        app.finish_overscroll_voice(cx);
+        assert!(app.voice.sending() && app.unreserved_attachments().is_empty());
+        app.new_tab(cx);
+        assert!(app.attach.pending.is_empty());
+        app.paste_photo(other.clone(), cx);
+        tab
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.attach.pending, [other]);
+        assert!(!app.voice.sending());
+        app.focus_tab(tab, cx);
+        assert_eq!(app.unreserved_attachments(), [original]);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
         assert!(app.session.transcript.is_empty());
     });
 }
@@ -248,8 +375,8 @@ fn auto_send_sends_only_authoritative_voice_and_restores_typed_draft(cx: &mut Te
         app.session.phase = ConnectionPhase::Connected;
         app.session.session_id = Some("offline-live-voice-fixture".into());
         seed(app, "Never send my typed draft", cx);
+        app.prepare_voice_draft(true, cx);
         revision(app, "unfinished voice", cx);
-        app.voice.auto_send = true;
         app.voice.busy = true;
         app.finish_dictation(
             app.voice.generation,
@@ -383,5 +510,78 @@ fn mocked_signal_renders_beside_mic_without_resizing_composer(cx: &mut TestAppCo
     view.read_with(cx, |app, cx| {
         assert!(app.offline && app.voice.recording.is_none());
         assert_eq!(app.composer.read(cx).text(), "Keep draft");
+    });
+}
+
+#[gpui::test]
+fn released_voice_on_synced_history_never_moves_to_cloud(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        let session = serde_json::from_value(serde_json::json!({
+            "session_id": "voice-history", "source": "local", "live": false
+        }))
+        .unwrap();
+        app.open_local_chat(session, None, cx);
+        assert_eq!(
+            app.unsent_voice_status(),
+            "Checking session. Voice kept in draft."
+        );
+        app.apply_local_poll(
+            app.active_tab,
+            Ok(jcode_mobile_core::mobile_sync::SyncedTranscript {
+                session: app.computer_session(app.active_tab).unwrap().clone(),
+                messages: vec![],
+            }),
+            None,
+        );
+        assert!(app.local_chat_cloud_failover(&app.session));
+        seed(app, "Typed", cx);
+        let photo = SessionImage::new("image/png", vec![3]);
+        app.paste_photo(photo.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        revision(app, "partial", cx);
+        app.offline = false;
+        app.finish_dictation(app.voice.generation, app.active_tab, Ok("voice".into()), cx);
+        assert_eq!(app.composer.read(cx).text(), "Typed voice");
+        assert_eq!(app.attach.pending, [photo]);
+        assert_eq!(
+            app.voice.status().as_deref(),
+            Some("Voice kept in draft, not sent to Cloud.")
+        );
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        assert!(app.connection.is_none() && !app.local_transfer_in_flight("voice-history"));
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn a_late_segment_does_not_send_into_a_replaced_session(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("previous".into());
+        let photo = SessionImage::new("image/jpeg", vec![11]);
+        app.paste_photo(photo.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        let prompt = std::mem::take(&mut app.voice.live.prompt);
+        app.voice.auto_send = false;
+        app.session.session_id = Some("new".into());
+        app.deliver_voice_segment(
+            Segment {
+                id: 1,
+                tab: app.active_tab,
+                prompt,
+                partial: "draft".into(),
+                cancel: Default::default(),
+                result: Some(Ok("final words".into())),
+            },
+            cx,
+        );
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        assert_eq!(app.composer.read(cx).text(), "final words");
+        assert_eq!(app.attach.pending, [photo]);
+        assert!(app.voice.status().unwrap().contains("Session changed"));
     });
 }

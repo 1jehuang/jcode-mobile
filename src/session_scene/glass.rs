@@ -14,8 +14,16 @@ pub(crate) const UNDERPAINT: f32 = 240.;
 /// Maximum 420pt board viewport, padding and margins. Keep the tool window
 /// and measured-row overscan large enough to cover it too.
 pub(crate) const BOARD_UNDERPAINT: f32 = 450.;
-pub(crate) const HEAD: f32 = 0.50;
-pub(crate) const FOOT: f32 = 0.60;
+const HEAD: f32 = 0.64;
+const PAPER_EDGE: f32 = 0.97;
+const FOOT: f32 = 0.78;
+
+// Contrast can gently fall off over a line of text. Defocus belongs *under*
+// the chrome: only the last, weak part of its ramp reaches into the reader.
+const WASH: f32 = 32.;
+const FROST: f32 = 16.;
+const SPILL: f32 = 6.;
+const HALO: f32 = 4.;
 
 pub(crate) fn wash(color: Hsla, from: f32, to: f32) -> Background {
     if crate::system::reduce_transparency() {
@@ -28,24 +36,38 @@ pub(crate) fn wash(color: Hsla, from: f32, to: f32) -> Background {
     )
 }
 
+pub(crate) fn editor(bg: Hsla) -> Background {
+    wash(bg, FOOT, 0.88)
+}
+
+pub(crate) fn pill(surface: Hsla) -> Background {
+    wash(surface, 0.90, 0.84)
+}
+
 #[derive(Default)]
 struct Overlays {
     board: Cell<Pixels>,
-    pin: Cell<Pixels>,
+    pin_bottom: Cell<Option<Pixels>>,
     next_prompt: Cell<Option<Pixels>>,
     pinned_row: Cell<Option<Bounds<Pixels>>>,
     jump: Cell<Option<Bounds<Pixels>>>,
 }
 
 impl Overlays {
-    fn fades(&self, top: Pixels, bottom: Pixels, offset: Pixels, below: Pixels) -> Point<Pixels> {
+    fn fades(&self, top: Pixels, bottom: Pixels, above: Pixels, below: Pixels) -> Point<Pixels> {
         // Leave a clear reading area even above a landscape keyboard. Retreat
-        // into the document padding at either end, and never wash over the
-        // incoming prompt when it has nearly reached the current pin.
-        let extent = ((bottom - top) * 0.22).clamp(px(0.), px(32.));
-        let room = self.next_prompt.get().map_or(extent, |next| next - top);
-        let head = (offset + self.pin.get()).min(room).clamp(px(0.), extent);
-        point(head, below.min(extent))
+        // into the padding at either end. Neither a continuing prompt nor
+        // the next one is part of the answer's transition.
+        let extent = ((bottom - top) * 0.22).clamp(px(0.), px(WASH));
+        let room = self
+            .next_prompt
+            .get()
+            .map_or(above, |next| above.min(next - top));
+        let head = self
+            .pinned_row
+            .get()
+            .map_or(room, |row| room.min(top - row.bottom()));
+        point(head.clamp(px(0.), extent), below.clamp(px(0.), extent))
     }
 }
 
@@ -89,13 +111,29 @@ impl Glass {
             .into_any_element()
     }
 
-    pub(crate) fn pin(&self, height: Pixels, next_prompt: Option<Pixels>) {
-        self.0.pin.set(height);
+    pub(crate) fn approaching(&self, next_prompt: Option<Pixels>) {
         self.0.next_prompt.set(next_prompt);
     }
 
-    pub(crate) fn pinned_row(&self, row: Bounds<Pixels>) {
-        self.0.pinned_row.set(Some(row));
+    /// Measure the paper, not the extra inset or minimum height of its hit
+    /// target. A long paste hands back to the native row at its text seam.
+    pub(crate) fn pin_face(
+        &self,
+        row: Option<Bounds<Pixels>>,
+        seam: Option<Pixels>,
+    ) -> impl IntoElement + use<> {
+        let overlays = self.0.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                overlays
+                    .pin_bottom
+                    .set(Some(seam.unwrap_or(bounds.bottom())));
+                overlays.pinned_row.set(row);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Measure the face, not its larger tap target. The pill can change width
@@ -103,7 +141,7 @@ impl Glass {
     pub(crate) fn jump_face(&self) -> impl IntoElement + use<> {
         let overlays = self.0.clone();
         gpui::canvas(
-            move |bounds, _, _| overlays.jump.set(Some(bounds.dilate(px(1.5)))),
+            move |bounds, _, _| overlays.jump.set(Some(bounds)),
             |_, _, _, _| {},
         )
         .absolute()
@@ -186,7 +224,14 @@ impl Element for Scroller {
                 .inner
                 .paint(id, inspector, bounds, layout, prepaint, window, cx);
         }
-        let top = bounds.top() + self.glass.0.pin.get();
+        let dock = bounds.top();
+        let top = self
+            .glass
+            .0
+            .pin_bottom
+            .get()
+            .unwrap_or(dock)
+            .clamp(dock, bounds.bottom());
         let jump = self.glass.0.jump.get();
         let bottom = bounds.bottom();
         // The enclosing panel ends at the composer bottom. A camera or pull
@@ -202,13 +247,19 @@ impl Element for Scroller {
         let below = (clip.bottom() - bottom)
             .min(remaining)
             .clamp(px(0.), px(UNDERPAINT));
-        let fades = self.glass.0.fades(top, bottom, offset, below);
+        let fades = self
+            .glass
+            .0
+            .fades(top, bottom, offset + (top - dock), below);
+        // When the space narrows, retreat under the surface. Never squeeze
+        // a full blur transition into the last few pixels of a glyph.
+        let spill = fades.map(|v| v.min(px(SPILL)));
         bounds.origin.y -= above;
         bounds.size.height += above + below;
         let frosted = jump.is_some() || top > bounds.top() || fades.x > px(0.) || below > px(0.);
         if frosted {
             window.paint_path(
-                marker(bounds, top, bottom, fades, BEGIN, jump),
+                marker(bounds, top, bottom, spill, BEGIN, jump),
                 gpui::transparent_black(),
             );
         }
@@ -216,7 +267,7 @@ impl Element for Scroller {
             .paint(id, inspector, bounds, layout, prepaint, window, cx);
         if frosted {
             window.paint_path(
-                marker(bounds, top, bottom, fades, END, None),
+                marker(bounds, top, bottom, spill, END, None),
                 gpui::transparent_black(),
             );
             let bg = Theme::get(cx).background;
@@ -231,8 +282,23 @@ impl Element for Scroller {
                     window.paint_quad(gpui::fill(covered, bg));
                 }
             }
+            // Hide the cut ends of letters where the paper occludes a line.
+            // Rejoin the normal wash exactly where the frost releases. The
+            // three adjoining pieces never double-tint the transcript.
+            let (edge, shoulder) = if top > dock {
+                (PAPER_EDGE, spill.x)
+            } else {
+                (HEAD, px(0.))
+            };
+            let tint = if shoulder > px(0.) {
+                HEAD * (1. - shoulder / fades.x)
+            } else {
+                HEAD
+            };
             for (y, height, from, to) in [
-                (top, fades.x, HEAD, 0.),
+                (dock, top - dock, HEAD, edge),
+                (top, shoulder, edge, tint),
+                (top + shoulder, fades.x - shoulder, tint, 0.),
                 (bottom - fades.y, fades.y, 0., FOOT),
             ] {
                 if height > px(0.) {
@@ -255,17 +321,17 @@ fn marker(
     bounds: Bounds<Pixels>,
     top: Pixels,
     bottom: Pixels,
-    fades: Point<Pixels>,
+    spill: Point<Pixels>,
     tag: Point<f32>,
     jump: Option<Bounds<Pixels>>,
 ) -> Path<Pixels> {
     let mut path = Path::new(bounds.origin);
     let a = point(px(1.), top);
-    // Texture coordinates are not transformed by GPUI. Store the two fade
+    // Texture coordinates are not transformed by GPUI. Store the two spill
     // lengths there in logical points and scale them with the unit marker.
     path.push_triangle(
         (a, point(px(1.), bottom), a),
-        (tag, tag, fades.map(f32::from)),
+        (tag, tag, spill.map(f32::from)),
     );
     if let Some(face) = jump {
         path.push_triangle(
@@ -286,9 +352,7 @@ pub(super) fn is_marker(path: &Path<ScaledPixels>) -> bool {
 pub(super) struct Region {
     start: u32,
     end: u32,
-    top: ScaledPixels,
-    bottom: ScaledPixels,
-    fades: Point<ScaledPixels>,
+    clear: Point<ScaledPixels>,
     jump: Option<Bounds<ScaledPixels>>,
     clip: Bounds<ScaledPixels>,
     unit: ScaledPixels,
@@ -300,14 +364,17 @@ pub(super) fn regions(scene: &Scene) -> Vec<Region> {
         let clip = path.clipped_bounds();
         let a = &path.vertices[0];
         if a.st_position == BEGIN {
+            let unit = a.xy_position.x;
+            let spill = path.vertices[2].st_position.map(|v| unit * v);
             result.push(Region {
                 start: path.order,
                 end: 0,
                 clip,
-                unit: a.xy_position.x,
-                top: a.xy_position.y,
-                bottom: path.vertices[1].xy_position.y,
-                fades: path.vertices[2].st_position.map(|v| a.xy_position.x * v),
+                unit,
+                clear: point(
+                    a.xy_position.y + spill.x,
+                    path.vertices[1].xy_position.y - spill.y,
+                ),
                 jump: (path.vertices.len() == 6).then(|| {
                     Bounds::from_corners(path.vertices[3].xy_position, path.vertices[4].xy_position)
                 }),
@@ -331,18 +398,23 @@ fn strips(
     end: ScaledPixels,
     step: ScaledPixels,
     ramps: &[(ScaledPixels, ScaledPixels)],
-    mut draw: impl FnMut(ScaledPixels, ScaledPixels),
+    mut draw: impl FnMut(ScaledPixels, ScaledPixels, ScaledPixels),
 ) {
     while start < end {
         let mut next = end;
+        let mut sample = None;
         for &(lo, hi) in ramps {
             if start < lo {
                 next = next.min(lo);
             } else if start < hi {
-                next = next.min(hi).min(start + step);
+                // All glyphs, images and masks sample one device-pixel grid.
+                // Only clip a cell to the sprite, never re-center its weight.
+                let cell = (start / step).floor();
+                next = next.min(hi).min(step * (cell + 1.));
+                sample = Some(step * (cell + 0.5));
             }
         }
-        draw(start, next);
+        draw(start, next, sample.unwrap_or((start + next) * 0.5));
         start = next;
     }
 }
@@ -354,47 +426,57 @@ fn smooth(t: f32) -> f32 {
 
 impl Region {
     fn halo(&self) -> Option<Bounds<ScaledPixels>> {
-        self.jump.map(|face| face.dilate(self.unit * 5.))
+        self.jump.map(|face| face.dilate(self.unit * HALO))
     }
 
     fn affects(&self, order: u32, visible: Bounds<ScaledPixels>) -> bool {
         self.start < order
             && order < self.end
-            && (visible.top() < self.top + self.fades.x
-                || visible.bottom() > self.bottom - self.fades.y
+            && (visible.top() < self.clear.x
+                || visible.bottom() > self.clear.y
                 || self.halo().is_some_and(|halo| halo.intersects(&visible)))
             && self.clip.intersects(&visible)
     }
 
     fn slices(&self, area: Bounds<ScaledPixels>, mut draw: impl FnMut(Bounds<ScaledPixels>, f32)) {
-        if area.bottom() <= self.top || area.top() >= self.bottom {
+        let depth = self.unit * FROST;
+        let upper = self.clear.x - depth;
+        let lower = self.clear.y + depth;
+        if area.bottom() <= upper || area.top() >= lower {
             return draw(area, 1.);
         }
-        let upper = self.top + self.fades.x;
-        let lower = self.bottom - self.fades.y;
-        let step = self.unit * 4.;
+        let pixel = px(1.).scale(1.);
+        let step = pixel * (self.unit * 2. / pixel).round().max(1.);
         let pill = self
             .jump
             .zip(self.halo())
             .filter(|(_, halo)| halo.intersects(&area));
         let mut ramps = [
-            (self.top, upper),
-            (lower, self.bottom),
-            (self.bottom, self.bottom),
+            (upper, self.clear.x),
+            (self.clear.y, lower),
+            (lower, lower),
+            (lower, lower),
         ];
-        if let Some((_, halo)) = pill {
+        if let Some((face, halo)) = pill {
             ramps[2] = (halo.top(), halo.bottom());
+            // Away from the round caps, only the two lips of the pill
+            // change strength. Its fully covered center needs just one disk.
+            let radius = face.size.height * 0.5;
+            if area.left() >= face.left() + radius && area.right() <= face.right() - radius {
+                let inset = self.unit * HALO + step * 0.5;
+                ramps[2].1 = face.top() + inset;
+                ramps[3] = (face.bottom() - inset, halo.bottom());
+            }
         }
-        strips(area.top(), area.bottom(), step, &ramps, |y1, y2| {
-            let y = (y1 + y2) * 0.5;
-            let edge = if y < self.top || y >= self.bottom {
-                1.
-            } else if y < upper {
-                smooth((upper - y) / self.fades.x)
-            } else if y > lower {
-                smooth((y - lower) / self.fades.y)
-            } else {
+        strips(area.top(), area.bottom(), step, &ramps, |y1, y2, y| {
+            // The capsule may subdivide a constant band. Its grid center
+            // must not pull a fractional sliver of the editor into the reader.
+            let edge = if y1 >= self.clear.x && y2 <= self.clear.y {
                 0.
+            } else if y2 <= upper || y1 >= lower {
+                1.
+            } else {
+                smooth((self.clear.x - y).max(y - self.clear.y) / depth)
             };
             let mut band = area;
             band.origin.y = y1;
@@ -409,13 +491,13 @@ impl Region {
             let right = face.right() - radius;
             let dy = (y - face.center().y) / self.unit;
             let caps = [(halo.left(), left), (right, halo.right())];
-            strips(area.left(), area.right(), step, &caps, |x1, x2| {
-                let x = (x1 + x2) * 0.5;
+            strips(area.left(), area.right(), step, &caps, |x1, x2, x| {
                 let dx = ((left - x).max(x - right) / self.unit).max(0.);
                 let distance = dx.hypot(dy) - radius / self.unit;
-                let strength = smooth((5. - distance) / 8.);
+                let strength = smooth((HALO - distance) / (2. * HALO));
                 band.origin.x = x1;
                 band.size.width = x2 - x1;
+                // One backdrop sample even where the pill meets the editor.
                 draw(band, edge.max(strength));
             });
         });
@@ -464,7 +546,7 @@ pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
                         // Crossfade from a sharp center through the 5-tap inner
                         // disk to all 13 taps. The normalized weights sum to one
                         // throughout and weak blur skips the entire outer ring.
-                        let sharp = (1. - strength * 2.).max(0.);
+                        let sharp = 1. - strength;
                         let wide = (strength * 2. - 1.).max(0.);
                         let outer = wide / 13.;
                         let inner = outer + (1. - sharp - wide) / 5.;
@@ -476,7 +558,16 @@ pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
                             if weight <= 0. { continue; }
                             sprite.$($alpha).+ = original.$($alpha).+ * weight;
                             for &(x, y) in taps {
-                                sprite.bounds.origin = original.bounds.origin + point(r.unit * x, r.unit * y);
+                                let offset = point(r.unit * x, r.unit * y);
+                                let mut source = visible;
+                                source.origin += offset;
+                                if !source.intersects(&bounds) { continue; }
+                                // A tap can move clipped pixels back into the
+                                // destination. Respect both ends of the sample.
+                                if visible != original.bounds {
+                                    sprite.content_mask.bounds = bounds.intersect(&source);
+                                }
+                                sprite.bounds.origin = original.bounds.origin + offset;
                                 target.push(sprite);
                             }
                         }
@@ -505,7 +596,7 @@ fn glass_blurs_only_covered_transcript_slices() {
             panel,
             px(60.),
             px(260.),
-            point(px(32.), px(32.)),
+            point(px(SPILL), px(SPILL)),
             tag,
             (tag == BEGIN).then_some(pill),
         )
@@ -535,11 +626,22 @@ fn glass_blurs_only_covered_transcript_slices() {
     let mut scene = Scene::default();
     scene.insert_primitive(fence(BEGIN));
     scene.insert_primitive(glyph(24., 52.)); // half under the prompt
+    scene.insert_primitive(glyph(24., 69.)); // first full line below the prompt
     scene.insert_primitive(glyph(24., 170.)); // reading area
     scene.insert_primitive(glyph(24., 192.)); // next to the pill
     scene.insert_primitive(glyph(75., 192.)); // underneath its face
+    scene.insert_primitive(glyph(24., 252.)); // half under the editor
     scene.insert_primitive(glyph(24., 275.)); // under the composer
     scene.insert_primitive(glyph(240., 275.)); // neighboring panel
+    // A pane can clip both axes independently of the transcript viewport.
+    let clipped = MonochromeSprite {
+        bounds: rect(100., 30., 12., 16.).scale(2.),
+        content_mask: ContentMask {
+            bounds: rect(104., 31., 6., 8.).scale(2.),
+        },
+        ..glyph(100., 30.)
+    };
+    scene.insert_primitive(clipped);
     // One sprite spans both ramps, the reading area and both fully covered
     // regions. Its location avoids the pill and its clipping is panel-local.
     let tall = MonochromeSprite {
@@ -555,19 +657,54 @@ fn glass_blurs_only_covered_transcript_slices() {
     let mut out = Scene::default();
     assert!(super::project(&scene, &mut out));
     assert!(out.paths.is_empty());
-    assert_eq!(scene.monochrome_sprites.len(), 9);
+    assert_eq!(scene.monochrome_sprites.len(), 12);
     let sprites = &out.monochrome_sprites;
     let sharp = |x, y| {
         sprites
             .iter()
             .any(|s| s.bounds == glyph(x, y).bounds && s.color.a == 1.)
     };
-    assert!(!sharp(24., 52.));
+    // A single atlas glyph crosses the edge. Its covered end is frosted,
+    // but the exposed end must be as sharp as the next full line.
+    for (start, covered, exposed) in [(52., 53., 67.), (252., 267., 253.)] {
+        let center = |y| {
+            let p = point(px(28.), px(y)).map(|v| v.scale(2.));
+            let mut matching = sprites.iter().filter(|s| {
+                s.bounds == glyph(24., start).bounds && s.content_mask.bounds.contains(&p)
+            });
+            let alpha = matching.next().expect("center tap").color.a;
+            assert!(matching.next().is_none(), "no double painted fragment");
+            alpha
+        };
+        assert!(center(covered) < 0.25);
+        assert_eq!(center(exposed), 1.);
+    }
+    assert!(sharp(24., 69.));
     assert!(sharp(24., 170.));
     assert!(sharp(24., 192.));
     assert!(sharp(75., 192.));
     assert!(sharp(240., 275.));
     assert!(sharp(24., 28.));
+    let mut clipped_taps = 0;
+    // Reversing a fractional atlas offset can round by a few float ulps.
+    let clip = clipped.content_mask.bounds.dilate(px(0.001).scale(2.));
+    for tap in sprites
+        .iter()
+        .filter(|s| s.bounds.size == clipped.bounds.size)
+    {
+        let mut sampled = tap.content_mask.bounds;
+        assert!(
+            sampled.is_contained_within(&clip),
+            "destination {sampled:?} outside {clip:?}"
+        );
+        sampled.origin -= tap.bounds.origin - clipped.bounds.origin;
+        assert!(
+            sampled.is_contained_within(&clip),
+            "source {sampled:?} outside {clip:?}"
+        );
+        clipped_taps += 1;
+    }
+    assert_eq!(clipped_taps, TAPS.len());
     assert!(
         sprites
             .iter()
@@ -615,6 +752,56 @@ fn glass_blurs_only_covered_transcript_slices() {
 }
 
 #[test]
+fn glass_samples_one_field_across_glyphs_and_overlapping_surfaces() {
+    for scale in [1., 1.69, 2., 3.] {
+        let rect =
+            |x, y, w, h| Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h))).scale(scale);
+        let panel = rect(0., 0., 200., 320.);
+        let make = |jump: bool, editor: bool| Region {
+            start: 1,
+            end: 3,
+            clip: panel,
+            clear: point(px(66.25), px(if editor { 254.25 } else { 320. })).map(|v| v.scale(scale)),
+            jump: jump.then(|| rect(40., 232., 120., 26.)),
+            unit: px(1.).scale(scale),
+        };
+        let stack = make(true, true);
+        let editor = make(false, true);
+        let jump = make(true, false);
+        let mut center = Vec::new();
+        stack.slices(rect(90., 239., 10., 12.), |_, s| center.push(s));
+        assert_eq!(center, [1.], "a covered center costs one slice");
+        let sample = |r: &Region, area, x, y| {
+            let x = px(x).scale(scale);
+            let y = px(y).scale(scale);
+            let mut hit = None;
+            r.slices(area, |b, s| {
+                if b.left() <= x && x < b.right() && b.top() <= y && y < b.bottom() {
+                    assert!(hit.replace(s).is_none(), "double blur");
+                }
+            });
+            hit.expect("no gap in the field")
+        };
+        // The same fragment of a tall image, an ascender and a smaller
+        // clipped glyph cannot have three different blur strengths.
+        for y in [54.1, 58.3, 61.5, 64.7, 67.2] {
+            let expected = sample(&stack, panel, 24.5, y);
+            for area in [rect(22., 50.3, 8., 18.), rect(23., 53.7, 5., 14.)] {
+                assert_eq!(sample(&stack, area, 24.5, y), expected);
+            }
+        }
+        // Traverse both round caps and the flat bottom of a jump pill
+        // that shares the editor transition. The stronger influence wins.
+        for x in [36.1, 44.7, 52.2, 93.3, 152.2, 163.9] {
+            for y in [252.3, 254.1, 255.7, 257.4, 260.9, 265.1] {
+                let expected = sample(&editor, panel, x, y).max(sample(&jump, panel, x, y));
+                assert_eq!(sample(&stack, panel, x, y), expected, "{scale}x at {x},{y}");
+            }
+        }
+    }
+}
+
+#[test]
 fn edge_fades_track_scroll_even_without_pins_and_yield_to_incoming_prompts() {
     let glass = Glass::default();
     let fades = |offset, remaining| glass.0.fades(px(80.), px(560.), px(offset), px(remaining));
@@ -622,11 +809,17 @@ fn edge_fades_track_scroll_even_without_pins_and_yield_to_incoming_prompts() {
     assert_eq!(fades(0., 100.), point(px(0.), px(32.)));
     assert_eq!(fades(100., 0.), point(px(32.), px(0.)));
     assert_eq!(fades(12., 10.), point(px(12.), px(10.)));
-    glass.pin(px(44.), Some(px(87.)));
+    glass.approaching(Some(px(87.)));
     assert_eq!(fades(100., 100.).x, px(7.));
-    glass.pin(px(44.), Some(px(80.)));
+    glass.approaching(Some(px(80.)));
     assert_eq!(fades(100., 100.).x, px(0.));
-    glass.pin(px(44.), None);
+    glass.approaching(None);
     let compact = glass.0.fades(px(80.), px(130.), px(100.), px(100.));
     assert!(compact.x + compact.y < px(25.));
+    let mut row = Bounds::new(point(px(0.), px(30.)), gpui::size(px(300.), px(110.)));
+    for (bottom, fade) in [(140., 0.), (80., 0.), (79., 1.), (48., 32.)] {
+        row.size.height = px(bottom) - row.top();
+        glass.0.pinned_row.set(Some(row));
+        assert_eq!(fades(100., 100.).x, px(fade));
+    }
 }

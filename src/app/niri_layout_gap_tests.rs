@@ -1,19 +1,20 @@
 //! Desktop map insertions share the shortcut command and inventory paths.
 use super::*;
-use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::api;
+use crate::app::SessionShortcut;
+use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::{Reply, Reply::*, api};
 use crate::app::navigation_coverage::input;
 use crate::system::settings_fixture;
-use gpui::{MouseButton, PlatformInput, point, size};
+use gpui::{Entity, MouseButton, PlatformInput, VisualTestContext, point, size};
 use std::time::{Duration, Instant};
 
 #[gpui::test]
 fn stack_gap_drag_and_click_starts_a_real_computer_neighbor(cx: &mut TestAppContext) {
-    let _settings = settings_fixture(1., true, false);
+    let _settings = settings_fixture(1., false, false);
     cx.executor().allow_parking();
     let (view, cx) = mount(cx);
     cx.simulate_resize(size(px(1280.), px(800.)));
     cx.update(|window, _| window.set_emulate_touch_from_mouse(false));
-    let (base, server) = api("local_repo", "stack-gap-result", 4);
+    let (base, server) = api("local_repo", "stack-gap-result", &[Done, Live, History]);
     view.update(cx, |app, cx| {
         app.device = None;
         let account = app.account.as_mut().unwrap();
@@ -67,12 +68,30 @@ fn stack_gap_drag_and_click_starts_a_real_computer_neighbor(cx: &mut TestAppCont
         assert!(app.map.open() && app.synced.starting_sessions.is_empty());
         app.offline = false;
     });
+    let started = Instant::now();
     tap(cx, "map-gap-1-2");
+    // The tap itself commits focus, before advancing the test clock. Under
+    // load, wall time may already have elapsed for the closing animation.
+    view.read_with(cx, |app, _| {
+        assert!(!app.map.open());
+        assert_eq!(app.active_tab, 4);
+    });
     draw(cx);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 4);
+        assert_eq!(app.tab_neighbors(), (Some(1), Some(2)));
+        assert!(app.is_local_chat() && app.connection.is_none());
+    });
+    let visible = started.elapsed();
     // The loopback fixture checks the sole POST has kind local_repo and the
-    // parked source's ID, then serves the receipt, lookup and transcript.
+    // parked source's ID, then serves the receipt, lookup and transcript. No
+    // advancement of the test clock: a done receipt must not incur a timer.
     cx.dispatcher.run_until_parked();
-    cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(view.read_with(cx, |app, _| app.local_chat_ready(&app.session)));
+    eprintln!(
+        "gap loopback: first draw {visible:?}, ready {:?}, scheduler advance 0ms",
+        started.elapsed()
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     while !view.read_with(cx, |app, _| app.has_local_history(4)) {
         assert!(Instant::now() < deadline, "missing computer result");
@@ -105,6 +124,219 @@ fn stack_gap_drag_and_click_starts_a_real_computer_neighbor(cx: &mut TestAppCont
     assert!(cx.debug_bounds("map-gap-1-4").is_some());
     assert!(cx.debug_bounds("map-gap-4-2").is_some());
     cx.executor().forbid_parking();
+}
+
+fn waiting_gap<'a>(
+    cx: &'a mut TestAppContext,
+    reads: &[Reply],
+) -> (
+    Entity<MobileApp>,
+    &'a mut VisualTestContext,
+    std::thread::JoinHandle<()>,
+) {
+    let (view, cx) = mount(cx);
+    let (base, server) = api("local_repo", "neighbor", reads);
+    view.update(cx, |app, cx| {
+        let account = app.account.as_mut().unwrap();
+        account.api_key = "action-test".into();
+        account.api_base = base;
+        app.composer.update(cx, |i, cx| i.set_text("original", cx));
+        let mut parent = tile("parent", "laptop", [1, 1, 1, 1], "focused");
+        parent.context.get_or_insert_default().session_actions = true;
+        app.seed_startup_local(&parent, cx);
+        app.seed_startup_local(&tile("next", "laptop", [1, 1, 2, 1], ""), cx);
+        app.map.show_for_test();
+        app.offline = false;
+        cx.notify();
+    });
+    tap(cx, "map-gap-1-2");
+    cx.dispatcher.run_until_parked();
+    draw(cx);
+    assert!(cx.debug_bounds("chat-composer").is_some());
+    assert!(cx.debug_bounds("location").is_none());
+    tap(cx, "composer-input");
+    let editor = view.read_with(cx, |app, _| app.composer.clone());
+    cx.update(|window, cx| {
+        editor.update(cx, |input, cx| {
+            assert!(input.is_focused(window));
+            input.sim_insert("still typing", window, cx);
+        });
+    });
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, 3);
+        assert_eq!(app.tab_neighbors(), (Some(1), Some(2)));
+        assert_eq!(app.session.computer_draft.as_deref(), Some("laptop"));
+        assert!(app.session.session_id.is_none() && app.computer_session(3).is_none());
+        assert!(app.is_local_chat() && !app.local_chat_ready(&app.session));
+        assert!(!app.tab_shortcut(3, SessionShortcut::Repo).available());
+        app.send_draft(cx);
+        app.reconnect(cx);
+        assert_eq!(app.composer.read(cx).text(), "still typing");
+        assert!(app.connection.is_none() && app.auto_send.is_none());
+    });
+    (view, cx, server)
+}
+
+#[gpui::test]
+fn slow_gap_preserves_editor_and_merges_inventory_without_replaying(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., true, false);
+    cx.executor().allow_parking();
+    let (view, cx, server) = waiting_gap(cx, &[Running, Done, Missing, NotLive, Live, History]);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            let duplicate = app.tab_shortcut(1, SessionShortcut::Repo);
+            app.run_shortcut(&duplicate, window, cx);
+            assert_eq!(app.tab_order.len(), 4);
+            app.attach
+                .pending
+                .push(SessionImage::new("image/jpeg", vec![1]));
+            app.focus_tab(0, cx);
+            assert_eq!(app.composer.read(cx).text(), "original");
+            app.focus_tab(3, cx);
+            app.send_draft(cx);
+            assert!(app.connection.is_none() && app.session.session_id.is_none());
+            assert_eq!(app.composer.read(cx).text(), "still typing");
+            app.focus_tab(0, cx);
+            app.close_tab(2, cx); // Closing an unrelated neighbor cannot cancel the launch.
+        })
+    });
+    // 150ms until done, immediate 404, 150ms to non-live, 300ms to live.
+    for ms in [150, 150, 299] {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.dispatcher.run_until_parked();
+        view.read_with(cx, |app, _| {
+            assert!(app.tab_session(3).unwrap().session_id.is_none())
+        });
+    }
+    view.update(cx, |app, cx| {
+        let discovered = tile("neighbor", "laptop", [1, 2, 1, 1], "");
+        let parent = app.computer_session(1).unwrap().clone();
+        catalog(app, vec![parent, discovered], false, cx);
+        assert!(app.computer_session(4).is_some());
+    });
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.dispatcher.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, 0, "late receipt stole focus");
+        assert_eq!(app.composer.read(cx).text(), "original");
+        assert_eq!(app.tab_order, [0, 1, 3]);
+        assert_eq!(app.computer_session(3).unwrap().session_id, "neighbor");
+        assert_eq!(app.laptop_tile(3).unwrap().workspace(), ("laptop", 1, 2));
+        assert!(app.computer_session(4).is_none());
+        app.focus_tab(3, cx);
+        assert!(app.session.computer_draft.is_none());
+        assert!(app.is_local_chat() && app.local_chat_ready(&app.session));
+        assert!(app.connection.is_none() && app.auto_send.is_none());
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !view.read_with(cx, |app, _| app.has_local_history(3)) {
+        assert!(Instant::now() < deadline, "parked result did not activate");
+        cx.dispatcher.run_until_parked();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        assert_eq!(app.composer.read(cx).text(), "still typing");
+        assert_eq!(app.attach.pending.len(), 1);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+    cx.executor().forbid_parking();
+}
+
+#[gpui::test]
+fn failed_or_stale_gap_never_attaches_or_retargets_a_draft(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., true, false);
+    for case in [
+        "failed",
+        "wrong host",
+        "revoked",
+        "asleep",
+        "Cloud collision",
+        "source closed",
+        "closed",
+        "replaced",
+        "logout",
+    ] {
+        let replies: &[Reply] = match case {
+            "failed" => &[Running, Failed],
+            "wrong host" => &[Running, Done, OtherHost],
+            "Cloud collision" => &[Running, Done, Live],
+            _ => &[Running],
+        };
+        let (view, cx, server) = waiting_gap(cx, replies);
+        view.update(cx, |app, cx| match case {
+            "revoked" => {
+                let mut source = app.computer_session(1).unwrap().clone();
+                source.context = None;
+                app.apply_local_poll(
+                    1,
+                    Ok(mobile_sync::SyncedTranscript {
+                        session: source,
+                        messages: vec![],
+                    }),
+                    None,
+                );
+            }
+            "asleep" => {
+                let mut source = app.computer_session(1).unwrap().clone();
+                source.live = false;
+                source.updated_at_ms = Some(100);
+                catalog(app, vec![source], false, cx);
+            }
+            "Cloud collision" => {
+                let mut cloud = SessionState::default();
+                cloud.session_id = Some("neighbor".into());
+                assert_eq!(app.seed_startup_tab(cloud, cx), Some(4));
+            }
+            "source closed" => app.close_tab(1, cx),
+            "closed" => {
+                app.focus_tab(0, cx);
+                app.close_tab(3, cx);
+            }
+            "replaced" => {
+                app.session = SessionState::default();
+                app.session.session_id = Some("replacement".into());
+            }
+            "logout" => {
+                let account = app.account.clone().unwrap();
+                app.offline = true;
+                app.sign_out(cx);
+                app.adopt_account(account, cx);
+            }
+            _ => {}
+        });
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.dispatcher.run_until_parked();
+        server.join().unwrap();
+        view.update(cx, |app, cx| {
+            assert!(app.synced.starting_sessions.is_empty(), "{case}");
+            assert!(app.computer_session(3).is_none() && app.connection.is_none());
+            if case == "Cloud collision" {
+                assert!(app.tab_session(4).is_some() && app.computer_session(4).is_none());
+            }
+            match case {
+                "closed" => assert_eq!(app.composer.read(cx).text(), "original"),
+                "replaced" => assert_eq!(app.session.session_id.as_deref(), Some("replacement")),
+                "logout" => {
+                    assert!(app.waiting_for_layout() && app.composer.read(cx).text().is_empty())
+                }
+                _ => {
+                    assert!(
+                        matches!(app.session.phase, ConnectionPhase::Failed { .. }),
+                        "{case}"
+                    );
+                    assert!(app.session.error_banner.is_some());
+                    app.reconnect(cx);
+                    app.send_draft(cx);
+                    assert!(app.is_local_chat() && app.connection.is_none());
+                    assert_eq!(app.composer.read(cx).text(), "still typing");
+                }
+            }
+            assert_eq!(app.debug_share_probe.submitted_count, 0);
+            app.offline = true;
+        });
+    }
 }
 
 #[gpui::test]
