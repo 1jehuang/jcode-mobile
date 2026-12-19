@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797650593, Latest pill and pinned todo swipes, December 19, 2026 (UTC)
+
+- **Internal only.** Upload `COMPLETE`. At 03:28:34 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `7309acde-019a-4429-bcf0-a3cbeea54a9a`. One internal group, zero external groups. No external review or App Store submission.
+- The lower, frosted Latest pill shows time since a known finish only while idle. Live activity takes priority. Pinned todo cards keep their own expansion, scroll position and text layout when swiping between tabs.
+- Signed Mobile `7b07750816d38dc12beb884ae59aab94fb1481ec` on `aba02b3` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. Main changes `39cf94b`, `f01bb1b`, `2da09cf`. IPA SHA-256 `e0b3a4a21166ae836ec040e2a08c65f4f40168f9a90a917c9066831e4933269a`. Checked four signatures, 36 resource seals, three profiles, `20261219-0322+7b077508` and matching symbol UUID.
+- Hosted app and core suites: 967 passed on the signed source and 984 on the main source, each with 0 failed and 20 ignored. Native Linux previews at 320 and 390 points checked swipe reversal and return, including 1.6× text. The captured card pixels matched after settling. No physical iPhone test.
+
 ## Build 1797649800, reading and swiping through chat, December 19, 2026 (UTC)
 
 - **Internal only.** Upload `COMPLETE`. At 03:17:29 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `cedd114e-5acb-4a42-81bc-7e098e81816c`. One internal group, zero external groups. No external review or App Store submission.
