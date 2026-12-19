@@ -50,18 +50,19 @@ impl MobileApp {
     /// Element state expires with the busy row. The ink spinner already refreshes
     /// the window, so only Reduce Motion needs a timer, and only at the tail.
     pub(super) fn observe_activity(
-        &self,
+        tab: u64,
+        session: &SessionState,
         at_bottom: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Duration {
         let now = Instant::now();
-        let clock = window.use_keyed_state(("activity-clock", self.active_tab), cx, |_, _| {
-            Observation::new(&self.session, now)
+        let clock = window.use_keyed_state(("activity-clock", tab), cx, |_, _| {
+            Observation::new(session, now)
         });
         clock.update(cx, |clock, cx| {
-            let elapsed = clock.elapsed(&self.session, now);
-            let has_row = self.session.is_reasoning || !self.session.transcript.is_empty();
+            let elapsed = clock.elapsed(session, now);
+            let has_row = session.is_reasoning || !session.transcript.is_empty();
             clock.schedule(at_bottom && has_row && crate::system::reduce_motion(), cx);
             elapsed
         })

@@ -2790,7 +2790,7 @@ impl MobileApp {
             .map(|notice| self.render_live_notice(notice, &self.expanded_notices, t, cx))
             .collect();
         if let Some(a) = self.activity() {
-            let observed = self.observe_activity(at_bottom, window, cx);
+            let observed = Self::observe_activity(self.active_tab, &self.session, at_bottom, window, cx);
             self.activity_orb
                 .update(cx, |o, cx| o.set_state(orb_state(a), cx));
             // Live notices ("Interrupted") share the activity row's steady

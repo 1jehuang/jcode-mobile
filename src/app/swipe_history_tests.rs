@@ -170,6 +170,34 @@ fn swipe_shows_real_local_rows_before_lift_both_ways(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn busy_neighbor_has_a_clock_before_lift_without_starting_a_poll(cx: &mut TestAppContext) {
+    let requests = with_windows(cx, |view, cx| {
+        view.update(cx, |app, _| {
+            app.parked
+                .iter_mut()
+                .find(|p| p.id == 2)
+                .unwrap()
+                .session
+                .is_processing = true;
+        });
+        assert!(cx.debug_bounds("activity-elapsed").is_none());
+        cx.simulate_event(pan(Started, 0., 0.));
+        cx.simulate_event(pan(Moved, -90., 0.));
+        cx.run_until_parked();
+        draw(cx);
+        let clock = cx.debug_bounds("activity-elapsed").unwrap();
+        let panel = cx.debug_bounds("panel-preview-2").unwrap();
+        assert!(panel.contains(&clock.center()) && clock.right() < px(390.));
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.active_tab, 0);
+            assert_eq!(app.synced.chats[&2].poll_generation, 0);
+        });
+        cx.simulate_event(pan(Cancelled, 0., 0.));
+    });
+    assert_eq!(requests, ["next"]);
+}
+
+#[gpui::test]
 fn swipe_cancellation_vertical_lock_and_rapid_reversals_scope_the_read(cx: &mut TestAppContext) {
     let requests = with_windows(cx, |view, cx| {
         let input = cx.debug_bounds("composer-input").unwrap().center();

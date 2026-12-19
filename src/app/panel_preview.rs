@@ -4,7 +4,7 @@ use crate::ink_border::InkBorder;
 use super::*;
 
 impl MobileApp {
-    pub(super) fn render_panel_preview(&self, id: u64, t: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_panel_preview(&self, id: u64, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let _perf = crate::perf::span("panel.preview_build");
         let parked = self.parked.iter().find(|p| p.id == id)?;
         let session = &parked.session;
@@ -67,7 +67,10 @@ impl MobileApp {
             }
             if let Some(activity) = Self::activity_for(session) {
                 parked.preview_activity_orb.update(cx, |orb, cx| orb.set_state(orb_state(activity), cx));
-                rows.push(self.activity_row(id, session, activity, None, t).into_any_element());
+                // A held swipe already redraws. Share the clock with the landing
+                // frame without arming a timer for an inactive tab or map card.
+                let observed = (!self.map.visible()).then(|| Self::observe_activity(id, session, false, window, cx));
+                rows.push(self.activity_row(id, session, activity, observed, t).into_any_element());
             }
             if let Some(error) = &session.error_banner {
                 rows.push(banner(error, t.error, t).into_any_element());
