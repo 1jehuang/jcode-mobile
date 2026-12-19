@@ -19,6 +19,105 @@ fn pinch(cx: &mut VisualTestContext, spread: f32, end: TouchPhase) {
 }
 
 #[gpui::test]
+fn spreading_on_a_parked_card_previews_then_opens_that_card(cx: &mut TestAppContext) {
+    use TouchPhase::*;
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.composer.update(cx, |i, cx| i.set_text("original", cx));
+        app.new_tab(cx);
+        app.composer.update(cx, |i, cx| i.set_text("destination", cx));
+        app.focus_tab(0, cx);
+        app.show_session_map(cx);
+    });
+    draw(cx);
+    let card = cx.debug_bounds("map-card-1").unwrap();
+    let at = card.center();
+    let gap = point(px(8.), px(0.));
+    for phase in [Cancelled, Ended] {
+        touch_at(cx, 41, Started, at - gap);
+        touch_at(cx, 42, Started, at + gap);
+        let ring = cx.debug_bounds("map-ring-1").expect("the pinch owns the ring");
+        assert!(ring.contains(&at) && ring.size.width > card.size.width);
+        assert_eq!(cx.debug_bounds("map-card-1"), Some(card));
+        touch_at(cx, 41, Moved, at - gap * 7.);
+        touch_at(cx, 42, Moved, at + gap * 7.);
+        let full = cx.debug_bounds("session-map").unwrap();
+        assert_eq!(cx.debug_bounds("map-card-1"), Some(full), "wrong landing preview");
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.active_tab, 0, "a pinch must not switch before release");
+            assert_eq!(app.composer.read(cx).text(), "original");
+        });
+        touch_at(cx, 42, phase, at + gap * 7.);
+        touch_at(cx, 41, Ended, at - gap * 7.);
+        if phase == Cancelled {
+            assert_eq!(cx.debug_bounds("map-card-1"), Some(card));
+            assert!(cx.debug_bounds("map-ring-0").is_some());
+            view.read_with(cx, |app, _| assert!(app.map.open() && app.active_tab == 0));
+        }
+    }
+    view.update(cx, |app, cx| {
+        assert!(!app.map.visible());
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.composer.read(cx).text(), "destination");
+        app.focus_tab(0, cx);
+        assert_eq!(app.composer.read(cx).text(), "original");
+    });
+}
+
+#[gpui::test]
+fn panning_a_session_to_center_moves_the_ring_not_the_editor(cx: &mut TestAppContext) {
+    use TouchPhase::*;
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.focus_tab(0, cx);
+        app.show_session_map(cx);
+    });
+    draw(cx);
+    let start = cx.debug_bounds("map-card-1").unwrap().center();
+    let center = cx.debug_bounds("session-map").unwrap().center() + point(px(0.), px(TOOLBAR / 2.));
+    touch_at(cx, 26, Started, start);
+    touch_at(cx, 26, Moved, center);
+    assert!(cx.debug_bounds("map-ring-1").is_some());
+    touch_at(cx, 26, Cancelled, center);
+    assert!(cx.debug_bounds("map-ring-0").is_some());
+    assert_eq!(cx.debug_bounds("map-card-1").unwrap().center(), start);
+    touch_at(cx, 27, Started, start);
+    touch_at(cx, 27, Moved, center);
+    touch_at(cx, 27, Ended, center);
+    let ring = cx.debug_bounds("map-ring-1").unwrap();
+    assert!((ring.center() - center).magnitude() <= 1.5, "ring {ring:?} vs {center:?}");
+    assert!(cx.debug_bounds("map-ring-0").is_none());
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 0));
+    tap(cx, "map-open");
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 1));
+}
+
+#[gpui::test]
+fn pointer_ring_follows_card_without_moving_it_and_done_keeps_focus(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(false));
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.focus_tab(0, cx);
+        app.show_session_map(cx);
+    });
+    draw(cx);
+    let card = cx.debug_bounds("map-card-1").unwrap();
+    input(cx, PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position: card.center(), ..Default::default()
+    }));
+    assert_eq!(cx.debug_bounds("map-card-1"), Some(card));
+    assert!(cx.debug_bounds("map-ring-1").unwrap().contains(&card.center()));
+    assert!(cx.debug_bounds("map-ring-0").is_none());
+    tap(cx, "map-done");
+    view.read_with(cx, |app, _| assert!(!app.map.open() && app.active_tab == 0));
+}
+
+#[gpui::test]
 fn first_pinch_tracks_both_axes_and_then_the_remaining_finger(cx: &mut TestAppContext) {
     use TouchPhase::*;
     let (view, cx) = mount(cx);
