@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797667792, workspace tabs, transcript glass and composer usage, December 19, 2026 (UTC)
+
+- **Internal only.** Upload `COMPLETE`. At 08:18:05 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `73a1f099-1f78-4b62-af04-e6d5a51bcfc8`. One internal group, zero external groups. No external review or App Store submission.
+- All tabs share one row, grouped in map order. Horizontal swipes and held scrubs stay in the selected computer workspace or phone strip. A slight finger movement during a hold no longer switches tabs before showing options.
+- The actual transcript fades under pinned todos, prompts, the Latest pill and the composer. The previous prompt stays pinned until the next prompt reaches it. Delivered numbers and independent Q1, Q2 positions use the existing gutter, including computer and voice queues.
+- The compact footer uses reported prompt usage and fresh limits for the serving account without new requests. Computer sessions report limits but no context count. Missing data or a tight keyboard viewport leaves the editor space intact.
+- Signed Mobile `19b8743c8cc3564c2f163dfeb79edfcec8b3ed46` on `0ec2e53` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. Main implementation `3911a3f` integrated at `84720cd`. IPA SHA-256 `46a8f0d640c315558e05039f000d460b0b415dee3d386a45a167c5bb1ee6bc3d`. Verified four signatures, 36 resource seals, three distribution profiles, `20261219-0808+19b8743c` and matching arm64 symbols.
+- Locked workspace suites: 1,003 passed on the signed source and 1,021 on `3911a3f`, with zero failures and 20 ignored each. Native Linux GPUI fixtures at 320, 390 and 430 points checked large type, both appearances, Reduce Transparency, prompt 99 pinned above 100 and two queued cards. With 15 interleaved tabs, a held swipe and return went 7 → 11 → 7 with the correct per-tab context values. No physical iPhone or live provider test.
+
 ## Build 1797656405, verified prompt numbers, December 19, 2026 (UTC)
 
 - **Internal only.** Upload `COMPLETE`. At 05:08:16 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `56f24553-94e1-4355-a2e8-cadb3a241dc7`. One internal group, zero external groups. No external review or App Store submission.
