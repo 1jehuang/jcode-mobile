@@ -28,6 +28,14 @@ pub(in crate::app) struct Shortcut {
 }
 
 impl Shortcut {
+    pub(in crate::app) fn needs_repo(&self) -> bool {
+        matches!(self.target, Target::ChooseRepo(_))
+    }
+
+    pub(in crate::app) fn on_computer(&self) -> bool {
+        matches!(self.target, Target::Computer(_))
+    }
+
     pub(in crate::app) fn available(&self) -> bool {
         self.target != Target::Unavailable
     }
@@ -277,14 +285,7 @@ impl MobileApp {
         }) else {
             return;
         };
-        self.tab_order.retain(|&t| t != tab);
-        let pos = self
-            .tab_order
-            .iter()
-            .position(|&t| t == source)
-            .map_or(self.tab_order.len(), |i| i + 1);
-        self.tab_order.insert(pos, tab);
-        self.map.set_row(tab, self.map.row(source));
+        self.place_computer_tab_after(source, tab);
         if self.active_tab == origin
             && self.screen == Screen::Chat
             && !self.drawer_open

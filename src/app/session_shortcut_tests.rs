@@ -6,7 +6,7 @@ use std::time::Instant;
 
 const RECEIPT: &str = "12345678-1234-1234-1234-123456789abc";
 
-fn api(
+pub(in crate::app) fn api(
     kind: &'static str,
     child: &'static str,
     requests: usize,

@@ -34,7 +34,7 @@ mod voice_motion_tests;
 
 #[cfg(test)]
 #[path = "overlay_coverage.rs"]
-mod overlay_coverage;
+pub(super) mod overlay_coverage;
 
 #[cfg(test)]
 #[path = "android_navigation_tests.rs"]

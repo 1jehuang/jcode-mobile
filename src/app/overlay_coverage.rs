@@ -6,7 +6,7 @@ use jcode_mobile_core::{Role, SessionImage, TranscriptEntry, Workspace};
 use std::time::Duration;
 
 #[path = "session_shortcut_tests.rs"]
-mod session_shortcut_tests;
+pub(in crate::app) mod session_shortcut_tests;
 
 const DRAFT: &str = "Preserve composer 👩🏽‍💻 e\u{301}";
 const ANSWER: &str = "Answer 👩🏽‍💻 e\u{301}\nsecond line";
