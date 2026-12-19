@@ -8,6 +8,30 @@ import Foundation
 /// `jcode_mobile_core::agents::AgentsState` exactly. Times are Unix seconds.
 @available(iOS 16.1, *)
 public struct JcodeAgentsAttributes: ActivityAttributes {
+    /// This is a locator, not a list of other windows. The four ordinals are
+    /// the only compositor data carried in an activity.
+    public struct Position: Codable, Hashable {
+        public var output, workspace, column, row: Int
+
+        public init(from decoder: Decoder) throws {
+            // Optional position corruption must not break the whole activity.
+            let c = try? decoder.container(keyedBy: CodingKeys.self)
+            func ordinal(_ key: CodingKeys) -> Int {
+                (try? c?.decode(Int.self, forKey: key)) ?? 0
+            }
+            output = ordinal(.output)
+            workspace = ordinal(.workspace)
+            column = ordinal(.column)
+            row = ordinal(.row)
+        }
+
+        public var valid: Bool { [output, workspace, column, row].allSatisfy { (1...65535).contains($0) } }
+        public var caption: String { "W\(workspace) D\(output) · C\(column) R\(row)" }
+        public var spoken: String { "Workspace \(workspace), display \(output), column \(column), row \(row)" }
+        // Never clamp or wrap a distant column into a false position.
+        public var fitsGrid: Bool { valid && column <= 4 && row <= 2 }
+    }
+
     public struct Item: Codable, Hashable {
         public var id: String
         public var title: String
@@ -16,6 +40,7 @@ public struct JcodeAgentsAttributes: ActivityAttributes {
         public var detail: String
         /// Where it runs ("Cloud", "XPS 14"). Older hosts omit it.
         public var origin: String?
+        public var position: Position?
         /// Unix seconds the current state began. Older hosts omit it.
         public var since: Int?
         /// Plan name (todo plan title). Older hosts omit it.
@@ -25,16 +50,32 @@ public struct JcodeAgentsAttributes: ActivityAttributes {
         public var active: Int?
         public var total: Int?
 
-        /// Plan name when known, else the session title.
+        /// Use the same stable name as the notification, even as plans change.
         public var name: String {
-            if let plan, !plan.isEmpty { return plan }
-            return title
+            for value in [title, plan ?? ""] {
+                let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { return text }
+            }
+            return "Jcode"
         }
 
-        /// SF Symbol for where it runs: cloud or this laptop.
-        public var originSymbol: String {
-            guard let origin, !origin.isEmpty else { return "circle.fill" }
-            return origin.lowercased().contains("cloud") ? "cloud.fill" : "laptopcomputer"
+        public var tile: Position? {
+            guard let position, position.valid,
+                  origin?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "cloud" else { return nil }
+            return position
+        }
+
+        public var location: String { tile?.caption ?? origin ?? "" }
+
+        public var initials: String {
+            let words = name.split(whereSeparator: { $0.isWhitespace })
+            return words.count > 1 ? String(words.prefix(2).compactMap(\.first)).uppercased() : String(name.prefix(2)).uppercased()
+        }
+
+        public var spoken: String {
+            var parts = [name, JcodeActivityText.label(state), origin ?? "", tile?.spoken ?? ""]
+            if let total, total > 0 { parts.append("\(done ?? 0) of \(total) tasks completed") }
+            return parts.filter { !$0.isEmpty }.joined(separator: ", ")
         }
 
         public var sinceDate: Date? {
@@ -54,6 +95,14 @@ public struct JcodeAgentsAttributes: ActivityAttributes {
         public var more: Int?
 
         public var total: Int { running + waiting + errored }
+
+        public func hidden(showing limit: Int) -> Int { max(0, total - min(limit, items.count)) }
+
+        public var compactLabel: String {
+            guard let item = items.first else { return "\(total)" }
+            if let tile = item.tile { return "W\(tile.workspace)" }
+            return total == 1 && item.name.count <= 10 ? item.name : item.initials
+        }
 
         /// Overall todo fraction, 0...1, or nil when no agent has todos.
         public var progress: Double? {
@@ -81,9 +130,9 @@ public enum JcodeActivityText {
 
     public static func symbol(_ state: String) -> String {
         switch state {
-        case "running": return "hammer"
-        case "waiting": return "questionmark.bubble"
-        case "error": return "exclamationmark.triangle"
+        case "running": return "waveform"
+        case "waiting": return "questionmark.bubble.fill"
+        case "error": return "exclamationmark.triangle.fill"
         default: return "checkmark.circle"
         }
     }

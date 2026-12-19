@@ -1,5 +1,5 @@
-// Widget extension: one Lock Screen Live Activity and Dynamic Island for all
-// of the account's agents. Rows link to jcode://session/<id>.
+// One account-wide activity. Every visible row and the compact island are
+// deep links by session ID. A window position is always presentation-only.
 import ActivityKit
 import JcodeLiveShared
 import SwiftUI
@@ -8,20 +8,20 @@ import WidgetKit
 @main
 struct JcodeWidgets: WidgetBundle {
     var body: some Widget {
-        if #available(iOS 16.2, *) {
-            JcodeLiveActivity()
-        }
+        if #available(iOS 16.2, *) { JcodeLiveActivity() }
     }
 }
 
-private let accent = Color(red: 0.55, green: 0.70, blue: 1.0)
-private let attention = Color(red: 1.0, green: 0.75, blue: 0.3)
-private let failure = Color(red: 1.0, green: 0.45, blue: 0.45)
+private let graphite = Color(red: 0.065, green: 0.077, blue: 0.105)
+private let secondaryText = Color(red: 0.71, green: 0.75, blue: 0.82)
+private let accent = Color(red: 0.49, green: 0.78, blue: 1)
+private let idle = Color(red: 0.46, green: 0.87, blue: 0.71)
 
 private func stateColor(_ state: String) -> Color {
     switch state {
-    case "waiting": return attention
-    case "error": return failure
+    case "waiting": return Color(red: 1, green: 0.78, blue: 0.39)
+    case "error": return Color(red: 1, green: 0.51, blue: 0.51)
+    case "idle": return idle
     default: return accent
     }
 }
@@ -36,168 +36,295 @@ struct JcodeLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: JcodeAgentsAttributes.self) { ctx in
             LockScreenView(state: ctx.state)
-                .activityBackgroundTint(Color.black.opacity(0.85))
+                .activityBackgroundTint(graphite.opacity(0.96))
                 .activitySystemActionForegroundColor(.white)
                 .widgetURL(link(ctx.state.items.first?.id))
         } dynamicIsland: { ctx in
-            let top = JcodeActivityText.top(ctx.state)
+            let state = ctx.state
+            let color = stateColor(JcodeActivityText.top(state))
             return DynamicIsland {
+                // Keep the area between the two wings clear for the sensors.
                 DynamicIslandExpandedRegion(.leading) {
-                    Image(systemName: JcodeActivityText.symbol(top))
-                        .foregroundColor(stateColor(top))
-                        .accessibilityHidden(true)
+                    Text("Jcode").font(.subheadline.bold()).foregroundColor(.white).padding(.leading, 5)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text("\(ctx.state.total)").font(.headline).monospacedDigit().foregroundColor(.secondary)
-                }
-                DynamicIslandExpandedRegion(.center) {
-                    Text(JcodeActivityText.headline(ctx.state)).font(.headline).lineLimit(1)
+                    IslandSummary(state: state).padding(.trailing, 5)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(ctx.state.items.prefix(3), id: \.id) { item in
-                            Link(destination: link(item.id)!) { Row(item: item, compact: true) }
-                        }
-                    }
+                    ActivityRows(state: state, island: true).padding(.horizontal, 4)
                 }
             } compactLeading: {
-                if let p = ctx.state.progress {
-                    ProgressRing(value: p, color: stateColor(top))
-                } else {
-                    Image(systemName: JcodeActivityText.symbol(top))
-                        .foregroundColor(stateColor(top))
-                        .accessibilityLabel(JcodeActivityText.label(top))
-                }
+                IslandMark(state: state)
             } compactTrailing: {
-                Text(ctx.state.waiting > 0 ? "\(ctx.state.waiting)?" : "\(ctx.state.total)")
-                    .font(.caption2).monospacedDigit().foregroundColor(stateColor(top))
-            } minimal: {
-                if let p = ctx.state.progress {
-                    ProgressRing(value: p, color: stateColor(top))
-                } else {
-                    Text("\(ctx.state.total)").font(.caption2).monospacedDigit().foregroundColor(stateColor(top))
+                HStack(spacing: 3) {
+                    Text(state.compactLabel).foregroundColor(color)
+                    if state.total > 1 {
+                        Text("+\(state.total - 1)").foregroundColor(secondaryText).monospacedDigit()
+                    }
                 }
+                .font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth: 54).accessibilityLabel(JcodeActivityText.headline(state))
+            } minimal: {
+                IslandMark(state: state)
             }
-            .widgetURL(link(ctx.state.items.first?.id))
+            .keylineTint(color)
+            .widgetURL(link(state.items.first?.id))
         }
     }
 }
 
-/// Todo bubbles: filled = done, ringed = in progress, dim = pending.
-/// Past `maxDots` it becomes a thin bar so the row never wraps.
+/// Fixed ruler: column 1 is always leftmost, row 1 is always on top. The
+/// dim slots are guides, not a claim that another window occupies that cell.
 @available(iOS 16.2, *)
-struct TodoBubbles: View {
-    let done: Int
-    let active: Int
-    let total: Int
+private struct TileMark: View {
+    let tile: JcodeAgentsAttributes.Position
     let color: Color
-    var maxDots = 8
+    let width: CGFloat
 
     var body: some View {
-        HStack(spacing: 4) {
-            if total <= maxDots {
-                HStack(spacing: 3) {
-                    ForEach(0..<total, id: \.self) { i in
-                        if i < done {
-                            Circle().fill(color).frame(width: 7, height: 7)
-                        } else if i < done + active {
-                            Circle().stroke(color, lineWidth: 1.5).frame(width: 7, height: 7)
-                        } else {
-                            Circle().fill(Color.white.opacity(0.18)).frame(width: 7, height: 7)
-                        }
+        let gap = width >= 30 ? 2.0 : 1.5
+        VStack(spacing: gap) {
+            ForEach(1...2, id: \.self) { row in
+                HStack(spacing: gap) {
+                    ForEach(1...4, id: \.self) { column in
+                        let selected = row == tile.row && column == tile.column
+                        RoundedRectangle(cornerRadius: gap, style: .continuous)
+                            .fill(selected ? color : Color.white.opacity(0.21))
+                            .frame(width: (width - 3 * gap) / 4, height: width * 0.30)
                     }
                 }
-            } else {
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.18))
-                        Capsule().fill(color).frame(width: g.size.width * CGFloat(done) / CGFloat(max(total, 1)))
-                    }
-                }
-                .frame(width: 44, height: 5)
-                Text("\(done)/\(total)").font(.caption2.monospacedDigit()).foregroundColor(.gray)
             }
         }
-        .accessibilityElement()
-        .accessibilityLabel("\(done) of \(total) todos done")
+        .environment(\.layoutDirection, .leftToRight)
     }
 }
 
-/// Overall todo progress ring for the island.
 @available(iOS 16.2, *)
-struct ProgressRing: View {
-    let value: Double
+private struct Ring: View {
+    let fraction: Double
     let color: Color
-
+    let size: CGFloat
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white.opacity(0.2), lineWidth: 2.5)
-            Circle().trim(from: 0, to: value).stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            Circle().stroke(Color.white.opacity(0.22), lineWidth: 2)
+            Circle().trim(from: 0, to: min(1, max(0, fraction)))
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .frame(width: 16, height: 16)
-        .accessibilityLabel("\(Int(value * 100)) percent of todos done")
-    }
-}
-
-/// One root agent: origin icon, plan name, time, todo bubbles.
-@available(iOS 16.2, *)
-struct Row: View {
-    let item: JcodeAgentsAttributes.Item
-    let compact: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: item.originSymbol)
-                .font(.caption)
-                .foregroundColor(stateColor(item.state))
-                .frame(width: 18)
-                .accessibilityLabel("\(item.origin ?? "") \(JcodeActivityText.label(item.state))")
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.name).font(compact ? .caption : .subheadline).foregroundColor(.white).lineLimit(1)
-                if !compact, item.state != "running" {
-                    Text(JcodeActivityText.label(item.state)).font(.caption2).foregroundColor(stateColor(item.state)).lineLimit(1)
-                }
-            }
-            .layoutPriority(1)
-            Spacer(minLength: 4)
-            if let start = item.sinceDate {
-                // Ticks on the Lock Screen without any push.
-                Text(timerInterval: start...Date.distantFuture, countsDown: false)
-                    .font(.caption2.monospacedDigit()).foregroundColor(.gray)
-                    .multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 44, alignment: .trailing)
-            }
-            if let total = item.total, total > 0 {
-                TodoBubbles(done: item.done ?? 0, active: item.active ?? 0, total: total,
-                            color: stateColor(item.state), maxDots: compact ? 6 : 8)
-            }
-        }
+        .frame(width: size - 2, height: size - 2).padding(1)
     }
 }
 
 @available(iOS 16.2, *)
-struct LockScreenView: View {
+private struct IslandMark: View {
     let state: JcodeAgentsAttributes.ContentState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(JcodeActivityText.headline(state)).font(.caption.bold())
-                    .foregroundColor(stateColor(JcodeActivityText.top(state))).lineLimit(1)
-                Spacer()
-                if let t = state.todosTotal, t > 0 {
-                    Text("\(state.todosDone ?? 0) of \(t) todos").font(.caption2.monospacedDigit()).foregroundColor(.gray)
-                }
-            }
-            ForEach(state.items, id: \.id) { item in
-                Link(destination: link(item.id)!) { Row(item: item, compact: false) }
-            }
-            let hidden = state.more ?? max(0, state.total - state.items.count)
-            if hidden > 0 {
-                Text("+\(hidden) more").font(.caption2).foregroundColor(.gray)
+        let top = JcodeActivityText.top(state)
+        let color = stateColor(top)
+        ZStack {
+            if let tile = state.items.first?.tile, tile.fitsGrid {
+                TileMark(tile: tile, color: color, width: 22)
+            } else {
+                if let progress = state.progress { Ring(fraction: progress, color: color, size: 23) }
+                Image(systemName: JcodeActivityText.symbol(top))
+                    .font(.system(size: state.progress == nil ? 17 : 10, weight: .semibold))
+                    .foregroundColor(color)
             }
         }
-        .padding(14)
+        .frame(width: 24, height: 24)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(state.items.first?.spoken ?? JcodeActivityText.headline(state))
+    }
+}
+
+@available(iOS 16.2, *)
+private struct IslandSummary: View {
+    let state: JcodeAgentsAttributes.ContentState
+    @Environment(\.dynamicTypeSize) private var type
+    var body: some View {
+        let hidden = state.hidden(showing: rowLimit(type))
+        HStack(spacing: 5) {
+            if let p = state.progress { Ring(fraction: p, color: accent, size: 14) }
+            if hidden > 0 {
+                Text("+\(hidden) more")
+            } else if state.total > 1 {
+                Text("\(state.total) agents")
+            } else {
+                let key = JcodeActivityText.top(state)
+                Text(JcodeActivityText.label(key)).foregroundColor(stateColor(key))
+            }
+        }
+        .font(.caption.bold()).foregroundColor(secondaryText).lineLimit(1).minimumScaleFactor(0.8)
+        .accessibilityElement(children: .ignore).accessibilityLabel(JcodeActivityText.headline(state))
+    }
+}
+
+@available(iOS 16.2, *)
+private struct TimeLabel: View {
+    let item: JcodeAgentsAttributes.Item
+    var body: some View {
+        if let start = item.sinceDate, start < Date.distantFuture {
+            Text(timerInterval: start...Date.distantFuture, countsDown: false)
+                .font(.caption.monospacedDigit()).foregroundColor(secondaryText)
+                .multilineTextAlignment(.trailing).lineLimit(1).minimumScaleFactor(0.75)
+                .frame(width: 60, alignment: .trailing)
+        }
+    }
+}
+
+@available(iOS 16.2, *)
+private struct TaskProgress: View {
+    let item: JcodeAgentsAttributes.Item
+    let wide: Bool
+    var body: some View {
+        if let total = item.total, total > 0 {
+            let done = max(0, min(total, item.done ?? 0))
+            HStack(spacing: wide ? 10 : 5) {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.17))
+                        Capsule().fill(stateColor(item.state))
+                            .frame(width: g.size.width * CGFloat(done) / CGFloat(total))
+                    }
+                }
+                .frame(width: wide ? nil : 37, height: wide ? 5 : 4)
+                Text(wide ? "\(done)/\(total) tasks" : "\(done)/\(total)")
+                    .font(.caption2.monospacedDigit().weight(.medium)).foregroundColor(.white)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .accessibilityElement(children: .ignore).accessibilityLabel("\(done) of \(total) tasks completed")
+        }
+    }
+}
+
+@available(iOS 16.2, *)
+private struct AgentRow: View {
+    let item: JcodeAgentsAttributes.Item
+    let solo: Bool
+    let island: Bool
+
+    var body: some View {
+        let color = stateColor(item.state)
+        let size: CGFloat = solo ? 44 : 32
+        VStack(spacing: 10) {
+            HStack(spacing: solo ? 12 : 9) {
+                Group {
+                    if let tile = item.tile, tile.fitsGrid {
+                        TileMark(tile: tile, color: color, width: size)
+                    } else {
+                        Image(systemName: JcodeActivityText.symbol(item.state))
+                            .font(.system(size: solo ? 22 : 15, weight: .semibold)).foregroundColor(color)
+                            .frame(width: size, height: size)
+                            .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: size * 0.31, style: .continuous))
+                    }
+                }
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: solo ? 3 : 0) {
+                    Text(item.name).font(solo ? .title3.bold() : .subheadline.weight(.semibold))
+                        .foregroundColor(.white).lineLimit(1)
+                    if solo {
+                        Text(soloContext).font(.caption).foregroundColor(secondaryText).lineLimit(1)
+                    } else {
+                        let location = item.location.isEmpty ? "" : "  ·  \(item.location)"
+                        (Text(JcodeActivityText.label(item.state)).foregroundColor(color)
+                            + Text(location).foregroundColor(secondaryText))
+                            .font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.83)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !solo || island {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        if !solo { TaskProgress(item: item, wide: false) }
+                        TimeLabel(item: item)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            if solo { TaskProgress(item: item, wide: true) }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore).accessibilityLabel(item.spoken)
+    }
+
+    private var soloContext: String {
+        if let tile = item.tile {
+            return [tile.caption, item.origin ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        let detail = item.detail == "Awaiting input" ? "" : item.detail
+        let context = [item.origin ?? "", detail].filter { !$0.isEmpty && $0 != item.name }
+        return context.isEmpty ? "Jcode" : context.joined(separator: " · ")
+    }
+}
+
+@available(iOS 16.2, *)
+private func rowLimit(_ type: DynamicTypeSize) -> Int {
+    type.isAccessibilitySize ? 1 : (type > .large ? 2 : 3)
+}
+
+@available(iOS 16.2, *)
+private struct ActivityRows: View {
+    let state: JcodeAgentsAttributes.ContentState
+    let island: Bool
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        let limit = rowLimit(type)
+        let hidden = state.hidden(showing: limit)
+        let solo = state.total == 1
+        VStack(alignment: .leading, spacing: island ? 3 : 6) {
+            if !island { header(hidden: hidden) }
+            ForEach(state.items.prefix(limit), id: \.id) { item in
+                if let url = link(item.id) {
+                    Link(destination: url) {
+                        AgentRow(item: item, solo: solo, island: island)
+                    }
+                }
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private func header(hidden: Int) -> some View {
+        HStack(spacing: 7) {
+            Text("Jcode").font(.subheadline.bold()).foregroundColor(.white)
+            if state.total == 1, let item = state.items.first {
+                Text(JcodeActivityText.label(item.state)).foregroundColor(stateColor(item.state))
+                Spacer(minLength: 2)
+                TimeLabel(item: item)
+            } else {
+                Text(hidden > 0 ? "\(state.total - hidden) of \(state.total) agents" : "\(state.total) agents")
+                Spacer(minLength: 2)
+                if let p = state.progress, let total = state.todosTotal {
+                    Ring(fraction: p, color: accent, size: 14)
+                    Text("\(state.todosDone ?? 0)/\(total) tasks").monospacedDigit()
+                }
+            }
+        }
+        .font(.caption.weight(.medium)).foregroundColor(secondaryText)
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+@available(iOS 16.2, *)
+private struct LockScreenView: View {
+    let state: JcodeAgentsAttributes.ContentState
+
+    var body: some View {
+        Group {
+            if state.total == 0 {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").foregroundColor(idle)
+                    Text("All agents idle").font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                    Spacer()
+                    Text("Jcode").font(.caption.bold()).foregroundColor(secondaryText)
+                }
+                .padding(.vertical, 6)
+            } else {
+                ActivityRows(state: state, island: false)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
     }
 }
