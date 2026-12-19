@@ -3149,7 +3149,7 @@ impl MobileApp {
                     .debug_selector(|| "jump-face".into())
                     .relative().min_w_0().max_w_full().min_h(px(26.))
                     .px(px(10.)).py(px(4.)).gap(px(5.)).rounded_full()
-                    .flex().items_center().bg(glass::wash(t.surface, 0.76, 0.58)).shadow_sm()
+                    .flex().items_center().bg(glass::pill(t.surface)).shadow_sm()
                     .child(glass.jump_face())
                     .child(crate::ink_border::ink_frame(999., t.border_focus.opacity(0.8)))
                     .text_color(t.text_strong).text_size(crate::system::fs(11.))
@@ -3637,7 +3637,7 @@ impl MobileApp {
             .px(px(12.))
             .py(px(gap))
             .relative()
-            .bg(glass::wash(t.background, glass::FOOT, 0.74))
+            .bg(glass::editor(t.background))
             .when_some(
                 if preview
                     || self.voice.auto_send
