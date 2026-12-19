@@ -3544,7 +3544,7 @@ impl MobileApp {
     ) -> impl IntoElement {
         let preview = preview_tab.is_some();
         let computer = self.computer_session(preview_tab.unwrap_or(self.active_tab));
-        let local = computer.is_some();
+        let local = session.computer_draft.is_some() || computer.is_some();
         let moving_to_cloud = local
             && session
                 .session_id
@@ -3616,8 +3616,14 @@ impl MobileApp {
                 cx.notify();
             });
         }
-        let (repository, metadata) =
-            self.render_composer_context(session, computer, preview, cloud_failover, t, cx);
+        let (repository, metadata) = if let Some(host) = &session.computer_draft {
+            // The computer has not returned a route yet. No Cloud defaults
+            // or clickable folder/model controls belong to this editor.
+            let machine = label(host.clone(), t.text_muted, 10.5).truncate();
+            (div(), div().id("chat-metadata").child(machine))
+        } else {
+            self.render_composer_context(session, computer, preview, cloud_failover, t, cx)
+        };
         div()
             .id("chat-composer")
             .children(self.render_attachment_tray(pending, preview, t, cx))
@@ -3663,6 +3669,8 @@ impl MobileApp {
                             "Preparing attachment…"
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
+                        } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
+                            "Starting session… You can keep typing."
                         } else if local && compact {
                             "Waiting for your computer"
                         } else if local {

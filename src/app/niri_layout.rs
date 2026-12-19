@@ -337,7 +337,9 @@ impl MobileApp {
         }
         let anchor = *self.synced.layout.inserted_after.get(&id)?;
         let tile = self.laptop_tile(anchor)?;
-        (Tile::host_name(self.computer_session(id)?) == tile.host).then_some((anchor, tile))
+        let host = self.computer_session(id).map(Tile::host_name)
+            .or_else(|| self.tab_session(id)?.computer_draft.as_deref())?;
+        (host == tile.host).then_some((anchor, tile))
     }
 
     /// Exchange positioned slots and the deferred Cloud launcher only. A new

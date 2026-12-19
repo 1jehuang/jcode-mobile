@@ -6,22 +6,30 @@ use std::time::Instant;
 
 const RECEIPT: &str = "12345678-1234-1234-1234-123456789abc";
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) enum Reply {
+    Submit, Running, Done, Failed, Missing, NotLive, OtherHost, Live, History,
+}
+use Reply::*;
+
 pub(in crate::app) fn api(
     kind: &'static str,
     child: &'static str,
-    requests: usize,
+    reads: &[Reply],
 ) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     listener.set_nonblocking(true).unwrap();
+    let mut script = vec![Submit];
+    script.extend_from_slice(reads);
     let server = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
-        for step in 0..requests {
+        for step in script {
             let mut socket = loop {
                 if let Ok((stream, _)) = listener.accept() {
                     break stream;
                 }
-                assert!(Instant::now() < deadline, "missing {kind} request {step}");
+                assert!(Instant::now() < deadline, "missing {kind} request {step:?}");
                 std::thread::sleep(Duration::from_millis(1));
             };
             socket
@@ -38,7 +46,7 @@ pub(in crate::app) fn api(
                     .contains("authorization: bearer action-test\r\n")
             );
             let response = match step {
-                0 => {
+                Submit => {
                     assert!(headers.starts_with("POST /v1/mobile/commands HTTP/"));
                     let n = headers.lines().find_map(|line| {
                         let (key, value) = line.split_once(':')?;
@@ -51,15 +59,21 @@ pub(in crate::app) fn api(
                     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
                     json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"status":"queued"}})
                 }
-                1 => {
+                Running | Done | Failed => {
                     assert!(headers.starts_with(&format!("GET /v1/mobile/commands/{RECEIPT}?receipt=1 ")));
-                    json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"status":"done","result_session_id":child}})
+                    let status = if step == Running { "running" } else if step == Done { "done" } else { "failed" };
+                    json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"status":status,"result_session_id":(step == Done).then_some(child)}})
                 }
-                2 => {
+                Missing | NotLive | OtherHost | Live => {
                     assert!(headers.starts_with(&format!("GET /v1/mobile/sessions/{child}?metadata=1")));
-                    json!({"session":{"session_id":child,"source":"local","host":"laptop","live":true,"cwd":"/on/computer"}})
+                    let host = if step == OtherHost { "another-computer" } else { "laptop" };
+                    if step == Missing {
+                        json!({"error":{"code":"not_found","message":"Not synced yet"}})
+                    } else {
+                        json!({"session":{"session_id":child,"source":"local","host":host,"live":step != NotLive,"cwd":"/on/computer"}})
+                    }
                 }
-                _ => {
+                History => {
                     assert!(headers.starts_with(&format!("GET /v1/mobile/sessions/{child}?after_seq=-1")));
                     let messages = if kind == "local_fork" {
                         json!([{"seq":0,"role":"assistant","text":ANSWER}])
@@ -67,7 +81,8 @@ pub(in crate::app) fn api(
                     json!({"session":{"session_id":child,"source":"local","host":"laptop","live":true,"cwd":"/on/computer"},"messages":messages,"more":false})
                 }
             }.to_string();
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            let status = if step == Missing { "404 Not Found" } else { "200 OK" };
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
         }
     });
     (url, server)
@@ -104,7 +119,7 @@ fn computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor(cx: &mut 
         ("msg-new-home", "local_home", "fresh-home"),
         ("tm-new-repo", "local_repo", "fresh-repo"),
     ] {
-        let (base, server) = api(kind, child, 4);
+        let (base, server) = api(kind, child, &[Done, Live, History]);
         let tab = computer(&view, cx, base, true);
         if key == "tm-new-repo" {
             view.update(cx, |app, cx| {
@@ -118,8 +133,6 @@ fn computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor(cx: &mut 
         }
         view.update(cx, |app, _| app.offline = false);
         tap(cx, key);
-        cx.dispatcher.run_until_parked();
-        cx.executor().advance_clock(Duration::from_secs(1));
         cx.dispatcher.run_until_parked();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !view.read_with(cx, |app, _| app.has_local_history(app.active_tab)) {
@@ -156,7 +169,7 @@ fn computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor(cx: &mut 
 fn transcript_hold_creates_an_independent_session_on_the_busy_laptop(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (view, cx) = setup(cx);
-    let (base, server) = api("local_repo", "new-in-repo", 4);
+    let (base, server) = api("local_repo", "new-in-repo", &[Done, Live, History]);
     let tab = computer(&view, cx, base, true);
     view.update(cx, |app, cx| {
         let mut parent = app.computer_session(tab).unwrap().clone();
@@ -182,8 +195,6 @@ fn transcript_hold_creates_an_independent_session_on_the_busy_laptop(cx: &mut Te
     assert!(repo.bottom() <= cx.debug_bounds("msg-fork").unwrap().top());
     view.update(cx, |app, _| app.offline = false);
     tap(cx, "msg-new-repo");
-    cx.dispatcher.run_until_parked();
-    cx.executor().advance_clock(Duration::from_secs(1));
     cx.dispatcher.run_until_parked();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !view.read_with(cx, |app, _| app.active_tab != tab && app.has_local_history(app.active_tab)) {
@@ -232,7 +243,7 @@ fn losing_session_actions_never_retargets_a_laptop_tap_to_cloud(cx: &mut TestApp
 #[gpui::test]
 fn delayed_computer_shortcut_does_not_steal_focus(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
-    let (base, server) = api("local_home", "other", 3);
+    let (base, server) = api("local_home", "other", &[Running, Done, Live]);
     computer(&view, cx, base, true);
     open_menu(&view, cx, 3);
     view.update(cx, |app, _| app.offline = false);
@@ -317,7 +328,7 @@ fn cloud_shortcut_fields_and_actions_stay_above_the_keyboard(cx: &mut TestAppCon
 #[gpui::test]
 fn legacy_fork_needs_a_separate_message_and_keeps_identical_drafts(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
-    let (base, server) = api("transfer", "unused", 1);
+    let (base, server) = api("transfer", "unused", &[]);
     let tab = computer(&view, cx, base, false);
     open_menu(&view, cx, 3);
     tap(cx, "msg-fork");

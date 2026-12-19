@@ -78,7 +78,10 @@ impl MobileApp {
         } = gap;
         // Capture the destination now. A heartbeat, a catalog replacement or
         // a new account between down and up must not change where a tap goes.
-        let computer = self.computer_session(source).is_some();
+        let computer = self.computer_session(source).is_some()
+            || self
+                .tab_session(source)
+                .is_some_and(|s| s.computer_draft.is_some());
         let shortcut = self.tab_shortcut(source, SessionShortcut::Repo);
         let shortcut = if shortcut.needs_repo() {
             self.tab_shortcut(source, SessionShortcut::Home)

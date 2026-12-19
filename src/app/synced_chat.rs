@@ -150,7 +150,7 @@ impl MobileApp {
         self.order_laptop_tabs();
     }
 
-    pub(super) fn seed_startup_local(&mut self, session: &SyncedSession, cx: &mut Context<Self>) {
+    fn opening_computer_session(session: &SyncedSession) -> SessionState {
         let mut state = SessionState::default();
         state.session_id = Some(session.session_id.clone());
         state.session_title = Some(session.display_title());
@@ -158,6 +158,60 @@ impl MobileApp {
         state.todo_state = session.todo_snapshot();
         state.is_processing = session.busy;
         state.phase = ConnectionPhase::Provisioning { message: "Opening computer session…".into() };
+        state
+    }
+
+    /// The editor already owns its tab, draft, and attachments. Only install
+    /// the confirmed identity and transport. A parked editor stays parked.
+    pub(super) fn bind_computer_draft(
+        &mut self,
+        tab: u64,
+        session: SyncedSession,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let id = &session.session_id;
+        if self.synced.layout.history.dismissed(id) {
+            return Err("Computer session closed".into());
+        }
+        // Inventory can beat the receipt. Absorb only a new, unopened row
+        // from this same computer. Never replace a user-owned or Cloud tab,
+        // or take over an unresolved delivery from a previously closed chat.
+        let conflict = "Session already open. Your draft was not sent.";
+        if self.session.session_id.as_ref() == Some(id) {
+            return Err(conflict.into());
+        }
+        let mut discovered_tile = None;
+        if let Some(p) = self.parked.iter().find(|p| p.session.session_id.as_ref() == Some(id)) {
+            let other = p.id;
+            if other <= tab || !p.lazy_startup || p.connection.is_some()
+                || p.auto_send.is_some() || !p.attachments.is_empty() || self.media_owns_tab(other)
+                || !p.preview_composer.read(cx).text().is_empty()
+                || !self.computer_session(other).is_some_and(|s| s.session_id == *id && s.host == session.host)
+                || self.pending_computer_delivery(other)
+            {
+                return Err(conflict.into());
+            }
+            discovered_tile = self.synced.chats.get_mut(&other).and_then(|chat| chat.tile.take());
+            self.remove_tab(other, false, cx);
+        }
+        if self.synced.chats.values().any(|chat| chat.session.session_id == *id) {
+            return Err("Session already has a pending delivery".into());
+        }
+        let state = self.local_session_mut(tab).ok_or("Session closed")?;
+        *state = Self::opening_computer_session(&session);
+        let mut chat = LocalChat::new(session);
+        chat.tile = discovered_tile.or(chat.tile);
+        self.synced.chats.insert(tab, chat);
+        self.order_laptop_tabs();
+        if tab == self.active_tab {
+            self.remember_active_tab();
+            self.reconnect_local_chat(cx);
+        }
+        Ok(())
+    }
+
+    pub(super) fn seed_startup_local(&mut self, session: &SyncedSession, cx: &mut Context<Self>) {
+        let state = Self::opening_computer_session(session);
         // An unresolved send can retain ownership even after its tab closes.
         if self
             .synced
@@ -272,6 +326,9 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn session_is_local_chat(&self, session: &SessionState) -> bool {
+        if session.computer_draft.is_some() {
+            return true;
+        }
         session.session_id.as_ref().is_some_and(|id| {
             self.synced
                 .chats
@@ -340,16 +397,12 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn is_local_chat(&self) -> bool {
-        self.synced.chats.contains_key(&self.active_tab)
+        self.session.computer_draft.is_some() || self.synced.chats.contains_key(&self.active_tab)
     }
 
     pub(in crate::app) fn local_chat_host(&self) -> Option<&str> {
-        self.synced
-            .chats
-            .get(&self.active_tab)?
-            .session
-            .host
-            .as_deref()
+        self.session.computer_draft.as_deref()
+            .or_else(|| self.computer_session(self.active_tab)?.host.as_deref())
     }
 
     pub(in crate::app) fn open_local_chat(
@@ -435,7 +488,7 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn local_session_mut(&mut self, tab: u64) -> Option<&mut SessionState> {
+    pub(super) fn local_session_mut(&mut self, tab: u64) -> Option<&mut SessionState> {
         if self.active_tab == tab {
             Some(&mut self.session)
         } else {
@@ -482,7 +535,7 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn reconnect_local_chat(&mut self, cx: &mut Context<Self>) {
-        if self.offline || self.account.is_none() || !self.is_local_chat() {
+        if self.offline || self.account.is_none() || !self.synced.chats.contains_key(&self.active_tab) {
             return;
         }
         // The session may have reopened on the computer while this tab was
