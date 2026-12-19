@@ -35,12 +35,12 @@ private func link(_ id: String?) -> URL? {
 struct JcodeLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: JcodeAgentsAttributes.self) { ctx in
-            LockScreenView(state: ctx.state)
+            LockScreenView(state: ctx.state.presented(stale: ctx.isStale))
                 .activityBackgroundTint(graphite.opacity(0.96))
                 .activitySystemActionForegroundColor(.white)
                 .widgetURL(link(ctx.state.items.first?.id))
         } dynamicIsland: { ctx in
-            let state = ctx.state
+            let state = ctx.state.presented(stale: ctx.isStale)
             let color = stateColor(JcodeActivityText.top(state))
             return DynamicIsland {
                 // Keep the area between the two wings clear for the sensors.
@@ -54,7 +54,7 @@ struct JcodeLiveActivity: Widget {
                     ActivityRows(state: state, island: true).padding(.horizontal, 4)
                 }
             } compactLeading: {
-                IslandMark(state: state)
+                IslandMark(state: state, minimal: false)
             } compactTrailing: {
                 HStack(spacing: 3) {
                     Text(state.compactLabel).foregroundColor(color)
@@ -63,9 +63,10 @@ struct JcodeLiveActivity: Widget {
                     }
                 }
                 .font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                .frame(maxWidth: 54).accessibilityLabel(JcodeActivityText.headline(state))
+                .frame(maxWidth: 54).accessibilityElement(children: .ignore)
+                .accessibilityLabel(JcodeActivityText.headline(state))
             } minimal: {
-                IslandMark(state: state)
+                IslandMark(state: state, minimal: true)
             }
             .keylineTint(color)
             .widgetURL(link(state.items.first?.id))
@@ -118,6 +119,7 @@ private struct Ring: View {
 @available(iOS 16.2, *)
 private struct IslandMark: View {
     let state: JcodeAgentsAttributes.ContentState
+    let minimal: Bool
 
     var body: some View {
         let top = JcodeActivityText.top(state)
@@ -125,11 +127,24 @@ private struct IslandMark: View {
         ZStack {
             if let tile = state.items.first?.tile, tile.fitsGrid {
                 TileMark(tile: tile, color: color, width: 22)
+            } else if let tile = state.items.first?.tile, tile.column < 100, tile.row < 100 {
+                // Never wrap a distant window onto somebody else's square.
+                VStack(spacing: 0) {
+                    Text("C\(tile.column)")
+                    Text("R\(tile.row)")
+                }
+                .font(.system(size: 9, weight: .bold).monospacedDigit()).foregroundColor(color)
             } else {
                 if let progress = state.progress { Ring(fraction: progress, color: color, size: 23) }
-                Image(systemName: JcodeActivityText.symbol(top))
-                    .font(.system(size: state.progress == nil ? 17 : 10, weight: .semibold))
-                    .foregroundColor(color)
+                if minimal, let item = state.items.first {
+                    Text(item.initials).font(.system(size: state.progress == nil ? 12 : 9, weight: .bold))
+                        .foregroundColor(color).lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(width: state.progress == nil ? 23 : 17)
+                } else {
+                    Image(systemName: JcodeActivityText.symbol(top))
+                        .font(.system(size: state.progress == nil ? 17 : 10, weight: .semibold))
+                        .foregroundColor(color)
+                }
             }
         }
         .frame(width: 24, height: 24)
@@ -203,6 +218,7 @@ private struct AgentRow: View {
     let item: JcodeAgentsAttributes.Item
     let solo: Bool
     let island: Bool
+    let stacked: Bool
 
     var body: some View {
         let color = stateColor(item.state)
@@ -225,6 +241,11 @@ private struct AgentRow: View {
                         .foregroundColor(.white).lineLimit(1)
                     if solo {
                         Text(soloContext).font(.caption).foregroundColor(secondaryText).lineLimit(1)
+                    } else if stacked {
+                        Text(JcodeActivityText.label(item.state)).font(.caption.weight(.medium)).foregroundColor(color)
+                        if !item.location.isEmpty {
+                            Text(item.location).font(.caption).foregroundColor(secondaryText).lineLimit(1).minimumScaleFactor(0.8)
+                        }
                     } else {
                         let location = item.location.isEmpty ? "" : "  ·  \(item.location)"
                         (Text(JcodeActivityText.label(item.state)).foregroundColor(color)
@@ -251,7 +272,8 @@ private struct AgentRow: View {
         if let tile = item.tile {
             return [tile.caption, item.origin ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
         }
-        let detail = item.detail == "Awaiting input" ? "" : item.detail
+        // Waiting and error detail can contain private prompts or raw errors.
+        let detail = item.state == "running" ? item.detail : ""
         let context = [item.origin ?? "", detail].filter { !$0.isEmpty && $0 != item.name }
         return context.isEmpty ? "Jcode" : context.joined(separator: " · ")
     }
@@ -277,7 +299,7 @@ private struct ActivityRows: View {
             ForEach(state.items.prefix(limit), id: \.id) { item in
                 if let url = link(item.id) {
                     Link(destination: url) {
-                        AgentRow(item: item, solo: solo, island: island)
+                        AgentRow(item: item, solo: solo, island: island, stacked: limit == 1)
                     }
                 }
             }
@@ -297,7 +319,12 @@ private struct ActivityRows: View {
                 Spacer(minLength: 2)
                 if let p = state.progress, let total = state.todosTotal {
                     Ring(fraction: p, color: accent, size: 14)
-                    Text("\(state.todosDone ?? 0)/\(total) tasks").monospacedDigit()
+                    let count = "\(state.todosDone ?? 0)/\(total)"
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(count) tasks").fixedSize()
+                        Text(count).fixedSize()
+                    }
+                    .monospacedDigit().accessibilityLabel("\(count) tasks")
                 }
             }
         }

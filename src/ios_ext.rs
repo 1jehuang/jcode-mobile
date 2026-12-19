@@ -296,12 +296,15 @@ mod imp {
 
     pub(super) fn apply(state: &AgentsState) -> bool {
         let Some(b) = bridge() else { return false };
-        if state.is_empty() {
+        // unregister_push supplies an untimestamped default to clear the
+        // account immediately. Normal completion has a final idle snapshot.
+        if state.is_empty() && state.updated_at == 0 {
             unsafe { (b.end)() };
             return true;
         }
         let json = CString::new(serde_json::to_string(state).unwrap_or_default()).unwrap_or_default();
         let ok = unsafe { (b.sync)(json.as_ptr()) };
+        if state.is_empty() { return true; } // Zero means no activity remains.
         log::debug!("live activity: sync {}", if ok == 1 { "showing" } else { "unavailable" });
         ok == 1
     }

@@ -1,5 +1,5 @@
 //! Glue between `ios_ext` and the app: deep links open sessions, and the
-//! Live Activity mirrors whichever session is busy.
+//! Live Activity mirrors the account's busy sessions.
 
 use futures::StreamExt;
 use gpui::Context;
@@ -38,6 +38,7 @@ mod tests {
                 serde_json::json!({"output":1,"workspace":2,"column":3,"row":2}));
             assert!(app.activity_snapshot(now + 46).items[0].position.is_none());
             app.synced.replace_sessions(inventory(1, true));
+            let now = (app.synced.last_live("build").unwrap() / 1000) as i64;
             let moved = app.activity_snapshot(now);
             assert!(!before.same_content(&moved));
             assert_eq!(moved.items[0].position.unwrap().column.get(), 1);
@@ -46,6 +47,11 @@ mod tests {
             app.agents_status = Some(moved);
             app.synced.replace_sessions(inventory(1, false));
             assert!(app.activity_snapshot(now).items[0].position.is_none());
+            app.synced.replace_sessions(vec![]);
+            assert!(app.activity_snapshot(now).items[0].position.is_some());
+            for at in [now - 1, now + 46] {
+                assert!(app.activity_snapshot(at).items[0].position.is_none());
+            }
         });
     }
 
@@ -264,6 +270,7 @@ impl MobileApp {
             .filter_map(|(_, s)| ios_ext::local_agent(s))
             .collect();
         let mut merged = jcode_mobile_core::agents::merge(self.agents_status.as_ref(), &local, now);
+        let fresh = |timestamp: i64| (0..=45).contains(&now.saturating_sub(timestamp));
         // Use the same live-only mapping as the tab strip. Never place a
         // Cloud continuation at its old computer's coordinates. Preserve the
         // Worker's position if the paged inventory hasn't reached that ID.
@@ -274,10 +281,10 @@ impl MobileApp {
                 item.position = None;
             } else if let Some(session) = self.synced.sessions.iter().find(|s| s.session_id == item.id) {
                 item.position = session.live_layout()
-                    .filter(|_| self.synced.last_live(&item.id).is_some_and(|ms| {
-                        (now as u64).saturating_sub(ms / 1000) <= 45
-                    }))
+                    .filter(|_| self.synced.last_live(&item.id).is_some_and(|ms| fresh((ms / 1000) as i64)))
                     .map(Into::into);
+            } else if !self.agents_status.as_ref().is_some_and(|s| fresh(s.updated_at)) {
+                item.position = None;
             }
         }
         merged

@@ -100,8 +100,46 @@ public struct JcodeAgentsAttributes: ActivityAttributes {
 
         public var compactLabel: String {
             guard let item = items.first else { return "\(total)" }
-            if let tile = item.tile { return "W\(tile.workspace)" }
-            return total == 1 && item.name.count <= 10 ? item.name : item.initials
+            if let tile = item.tile { return "W\(tile.workspace) D\(tile.output)" }
+            if total == 1 {
+                if item.name.count <= 10 { return item.name }
+                if let word = item.name.split(whereSeparator: { $0.isWhitespace }).first,
+                   (3...7).contains(word.count) { return String(word) }
+            }
+            return item.initials
+        }
+
+        /// A stale activity can still open its chats, not locate their windows.
+        public func presented(stale: Bool) -> Self {
+            guard stale else { return self }
+            var snapshot = self
+            for i in snapshot.items.indices { snapshot.items[i].position = nil }
+            return snapshot
+        }
+
+        /// ActivityKit has a combined attributes/content budget. The app can
+        /// see six long Unicode titles via HTTP even when APNs sent fewer.
+        public func forLocalActivity() -> Self {
+            var snapshot = self
+            let encoder = JSONEncoder()
+            guard let data = try? encoder.encode(snapshot), data.count > 3800 else { return self }
+            // Local tabs don't pass through the Worker's text limits. Retain
+            // visible names before spending space on off-screen metadata.
+            func shorten(_ text: String) -> String {
+                // One grapheme can itself contain arbitrarily many scalars.
+                String(text.prefix(80).unicodeScalars.prefix(160))
+            }
+            for i in snapshot.items.indices {
+                let item = snapshot.items[i]
+                snapshot.items[i].title = shorten(item.name)
+                snapshot.items[i].plan = nil
+                snapshot.items[i].detail = total == 1 ? shorten(item.detail) : ""
+            }
+            while snapshot.items.count > 1, let data = try? encoder.encode(snapshot), data.count > 3800 {
+                snapshot.items.removeLast()
+                snapshot.more = max(0, total - snapshot.items.count)
+            }
+            return snapshot
         }
 
         /// Overall todo fraction, 0...1, or nil when no agent has todos.

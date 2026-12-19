@@ -45,7 +45,7 @@ public func jcode_live_sync(_ json: UnsafePointer<CChar>?) -> Int32 {
         guard let data = str(json).data(using: .utf8),
               let state = try? JSONDecoder().decode(JcodeAgentsAttributes.ContentState.self, from: data)
         else { return 0 }
-        return LiveController.shared.sync(state) ? 1 : 0
+        return LiveController.shared.sync(state.forLocalActivity()) ? 1 : 0
     }
     #endif
     return 0
@@ -148,7 +148,7 @@ final class LiveController {
 
     func sync(_ state: JcodeAgentsAttributes.ContentState) -> Bool {
         if state.total == 0 {
-            endAll()
+            endAll(final: state)
             return false
         }
         let stale = Date().addingTimeInterval(20 * 60)
@@ -171,12 +171,14 @@ final class LiveController {
         }
     }
 
-    func endAll() {
+    func endAll(final: JcodeAgentsAttributes.ContentState? = nil) {
         current = nil
         tokenTask?.cancel()
         tokenTask = nil
+        let snapshot = final.map { ActivityContent(state: $0, staleDate: nil) }
+        let policy: ActivityUIDismissalPolicy = final == nil ? .immediate : .after(Date().addingTimeInterval(60))
         for a in Activity<JcodeAgentsAttributes>.activities {
-            Task { await a.end(nil, dismissalPolicy: .after(Date().addingTimeInterval(60))) }
+            Task { await a.end(snapshot, dismissalPolicy: policy) }
         }
     }
 }
