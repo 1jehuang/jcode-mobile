@@ -81,7 +81,6 @@ impl gpui::AssetSource for Assets {
             "icons/microphone.svg" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/microphone.svg"
             ))),
-            "icons/menu.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/menu.svg"))),
             "icons/search.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/search.svg"))),
             "icons/settings.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/settings.svg"))),
             _ => None,
@@ -91,7 +90,6 @@ impl gpui::AssetSource for Assets {
     fn list(&self, _path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
         Ok(vec![
             "icons/plus.svg".into(),
-            "icons/menu.svg".into(),
             "icons/microphone.svg".into(),
             "icons/search.svg".into(),
             "icons/settings.svg".into(),

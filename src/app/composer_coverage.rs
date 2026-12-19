@@ -1,6 +1,6 @@
 //! Composer and transcript controls exercised through the offline phone UI.
 //! Assertions distinguish optimistic local intent from server acknowledgement.
-use super::navigation_coverage::{draw, mount, tap};
+use super::navigation_coverage::{draw, mount, swipe_chat, tap};
 use super::*;
 use gpui::TestAppContext;
 
@@ -17,7 +17,7 @@ fn entry(id: u64, text: &str) -> TranscriptEntry {
 }
 
 #[gpui::test]
-fn header_new_session_is_inert_without_account_and_parks_existing_draft(cx: &mut TestAppContext) {
+fn edge_swipe_new_session_is_inert_without_account_and_parks_existing_draft(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.account = None;
@@ -25,7 +25,7 @@ fn header_new_session_is_inert_without_account_and_parks_existing_draft(cx: &mut
             .update(cx, |input, cx| input.set_text("Keep header draft 👩🏽‍💻", cx));
         cx.notify();
     });
-    tap(cx, "new-session");
+    swipe_chat(cx, 370., 90.);
     view.read_with(cx, |app, cx| {
         assert_eq!(app.tab_order.len(), 1);
         assert_eq!(app.composer.read(cx).text(), "Keep header draft 👩🏽‍💻");
@@ -34,7 +34,7 @@ fn header_new_session_is_inert_without_account_and_parks_existing_draft(cx: &mut
         app.account = Some(super::account_coverage::account());
         cx.notify();
     });
-    tap(cx, "new-session");
+    swipe_chat(cx, 370., 90.);
     view.read_with(cx, |app, cx| {
         assert_eq!(app.tab_order.len(), 2);
         assert_eq!(app.active_tab, 1);

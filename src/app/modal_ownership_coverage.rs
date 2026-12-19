@@ -6,6 +6,18 @@ use gpui::{
     VisualTestContext,
 };
 
+const UNDERLYING: [&str; 4] = ["pill-account", "location", "tab-0", "tab-1"];
+
+// An inactive tab makes it observable if a header touch leaks through a modal.
+fn mount_with_neighbor(cx: &mut TestAppContext) -> (Entity<MobileApp>, &mut VisualTestContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.focus_tab(0, cx);
+    });
+    (view, cx)
+}
+
 fn touch(cx: &mut VisualTestContext, position: Point<Pixels>) {
     cx.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
@@ -25,7 +37,8 @@ fn touch(cx: &mut VisualTestContext, position: Point<Pixels>) {
 
 fn unchanged(app: &MobileApp, cx: &App) {
     assert!(!app.model_picker && !app.drawer_open && app.tab_menu.is_none());
-    assert_eq!(app.tab_order, [0]);
+    assert_eq!(app.tab_order, [0, 1]);
+    assert_eq!(app.active_tab, 0);
     assert_eq!(app.session.working_dir.as_deref(), Some("/repo"));
     assert_eq!(app.composer.read(cx).text(), "Preserved draft");
     assert!(app.connection.is_none());
@@ -33,7 +46,7 @@ fn unchanged(app: &MobileApp, cx: &App) {
 
 #[gpui::test]
 fn directory_overlay_owns_metadata_and_header_touches(cx: &mut TestAppContext) {
-    let (view, cx) = mount(cx);
+    let (view, cx) = mount_with_neighbor(cx);
     for width in [320., 390.] {
         cx.simulate_resize(gpui::size(px(width), px(844.)));
         view.update(cx, |app, cx| {
@@ -48,7 +61,7 @@ fn directory_overlay_owns_metadata_and_header_touches(cx: &mut TestAppContext) {
             .unwrap();
             cx.notify();
         });
-        for underlying in ["pill-account", "location", "menu", "new-session"] {
+        for underlying in UNDERLYING {
             tap(cx, "location");
             draw(cx);
             let target = cx.debug_bounds(underlying).unwrap().center();
@@ -63,7 +76,7 @@ fn directory_overlay_owns_metadata_and_header_touches(cx: &mut TestAppContext) {
                 .any(|selector| cx.debug_bounds(selector).unwrap().contains(&target));
             assert_eq!(
                 dismisses,
-                underlying == "menu" || underlying == "new-session",
+                underlying.starts_with("tab-"),
                 "fixture must overlap sheet metadata or header scrim as intended"
             );
             touch(cx, target);
@@ -111,7 +124,7 @@ fn directory_overlay_owns_metadata_and_header_touches(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn git_overlay_owns_metadata_header_and_controls(cx: &mut TestAppContext) {
-    let (view, cx) = mount(cx);
+    let (view, cx) = mount_with_neighbor(cx);
     for width in [320., 390.] {
         cx.simulate_resize(gpui::size(px(width), px(844.)));
         view.update(cx, |app, cx| {
@@ -122,7 +135,7 @@ fn git_overlay_owns_metadata_header_and_controls(cx: &mut TestAppContext) {
         });
         view.update(cx, |app, cx| { app.seed_git_demo("git-clean"); app.git_info.open = false; cx.notify(); });
         tap(cx, "composer-git-status");
-        for underlying in ["pill-account", "location", "menu", "new-session"] {
+        for underlying in UNDERLYING {
             draw(cx);
             let target = cx.debug_bounds(underlying).unwrap().center();
             let card = cx.debug_bounds("git-overlay").unwrap();
@@ -188,7 +201,7 @@ fn tab_menu_owns_overlaps_and_local_actions(cx: &mut TestAppContext) {
                 .update(cx, |input, cx| input.set_text("Preserved draft", cx));
             cx.notify();
         });
-        for underlying in ["pill-account", "location", "menu", "new-session"] {
+        for underlying in ["pill-account", "location", "tab-0"] {
             view.update(cx, |app, cx| {
                 app.tab_menu = Some(0);
                 cx.notify();
@@ -239,6 +252,13 @@ fn tab_menu_owns_overlaps_and_local_actions(cx: &mut TestAppContext) {
             app.composer.update(cx, |input, cx| {
                 input.set_text("Discard closing tab only", cx)
             });
+            app.tab_menu = Some(app.active_tab);
+            cx.notify();
+        });
+        tap(cx, "tab-0");
+        view.update(cx, |app, cx| {
+            assert!(app.tab_menu.is_none(), "the scrim dismissed the menu");
+            assert_ne!(app.active_tab, 0, "the tap did not also switch tabs");
             app.tab_menu = Some(app.active_tab);
             cx.notify();
         });

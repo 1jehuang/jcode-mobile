@@ -456,7 +456,7 @@ Third output line".into(),
         }
         view.update(cx, |app, cx| { app.disable_transcript_windowing = false; cx.notify(); });
         draw(cx);
-        let header = cx.debug_bounds("menu").unwrap();
+        let header = cx.debug_bounds("session-tab-viewport").unwrap();
         park_and_preview(&view, cx);
         let panel = cx.debug_bounds("panel-preview-0").unwrap();
         let composer = cx.debug_bounds("preview-composer").unwrap();
@@ -483,7 +483,7 @@ Third output line".into(),
         assert!(compared >= materialized.len(), "every materialized preview row must match the complete oracle");
         assert_eq!(preview_scroll().max_offset(), destination_range, "coalesced preview must retain the complete scroll range");
         assert_eq!(preview_scroll().offset(), destination_offset);
-        assert_eq!(cx.debug_bounds("menu").unwrap(), header);
+        assert_eq!(cx.debug_bounds("session-tab-viewport").unwrap(), header);
         assert!(cx.debug_bounds("git-pull-handle").is_none());
         cx.update(|window, cx| view.update(cx, |app, cx| {
             for _ in 0..20 {

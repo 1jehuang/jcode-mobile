@@ -141,8 +141,12 @@ def visible_transcript(env, destination, origin, timeout=10, expected_session=No
 
 
 def new_tab(env):
-    # Real raw pointer action on the frameless 390x844 simulator's + button.
-    subprocess.run(["xdotool", "mousemove", "358", "71", "click", "1"], env=env, check=True, timeout=5)
+    # Pull left past the last tab in the frameless 390x844 chat. Give GPUI
+    # distinct pointer samples for direction lock and overscroll before lift.
+    subprocess.run(["xdotool", "mousemove", "370", "300", "mousedown", "1",
+                    "sleep", "0.02", "mousemove", "310", "300",
+                    "sleep", "0.02", "mousemove", "90", "300", "mouseup", "1"],
+                   env=env, check=True, timeout=5)
 
 
 def run_case(args, name, root, display):
@@ -180,7 +184,7 @@ def run_case(args, name, root, display):
         cold = wait_render(events, app, started + args.timeout)
         cold_visible = visible_transcript(env, folder / "cold.png", started, expected_session="fixture-1")
         # A real second tab uses the process's actual authenticated-master cache.
-        # Drain only completed first-open logs, then trigger a raw UI tap.
+        # Drain only completed first-open logs, then trigger a raw UI swipe.
         while not events.empty():
             events.get_nowait()
         warm_started = time.monotonic()

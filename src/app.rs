@@ -1795,23 +1795,27 @@ struct ParkedTab {
 
 /// A read-only map: exploring it never starts capture or changes sessions.
 fn gesture_map(t: &Theme) -> gpui::Div {
-    let zone = |arrow, title, color: Hsla| div().relative().flex().flex_col()
-        .items_center().justify_center().min_w_0().p(px(6.)).rounded(px(12.))
-        .bg(color.opacity(0.13)).child(crate::ink_border::ink_frame(12., color))
-        .child(label(arrow, color, 21.)).child(label(title, t.text_strong, 12.));
+    let zone = |color: Hsla| div().relative().flex().flex_col()
+        .items_center().justify_center().min_w_0().rounded(px(12.))
+        .bg(color.opacity(0.13)).child(crate::ink_border::ink_frame(12., color));
     div().relative().flex().flex_col().gap(px(8.)).p(px(12.)).rounded(px(18.))
         .bg(t.raised).child(crate::ink_border::ink_frame(18., t.border_focus))
         .child(label("Chat gesture map", t.text_strong, 14.))
-        .child(label("Start in the colored area. Follow the arrow.", t.text_secondary, 12.))
-        .child(div().flex().gap(px(4.)).h(px(124.))
-            .child(zone("→", "Sessions", t.ok).w(gpui::relative(0.30)))
-            .child(zone("← →", "Switch tabs", t.warning).flex_1()
+        .child(label(format!("Sessions: swipe right from the left edge ({:.0}%).",
+            sidebar::PULL_ZONE_SHARE * 100.), t.text_secondary, 12.).whitespace_normal())
+        .child(div().debug_selector(|| "gesture-zones".into()).flex().gap(px(4.)).h(px(124.))
+            .child(zone(t.ok).debug_selector(|| "gesture-drawer-zone".into())
+                .w(gpui::relative(sidebar::PULL_ZONE_SHARE)).flex_none()
+                .child(label("→", t.ok, 18.)))
+            .child(zone(t.warning).flex_1().p(px(6.))
+                .child(label("← →", t.warning, 21.))
+                .child(label("Switch tabs", t.text_strong, 12.))
                 .child(label("← Past last: new session", t.text_secondary, 10.))))
         .child(label("Message box", t.text_secondary, 11.))
         .child(div().relative().flex().flex_wrap().justify_center().gap(px(10.)).p(px(10.))
             .rounded(px(18.)).bg(t.selection).child(crate::ink_border::ink_frame(18., t.border_focus))
             .child(label("↑ Voice", t.text_strong, 13.)).child(label("→ Camera", t.text_strong, 13.)))
-        .child(label("Voice: at the newest message, pull up and speak. Slide back down to send, or pull farther and lift to lock. Tap × to discard.", t.text_secondary, 12.))
+        .child(label("Voice: from the input line, pull up and speak. Slide back down to send, or pull farther and lift to lock. Tap × to discard.", t.text_secondary, 12.))
 }
 
 fn label(text: impl Into<SharedString>, color: Hsla, size: f32) -> gpui::Div {
@@ -2144,7 +2148,7 @@ impl MobileApp {
             .into_any_element()
     }
 
-    /// Fixed controls flank a fitted, workspace-grouped overview of every tab.
+    /// Fit every workspace's tabs across the full inset chat width.
     fn render_header(
         &mut self,
         tab: u64,
@@ -2153,16 +2157,17 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use crate::ink_border::tab_mark;
-        // Phone width minus side buttons and padding.
-        let width = self.content_width();
-        let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
+        const INSET: f32 = 10.;
+        let viewport = (self.content_width() - 2. * INSET).max(40.);
         let live = tab == self.active_tab;
         let slots = self.tab_strip_slots(tab, viewport, window, cx);
         let mut strip = div()
             .id("session-tabs")
+            .debug_selector(|| "session-tab-viewport".into())
             .role(gpui::Role::TabList)
             .relative()
             .flex_none()
+            .overflow_hidden()
             .w(px(viewport))
             .h(px(44.));
         // The same focus weights drive the marks and a single underline. Keep
@@ -2256,70 +2261,13 @@ impl MobileApp {
                     })),
             );
         }
-        let connected = self.account.is_some();
         div()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(10.))
+            .px(px(INSET))
             .h(px(48.))
             .bg(t.background)
-            .child(
-                div()
-                    .id("menu")
-                    .a11y_button("Sessions")
-                    .debug_selector(|| "menu".into())
-                    .flex_none()
-                    .size(px(44.))
-                    .rounded_full()
-                    .active(|s| s.bg(t.surface))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(t.text_secondary)
-                    .text_size(crate::system::fs(16.))
-                    .cursor_pointer()
-                    .child(crate::ink_border::ink_icon(
-                        "icons/menu.svg",
-                        20.,
-                        20.,
-                        t.text_secondary,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_drawer(window, cx))),
-            )
-            .child(div().id("session-tab-viewport").debug_selector(|| "session-tab-viewport".into())
-                .w(px(viewport)).h(px(44.)).flex_none().overflow_hidden().child(strip))
-            .child(
-                div()
-                    .id("new-session")
-                    .a11y_button("New session")
-                    .debug_selector(|| "new-session".into())
-                    .flex_none()
-                    .size(px(44.))
-                    .rounded_full()
-                    .when(connected, |d| d.active(|s| s.bg(t.surface)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(if connected {
-                        t.text_strong
-                    } else {
-                        t.text_muted
-                    })
-                    .text_size(crate::system::fs(20.))
-                    .cursor_pointer()
-                    .child(crate::ink_border::ink_icon(
-                        "icons/plus.svg",
-                        22.,
-                        22.,
-                        if connected {
-                            t.text_strong
-                        } else {
-                            t.text_muted
-                        },
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
-            )
+            .child(strip)
     }
 
     /// Ignore interleaved slots from other map rows. In particular, a manually
@@ -4767,7 +4715,7 @@ mod monkey_tests {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
             });
-            for selector in ["menu", "new-session", "send"] {
+            for selector in ["tab-0", "send"] {
                 let bounds = cx.debug_bounds(selector).expect("primary control rendered");
                 assert!(
                     bounds.size.width >= px(44.) && bounds.size.height >= px(44.),
@@ -4781,8 +4729,6 @@ mod monkey_tests {
             let version = cx.debug_bounds("version-label").expect("empty chat version");
             assert!(version.left() >= px(16.) && version.right() <= px(width - 16.));
             assert!(version.size.height <= px(22.), "version wrapped: {version:?}");
-            let tab = cx.debug_bounds("tab-0").expect("tab rendered");
-            assert!(tab.size.height >= px(44.));
             let send = cx.debug_bounds("send").unwrap();
             cx.simulate_click(send.center(), Modifiers::default());
             view.read_with(cx, |app, cx| {

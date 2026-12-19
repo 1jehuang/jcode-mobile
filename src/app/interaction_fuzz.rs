@@ -395,35 +395,42 @@ fn raw_touch_offline_draft_and_overlay_recovery(cx: &mut TestAppContext) {
                     "offline touch-send fabricated history"
                 );
             });
-            // A cancelled button contact must not activate the drawer.
-            let menu = reachable(cx, "menu", dimensions);
-            touch(cx, 2, TouchPhase::Started, menu.center());
-            touch(cx, 2, TouchPhase::Cancelled, menu.center());
-            view.read_with(cx, |app, _| {
-                assert!(!app.drawer_open, "cancel activated menu")
-            });
-            tap(cx, 3, menu.center());
-            view.read_with(cx, |app, _| {
-                assert!(app.drawer_open, "raw menu tap did not open drawer")
-            });
-            // Settle only the presentation clock. Do not alter open state or hit testing.
-            view.update(cx, |app, cx| {
-                app.drawer_t = 1.;
-                cx.notify();
-            });
-            draw(cx);
             let (width, height) = dimensions;
-            tap(cx, 4, point(px(width - 2.), px(height * 0.5)));
-            view.read_with(cx, |app, _| {
-                assert!(!app.drawer_open, "scrim did not dismiss drawer")
-            });
-            view.update(cx, |app, cx| {
-                app.drawer_t = 0.;
-                cx.notify();
-            });
-            draw(cx);
-            reachable(cx, "menu", dimensions);
-            reachable(cx, "new-session", dimensions);
+            if width >= ios_system::WIDE_MIN {
+                // Landscape tablets already show the sidebar beside the chat.
+                reachable(cx, "drawer-new-thread", dimensions);
+                reachable(cx, "drawer-refresh", dimensions);
+            } else {
+                let start = point(px(width * 0.05), px(height * 0.35));
+                let end = start + point(px(160.), px(0.));
+                touch(cx, 2, TouchPhase::Started, start);
+                touch(cx, 2, TouchPhase::Cancelled, start);
+                view.read_with(cx, |app, _| assert!(!app.drawer_open));
+                touch(cx, 3, TouchPhase::Started, start);
+                touch(cx, 3, TouchPhase::Moved, end);
+                touch(cx, 3, TouchPhase::Ended, end);
+                // Settle only presentation. The gesture must commit on lift.
+                view.update(cx, |app, cx| {
+                    assert!(app.drawer_open, "raw edge pull did not open drawer");
+                    app.drawer_t = 1.;
+                    cx.notify();
+                });
+                draw(cx);
+                // Stop any GPUI fling without dismissing the scrim, then tap it.
+                let scrim = point(px(width - 2.), px(height * 0.5));
+                touch(cx, 4, TouchPhase::Started, scrim);
+                touch(cx, 4, TouchPhase::Cancelled, scrim);
+                view.read_with(cx, |app, _| assert!(app.drawer_open));
+                tap(cx, 5, scrim);
+                view.update(cx, |app, cx| {
+                    assert!(!app.drawer_open, "scrim did not dismiss drawer");
+                    app.drawer_t = 0.;
+                    cx.notify();
+                });
+                draw(cx);
+            }
+            view.read_with(cx, |app, cx| assert_eq!(app.composer.read(cx).text(), DRAFT));
+            reachable(cx, "tab-0", dimensions);
             reachable(cx, "send", dimensions);
             assert_invariants(&view, cx);
         });
@@ -1022,7 +1029,7 @@ fn raw_edge_capture_is_cancelled_when_screen_changes(cx: &mut TestAppContext) {
                 "cancelled edge offset did not settle toward zero"
             );
         });
-        reachable(cx, "menu", dimensions);
+        reachable(cx, "tab-0", dimensions);
         reachable(cx, "send", dimensions);
         assert_invariants(&view, cx);
     });

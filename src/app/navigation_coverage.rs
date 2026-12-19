@@ -86,10 +86,26 @@ pub(super) fn tap(cx: &mut VisualTestContext, selector: &'static str) {
     });
 }
 
+/// Use the touch pan phases GPUI dispatches to the chat. A zero-duration
+/// raw fling would consume the fixture's next tap to stop its momentum.
+pub(super) fn swipe_chat(cx: &mut VisualTestContext, from_x: f32, to_x: f32) {
+    use gpui::TouchPhase::{Ended, Moved, Started};
+    draw(cx);
+    for (touch_phase, dx) in [(Started, 0.), (Moved, to_x - from_x), (Ended, 0.)] {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(px(from_x), px(300.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(dx), px(0.))),
+            modifiers: Modifiers::default(),
+            touch_phase,
+        });
+        draw(cx);
+    }
+}
+
 pub(super) fn drawer(view: &Entity<MobileApp>, cx: &mut VisualTestContext) {
-    // Animation time is not advanced by headless frames. Pin the fixture at its
-    // settled position after testing the actual menu control.
-    tap(cx, "menu");
+    swipe_chat(cx, 20., 180.);
+    // Animation time is not advanced by headless frames. Pin only the
+    // presentation after the left-edge swipe has committed on lift.
     view.update(cx, |app, cx| {
         assert!(app.drawer_open);
         app.drawer_t = 1.;
@@ -249,10 +265,7 @@ fn right_edge_new_session_has_no_directory_sheet_and_preserves_draft(cx: &mut Te
         app.composer
             .update(cx, |input, cx| input.set_text("Original draft", cx))
     });
-    view.update(cx, |app, cx| {
-        app.swipe.feed(-crate::swipe::NEW_SESSION_COMMIT, 0., std::time::Instant::now());
-        app.end_swipe(cx);
-    });
+    swipe_chat(cx, 370., 90.);
     draw(cx);
     assert!(cx.debug_bounds("dir-go").is_none());
     assert!(cx.debug_bounds("dir-input").is_none());
@@ -345,6 +358,37 @@ fn drawer_new_switch_close_refresh_and_account_hit_test(cx: &mut TestAppContext)
         assert!(!app.drawer_open);
         assert!(app.connection.is_none());
     });
+}
+
+#[gpui::test]
+fn settings_gesture_guide_matches_left_edge_drawer_zone(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    drawer(&view, cx);
+    tap(cx, "drawer-account");
+    view.update(cx, |app, cx| {
+        assert!(!app.drawer_open);
+        app.drawer_t = 0.;
+        cx.notify();
+    });
+    account_coverage::settle_settings_fixture(&view, cx);
+    tap(cx, "gesture-guide");
+    view.read_with(cx, |app, _| assert!(app.gesture_guide_open));
+    for width in [320., 390.] {
+        cx.simulate_resize(gpui::size(px(width), px(844.)));
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 844.));
+            cx.notify();
+        });
+        draw(cx);
+        let zones = cx.debug_bounds("gesture-zones").unwrap();
+        let edge = cx.debug_bounds("gesture-drawer-zone").unwrap();
+        assert_eq!(edge.left(), zones.left());
+        assert!(zones.left() >= px(0.) && zones.right() <= px(width));
+        assert!((edge.size.width - zones.size.width * sidebar::PULL_ZONE_SHARE).abs() <= px(1.));
+    }
+    tap(cx, "gesture-guide");
+    draw(cx);
+    assert!(cx.debug_bounds("gesture-zones").is_none());
 }
 
 #[gpui::test]
@@ -597,10 +641,14 @@ pub(super) fn check_crowded_header(
             cx.update(|window, cx| window.simulate_next_frame(cx));
             draw(cx);
             let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
-            let menu = cx.debug_bounds("menu").unwrap();
-            let add = cx.debug_bounds("new-session").unwrap();
-            assert!(menu.right() < viewport.left() && viewport.right() < add.left());
+            assert!(cx.debug_bounds("menu").is_none());
+            assert!(cx.debug_bounds("new-session").is_none());
+            let chat_width = view.read_with(cx, |app, _| app.content_width());
+            assert_eq!(viewport.size.width, px(chat_width - 20.));
+            assert_eq!(viewport.center().x, px(width / 2.));
             let targets = TABS.map(|id| cx.debug_bounds(id).unwrap());
+            assert_eq!(targets.first().unwrap().left(), viewport.left());
+            assert_eq!(targets.last().unwrap().right(), viewport.right());
             assert_eq!(targets, *original.get_or_insert(targets));
             let underline = cx.debug_bounds("tab-focus").unwrap();
             let mut edge = viewport.left();
@@ -609,7 +657,7 @@ pub(super) fn check_crowded_header(
                 assert_eq!(bounds.intersect(&viewport), bounds, "clipped tab {id} at {width}");
                 assert!(bounds.left() >= edge && bounds.size.height >= px(44.),
                     "tab {id} at {width}: {bounds:?} after {edge:?}");
-                assert!(bounds.size.width >= px(14.));
+                assert!(bounds.size.width >= px(22.));
                 if id > 1 {
                     assert_eq!(bounds.left() > edge, positioned, "group break at {id}");
                 }
@@ -628,8 +676,7 @@ pub(super) fn check_crowded_header(
             }
             tap(cx, TABS[neighbor as usize - 1]);
             view.read_with(cx, |app, _| assert_eq!(app.active_tab, neighbor));
-            assert_eq!(cx.debug_bounds("menu"), Some(menu));
-            assert_eq!(cx.debug_bounds("new-session"), Some(add));
+            assert_eq!(cx.debug_bounds("session-tab-viewport"), Some(viewport));
         }
     }
 }
