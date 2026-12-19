@@ -5,7 +5,8 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:dynamic:block": 3
+        "debug_selector:dynamic:block": 3,
+        "id:tuple:literal:queue-stage": 1
       },
       "owner": "src/app/pinned_prompt.rs::bubble",
       "coverage_scope": "partial",
@@ -17,9 +18,11 @@
             "src/app/pinned_prompt_tests.rs::pinned_prompt_unfolds_to_the_inline_bubble_in_both_directions",
             "src/app/pinned_prompt_tests.rs::pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line",
             "src/app/pinned_prompt_tests.rs::pinned_prompt_fits_narrow_phone_with_todos",
-            "src/app/pinned_prompt_tests.rs::cloud_history_offset_numbers_active_and_parked_pins"
+            "src/app/pinned_prompt_tests.rs::cloud_history_offset_numbers_active_and_parked_pins",
+            "src/app/composer_coverage.rs::queued_text_uses_the_delivered_bubble_without_a_status_row",
+            "src/app/pinned_prompt.rs::queued_prompt_ink_is_distinct_until_delivery_in_every_appearance"
           ],
-          "note": "Checks one rounded fill around the number and body in inline and queued rows, stable badge and text origins, a compact clip that grows to the inline bottom in either direction, a narrow large-type paste and parked parity. Bounds and painted quads, not physical display pixels."
+          "note": "Separate rounded badges, a six-point gap and matching body origins while docking in either direction. Verifies compact queued and delivered text geometry at standard and large type. No device VoiceOver."
         }
       ]
     },
@@ -37,10 +40,10 @@
             "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail",
             "src/app/synced_history_tests.rs::synced_prompt_count_correction_withdrawal_and_parked_parity",
             "src/app/pinned_prompt_tests.rs::peek_and_photo_only_prompts_remain_tappable_without_an_ordinal",
-            "src/app/transcript_layout.rs::tests::numbers_do_not_reflow_prompts_but_delivery_changes_height",
+            "src/app/transcript_layout.rs::tests::prompt_height_keys_follow_the_number_pill_width_and_queue_clamp",
             "src/app/composer_coverage.rs::gutter_numbers_preserve_full_prompt_width_and_queue_positions"
           ],
-          "note": "Tapping a pin restores its inline row from a spacer. Numbers through three characters preserve wrapping. Larger labels and delivery status changes invalidate the height cache. Includes an unnumbered photo-only turn."
+          "note": "Checks inline restoration from a spacer, photo-only unnumbered turns and cache invalidation at badge digit boundaries or changes to the queued line cap."
         }
       ]
     },
@@ -250,13 +253,23 @@
       "renderer": true,
       "handler": false,
       "events": {},
-      "controls": {},
+      "controls": {
+        "debug_selector:literal:gesture-drawer-zone": 1,
+        "debug_selector:literal:gesture-zones": 1
+      },
       "owner": "src/app.rs::gesture_map",
       "coverage": [
         {
           "kind": "gap",
           "tests": [],
-          "note": "The gesture guide text and layout have no dedicated visual or device accessibility assertions."
+          "note": "Device screen-reader navigation on the gesture guide is not exercised."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/navigation_coverage.rs::settings_gesture_guide_matches_left_edge_drawer_zone"
+          ],
+          "note": "Measures the guide stripe against the leftmost tenth of the window. Device accessibility remains unverified."
         }
       ],
       "coverage_scope": "partial"
@@ -373,12 +386,35 @@
     },
     {
       "owner": "src/app.rs::impl:MobileApp::render_notice",
-      "renderer": true, "handler": false, "events": {"on_click": 1},
-      "controls": {"debug_selector:dynamic:block": 1, "debug_selector:dynamic:detail_id": 1, "debug_selector:dynamic:header_id": 1, "debug_selector:dynamic:images_id": 1, "debug_selector:dynamic:tokens_id": 1, "id:dynamic:id": 1},
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:dynamic:block": 1,
+        "debug_selector:dynamic:detail_id": 1,
+        "debug_selector:dynamic:header_id": 1,
+        "debug_selector:dynamic:images_id": 1,
+        "debug_selector:dynamic:tokens_id": 1,
+        "id:dynamic:id": 1
+      },
       "coverage_scope": "partial",
       "coverage": [
-        {"kind": "state_model_mocked", "tests": ["src/app/transcript_notice_tests.rs::transcript_notice_native_live_rows_keep_images_and_use_same_disclosure", "src/app/transcript_notice_tests.rs::transcript_notice_native_expand_collapse_works_for_synced_history"], "note": "Headless GPUI taps shared activity rows, verifies full detail disclosure and always-visible image regions, and checks measurement invalidation. Approximate token labels are explicitly not billed provider usage."},
-        {"kind": "gap", "tests": [], "note": "Screen-reader announcement, all font/icon rasterizers and physical-device touch require separate acceptance."}
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/transcript_notice_tests.rs::swarm_rows_keep_images_and_ignore_taps_and_stale_expansion",
+            "src/app/transcript_notice_tests.rs::transcript_notice_native_expand_collapse_works_for_synced_history",
+            "src/app/transcript_notice_tests.rs::swarm_counts_share_the_tool_palette_including_the_exact_thresholds"
+          ],
+          "note": "Ordinary activity still discloses details. Swarm notices ignore taps and stale expansion state, retain images and share the green, amber and red output estimate thresholds. Estimates are not billed usage."
+        },
+        {
+          "kind": "gap",
+          "tests": [],
+          "note": "Screen-reader announcement, all font/icon rasterizers and physical-device touch require separate acceptance."
+        }
       ]
     },
     {
@@ -410,6 +446,15 @@
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
           ],
           "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/citation_tests.rs::cloud_history_renders_clean_prose_and_copies_user_markers_literally",
+            "src/app/citation_tests.rs::split_stream_preserves_raw_bytes_until_a_delayed_link_replacement",
+            "src/app/citation_tests.rs::synced_legacy_and_structured_replies_share_clean_layout_and_copy"
+          ],
+          "note": "Stream fragments and historical assistant text omit unresolved search markers on display and copy. Preserves source offsets for late links and user-authored examples. GPUI clipboard only."
         }
       ]
     },
@@ -1315,15 +1360,10 @@
     },
     {
       "controls": {
-        "debug_selector:literal:menu": 1,
-        "debug_selector:literal:new-session": 1,
         "debug_selector:literal:session-tab-viewport": 1,
         "debug_selector:literal:tab-focus": 1,
         "debug_selector:macro:format:literal:tab-mark-{id}": 1,
         "debug_selector:macro:format:literal:tab-{id}": 1,
-        "id:literal:menu": 1,
-        "id:literal:new-session": 1,
-        "id:literal:session-tab-viewport": 1,
         "id:literal:session-tabs": 1,
         "id:tuple:literal:tab": 1
       },
@@ -1347,12 +1387,12 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Rendered header menu/tab controls, raw held-tab scrubbing and the new-session button are exercised. New-session is inert without an account, creates a new tab when signed in, and parks/restores the original draft.",
+          "note": "Tabs use the header without menu or add controls. A swipe past the edge is inert without an account, creates a tab when signed in, and parks/restores the draft. Held scrubs use the same positions.",
           "tests": [
             "src/app/navigation_coverage.rs::drawer_new_switch_close_refresh_and_account_hit_test",
             "src/app/interaction_fuzz.rs::raw_held_tab_scrubs_sessions_without_menu_or_release_click",
             "src/app/composer_coverage.rs::metadata_picker_actions_preserve_each_tabs_unsent_draft",
-            "src/app/composer_coverage.rs::header_new_session_is_inert_without_account_and_parks_existing_draft"
+            "src/app/composer_coverage.rs::edge_swipe_new_session_is_inert_without_account_and_parks_existing_draft"
           ]
         },
         {
@@ -1373,7 +1413,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 3,
+        "on_click": 1,
         "on_mouse_up": 1
       },
       "handler": false,
@@ -1589,6 +1629,14 @@
           "kind": "gap",
           "note": "Unusual tool names and every system font scale are not independently exercised.",
           "tests": []
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/synced_render_tests.rs::synced_web_search_shows_the_real_query_or_stated_intent_beside_tokens",
+            "src/tool_summary.rs::tests::web_search_uses_intent_then_authoritative_query_even_after_an_empty_start"
+          ],
+          "note": "Checks actual intent and late query fallback on narrow screens, including provider-native starts with empty query and independent result badges. No live provider call."
         }
       ],
       "coverage_scope": "partial",
@@ -1783,7 +1831,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "The routing line preserves drafts and distinct Git and picker tap targets. Computer facts never open Cloud selectors. The Cloud destination remains visible when typing.",
+          "note": "The ink cloud and executor align left. Model, reasoning and method align right with no address. Tapping Cloud pickers preserves drafts. Preview and keyboard layouts retain the correct destination.",
           "tests": [
             "src/app/synced_chat_tests.rs::local_composer_hides_cloud_controls_and_stop_button",
             "src/app/composer_context.rs::tests::computer_line_preserves_distinct_controls_and_preview_ownership",
@@ -1794,10 +1842,10 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Loopback window reads distinguish saved history, genuine failure and live recovery. A failure cannot send the draft. The executor and masked route are independent of phone login. No device or live transfer is required.",
+          "note": "Loopback window reads distinguish saved history, genuine failure and live recovery. A failure cannot send the draft. The executor and sign-in method are independent of phone login. No device or live transfer is required.",
           "tests": [
             "src/app/synced_history_tests.rs::synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands",
-            "src/app/composer_context.rs::tests::compaction_preserves_the_mask_and_never_abbreviates_the_destination",
+            "src/app/composer_context.rs::tests::footer_keeps_auth_method_without_an_address_or_abbreviating_the_destination",
             "src/app/composer_context.rs::tests::computer_route_and_executor_are_independent_and_never_use_the_phone_account"
           ]
         }
@@ -2378,7 +2426,7 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Offline fixtures verify same-painted-frame spring motion, final-frame removal, finger-owned recording travel beyond the old cap, continuous processing/completion/cancel targets, reduced-motion behavior and same-event scroll-bottom handoff. Composer sizes stay fixed. Native audio, GPU frame pacing and physical keyboard gestures are not measured.",
+          "note": "Native touch pulls from the input while reading older messages. The draft, scroll offset and reading mode survive. Checks same-frame motion, release, cancellation and reduced motion without real audio.",
           "tests": [
             "src/app/voice_controls_tests.rs::pulling_voice_mic_reveals_below_input_without_reflow",
             "src/app/voice_controls_tests.rs::voice_phases_reuse_controls_without_resizing_chat",
@@ -2387,7 +2435,7 @@
             "src/app/voice_motion_tests.rs::released_voice_processing_completion_and_cancel_are_continuous",
             "src/app/voice_motion_tests.rs::reduced_motion_tracks_held_finger_then_snaps_released_rest",
             "src/app/voice_motion_tests.rs::deep_voice_pull_settles_with_mic_inside_processing_reveal",
-            "src/app/voice_motion_tests.rs::voice_bottom_handoff_uses_only_same_event_residual_travel"
+            "src/app/voice_motion_tests.rs::voice_composer_pull_works_while_reading_without_jumping_to_latest"
           ]
         },
         {
@@ -2482,6 +2530,14 @@
           "tests": [
             "src/app/overlay_coverage.rs::both_hold_menus_open_workspace_map_without_switching_or_losing_a_draft"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_shortcut_tests.rs::transcript_hold_creates_an_independent_session_on_the_busy_laptop",
+            "src/app/session_shortcut_tests.rs::losing_session_actions_never_retargets_a_laptop_tap_to_cloud"
+          ],
+          "note": "A long press on a busy computer chat creates an independent session through loopback POST, receipt and history. Losing the capability does not send a Cloud request. The original draft survives."
         }
       ],
       "coverage_scope": "partial",
@@ -2842,12 +2898,22 @@
           "kind": "gap",
           "note": "Every scrim down/up ordering, native momentum and simultaneous drawer/edge gesture race is not covered.",
           "tests": []
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/zone_swipe_tests.rs::pull_zone_is_the_left_ten_percent",
+            "src/app/zone_swipe_tests.rs::rightward_pan_from_left_zone_pulls_drawer_open_without_switching_tabs",
+            "src/app/zone_swipe_tests.rs::drawer_drag_finishes_on_scrim_and_removes_overlay",
+            "src/app/zone_swipe_tests.rs::drawer_drag_cancelled_on_scrim_releases_without_closing"
+          ],
+          "note": "Raw touch checks the 38pt/39pt boundary on a 390pt window, full dismissal through the stationary scrim and cancellation without residual interception."
         }
       ],
       "coverage_scope": "partial",
       "events": {
         "on_mouse_down": 2,
-        "on_scroll_wheel": 2
+        "on_scroll_wheel": 1
       },
       "handler": false,
       "owner": "src/app/sidebar.rs::impl:MobileApp::render_drawer",
@@ -3697,17 +3763,18 @@
         "debug_selector:literal:voice-control": 1,
         "debug_selector:literal:voice-live-waveform": 1,
         "debug_selector:literal:voice-overscroll-mic": 1,
+        "debug_selector:macro:format:literal:voice-bar-{}": 1,
         "id:literal:voice-control": 1
       },
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Pure tests assert phase-independent reveal geometry and bounded smoothstep opacity. Offline rendered fixtures check unclipped deep pull, same-frame travel, lifecycle continuity and reduced motion without resizing the composer. GPU pixels, physical frame pacing and real microphone capture remain unverified.",
+          "note": "Checks taller waveform peaks, silence, invalid levels, phase-independent geometry and same-frame travel. Pulls from a scrolled composer do not resize the editor. No live microphone or device GPU measurement.",
           "tests": [
             "src/voice_visual.rs::tests::preparing_never_claims_recording",
             "src/voice_visual.rs::tests::waveform_uses_only_recent_actual_samples_and_pads_silence",
             "src/voice_visual.rs::tests::waveform_sanitizes_nonfinite_and_out_of_range_levels",
-            "src/voice_visual.rs::tests::waveform_geometry_stays_inside_existing_mic_height",
+            "src/voice_visual.rs::tests::waveform_peaks_use_the_reveal_without_clipping_or_inventing_sound",
             "src/voice_visual.rs::tests::recording_explains_release_to_send",
             "src/voice_visual.rs::tests::mic_reveal_tracks_pull_and_is_bounded",
             "src/voice_visual.rs::tests::async_phase_changes_never_move_the_reveal",
@@ -3719,7 +3786,7 @@
             "src/app/voice_motion_tests.rs::released_voice_processing_completion_and_cancel_are_continuous",
             "src/app/voice_motion_tests.rs::reduced_motion_tracks_held_finger_then_snaps_released_rest",
             "src/app/voice_motion_tests.rs::deep_voice_pull_settles_with_mic_inside_processing_reveal",
-            "src/app/voice_motion_tests.rs::voice_bottom_handoff_uses_only_same_event_residual_travel"
+            "src/app/voice_motion_tests.rs::voice_composer_pull_works_while_reading_without_jumping_to_latest"
           ]
         },
         {
@@ -3813,6 +3880,14 @@
             "src/app/synced_map_history_tests.rs::map_read_cannot_outlive_its_scope_or_overwrite_an_activation",
             "src/app/map_cloud.rs::tests::cloud_window_installs_only_into_the_original_dormant_tab"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_map_tests.rs::first_pinch_tracks_both_axes_and_then_the_remaining_finger",
+            "src/app/session_map_tests.rs::a_held_gap_pans_pinches_and_continues_to_pan_without_inserting"
+          ],
+          "note": "Pinch translation tracks the moving midpoint in both axes before the first release. Lifting either contact hands off to the remaining finger and retains scale, draft and toolbar position."
         }
       ],
       "coverage_scope": "partial",
@@ -4202,6 +4277,14 @@
             "src/ink_border.rs::tests::spinner_only_ticks_visible_ready_views"
           ],
           "note": "The donut path exercises visibility, alpha readiness, static rendering and one shared animation timer. Other object tints and atlas eviction still need visual checks."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink.rs::tests::mobile_heroes_keep_the_website_ink_weight",
+            "src/ink_border.rs::tests::spinner_frames_leave_clear_margins_and_an_open_resting_donut"
+          ],
+          "note": "CPU masks check spinner margins, open resting donut and hero ink density at mobile sizes. Does not measure Metal frame timing."
         }
       ],
       "coverage_scope": "partial",
@@ -4435,13 +4518,80 @@
         }
       ],
       "coverage_scope": "partial"
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:macro:format:literal:map-gap-{source}-{next}": 1,
+        "id:macro:format:literal:map-gap-{source}-{next}": 1
+      },
+      "owner": "src/app/session_map_gaps.rs::impl:MobileApp::render_map_gap",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_map_tests.rs::gap_taps_use_the_parked_source_strip_and_never_borrow_a_draft",
+            "src/app/session_map_tests.rs::a_held_gap_pans_pinches_and_continues_to_pan_without_inserting",
+            "src/app/niri_layout_gap_tests.rs::stack_gap_drag_and_click_starts_a_real_computer_neighbor",
+            "src/app/niri_layout_gap_tests.rs::gap_placement_follows_real_windows_but_never_provides_focus",
+            "src/app/niri_layout_gap_tests.rs::unsupported_gaps_do_not_cross_workspaces_or_fall_back_to_cloud"
+          ],
+          "note": "GPUI map taps insert at a selected strip, stack or column gap. Drags and pinches do not insert. Loopback laptop placement never fakes focus or silently creates a Cloud tab."
+        }
+      ]
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:dynamic:block": 3
+      },
+      "owner": "src/app/tool_changes.rs::metrics",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/tool_changes_tests.rs::authoritative_diff_beats_preview_and_ignores_headers_and_context",
+            "src/app/tool_changes_tests.rs::cloud_completion_adds_counts_without_growing_or_overflowing_the_tool_row",
+            "src/app/tool_changes_tests.rs::proposed_or_unconfirmed_changes_never_count",
+            "src/app/tool_changes_tests.rs::synced_receipts_show_only_confirmed_edits_in_the_shared_row"
+          ],
+          "note": "Green additions and red deletions precede the token count. Verified narrow and large type, failed or partial receipts and late results without row growth. No on-device text raster assertion."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/app/prompt_background.rs::paper",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/prompt_background.rs::stepped_paper_follows_wrapping_without_double_filling_a_short_last_line",
+            "src/app/panel_preview.rs::tests::board_underpaint_keeps_native_scroll_and_preview_geometry",
+            "src/app/composer_coverage.rs::queued_text_uses_the_delivered_bubble_without_a_status_row"
+          ],
+          "note": "Checks native single-line paint order, rounded contour steps, clipping and compact queued height without asserting exact platform-specific raster pixels."
+        }
+      ]
     }
   ],
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 338,
-    "event_site_count": 193,
-    "owner_count": 176
+    "control_site_count": 342,
+    "event_site_count": 191,
+    "owner_count": 179
   }
 }
