@@ -22,8 +22,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **137 owners, 174 static event-call sites, and
-310 control/helper-family sites**. Of those owners, 116 have named regression
+The reviewed snapshot records **158 owners, 190 static event-call sites, and
+320 control/helper-family sites**. Of those owners, 137 have named regression
 evidence and 21 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -68,6 +68,7 @@ external entry points.
 | Composer, typed draft, send/stop | `composer_send_disabled_for_disconnected_missing_session_and_blank_input`, `composer_send_records_local_message_then_queues_processing_followup`, `composer_stop_requires_ready_session_and_does_not_fake_cancel_ack` hit-test readiness, local send/queue and stop-request behavior | No socket exists. Local optimistic intent is not server receipt, interruption, cancellation acknowledgment, or native audio capture. |
 | Transcript tool rows and jump/error controls | `transcript_tool_badge_is_right_aligned_and_taps_do_not_expand`, `working_pill_has_a_compact_face_and_full_tap_area`, `transcript_jump_control_restores_follow_without_discarding_draft`, `transcript_and_empty_error_banners_dismiss_safely_offline` | Estimates depend on the text supplied by the session. Physical device behavior still needs checking. |
 | Session overview | Hold a tab or chat message and choose **Show map**, or pinch with two fingers. Raw pinch and spread, retained intermediate sizes, cancellation, navigation at partial zoom and full Fit, live transcript changes, stacked windows and draft ownership are tested. | Verify physical two-finger recognition and reduced motion on device. |
+| Notification Center and activities | `notification_banners_limit_actions_and_model_suppression`, `live_workspace_uses_placement_not_urgency_and_still_opens_by_id` and `large_type_reduces_rows_instead_of_clipping_a_link` exercise action limits, mapped taps, overflow and narrow displays. | Synthetic offline GPUI, not APNs delivery, VoiceOver or real WidgetKit geometry. |
 | Inline photos | Synthetic pinch and drag, 2×/Fit, and Add to draft on sent and generated photos, without viewer navigation. | Large-photo memory pressure and platform touch precision still need device checks. |
 | Computer and Cloud quotas | Real renderer with synthetic attached, duplicate and expired account reports. The full inventory can be opened on a narrow screen. | These tests never request provider quota or sign in. |
 | Top strip motion | Rendered geometry during swipes, interrupted taps, reversal and momentum preserves a single-line title and a 44pt hit target. | Hardware frame pacing is not inferred from the test clock. |

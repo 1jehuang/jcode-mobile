@@ -593,6 +593,17 @@
       "renderer": true
     },
     {
+      "owner": "src/app/notification_demo.rs::alert_panel",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_cards_open_and_continue_on_the_target_tab"
+      ], "note": "Render the shared card and expanded action menu and hit-test actions on the target session. Materials are simulated." }]
+    },
+    {
       "owner": "src/app/notification_demo.rs::clock",
       "renderer": true,
       "handler": false,
@@ -648,7 +659,7 @@
       "owner": "src/app/notification_demo.rs::impl:State::actions",
       "renderer": true,
       "handler": false,
-      "events": {"on_click":3},
+      "events": {"on_click":1},
       "controls": {"debug_selector:macro:format:literal:alert-{name}-{i}":1,"id:tuple:dynamic:name":1},
       "coverage_scope": "partial",
       "coverage": [{ "kind": "hit_tested", "tests": [
@@ -732,6 +743,17 @@
       ], "note": "Return from a sample chat to the correct preview, cancel an inline draft and inspect a reply without automatically opening a conversation." }]
     },
     {
+      "owner": "src/app/notification_demo/action_icon.rs::icon",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::notification_banners_limit_actions_and_model_suppression"
+      ], "note": "Render real menu actions with vector stand-ins, including the two-action banner. Actual system symbol placement remains a device check." }]
+    },
+    {
       "owner": "src/app/notification_demo/art.rs::mark",
       "renderer": true,
       "handler": false,
@@ -778,11 +800,22 @@
       ], "note": "Hit-test the five surfaces, previous/next case, both minimal placements, full widget inspection and return to alerts." }]
     },
     {
+      "owner": "src/app/notification_demo/live.rs::impl:Live::header",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {"debug_selector:literal:live-count":1},
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::large_type_reduces_rows_instead_of_clipping_a_link"
+      ], "note": "Check the count fits at narrow width and enlarged type on lock, banner and expanded island." }]
+    },
+    {
       "owner": "src/app/notification_demo/live.rs::impl:Live::island",
       "renderer": true,
       "handler": false,
       "events": {"on_click":1,"on_mouse_down":1},
-      "controls": {"debug_selector:literal:live-island":1,"id:literal:live-island":1},
+      "controls": {"debug_selector:literal:island-tile":1,"debug_selector:literal:live-island":1,"id:literal:live-island":1},
       "coverage_scope": "partial",
       "coverage": [{ "kind": "hit_tested", "tests": [
         "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
@@ -819,7 +852,7 @@
       "renderer": true,
       "handler": false,
       "events": {"on_click":1},
-      "controls": {"debug_selector:macro:format:literal:live-row-{i}":1,"id:tuple:literal:live-row":1},
+      "controls": {"debug_selector:macro:format:literal:live-row-{i}":1,"debug_selector:macro:format:literal:live-tile-{i}":1,"id:tuple:literal:live-row":1},
       "coverage_scope": "partial",
       "coverage": [{ "kind": "hit_tested", "tests": [
         "src/app/notification_demo/tests.rs::live_activity_rows_and_islands_route_without_sending",
@@ -839,15 +872,15 @@
       ], "note": "Use the real session URL parser and deep-link route for aggregate and individual item taps. Apple system URL delivery is not simulated." }]
     },
     {
-      "owner": "src/app/notification_demo/live.rs::todo_progress",
+      "owner": "src/app/notification_demo/live.rs::tile_mark",
       "renderer": true,
       "handler": false,
       "events": {},
       "controls": {},
       "coverage_scope": "partial",
-      "coverage": [{ "kind": "state_model_mocked", "tests": [
-        "src/app/notification_demo/live.rs::tests::activity_projection_matches_swift_contract"
-      ], "note": "Validate mixed, heavy and plan aggregate values for compact and full rows. Dot and bar geometry still require visual comparison." }]
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/notification_demo/tests.rs::live_workspace_uses_placement_not_urgency_and_still_opens_by_id"
+      ], "note": "Match the template to live inventory coordinates and tap a mapped row, compact and minimal islands. Cloud rows have no grid." }]
     },
     {
       "owner": "src/app.rs::impl:MobileApp::todos_for",
@@ -3931,8 +3964,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 300,
-    "event_site_count": 166,
-    "owner_count": 133
+    "control_site_count": 320,
+    "event_site_count": 190,
+    "owner_count": 158
   }
 }
