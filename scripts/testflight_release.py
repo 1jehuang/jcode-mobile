@@ -246,9 +246,22 @@ def main():
     target.add_argument('--build', help='Exact CFBundleVersion, never defaults to newest')
     target.add_argument('--queue', metavar='BUILD', help='Follow a Public Beta build submitted outside the release tool')
     target.add_argument('--pending', action='store_true', help='Check only explicitly queued public builds')
+    target.add_argument('--visuals', metavar='BUILD', help='Check public changelog visuals offline in a source checkout')
     parser.add_argument('--execute', action='store_true', help='Queue or post to Discord, default previews only')
     parser.add_argument('--state-dir', help='Persistent shared receipt directory on the release machine')
     args = parser.parse_args()
+    if args.visuals is not None:
+        if args.execute or args.state_dir is not None:
+            parser.error('--visuals is an offline source review, not a distribution command')
+        # The installed announcement service intentionally contains no visual tooling.
+        if not (Path(__file__).parent / 'release_visuals/render.py').is_file():
+            parser.error('Run --visuals in the Mobile source checkout')
+        from release_visuals.render import release_plan
+        try:
+            release_plan(args.visuals)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
     from asc import call
     try:
         if args.pending:

@@ -1,0 +1,116 @@
+# Mobile release visuals
+
+Use a **Linux GPUI phone preview** to illustrate a change in a public Mobile
+release. These are real frames of the shared Rust app, not iPhone screenshots,
+Apple Simulator evidence or a test of a physical gesture. Keep that label with
+the pictures. This is a **post-release editorial step**, independent of
+[distribution and announcements](RELEASE_NOTES.md). It requires no Apple or
+Discord access and cannot upload or announce anything.
+
+## Choose a comparison
+
+1. For each visible change, choose the last relevant public beta and the first
+   public beta with the change. Check their own [TestFlight records](TESTFLIGHT.md)
+   for the exact `CFBundleVersion`, **Mobile source** commit, Public Beta
+   membership and external `IN_BETA_TESTING` confirmation. Do not infer a commit
+   from an upload time, use an internal build, or substitute today's `main`.
+   Leave a change text-only if the association or the difference is unclear.
+2. Pin both in [`changelog/visuals/sources.json`](../changelog/visuals/sources.json).
+   `revision` is the frozen Mobile commit. `gpui_revision` must match its
+   workspace manifest. `jcode_revision` pins the sibling crates used by this
+   Linux preview, not an assertion about the signed IPA. November uses the
+   recorded voice revisions. December uses each app's pinned SDK revision.
+   `lock_sha256` is the **resolved Linux** `Cargo.lock` digest, not necessarily
+   the checked-in lock. For a new pin, first use the committed lock digest.
+   If resolution changes, inspect the dependency diff in a separate disposable
+   source archive before accepting the reported hash. Never update the app's
+   lockfile or change the app to produce a comparison.
+3. Copy a recipe under `changelog/visuals/build-<after>/<kebab-slug>.json`.
+   Use the exact public note for `entry` and its verified publication time for
+   `published_at` (`YYYY-MM-DDTHH:MM:SSZ`). Use `build-<digits>` for both IDs.
+   Give the pair a short title and a caption explaining what to look for.
+   Describe each actual frame independently in `alt_before` and `alt_after`.
+   Use one synthetic `draft`, one `appearance` (`dark` or `light`) and the same
+   fixture on both sides. Never put user data into a draft or the public text.
+4. Run the release preflight in a **source checkout**, not the installed
+   announcement service. It checks exactly one build without Apple reads,
+   webhooks, network, simulator, Rust or Pillow. It cannot use `--execute`.
+
+```sh
+python3 scripts/testflight_release.py --visuals 1796452647
+python3 -S scripts/release_visuals/render.py --validate
+python3 -m unittest discover -s scripts/release_visuals -p 'test_*.py'
+```
+
+The last command needs Pillow. The existing release-tooling CI runs these
+checks offline without running the app, a hosted build or a publication job.
+
+## Capture and check
+
+Use a Linux machine with Python 3.12+, Git, hosted JustRust, Bubblewrap with
+user namespaces, Xvfb, xdotool, Mesa lavapipe and system Pillow with XCB and
+WebP. `/usr/bin/python3 -I` must be able to import Pillow. Both repositories
+must contain the pinned commits. Keep the artifact directory private and
+outside the checkout. Only `--prepare` needs hosted builds. It extracts the
+pinned Git archives, runs `justrust build --remote` and saves the resulting
+Linux binaries and local hash receipts. No local Rust fallback or iOS toolchain
+is used. Do not take binaries or receipts from an untrusted source.
+
+```sh
+# Run in the Mobile repository. Select the public build being illustrated.
+app=$PWD
+work=$(mktemp -d)
+set -- changelog/visuals/build-1796452647/*.json
+python3 scripts/release_visuals/render.py --prepare --jcode /path/to/jcode \
+  --artifacts "$work/bins" "$@"
+python3 scripts/release_visuals/render.py --artifacts "$work/bins" \
+  --output "$work/review" "$@"
+python3 scripts/release_visuals/render.py --check --artifacts "$work/bins" \
+  --output "$work/review" "$@"
+```
+
+Omit the recipe arguments to process all comparisons. Use the same trusted
+binaries for `--check`: a new debug build can have a different binary digest
+even at the same commit. No asset is repaired by `--check`. Retain private
+receipts and binaries for replay. A clean rebuild requires a fresh review.
+
+Each launch gets its own network, process and mount namespaces, private Xvfb,
+empty temporary home, fixed software rendering and native 2× X11 scale.
+Nothing is captured from the current login or display. Fixtures in
+[`phone.py`](../scripts/release_visuals/phone.py) reuse existing app behavior:
+
+| Fixture | Matching interaction on both sides |
+| --- | --- |
+| `six-tabs` | Open six blank sessions with the app's tab hook on a 375×812-point phone at 0.84 text scale. An empty-key placeholder addresses unserved loopback only. Use an empty draft. |
+| `connected-draft` | Use the same stock `mobile_latency_fixture` from build 1794827452 with zero messages, solely inside private loopback. Enable the send arrow without sending. |
+| `git-clean` | Open the stock clean Git demo, then dismiss its panel so the composer is visible. |
+| `edit-menu` | Long-press the stock offline todo demo's prefilled draft. No clipboard access is needed. |
+
+The last three run at 390×844 points. New interactions belong in a reviewed,
+named fixture, not arbitrary shell commands or side-dependent scene options.
+`crop` is `[x, y, width, height]` in native **pixels**. Optional `focus` uses the
+same format relative to that crop and only limits the change outlines. Do not
+redraw, recolor, mask or independently align the two screens. A temporary
+full-frame crop, outside the website checkout, can help choose the final crop.
+The tool makes two fresh captures per side, rejects unstable crops, mismatched
+receipts, identical binaries and missing visual differences, then emits only
+`before.webp`, `after.webp` and `comparison.json` per scene.
+
+## Review and hand off
+
+Inspect both images at actual size. Check the change, label, date, reading
+order, accent/outline placement, margins and alt text. Reject clipped text,
+private content, account identifiers, clocks and animation artifacts. Keep the
+release tooling, pins and recipes in Mobile. Import only the reviewed output
+into a separate website checkout, never the binary directory or full frames:
+
+```sh
+cd /path/to/jcode-website
+python3 tools/changelog/import_native.py mobile "$work/review/build-1796452647/"* \
+  --app "$app" --reviewed
+```
+
+The website owns `public/release-visuals/mobile/<after>/<slug>/` and the
+permanent `https://jcode.sh/releases#visual-mobile-<after>-<slug>` link. Review
+its local diff and checks separately. Do not run release or announcement
+commands to update these illustrations.

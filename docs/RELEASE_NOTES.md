@@ -1,5 +1,10 @@
 # Mobile release notes and Discord announcements
 
+For visible UI changes in a confirmed public build, also follow the
+[changelog visual review](RELEASE_VISUALS.md). In the source checkout,
+`python3 scripts/testflight_release.py --visuals BUILD_NUMBER` checks that
+build's comparisons offline. It never queues, distributes or announces a build.
+
 Jcode Mobile sends **one message per public release** to Jcode Discord
 **#release-notes** through `jcode-mobile-releases`. Like the TUI, it shows
 the version, release channel, user-visible changes and a link. Write the

@@ -3,6 +3,9 @@ name: Mobile release tooling tests
 on:
   push:
     paths:
+      - 'changelog/visuals/**'
+      - 'docs/TESTFLIGHT.md'
+      - 'scripts/release_visuals/**'
       - 'scripts/cloud-runtime-readiness*.py'
       - 'scripts/asc.py'
       - 'scripts/asc_public_beta.py'
@@ -13,6 +16,9 @@ on:
       - '.github/workflows/release-tooling-tests.yml'
   pull_request:
     paths:
+      - 'changelog/visuals/**'
+      - 'docs/TESTFLIGHT.md'
+      - 'scripts/release_visuals/**'
       - 'scripts/cloud-runtime-readiness*.py'
       - 'scripts/asc.py'
       - 'scripts/asc_public_beta.py'
@@ -34,8 +40,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install ASC client dependency
-        run: python3 -m pip install cryptography
+      - name: Validate public Mobile visual recipes without third-party packages
+        run: python3 -S scripts/release_visuals/render.py --validate
+      - name: Install offline test dependencies
+        run: python3 -m pip install cryptography Pillow
+      - name: Test Mobile visual provenance and capture safeguards offline
+        run: python3 -m unittest discover -s scripts/release_visuals -p 'test_*.py' -v
       - name: Test cloud runtime rollout compatibility gate offline
         run: python3 scripts/cloud-runtime-readiness-test.py
       - name: Test release formatting and delivery safety offline
