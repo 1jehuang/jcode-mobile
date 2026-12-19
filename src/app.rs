@@ -103,6 +103,7 @@ mod synced_render_tests;
 mod synced_sessions;
 mod tab_motion;
 mod todo_completion;
+mod tool_changes;
 mod transcript_layout;
 #[cfg(test)]
 mod transcript_notice_tests;
@@ -3442,7 +3443,7 @@ impl MobileApp {
         }
     }
 
-    /// Inert tool history. The headline yields to the output estimate, and
+    /// Inert tool history. The headline yields to changes and output tokens, and
     /// the trailing column stays aligned even when there's no headline.
     fn tool_line(&self, call: &jcode_mobile_core::ToolCall, t: &Theme) -> AnyElement {
         let (glyph, color) = match &call.status {
@@ -3454,7 +3455,6 @@ impl MobileApp {
             ToolStatus::Failed(_) => ("✗", t.error),
         };
         let headline = crate::tool_summary::cached_headline(&call.input);
-        let tokens = crate::tool_summary::output_badge(call, t);
         div()
             .debug_selector({
                 let id = call.id.clone();
@@ -3478,13 +3478,7 @@ impl MobileApp {
                 div().flex_1().min_w_0().truncate().text_color(t.text_secondary)
                     .when_some(headline, |d, text| d.child(format!("· {text}"))),
             )
-            .when_some(tokens, |d, (text, color)| {
-                d.child(label(text, color, 10.5).flex_none().whitespace_nowrap()
-                    .debug_selector({
-                        let id = call.id.clone();
-                        move || format!("tool-tokens-{id}")
-                    }))
-            })
+            .children(tool_changes::metrics(call, t, self.content_width()))
             .into_any_element()
     }
 
