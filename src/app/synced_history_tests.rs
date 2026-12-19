@@ -894,6 +894,12 @@ fn one_window_to_first_draw_parked_idle_stops_and_focus_revalidates(cx: &mut Tes
     ]);
     cx.executor().allow_parking();
     let (view, cx) = mount(cx);
+    // Park on a static conversation. Rendering the animated home screen for
+    // eight simulated seconds can outlast the loopback server's real deadline.
+    view.update(cx, |app, _| {
+        app.session
+            .apply_synced_messages(serde_json::from_value(rows(0..1)).unwrap());
+    });
     let started = Instant::now();
     let (origin, tab) = view.update(cx, |app, cx| {
         app.account.as_mut().unwrap().api_base = base;
