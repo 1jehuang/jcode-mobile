@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797644232, spatial agent notifications, December 19, 2026 (UTC)
+
+- **Internal only.** Upload `COMPLETE`. At 01:45:11 UTC Apple returned `VALID`, unexpired and `IN_BETA_TESTING` for `850341ac-9316-46f5-b442-481f2f4ad6f8`. One internal group, zero external groups. No external review or App Store submission.
+- One account-wide Live Activity with linked rows, a single-session layout, task progress, elapsed time and explicit overflow. Compact, minimal and expanded Islands identify the priority session by its live niri position or session name/initials. Window placement is never a routing key. Includes local alert summaries and native action symbols.
+- Signed Mobile `a231689a2b655297cf7a0ab6c486b2fc7ec27872` integrates the iOS changes from `af99d3c`, `1f6f562`, `3a67184` and `d11b320` on `568ea710` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. IPA SHA-256 `614f2524f0e007f8afb32ff8f2fa73429eeff01922daa170d35898a00868afd0`. Checked ZIP, sealed resources, four signed executables, three profiles and `20261219-0136+a231689a`.
+- Hosted suites: 944 passed on the signed source and 950 on the committed main source (`c559bf9`), each with 0 final failures and 20 ignored. The latter retried a timing-sensitive swipe test. Worker/Swift fixture parity passed. Compiled 29 native preview contexts for device and Simulator. Desktop captures checked eight activity states, large text, both appearances, alert actions and draft handling. No physical iPhone or live push test.
+- **Backend not deployed.** Remote spatial labels and new remote summaries require Worker changes `4e6b998` and `3535aeb`. Reconcile against the actual deployed artifact before rollout. A clean rebuild of the recorded Worker 253 source does not reproduce that artifact.
+
 ## Build 1797599528, free session map dragging, December 18, 2026 (UTC)
 
 - **Internal only.** At 13:17:55 UTC Apple confirmed `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING` for `e98a1c21-da2f-4a6c-8230-cc6fba5415f0`. One internal group, zero external groups. No external review or App Store submission.
