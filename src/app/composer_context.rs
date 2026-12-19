@@ -11,20 +11,14 @@ struct Labels {
     machine: String,
     repo: String,
     model: String,
-    account: String,
+    method: &'static str,
 }
 
-fn account(method: Option<&str>, email: Option<&str>) -> String {
+fn method_label(method: Option<&str>) -> &'static str {
     match method {
-        Some("api_key") => "API key".into(),
-        _ => {
-            let name = crate::labels::routed_account_label(email);
-            if name == "Account" && method == Some("oauth") {
-                "OAuth".into()
-            } else {
-                name
-            }
-        }
+        Some("api_key") => "API key",
+        Some("oauth") => "OAuth",
+        _ => "Account",
     }
 }
 
@@ -40,10 +34,7 @@ impl Labels {
                 machine: place.machine.into(),
                 repo: place.repo.unwrap_or_else(|| "No folder".into()),
                 model: model.map_or_else(|| "Model".into(), |name| pretty_model(Some(name))),
-                account: account(
-                    live.and_then(|c| c.auth_method.as_deref()),
-                    live.and_then(|c| c.account_masked_email.as_deref()),
-                ),
+                method: method_label(live.and_then(|c| c.auth_method.as_deref())),
             };
         }
         let place = Location::cloud(
@@ -58,10 +49,7 @@ impl Labels {
             machine: place.machine.into(),
             repo: place.repo.unwrap_or_else(|| "Choose folder".into()),
             model: pretty_model(clean(session.model_name.as_deref())),
-            account: account(
-                session.auth_method.as_deref(),
-                session.account_masked_email.as_deref(),
-            ),
+            method: method_label(session.auth_method.as_deref()),
         }
     }
 }
@@ -74,13 +62,19 @@ pub(super) fn line_height() -> f32 {
     (f32::from(crate::system::fs(FONT_SIZE)) * 1.3 + 7.).max(22.)
 }
 
-/// Only shorten the painted text. VoiceOver and taps still get the original,
-/// already-redacted value, even for an icon-only execution machine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RuntimeMark {
+    Cloud,
+    Text(&'static str),
+}
+
+/// Only shorten the painted text. VoiceOver and taps still identify the
+/// runtime, execution machine and authentication method, never an email.
 struct Line<'a> {
-    runtime: Option<&'static str>,
+    runtime: Option<RuntimeMark>,
     machine: &'a str,
     model: &'a str,
-    account: &'a str,
+    method: &'static str,
     effort: Option<&'a str>,
 }
 
@@ -94,16 +88,19 @@ impl<'a> Line<'a> {
     ) -> Self {
         let mut line = Self {
             runtime: if failover {
-                Some(SENDS_TO_CLOUD)
+                Some(RuntimeMark::Text(SENDS_TO_CLOUD))
             } else {
-                facts.runtime.map(Runtime::label)
+                facts.runtime.map(|rt| match rt {
+                    Runtime::Serverless => RuntimeMark::Cloud,
+                    _ => RuntimeMark::Text(rt.label()),
+                })
             },
             machine: &facts.machine,
             model: if show_route { &facts.model } else { "" },
             // Saved history has no current serving account. Don't display a
             // generic account control in place of the actual destination.
-            account: if show_route && facts.runtime != Some(Runtime::Synced) {
-                &facts.account
+            method: if show_route && facts.runtime != Some(Runtime::Synced) {
+                facts.method
             } else {
                 ""
             },
@@ -112,14 +109,17 @@ impl<'a> Line<'a> {
         // As in the TUI, step down one fact at a time. Reserve useful prefixes
         // for unbounded fields, not the entire width of a custom model or host.
         let len = |s: &str| s.chars().take(14).count();
-        // Allow two extra cells for rounding and minimum hit widths so a
-        // long email compacts before it squeezes both the host and model.
+        // Allow two extra cells for rounding and minimum hit widths so
+        // the method compacts before it squeezes both the host and model.
         let fixed = 3 + 2;
         let crowded = |l: &Self| {
             fixed + len(l.model)
                 + len(l.machine)
-                + l.runtime.map_or(0, len)
-                + l.account.chars().count()
+                + l.runtime.map_or(0, |rt| match rt {
+                    RuntimeMark::Cloud => 3,
+                    RuntimeMark::Text(name) => len(name),
+                })
+                + len(l.method)
                 + l.effort.map_or(0, len)
                 > cells
         };
@@ -127,10 +127,10 @@ impl<'a> Line<'a> {
             line.model = "Model";
         }
         if crowded(&line) {
-            line.account = match line.account {
+            line.method = match line.method {
                 "Account" => "Acct",
                 "API key" => "API",
-                email => email.split_once('@').map_or(email, |(mask, _)| mask),
+                other => other,
             };
         }
         if crowded(&line) {
@@ -141,11 +141,13 @@ impl<'a> Line<'a> {
                 other => other,
             });
         }
-        if crowded(&line) && !failover && facts.runtime == Some(Runtime::Serverless) {
-            line.runtime = Some("SLS");
-        }
         if crowded(&line) {
-            line.machine = "";
+            line.machine = match line.machine {
+                "Sandbox" => "Sandbox",
+                "Cloud VM" => "VM",
+                "Jcode Cloud" => "Cloud",
+                _ => "",
+            };
         }
         if crowded(&line) {
             line.effort = line.effort.map(|e| match e {
@@ -154,9 +156,6 @@ impl<'a> Line<'a> {
                 "high" => "H",
                 other => other,
             });
-            if line.account == "Acct" {
-                line.account = "@";
-            }
         }
         line
     }
@@ -210,13 +209,14 @@ impl MobileApp {
         );
         // Leave the destination intact. In extreme widths even minimum tap
         // widths must yield, rather than pushing a neighbor off the screen.
-        let remaining = width
-            - line
-                .runtime
-                .map_or(0., |rt| (rt.len() as f32 * cell).ceil() + 2.);
+        let cloud_width = (em * 1.6).max(20.);
+        let remaining = width - line.runtime.map_or(0., |rt| match rt {
+            RuntimeMark::Cloud => cloud_width,
+            RuntimeMark::Text(text) => (text.len() as f32 * cell).ceil() + 2.,
+        });
         let share = (remaining / fields.max(1) as f32).max(0.);
         // Width floors protect long names from truncation. Don't turn them
-        // into uneven gutters around short names like @.
+        // into uneven gutters around short methods like API.
         let text_width = |s: &str| (s.chars().take(24).count() as f32 * cell).ceil();
         // Git owns only the space after the path. Leave it most of the row
         // even for long paths, and give the folder the whole row without Git.
@@ -270,7 +270,8 @@ impl MobileApp {
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .when_some(icon, |d, path| {
-                    d.child(crate::ink_border::ink_icon(path, em * 1.3, em, color))
+                    let w = if id == "pill-runtime" { cloud_width } else { em * 1.3 };
+                    d.child(crate::ink_border::ink_icon(path, w, w / 1.5, color))
                 })
                 .when(!text.is_empty(), |d| {
                     d.child(
@@ -341,12 +342,15 @@ impl MobileApp {
             .flex_none()
             .flex()
             .items_center()
-            .justify_center()
+            .justify_start()
             .gap(px(gap))
             .overflow_hidden()
-            .when_some(line.runtime, |d, rt| {
-                let full = facts.runtime.map_or(rt, Runtime::label);
-                d.child(pill("pill-runtime", "Runtime", full, rt, 0., None))
+            .when_some(line.runtime, |d, mark| {
+                let (full, text, icon) = match mark {
+                    RuntimeMark::Cloud => (Runtime::Serverless.label(), "", Some("icons/cloud.svg")),
+                    RuntimeMark::Text(name) => (name, name, None),
+                };
+                d.child(pill("pill-runtime", "Runtime", full, text, 0., icon))
             })
             .when(show_machine, |d| {
                 d.child(pill(
@@ -359,17 +363,10 @@ impl MobileApp {
                     &facts.machine,
                     line.machine,
                     24.,
-                    Some(machine_icon),
-                ))
-            })
-            .when(!line.account.is_empty(), |d| {
-                d.child(pill(
-                    "pill-account",
-                    "Account",
-                    &facts.account,
-                    line.account,
-                    (5. * cell).ceil().max(32.),
-                    None,
+                    // Don't paint two clouds next to one another when the
+                    // execution machine's name is already visible.
+                    (machine_icon != "icons/cloud.svg" || line.machine.is_empty()
+                        || line.runtime != Some(RuntimeMark::Cloud)).then_some(machine_icon),
                 ))
             })
             .when(show_route, |d| {
@@ -380,7 +377,7 @@ impl MobileApp {
                     line.model,
                     50.,
                     None,
-                ))
+                ).ml_auto())
                 .when_some(line.effort, |d, e| {
                     d.child(pill(
                         "pill-effort",
@@ -388,6 +385,16 @@ impl MobileApp {
                         effort.unwrap_or(e),
                         e,
                         20.,
+                        None,
+                    ))
+                })
+                .when(!line.method.is_empty(), |d| {
+                    d.child(pill(
+                        "pill-account",
+                        "Authentication",
+                        facts.method,
+                        line.method,
+                        (5. * cell).ceil().max(32.),
                         None,
                     ))
                 })
@@ -428,7 +435,7 @@ mod tests {
                 machine: "buildbox".into(),
                 repo: "/widgets".into(),
                 model: "Opus 5.5".into(),
-                account: "w***k@example.com".into()
+                method: "OAuth"
             }
         );
         let context = computer.context.as_mut().unwrap();
@@ -437,10 +444,10 @@ mod tests {
         context.auth_method = Some("api_key".into());
         assert_eq!(facts(&computer).machine, "XPS14");
         assert_eq!(facts(&computer).runtime, Some(Runtime::Local));
-        assert_eq!(facts(&computer).account, "API key");
+        assert_eq!(facts(&computer).method, "API key");
         computer.live = false;
         assert_eq!(facts(&computer).runtime, Some(Runtime::Synced));
-        assert_eq!(facts(&computer).account, "Account");
+        assert_eq!(facts(&computer).method, "Account");
         let old: SyncedSession =
             serde_json::from_value(json!({"session_id":"old", "source":"local", "live":true,
             "model":"gpt-5.1", "cwd":"/src/other/", "context":{"runtime":5}}))
@@ -448,7 +455,7 @@ mod tests {
         assert_eq!(facts(&old).runtime, None);
         assert_eq!(facts(&old).repo, "/other");
         assert_eq!(facts(&old).model, "GPT-5.1");
-        assert_eq!(facts(&old).account, "Account");
+        assert_eq!(facts(&old).method, "Account");
     }
 
     #[test]
@@ -459,26 +466,26 @@ mod tests {
         s.auth_method = Some("oauth".into());
         s.account_masked_email = Some("unmasked@example.com".into());
         assert_eq!(Labels::for_session(&s, None).repo, "/project");
-        assert_eq!(Labels::for_session(&s, None).account, "OAuth");
+        assert_eq!(Labels::for_session(&s, None).method, "OAuth");
         s.repo_root = None;
         s.working_dir = Some("/home/ec2-user/next/".into());
         assert_eq!(Labels::for_session(&s, None).repo, "/next");
     }
 
     #[test]
-    fn compaction_preserves_the_mask_and_never_abbreviates_the_destination() {
+    fn footer_keeps_auth_method_without_an_address_or_abbreviating_the_destination() {
         let facts = Labels::for_session(&SessionState::default(), Some(&row()));
         let full = Line::fit(&facts, false, true, None, 90);
-        assert_eq!(full.account, "w***k@example.com");
+        assert_eq!(full.method, "OAuth");
         assert_eq!(full.machine, "buildbox");
-        assert_eq!(full.runtime, Some("Serverless"));
+        assert_eq!(full.runtime, Some(RuntimeMark::Cloud));
         let tight = Line::fit(&facts, false, true, None, 25);
-        assert_eq!(tight.account, "w***k");
+        assert_eq!(tight.method, "OAuth");
         assert_eq!(tight.machine, ""); // retain only the laptop icon
-        assert_eq!(tight.runtime, Some("SLS"));
+        assert_eq!(tight.runtime, Some(RuntimeMark::Cloud));
         for cells in [18, 32, 90] {
             let sending = Line::fit(&facts, true, false, None, cells);
-            assert_eq!(sending.runtime, Some("Sends to Cloud"));
+            assert_eq!(sending.runtime, Some(RuntimeMark::Text("Sends to Cloud")));
         }
     }
 
@@ -566,12 +573,16 @@ mod tests {
 
                 assert_repository(cx, false);
                 let machine = cx.debug_bounds("pill-machine").unwrap();
-                if typing {
-                    let first = cx.debug_bounds("pill-runtime").unwrap().left();
-                    assert!(((first + machine.right()) * 0.5 - meta.center().x).abs() <= px(1.));
-                } else {
-                    let account = cx.debug_bounds("pill-account").unwrap();
-                    assert_eq!(account.left() - machine.right(), px(6.));
+                let runtime = cx.debug_bounds("pill-runtime").unwrap();
+                assert_eq!(runtime.left(), meta.left());
+                assert_eq!(runtime.size.width, px(20.));
+                assert_eq!(machine.left() - runtime.right(), px(6.));
+                if !typing {
+                    let model = cx.debug_bounds("pill-model").unwrap();
+                    let method = cx.debug_bounds("pill-account").unwrap();
+                    assert!(model.left() > machine.right());
+                    assert!(method.left() > model.right());
+                    assert_eq!(method.right(), meta.right());
                 }
             }
         }
@@ -747,8 +758,8 @@ mod tests {
             );
             let p = &app.parked[0];
             assert_eq!(
-                Labels::for_session(&p.session, app.computer_session(p.id)).account,
-                "w***k@example.com"
+                Labels::for_session(&p.session, app.computer_session(p.id)).method,
+                "OAuth"
             );
         });
     }

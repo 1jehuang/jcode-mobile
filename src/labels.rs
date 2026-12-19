@@ -136,16 +136,6 @@ pub fn account_label(provider: Option<&str>, api_method: Option<&str>) -> String
     }
 }
 
-/// Only the daemon-masked identity of the account actually serving this session.
-/// Never use account nicknames or the unrelated Jcode Cloud login email.
-pub fn routed_account_label(masked_email: Option<&str>) -> String {
-    masked_email
-        .map(str::trim)
-        .and_then(jcode_mobile_core::account_usage::masked_email)
-        .unwrap_or("Account")
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,17 +148,6 @@ mod tests {
         assert_eq!(pretty_model(None), "Choose model");
         assert_eq!(account_label(Some("Claude"), Some("claude-oauth")), "Anthropic · OAuth");
         assert_eq!(account_label(Some("openai"), Some("openai-api")), "OpenAI · API key");
-    }
-
-    #[test]
-    fn routed_account_shows_only_masked_email() {
-        assert_eq!(routed_account_label(Some("j***1@example.com")), "j***1@example.com");
-        assert_eq!(routed_account_label(Some(" a*@example.com ")), "a*@example.com");
-        assert_eq!(routed_account_label(Some("é***界@example.com")), "é***界@example.com");
-        for unavailable in [None, Some(""), Some("otter"), Some("jer@example.com"),
-            Some("j***1@"), Some("j***1@bad@domain"), Some("j***1@bad domain"), Some("unmasked*@example.com"), Some("j*@x/path")] {
-            assert_eq!(routed_account_label(unavailable), "Account");
-        }
     }
 }
 
