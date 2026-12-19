@@ -4795,6 +4795,9 @@ mod monkey_tests {
                     "{selector}: {bounds:?}"
                 );
             }
+            let version = cx.debug_bounds("version-label").expect("empty chat version");
+            assert!(version.left() >= px(16.) && version.right() <= px(width - 16.));
+            assert!(version.size.height <= px(22.), "version wrapped: {version:?}");
             let tab = cx.debug_bounds("tab-0").expect("tab rendered");
             assert!(tab.size.height >= px(44.));
             let send = cx.debug_bounds("send").unwrap();

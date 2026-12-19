@@ -3044,9 +3044,10 @@
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/ink.rs::tests::draws_contour_hatch_and_clear_paper"
+            "src/ink_border.rs::tests::zoom_strips_join_at_tiny_and_offscreen_panel_bounds",
+            "src/ink_border.rs::tests::map_cursor_has_more_ink_without_filling_the_panel"
           ],
-          "note": "Decorative ink card outline with no input handlers. The shared ink style pass is tested on the CPU; outline pixels are not asserted."
+          "note": "The shared CPU outline remains hollow and the large-card slices meet at tiny and fractional bounds. Native raster placement is not asserted."
         }
       ]
     },
@@ -3707,7 +3708,9 @@
       "renderer": true,
       "handler": false,
       "events": {},
-      "controls": {},
+      "controls": {
+        "debug_selector:literal:version-label": 1
+      },
       "coverage_scope": "partial",
       "coverage": [
         {
@@ -3717,6 +3720,14 @@
             "src/app/composer_coverage.rs::transcript_and_empty_error_banners_dismiss_safely_offline",
             "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it"
           ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app.rs::mobile_version_fits_one_line_with_the_complete_build_number",
+            "src/app.rs::monkey_tests::primary_touch_targets_fit_small_phones_and_offline_send_preserves_draft"
+          ],
+          "note": "The single-line version and installed build number fit across text scales. Rendered bounds stay within the empty phone panel at three widths."
         }
       ]
     },
@@ -4018,9 +4029,11 @@
       "controls": {},
       "coverage": [
         {
-          "kind": "gap",
-          "note": "SVG loading failure, scale-dependent ink icon rasterization, tint/cache reuse and clipping have no focused renderer evidence recorded here. Inspect icons on native high-density displays in both themes.",
-          "tests": []
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::converted_control_icons_have_visible_ink"
+          ],
+          "note": "Checks visible and transparent pixels in selected bundled icons. Native high-density rendering, caching and tint changes still require visual checks."
         }
       ],
       "coverage_scope": "partial",
@@ -4045,19 +4058,90 @@
       "renderer": true
     },
     {
+      "owner": "src/ink_border.rs::horizontal",
+      "renderer": true,
+      "handler": false,
+      "events": {},
       "controls": {},
+      "coverage_scope": "partial",
       "coverage": [
         {
-          "kind": "gap",
-          "note": "Top/bottom ink-rule positioning, clipping and scale/theme changes have no focused renderer evidence recorded here. Inspect rules during resizing on native high-density displays.",
-          "tests": []
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::rules_have_the_same_steady_pen_in_both_directions"
+          ],
+          "note": "Horizontal pen coverage is continuous and has bounded variation at two scales. Native subpixel placement is not asserted."
         }
-      ],
-      "coverage_scope": "partial",
-      "events": {},
+      ]
+    },
+    {
+      "owner": "src/ink_border.rs::vertical",
+      "renderer": true,
       "handler": false,
-      "owner": "src/ink_border.rs::ink_rule",
-      "renderer": true
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::rules_have_the_same_steady_pen_in_both_directions"
+          ],
+          "note": "Vertical pen masks match the transposed horizontal stroke. Device clipping at drawer edges remains a visual check."
+        }
+      ]
+    },
+    {
+      "owner": "src/ink_border.rs::ink_divider",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::rules_have_the_same_steady_pen_in_both_directions"
+          ],
+          "note": "Checks the underlying pen rather than flex layout or compositing over real surfaces. The divider is not interactive."
+        }
+      ]
+    },
+    {
+      "owner": "src/ink_border.rs::map_frame",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::zoom_strips_join_at_tiny_and_offscreen_panel_bounds",
+            "src/ink_border.rs::tests::map_cursor_has_more_ink_without_filling_the_panel"
+          ],
+          "note": "Checks edge and corner placement over fractional, tiny and offscreen bounds and heavier cursor ink. No GPU pixel or device pinch assertion."
+        }
+      ]
+    },
+    {
+      "owner": "src/markdown.rs::code_frame",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/markdown/overflow_tests.rs::long_indented_code_keeps_literal_lines_and_scrolls_to_the_end"
+          ],
+          "note": "Checks stationary viewport bounds through horizontal scrolling and type scaling. This is not a native pixel comparison."
+        }
+      ]
     },
     {
       "controls": {},
@@ -4093,9 +4177,11 @@
       "controls": {},
       "coverage": [
         {
-          "kind": "gap",
-          "note": "SVG asset failure, aspect-fit rasterization, alpha conversion and output image appearance have no focused renderer evidence recorded here. Validate missing/invalid assets and native display scales without treating nearby ink math tests as pixel acceptance.",
-          "tests": []
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::converted_control_icons_have_visible_ink"
+          ],
+          "note": "Loads and rasterizes the arrow, microphone, cloud and Git artwork. Missing assets, invalid SVGs and high-density hardware are not exercised."
         }
       ],
       "coverage_scope": "partial",
@@ -4179,8 +4265,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 323,
-    "event_site_count": 190,
-    "owner_count": 163
+    "control_site_count": 332,
+    "event_site_count": 193,
+    "owner_count": 168
   }
 }
