@@ -707,6 +707,59 @@ mod inline {
     }
 
     #[gpui::test]
+    fn pinned_prompt_docks_after_live_photo_rows(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        cx.simulate_resize(gpui::size(px(320.), px(568.)));
+        let last = png(24);
+        let open = selector("open-photo", last.id);
+        view.update(cx, |app, cx| {
+            app.device = Some((320., 568.));
+            app.session.apply_synced_messages(serde_json::from_value(serde_json::json!([
+                {"seq":1,"role":"user","text":"Look at these\n  second\nthird"},
+                {"seq":2,"role":"assistant","text":"Long answer.\n\n".repeat(90)}
+            ])).unwrap());
+            app.session.images.insert(1, vec![png(16), png(20), last]);
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let compact = cx.debug_bounds("prompt-preview-1").unwrap();
+        let badge = cx.debug_bounds("pinned-badge-1").unwrap();
+        tap(cx, "pinned-prompt-1-1");
+        draw(cx);
+        let handle = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+        let first = cx.debug_bounds("entry-1").unwrap();
+        let inline = cx.debug_bounds("prompt-body-1").unwrap();
+        assert_eq!(inline.top(), cx.debug_bounds(open).unwrap().bottom());
+        let contact = inline.top() - badge.top();
+        let scroll = |cx: &mut VisualTestContext, offset: Pixels| {
+            view.update(cx, |_, cx| {
+                handle.set_offset(point(px(0.), -offset));
+                cx.notify();
+            });
+            draw(cx);
+        };
+        scroll(cx, contact - px(60.));
+        assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+        tap(cx, open);
+        view.read_with(cx, |app, _| assert!(app.attach.viewer.is_some()));
+        tap(cx, "viewer-close");
+        scroll(cx, contact);
+        assert_eq!(cx.debug_bounds("prompt-badge-1").unwrap(), badge);
+        assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+        scroll(cx, contact + px(1.));
+        let face = cx.debug_bounds("prompt-preview-1").unwrap();
+        assert_eq!(face.size.width, compact.size.width);
+        assert_eq!(face.bottom(), cx.debug_bounds("entry-1").unwrap().bottom());
+        assert_eq!(cx.debug_bounds("pinned-badge-1").unwrap(), badge);
+        tap(cx, "pinned-prompt-1-1");
+        draw(cx);
+        assert_eq!(cx.debug_bounds("entry-1").unwrap(), first);
+    }
+
+    #[gpui::test]
     fn inline_photo_reuses_generated_and_sent_bytes_without_opening(cx: &mut TestAppContext) {
         let (view, cx, generated) = setup(cx, "Draw a preview");
         let sent = png(32);

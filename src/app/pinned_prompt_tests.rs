@@ -159,16 +159,19 @@ fn pinned_prompt_hands_off_without_covering_the_incoming_turn(cx: &mut TestAppCo
     };
     place_next(cx, px(100.));
     let full = cx.debug_bounds("pinned-prompt-1-1").unwrap();
-    let incoming = place_next(cx, px(44.));
-    let compact = cx.debug_bounds("pinned-prompt-1-1").unwrap();
-    assert!(compact.size.height >= px(44.) && compact.size.height < full.size.height);
-    assert!(compact.bottom() <= incoming.top());
-    for y in [px(43.), px(12.), px(0.), px(-18.)] {
+    let face = cx.debug_bounds("prompt-preview-1").unwrap();
+    for y in [px(55.), px(44.), px(43.), px(12.), px(6.)] {
         let next = place_next(cx, y);
-        assert!(next.bottom() > viewport.top() + px(44.));
-        assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+        let clip = cx.debug_bounds("pinned-prompt-1-1").unwrap();
+        let outgoing = cx.debug_bounds("prompt-preview-1").unwrap();
+        assert_eq!(clip.bottom(), next.top());
+        assert_eq!(outgoing.size, face.size, "push, don't rewrap");
+        assert_eq!(outgoing.top() - face.top(), clip.size.height - full.size.height);
         assert!(cx.debug_bounds("pinned-prompt-3-2").is_none());
     }
+    let incoming = place_next(cx, px(0.));
+    assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+    assert_eq!(cx.debug_bounds("prompt-preview-2").unwrap().bottom(), incoming.bottom());
     place_next(cx, px(6.) - incoming.size.height);
     assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
     tap(cx, "pinned-prompt-3-2");
@@ -177,6 +180,110 @@ fn pinned_prompt_hands_off_without_covering_the_incoming_turn(cx: &mut TestAppCo
         cx.debug_bounds("entry-3").unwrap().top(),
         viewport.top() + px(12.)
     );
+}
+
+#[gpui::test]
+fn pinned_prompt_unfolds_to_the_inline_bubble_in_both_directions(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.seed_todo_demo(false);
+        app.session.transcript[0].text = "First line\n  Indented second\nThird line\nLast line".into();
+        app.session.transcript.push(long_answer(20));
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    let compact = cx.debug_bounds("prompt-preview-1").unwrap();
+    assert_eq!(compact.size.height, px(2. * 21. + 8.));
+    let badge = cx.debug_bounds("pinned-badge-1").unwrap();
+    let text = cx.debug_bounds("pinned-body-1").unwrap();
+    assert!(badge.is_contained_within(&compact) && badge.right() < text.left());
+    tap(cx, "pinned-prompt-1-1");
+    draw_measured(&view, cx);
+    let handle = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+    let max = handle.max_offset().y;
+    let original = cx.debug_bounds("entry-1").unwrap();
+    let inline = cx.debug_bounds("prompt-body-1").unwrap();
+    assert_eq!(inline.size.height, px(4. * 21.));
+    assert_eq!(inline.left(), text.left());
+    assert_eq!(inline.size.width, text.size.width);
+    let contact = original.top() - compact.top();
+    let excess = original.size.height - compact.size.height;
+    let offsets = [px(-1.), px(0.), px(1.), px(12.), excess - px(1.), excess,
+        excess + px(1.), original.size.height];
+    for past in offsets.into_iter().chain(offsets.into_iter().rev()) {
+        view.update(cx, |_, cx| {
+            handle.set_offset(point(px(0.), -contact - past));
+            cx.notify();
+        });
+        draw(cx);
+        let row = cx.debug_bounds("entry-1").unwrap();
+        assert_eq!(row.top(), compact.top() - past);
+        assert_eq!(row.size, original.size);
+        assert_eq!(handle.max_offset().y, max);
+        if past <= px(0.) {
+            assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+            let number = cx.debug_bounds("prompt-badge-1").unwrap();
+            assert_eq!(number.left(), badge.left());
+            assert_eq!(number.top() + past, badge.top());
+            assert_eq!(cx.debug_bounds("prompt-body-1").unwrap().top() + past, text.top());
+        } else {
+            let face = cx.debug_bounds("prompt-preview-1").unwrap();
+            assert_eq!(face.origin, compact.origin);
+            assert_eq!(face.size.width, compact.size.width);
+            assert_eq!(face.bottom(), row.bottom().max(compact.bottom()));
+            assert_eq!(cx.debug_bounds("pinned-badge-1").unwrap(), badge);
+            let body = cx.debug_bounds("pinned-body-1").unwrap();
+            assert_eq!(body.origin, text.origin);
+            assert_eq!(body.bottom(), face.bottom() - px(4.));
+        }
+    }
+}
+
+#[gpui::test]
+fn pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1.6, true, false);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.hidden_user_prompts = Some(999);
+        let paste = "Narrow\n".repeat(40) + "A line wider than the entire screen, after the preview";
+        app.session.transcript = vec![entry(1, Role::User, paste), long_answer(2)];
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    let compact = cx.debug_bounds("prompt-preview-1000").unwrap();
+    let badge = cx.debug_bounds("pinned-badge-1000").unwrap();
+    let text = cx.debug_bounds("pinned-body-1000").unwrap();
+    let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
+    assert_eq!(compact.left(), viewport.left() + px(6.));
+    assert_eq!(compact.right(), viewport.right() - px(6.));
+    tap(cx, "pinned-prompt-1-1000");
+    draw_measured(&view, cx);
+    let handle = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+    let contact = cx.debug_bounds("entry-1").unwrap().top() - compact.top();
+    for past in [0., 1., 30., 1., 0.] {
+        view.update(cx, |_, cx| {
+            handle.set_offset(point(px(0.), -contact - px(past)));
+            cx.notify();
+        });
+        draw(cx);
+        if past == 0. {
+            assert!(cx.debug_bounds("pinned-prompt-1-1000").is_none());
+            assert_eq!(cx.debug_bounds("prompt-badge-1000").unwrap(), badge);
+            assert_eq!(cx.debug_bounds("prompt-body-1000").unwrap().origin, text.origin);
+        } else {
+            let face = cx.debug_bounds("prompt-preview-1000").unwrap();
+            assert_eq!(face.origin, compact.origin);
+            assert_eq!(face.size.width, compact.size.width);
+            assert_eq!(cx.debug_bounds("pinned-badge-1000").unwrap(), badge);
+            assert_eq!(cx.debug_bounds("pinned-body-1000").unwrap(), text);
+            let hit = cx.debug_bounds("pinned-prompt-1-1000").unwrap();
+            assert!(hit.size.height >= px(44.) && hit.size.height < handle.bounds().size.height * 0.5);
+        }
+    }
 }
 
 #[gpui::test]
@@ -347,8 +454,9 @@ fn pinned_prompt_fits_narrow_phone_with_todos(cx: &mut TestAppContext) {
     draw_measured(&view, cx);
     let pin = cx.debug_bounds("pinned-prompt-1-1").unwrap();
     let preview = cx.debug_bounds("prompt-preview-1").unwrap();
-    assert_eq!(preview.left(), pin.left() + px(14.));
-    assert_eq!(preview.right(), pin.right() - px(14.));
+    assert_eq!(preview.left(), pin.left() + px(6.));
+    assert_eq!(preview.right(), pin.right() - px(6.));
+    assert!(cx.debug_bounds("pinned-badge-1").unwrap().is_contained_within(&preview));
     let todos = cx.debug_bounds("pinned-todos").unwrap();
     let composer = cx.debug_bounds("chat-composer").unwrap();
     let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());

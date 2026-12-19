@@ -33,6 +33,7 @@ struct Overlays {
     board: Cell<Pixels>,
     pin: Cell<Pixels>,
     next_prompt: Cell<Option<Pixels>>,
+    pinned_row: Cell<Option<Bounds<Pixels>>>,
     jump: Cell<Option<Bounds<Pixels>>>,
 }
 
@@ -91,6 +92,10 @@ impl Glass {
     pub(crate) fn pin(&self, height: Pixels, next_prompt: Option<Pixels>) {
         self.0.pin.set(height);
         self.0.next_prompt.set(next_prompt);
+    }
+
+    pub(crate) fn pinned_row(&self, row: Bounds<Pixels>) {
+        self.0.pinned_row.set(Some(row));
     }
 
     /// Measure the face, not its larger tap target. The pill can change width
@@ -215,6 +220,17 @@ impl Element for Scroller {
                 gpui::transparent_black(),
             );
             let bg = Theme::get(cx).background;
+            // The pin now owns these lines. Don't show a second copy through
+            // the board or the pin itself. Leave the rest of the row and all
+            // surrounding messages in their native scrolling positions.
+            if let Some(row) = self.glass.0.pinned_row.get() {
+                let mut covered = bounds;
+                covered.origin.y = row.top().max(bounds.top());
+                covered.size.height = row.bottom().min(top) - covered.top();
+                if covered.size.height > px(0.) {
+                    window.paint_quad(gpui::fill(covered, bg));
+                }
+            }
             for (y, height, from, to) in [
                 (top, fades.x, HEAD, 0.),
                 (bottom - fades.y, fades.y, 0., FOOT),

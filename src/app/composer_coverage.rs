@@ -191,6 +191,43 @@ fn composer_send_records_local_message_then_queues_processing_followup(cx: &mut 
 #[gpui::test]
 fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
+    let check_card = |cx: &mut gpui::VisualTestContext, row, name, content| {
+        let row = cx.debug_bounds(row).unwrap();
+        let number = cx.debug_bounds(name).unwrap();
+        let body = cx.debug_bounds(content).unwrap();
+        assert!(
+            number.size.width > px(0.)
+                && number.size.height > px(0.)
+                && number.right() < body.left()
+                && body.size.width > px(0.)
+                && (body.top()..body.bottom()).contains(&number.center().y),
+            "{name} must sit beside {content} with a gap: {number:?}, {body:?}"
+        );
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let (row, number, body) = (row.scale(scale), number.scale(scale), body.scale(scale));
+            let zero = px(0.).scale(scale);
+            // Match a single painted bubble in this row, not a panel behind the transcript.
+            let painted = window.painted_quads().iter().any(|q| {
+                let r = q.corner_radii;
+                !q.background.is_transparent()
+                    && [r.top_left, r.top_right, r.bottom_left, r.bottom_right]
+                        .into_iter()
+                        .all(|radius| radius > zero)
+                    && q.bounds.top() >= row.top()
+                    && q.bounds.bottom() <= row.bottom()
+                    && q.bounds.left() >= zero
+                    && q.bounds.right() <= window.viewport_size().width.scale(scale)
+                    && number.is_contained_within(&q.bounds)
+                    && body.is_contained_within(&q.bounds)
+            });
+            assert!(
+                painted,
+                "{name} and {content} must share a rounded background: {number:?}, {body:?}"
+            );
+        });
+        (number, body)
+    };
     cx.simulate_resize(gpui::size(px(320.), px(660.)));
     view.update(cx, |app, cx| {
         app.device = Some((320., 660.));
@@ -201,17 +238,29 @@ fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAp
     });
     draw(cx);
     let original = cx.debug_bounds("entry-1").unwrap();
-    for (hidden, name) in [(0, "prompt-badge-1"), (98, "prompt-badge-99"),
-        (99, "prompt-badge-100"), (999, "prompt-badge-1000")] {
+    let mut prompt_width = None;
+    for (hidden, name, content) in [
+        (0, "prompt-badge-1", "prompt-body-1"),
+        (98, "prompt-badge-99", "prompt-body-99"),
+        (99, "prompt-badge-100", "prompt-body-100"),
+        (999, "prompt-badge-1000", "prompt-body-1000"),
+    ] {
         view.update(cx, |app, cx| {
             app.session.hidden_user_prompts = Some(hidden);
             cx.notify();
         });
         draw(cx);
-        let number = cx.debug_bounds(name).unwrap();
-        assert!(number.left() >= px(0.) && number.left() < original.left());
-        assert!(number.bottom() <= original.top() || number.right() <= original.left() + px(4.));
-        assert_eq!(cx.debug_bounds("entry-1").unwrap(), original);
+        let (_, body) = check_card(cx, "entry-1", name, content);
+        assert!(
+            body.size.width >= original.size.width * 0.85,
+            "{name} crowds out the text"
+        );
+        // Four digits may need more space, but ordinary numbers must not rewrap the prompt.
+        if hidden < 999 {
+            assert_eq!(cx.debug_bounds("entry-1").unwrap(), original);
+            let width = *prompt_width.get_or_insert(body.size.width);
+            assert!((body.size.width - width).abs() <= px(1.), "{name} changed text width");
+        }
     }
     view.update(cx, |app, cx| {
         app.session.apply_intent(LocalIntent::UserQueuedInterrupt("first".into()));
@@ -219,7 +268,9 @@ fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAp
         cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("queue-number-1").unwrap().top() < cx.debug_bounds("queue-number-2").unwrap().top());
+    let (first, _) = check_card(cx, "entry-2", "queue-number-1", "queue-body-1");
+    let (second, queued_body) = check_card(cx, "entry-3", "queue-number-2", "queue-body-2");
+    assert!(first.top() < second.top());
     assert!(cx.debug_bounds("prompt-badge-1001").is_none());
     view.update(cx, |app, cx| {
         app.session.apply(ConnectionOutput::Event(serde_json::from_value(serde_json::json!({
@@ -228,9 +279,10 @@ fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAp
         cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("queue-number-1").is_some());
+    let (_, reindexed) = check_card(cx, "entry-3", "queue-number-1", "queue-body-1");
+    assert_eq!(reindexed.size, queued_body.size);
     assert!(cx.debug_bounds("queue-number-2").is_none());
-    assert!(cx.debug_bounds("prompt-badge-1001").is_some());
+    check_card(cx, "entry-2", "prompt-badge-1001", "prompt-body-1001");
 }
 
 #[gpui::test]

@@ -30,7 +30,22 @@ pub(super) const MAX_ATTACHMENTS: usize = 4;
 const THUMB_PX: u32 = 384;
 const MAX_THUMBS: usize = 64;
 const PROMPT_PHOTO: f32 = 96.;
+const PHOTO_GAP: f32 = 4.;
 const DRAFT_PHOTO: f32 = 56.;
+
+/// The grid reserves the same fixed tiles while decoding or showing a video.
+/// Include its top padding but no trailing gap after the final tile.
+pub(super) fn prompt_photo_size(count: usize, width: gpui::Pixels) -> gpui::Size<gpui::Pixels> {
+    if count == 0 {
+        return gpui::size(px(0.), px(0.));
+    }
+    let step = px(PROMPT_PHOTO + PHOTO_GAP);
+    let columns = (((width + px(PHOTO_GAP)) / step).floor() as usize).max(1);
+    gpui::size(
+        (step * count as f32 - px(PHOTO_GAP)).min(width),
+        step * count.div_ceil(columns) as f32,
+    )
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -749,7 +764,7 @@ impl MobileApp {
             return None;
         }
         Some(
-            div().flex().flex_wrap().gap(px(4.)).pt(px(4.)).children(
+            div().flex().flex_wrap().gap(px(PHOTO_GAP)).pt(px(PHOTO_GAP)).children(
                 images
                     .iter()
                     .map(|image| self.transcript_photo(image, PROMPT_PHOTO, t, cx))

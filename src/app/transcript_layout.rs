@@ -421,7 +421,7 @@ pub(super) fn key(
 pub(super) fn key_visible(
     tab: u64,
     entry: &TranscriptEntry,
-    _prompt: usize,
+    prompt: usize,
     expanded: &std::collections::HashSet<String>,
     width: f32,
     text: &str,
@@ -433,9 +433,12 @@ pub(super) fn key_visible(
     std::mem::discriminant(&entry.role).hash(&mut hash);
     let activity = crate::transcript_notice::for_entry(entry).is_some();
     if entry.role == Role::User && !activity {
-        // The status line disappears on delivery. Number changes are only
-        // paint changes: neither a known ordinal nor a Q label takes width.
+        // Unknown and ordinary numbers share a wrap width. An unusually long
+        // label can narrow the body, and delivery removes the status line.
         entry.is_queued.hash(&mut hash);
+        super::pinned_prompt::badge_width(prompt, entry.is_queued)
+            .to_bits()
+            .hash(&mut hash);
     }
     if activity {
         expanded
@@ -723,10 +726,13 @@ mod tests {
         row.role = Role::User;
         assert_eq!(geometry(&row, 0), geometry(&row, 1));
         assert_eq!(geometry(&row, 99), geometry(&row, 100));
+        assert_ne!(geometry(&row, 999), geometry(&row, 1000));
+        assert_eq!(geometry(&row, 1000), geometry(&row, 9999));
         let delivered = geometry(&row, 100);
         row.is_queued = true;
         assert_ne!(geometry(&row, 1), delivered);
         assert_eq!(geometry(&row, 1), geometry(&row, 10));
+        assert_ne!(geometry(&row, 99), geometry(&row, 100)); // Q99 to Q100
     }
 
     #[test]

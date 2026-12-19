@@ -5,8 +5,29 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:dynamic:block": 1
+        "debug_selector:dynamic:block": 3
       },
+      "owner": "src/app/pinned_prompt.rs::bubble",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/composer_coverage.rs::gutter_numbers_preserve_full_prompt_width_and_queue_positions",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_unfolds_to_the_inline_bubble_in_both_directions",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_fits_narrow_phone_with_todos",
+            "src/app/pinned_prompt_tests.rs::cloud_history_offset_numbers_active_and_parked_pins"
+          ],
+          "note": "Checks one rounded fill around the number and body in inline and queued rows, stable badge and text origins, a compact clip that grows to the inline bottom in either direction, a narrow large-type paste and parked parity. Bounds and painted quads, not physical display pixels."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
       "owner": "src/app/pinned_prompt.rs::card",
       "coverage_scope": "partial",
       "coverage": [
@@ -19,7 +40,7 @@
             "src/app/transcript_layout.rs::tests::numbers_do_not_reflow_prompts_but_delivery_changes_height",
             "src/app/composer_coverage.rs::gutter_numbers_preserve_full_prompt_width_and_queue_positions"
           ],
-          "note": "A tap restores the inline card from a spacer. Colored gutter selectors track 99, 100 and unknown, including a photo-only turn. Changing digits preserves text width, while queue delivery remeasures the status line. Not a check of photo pixels."
+          "note": "Tapping a pin restores its inline row from a spacer. Numbers through three characters preserve wrapping. Larger labels and delivery status changes invalidate the height cache. Includes an unnumbered photo-only turn."
         }
       ]
     },
@@ -27,23 +48,18 @@
       "renderer": true,
       "handler": false,
       "events": {},
-      "controls": {
-        "debug_selector:dynamic:block": 1
-      },
+      "controls": {},
       "owner": "src/app/pinned_prompt.rs::preview",
       "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/app/pinned_prompt_tests.rs::pinned_prompt_fits_narrow_phone_with_todos",
-            "src/app/pinned_prompt_tests.rs::cloud_history_offset_numbers_active_and_parked_pins",
-            "src/app/synced_map_history_tests.rs::map_only_reads_parked_windows_and_revalidates_without_activating",
-            "src/app/synced_history_tests.rs::legacy_prompt_overlap_requires_matching_text_roles_and_media",
-            "src/app/synced_history_tests.rs::pinned_number_survives_a_sliding_tail_and_restored_prompt",
+            "src/app/synced_history_tests.rs::verified_prior_prompt_keeps_100_across_a_split_page_jump",
+            "src/app/synced_history_tests.rs::pinned_prompt_outside_the_window_loads_the_real_user_row",
             "src/app/pinned_prompt.rs::pinned_prompt_compacts_voice_and_pastes_without_splitting_graphemes"
           ],
-          "note": "Checks 320-point insets, grapheme-safe truncation, a Cloud offset across a swipe, old and replaced prompt identities, and a parked loopback correction and withdrawal with unchanged prose. No device screen reader or live backend."
+          "note": "The Load earlier preview keeps its verified number or an unknown prefix and bounds the one-line hint at a grapheme boundary. No device screen reader."
         }
       ]
     },
@@ -67,9 +83,10 @@
             "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail",
             "src/app/pinned_prompt_tests.rs::pinned_prompt_tracks_scroll_and_latest_turn",
             "src/app/synced_history_tests.rs::synced_prompt_count_correction_withdrawal_and_parked_parity",
-            "src/app/pinned_prompt_tests.rs::peek_and_photo_only_prompts_remain_tappable_without_an_ordinal"
+            "src/app/pinned_prompt_tests.rs::peek_and_photo_only_prompts_remain_tappable_without_an_ordinal",
+            "src/app/attachment_tests.rs::inline::pinned_prompt_docks_after_live_photo_rows"
           ],
-          "note": "Taps numbered and unnumbered pins, including a Cloud peek and a photo-only turn, restores a coalesced row and returns to the tail. Physical touch momentum is not exercised."
+          "note": "Taps numbered, unnumbered and photo-only pins, restores a coalesced row and returns to the tail. Opens a thumbnail in the last wrapped gallery row before the caption docks, then taps the pin to return to the gallery. No physical touch momentum."
         },
         {
           "kind": "state_model_mocked",
@@ -77,9 +94,13 @@
             "src/app/pinned_prompt_tests.rs::pinned_prompt_ignores_queued_notices_and_auto_continuations",
             "src/app/pinned_prompt_tests.rs::pinned_prompt_hands_off_without_covering_the_incoming_turn",
             "src/app/pinned_prompt_tests.rs::pinned_prompt_keeps_one_line_until_the_viewport_is_too_short",
-            "src/app/panel_preview.rs::tests::pinned_prompt_stays_with_its_parked_chat"
+            "src/app/panel_preview.rs::tests::pinned_prompt_stays_with_its_parked_chat",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_unfolds_to_the_inline_bubble_in_both_directions",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line",
+            "src/app/panel_preview.rs::tests::board_underpaint_keeps_native_scroll_and_preview_geometry",
+            "src/app/synced_history_tests.rs::pinned_number_survives_a_sliding_tail_and_restored_prompt"
           ],
-          "note": "The previous prompt stays above a visible later turn until the handoff, including the one-line large-type fallback. Queues and system notices do not replace it. A parked tab keeps its own pin and scroll position."
+          "note": "Incoming prompts push the previous pin away without rewrapping it. At the dock the number and text stay aligned while the bottom tracks the native row. The board masks duplicate text. Covers short viewports, queued and system exclusions, parked tabs and sliding history."
         },
         {
           "kind": "hit_tested",
@@ -4419,8 +4440,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 336,
+    "control_site_count": 338,
     "event_site_count": 193,
-    "owner_count": 175
+    "owner_count": 176
   }
 }

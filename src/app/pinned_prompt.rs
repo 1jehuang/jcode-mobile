@@ -3,7 +3,7 @@
 use super::*;
 use crate::session_scene::glass::Glass;
 use crate::system::fs;
-use gpui::{AvailableSpace, Div, point, size};
+use gpui::{AvailableSpace, Div, Pixels, point, size};
 use jcode_mobile_core::session::user_prompt_text;
 use std::{cell::Cell, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
@@ -19,45 +19,74 @@ fn number_ink(number: usize, t: &Theme) -> gpui::Hsla {
     gpui::rgb(if t.background.l < 0.5 { dark } else { light }).into()
 }
 
-/// Keep the number in the preview's text run. A separate flex child would
-/// reserve a blank gutter under the number on every continuation line.
-pub(super) fn preview(number: Option<usize>, text: String, lines: usize, t: &Theme) -> Div {
-    let content = if let Some(n) = number {
-        let prefix = format!("#{n}");
-        let style = gpui::HighlightStyle {
-            color: Some(number_ink(n, t)),
-            font_weight: Some(gpui::FontWeight::SEMIBOLD),
-            ..Default::default()
-        };
-        gpui::StyledText::new(format!("{prefix}  {text}"))
-            .with_highlights([(0..prefix.len(), style)])
-    } else {
-        gpui::StyledText::new(text)
-    };
-    div()
-        .debug_selector(move || {
-            number.map_or_else(
-                || "prompt-preview-unknown".into(),
-                |n| format!("prompt-preview-{n}"),
-            )
-        })
-        .min_w_0()
-        .max_w_full()
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .bg(with_alpha(Theme::prompt_background(0), 0.55))
-        .text_size(fs(13.5))
-        .line_height(fs(21.))
-        .text_color(t.text_strong)
-        .line_clamp(lines)
-        .text_ellipsis()
-        .overflow_hidden()
-        .child(content)
+const INSET: f32 = 5.;
+const PADDING: f32 = 4.;
+const MARGIN_EXTENSION: f32 = 8.;
+const COLUMN_PADDING: f32 = 14.;
+const BADGE_GAP: f32 = 5.;
+const PREVIEW_LIMIT: usize = 256;
+
+/// Up to three characters (including the queue prefix) fit inside the two
+/// margin extensions. Only a wider label needs to change the row measurement.
+pub(super) fn badge_width(number: usize, queued: bool) -> f32 {
+    let digits = number.checked_ilog10().unwrap_or(0) + 1 + u32::from(queued);
+    if digits <= 3 { 2. * MARGIN_EXTENSION } else { digits as f32 * 5.5 }
 }
 
-/// Use the same bubble, wrapping width and photo layout at every stage. The
-/// identifier lives in the column's 14pt margin, outside the flex calculation.
+/// The compact face and the inline row must shape the same text at the same
+/// width. Only the vertical clip changes as the rest of the row scrolls in.
+#[derive(Clone, Copy)]
+struct Pin {
+    text_height: Pixels,
+    height: Pixels,
+    gallery_width: Pixels,
+    opacity: f32,
+    feather: Pixels,
+    joined: bool,
+}
+
+impl Pin {
+    /// Very tall rows scroll under the first lines instead of being duplicated
+    /// in the pin. Fade the fill out immediately below those lines, inside the
+    /// bubble's own rounded bounds. Leave the native continuation sharp.
+    fn background(self) -> gpui::Background {
+        let color = with_alpha(Theme::prompt_background(0), self.opacity);
+        if !self.joined || self.feather == px(0.) {
+            return color.into();
+        }
+        let seam = self.text_height + px(PADDING);
+        gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(color, seam / self.height),
+            gpui::linear_color_stop(with_alpha(color, 0.), (seam + self.feather) / self.height),
+        )
+    }
+}
+
+/// A prior prompt also appears inside the Load Earlier button.
+pub(super) fn preview(number: Option<usize>, text: String, lines: usize, t: &Theme) -> Div {
+    let pin = Pin {
+        text_height: fs(21.) * lines as f32,
+        height: px(0.),
+        gallery_width: px(0.),
+        opacity: 0.55,
+        feather: px(0.),
+        joined: false,
+    };
+    bubble(number, None, text, None, Some(pin), t)
+}
+
+pub(super) fn caption<'a>(
+    text: &'a str,
+    photos: &[jcode_mobile_core::SessionImage],
+) -> Option<std::borrow::Cow<'a, str>> {
+    let text = user_prompt_text(text)?.trim();
+    if text.is_empty() {
+        return (!photos.is_empty()).then(|| super::attachments::caption(photos).into());
+    }
+    Some(text.into())
+}
+
 pub(super) fn card(
     number: Option<usize>,
     status: Option<&'static str>,
@@ -65,70 +94,112 @@ pub(super) fn card(
     photos: Option<Div>,
     t: &Theme,
 ) -> Div {
+    bubble(number, status, text, photos, None, t)
+}
+
+fn bubble(
+    number: Option<usize>,
+    status: Option<&'static str>,
+    text: String,
+    mut photos: Option<Div>,
+    pin: Option<Pin>,
+    t: &Theme,
+) -> Div {
     let queued = status.is_some();
+    // The widest line may be far beyond the prefix we shape in a pin. Give
+    // both versions of a large paste the column rather than resizing at dock.
+    let wide = !queued && truncation(&text).is_some();
     let body = div()
         .min_w_0()
         .flex_shrink_1()
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .bg(Theme::prompt_background(0))
-        .text_size(fs(13.5))
-        .line_height(fs(21.))
-        .text_color(t.text_strong)
+        .when_some(number, |d, n| d.debug_selector(move || {
+            if pin.is_some() { format!("pinned-body-{n}") }
+            else if queued { format!("queue-body-{n}") }
+            else { format!("prompt-body-{n}") }
+        }))
+        .when_some(pin, |d, pin| {
+            d.relative().min_w(pin.gallery_width).max_h(pin.text_height).overflow_hidden()
+        })
         .when_some(status, |d, stage| {
             d.child(div().text_size(fs(11.)).line_height(fs(16.))
                 .text_color(t.text_secondary).child(stage))
         })
-        .children(photos);
+        .children(photos.take_if(|_| queued));
     let body = if queued {
         body.when(!text.is_empty(), |d| {
             d.child(div().min_w_0().overflow_hidden().line_clamp(3).text_ellipsis().child(text))
         })
     } else {
-        body.child(text)
+        body.child(text).when_some(pin.filter(|p| !p.joined && p.feather > px(0.)), |d, pin| {
+            d.child(div().absolute().bottom_0().left_0().right_0().h(pin.feather)
+                .bg(glass::wash(Theme::prompt_background(0), 0., 1.)))
+        })
     };
-    div().relative().flex().items_start().child(body).children(number.map(|n| {
-        let value = if queued { format!("Q{n}") } else { n.to_string() };
-        // At three digits the right edge uses a few points of the bubble's
-        // own padding. Longer labels use the row gap rather than stealing
-        // text width, hitting the bezel or reducing type to a few pixels.
-        let long = value.len() > 3;
-        let width = match value.len() {
-            1 | 2 => 12.,
-            3 => 16.,
-            n => n as f32 * 6. + 1.,
-        };
-        let font = (width / (0.61 * value.len() as f32)).min(10.);
-        div()
-            .debug_selector(move || {
-                if queued { format!("queue-number-{n}") } else { format!("prompt-badge-{n}") }
-            })
-            .absolute()
-            .left(px(-13.))
-            .top(if long { px(-11.) } else { px(4.) })
-            .w(px(width))
-            .text_right()
-            .whitespace_nowrap()
-            .text_size(px(font))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .line_height(if long { px(11.) } else if queued { fs(16.) } else { fs(21.) })
-            .text_color(number_ink(n, t))
-            .child(value)
-    }))
+    let caption = div()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .when(number.is_some(), |d| d.gap(px(BADGE_GAP)))
+        .children(number.map(|n| {
+            let value = if queued { format!("Q{n}") } else { n.to_string() };
+            let width = badge_width(n, queued);
+            let font = (width / (0.61 * value.len() as f32)).min(10.);
+            div()
+                .debug_selector(move || {
+                    if pin.is_some() { format!("pinned-badge-{n}") }
+                    else if queued { format!("queue-number-{n}") }
+                    else { format!("prompt-badge-{n}") }
+                })
+                .flex_none()
+                .w(px(width))
+                .text_center()
+                .whitespace_nowrap()
+                .text_size(px(font))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .line_height(if queued { fs(16.) } else { fs(21.) })
+                .text_color(number_ink(n, t))
+                .child(value)
+        }))
+        .child(body);
+    // The gap and two paddings total the same 16pt as an unnumbered card.
+    // The extra fill in the margins pays for the number column.
+    let face = div()
+        .min_w_0()
+        .when(wide, |d| d.w_full())
+        .when(number.is_some(), |d| d.pl(px(5.)).pr(px(6.)))
+        .when(number.is_none(), |d| d.px(px(8.)))
+        .py(px(PADDING))
+        .rounded(px(8.))
+        .bg(pin.map_or_else(|| Theme::prompt_background(0).into(), Pin::background))
+        .text_size(fs(13.5))
+        .line_height(fs(21.))
+        .text_color(t.text_strong)
+        .when_some(pin, |d, pin| d.min_h(pin.height).debug_selector(move || {
+            number.map_or_else(|| "prompt-preview-unknown".into(), |n| format!("prompt-preview-{n}"))
+        }))
+        // The number scrolls with the caption, not the first thumbnail.
+        .children(photos.map(|gallery| gallery.when_some(number, |d, n| {
+            d.ml(px(badge_width(n, false) + BADGE_GAP))
+        })))
+        .child(caption);
+    div().flex().items_start().when(number.is_some(), |d| d.mx(px(-MARGIN_EXTENSION))).child(face)
 }
 
-/// Bound shaping work on large pastes. GPUI applies the final width-aware ellipsis.
+/// The pager needs a one-line label, but a docked row keeps its line breaks.
 pub(super) fn preview_text(text: &str) -> String {
-    let end = text.grapheme_indices(true).nth(256).map(|(i, _)| i);
-    let mut preview = text[..end.unwrap_or(text.len())]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if end.is_some() {
-        preview.push('…');
+    leading_text(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncation(text: &str) -> Option<usize> {
+    if text.len() <= PREVIEW_LIMIT { return None; }
+    text.grapheme_indices(true).nth(PREVIEW_LIMIT).map(|(i, _)| i)
+}
+
+fn leading_text(text: &str) -> String {
+    match truncation(text) {
+        Some(end) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
     }
-    preview
 }
 
 /// The overlay is a sibling of the scroller: pinning never changes its viewport,
@@ -149,7 +220,7 @@ pub(super) fn transcript(
         .flex()
         .flex_col()
         .gap(px(14.))
-        .px(px(14.))
+        .px(px(COLUMN_PADDING))
         .py(px(12.))
         .children(rows.finish());
     let prior_seq = prior.map(|p| p.seq);
@@ -169,22 +240,14 @@ pub(super) fn transcript(
             let rows = positions.take();
             // The column may have been skipped by a hidden ancestor.
             rows.get(prompts.last().map_or(0, |p| p.child))?;
-            // A new prompt near the bottom doesn't replace the turn at the top,
-            // even when following. Keep a tall inline prompt readable until
-            // less than one line of its text (above the bottom padding) remains.
-            let line = fs(21.);
-            let first = prompts.partition_point(|p| {
-                let row = &rows[p.child];
-                row.top() + p.inset < viewport.top()
-                    && row.bottom() < viewport.top() + line + px(4.)
-            });
+            let dock = viewport.top() + px(INSET);
+            let first = prompts.partition_point(|p| rows[p.child].top() + p.inset < dock);
             let prompt = first.checked_sub(1).map(|i| &prompts[i]);
             let next = prompts.get(first).map(|p| rows[p.child].top() + p.inset);
-            // Compact before yielding the top to the incoming inline card.
-            // Always leave at least half the viewport for the conversation.
-            let room = (viewport.size.height * 0.5)
-                .min(next.unwrap_or(viewport.bottom()) - viewport.top());
-            if room < px(44.) {
+            // Keep the approaching row sharp even before there is a pin.
+            underlay.pin(px(0.), next);
+            let limit = viewport.size.height * 0.5;
+            if limit < px(44.) {
                 return None;
             }
             let owner = view.upgrade()?;
@@ -201,21 +264,69 @@ pub(super) fn transcript(
                 }
                 (prior.seq, app.prior_prompt_number(tab), &prior.text)
             };
-            let text = user_prompt_text(text)?.trim();
-            let text = if !text.is_empty() {
-                preview_text(text)
-            } else if !session.images_for(id).is_empty() {
-                super::attachments::caption(session.images_for(id))
-            } else {
+            let photos = if prompt.is_some() { session.images_for(id) } else { &[] };
+            let column = viewport.size.width - px(2. * (COLUMN_PADDING + MARGIN_EXTENSION));
+            let excess_width = number.map_or(0., |n| badge_width(n, false) - 2. * MARGIN_EXTENSION);
+            let gallery = super::attachments::prompt_photo_size(photos.len(), column - px(excess_width));
+            let source = prompt.map(|p| {
+                let mut row = rows[p.child];
+                row.origin.y += p.inset + gallery.height;
+                row.size.height -= p.inset + gallery.height;
+                row
+            });
+            // Only the caption docks. Keep native photo controls live, with
+            // no blurred band sliding over the caption before contact.
+            if source.is_some_and(|row| row.top() >= dock) {
+                underlay.pin(px(0.), Some(viewport.top()));
                 return None;
-            };
+            }
+            let bottom = source.map_or(viewport.top(), |r| r.bottom());
+            let line = window.pixel_snap(fs(21.));
+            let lines = if viewport.size.height < fs(240.) { line } else { line * 2. };
+            let raw = caption(text, photos)?;
             let preview = tab != app.active_tab;
-            // The card and pin have 4pt and 5pt of padding on each side.
-            let lines = if viewport.size.height < fs(240.) || room < line * 2. + px(18.) {
-                1
+            // The face follows the bottom edge until it completely coincides
+            // with the native row. Its glyphs stay put as the clip opens.
+            let height = (bottom - dock).clamp(px(0.), viewport.size.height);
+            let natural = source.map_or(px(0.), |r| r.size.height);
+            let extra = (height - lines - px(2. * PADDING)).max(px(0.));
+            // Never pin a screenful of text. For large pastes, join just the
+            // leading lines to the scrolling native continuation underneath.
+            let joined = extra > px(0.) && natural + px(2. * INSET) > limit;
+            let text = if extra > px(0.) && !joined {
+                // A wide screen can fit more than the compact shaping budget.
+                raw.into_owned()
             } else {
-                2
+                leading_text(&raw)
             };
+            let overlap = (height / line).min(1.);
+            let pin = Pin {
+                text_height: if joined { lines } else { lines + extra },
+                height,
+                gallery_width: gallery.width,
+                opacity: 0.55 + 0.45 * overlap,
+                feather: if crate::system::reduce_transparency() { px(0.) } else {
+                    extra.min(natural - height).clamp(px(0.), line * 0.5)
+                },
+                joined,
+            };
+            let seam = joined.then_some(lines + px(INSET + PADDING));
+            let face = bubble(number, None, text.clone(), None, Some(pin), &t);
+            let wash = glass::HEAD + (1. - glass::HEAD) * overlap;
+            let card = div()
+                .flex_none()
+                .w_full()
+                .when(!joined, |d| d.min_h(px(44.)))
+                .px(px(COLUMN_PADDING))
+                .py(px(INSET))
+                .when_some(seam, |d, y| d.max_h(y + pin.feather).overflow_hidden())
+                .when(!joined || crate::system::reduce_transparency(), |d| {
+                    d.bg(glass::wash(t.background, wash, wash))
+                })
+                .child(face);
+            // Bottom-align in the remaining space so an incoming prompt pushes
+            // the previous one out continuously rather than swapping line counts.
+            let room = next.unwrap_or(viewport.bottom()) - viewport.top();
             let earlier = prompt.is_none();
             let action = if earlier {
                 "Load earlier prompt"
@@ -238,16 +349,13 @@ pub(super) fn transcript(
                     }
                 })
                 .w(viewport.size.width)
-                .min_h(px(44.))
-                .relative()
+                .max_h(room)
+                .overflow_hidden()
                 .flex()
-                .flex_col()
-                .justify_center()
-                .bg(glass::wash(t.background, glass::HEAD, glass::HEAD))
-                .px(px(14.))
-                .py(px(5.))
-                .child(self::preview(number, text, lines, &t));
-            let mut pin = if preview {
+                .when(!joined, |d| d.flex_col_reverse())
+                .when(joined, |d| d.flex_col().min_h(px(44.)))
+                .child(card);
+            let mut pin = if preview || room < px(44.) {
                 pin.into_any_element()
             } else {
                 // Undo the same paint-only shift used by streaming rows. The
@@ -297,10 +405,17 @@ pub(super) fn transcript(
                 window,
                 cx,
             );
-            if measured.height > room {
+            if measured.height > limit {
                 return None;
             }
-            underlay.pin(measured.height, next);
+            // Glass belongs to the answer, never to the continuing prompt.
+            let covered = seam.unwrap_or(measured.height);
+            let edge = viewport.top() + covered;
+            let fade_end = edge + (edge - bottom - px(INSET)).max(px(0.));
+            underlay.pin(covered, Some(fade_end.min(next.unwrap_or(viewport.bottom()))));
+            if let Some(row) = source {
+                underlay.pinned_row(row);
+            }
             pin.prepaint_at(viewport.origin, window, cx);
             Some(pin)
         },

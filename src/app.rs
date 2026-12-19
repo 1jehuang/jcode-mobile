@@ -3452,8 +3452,8 @@ impl MobileApp {
             Role::User => pinned_prompt::card(
                 prompt_n,
                 None,
-                jcode_mobile_core::session::user_prompt_text(&e.text)
-                    .unwrap_or(&e.text).trim().to_owned(),
+                pinned_prompt::caption(&e.text, images)
+                    .map_or_else(|| e.text.trim().to_owned(), |text| text.into_owned()),
                 self.render_prompt_photos(images, t, cx),
                 t,
             )

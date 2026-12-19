@@ -357,15 +357,19 @@ Third output line".into(),
                 let quads = window.painted_quads();
                 let face = quads.iter().find(|q| q.bounds == card.scale(scale)).expect("card tint");
                 let prompt = quads.iter().find(|q| {
-                    // A long prompt now uses the entire row. Identify the actual
-                    // bubble by its inline origin and height, not a narrower inset.
-                    q.bounds.origin == row.scale(scale).origin
+                    // The numbered bubble extends into both side margins.
+                    q.bounds.left() == (row.left() - px(8.)).scale(scale)
+                        && q.bounds.top() == row.top().scale(scale)
                         && q.bounds.size.height == row.size.height.scale(scale)
                         && q.bounds.size.width > px(100.).scale(scale)
-                        && q.bounds.size.width <= row.size.width.scale(scale)
+                        && q.bounds.right() <= (row.right() + px(8.)).scale(scale)
                 }).expect("real inline prompt background, not a copy of the pin");
                 assert!(prompt.order < face.order, "board must paint last");
                 assert!(prompt.content_mask.bounds.top() <= prompt.bounds.top());
+                assert!(quads.iter().any(|q| prompt.order < q.order && q.order < face.order
+                    && q.bounds.intersect(&prompt.bounds) == prompt.bounds
+                    && q.background.as_solid().is_some_and(|color| color.is_opaque())),
+                    "the pinned prompt must not echo through the translucent board");
             });
         };
         check(cx, "pinned-todos", "entry-1", &handle);
