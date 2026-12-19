@@ -3118,13 +3118,23 @@ impl MobileApp {
     /// Both focused and parked chats use the same home layout. The live
     /// panel alone owns reconnect gestures and dismissible banners.
     fn empty_panel(&self, recent: Option<AnyElement>, t: &Theme) -> gpui::Div {
+        const GUTTER: f32 = 16.;
+        let version = version_label();
+        let size = version_size(version, self.content_width() - 2. * GUTTER);
         div()
             .flex_1().min_h_0().flex().flex_col()
-            .px(px(16.)).pb(px(14.)).gap(px(12.)).pt(px(12.))
+            .px(px(GUTTER)).pb(px(14.)).gap(px(12.)).pt(px(12.))
             .child(
                 div().flex_none().flex().flex_col().items_center().gap(px(6.))
                     .child(crate::donut::animated_donut(88., t.text_strong, self.started))
-                    .child(label(version_label(), t.text_muted, 12.).max_w_full().text_center()),
+                    .child(div()
+                        .debug_selector(|| "version-label".into())
+                        .text_size(size)
+                        .text_color(t.text_secondary)
+                        .max_w_full()
+                        .whitespace_nowrap()
+                        .text_center()
+                        .child(version)),
             )
             .when(recent.is_none(), |d| d.child(div().flex_1()))
             .children(recent)
@@ -3796,7 +3806,7 @@ impl MobileApp {
                         } else {
                             round_button(
                                 "send",
-                                if sleeping && !has_text { "↻" } else if ready { "↑" } else { "…" },
+                                if sleeping && !has_text { "↻" } else { "↑" },
                                 t.text_strong,
                                 ready && (has_text || sleeping),
                                 t,
@@ -4941,45 +4951,48 @@ mod monkey_tests {
     }
 }
 
-/// The dev version identifies the source. Only an installed bundle has a
-/// separate build number to match against TestFlight.
+/// Keep source timestamps and commit IDs in diagnostics. Only an installed
+/// bundle has a build number to match against TestFlight.
 pub(crate) fn version_label() -> &'static str {
     static LABEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LABEL.get_or_init(|| {
         format_version_label(
-            jcode_mobile_core::APP_VERSION,
+            env!("CARGO_PKG_VERSION"),
             jcode_mobile_core::crash::bundle_version().as_deref(),
         )
     })
 }
 
 fn format_version_label(version: &str, build: Option<&str>) -> String {
-    let (version, revision) = version.split_once('+').unwrap_or((version, ""));
-    let title = format!("Jcode Mobile v{version}");
-    match (revision, build) {
-        ("", None) => title,
-        ("", Some(build)) => format!("{title}\nbuild {build}"),
-        (revision, None) => format!("{title}\ncommit {revision}"),
-        (revision, Some(build)) => format!("{title}\n{revision} · build {build}"),
+    let title = format!("Jcode version ({version}), dev");
+    match build.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(build) => format!("{title} (#{build})"),
+        None => title,
     }
 }
 
+/// JetBrains Mono advances 0.6 em per ASCII glyph. Respect Dynamic Type up
+/// to the largest half-point size that fits the entire build number.
+fn version_size(text: &str, available: f32) -> gpui::Pixels {
+    let fit = (available - 2.) / (0.6 * text.len().max(1) as f32);
+    crate::system::fs(12.).min(px((2. * fit).floor() / 2.)).max(px(1.))
+}
+
 #[test]
-fn mobile_version_distinguishes_source_and_apple_build() {
-    let version = "0.1.0-dev.20261218-1154+abcd1234";
-    assert_eq!(
-        format_version_label(version, None),
-        "Jcode Mobile v0.1.0-dev.20261218-1154\ncommit abcd1234"
-    );
-    assert_eq!(
-        format_version_label(version, Some("1793919915")),
-        "Jcode Mobile v0.1.0-dev.20261218-1154\nabcd1234 · build 1793919915"
-    );
-    let standalone = "0.1.0-dev.20261218-1154";
-    assert_eq!(format_version_label(standalone, None), format!("Jcode Mobile v{standalone}"));
-    assert_eq!(format_version_label(standalone, Some("42")), format!("Jcode Mobile v{standalone}\nbuild 42"));
-    assert!(version_label().contains(concat!(env!("CARGO_PKG_VERSION"), "-dev.")));
-    assert!(!version_label().contains("build dev"));
+fn mobile_version_fits_one_line_with_the_complete_build_number() {
+    let installed = format_version_label("0.1.0", Some("1793919915"));
+    assert_eq!(installed, "Jcode version (0.1.0), dev (#1793919915)");
+    assert_eq!(format_version_label("0.1.0", None), "Jcode version (0.1.0), dev");
+    assert_eq!(format_version_label("0.1.0", Some("  ")), format_version_label("0.1.0", None));
+    assert!(!version_label().contains(['\n', '+']));
+    for scale in [1., 1.4, 2.] {
+        let _settings = crate::system::settings_fixture(scale, true, false);
+        for available in [248., 288., 358., 578.] {
+            let size = f32::from(version_size(&installed, available));
+            assert!(size >= 10. && (size * 0.6 * installed.len() as f32).ceil() <= available);
+        }
+        assert_eq!(version_size(&installed, 650.), crate::system::fs(12.));
+    }
 }
 
 /// Full-area loading state: the spinning ink donut over a quiet caption.
