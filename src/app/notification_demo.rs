@@ -3,12 +3,13 @@
 //! taps and inline replies go through the app's normal push route.
 
 use super::*;
-use crate::notify::PushEvent;
+use crate::notify::{AppleAction, PushEvent};
 use crate::system::fs;
 use gpui::{FontWeight, img, rgb};
 use jcode_mobile_core::ApiEvent;
 use std::sync::Arc;
 
+mod action_icon;
 mod art;
 mod live;
 #[cfg(test)]
@@ -165,11 +166,7 @@ impl MobileApp {
         }
         // Same conversation, alternative transport. Don't seed another tab.
         samples.push(samples[WAKE].local_wake());
-        let reply = cx.new(|cx| {
-            let mut field = TextInput::new("Message jcode", cx);
-            field.config.input_action = gpui::TextInputAction::Send;
-            field
-        });
+        let reply = cx.new(|cx| TextInput::new("", cx));
         cx.subscribe(&reply, |app, _, event, cx| match event {
             TextInputEvent::Submit => app.submit_notification_reply(cx),
             _ => cx.notify(),
@@ -371,6 +368,16 @@ fn control(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
         .child(title)
 }
 
+fn alert_panel(light: bool) -> gpui::Div {
+    div()
+        .flex_none()
+        .rounded(px(24.))
+        .border_1()
+        .border_color(gpui::rgba(if light { 0xffffffcc } else { 0xffffff20 }))
+        .bg(gpui::rgba(if light { 0xfffffff4 } else { 0x232326ed }))
+        .text_color(rgb(if light { 0x161618 } else { 0xffffff }))
+}
+
 fn clock() -> gpui::Div {
     // Static wallpaper clock, not the time of a logged notification.
     div()
@@ -420,37 +427,40 @@ impl State {
         } else {
             ["now", "1m ago", "3m ago", "7m ago", "9m ago"][i]
         };
-        let rule = gpui::rgba(if light { 0xffffff99 } else { 0xffffff36 });
+        let secondary = rgb(if light { 0x595960 } else { 0xc4c4cb });
         let text = div()
-            .pl(px(50.))
-            .text_size(fs(15.))
-            .line_height(fs(19.))
+            .pl(px(51.))
             .when(sample.input, |d| {
                 d.child(
                     div()
                         .text_size(fs(11.))
+                        .line_height(fs(16.))
+                        .text_color(secondary)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("TIME SENSITIVE"),
                 )
             })
             .child(
                 div()
-                    .relative()
-                    .pr(px(48.))
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.))
                     .child(
                         div()
-                            .w_full()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(fs(16.))
+                            .line_height(fs(21.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .when(collapsed, |d| d.truncate())
                             .child(sample.title.clone()),
                     )
                     .child(
                         div()
-                            .absolute()
-                            .right_0()
-                            .top_0()
+                            .flex_none()
                             .text_size(px(12.))
-                            .opacity(0.7)
+                            .line_height(px(17.))
+                            .text_color(rgb(if light { 0x68686f } else { 0xb1b1b8 }))
                             .child(age),
                     ),
             )
@@ -458,7 +468,10 @@ impl State {
                 d.child(
                     div()
                         .w_full()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(fs(13.5))
+                        .line_height(fs(18.))
+                        .text_color(secondary)
+                        .font_weight(FontWeight::MEDIUM)
                         .when(collapsed, |d| d.truncate())
                         .child(sample.subtitle.clone()),
                 )
@@ -466,27 +479,27 @@ impl State {
             .child(
                 div()
                     .w_full()
+                    .mt(px(2.))
+                    .text_size(fs(15.))
+                    .line_height(fs(19.))
+                    .text_color(rgb(if light { 0x28282b } else { 0xeeeeef }))
                     .whitespace_normal()
                     .when(collapsed, |d| d.line_clamp(3).text_ellipsis())
                     .child(sample.body.clone()),
             );
-        div()
+        alert_panel(light)
             .id(("alert", i))
             .debug_selector(move || format!("alert-{i}"))
             .a11y_text_button()
             .relative()
-            .flex_none()
             .w_full()
             .cursor_pointer()
-            .rounded(px(26.))
-            .border_1()
-            .border_color(rule)
-            .p(px(13.))
-            .bg(gpui::rgba(if light { 0xf8f9ffdc } else { 0x121623c9 }))
+            .px(px(14.))
+            .py(px(11.))
             .child(
                 div()
                     .absolute()
-                    .left(px(13.))
+                    .left(px(14.))
                     .top_0()
                     .bottom_0()
                     .flex()
@@ -506,54 +519,56 @@ impl State {
     }
 
     fn actions(&self, i: usize, light: bool, cx: &mut Context<MobileApp>) -> gpui::Div {
-        let input = self.samples[i].input;
-        // UNNotificationCategory.actions: a banner displays the first two
-        // registered actions. The notification body is still an Open target.
-        let show_open = input || !matches!(self.page, Page::Banner { .. });
-        let action = |name: &'static str| {
-            div()
-                .id((name, i))
-                .debug_selector(move || format!("alert-{name}-{i}"))
-                .a11y_text_button()
-                .cursor_pointer()
-                .h(px(50.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(fs(17.).min(px(23.)))
-                .when(name != "Open" && (show_open || name != "Continue"), |d| {
-                    d.border_b_1()
-                })
-                .border_color(gpui::rgba(0x88888855))
-                .active(|d| d.bg(gpui::rgba(0x88888844)))
-                .child(name)
+        let actions = if self.samples[i].input {
+            AppleAction::INPUT
+        } else {
+            AppleAction::TURN
         };
-        let focus = self.reply.focus_handle(cx);
-        div()
-            .flex_none()
-            .rounded(px(25.))
+        // Banners show two actions. The body remains a separate Open target.
+        let actions = if matches!(self.page, Page::Banner { .. }) {
+            &actions[..2]
+        } else {
+            actions
+        };
+        let tint = rgb(if light { 0x252528 } else { 0xeeeeef }).into();
+        alert_panel(light)
             .overflow_hidden()
-            .bg(gpui::rgba(if light { 0xf5f6ffea } else { 0x1f2334ec }))
-            .child(
-                action(if input { "Answer" } else { "Reply" }).on_click(cx.listener(
-                    move |app, _, window, cx| {
-                        app.notification_page(Page::Reply(i), cx);
-                        window.focus(&focus, cx);
-                    },
-                )),
-            )
-            .when(!input, |d| {
-                d.child(
-                    action("Continue").on_click(cx.listener(move |app, _, _, cx| {
-                        app.notification_action(i, Some("Continue".into()), cx)
-                    })),
-                )
-            })
-            .when(show_open, |d| {
-                d.child(action("Open").on_click(
-                    cx.listener(move |app, _, _, cx| app.notification_action(i, None, cx)),
-                ))
-            })
+            .children(actions.iter().copied().enumerate().map(|(index, action)| {
+                let name = action.title();
+                let reply = self.reply.clone();
+                div()
+                    .id((name, i))
+                    .debug_selector(move || format!("alert-{name}-{i}"))
+                    .a11y_text_button()
+                    .cursor_pointer()
+                    .h(px(52.))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .px(px(22.))
+                    .text_size(fs(17.).min(px(23.)))
+                    .when(index > 0, |d| d.border_t_1())
+                    .border_color(gpui::rgba(if light { 0x00000021 } else { 0xffffff25 }))
+                    .active(|d| d.bg(gpui::rgba(0x88888838)))
+                    .child(action_icon::icon(action, tint))
+                    .child(name)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if let Some(placeholder) = action.placeholder() {
+                            app.notification_page(Page::Reply(i), cx);
+                            // Keep the entity and its submit subscription, but start a
+                            // fresh field for the selected Reply or Answer action.
+                            reply.update(cx, |field, cx| {
+                                *field = TextInput::new(placeholder, cx);
+                                field.config.input_action = gpui::TextInputAction::Send;
+                            });
+                            window.focus(&reply.focus_handle(cx), cx);
+                        } else if action == AppleAction::Continue {
+                            app.notification_action(i, Some("Continue".into()), cx);
+                        } else {
+                            app.notification_action(i, None, cx);
+                        }
+                    }))
+            }))
     }
 
     fn banner(
@@ -601,7 +616,7 @@ impl State {
                 .flex_none()
                 .p(px(12.))
                 .rounded(px(26.))
-                .bg(gpui::rgba(0x080e1ddb))
+                .bg(gpui::rgba(0x1c1c1ee8))
                 .text_color(gpui::white())
                 .text_center()
                 .child(
@@ -635,7 +650,7 @@ impl State {
                 .child(
                     div()
                         .text_size(px(13.))
-                        .text_color(rgb(0xc6ccda))
+                        .text_color(rgb(0xc4c4cb))
                         .child(hint),
                 );
         div()
@@ -711,9 +726,9 @@ impl State {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(9.))
-            .px(px(11.))
-            .pb(px(12.))
+            .gap(px(8.))
+            .px(px(12.))
+            .pb(px(8.))
             .child(
                 div()
                     .flex_none()
@@ -725,6 +740,7 @@ impl State {
                     .child(
                         div()
                             .text_size(px(25.))
+                            .line_height(px(32.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Notifications"),
                     )
@@ -830,7 +846,7 @@ impl State {
                             self.page,
                             Page::Reply(_) | Page::Actions(_) | Page::Banner { expanded: true, .. }
                         ),
-                        |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0x0105168c))),
+                        |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0x0808098c))),
                     ),
             );
         let activity = self.page == Page::Activity;
@@ -891,7 +907,7 @@ impl State {
                                     control(id, title)
                                         .px(px(10.))
                                         .text_size(px(13.))
-                                        .bg(gpui::rgba(0x10172baa))
+                                        .bg(gpui::rgba(0x1c1c1ed9))
                                         .rounded_full()
                                         .on_click(cx.listener(move |app, _, _, cx| {
                                             app.notification_page(target, cx)
