@@ -124,10 +124,24 @@ let expected: [(String, Int, String, String, String, String, Double?)] = [
     ("Busy", 8, "2 need input, 6 running", "waiting", "Needs input", "questionmark.bubble.fill", 19/36),
     ("Ended", 0, "All agents idle", "idle", "Idle", "checkmark.circle", nil),
 ]
-let shorthand = ["RN", "Watch CI", "RN", "W2", "Fix login", "W2", "RN", "0"]
+let shorthand = ["RN", "Watch CI", "Release", "W2 D1", "Fix login", "W2 D1", "RN", "0"]
 check(fixtures.map { $0.state.compactLabel } == shorthand, "compact target")
 let workspace = fixtures.first { $0.name == "Workspace" }!.state
 check(workspace.items.map(\.location) == ["W2 D1 · C3 R1", "W2 D1 · C3 R2", "W2 D1 · C1 R1"], "position order")
+check(workspace.presented(stale: false) == workspace, "fresh positions")
+let stale = workspace.presented(stale: true)
+check(stale.items.allSatisfy { $0.tile == nil } && stale.compactLabel == "TC" &&
+      stale.items.map(\.id) == workspace.items.map(\.id), "stale links, not positions")
+var large = fixtures.first { $0.name == "Busy" }!.state
+for i in large.items.indices {
+    large.items[i].title = String(repeating: "👩🏽‍💻", count: 100)
+    large.items[i].detail = large.items[i].title
+}
+let bounded = large.forLocalActivity()
+let encoded = try JSONEncoder().encode(bounded)
+check(encoded.count <= 3800 && bounded.items.first?.id == large.items.first?.id &&
+      bounded.more == large.total - bounded.items.count && bounded.todosTotal == large.todosTotal,
+      "bounded local activity preserves priority, progress and overflow")
 var probe = workspace.items[0]
 probe.origin = "Cloud"
 check(probe.tile == nil, "Cloud position")
@@ -142,6 +156,7 @@ check(probe.name == "Fallback", "missing title")
 check(fixtures.count == expected.count, "fixture count")
 for (fixture, (name, count, headline, top, label, symbol, progress)) in zip(fixtures, expected) {
     let state = fixture.state, key = JcodeActivityText.top(state)
+    check(state.forLocalActivity() == state, "normal payload is unchanged")
     let title = JcodeActivityText.headline(state), icon = JcodeActivityText.symbol(key)
     let status = JcodeActivityText.label(key), value = state.progress.map { String($0) } ?? "nil"
     print("\(fixture.name): \(title) | \(key) (\(status)) | \(value) | \(icon)")

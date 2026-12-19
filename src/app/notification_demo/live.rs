@@ -114,6 +114,7 @@ impl Live {
         let name = session_name(item);
         let location = location(item, solo);
         let status = label(item.state);
+        let stacked = !solo && row_limit() == 1;
         let title = div()
             .min_w_0()
             .flex_1()
@@ -134,12 +135,13 @@ impl Live {
                     .flex()
                     .w_full()
                     .items_center()
-                    .gap(px(5.))
+                    .when(stacked, |d| d.flex_col().items_start())
+                    .when(!stacked, |d| d.gap(px(5.)))
                     .when(!solo, |d| {
                         d.child(caption(status).flex_none().text_color(tint))
                     })
                     .when(!location.is_empty(), |d| {
-                        d.when(!solo, |d| d.child(caption("·")))
+                        d.when(!solo && !stacked, |d| d.child(caption("·")))
                             .child(caption(location).min_w_0().truncate())
                     }),
             );
@@ -245,7 +247,7 @@ impl Live {
                     state.todos_total.filter(|n| *n > 0),
                     |d, n| {
                         d.child(
-                            caption(format!("{}/{n} tasks", state.todos_done.unwrap_or(0)))
+                            caption(task_count(state.todos_done.unwrap_or(0), n))
                                 .min_w_0()
                                 .truncate(),
                         )
@@ -340,6 +342,21 @@ impl Live {
         }
         let leading = if let Some(tile) = state.items.first().and_then(grid_position) {
             tile_mark(tile, tint, 22.).debug_selector(|| "island-tile".into())
+        } else if let Some(tile) = state.items.first().and_then(position)
+            && tile.column.get() < 100
+            && tile.row.get() < 100
+        {
+            div()
+                .size(px(24.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .text_size(px(9.))
+                .line_height(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .child(format!("C{}", tile.column))
+                .child(format!("R{}", tile.row))
         } else {
             let fraction = progress(state);
             div()
@@ -360,11 +377,24 @@ impl Live {
                             .child(mark(Mark::Ring(value), tint, 23.)),
                     )
                 })
-                .child(mark(
-                    Mark::Status(top),
-                    tint,
-                    if fraction.is_some() { 11. } else { 17. },
-                ))
+                .when(self.surface == Surface::Minimal, |d| {
+                    d.text_size(px(if fraction.is_some() { 9. } else { 12. }))
+                        .font_weight(FontWeight::BOLD)
+                        .child(
+                            state
+                                .items
+                                .first()
+                                .map(|item| initials(session_name(item)))
+                                .unwrap_or_else(|| "J".into()),
+                        )
+                })
+                .when(self.surface != Surface::Minimal, |d| {
+                    d.child(mark(
+                        Mark::Status(top),
+                        tint,
+                        if fraction.is_some() { 11. } else { 17. },
+                    ))
+                })
         };
         let pill = pill.child(hold_to_expand(Hold::Island, cx)).on_mouse_down(
             gpui::MouseButton::Right,
@@ -409,7 +439,11 @@ impl Live {
                     .items_center()
                     .gap(px(3.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .max_w(px(58.))
+                    .max_w(px(54.))
+                    .when(
+                        total(state) > 1 && state.items.first().and_then(position).is_some(),
+                        |d| d.text_size(px(11.)),
+                    )
                     .child(div().min_w_0().truncate().child(trailing(state)))
                     .when(total(state) > 1, |d| {
                         d.child(
@@ -686,9 +720,14 @@ fn location(item: &AgentItem, solo: bool) -> String {
     if !solo {
         return origin.to_owned();
     }
-    let text = [origin, item.detail.as_str()]
+    let detail = if item.state == AgentState::Running {
+        item.detail.as_str()
+    } else {
+        ""
+    };
+    let text = [origin, detail]
         .into_iter()
-        .filter(|s| !s.is_empty() && *s != "Awaiting input" && *s != session_name(item))
+        .filter(|s| !s.is_empty() && *s != session_name(item))
         .collect::<Vec<_>>()
         .join(" · ");
     if text.is_empty() {
@@ -723,12 +762,23 @@ fn trailing(s: &AgentsState) -> String {
         return total(s).to_string();
     };
     if let Some(p) = position(item) {
-        return format!("W{}", p.workspace);
+        return format!("W{} D{}", p.workspace, p.output);
     }
     let name = session_name(item);
-    if total(s) == 1 && name.graphemes(true).count() <= 10 {
-        return name.to_owned();
+    if total(s) == 1 {
+        if name.graphemes(true).count() <= 10 {
+            return name.to_owned();
+        }
+        if let Some(first) = name.split_whitespace().next()
+            && (3..=7).contains(&first.graphemes(true).count())
+        {
+            return first.to_owned();
+        }
     }
+    initials(name)
+}
+
+fn initials(name: &str) -> String {
     let mut words = name.split_whitespace();
     match (words.next(), words.next()) {
         (Some(a), Some(b)) => [a, b]
@@ -794,6 +844,16 @@ fn caption(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
+fn task_count(done: u32, total: u32) -> String {
+    // Native ViewThatFits removes just the noun when horizontal space runs out.
+    let suffix = if row_limit() < 3 || total >= 100 {
+        ""
+    } else {
+        " tasks"
+    };
+    format!("{done}/{total}{suffix}")
+}
+
 fn task_progress(item: &AgentItem, wide: bool) -> Option<gpui::Div> {
     let total = item.total.filter(|n| *n > 0)?;
     let done = item.done.unwrap_or(0).min(total);
@@ -853,6 +913,24 @@ mod tests {
     use AgentState::*;
     use jcode_mobile_core::agents;
     #[test]
+    fn compact_identity_and_location_do_not_invent_or_wrap_positions() {
+        let mut live = Live::new();
+        live.selection = 3;
+        let mut item = live.current().items[0].clone();
+        item.position.as_mut().unwrap().column = 42.try_into().unwrap();
+        assert!(grid_position(&item).is_none());
+        assert_eq!(location(&item, false), "W2 D1 · C42 R2");
+        item.origin = Some("Cloud".into());
+        item.detail = "private error".into();
+        assert!(position(&item).is_none());
+        assert_eq!(location(&item, true), "Cloud");
+        assert_eq!(initials("Release notes"), "RN");
+        assert_eq!(initials("👩🏽‍💻 checks"), "👩🏽‍💻C");
+        let _settings = crate::system::settings_fixture(2., true, true);
+        assert_eq!(task_count(10, 19), "10/19");
+    }
+
+    #[test]
     fn activity_projection_matches_swift_contract() {
         let mut live = Live::new();
         for (name, headline, top, trailing_text, fraction) in [
@@ -864,14 +942,14 @@ mod tests {
                 Some(10. / 19.),
             ),
             ("Running", "1 running", Running, "Watch CI", None),
-            ("Waiting", "1 needs input", Waiting, "RN", None),
-            ("Failed", "1 failed", Error, "W2", None),
+            ("Waiting", "1 needs input", Waiting, "Release", None),
+            ("Failed", "1 failed", Error, "W2 D1", None),
             ("Plan", "1 running", Running, "Fix login", Some(3. / 7.)),
             (
                 "Workspace",
                 "1 needs input, 1 failed, 1 running",
                 Waiting,
-                "W2",
+                "W2 D1",
                 Some(6. / 14.),
             ),
             (
