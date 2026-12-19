@@ -3084,6 +3084,77 @@
       ]
     },
     {
+      "owner": "src/donut.rs::impl:RenderOnce for Hero::render",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/donut.rs::tests::active_hero_ticks_only_at_idle_deadlines_and_stops_for_reduce_motion"
+          ],
+          "note": "A retained GPUI child repaints at the idle deadline without rebuilding its parent. No native frame rate is asserted."
+        }
+      ]
+    },
+    {
+      "owner": "src/donut.rs::impl:gpui::Render for Hero::render",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/donut.rs::tests::active_hero_ticks_only_at_idle_deadlines_and_stops_for_reduce_motion",
+            "src/donut.rs::tests::raw_touch_rotates_the_rendered_donut",
+            "src/donut.rs::tests::idle_ink_reuses_exact_masks_and_skips_redundant_paints"
+          ],
+          "note": "The synthetic clock checks repeated paints and Reduce Motion. Raw touch changes the painted orientation. Native interaction smoothness still needs a device."
+        }
+      ]
+    },
+    {
+      "owner": "src/ink_border.rs::impl:gpui::RenderOnce for Spinner::render",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::spinner_only_ticks_visible_ready_views"
+          ],
+          "note": "Two sibling spinners retain distinct views while sharing a frame deadline. This checks GPUI layout counters, not GPU execution."
+        }
+      ]
+    },
+    {
+      "owner": "src/ink_border.rs::impl:gpui::Render for Spinner::render",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::spinner_only_ticks_visible_ready_views",
+            "src/ink_border.rs::tests::spinner_alpha_survives_closing_the_first_window"
+          ],
+          "note": "Headless GPUI verifies visible animation, clipping, reveal and a shared render surviving window closure. Device compositing is not measured."
+        }
+      ]
+    },
+    {
       "renderer": true,
       "handler": false,
       "events": {},
@@ -4103,9 +4174,11 @@
       "controls": {},
       "coverage": [
         {
-          "kind": "gap",
-          "note": "Background alpha generation, first-frame availability, tint/cache eviction and repaint scheduling have no focused renderer evidence recorded here. Verify reduced-motion freeze, resume after backgrounding and multiple visible spinners on native hardware.",
-          "tests": []
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::spinner_only_ticks_visible_ready_views"
+          ],
+          "note": "The donut path exercises visibility, alpha readiness, static rendering and one shared animation timer. Other object tints and atlas eviction still need visual checks."
         }
       ],
       "coverage_scope": "partial",
@@ -4221,9 +4294,11 @@
       "controls": {},
       "coverage": [
         {
-          "kind": "gap",
-          "note": "Donut spinner delegation has no focused rendered evidence recorded here. Verify busy-to-idle removal and reduced-motion/static presentation on device rather than inferring rendering coverage from clock math tests.",
-          "tests": []
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::spinner_only_ticks_visible_ready_views"
+          ],
+          "note": "Two rendered donut indicators share the frame boundary and stop when clipped. Native busy-to-idle presentation still needs a device."
         }
       ],
       "coverage_scope": "partial",
@@ -4236,9 +4311,12 @@
       "controls": {},
       "coverage": [
         {
-          "kind": "gap",
-          "note": "Asynchronous alpha-frame generation and return-to-window completion have no focused regression recorded here. Exercise simultaneous requests, background/resume and window teardown during rendering on native hardware.",
-          "tests": []
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::spinner_alpha_survives_closing_the_first_window",
+            "src/ink_border.rs::tests::spinner_only_ticks_visible_ready_views"
+          ],
+          "note": "A background alpha render serves a second window after the first closes. The static frame upgrades to a full sequence on activation. Real driver teardown is not tested."
         }
       ],
       "coverage_scope": "partial",
@@ -4341,6 +4419,6 @@
   "snapshot": {
     "control_site_count": 336,
     "event_site_count": 193,
-    "owner_count": 171
+    "owner_count": 175
   }
 }
