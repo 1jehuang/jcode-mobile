@@ -8,6 +8,107 @@ fn photo(byte: u8) -> SessionImage {
     SessionImage::new("image/jpeg", vec![byte])
 }
 
+fn release_voice(app: &mut MobileApp, auto_send: bool, cx: &mut Context<MobileApp>) {
+    app.prepare_voice_draft(auto_send, cx);
+    app.voice.recording = Some(crate::voice_stream::Recording::test_delayed(
+        Duration::ZERO,
+        Ok("spoken".into()),
+    ));
+    if auto_send {
+        app.finish_overscroll_voice(cx);
+        app.finish_overscroll_voice(cx);
+    } else {
+        app.toggle_voice(cx);
+    }
+}
+
+#[gpui::test]
+fn refused_voice_photo_stays_with_draft_instead_of_sending_text(cx: &mut gpui::TestAppContext) {
+    cx.update(app::init);
+    for case in ["dictate", "budget", "pending", "uncertain", "busy", "offline", "archived"] {
+        let (view, cx) = cx.add_window_view(fixture_app);
+        let original = if case == "budget" {
+            SessionImage::new("image/jpeg", vec![1; 1024 * 1024 + 1])
+        } else {
+            photo(1)
+        };
+        view.update(cx, |app, cx| {
+            app.account.as_mut().unwrap().api_base = "http://127.0.0.1:1/v1".into();
+            app.open_local_chat(live(), None, cx);
+            let tab = app.active_tab;
+            app.apply_local_poll(tab, snapshot(true, false, "Existing"), None);
+            app.attach.pending.push(original.clone());
+            app.composer.update(cx, |input, cx| input.set_text("Typed", cx));
+            app.offline = false;
+            assert!(app.local_voice_ready());
+            release_voice(app, case != "dictate", cx);
+            match case {
+                "pending" => app.synced.chats.get_mut(&tab).unwrap().pending = Some("earlier".into()),
+                "uncertain" => app.synced.chats.get_mut(&tab).unwrap().uncertain = true,
+                "busy" => app.apply_local_poll(tab, snapshot(true, true, "Working"), None),
+                "offline" => app.offline = true,
+                "archived" => app.apply_local_poll(tab, snapshot(false, false, "Archive"), None),
+                _ => {}
+            }
+        });
+        cx.run_until_parked();
+        view.update(cx, |app, cx| {
+            app.offline = true;
+            assert_eq!(app.debug_share_probe.submitted_count, 0, "{case}");
+            assert_eq!(app.composer.read(cx).text(), "Typed spoken", "{case}");
+            assert_eq!(app.unreserved_attachments(), [original], "{case}");
+            assert_eq!(app.voice.has_error(), case != "dictate", "{case}");
+            assert!(!app.local_transfer_in_flight("local-chat"));
+            if case == "budget" {
+                assert!(app.session.error_banner.as_deref().unwrap().contains("1 MiB"));
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn failed_voice_submission_restores_only_on_explicit_review(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::tap;
+    cx.update(app::init);
+    for uncertain in [false, true] {
+        let (view, cx) = cx.add_window_view(fixture_app);
+        view.update(cx, |app, cx| {
+            app.open_local_chat(live(), None, cx);
+            let tab = app.active_tab;
+            app.apply_local_poll(tab, snapshot(true, false, "Existing"), None);
+            let account = app.account.clone().unwrap();
+            let chat = app.synced.chats.get_mut(&tab).unwrap();
+            chat.submitting = true;
+            chat.submitted_voice = Some("spoken".into());
+            chat.submitted_images = vec![photo(1)];
+            app.paste_photo(photo(2), cx);
+            app.composer.update(cx, |input, cx| input.set_text("next draft", cx));
+            let result = if uncertain { Err("lost response".into()) } else { Ok(command("queued")) };
+            app.complete_local_submission(tab, &account, app.auth_generation, "spoken", result, cx);
+            if !uncertain {
+                app.apply_local_command(tab, Some(Ok(command("failed"))));
+            }
+            assert_eq!(app.local_delivery_uncertain(&app.session), uncertain);
+            app.review_local_voice(cx);
+            assert_eq!(app.attach.pending, [photo(2)]);
+            assert_eq!(app.composer.read(cx).text(), "next draft");
+            app.attach.pending.clear();
+            app.composer.update(cx, |input, cx| input.set_text("", cx));
+            assert_eq!(app.local_voice_review_ready(cx), (!uncertain).then_some(true));
+        });
+        if uncertain {
+            tap(cx, "local-delivery-checked");
+        }
+        tap(cx, "review-computer-message");
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.composer.read(cx).text(), "spoken");
+            assert_eq!(app.attach.pending, [photo(1)]);
+            assert_eq!(app.debug_share_probe.submitted_count, 0);
+            assert!(app.synced.chats[&app.active_tab].voice_review.is_none());
+        });
+    }
+}
+
 #[gpui::test]
 fn over_budget_synced_video_is_not_submitted_and_draft_is_preserved(cx: &mut gpui::TestAppContext) {
     cx.update(app::init);

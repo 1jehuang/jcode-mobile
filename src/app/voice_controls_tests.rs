@@ -353,21 +353,29 @@ fn reverse_during_startup_then_pull_again_keeps_the_same_capture(cx: &mut TestAp
 #[gpui::test]
 fn one_held_finger_sends_each_pulled_message_in_order(cx: &mut TestAppContext) {
     use crate::voice_stream::Recording;
+    use jcode_mobile_core::SessionImage;
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    let first = SessionImage::new("image/jpeg", vec![1]);
+    let second = SessionImage::new("image/png", vec![2]);
+    let next_draft = SessionImage::new("image/jpeg", vec![3]);
     view.update(cx, |app, cx| {
         app.screen = Screen::Chat;
         app.session.phase = ConnectionPhase::Connected;
         app.session.session_id = Some("voice-loop".into());
         app.composer.update(cx, |input, cx| input.set_text("Keep this draft", cx));
+        app.paste_photo(first.clone(), cx);
         app.feel.voice_wheel_at = Some(Instant::now());
         for (i, text) in ["first thought", "second thought", "third"].into_iter().enumerate() {
             // Seed the capture Start would open. Never touches audio or network.
             // The first segment finalizes slowest, so delivery must reorder.
             let delay = Duration::from_millis([60, 20, 0][i]);
             let text = text.to_string();
+            app.prepare_voice_draft(true, cx);
             app.voice.recording = Some(Recording::test_delayed(delay, Ok(text)));
-            app.voice.auto_send = true;
+            if i == 0 {
+                app.paste_photo(second.clone(), cx);
+            }
             assert_eq!(app.feel.voice_gesture.feed(-400., false), vec![VoiceAction::Start]);
             assert!(app.feel.voice_gesture.pull > 100.);
             // Reverse for the first two messages, lift directly for the last.
@@ -385,6 +393,9 @@ fn one_held_finger_sends_each_pulled_message_in_order(cx: &mut TestAppContext) {
             assert!(!app.voice.busy && !app.voice.auto_send);
             assert!(app.voice.sending());
         }
+        app.paste_photo(next_draft.clone(), cx);
+        app.send_draft(cx);
+        assert!(app.session.transcript.is_empty());
         assert!(app.voice.status().unwrap().contains("sending voice message"));
         assert!(!app.feel_voice_wheel(&wheel(-240., TouchPhase::Moved), cx));
         assert!(!app.feel_voice_wheel(&wheel(-80., TouchPhase::Ended), cx));
@@ -400,6 +411,10 @@ fn one_held_finger_sends_each_pulled_message_in_order(cx: &mut TestAppContext) {
         assert!(!app.voice.sending());
         let sent: Vec<_> = app.session.transcript.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(sent, ["first thought", "second thought", "third"]);
+        assert_eq!(app.session.images_for(app.session.transcript[0].id), [first]);
+        assert_eq!(app.session.images_for(app.session.transcript[1].id), [second]);
+        assert!(app.session.images_for(app.session.transcript[2].id).is_empty());
+        assert_eq!(app.attach.pending, [next_draft]);
         assert_eq!(app.composer.read(cx).text(), "Keep this draft");
         assert!(!app.voice.has_error());
     });
@@ -408,24 +423,29 @@ fn one_held_finger_sends_each_pulled_message_in_order(cx: &mut TestAppContext) {
 #[gpui::test]
 fn cancel_discards_every_queued_voice_message(cx: &mut TestAppContext) {
     use crate::voice_stream::Recording;
+    use jcode_mobile_core::SessionImage;
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    let photos = [1, 2, 3].map(|n| SessionImage::new("image/jpeg", vec![n]));
     view.update(cx, |app, cx| {
         app.screen = Screen::Chat;
         app.session.phase = ConnectionPhase::Connected;
         app.session.session_id = Some("voice-loop".into());
-        for text in ["one", "two"] {
+        for (i, text) in ["one", "two"].into_iter().enumerate() {
+            app.paste_photo(photos[i].clone(), cx);
+            app.prepare_voice_draft(true, cx);
             app.voice.recording = Some(Recording::test_delayed(Duration::from_millis(30), Ok(text.into())));
-            app.voice.auto_send = true;
             app.feel.voice_gesture.feed(-240., false);
             let actions = app.feel.voice_gesture.feed(240., false);
             app.apply_voice_gesture(actions, cx);
         }
         assert!(app.voice.sending());
+        assert!(app.unreserved_attachments().is_empty());
         // A cancelled deep pull discards both the current recording and the
         // queued segments. A subsequent lift must not revive them.
+        app.paste_photo(photos[2].clone(), cx);
+        app.prepare_voice_draft(true, cx);
         app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok("three".into())));
-        app.voice.auto_send = true;
         app.feel.voice_wheel_at = Some(Instant::now());
         assert_eq!(app.feel.voice_gesture.feed(-400., false), vec![VoiceAction::Start]);
         assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Cancelled), cx));
@@ -438,6 +458,7 @@ fn cancel_discards_every_queued_voice_message(cx: &mut TestAppContext) {
     view.read_with(cx, |app, _| {
         assert!(app.session.transcript.is_empty());
         assert!(!app.voice.sending() && !app.voice.has_error());
+        assert_eq!(app.unreserved_attachments(), photos);
     });
 }
 

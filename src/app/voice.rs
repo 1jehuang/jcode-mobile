@@ -1,13 +1,33 @@
 //! Ephemeral voice capture. Never persisted, automatically discarded on navigation.
 use super::*;
 use crate::voice_stream::{MicGate, OpenOnDrop, Recording};
+use jcode_mobile_core::SessionImage;
 use std::collections::VecDeque;
+
+/// A pull authorizes only the destination and media visible when it started.
+/// The draft retains the Arc-backed originals until transport handoff. This
+/// keeps cancellation, tab parking and failed sends lossless and in order.
+#[derive(Default)]
+struct VoicePrompt {
+    session_id: Option<String>,
+    local: bool,
+    local_ready: bool,
+    images: Vec<SessionImage>,
+    changed: bool,
+}
+
+impl VoicePrompt {
+    fn contains(&self, id: u64) -> bool {
+        self.images.iter().any(|image| image.id == id)
+    }
+}
 
 /// A pulled voice message that finished while the finger kept going. It
 /// finalizes in the background, in order, so the next pull can record at once.
 struct Segment {
     id: u64,
     tab: u64,
+    prompt: VoicePrompt,
     /// Live preview text, kept for review if finalization fails.
     partial: String,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -16,6 +36,7 @@ struct Segment {
 
 #[derive(Default)]
 struct LiveDictation {
+    prompt: VoicePrompt,
     original: Option<crate::text_input::InputDraft>,
     base: String,
     shown: Option<String>,
@@ -45,6 +66,18 @@ impl VoiceState {
     /// Finished voice messages still transcribing in the background.
     pub fn sending(&self) -> bool {
         !self.segments.is_empty()
+    }
+
+    /// Removing and reattaching identical bytes must not renew send permission.
+    pub(super) fn removed_attachment(&mut self, id: u64) {
+        for prompt in std::iter::once(&mut self.live.prompt)
+            .chain(self.segments.iter_mut().map(|segment| &mut segment.prompt))
+        {
+            if prompt.contains(id) {
+                prompt.images.retain(|image| image.id != id);
+                prompt.changed = true;
+            }
+        }
     }
 
     pub fn status(&self) -> Option<String> {
@@ -97,6 +130,7 @@ impl VoiceState {
         text: &str,
     ) {
         self.live = LiveDictation {
+            prompt: std::mem::take(&mut self.live.prompt),
             original: Some(original),
             base: String::new(),
             shown: Some(String::new()),
@@ -106,6 +140,50 @@ impl VoiceState {
     }
 }
 impl MobileApp {
+    /// A released pull displays its own photos. Neither a subsequent pull nor
+    /// the editable tray may claim those same photos while it transcribes.
+    pub(super) fn unreserved_attachments(&self) -> Vec<SessionImage> {
+        self.attach.pending.iter().filter(|image| {
+            !self.voice.segments.iter().any(|segment| {
+                segment.tab == self.active_tab && segment.prompt.contains(image.id)
+            })
+        }).cloned().collect()
+    }
+
+    pub(super) fn pending_voice_prompts(
+        &self,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Div> {
+        let tab = self.active_tab;
+        let mut cards = Vec::new();
+        if let Some((text, images)) = self.pending_local_voice() {
+            let photos = self.render_prompt_photos(images, t, cx);
+            cards.push(Self::pending_card(1, "Sending", text, photos, t)
+                .debug_selector(|| "computer-voice-pending".into()));
+        }
+        if !self.voice.segments.iter().any(|s| s.tab == tab && !s.prompt.images.is_empty()) {
+            return cards;
+        }
+        let offset = cards.len() + self.session.pending_interrupts.len();
+        cards.extend(self.voice.segments.iter().filter(|s| s.tab == tab).enumerate().map(|(i, segment)| {
+            let (stage, text) = match &segment.result {
+                Some(Ok(text)) if !text.trim().is_empty() => {
+                    let review = segment.prompt.local && !segment.prompt.local_ready;
+                    (if review { "Needs review" } else { "Queued" }, text)
+                }
+                Some(_) => ("Needs review", &segment.partial),
+                None => ("Transcribing…", &segment.partial),
+            };
+            let id = segment.id;
+            let photos = self.render_prompt_photos(&segment.prompt.images, t, cx)
+                .map(|grid| grid.debug_selector(move || format!("voice-photos-{id}")));
+            Self::pending_card(offset + i + 1, stage, text, photos, t)
+                .debug_selector(move || format!("voice-queued-{id}"))
+        }));
+        cards
+    }
+
     /// Remove only our own provisional text. User edits and IME state are never
     /// rolled back if they changed the input after a partial result was painted.
     fn restore_voice_draft(&mut self, cx: &mut Context<Self>) -> bool {
@@ -243,6 +321,7 @@ impl MobileApp {
         self.screen == Screen::Chat
             && !self.offline
             && self.account.is_some()
+            && !self.attaching_media()
             && !self.voice.busy
             && self.voice.recording.is_none()
             && !self.voice.starting
@@ -272,32 +351,31 @@ impl MobileApp {
         self.voice.began = None;
         let auto_send = std::mem::take(&mut self.voice.auto_send);
         self.voice.cancel = None;
-        let partial = self.voice.live.transcript.clone();
-        let had_preview = !partial.is_empty();
         let had_live_draft = self.voice.live.original.is_some();
         let owned_preview = self.restore_voice_draft(cx);
-        self.voice.live = LiveDictation::default();
+        let live = std::mem::take(&mut self.voice.live);
+        let partial = live.transcript;
+        let had_preview = !partial.is_empty();
         match result {
             Ok(text) if !text.trim().is_empty() => {
-                // Voice sends only its own transcript. Never send or clear a draft
-                // that the user was typing while the service was working.
-                if !(auto_send && self.send_voice_text(&text)) {
-                    if had_live_draft && !owned_preview {
-                        self.voice.error = Some(
-                            "Your edited voice draft was kept. Review it before sending.".into(),
-                        );
-                        cx.notify();
-                        return;
+                if auto_send {
+                    match self.send_voice_text(&text, &live.prompt, cx) {
+                        Ok(()) => {
+                            cx.notify();
+                            return;
+                        }
+                        Err(reason) => self.voice.error = Some(reason.into()),
                     }
+                }
+                if had_live_draft && !owned_preview {
+                    self.voice.error = Some(
+                        "Your edited voice draft was kept. Review it before sending.".into(),
+                    );
+                } else {
                     let draft =
                         jcode_mobile_core::voice::append(self.composer.read(cx).text(), &text);
                     self.composer
                         .update(cx, |input, cx| input.set_text(draft, cx));
-                    if auto_send {
-                        self.voice.error = Some(
-                            "Connection changed. Voice text saved to your draft, not sent.".into(),
-                        );
-                    }
                 }
             }
             result => {
@@ -318,42 +396,73 @@ impl MobileApp {
         cx.notify();
     }
 
-    /// Send a voice transcript as its own message. False when not connected.
-    fn send_voice_text(&mut self, text: &str) -> bool {
-        // Local chat uses the command queue, not the SSH protocol. Keep voice
-        // auto-send results as drafts for explicit composer submission.
+    // A refused handoff must never trigger a transfer to Cloud.
+    fn unsent_voice_status(&self) -> &'static str {
         if self.is_local_chat() {
-            return false;
-        }
-        if self.session.phase != ConnectionPhase::Connected || self.session.session_id.is_none() {
-            return false;
-        }
-        let text = text.trim().to_string();
-        if self.session.is_processing {
-            self.session
-                .apply_intent(LocalIntent::UserQueuedInterrupt(text.clone()));
-            self.send(|id| Request::SoftInterrupt {
-                id,
-                content: text,
-                urgent: false,
-            });
+            if self.local_delivery_uncertain(&self.session) {
+                "Voice kept in draft. Check the previous delivery first."
+            } else if self.local_chat_cloud_failover(&self.session) {
+                "Voice kept in draft, not sent to Cloud."
+            } else if matches!(self.session.phase, ConnectionPhase::Provisioning { .. }) {
+                "Checking session. Voice kept in draft."
+            } else {
+                "Voice kept in draft. Review before sending to your computer."
+            }
+        } else if self.session.phase == ConnectionPhase::Sleeping {
+            "Workspace asleep. Voice kept in draft. Tap send to resume."
         } else {
-            self.session
-                .apply_intent(LocalIntent::UserSentMessage(text.clone()));
-            self.send(|id| Request::Message { id, content: text });
+            "Session not connected. Voice kept in draft."
         }
-        self.follow = true;
-        self.feel_sent();
-        true
+    }
+
+    /// Use the captured media, never the current composer contents. Removing
+    /// media revokes this handoff rather than silently sending just the text.
+    fn send_voice_text(
+        &mut self,
+        text: &str,
+        prompt: &VoicePrompt,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let text = text.trim();
+        if prompt.session_id != self.session.session_id || prompt.local != self.is_local_chat() {
+            return Err("Session changed. Review voice draft before sending.");
+        }
+        if prompt.changed || prompt.images.iter().any(|image| {
+            !self.attach.pending.iter().any(|item| item.id == image.id)
+        }) {
+            return Err("Attachments changed. Review voice draft before sending.");
+        }
+        if text.is_empty() || self.session.session_id.is_none() {
+            return Err(self.unsent_voice_status());
+        }
+        if prompt.local {
+            if !prompt.local_ready || !self.send_local_voice(text, &prompt.images, cx) {
+                return Err(self.unsent_voice_status());
+            }
+        } else {
+            if self.session.phase != ConnectionPhase::Connected
+                || (!self.offline && self.connection.is_none())
+            {
+                return Err(self.unsent_voice_status());
+            }
+            for image in &prompt.images {
+                image.validate_attachment()?;
+            }
+            self.send_prompt(text.to_owned(), prompt.images.clone());
+            self.follow = true;
+            self.feel_sent();
+        }
+        // Only remove photos handed to the computer submission or Cloud.
+        self.attach.pending.retain(|image| !prompt.contains(image.id));
+        Ok(())
     }
 
     /// Hand a finished pulled message to the background and free the gesture,
     /// so the same held finger can immediately record the next one.
     fn queue_voice_segment(&mut self, mut recording: Recording, cx: &mut Context<Self>) {
         self.feel_voice_motion_changed();
-        let partial = self.voice.live.transcript.clone();
         let owned = self.restore_voice_draft(cx);
-        self.voice.live = LiveDictation::default();
+        let live = std::mem::take(&mut self.voice.live);
         let id = self.voice.next_segment;
         self.voice.next_segment = id.wrapping_add(1);
         let gate = MicGate::default();
@@ -361,7 +470,8 @@ impl MobileApp {
         self.voice.segments.push_back(Segment {
             id,
             tab: self.active_tab,
-            partial: if owned { partial } else { String::new() },
+            prompt: live.prompt,
+            partial: if owned { live.transcript } else { String::new() },
             cancel: recording.cancel_handle(),
             result: None,
         });
@@ -426,12 +536,9 @@ impl MobileApp {
         };
         match segment.result {
             Some(Ok(text)) if !text.trim().is_empty() => {
-                // Same as a single pulled message: auto-send wins when connected.
-                if !self.send_voice_text(&text) {
+                if let Err(reason) = self.send_voice_text(&text, &segment.prompt, cx) {
                     append(self, text.trim(), cx);
-                    self.voice.error = Some(
-                        "Connection changed. Voice text saved to your draft, not sent.".into(),
-                    );
+                    self.voice.error = Some(reason.into());
                 }
             }
             result => {
@@ -572,6 +679,7 @@ impl MobileApp {
             }
             Err(error) => {
                 self.voice.error = Some(error);
+                self.voice.live = LiveDictation::default();
                 self.voice.locked = false;
                 self.voice.auto_send = false;
                 self.voice.began = None;
@@ -588,6 +696,27 @@ impl MobileApp {
         cx.notify();
     }
 
+    /// Snapshot before the async permission/microphone start. Tap dictation
+    /// edits the text only and never takes ownership of draft attachments.
+    pub(super) fn prepare_voice_draft(&mut self, auto_send: bool, cx: &Context<Self>) {
+        self.voice.auto_send = auto_send;
+        self.voice.live = LiveDictation {
+            original: Some(self.composer.read(cx).save_draft()),
+            base: self.composer.read(cx).text().to_string(),
+            shown: Some(self.composer.read(cx).text().to_string()),
+            ..LiveDictation::default()
+        };
+        if auto_send {
+            self.voice.live.prompt = VoicePrompt {
+                session_id: self.session.session_id.clone(),
+                local: self.is_local_chat(),
+                local_ready: self.local_voice_ready(),
+                images: self.unreserved_attachments(),
+                changed: false,
+            };
+        }
+    }
+
     fn begin_voice(&mut self, auto_send: bool, cx: &mut Context<Self>) {
         let Some(account) = self.account.clone() else {
             self.voice.error = Some("Sign in to use voice transcription.".into());
@@ -598,16 +727,10 @@ impl MobileApp {
         self.voice.busy = true;
         self.voice.starting = true;
         self.voice.stop_requested = false;
-        self.voice.auto_send = auto_send;
         self.voice.locked = false;
+        self.prepare_voice_draft(auto_send, cx);
         self.voice.began = Some(std::time::Instant::now());
         self.voice.generation = self.voice.generation.wrapping_add(1);
-        self.voice.live = LiveDictation {
-            original: Some(self.composer.read(cx).save_draft()),
-            base: self.composer.read(cx).text().to_string(),
-            shown: Some(self.composer.read(cx).text().to_string()),
-            ..LiveDictation::default()
-        };
         let generation = self.voice.generation;
         let tab = self.active_tab;
         let gate = self.voice.mic_gate.clone();
@@ -652,14 +775,71 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
+    fn queued_phone_cards_move_from_speech_to_cloud_without_duplicates(cx: &mut TestAppContext) {
+        use crate::app::navigation_coverage::{draw, mount};
+        let (view, cx) = mount(cx);
+        let photo = SessionImage::new("image/jpeg", vec![42]);
+        view.update(cx, |app, cx| {
+            app.session.session_id = Some("mock-voice-queue".into());
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.is_processing = true;
+            app.composer.update(cx, |input, cx| input.set_text("Unrelated draft", cx));
+            app.paste_photo(photo.clone(), cx);
+            for id in 0..2 {
+                app.prepare_voice_draft(true, cx);
+                let prompt = std::mem::take(&mut app.voice.live.prompt);
+                app.voice.segments.push_back(Segment {
+                    id, tab: app.active_tab, prompt,
+                    partial: format!("spoken {id}"),
+                    cancel: Default::default(), result: None,
+                });
+            }
+            app.voice.auto_send = false;
+            app.send_draft(cx);
+            assert!(app.session.transcript.is_empty());
+            app.voice_segment_done(1, Ok("Second".into()), cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("voice-queued-0").is_some());
+        assert!(cx.debug_bounds("voice-queued-1").is_some());
+        assert!(cx.debug_bounds("voice-photos-0").is_some());
+        assert!(cx.debug_bounds("voice-photos-1").is_none());
+        assert!(cx.debug_bounds("attachment-0").is_none());
+        assert!(cx.debug_bounds("queue-number-1").is_some());
+        assert!(cx.debug_bounds("queue-number-2").is_some());
+        view.update(cx, |app, cx| {
+            app.voice_segment_done(0, Ok("<transcription>First</transcription>".into()), cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("voice-queued-0").is_none());
+        assert!(cx.debug_bounds("voice-queued-1").is_none());
+        assert!(cx.debug_bounds("voice-photos-0").is_none());
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.composer.read(cx).text(), "Unrelated draft");
+            assert_eq!(app.session.transcript.len(), 2);
+            assert!(app.session.transcript.iter().all(|e| e.is_queued));
+            assert_eq!(app.session.images_for(app.session.transcript[0].id), [photo]);
+            assert!(app.session.images_for(app.session.transcript[1].id).is_empty());
+            assert!(app.attach.pending.is_empty());
+        });
+        assert!(cx.debug_bounds("cloud-queued-1").is_some());
+        assert!(cx.debug_bounds("cloud-queued-2").is_some());
+        assert!(cx.debug_bounds("queue-number-1").is_some());
+        assert!(cx.debug_bounds("queue-number-2").is_some());
+        assert!(cx.debug_bounds("queue-number-3").is_none());
+    }
+
+    #[gpui::test]
     fn mocked_startup_failure_release_lock_and_retry_states(cx: &mut TestAppContext) {
         cx.update(init);
         let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
         view.update(cx, |app, cx| {
             // Mock startup only. Recording::start/stop and transcription are never called.
+            let photo = SessionImage::new("image/jpeg", vec![1]);
+            app.paste_photo(photo.clone(), cx);
+            app.prepare_voice_draft(true, cx);
             app.voice.starting = true;
             app.voice.busy = true;
-            app.voice.auto_send = true;
             app.voice.began = Some(std::time::Instant::now());
             assert_eq!(app.voice.status().as_deref(), Some("Preparing microphone…"));
             app.finish_overscroll_voice(cx);
@@ -679,6 +859,7 @@ mod tests {
             assert!(!app.voice.starting && !app.voice.busy && !app.voice.locked);
             assert!(!app.voice.auto_send && !app.voice.stop_requested);
             assert!(app.voice.began.is_none() && app.voice.recording.is_none());
+            assert_eq!(app.unreserved_attachments(), [photo]);
             app.cancel_voice(cx);
             assert!(app.voice.status().is_none());
             // Stop without a recording is a no-op, not a network transcription.
@@ -805,25 +986,35 @@ mod tests {
         view.update(cx, |app, cx| {
             app.session.phase = ConnectionPhase::Connected;
             app.session.session_id = Some("voice-fixture".into());
+            let photo = SessionImage::new("image/jpeg", vec![1]);
+            app.paste_photo(photo.clone(), cx);
             app.composer
                 .update(cx, |input, cx| input.set_text("Do not send this draft", cx));
-            app.voice.auto_send = true;
+            app.prepare_voice_draft(true, cx);
             app.finish_dictation(
                 app.voice.generation,
                 app.active_tab,
                 Ok("  quick voice  ".into()),
                 cx,
             );
-            assert_eq!(app.session.transcript.last().unwrap().text, "quick voice");
+            let first = app.session.transcript.last().unwrap();
+            assert_eq!(first.text, "quick voice");
+            assert_eq!(app.session.images_for(first.id), [photo]);
+            assert!(app.attach.pending.is_empty());
+            let next = SessionImage::new("image/png", vec![2]);
+            app.paste_photo(next.clone(), cx);
             assert_eq!(app.composer.read(cx).text(), "Do not send this draft");
-            app.voice.auto_send = true;
+            app.prepare_voice_draft(true, cx);
             app.finish_dictation(
                 app.voice.generation,
                 app.active_tab,
                 Ok("follow up".into()),
                 cx,
             );
-            assert!(app.session.transcript.last().unwrap().is_queued);
+            let queued = app.session.transcript.last().unwrap();
+            assert!(queued.is_queued);
+            assert_eq!(app.session.images_for(queued.id), [next]);
+            assert!(app.attach.pending.is_empty());
             assert_eq!(app.composer.read(cx).text(), "Do not send this draft");
         });
     }
@@ -876,7 +1067,9 @@ mod tests {
             )
         });
         view.update(cx, |app, cx| {
-            app.voice.auto_send = true;
+            let photo = SessionImage::new("image/jpeg", vec![1]);
+            app.paste_photo(photo.clone(), cx);
+            app.prepare_voice_draft(true, cx);
             app.finish_dictation(
                 app.voice.generation,
                 app.active_tab,
@@ -885,9 +1078,13 @@ mod tests {
             );
             assert_eq!(app.composer.read(cx).text(), "saved voice");
             assert!(app.session.transcript.is_empty());
-            app.voice.auto_send = true;
+            assert_eq!(app.unreserved_attachments(), [photo.clone()]);
+            app.session.session_id = Some("voice-no-speech".into());
+            app.session.phase = ConnectionPhase::Connected;
+            app.prepare_voice_draft(true, cx);
             app.finish_dictation(app.voice.generation, app.active_tab, Ok("  ".into()), cx);
             assert!(app.session.transcript.is_empty());
+            assert_eq!(app.unreserved_attachments(), [photo]);
             assert_eq!(app.composer.read(cx).text(), "saved voice");
         });
     }

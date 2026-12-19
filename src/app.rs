@@ -2745,6 +2745,11 @@ impl MobileApp {
                 rows.push(notice);
             }
         }
+        let voice_cards = self.pending_voice_prompts(t, cx);
+        let has_voice_cards = !voice_cards.is_empty();
+        for card in voice_cards {
+            rows.push(card.into_any_element());
+        }
         let chat_error = if self.can_review_cloud_account() {
             Some("This cloud account is unavailable. Tap to choose a model and account.".to_owned())
         } else {
@@ -2765,6 +2770,7 @@ impl MobileApp {
             }
         }
         let empty = !has_earlier
+            && !has_voice_cards
             && entries.is_empty()
             && self.session.notices.is_empty()
             && !self.session.is_reasoning
@@ -3543,6 +3549,8 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let preview = preview_tab.is_some();
+        let editable = (!preview && self.voice.sending()).then(|| self.unreserved_attachments());
+        let pending = editable.as_deref().unwrap_or(pending);
         let computer = self.computer_session(preview_tab.unwrap_or(self.active_tab));
         let local = session.computer_draft.is_some() || computer.is_some();
         let moving_to_cloud = local
@@ -3707,6 +3715,18 @@ impl MobileApp {
                     )
                 },
             )
+            .when_some((!preview && local).then(|| self.local_voice_review_ready(cx)).flatten(), |d, ready| {
+                let title = if ready {
+                    "Restore voice message to review"
+                } else {
+                    "Finish this draft to review an earlier voice message"
+                };
+                d.child(outline_button("review-computer-message", title, ready, t)
+                    .a11y_button(title)
+                    .when(ready, |button| button.on_click(
+                        cx.listener(|this, _, _, cx| this.review_local_voice(cx)),
+                    )))
+            })
             .when(show_repository, |d| d.child(repository))
             .child(
                 div()
