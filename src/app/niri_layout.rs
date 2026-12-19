@@ -16,15 +16,18 @@ pub(super) struct Tile {
 }
 
 impl Tile {
-    pub(super) fn from_session(session: &SyncedSession) -> Option<Self> {
-        let position = session.live_layout()?;
-        let host = session
+    fn host_name(session: &SyncedSession) -> &str {
+        session
             .host
             .as_deref()
             .map(str::trim)
             .filter(|host| !host.is_empty())
             .unwrap_or("Computer")
-            .to_owned();
+    }
+
+    pub(super) fn from_session(session: &SyncedSession) -> Option<Self> {
+        let position = session.live_layout()?;
+        let host = Self::host_name(session).to_owned();
         Some(Self { host, position })
     }
 
@@ -65,6 +68,9 @@ pub(super) struct State {
     pub(super) history: TabHistory,
     /// Explicitly reopening history must win over a delayed close receipt.
     opened: std::collections::HashMap<u64, u64>,
+    /// Headless computer tabs inserted on this phone, keyed by tab ID. Only
+    /// the map and swipe order use these anchors, never focus or close sync.
+    inserted_after: std::collections::HashMap<u64, u64>,
 }
 
 impl MobileApp {
@@ -186,6 +192,10 @@ impl MobileApp {
 
     pub(super) fn forget_tab_focus(&mut self, tab: u64, manual: bool) {
         self.synced.layout.opened.remove(&tab);
+        self.synced
+            .layout
+            .inserted_after
+            .retain(|&id, anchor| id != tab && *anchor != tab);
         if let Some(id) = self.tab_session(tab).and_then(|s| s.session_id.clone()) {
             if manual {
                 self.synced
@@ -298,10 +308,47 @@ impl MobileApp {
         lazy
     }
 
+    /// A computer command can finish after discovery has already seeded its tab.
+    /// Move the existing ID, not the session or any of its parked state.
+    pub(super) fn place_computer_tab_after(&mut self, source: u64, tab: u64) {
+        self.tab_order.retain(|&id| id != tab);
+        let pos = self
+            .tab_order
+            .iter()
+            .position(|&id| id == source)
+            .map_or(self.tab_order.len(), |i| i + 1);
+        self.tab_order.insert(pos, tab);
+        self.map.set_row(tab, self.map.row(source));
+        if self.laptop_tile(tab).is_some() {
+            // An actual desktop position always beats a phone insertion hint.
+            self.order_laptop_tabs();
+        } else if let Some((anchor, _)) = self.workspace_anchor(source) {
+            // Flatten repeated insertions to the same real window. The stable
+            // sort below preserves their exact order, even between stack rows.
+            self.synced.layout.inserted_after.insert(tab, anchor);
+        }
+    }
+
+    /// Only a live window may anchor a desktop workspace. A tab started from
+    /// that window can share its map location without claiming a laptop tile.
+    pub(super) fn workspace_anchor(&self, id: u64) -> Option<(u64, &Tile)> {
+        if let Some(tile) = self.laptop_tile(id) {
+            return Some((id, tile));
+        }
+        let anchor = *self.synced.layout.inserted_after.get(&id)?;
+        let tile = self.laptop_tile(anchor)?;
+        (Tile::host_name(self.computer_session(id)?) == tile.host).then_some((anchor, tile))
+    }
+
     /// Exchange positioned slots and the deferred Cloud launcher only. A new
     /// client must not require swiping through Cloud to reach it. Other tabs,
     /// drafts, scroll handles and attached transports keep their slots and IDs.
     pub(super) fn order_laptop_tabs(&mut self) {
+        // Once a child has a window of its own, losing its heartbeat must not
+        // resurrect the old phone placement.
+        let mut hints = std::mem::take(&mut self.synced.layout.inserted_after);
+        hints.retain(|&id, _| self.laptop_tile(id).is_none());
+        self.synced.layout.inserted_after = hints;
         let deferred = self
             .parked
             .iter()
@@ -312,12 +359,12 @@ impl MobileApp {
             .iter()
             .copied()
             .enumerate()
-            .filter(|&(_, id)| Some(id) == deferred || self.laptop_tile(id).is_some())
+            .filter(|&(_, id)| Some(id) == deferred || self.workspace_anchor(id).is_some())
             .unzip();
         ids.sort_by_key(|id| {
             let key = self
-                .laptop_tile(*id)
-                .map(|t| (t.workspace(), t.position.column, t.position.row));
+                .workspace_anchor(*id)
+                .map(|(anchor, t)| (t.workspace(), t.position.column, t.position.row, *id != anchor));
             (key.is_none(), key)
         });
         for (i, id) in slots.into_iter().zip(ids) {

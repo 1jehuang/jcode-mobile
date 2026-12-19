@@ -2,6 +2,8 @@
 //! sidebar list. The one connected test uses only a loopback computer fixture.
 #[path = "tab_handoff_tests.rs"]
 mod handoff;
+#[path = "niri_layout_gap_tests.rs"]
+mod gaps;
 use super::*;
 use crate::app::navigation_coverage::{draw, mount, tap};
 use gpui::TestAppContext;
