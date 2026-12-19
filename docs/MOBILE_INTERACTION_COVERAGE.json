@@ -75,9 +75,11 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/app/pinned_prompt_tests.rs::pinned_prompt_ignores_queued_notices_and_auto_continuations",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_hands_off_without_covering_the_incoming_turn",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_keeps_one_line_until_the_viewport_is_too_short",
             "src/app/panel_preview.rs::tests::pinned_prompt_stays_with_its_parked_chat"
           ],
-          "note": "Checks SDK-classified system notices, queued turns and an independent pin and scroll position on a parked tab."
+          "note": "The previous prompt stays above a visible later turn until the handoff, including the one-line large-type fallback. Queues and system notices do not replace it. A parked tab keeps its own pin and scroll position."
         },
         {
           "kind": "hit_tested",
@@ -1317,7 +1319,8 @@
           "note": "A positioned tab shows one title line without a workspace badge and retains its location in the accessibility label.",
           "tests": [
             "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
-            "src/app/niri_layout_tests.rs::paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs"
+            "src/app/niri_layout_tests.rs::paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs",
+            "src/app/niri_layout_tests.rs::holding_another_workspace_for_options_does_not_focus_it"
           ]
         },
         {
@@ -2386,7 +2389,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Representative raw mouse/touch capture, held tab, cancellation, rename and scene transition routes exercise wrapper routing. Static on_mouse_event counts are not every possible gesture interleaving.",
+          "note": "Raw input covers tab scrubbing, small movements during a hold on another workspace, cancellation, rename and scene transitions. Static on_mouse_event counts are not every possible gesture interleaving.",
           "tests": [
             "src/app/interaction_fuzz.rs::raw_edge_capture_is_cancelled_when_screen_changes",
             "src/app/interaction_fuzz.rs::raw_held_tab_scrubs_sessions_without_menu_or_release_click",
@@ -4233,8 +4236,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 323,
-    "event_site_count": 190,
-    "owner_count": 163
+    "control_site_count": 335,
+    "event_site_count": 193,
+    "owner_count": 166
   }
 }
