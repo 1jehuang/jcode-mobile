@@ -234,6 +234,36 @@ fn paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs(cx: &mut Tes
 }
 
 #[gpui::test]
+fn holding_another_workspace_for_options_does_not_focus_it(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::touch_at;
+    use gpui::{TouchPhase::*, point};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.map.set_row(1, 1);
+        app.focus_tab(0, cx);
+    });
+    draw(cx);
+    let at = cx.debug_bounds("tab-1").unwrap().center();
+    touch_at(cx, 1, Started, at);
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(501));
+    cx.run_until_parked();
+    draw(cx);
+    let jitter = at + point(px(1.), px(2.));
+    touch_at(cx, 1, Moved, jitter);
+    view.read_with(cx, |app, _| {
+        assert!(app.feel.g.tab_options_ready());
+        assert_eq!(app.active_tab, 0);
+    });
+    touch_at(cx, 1, Ended, jitter);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.tab_menu, Some(1));
+        assert_eq!(app.active_tab, 0);
+    });
+}
+
+#[gpui::test]
 fn phone_strips_keep_their_own_order_and_add_on_the_same_row(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
