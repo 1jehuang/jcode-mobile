@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "No stray citation markers",
+  "caption": "Unresolved citation markers no longer interrupt the reply.",
+  "alt_before": "A raw reference marker appears between two sentences about sunset colors.",
+  "alt_after": "The same sentences flow together without the reference marker.",
+  "fixture": "citations",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 218],
+  "focus": [20, 58, 728, 134]
+}

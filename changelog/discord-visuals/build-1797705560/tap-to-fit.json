@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Tap again to fit",
+  "caption": "A second tap returns the whole picture to the width of the reply.",
+  "alt_before": "The second tap leaves the full picture in a separate viewer.",
+  "alt_after": "The entire lake and sailboat are back in the reply, with the message below.",
+  "fixture": "fit-image",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 734],
+  "focus": [8, 68, 764, 640]
+}

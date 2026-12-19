@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Drag to explore an image",
+  "caption": "After zooming, drag left to see the right side of the picture.",
+  "alt_before": "The viewer still shows the whole sunset after a tap and a leftward drag.",
+  "alt_after": "The sailboat moves to the left edge of the enlarged image while the chat stays in place.",
+  "fixture": "pan-image",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 734],
+  "focus": [8, 68, 764, 640]
+}

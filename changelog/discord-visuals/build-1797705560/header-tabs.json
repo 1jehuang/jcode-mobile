@@ -1,0 +1,12 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Tabs fill the header",
+  "caption": "The tab strip uses the space previously reserved for menu and plus buttons.",
+  "alt_before": "Nine tab marks sit between menu and plus icons.",
+  "alt_after": "The same nine marks spread across the header without extra buttons.",
+  "fixture": "chat-tabs",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 76, 780, 132]
+}

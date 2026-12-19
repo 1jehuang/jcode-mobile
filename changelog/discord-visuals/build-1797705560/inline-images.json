@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Images fit the chat",
+  "caption": "A reply image fills the chat column without the extra zoom and Add to Draft buttons.",
+  "alt_before": "A small sunset illustration sits over two controls, with unused space to its right.",
+  "alt_after": "The same sunset spans the chat column. The reply continues directly below it.",
+  "fixture": "reply-image",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 688],
+  "focus": [16, 66, 748, 472]
+}

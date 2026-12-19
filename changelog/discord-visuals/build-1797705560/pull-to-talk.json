@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Pull up while reading",
+  "caption": "A short pull on the composer reveals the microphone even when the chat is above the latest message.",
+  "alt_before": "While reading earlier messages, the composer stays at the bottom with no microphone below it.",
+  "alt_after": "The composer rises to reveal the microphone. The Latest button still shows that newer messages are below.",
+  "fixture": "voice",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1304, 780, 340],
+  "focus": [255, 255, 270, 67]
+}

@@ -1,0 +1,210 @@
+"""Matched synthetic synced chats for the private Linux phone renderer.
+
+Only the app paints the UI. This fixture supplies the same read-only loopback
+inventory, transcript bytes and gestures to both unmodified builds.
+"""
+from __future__ import annotations
+
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import os
+from pathlib import Path
+import threading
+
+
+def illustration():
+    """A locally drawn travel poster as the image tool's output, not a screenshot."""
+    from PIL import Image, ImageDraw
+
+    art = Image.new('RGB', (1280, 800), '#ffe5af')
+    d = ImageDraw.Draw(art)
+    for y in range(500):
+        t = y / 500
+        d.line((0, y, 1279, y), fill=(int(251 + 4*t), int(105 + 122*t), int(107 + 63*t)))
+    d.ellipse((670, 90, 930, 350), '#fff4cd')
+    d.polygon([(0, 250), (210, 313), (375, 185), (442, 236), (529, 154), (745, 358),
+               (967, 210), (1059, 300), (1280, 140), (1280, 540), (0, 540)], '#c86069')
+    d.polygon([(0, 310), (174, 178), (342, 305), (520, 227), (769, 438),
+               (981, 320), (1125, 207), (1280, 266), (1280, 531), (0, 531)], '#744264')
+    d.polygon([(0, 200), (183, 325), (391, 366), (680, 523), (907, 410),
+               (1091, 394), (1280, 283), (1280, 580), (0, 580)], '#274965')
+    d.rectangle((0, 510, 1280, 800), '#309794')
+    for i in range(46):
+        x, y, half = 798 + (i*31 % 93) - 46, 512 + i*6, 90 - (i*17 % 83)
+        d.line((x-half, y, x+half, y), fill='#ffce85', width=4)
+    d.polygon([(470, 559), (725, 559), (692, 584), (504, 584)], '#192d48')
+    d.polygon([(594, 301), (594, 547), (455, 547)], '#fff5da')
+    d.polygon([(606, 364), (711, 547), (606, 547)], '#ff8453')
+    for x, y, size in [(14, 678, 400), (106, 704, 310), (204, 722, 229),
+                       (270, 760, 160), (1089, 748, 206), (1180, 728, 304), (1255, 710, 442)]:
+        for layer in range(4):
+            w, top = size*(3+layer)//22, y-size+layer*size//5
+            d.polygon([(x, top), (x-w, top+size//2), (x+w, top+size//2)], '#142f47')
+    d.polygon([(0, 583), (623, 800), (0, 800)], '#142f47')
+    d.polygon([(1280, 643), (830, 800), (1280, 800)], '#142f47')
+    buf = io.BytesIO()
+    art.save(buf, format='PNG')
+    return {'media_type': 'image/png', 'data': base64.b64encode(buf.getvalue()).decode('ascii')}
+
+
+def messages(action):
+    rows = []
+
+    def add(role, text, **fields):
+        rows.append(dict(seq=len(rows), role=role, text=text, **fields))
+
+    def tool(name, inputs, result, **fields):
+        key = f'call-{len(rows)}'
+        add('assistant', '', tool_calls=[dict(id=key, name=name, input=inputs)])
+        add('tool', '', tool_results=[dict(tool_use_id=key, content=result)], **fields)
+
+    if action in ('reply-image', 'tap-image', 'pan-image', 'fit-image'):
+        add('user', 'Draw a sunset on an alpine lake.')
+        tool('image', {'prompt': 'Alpine lake at sunset'}, 'Generated image', images=[illustration()])
+        add('assistant', 'Warm skies, cool water and one tiny sailboat.')
+    elif action == 'prompts':
+        add('user', 'Plan a lakeside walk.')
+        add('assistant', 'Start at the dock and follow the west shore.')
+        add('user', 'Make it a loop with a picnic stop near the water.')
+        add('assistant', 'Stop at Pine Point, then return through the meadow.')
+    elif action == 'searches':
+        add('user', 'Check the trail and ferry before we go.')
+        tool('web_search', {'action': {'query': 'lake trail access', 'intent': 'Check trail conditions'}},
+             'Searched: lake trail access\n\nWest trail open.')
+        tool('web_search', {'query': ''}, 'Searched: lake ferry times\n\nLast ferry at 6 PM.')
+        add('assistant', 'The west trail is open. The last ferry leaves at 6 PM.')
+    elif action == 'edits':
+        add('user', 'Update the trail guide and add a packing list.')
+        tool('edit', {'path': 'guide.md'}, 'Edited guide.md: replaced 1 occurrence(s)\n'
+             '1- North pier\n1+ West pier\n2+ Take the ferry\n3+ Walk to Pine Point')
+        tool('write', {'path': 'packing.md'}, 'Created packing.md (8 lines):\n1+ Rain jacket\n...')
+        add('assistant', 'I updated the route and added eight essentials.')
+    elif action == 'citations':
+        add('user', 'What causes the red glow at sunset?')
+        add('assistant', 'Sunlight travels through more air at sunset. \ue200cite\ue202turn0view0\ue201 '
+            'Shorter blue wavelengths scatter away, leaving warm reds and oranges.')
+    elif action == 'voice':
+        add('user', 'Plan a weekend by the lake.')
+        add('assistant', '**Stop 1: Pine Ridge**\n\nFollow the marked trail beyond the old lookout. '
+            'Bring a map, a windbreaker and plenty of water.\n\nAllow an hour for the walk and another '
+            'half hour for lunch. Watch for herons at the edge of the lake.')
+        add('assistant', '**Stop 2: Maple Cove**\n\nFrom the footbridge, look for the narrow path that '
+            'follows the stream down to the cove.\n\nTake the ferry across the lake. The captain usually '
+            'makes a short stop at Birch Island.')
+        add('assistant', '**Stop 3: West Pier**\n\nWalk past the boat sheds to the end of the pier. '
+            'The view here is worth the extra mile.\n\nBring a blanket and watch the sun set behind the ridge.')
+        add('assistant', '**The next morning**\n\nHead back early for a different view from the water. '
+            'Rent a canoe at the dock or take the first ferry to the island.\n\nFinish with brunch at the '
+            'bakery across from the station before taking the train home.')
+    else:
+        add('user', 'Where should we watch the sunset?')
+        add('assistant', 'Try the west pier for a view across the lake.')
+    return rows
+
+
+def inventory(action):
+    titles = ('Trail guide', 'Lake map', 'Packing list', 'Ferry times')
+    if action == 'chat-tabs':
+        titles += ('Weather', 'Photos', 'Picnic', 'Campsites')
+    elif action != 'drawer':
+        titles = titles[:1]
+    return [dict(session_id=f'trail-{i}', title=title, source='local', host='Laptop', live=True,
+                 context=dict(runtime='serverless', execution_machine='Laptop', repo='trails',
+                              session_actions=True, model='gpt-5.1', auth_method='oauth',
+                              account_masked_email='a***z@example.invalid' if action == 'footer' else None),
+                 layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
+            for i, title in enumerate(titles)]
+
+
+def photo_history(*, refreshed):
+    rows = [{'role': 'user', 'content': 'Show me the travel poster.'},
+            {'role': 'tool', 'content': 'Image sent to model',
+             'tool': {'id': 'poster', 'name': 'read', 'input': {'file_path': 'lake.png'}}}]
+    images = []
+    if refreshed:
+        rows.append({'role': 'assistant', 'content': 'The poster shows a sailboat at sunset.'})
+    else:
+        images.append(dict(illustration(), label='lake.png', source={'kind': 'tool_result', 'tool_name': 'read'},
+                           anchor={'kind': 'tool_call', 'id': 'poster'}))
+    return dict(ev='history', messages=rows, images=images)
+
+
+def start(action, profile):
+    if __file__ != '/internal.py' or not Path('/preview').is_file():
+        raise RuntimeError('Synthetic sessions require the phone capture namespace')
+    ready = threading.Event()
+    if action == 'refresh-photo':
+        Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=False)))
+        ready.set()  # phone.py waits separately for the native simulator.
+        return ready
+    if action == 'session-map':
+        os.environ.update(JCODE_MOBILE_MAP='1', JCODE_MOBILE_TABS='6')
+        profile({'api_base': 'http://127.0.0.1:9', 'api_key': '', 'name': 'Offline preview'})
+        ready.set()
+        return ready
+    sessions = inventory(action)
+    rows = messages(action)
+    history = {'/mobile/sessions/' + s['session_id']: s for s in sessions}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            path = self.path.partition('?')[0]
+            if path == '/mobile/sessions':
+                answer = {'sessions': sessions}
+            elif path == '/mobile/commands':
+                answer = {'commands': []}
+            elif path == '/auth/verify':
+                answer = {'name': 'Offline preview'}
+            elif path in history:
+                answer = {'session': history[path], 'messages': rows, 'more': False}
+            else:
+                self.send_error(404)
+                return
+            blob = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(blob)))
+            self.end_headers()
+            self.wfile.write(blob)
+            if path in history:
+                ready.set()
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    profile({'api_base': f'http://127.0.0.1:{server.server_port}', 'api_key': '', 'name': 'Offline preview'})
+    return ready
+
+
+def interact(action, touch):
+    if action == 'refresh-photo':
+        from PIL import ImageGrab
+        # Don't mistake a slow initial decode for an image lost to a refresh.
+        frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY']).convert('RGB')
+        if frame.tobytes().count(bytes.fromhex('309794')) < 1000:
+            raise RuntimeError('The lake did not paint before the refresh')
+        Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=True)))
+        touch('mousemove', 380, 940, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 380, 1010,
+              'sleep', '0.09', 'mousemove', 380, 1400, 'sleep', '0.15', 'mouseup', 1)
+    elif action in ('tap-image', 'pan-image', 'fit-image'):
+        touch('mousemove', 290, 600, 'click', 1, 'sleep', '0.4')
+        if action == 'pan-image':
+            touch('mousemove', 510, 600, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 445, 600,
+                  'sleep', '0.08', 'mousemove', 300, 600, 'sleep', '0.3', 'mouseup', 1)
+        elif action == 'fit-image':
+            touch('click', 1)
+    elif action == 'chat-hold':
+        touch('mousemove', 255, 360, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
+    elif action == 'drawer':
+        # Start 20% across: inside the older drawer zone but outside the new edge.
+        touch('mousemove', 156, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 240, 670,
+              'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1)
+    elif action == 'voice':
+        # Hold below the 32 pt recording threshold. No microphone or submission.
+        touch('mousemove', 380, 545, 'click', '--repeat', 24, '--delay', 25, 4, 'sleep', '0.7',
+              'mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.06', 'mousemove', 372, 1495,
+              'sleep', '0.08', 'mousemove', 372, 1448)

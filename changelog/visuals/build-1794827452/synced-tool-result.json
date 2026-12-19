@@ -1,0 +1,15 @@
+{
+  "before": "build-1794725000",
+  "after": "build-1794827452",
+  "published_at": "2026-11-16T11:23:09Z",
+  "entry": "Tool results from a linked computer now use the same cards as other conversations.",
+  "title": "A familiar card for synced results",
+  "caption": "Older synced results now open in the standard tool card. The test output stays the same.",
+  "alt_before": "An expanded “Synced tool output” row shows the library test result: 3 passed, 0 failed.",
+  "alt_after": "The same result appears under the shorter “tool” heading, marked with a dot.",
+  "fixture": "synced-result",
+  "draft": "",
+  "appearance": "light",
+  "crop": [0, 185, 560, 289],
+  "focus": [12, 112, 320, 62]
+}

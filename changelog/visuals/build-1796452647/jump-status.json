@@ -1,0 +1,15 @@
+{
+  "before": "build-1794827452",
+  "after": "build-1796452647",
+  "published_at": "2026-12-05T06:44:07Z",
+  "entry": "Jump to the latest message and see which tool the agent is using.",
+  "title": "See what’s running while you scroll back",
+  "caption": "While you read earlier messages, the centered jump button shows the active tool and command.",
+  "alt_before": "A round down arrow sits at the lower right of a list, with no tool name.",
+  "alt_after": "A centered button shows a down arrow followed by “bash · cargo test” beside the same list.",
+  "fixture": "jump-status",
+  "draft": "",
+  "appearance": "dark",
+  "crop": [0, 1215, 780, 237],
+  "focus": [210, 120, 550, 103]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Confirmed edits show line counts",
+  "caption": "Added and removed lines appear before the token count for each confirmed change.",
+  "alt_before": "The edit and write rows show file names and token counts.",
+  "alt_after": "The edit shows three lines added and one removed. The new file shows eight added and none removed.",
+  "fixture": "edits",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 322, 780, 132],
+  "focus": [550, 10, 132, 112]
+}

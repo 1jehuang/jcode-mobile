@@ -12,13 +12,19 @@ import time
 
 # Only named actions, never scene-supplied commands, environment, or URLs.
 # Geometry is in points. X11 draws at 2x, including text and vector icons.
+PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-viewer': (375, 667)}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
-           'git-clean': (390, 844), 'edit-menu': (390, 844)}
+           'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
+INTERNAL_DEVICES = dict.fromkeys((
+    'reply-image', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
+    'edits', 'citations', 'footer', 'chat-hold', 'session-map', 'drawer', 'voice', 'refresh-photo',
+), (390, 844))
+SIZES = DEVICES | INTERNAL_DEVICES
 
 
 def sandbox(scene, binary, fixture):
     action = scene['fixture']
-    w, h = DEVICES[action]
+    w, h = SIZES[action]
     icds = sorted(Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json'))
     if not icds:
         raise RuntimeError('Install the Mesa lavapipe Vulkan driver for software rendering')
@@ -37,12 +43,24 @@ def sandbox(scene, binary, fixture):
             '--ro-bind', str(binary), '/preview', '--ro-bind', str(Path(__file__).resolve()), '/phone.py']
     for system in ('/lib', '/lib64', '/etc/fonts', '/etc/ld.so.cache', '/etc/X11'):
         args.extend(['--ro-bind-try', system, system])
-    if action == 'six-tabs':
-        env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
-    elif action == 'connected-draft':
+    if action in INTERNAL_DEVICES:
+        args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('internal.py')), '/internal.py'])
+    if action in ('connected-draft', 'refresh-photo'):
+        if fixture is None:
+            raise ValueError('Missing verified simulator')
         args.extend(['--ro-bind', str(fixture), '/fixture'])
+    if action in INTERNAL_DEVICES or action == 'connected-draft':
         env['JCODE_MOBILE_KEYBOARD'] = '0'
-    else:
+    elif action in PUBLIC_SYNC:
+        script = Path(__file__).resolve()
+        args.extend(['--ro-bind', str(script.with_name('public_sync.py')), '/fixtures/public_sync.py'])
+        if action == 'image-viewer':
+            icon = script.parents[2] / 'ios-res/Icons.xcassets/AppIcon.appiconset/AppIcon.png'
+            args.extend(['--ro-bind', str(icon), '/icon.png'])
+        env.update(JCODE_MOBILE_OPEN_URL='jcode://session/preview', JCODE_MOBILE_KEYBOARD='0')
+    elif action == 'six-tabs':
+        env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
+    elif action in ('git-clean', 'edit-menu'):
         env['JCODE_MOBILE_DEMO'] = 'git-clean' if action == 'git-clean' else 'todos'
     return [*args, '/usr/bin/python3', '-I', '/phone.py', action], env
 
@@ -55,7 +73,7 @@ def capture(scene, binary, fixture=None):
     if result.returncode:
         raise RuntimeError('Private phone preview failed: ' + result.stderr.decode(errors='replace')[-1000:])
     with Image.open(io.BytesIO(result.stdout), formats=['PNG']) as frame:
-        if frame.size != tuple(v * 2 for v in DEVICES[scene['fixture']]):
+        if frame.size != tuple(v * 2 for v in SIZES[scene['fixture']]):
             raise ValueError('Unexpected native phone dimensions')
         return frame.convert('RGB')
 
@@ -71,12 +89,20 @@ def _xdotool(*args):
     return subprocess.check_output(['xdotool', *map(str, args)], text=True, timeout=12).strip()
 
 
+def _wait_stage(fixture, stage):
+    deadline = time.monotonic() + 8
+    while f'"{stage}"' not in Path('/tmp/stages').read_text():
+        if fixture.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError(f'Private simulator did not reach {stage}')
+        time.sleep(.05)
+
+
 def _inside(action):
     from PIL import ImageGrab
 
     os.umask(0o077)
     os.chmod('/tmp/runtime', 0o700)
-    w, h = (v * 2 for v in DEVICES[action])
+    w, h = (v * 2 for v in SIZES[action])
     # Both X11 transports (abstract socket and /tmp) are private to this run.
     server = subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', f'{w}x{h}x24',
                                '-nolisten', 'tcp', '-noreset'], stdout=subprocess.PIPE, text=True)
@@ -84,12 +110,20 @@ def _inside(action):
     if not number.isdigit():
         raise RuntimeError('Private Xvfb did not start')
     os.environ['DISPLAY'] = ':' + number
+    if action in PUBLIC_SYNC:
+        sys.path.insert(0, '/fixtures')  # Only the read-only helper is mounted here.
+        import public_sync
+        ready = public_sync.start(action, _profile)
+    elif action in INTERNAL_DEVICES:
+        import runpy
+        internal = runpy.run_path('/internal.py')
+        ready = internal['start'](action, _profile)
     if action == 'six-tabs':
         # The historical TABS hook checks for a profile, even for blank tabs.
         # Empty key, unserved loopback, no requests to an actual service.
         _profile({'api_key': '', 'name': 'Offline preview', 'api_base': 'http://127.0.0.1:9'})
-    if action == 'connected-draft':
-        # Use the repository's stock simulator to enable Send. No message is sent.
+    if action in ('connected-draft', 'refresh-photo'):
+        # Stock simulator or its two-snapshot History fixture. No message is sent.
         fixture = subprocess.Popen(['/fixture', '--history-size', '0', '--duration-secs', '30',
                                     '--log', '/tmp/stages'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         account = json.loads(fixture.stdout.readline())['account']
@@ -106,19 +140,25 @@ def _inside(action):
     geometry = dict(row.split('=') for row in _xdotool('getwindowgeometry', '--shell', window).splitlines())
     if [int(geometry[k]) for k in ('X', 'Y', 'WIDTH', 'HEIGHT')] != [0, 0, w, h]:
         raise RuntimeError('GPUI did not fill the private 2x display')
+    if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC) and not ready.wait(timeout=8):
+        raise RuntimeError('Synthetic chat did not load')
     if action == 'connected-draft':
-        deadline = time.monotonic() + 8
-        while '"api_history"' not in Path('/tmp/stages').read_text():
-            if fixture.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError('Empty simulator session did not become ready')
-            time.sleep(.05)
+        _wait_stage(fixture, 'api_history')
+    elif action == 'refresh-photo':
+        _wait_stage(fixture, 'photo_initial')
     # Let software rendering settle. The caller independently replays the entire
     # action in a second new namespace and rejects even a single changed pixel.
     time.sleep(1.4)
-    if action == 'git-clean':
+    if action in INTERNAL_DEVICES:
+        internal['interact'](action, _xdotool)
+        if action == 'refresh-photo':
+            _wait_stage(fixture, 'photo_refresh')
+    elif action == 'git-clean':
         _xdotool('mousemove', 210, 1320, 'click', 1)  # Dismiss the stock Git panel.
     elif action == 'edit-menu':
         _xdotool('mousemove', 510, 1494, 'mousedown', 1, 'sleep', '0.95', 'mouseup', 1)
+    elif action in PUBLIC_SYNC:
+        public_sync.interact(action, _xdotool)
     time.sleep(1.2)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
     low, high = frame.convert('L').getextrema()

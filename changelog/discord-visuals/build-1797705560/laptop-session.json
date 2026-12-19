@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "New session on this laptop",
+  "caption": "Hold a message to start in the repo or home folder on the named laptop, or fork the session there.",
+  "alt_before": "The message menu lists Fork session, Show map and two new session actions without a machine name.",
+  "alt_after": "The same menu groups New in repo on Laptop, New in home on Laptop and Fork on Laptop.",
+  "fixture": "chat-hold",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 686],
+  "focus": [36, 216, 444, 328]
+}

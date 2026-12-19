@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Zoom without leaving the chat",
+  "caption": "Tap a picture once to zoom in while the conversation stays on screen.",
+  "alt_before": "A tap opens a separate viewer showing the whole boat and lake, with View detail and Close image buttons.",
+  "alt_after": "The sailboat is magnified inside the reply with the prompt and composer still visible.",
+  "fixture": "tap-image",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 192, 780, 1440],
+  "focus": [8, 156, 764, 652]
+}

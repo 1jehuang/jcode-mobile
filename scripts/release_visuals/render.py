@@ -15,36 +15,47 @@ else:
     import previews
 
 
-def validate(scene, pins):
+def validate(scene, pins, *, internal=False):
     fields = {*common.SIDES, *common.COPY, 'crop', 'focus', 'entry', 'published_at',
               'fixture', 'appearance', 'draft'}
     if scene.keys() - fields:
         raise ValueError('Only named phone fixtures and shared inputs are allowed')
-    if not scene.get('published_at'):
+    if internal and 'published_at' in scene:
+        raise ValueError('Internal-only previews cannot claim a publication date')
+    if not internal and not scene.get('published_at'):
         raise ValueError('Include the verified public release time in published_at')
     if any(scene[side] not in pins for side in common.SIDES):
+        if internal:
+            raise ValueError('Both internal builds must be in changelog/discord-visuals/sources.json')
         raise ValueError('Both public builds must be in changelog/visuals/sources.json')
+    if internal and pins[scene['before']].get('staged') is not False:
+        raise ValueError('Only the after build may be staged. Use a confirmed internal baseline')
     if pins[scene['before']]['revision'] == pins[scene['after']]['revision']:
         raise ValueError('A visual change needs two different mobile source revisions')
     fixture = scene.get('fixture')
-    if not isinstance(fixture, str) or fixture not in phone.DEVICES:
+    devices = phone.INTERNAL_DEVICES if internal else phone.DEVICES
+    if not isinstance(fixture, str) or fixture not in devices:
         raise ValueError('Unknown phone fixture')
     if fixture == 'connected-draft' and previews.FIXTURE_SOURCE not in pins:
         raise ValueError('Missing simulator source pin')
+    if fixture == 'refresh-photo' and previews.PHOTO_SOURCE not in pins:
+        raise ValueError('Missing photo simulator source pin')
     if scene.get('appearance') not in ('light', 'dark'):
         raise ValueError('Specify one light or dark appearance for both builds')
     draft = scene.get('draft')
     if not isinstance(draft, str) or len(draft) > 80 or common.PRIVATE.search(draft):
         raise ValueError('Use a short, synthetic draft')
-    if (fixture == 'six-tabs') != (not draft.strip()):
-        raise ValueError('Use an empty draft for blank tabs, a nonempty draft for composer fixtures')
+    if internal and draft:
+        raise ValueError('Internal fixtures require an empty draft')
+    if not internal and (fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC) != (not draft.strip()):
+        raise ValueError('Use an empty draft for tabs and synced sessions, a nonempty draft for composer fixtures')
     x, y, w, h = scene['crop']
-    width, height = phone.DEVICES[fixture]
+    width, height = devices[fixture]
     if x + w > width * 2 or y + h > height * 2:
         raise ValueError('Crop extends beyond native phone pixels')
 
 
-def recipes(paths, pins):
+def recipes(paths, pins, *, internal=False):
     if not paths:
         raise ValueError('No Mobile visual recipes found')
     dates = {}
@@ -52,12 +63,12 @@ def recipes(paths, pins):
     result = []
     for path in paths:
         scene = common.load(path, 'mobile')
-        validate(scene, pins)
+        validate(scene, pins, internal=internal)
         key = (scene['after'], path.stem)
         if key in seen:
             raise ValueError(f'Duplicate comparison: {path.name}')
         seen.add(key)
-        if dates.setdefault(scene['after'], scene['published_at']) != scene['published_at']:
+        if not internal and dates.setdefault(scene['after'], scene['published_at']) != scene['published_at']:
             raise ValueError('Scenes for one release must agree on its publication time')
         result.append((path, scene))
     return result
@@ -80,15 +91,17 @@ def release_plan(number):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--validate', action='store_true', help='Offline preflight only, no binaries required')
     mode.add_argument('--prepare', action='store_true', help='Build pinned archives with hosted JustRust')
     mode.add_argument('--check', action='store_true', help='Replay and compare with --output without writing')
+    parser.add_argument('--internal', action='store_true',
+                        help='Only signed internal builds and recipes from changelog/discord-visuals')
     parser.add_argument('--jcode', type=Path, help='Local Jcode source repository for --prepare')
     parser.add_argument('--artifacts', type=Path, help='Private directory for trusted hosted build receipts and binaries')
     parser.add_argument('--output', type=Path, help='Reviewed comparison folder root')
-    parser.add_argument('scenes', type=Path, nargs='*', help='Default: all changelog/visuals/*/*.json')
+    parser.add_argument('scenes', type=Path, nargs='*', help='Default: all recipes in the selected ledger')
     args = parser.parse_args(argv)
     if not args.validate and args.artifacts is None:
         parser.error('Specify --artifacts for preparation or capture')
@@ -97,26 +110,33 @@ def main(argv=None):
     if not (args.prepare or args.validate or args.output):
         parser.error('Rendering and --check require --output')
     try:
-        pins = previews.sources()
-        scenes = recipes(args.scenes or sorted(previews.SCENES.glob('*/*.json')), pins)
+        pins = previews.internal_sources() if args.internal else previews.sources()
+        root = previews.INTERNAL_SCENES if args.internal else previews.SCENES
+        scenes = recipes(args.scenes or sorted(root.glob('*/*.json')), pins, internal=args.internal)
         if args.validate:
-            print(f'Validated {len(scenes)} Mobile comparison recipes offline')
+            scope = 'internal-only ' if args.internal else ''
+            print(f'Validated {len(scenes)} {scope}Mobile comparison recipes offline')
             return
         versions = {scene[side] for _, scene in scenes for side in common.SIDES}
         if any(scene['fixture'] == 'connected-draft' for _, scene in scenes):
             versions.add(previews.FIXTURE_SOURCE)
+        if any(scene['fixture'] == 'refresh-photo' for _, scene in scenes):
+            versions.add(previews.PHOTO_ARTIFACT)
         if args.prepare:
             previews.prepare(args.artifacts, args.jcode, versions, pins)
             return
 
         def capture(scene, side):
-            validate(scene, pins)
+            validate(scene, pins, internal=args.internal)
             version = scene[side]
             binary, proof = previews.verified(args.artifacts, version, pins[version])
             fixture = None
             if scene['fixture'] == 'connected-draft':
                 ref = previews.FIXTURE_SOURCE
                 fixture, _ = previews.verified(args.artifacts, ref, pins[ref], previews.FIXTURE)
+            elif scene['fixture'] == 'refresh-photo':
+                fixture, _ = previews.verified(args.artifacts, previews.PHOTO_ARTIFACT,
+                                               pins[previews.PHOTO_SOURCE], previews.PHOTO_FIXTURE)
             return phone.capture(scene, binary, fixture), proof
 
         for path, _ in scenes:

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Swipe from the left edge",
+  "caption": "Swipe from the leftmost tenth to open the drawer. Starting a fifth of the way across no longer opens it.",
+  "alt_before": "A rightward swipe starting one fifth of the way across opens the session drawer.",
+  "alt_after": "With the same swipe on the first tab, the conversation stays visible.",
+  "fixture": "drawer",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 78, 780, 362],
+  "focus": [12, 15, 638, 340]
+}

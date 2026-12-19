@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Compact numbered prompts",
+  "caption": "Prompt numbers sit in their own badges and the bubble follows the length of each line.",
+  "alt_before": "Numbers share the prompt bubbles. A short final line leaves a wide rectangle of padding.",
+  "alt_after": "Round number badges sit beside the prompts, and the last line has a shorter background.",
+  "fixture": "prompts",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 192, 780, 316],
+  "focus": [6, 14, 768, 280]
+}

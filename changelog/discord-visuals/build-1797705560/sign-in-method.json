@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Sign-in without email",
+  "caption": "The footer groups the runtime and laptop on the left, and the model and sign-in method on the right.",
+  "alt_before": "The footer shows Serverless, Laptop, a synthetic masked address and the model together.",
+  "alt_after": "A purple cloud and Laptop sit at left. The model and OAuth sit at right, with no address.",
+  "fixture": "footer",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1418, 780, 220],
+  "focus": [12, 153, 756, 51]
+}

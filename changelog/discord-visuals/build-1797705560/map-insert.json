@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Insert between cards",
+  "caption": "Tap the new plus between two session cards to insert a session there.",
+  "alt_before": "A row of two chat cards has a plus tile only at the end.",
+  "alt_after": "A plus appears between the two cards as well as at the end of the row.",
+  "fixture": "session-map",
+  "appearance": "light",
+  "draft": "",
+  "crop": [108, 252, 530, 326],
+  "focus": [211, 140, 40, 47]
+}

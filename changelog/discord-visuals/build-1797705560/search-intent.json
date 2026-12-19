@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Searches show their purpose",
+  "caption": "See why a search ran, or the query itself when no purpose was given.",
+  "alt_before": "Two web search rows show only the tool name and token count.",
+  "alt_after": "The rows now say Check trail conditions and lake ferry times beside the tool name.",
+  "fixture": "searches",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 280, 780, 132],
+  "focus": [187, 14, 450, 104]
+}

@@ -1,0 +1,46 @@
+[
+  {
+    "text": "Images in replies now fit the chat width.",
+    "scenes": ["inline-images"]
+  },
+  {
+    "text": "Tap an image to zoom in place, pinch or drag to explore, then tap again to fit.",
+    "scenes": ["tap-to-zoom", "drag-to-pan", "tap-to-fit"]
+  },
+  {
+    "text": "Photos stay visible when chat history refreshes.",
+    "scenes": ["photo-refresh"]
+  },
+  {
+    "text": "The fullscreen viewer and Add to Draft button are gone.",
+    "scenes": ["inline-images", "tap-to-zoom"]
+  },
+  {
+    "text": "Long-press a chat to start a new session on the same supported laptop.",
+    "scenes": ["laptop-session"]
+  },
+  {
+    "text": "Pan while pinching the map and tap + between cards to insert a session.",
+    "scenes": ["map-insert"]
+  },
+  {
+    "text": "Tabs now fill the header.",
+    "scenes": ["header-tabs"]
+  },
+  {
+    "text": "Swipe from the left edge for the drawer.",
+    "scenes": ["drawer-edge"]
+  },
+  {
+    "text": "Pull up from the composer to talk while reading older messages.",
+    "scenes": ["pull-to-talk"]
+  },
+  {
+    "text": "Prompts are more compact, searches show their purpose or query, and confirmed edits show line counts.",
+    "scenes": ["prompt-badges", "search-intent", "edit-counts"]
+  },
+  {
+    "text": "Replies hide stray citation markers, and the footer shows the sign-in method instead of an email address.",
+    "scenes": ["clean-replies", "sign-in-method"]
+  }
+]

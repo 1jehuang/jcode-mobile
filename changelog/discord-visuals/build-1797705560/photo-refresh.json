@@ -1,0 +1,13 @@
+{
+  "before": "build-1797676526",
+  "after": "build-1797705560",
+  "title": "Photos stay visible after a refresh",
+  "caption": "When history reloads without resending the picture, the photo stays with its original tool result.",
+  "alt_before": "After refresh, the lake image is gone. The file name and a description of the sailboat remain.",
+  "alt_after": "The same refreshed reply still shows the sunset image between the file name and the description.",
+  "fixture": "refresh-photo",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 624],
+  "focus": [16, 66, 748, 472]
+}
