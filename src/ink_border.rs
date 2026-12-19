@@ -4,13 +4,14 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
+    rc::Rc,
     sync::Arc,
 };
 
 use gpui::{
-    Bounds, Hsla, IntoElement, ParentElement, Pixels, RenderImage, Styled, Window, canvas, div,
-    point, px, size,
+    AppContext, Bounds, Hsla, IntoElement, ParentElement, Pixels, RenderImage, Styled, Window,
+    canvas, div, point, px, size,
 };
 
 /// Logical px from the card edge to the stroke centre.
@@ -272,21 +273,61 @@ fn render_icon(path: &str, w: u32, h: u32, scale: f32, color: [u8; 4]) -> Option
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
+/// GPUI refreshes on activation, but not when an occluded window is revealed.
+/// Share one observer per window, only while it contains visible ink elements.
+pub(crate) fn window_visible(window: &mut Window) -> bool {
+    struct WakeOnReveal {
+        _subscription: gpui::Subscription,
+    }
+    window.with_element_state(
+        &Default::default(),
+        |state: Option<WakeOnReveal>, window| {
+            let state = state.unwrap_or_else(|| WakeOnReveal {
+                _subscription: window.observe_window_visibility(|visibility, window, _| {
+                    if visibility.is_visible() {
+                        window.refresh();
+                    }
+                }),
+            });
+            (window.is_visible(), state)
+        },
+    )
+}
+
+/// Keep a stable child view without use_state's parent notification. GPUI can
+/// splice a fixed-size canvas into the retained layout when only it changes.
+/// As with use_state, repeated items need their own enclosing element IDs.
+pub(crate) fn retained_ink<T: Clone + PartialEq + gpui::Render + 'static>(
+    props: T,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> gpui::Entity<T> {
+    window.with_global_id("ink-view".into(), |id, window| {
+        window.with_element_state(id, |old: Option<(T, gpui::Entity<T>)>, _| {
+            let state = old
+                .filter(|(previous, _)| *previous == props)
+                .unwrap_or_else(|| (props.clone(), cx.new(|_| props)));
+            (state.1.clone(), state)
+        })
+    })
+}
+
 const SPIN_FRAMES: usize = crate::spin_math::FRAMES as usize;
 
-/// Ink coverage for every frame of one object at one pixel size. Rendered
-/// once on a background thread and shared by every colour.
-type Alpha = Arc<Vec<Vec<u8>>>;
+/// Coverage is shared across colours. Static spinners need only frame zero.
+#[derive(Default)]
+struct Alpha {
+    frames: Vec<Vec<u8>>,
+    waiting: HashMap<gpui::AnyWindowHandle, HashSet<gpui::EntityId>>,
+}
+
 type SpinKey = (crate::ink::Shape, u32, [u8; 4], usize);
 
 #[derive(Default)]
 struct Spinners {
-    /// `None` while a background render is in flight.
-    alpha: HashMap<(crate::ink::Shape, u32), Option<Alpha>>,
+    alpha: HashMap<(crate::ink::Shape, u32), Alpha>,
     /// Coloured frames, built lazily from `alpha` as each one is shown.
     images: HashMap<SpinKey, Arc<RenderImage>>,
-    /// A repaint is already scheduled for the next frame boundary.
-    tick: bool,
 }
 
 thread_local! {
@@ -294,80 +335,149 @@ thread_local! {
 }
 
 /// A tiny turning ink donut: the hero's pen as a busy indicator.
+#[track_caller]
 pub fn ink_spinner(side: f32, ink: Hsla) -> impl IntoElement {
     ink_object_spinner(crate::ink::Shape::Donut, side, ink)
 }
 
 /// A product object (donut, gear, kernel, form tower) turning in ink.
 ///
-/// Cost: each (object, size) is raymarched once off the main thread; frames
-/// are tinted on demand (a few thousand byte writes) and cached. Instead of
-/// requesting every vsync, the window repaints only when the frame index
-/// changes (~22 Hz), and one timer serves every spinner on screen.
+/// Each (object, size) is raymarched off the main thread and tinted on demand.
+#[track_caller]
 pub fn ink_object_spinner(shape: crate::ink::Shape, side: f32, ink: Hsla) -> impl IntoElement {
-    canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-        let scale = window.scale_factor().clamp(1., 3.);
-        let n = (f32::from(bounds.size.width) * scale).round().clamp(4., 192.) as u32;
-        let color = bgra(ink);
-        let reduce = crate::system::reduce_motion();
-        let ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        let frame = if reduce { 0 } else { crate::spin_math::frame_at(ms) as usize };
-        let (image, schedule) = SPINNERS.with(|s| {
-            let mut s = s.borrow_mut();
-            let alpha = match s.alpha.get(&(shape, n)) {
-                Some(Some(a)) => Some(a.clone()),
-                Some(None) => None,
-                None => {
-                    s.alpha.insert((shape, n), None);
-                    render_alpha(shape, n, window, cx);
-                    None
-                }
-            };
-            let image = alpha.map(|alpha| {
-                if s.images.len() > 1024 {
-                    s.images.clear();
-                }
-                s.images
-                    .entry((shape, n, color, frame))
-                    .or_insert_with(|| tint(&alpha[frame], n, color))
-                    .clone()
-            });
-            let schedule = !reduce && !s.tick;
-            if schedule {
-                s.tick = true;
-            }
-            (image, schedule)
-        });
-        if let Some(image) = image {
-            let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
+    Spinner {
+        shape,
+        side,
+        color: bgra(ink),
+        site: std::panic::Location::caller(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, IntoElement)]
+struct Spinner {
+    shape: crate::ink::Shape,
+    side: f32,
+    color: [u8; 4],
+    site: &'static std::panic::Location<'static>,
+}
+
+impl gpui::RenderOnce for Spinner {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        window.with_id(self.site, |window| retained_ink(self, window, cx))
+    }
+}
+
+impl gpui::Render for Spinner {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let spinner = *self;
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| spinner.paint(bounds, window, cx),
+        )
+        .flex_none()
+        .size(px(self.side))
+    }
+}
+
+impl Spinner {
+    fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App) {
+        let Self { shape, color, .. } = self;
+        if color[3] == 0
+            || bounds.intersect(&window.content_mask().bounds).is_empty()
+            || !window_visible(window)
+        {
+            return;
         }
-        if schedule {
+        let scale = window.scale_factor().clamp(1., 3.);
+        let n = (f32::from(bounds.size.width) * scale)
+            .round()
+            .clamp(4., 192.) as u32;
+        let animate = window.is_window_active() && !crate::system::reduce_motion();
+        let count = if animate { SPIN_FRAMES } else { 1 };
+        SPINNERS.with(|s| {
+            let Spinners { alpha, images } = &mut *s.borrow_mut();
+            let alpha = alpha.entry((shape, n)).or_default();
+            if alpha.frames.len() < count {
+                if alpha.waiting.is_empty() {
+                    render_alpha(shape, n, alpha.frames.len()..count, cx);
+                }
+                alpha
+                    .waiting
+                    .entry(window.window_handle())
+                    .or_default()
+                    .insert(window.current_view());
+                if alpha.frames.is_empty() {
+                    return;
+                }
+            }
+            // Keep the static frame during activation. Completion, not a
+            // polling timer, wakes the view when the other frames arrive.
+            let frame = if animate && alpha.frames.len() == SPIN_FRAMES {
+                next_frame(window, cx)
+            } else {
+                0
+            };
+            if images.len() > 1024 {
+                images.clear();
+            }
+            let image = images
+                .entry((shape, n, color, frame))
+                .or_insert_with(|| tint(&alpha.frames[frame], n, color))
+                .clone();
+            let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
+        });
+    }
+}
+
+/// One timer per window at the existing frame boundaries (~22 Hz). Dropping
+/// the last painted spinner cancels the timer with its element state.
+fn next_frame(window: &mut Window, cx: &mut gpui::App) -> usize {
+    #[derive(Default)]
+    struct Tick {
+        epoch: Option<std::time::Instant>,
+        views: Rc<RefCell<HashSet<gpui::EntityId>>>,
+        timer: Option<gpui::Task<()>>,
+    }
+    window.with_element_state(&Default::default(), |tick: Option<Tick>, window| {
+        let mut tick = tick.unwrap_or_default();
+        let now = cx.background_executor().now();
+        let ms = now
+            .duration_since(*tick.epoch.get_or_insert(now))
+            .as_millis() as u64;
+        if tick.views.borrow().is_empty() {
             let wait = crate::spin_math::wait_ms(ms);
             let handle = window.window_handle();
-            cx.spawn(async move |cx| {
+            let views = tick.views.clone();
+            tick.timer = Some(cx.spawn(async move |cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(wait))
                     .await;
-                SPINNERS.with(|s| s.borrow_mut().tick = false);
-                let _ = handle.update(cx, |_, window, _| window.refresh());
-            })
-            .detach();
+                let _ = handle.update(cx, |_, window, cx| {
+                    let mut views = views.borrow_mut();
+                    if window.is_visible() && window.is_window_active() {
+                        for view in views.drain() {
+                            cx.notify(view);
+                        }
+                    } else {
+                        views.clear();
+                    }
+                });
+            }));
         }
+        tick.views.borrow_mut().insert(window.current_view());
+        (crate::spin_math::frame_at(ms) as usize, tick)
     })
-    .flex_none()
-    .size(px(side))
 }
 
-/// Raymarch all frames of `shape` at `n` px on the background executor,
-/// then repaint so the spinner appears.
-fn render_alpha(shape: crate::ink::Shape, n: u32, window: &mut Window, cx: &mut gpui::App) {
-    let handle = window.window_handle();
+fn render_alpha(
+    shape: crate::ink::Shape,
+    n: u32,
+    range: std::ops::Range<usize>,
+    cx: &mut gpui::App,
+) {
     let task = cx.background_executor().spawn(async move {
         let n = n as usize;
-        (0..SPIN_FRAMES)
+        range
             .map(|i| {
                 let a = i as f32 / SPIN_FRAMES as f32 * std::f32::consts::TAU;
                 crate::ink::draw_shape(shape, shape.spin(a), n, n)
@@ -378,9 +488,22 @@ fn render_alpha(shape: crate::ink::Shape, n: u32, window: &mut Window, cx: &mut 
             .collect::<Vec<Vec<u8>>>()
     });
     cx.spawn(async move |cx| {
-        let frames = Arc::new(task.await);
-        SPINNERS.with(|s| s.borrow_mut().alpha.insert((shape, n), Some(frames)));
-        let _ = handle.update(cx, |_, window, _| window.refresh());
+        let frames = task.await;
+        let waiting = SPINNERS.with(|s| {
+            let mut s = s.borrow_mut();
+            let alpha = s.alpha.entry((shape, n)).or_default();
+            alpha.frames.extend(frames);
+            std::mem::take(&mut alpha.waiting)
+        });
+        for (handle, views) in waiting {
+            let _ = handle.update(cx, |_, window, cx| {
+                if window.is_visible() {
+                    for view in views {
+                        cx.notify(view);
+                    }
+                }
+            });
+        }
     })
     .detach();
 }
@@ -396,6 +519,102 @@ fn tint(alpha: &[u8], n: u32, color: [u8; 4]) -> Arc<RenderImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SpinnerRow(f32);
+
+    impl gpui::Render for SpinnerRow {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().relative().size(px(12.)).overflow_hidden().child(
+                div()
+                    .absolute()
+                    .top(px(self.0))
+                    .flex()
+                    .child(ink_spinner(4., gpui::black()))
+                    .child(ink_spinner(4., gpui::black())),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn spinner_only_ticks_visible_ready_views(cx: &mut gpui::TestAppContext) {
+        use gpui::WindowVisibility::{Hidden, Visible};
+        let _settings = crate::system::settings_fixture(1., false, false);
+        let (row, cx) = cx.add_window_view(|window, _| {
+            window.set_view_retention(true);
+            SpinnerRow(12.)
+        });
+        let frames = || {
+            SPINNERS.with(|s| {
+                s.borrow()
+                    .alpha
+                    .values()
+                    .map(|a| a.frames.len())
+                    .sum::<usize>()
+            })
+        };
+        let advance = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.update(|window, _| window.reset_layout_stats());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(ms));
+            cx.run_until_parked();
+            cx.update(|window, _| window.layout_stats())
+        };
+        assert_eq!(frames(), 0, "fully clipped");
+        cx.simulate_visibility_change(Hidden);
+        row.update(cx, |row, cx| {
+            row.0 = 10.; // Two pixels now inside the content mask.
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(frames(), 0, "hidden window");
+        cx.simulate_visibility_change(Visible);
+        cx.run_until_parked();
+        assert_eq!(frames(), 1, "inactive window shares one static frame");
+        assert_eq!(advance(cx, 1000).frames, 0);
+
+        let reduce = crate::system::settings_fixture(1., true, false);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(frames(), 1, "Reduce Motion");
+        assert_eq!(advance(cx, 1000).frames, 0);
+        drop(reduce);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(frames(), SPIN_FRAMES);
+        assert_eq!(advance(cx, 44).frames, 0);
+        let stats = advance(cx, 1);
+        assert_eq!(stats.frames, 1, "shared frame boundary");
+        assert_eq!(stats.views_built, 2, "two independently retained siblings");
+        assert_eq!(stats.views_reused, 1, "no parent layout rebuild");
+        assert!(SPINNERS.with(|s| s.borrow().images.keys().any(|key| key.3 == 1)));
+
+        cx.simulate_visibility_change(Hidden);
+        assert_eq!(advance(cx, 1000).frames, 0);
+        cx.simulate_visibility_change(Visible);
+        cx.run_until_parked();
+        assert_eq!(advance(cx, 45).frames, 1, "resumed on reveal");
+        row.update(cx, |row, cx| {
+            row.0 = 12.;
+            cx.notify();
+        });
+        assert_eq!(advance(cx, 1000).frames, 0, "scrolled out of sight");
+    }
+
+    #[gpui::test]
+    fn spinner_alpha_survives_closing_the_first_window(cx: &mut gpui::TestAppContext) {
+        let first = cx.add_window(|_, _| SpinnerRow(0.));
+        let _second = cx.add_window(|_, _| SpinnerRow(0.));
+        SPINNERS.with(|s| {
+            let s = s.borrow();
+            assert_eq!(s.alpha.len(), 1);
+            assert_eq!(s.alpha.values().next().unwrap().waiting.len(), 2);
+        });
+        first
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(SPINNERS.with(|s| !s.borrow().images.is_empty()));
+    }
 
     #[test]
     fn rules_have_the_same_steady_pen_in_both_directions() {

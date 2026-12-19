@@ -47,8 +47,8 @@ impl Observation {
 }
 
 impl MobileApp {
-    /// Element state expires with the busy row. The ink spinner already refreshes
-    /// the window, so only Reduce Motion needs a timer, and only at the tail.
+    /// The spinner repaints only its own view. Tick the elapsed label once a
+    /// second at the visible tail, even with Reduce Motion or an inactive window.
     pub(super) fn observe_activity(
         tab: u64,
         session: &SessionState,
@@ -63,7 +63,10 @@ impl MobileApp {
         clock.update(cx, |clock, cx| {
             let elapsed = clock.elapsed(session, now);
             let has_row = session.is_reasoning || !session.transcript.is_empty();
-            clock.schedule(at_bottom && has_row && crate::system::reduce_motion(), cx);
+            clock.schedule(
+                at_bottom && has_row && crate::ink_border::window_visible(window),
+                cx,
+            );
             elapsed
         })
     }
