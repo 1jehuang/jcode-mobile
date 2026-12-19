@@ -1,7 +1,7 @@
 //! iOS feel for the root view: left-edge swipe back from Settings (and the
 //! model sheet), sheet drag-to-dismiss with rubber band, pull to reconnect on
 //! the transcript, long-press context menus on messages and tabs (selection,
-//! fork, and fresh sessions), and the haptics that go
+//! fork, fresh sessions, and closing a tab), and the haptics that go
 //! with them. Physics live in `crate::gestures`; this file wires them to
 //! GPUI events (mouse in the Linux preview, touch drag / long press / pan on
 //! the phone) and renders the animated chrome.
@@ -1233,10 +1233,18 @@ impl MobileApp {
             return div().into_any_element();
         };
         let entry = m.entry;
+        let source_tab = m.tab;
+        let owns_menu = move |app: &Self| {
+            app.active_tab == source_tab && app.feel.menu.as_ref().is_some_and(|menu| {
+                menu.tab == source_tab && menu.entry == entry && !menu.closing
+            })
+        };
         let a = self.feel.menu_anim.clamp(0., 1.);
         let screen = self.feel.g.screen;
         let mw = f(crate::system::fs(268.)).max(268.).min((f(screen.size.width) - 24.).max(1.));
-        let mh = 5. * 44. + 10.;
+        let can_close = self.tab_order.len() > 1;
+        let rows = if can_close { 6. } else { 5. };
+        let mh = (rows * 44_f32 + 10.).min((f(screen.size.height) - 20.).max(1.));
         let sx = f(m.at.x - screen.origin.x);
         let sy = f(m.at.y - screen.origin.y);
         let left = (sx - mw / 2.).clamp(12., (f(screen.size.width) - mw - 12.).max(12.));
@@ -1244,12 +1252,13 @@ impl MobileApp {
         let below = sy + 14. <= bottom;
         let top = if below { sy + 14. } else { sy - 14. - mh }.clamp(8., bottom);
         let can_fork = self.can_fork_message_session();
-        let source_tab = m.tab;
         let row = |id: &'static str, text: &'static str, glyph: &'static str, enabled: bool| {
+            let destructive = id == "msg-close";
             div()
                 .id(id)
                 .debug_selector(move || id.into())
                 .h(px(44.))
+                .flex_none()
                 .px(px(14.))
                 .flex()
                 .items_center()
@@ -1258,10 +1267,10 @@ impl MobileApp {
                 .when(enabled, |d| d.a11y_button(text).cursor_pointer().hover(|d| d.bg(t.surface)))
                 .child(label(
                     text,
-                    if enabled { t.text_strong } else { t.text_muted },
+                    if !enabled { t.text_muted } else if destructive { t.error } else { t.text_strong },
                     14.,
                 ).min_w_0().truncate())
-                .child(label(glyph, t.text_secondary, 14.).flex_none())
+                .child(label(glyph, if destructive { t.error } else { t.text_secondary }, 14.).flex_none())
         };
         div()
             .occlude()
@@ -1283,6 +1292,9 @@ impl MobileApp {
                     .left(px(left))
                     .top(px(top + (1. - a) * if below { -8. } else { 8. }))
                     .w(px(mw))
+                    .id(("msg-actions", source_tab))
+                    .max_h(px(mh))
+                    .overflow_y_scroll()
                     .opacity(a)
                     .p(px(4.))
                     .flex()
@@ -1326,8 +1338,8 @@ impl MobileApp {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 // A queued click must not fork a different session
                                 // if navigation happened after this menu was drawn.
-                                if this.active_tab == source_tab && this.can_fork_message_session()
-                                {
+                                if !owns_menu(this) { return; }
+                                if this.can_fork_message_session() {
                                     this.fork_tab(source_tab, cx);
                                 }
                                 this.close_menu(cx)
@@ -1337,9 +1349,7 @@ impl MobileApp {
                     .child(
                         row("msg-map", "Show map", "⊞", !m.closing).on_click(
                             cx.listener(move |this, _, window, cx| {
-                                if this.active_tab == source_tab && this.feel.menu.as_ref().is_some_and(|menu| {
-                                    menu.tab == source_tab && menu.entry == entry && !menu.closing
-                                }) {
+                                if owns_menu(this) {
                                     this.feel.menu = None;
                                     this.feel.menu_anim = 0.;
                                     window.blur(cx);
@@ -1356,17 +1366,24 @@ impl MobileApp {
                         let enabled = !m.closing && self.shortcut_target(source_tab, shortcut).is_some();
                         row(key, shortcut.label(), glyph, enabled).when(enabled, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
-                                if this.active_tab == source_tab
-                                    && this.feel.menu.as_ref().is_some_and(|menu| {
-                                        menu.tab == source_tab && menu.entry == entry && !menu.closing
-                                    })
-                                {
+                                if owns_menu(this) {
                                     this.close_menu(cx);
                                     this.start_from_tab(source_tab, shortcut, cx);
                                 }
                             }))
                         })
-                    })),
+                    }))
+                    .when(can_close, |list| {
+                        list.child(row("msg-close", "Close tab", "×", !m.closing).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if owns_menu(this) && this.tab_order.len() > 1 {
+                                    this.feel.menu = None;
+                                    this.feel.menu_anim = 0.;
+                                    this.close_tab(source_tab, cx);
+                                }
+                            }),
+                        ))
+                    }),
             )
             .into_any_element()
     }

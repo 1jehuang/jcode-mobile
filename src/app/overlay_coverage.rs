@@ -267,9 +267,7 @@ fn shortcuts_never_substitute_a_different_machine_or_missing_directory(cx: &mut 
     });
 }
 
-#[gpui::test]
-fn raw_message_hold_copy_and_cancel_preserve_transcript_and_draft(cx: &mut TestAppContext) {
-    let (view, cx) = setup(cx);
+fn hold_answer(view: &Entity<MobileApp>, cx: &mut VisualTestContext) -> Point<Pixels> {
     draw(cx);
     let at = view.read_with(cx, |app, _| {
         app.feel
@@ -291,6 +289,55 @@ fn raw_message_hold_copy_and_cancel_preserve_transcript_and_draft(cx: &mut TestA
     view.read_with(cx, |app, _| {
         assert_eq!(app.feel.menu.as_ref().map(|m| m.entry), Some(3))
     });
+    at
+}
+
+#[gpui::test]
+fn transcript_hold_closes_only_its_tab_and_restores_the_neighbor(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    cx.simulate_resize(size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.account = Some(fixture_account());
+        app.new_tab(cx);
+        app.session.transcript.push(entry(3, Role::Assistant, ANSWER));
+    });
+    hold_answer(&view, cx);
+    let bounds = cx.debug_bounds("msg-close").expect("Close tab");
+    assert!(bounds.size.height >= px(44.) && bounds.bottom() <= px(568.));
+    tap(cx, "msg-close");
+    view.read_with(cx, |app, cx| {
+        assert!(app.feel.menu.is_none());
+        assert_eq!(app.tab_order, [0]);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.session.transcript.len(), 4);
+    });
+    open_menu(&view, cx, 3);
+    assert!(cx.debug_bounds("msg-close").is_none());
+}
+
+#[gpui::test]
+fn stale_transcript_close_cannot_remove_either_tab(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |app, cx| {
+        app.account = Some(fixture_account());
+        app.new_tab(cx);
+        app.focus_tab(0, cx);
+    });
+    open_menu(&view, cx, 3);
+    view.update(cx, |app, cx| app.focus_tab(1, cx));
+    tap(cx, "msg-close");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.tab_order, [0, 1]);
+    });
+}
+
+#[gpui::test]
+fn raw_message_hold_copy_and_cancel_preserve_transcript_and_draft(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let at = hold_answer(&view, cx);
     tap(cx, "msg-select");
     tap(cx, "selection-copy");
     cx.update(|_, cx| {
