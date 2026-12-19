@@ -100,6 +100,54 @@ fn pump(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext)
 const TAIL: &str = "after_seq=-1&tail=1&prompt_hint=1";
 
 #[gpui::test]
+fn pinned_number_survives_a_sliding_tail_and_restored_prompt(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let mut messages = rows(0..64);
+    for seq in [0, 7, 16] {
+        messages[seq] = json!({"seq":seq,"role":"user","text":"Why does the test fail?"});
+    }
+    messages[5] = json!({"seq":5,"role":"user","text":"<system-reminder>hidden"});
+    let tab = view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        let mut first = tail(0, 64);
+        first.snapshot =
+            Some(SyncedPages::default().prepend(serde_json::from_value(messages).unwrap(), false));
+        app.apply_local_tail(tab, Ok(first), None);
+        cx.notify();
+        tab
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pinned-prompt-16-3").is_some());
+    for first in [20, 22] {
+        view.update(cx, |app, cx| {
+            let mut current = tail(first, first + 64);
+            current.snapshot.as_mut().unwrap().pages.prior_prompt =
+                Some(mobile_sync::PriorPrompt {
+                    seq: 16,
+                    text: "Why does the test fail?".into(),
+                });
+            app.apply_local_tail(tab, Ok(current), None);
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("pinned-earlier-16").is_some());
+        assert!(cx.debug_bounds("prompt-preview-3").is_some());
+    }
+    view.update(cx, |app, cx| {
+        let mut restored = rows(16..80);
+        restored[0] = json!({"seq":16,"role":"user","text":"Why does the test fail?"});
+        let mut current = tail(16, 80);
+        current.snapshot =
+            Some(SyncedPages::default().prepend(serde_json::from_value(restored).unwrap(), true));
+        app.apply_local_tail(tab, Ok(current), None);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pinned-prompt-16-3").is_some());
+}
+
+#[gpui::test]
 fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppContext) {
     let mut intermediate = page(20, 25);
     intermediate["prior_prompt"] = json!({"seq": 12, "text": "What changed?"});

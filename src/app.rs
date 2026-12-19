@@ -2667,7 +2667,7 @@ impl MobileApp {
         let has_earlier = earlier.is_some();
         let entries = &self.session.transcript;
         let mut todos = self.todos_for(self.active_tab, &self.session, false, t, window, cx);
-        let mut prompt_n = 0;
+        let mut prompt_n = self.prompt_base(self.active_tab);
         let mut rows = transcript_layout::Rows::default();
         if let Some(control) = earlier {
             rows.push(control);
@@ -3443,7 +3443,6 @@ impl MobileApp {
                 jcode_mobile_core::session::user_prompt_text(&e.text)
                     .unwrap_or(&e.text).trim().to_owned(),
                 self.render_prompt_photos(images, t, cx),
-                None,
                 t,
             )
             .into_any_element(),

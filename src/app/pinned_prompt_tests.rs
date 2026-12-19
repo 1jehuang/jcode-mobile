@@ -155,6 +155,9 @@ fn pinned_prompt_fits_narrow_phone_with_todos(cx: &mut TestAppContext) {
     });
     draw_measured(&view, cx);
     let pin = cx.debug_bounds("pinned-prompt-1-1").unwrap();
+    let preview = cx.debug_bounds("prompt-preview-1").unwrap();
+    assert_eq!(preview.left(), pin.left() + px(14.));
+    assert_eq!(preview.right(), pin.right() - px(14.));
     let todos = cx.debug_bounds("pinned-todos").unwrap();
     let composer = cx.debug_bounds("chat-composer").unwrap();
     let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());

@@ -21,6 +21,9 @@ const PREFETCH_PAGES: u8 = 3;
 #[derive(Default)]
 pub(super) struct History {
     pages: SyncedPages,
+    // Keep only identities when the live tail slides past a user turn. Wire
+    // sequences count tools and notices too, so they are never display numbers.
+    prompts: Vec<u64>,
     reading_earlier: bool,
     pub(super) revision: Option<String>,
     waiting: Option<SyncedSnapshot>,
@@ -37,6 +40,25 @@ pub(super) struct History {
 }
 
 impl History {
+    fn install(&mut self, snapshot: SyncedSnapshot, state: &mut SessionState) {
+        self.pages = snapshot.install(state);
+        // Replace the window's entire suffix, including rewritten roles. A
+        // complete snapshot (no cursor) is authoritative from the beginning.
+        let start = self.pages.first_seq().unwrap_or(0);
+        self.prompts.truncate(self.prompts.partition_point(|&id| id < start));
+        if let Some(prior) = &self.pages.prior_prompt {
+            self.prompts.truncate(self.prompts.partition_point(|&id| id < prior.seq));
+            self.prompts.push(prior.seq);
+        }
+        self.prompts.extend(state.transcript.iter()
+            .filter(|entry| crate::transcript_notice::is_prompt(entry))
+            .map(|entry| entry.id));
+    }
+
+    fn prompt_base(&self) -> usize {
+        self.pages.first_seq().map_or(0, |start| self.prompts.partition_point(|&id| id < start))
+    }
+
     fn earlier_label(&self) -> &'static str {
         if self.loading_before.is_some() {
             "Loading earlier messages…"
@@ -266,6 +288,10 @@ impl MobileApp {
             .as_ref()
     }
 
+    pub(in crate::app) fn prompt_base(&self, tab: u64) -> usize {
+        self.synced.chats.get(&tab).map_or(0, |chat| chat.history.prompt_base())
+    }
+
     pub(in crate::app) fn show_prior_prompt(&mut self, tab: u64, seq: u64, cx: &mut Context<Self>) {
         if self.prior_prompt(tab).map(|p| p.seq) != Some(seq) {
             return;
@@ -296,7 +322,7 @@ impl MobileApp {
             h.loading_before = None;
         }
         if let Some(tail) = h.waiting.take() {
-            h.pages = tail.install(&mut self.session);
+            h.install(tail, &mut self.session);
             h.reading_earlier = false;
             h.retry = false;
             self.stream_motion.reset();
@@ -356,11 +382,10 @@ impl MobileApp {
                     let text =
                         jcode_mobile_core::session::user_prompt_text(&p.text).unwrap_or_default();
                     d.child(
-                        crate::app::pinned_prompt::card(
-                            0,
+                        crate::app::pinned_prompt::preview(
+                            h.prompt_base(),
                             crate::app::pinned_prompt::preview_text(text),
-                            None,
-                            Some(1),
+                            1,
                             t,
                         )
                         .min_w_0()
@@ -474,7 +499,7 @@ impl MobileApp {
                         } else if let Some(prior) = this.transcript_scroll.bounds_for_item(0) {
                             this.stream_motion.prepend(prior.size.height);
                         }
-                        h.pages = older.install(&mut this.session);
+                        h.install(older, &mut this.session);
                         h.reading_earlier = !this.follow;
                         // Only continue if the fresh page confirms the same
                         // target. Each request rechecks the account, session,
@@ -554,7 +579,7 @@ impl MobileApp {
                 changed = h.waiting.is_none();
                 h.waiting = Some(snapshot);
             } else {
-                h.pages = snapshot.install(state);
+                h.install(snapshot, state);
                 h.reading_earlier = false;
                 h.waiting = None;
                 h.retry = false;

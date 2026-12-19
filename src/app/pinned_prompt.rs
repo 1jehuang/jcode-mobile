@@ -7,21 +7,39 @@ use jcode_mobile_core::session::user_prompt_text;
 use std::{cell::Cell, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Inline and pinned prompts share the badge, text metrics and card treatment.
-pub(super) fn card(
-    number: usize,
-    text: String,
-    photos: Option<Div>,
-    preview_lines: Option<usize>,
-    t: &Theme,
-) -> Div {
-    let bg = Theme::prompt_background(0);
-    // An earlier page's exact ordinal isn't known until it loads.
-    let number = if number == 0 {
-        "↑".to_owned()
-    } else {
-        number.to_string()
+/// Keep the number in the preview's text run. A separate flex child would
+/// reserve a blank gutter under the number on every continuation line.
+pub(super) fn preview(number: usize, text: String, lines: usize, t: &Theme) -> Div {
+    let prefix = format!("#{number}");
+    let number_style = gpui::HighlightStyle {
+        color: Some(t.text_secondary),
+        font_weight: Some(gpui::FontWeight::SEMIBOLD),
+        ..Default::default()
     };
+    div()
+        .debug_selector(move || format!("prompt-preview-{number}"))
+        .min_w_0()
+        .max_w_full()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .bg(Theme::prompt_background(0))
+        .text_size(fs(13.5))
+        .line_height(fs(21.))
+        .text_color(t.text_strong)
+        .line_clamp(lines)
+        .text_ellipsis()
+        .overflow_hidden()
+        .child(
+            gpui::StyledText::new(format!("{prefix}  {text}"))
+                .with_highlights([(0..prefix.len(), number_style)]),
+        )
+}
+
+/// Full inline prompts may also contain photos.
+pub(super) fn card(number: usize, text: String, photos: Option<Div>, t: &Theme) -> Div {
+    let bg = Theme::prompt_background(0);
+    let number = number.to_string();
     div()
         .flex()
         .items_start()
@@ -51,7 +69,6 @@ pub(super) fn card(
                 .text_size(fs(13.5))
                 .line_height(fs(21.))
                 .text_color(t.text_strong)
-                .when_some(preview_lines, |d, n| d.line_clamp(n).text_ellipsis())
                 .children(photos)
                 .child(text),
         )
@@ -90,9 +107,7 @@ pub(super) fn transcript(
         .px(px(14.))
         .py(px(12.))
         .children(rows.finish());
-    let earlier = prior
-        .filter(|_| prompts.is_empty())
-        .map(|p| p.seq);
+    let earlier = prior.filter(|_| prompts.is_empty()).map(|p| p.seq);
     if prompts.is_empty() && earlier.is_none() {
         return (column, None);
     }
@@ -128,7 +143,7 @@ pub(super) fn transcript(
                 if rows[0].bottom() > viewport.top() {
                     return None;
                 }
-                (prior.seq, 0, &prior.text)
+                (prior.seq, app.prompt_base(tab), &prior.text)
             };
             let text = preview_text(user_prompt_text(text)?.trim());
             let preview = tab != app.active_tab;
@@ -138,7 +153,7 @@ pub(super) fn transcript(
                 2
             };
             let label = if earlier.is_some() {
-                format!("Load earlier prompt: {text}")
+                format!("Load earlier prompt {number}: {text}")
             } else {
                 format!("Show prompt {number}: {text}")
             };
@@ -160,7 +175,7 @@ pub(super) fn transcript(
                 .bg(t.background)
                 .px(px(14.))
                 .py(px(5.))
-                .child(card(number, text, None, Some(lines), &t))
+                .child(self::preview(number, text, lines, &t))
                 // Soften partially scrolled lines without extending the hit target.
                 .child(
                     div()

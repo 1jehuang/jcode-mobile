@@ -29,7 +29,7 @@ impl MobileApp {
                 .when_some(session.error_banner.clone(), |d, error| d.child(banner(&error, t.error, t)))
                 .into_any_element()
         } else {
-            let mut prompt_n = 0;
+            let mut prompt_n = self.prompt_base(id);
             let mut rows = super::transcript_layout::Rows::default();
             #[cfg(test)]
             { rows.uncoalesced = self.disable_transcript_coalescing; }
