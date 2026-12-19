@@ -4133,13 +4133,41 @@
         }
       ],
       "coverage_scope": "partial"
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1,
+        "on_release": 1
+      },
+      "controls": {
+        "debug_selector:macro:format:literal:html-preview-{}": 1,
+        "id:tuple:literal:html-preview": 1
+      },
+      "owner": "src/app/inline_html.rs::impl:RenderOnce for Card::render",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/cold_layout_tests.rs::inline_html_replaces_only_the_successful_header_and_scrolls_with_the_chat"
+          ],
+          "note": "Simulated phone touch verifies a vertical drag on the card releases follow mode and scrolls chat. GPUI verifies successful-only replacement, adjacent tool bounds, scrolling back and failed-call fallback. No native browser opens here."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Check visible thumbnail, tap to open, native dismissal, sandbox isolation, and resource release while scrolling on iOS and Android."
+        }
+      ]
     }
   ],
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 323,
-    "event_site_count": 190,
-    "owner_count": 163
+    "control_site_count": 325,
+    "event_site_count": 192,
+    "owner_count": 164
   }
 }

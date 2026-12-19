@@ -22,8 +22,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **163 owners, 190 static event-call sites, and
-323 control/helper-family sites**. Of those owners, 142 have named regression
+The reviewed snapshot records **164 owners, 192 static event-call sites, and
+325 control/helper-family sites**. Of those owners, 143 have named regression
 evidence and 21 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
