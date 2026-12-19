@@ -1,6 +1,5 @@
-//! The jcode hero donut, ported 1:1 from jcode.sh (public/donut.js): the
-//! website's own `site-visual` torus field, screened through the 45-degree
-//! halftone lattice with the same gamma, radius and motion.
+//! The jcode.sh hero: a rotating pen-and-ink torus by default, with the
+//! historical `site-visual` halftone screen available for comparison.
 
 use std::{
     cell::RefCell,
@@ -109,13 +108,15 @@ fn dots_requested() -> bool {
 const IDLE_STEP: Duration = Duration::from_millis(50);
 const HALF_TURN: usize = 197;
 
-type MaskKey = (crate::ink::Quat, u32, u32, f32);
+// Equal backing dimensions can represent different logical sizes. The pen
+// follows the website canvas at this backing scale, not the mask dimensions.
+type MaskKey = (crate::ink::Quat, u32, u32, f32, f32);
 
 fn ink_mask(key: MaskKey, periodic: bool) -> Arc<[u8]> {
     // Only immutable CPU alpha crosses windows. Keep a single turn's worth
     // of masks, at most 14.8 MiB at the largest (140 pt @2x) hero size.
     static MASKS: Mutex<VecDeque<(MaskKey, Arc<[u8]>)>> = Mutex::new(VecDeque::new());
-    let (orient, w, h, opacity) = key;
+    let (orient, w, h, opacity, scale) = key;
     let cacheable = periodic && w <= 280 && h <= 280;
     if cacheable {
         let mut masks = MASKS.lock().unwrap();
@@ -127,7 +128,7 @@ fn ink_mask(key: MaskKey, periodic: bool) -> Arc<[u8]> {
         }
     }
     // Do not hold the shared lock while rasterizing.
-    let alpha: Arc<[u8]> = crate::ink::draw(orient, w as usize, h as usize)
+    let alpha: Arc<[u8]> = crate::ink::draw(orient, w as usize, h as usize, scale)
         .into_iter()
         .map(|a| (a * opacity * 255.).round() as u8)
         .collect();
@@ -273,7 +274,7 @@ fn paint_ink(
         (rgba.g * 255.) as u8,
         (rgba.r * 255.) as u8,
     ];
-    let key = ((cache.spin.orient, w, h, ink.a), color);
+    let key = ((cache.spin.orient, w, h, ink.a, scale), color);
     if cache.drawn != Some(key) || cache.image.is_none() {
         let alpha = ink_mask(key.0, cache.idle_frame.is_some());
         let mut buf = image::RgbaImage::new(w, h);
@@ -607,12 +608,13 @@ mod tests {
         let start = Instant::now();
         cache.advance(start, true);
         let first = cache.spin.orient;
-        let key = (first, 38, 38, 0.7);
+        let key = (first, 38, 38, 0.7, 1.);
         let mask = ink_mask(key, true);
         assert_eq!(mask, ink_mask(key, false));
         assert!(Arc::ptr_eq(&mask, &ink_mask(key, true)));
-        assert_ne!(mask, ink_mask((first, 38, 38, 0.2), true));
-        assert_eq!(ink_mask((first, 39, 38, 0.7), true).len(), 39 * 38);
+        assert_ne!(mask, ink_mask((first, 38, 38, 0.2, 1.), true));
+        assert_ne!(mask, ink_mask((first, 38, 38, 0.7, 2.), true));
+        assert_eq!(ink_mask((first, 39, 38, 0.7, 1.), true).len(), 39 * 38);
         cache.advance(start + IDLE_STEP - Duration::from_nanos(1), true);
         assert_eq!(cache.spin.orient, first);
         for i in 1..HALF_TURN {

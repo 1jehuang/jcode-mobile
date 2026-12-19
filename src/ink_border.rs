@@ -377,6 +377,12 @@ impl gpui::Render for Spinner {
     }
 }
 
+fn spinner_pixels(side: f32, scale: f32) -> u32 {
+    // On low-DPI displays share one texture just above the largest 22pt
+    // slot. An odd side samples the axis and keeps the 14pt donut open.
+    (side * scale.clamp(1., 3.)).round().clamp(23., 192.) as u32
+}
+
 impl Spinner {
     fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App) {
         let Self { shape, color, .. } = self;
@@ -386,10 +392,7 @@ impl Spinner {
         {
             return;
         }
-        let scale = window.scale_factor().clamp(1., 3.);
-        let n = (f32::from(bounds.size.width) * scale)
-            .round()
-            .clamp(4., 192.) as u32;
+        let n = spinner_pixels(bounds.size.width.into(), window.scale_factor());
         let animate = window.is_window_active() && !crate::system::reduce_motion();
         let count = if animate { SPIN_FRAMES } else { 1 };
         SPINNERS.with(|s| {
@@ -517,6 +520,47 @@ fn tint(alpha: &[u8], n: u32, color: [u8; 4]) -> Arc<RenderImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spinner_frames_leave_clear_margins_and_an_open_resting_donut() {
+        assert_eq!(spinner_pixels(14., 1.), 23);
+        assert_eq!(spinner_pixels(20., 1.), 23);
+        assert_eq!(spinner_pixels(16., 2.), 32);
+        assert_eq!(spinner_pixels(20., 3.), 60);
+        assert_eq!(spinner_pixels(22., 4.), 66);
+        for n in [spinner_pixels(14., 1.), spinner_pixels(14., 2.)] {
+            check_spinner_cycle(n as usize);
+        }
+    }
+
+    fn check_spinner_cycle(n: usize) {
+        use crate::ink::{Shape, draw_shape};
+        for shape in Shape::ALL {
+            for frame in 0..SPIN_FRAMES {
+                let a = frame as f32 / SPIN_FRAMES as f32 * std::f32::consts::TAU;
+                let alpha = draw_shape(shape, shape.spin(a), n, n);
+                let coverage = alpha.iter().sum::<f32>() / alpha.len() as f32;
+                assert!(
+                    (0.04..0.22).contains(&coverage),
+                    "{shape:?} {n}px frame {frame}: {coverage}"
+                );
+                for row in alpha.chunks_exact(n) {
+                    assert_eq!((row[0], row[n - 1]), (0., 0.), "{shape:?} {frame}");
+                }
+                assert!(
+                    alpha[..n]
+                        .iter()
+                        .chain(&alpha[n * (n - 1)..])
+                        .all(|&a| a == 0.)
+                );
+                if shape == Shape::Donut && frame == 0 {
+                    let center = (n / 2) * n + n / 2;
+                    assert_eq!(alpha[center], 0.);
+                    assert!(alpha[center + n / 4] > 0.);
+                }
+            }
+        }
+    }
 
     struct SpinnerRow(f32);
 

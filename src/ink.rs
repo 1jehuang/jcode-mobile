@@ -1,6 +1,5 @@
-//! The jcode.sh ink engine (public/donut.js `startInkDonut`), ported 1:1 from
-//! its two WebGL2 fragment shaders. GPUI has no custom-shader hook, so both
-//! passes run per pixel on the CPU at the same capped backing scale:
+//! The jcode.sh ink engine (public/donut.js `startInkDonut`). GPUI has no
+//! custom-shader hook, so both WebGL2 passes run on the CPU:
 //!
 //! 1. `FS_GBUF` raymarches the torus SDF into a G-buffer of view normal,
 //!    lambert * ambient occlusion, and depth (quantized like the RGBA8 target).
@@ -8,7 +7,8 @@
 //!    hairline passes, two cross-hatch layers with shade-driven width, wash,
 //!    paper tooth and grain, and depth fade.
 //!
-//! Keep constants identical to donut.js; this is the same drawing, not a lookalike.
+//! The pen lives in the website canvas, not the small destination texture.
+//! Filter details below one output pixel rather than raymarching a 720px logo.
 
 /// Matches donut.js: rotation matrix in GLSL `mat3` layout, `m[col][row]`.
 pub type Mat3 = [[f32; 3]; 3];
@@ -97,14 +97,26 @@ pub enum Shape {
 impl Shape {
     pub const ALL: [Shape; 4] = [Shape::Donut, Shape::Gear, Shape::Kernel, Shape::Form];
 
-    /// Pose at turn `a` (radians) for a spinner: each object turns the way
-    /// it reads best. The gear turns on its axle, the tower on its base.
+    /// Canvas width before the website applies its capped backing scale.
+    fn canvas_width(self) -> f32 {
+        match self {
+            Shape::Donut | Shape::Form => 360.,
+            Shape::Gear | Shape::Kernel => 280.,
+        }
+    }
+
+    /// One animation cycle (0..TAU). Start face-on like the website, including
+    /// under Reduce Motion. The torus repeats after half a turn and the square
+    /// stack after a quarter: spend all the cached frames on distinct poses.
     pub fn spin(self, a: f32) -> Quat {
         match self {
-            Shape::Donut => q_norm(q_mul(q_axis_angle(0.36, 0.93, 0., a), q_axis_angle(1., 0., 0., 1.05))),
-            Shape::Gear => q_norm(q_mul(q_axis_angle(1., 0., 0., -0.55), q_axis_angle(0., 0., 1., a))),
-            Shape::Kernel => q_norm(q_mul(q_axis_angle(0.355, 0.917, 0.197, a), q_axis_angle(0.707, 0.707, 0., 0.6))),
-            Shape::Form => q_norm(q_mul(q_axis_angle(1., 0., 0., 0.4), q_axis_angle(0., 1., 0., a))),
+            Shape::Donut => q_norm(q_axis_angle(0.36, 0.93, 0., a * 0.5)),
+            Shape::Gear => q_norm(q_axis_angle(0.14, 0.32, 0.94, a)),
+            Shape::Kernel => q_norm(q_axis_angle(0.18, 0.98, 0., a)),
+            Shape::Form => q_norm(q_mul(
+                q_axis_angle(1., 0., 0., 0.451),
+                q_axis_angle(0., 1., 0., a * 0.25),
+            )),
         }
     }
 }
@@ -125,25 +137,37 @@ fn box_frame(p: V3, b: f32, e: f32) -> f32 {
     edge([p[0], q[1], q[2]]).min(edge([q[0], p[1], q[2]])).min(edge([q[0], q[1], p[2]]))
 }
 
-/// The website gear (halftone-object.js), scaled into the donut's frame.
+/// `ink-object.js` sdGear, already in the donut camera's coordinates.
 fn gear(p: V3) -> f32 {
     use std::f32::consts::TAU;
-    const S: f32 = 0.56;
-    let p = [p[0] / S, p[1] / S, p[2] / S];
-    let (teeth, r_out, r_in, tooth, half_t, round, hub, spokes) =
-        (12., 2.05, 1.25, 0.42, 0.5, 0.14, 0.42, 5.);
     let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
     let a = p[1].atan2(p[0]);
-    let u = (a * teeth / TAU).rem_euclid(1.) - 0.5;
-    let t = ((0.3 - u.abs()) * 6.).clamp(0., 1.);
-    let mut d2 = (r - (r_out + tooth * t)).max(r_in - r);
-    let seg = TAU / spokes;
-    let su = ((a / seg).rem_euclid(1.) - 0.5) * seg;
-    let spoke = ((su.sin() * r).abs() - 0.17).max(r - r_in - 0.05);
-    d2 = d2.min((r - hub).min(spoke));
-    let dz = p[2].abs() - (half_t - round);
-    d2 += round;
-    (d2.max(dz).min(0.) + (d2.max(0.).powi(2) + dz.max(0.).powi(2)).sqrt() - round) * S
+    let u = fract(a * (12. / TAU)) - 0.5;
+    let outer = 1.02 + 0.21 * ((0.3 - u.abs()) * 6.).clamp(0., 1.);
+    let ring = (r - outer).max(0.62 - r);
+    let su = (fract(a * (5. / TAU)) - 0.5) * (TAU / 5.);
+    let spoke = ((su.sin() * r).abs() - 0.085).max(r - 0.65);
+    let d2 = ring.min((r - 0.22).min(spoke)) + 0.04;
+    let dz = p[2].abs() - 0.19;
+    d2.max(dz).min(0.) + (d2.max(0.).powi(2) + dz.max(0.).powi(2)).sqrt() - 0.04
+}
+
+/// `ink-object.js` sdStack. Folding x/z repeats the tiled base and columns.
+fn proof_stack(p: V3) -> f32 {
+    let [x, y, z] = p.map(|v| v / 1.15);
+    let y = y - 0.62;
+    let slab =
+        |h, offset, w, t, r| round_box([x.abs() - offset, y + h, z.abs() - offset], [w, t, w], r);
+    let d = slab(1.2, 0., 0.84, 0.03, 0.02)
+        .min(slab(1.11, 0.42, 0.375, 0.012, 0.013))
+        .min(slab(0.98, 0., 0.68, 0.065, 0.02))
+        .min(slab(0.82, 0., 0.56, 0.04, 0.015))
+        .min(slab(0.505, 0.32, 0.115, 0.225, 0.015))
+        .min(slab(0.505, 0., 0.09, 0.225, 0.015))
+        .min(slab(0.19, 0., 0.50, 0.04, 0.015));
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    let cap = [(x + z) * k, y + 0.05, (z - x) * k];
+    d.min(round_box(cap, [0.15, 0.05, 0.15], 0.012)) * 1.15
 }
 
 fn map_shape(shape: Shape, p: V3) -> f32 {
@@ -154,19 +178,15 @@ fn map_shape(shape: Shape, p: V3) -> f32 {
         }
         Shape::Gear => gear(p),
         Shape::Kernel => {
-            const S: f32 = 0.66;
-            let q = [p[0] / S, p[1] / S, p[2] / S];
+            // Fit kernel-hero.js's longer camera to ours. Keep the spinning
+            // frame's corners, not just the face-on square, inside the pen.
+            const S: f32 = 0.90;
+            let q = p.map(|v| v / S);
             (box_frame(q, 1.05, 0.14) - 0.006).min(round_box(q, [0.45; 3], 0.012)) * S
         }
-        Shape::Form => {
-            let slab = |y: f32, w: f32| round_box([p[0], p[1] - y, p[2]], [w, 0.13, w * 0.8], 0.03);
-            slab(-0.62, 0.95).min(slab(-0.2, 0.72)).min(slab(0.22, 0.5)).min(slab(0.62, 0.28))
-        }
+        Shape::Form => proof_stack(p),
     }
 }
-
-/// Radius enclosing every `Shape` (the form tower's corners reach ~1.45).
-const BOUND: f32 = 1.5;
 
 fn calc_normal(shape: Shape, p: V3) -> V3 {
     let e = 0.0025f32;
@@ -192,14 +212,20 @@ fn gbuffer_shape(shape: Shape, rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> 
     let mut out = vec![[0.5, 0.5, 0., 0.]; w * h];
     let light = normalize([-0.48, 0.72, 0.50]);
     let oro = mul_t(rot, [0., 0., 4.836]);
-    let bound_offset = dot(oro, oro) - BOUND * BOUND;
+    // Enclosing spheres including the rounded corners and march tolerance.
+    let radius = match shape {
+        Shape::Donut => 1.5,
+        Shape::Gear => 1.26,
+        Shape::Kernel => 1.66,
+        Shape::Form => 1.59,
+    };
+    let bound_offset = dot(oro, oro) - radius * radius;
     raster_rows(&mut out, w, |y, row| {
         let v = ((y as f32 + 0.5) / h as f32) * 2. - 1.;
         for (x, px) in row.iter_mut().enumerate() {
             let u = ((x as f32 + 0.5) / w as f32) * 2. - 1.;
             let ord = mul_t(rot, normalize([u, v, -2.466]));
-            // Every object fits inside radius BOUND: rays that miss
-            // it are background, and marching starts at its surface.
+            // Misses are background. Start marching at the sphere surface.
             let b = dot(oro, ord);
             let disc = b * b - bound_offset;
             if disc < 0. {
@@ -344,14 +370,20 @@ struct Tex<'a> {
     data: &'a [[f32; 4]],
     w: usize,
     h: usize,
+    /// Destination pixels per pixel in the original WebGL drawing.
+    scale: f32,
 }
+
+const MIN_NIB: f32 = 0.30;
+const HATCH_FREQ: f32 = 0.13;
 
 impl Tex<'_> {
     /// No ink is possible if every sampled depth is zero. The contour can
     /// reach 4.5 px of tremor + 1.265 px of stroke, the hairlines at most
     /// 5.4 px. Allow another pixel for bilinear filtering in both axes.
     fn ink_spans(&self) -> Vec<std::ops::Range<usize>> {
-        const PAD: usize = 7;
+        let reach = 4.5 * self.scale + 1.265 * self.scale.max(MIN_NIB);
+        let pad = reach.ceil() as usize + 1;
         let mut spans = vec![self.w..0; self.h];
         for (y, row) in self.data.chunks_exact(self.w).take(self.h).enumerate() {
             let hit = |p: &[f32; 4]| p[3] != 0.;
@@ -359,9 +391,9 @@ impl Tex<'_> {
                 continue;
             };
             let last = row.iter().rposition(hit).unwrap();
-            let left = first.saturating_sub(PAD);
-            let right = (last + PAD + 1).min(self.w);
-            for span in &mut spans[y.saturating_sub(PAD)..(y + PAD + 1).min(self.h)] {
+            let left = first.saturating_sub(pad);
+            let right = (last + pad + 1).min(self.w);
+            for span in &mut spans[y.saturating_sub(pad)..(y + pad + 1).min(self.h)] {
                 span.start = span.start.min(left);
                 span.end = span.end.max(right);
             }
@@ -404,8 +436,14 @@ fn hair_edge(tex: &Tex, uv: [f32; 2], tx: f32, ty: f32) -> f32 {
 }
 
 /// Pass 2 (`FS_STYLE`): ink alpha per pixel, rows top-down for upload.
-pub fn style(g: &[[f32; 4]], w: usize, h: usize) -> Vec<f32> {
-    let tex = Tex { data: g, w, h };
+fn style(g: &[[f32; 4]], w: usize, h: usize, reference_px: f32) -> Vec<f32> {
+    let scale = (w.min(h) as f32 / reference_px).min(1.);
+    let tex = Tex {
+        data: g,
+        w,
+        h,
+        scale,
+    };
     let mut out = vec![0f32; w * h];
     if out.is_empty() {
         return out;
@@ -425,10 +463,14 @@ pub fn style(g: &[[f32; 4]], w: usize, h: usize) -> Vec<f32> {
 
 fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
     let (w, h) = (tex.w as f32, tex.h as f32);
-    let (tx, ty) = (1. / w, 1. / h);
-    let sc = [x as f32 + 0.5, y as f32 + 0.5];
+    // Sample geometry in destination UVs, but keep noise, hatch pitch, tremor
+    // and hairline offsets in the website's gl_FragCoord / texel units.
+    let scale = tex.scale;
+    let (tx, ty) = (scale / w, scale / h);
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    let sc = [px / scale, py / scale];
     let s = |k: f32, ox: f32, oy: f32| [sc[0] * k + ox, sc[1] * k + oy];
-    let v_uv = [sc[0] / w, sc[1] / h];
+    let v_uv = [px / w, py / h];
     let t1 = [
         vnoise(s(0.028, 0., 0.)) - 0.5,
         vnoise(s(0.028, 17.3, 9.1)) - 0.5,
@@ -443,7 +485,11 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
     ];
     let pressure = 0.42 + 1.15 * vnoise(s(0.024, 5.7, 31.4));
     let uv = [v_uv[0] + tremor[0] * tx, v_uv[1] + tremor[1] * ty];
-    let st = [tx * (0.48 + 0.50 * pressure), ty * (0.48 + 0.50 * pressure)];
+    // A subpixel depth comparison still needs enough separation to detect
+    // the silhouette. Do not promote smooth changes of normal into creases.
+    let nib = scale.max(MIN_NIB);
+    let step = (0.48 + 0.50 * pressure) * nib;
+    let st = [step / w, step / h];
     let c = tex.sample(uv);
     let (l, r) = (
         tex.sample(add(uv, -st[0], 0.)),
@@ -469,8 +515,21 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
     };
     let depth_fade = 1. - ((depth - 0.22) * 2.28).clamp(0., 0.80);
     let sil = smoothstep(0.035, 0.11, d_edge);
-    let crease = smoothstep(0.08, 0.22, n_edge);
-    let contour = sil.max(crease * 0.90) * (0.32 + 0.68 * depth_fade);
+    let crease = smoothstep(0.08, 0.22, n_edge * scale / nib);
+    let weight = mix(0.6, 1., scale);
+    let contour = sil.max(crease * 0.90) * (0.32 + 0.68 * depth_fade) * weight;
+
+    // At least one hatch cycle per output pixel. Fold that tone into the
+    // wash instead of aliasing the tiny strokes. The two offset hairlines
+    // coincide with the main line here, saving ten texture taps per pixel.
+    if scale < HATCH_FREQ {
+        let wash = if tex.data[y * tex.w + x][3] > 0. {
+            (1. - c[2]).powf(1.55) * 0.52 * (0.32 + 0.68 * depth_fade)
+        } else {
+            0.
+        };
+        return (contour * (0.82 + 0.18 * pressure)).max(wash).min(0.94);
+    }
 
     let tb = [
         (vnoise(s(0.027, 83.1, 19.4)) - 0.5) * 4.8,
@@ -483,7 +542,8 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
     ];
     let huv2 = [v_uv[0] + (tc[0] - 1.6) * tx, v_uv[1] + (tc[1] + 1.4) * ty];
     let hair = hair_edge(tex, huv, tx, ty).max(hair_edge(tex, huv2, tx, ty) * 0.64)
-        * (0.32 + 0.68 * depth_fade);
+        * (0.32 + 0.68 * depth_fade)
+        * weight;
 
     let ink = if depth > 0. {
         let grain = hash21([(sc[0] * 0.75).floor(), (sc[1] * 0.75).floor()]);
@@ -496,18 +556,28 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
         let hpb = [sc[0] + th2[0] + 1.5, sc[1] + th2[1] - 1.1];
         let tooth = 0.70 + 0.60 * vnoise(s(0.09, 3.1, 19.7));
         let tooth_b = 0.65 + 0.65 * vnoise(s(0.08, 43.7, 11.2));
-        let line = |v: f32| (fract(v * 0.13) - 0.5).abs() * 2.;
+        let line = |v: f32| (fract(v * HATCH_FREQ) - 0.5).abs() * 2.;
         let (h1, h2) = (line(hp[0] + hp[1]), line(hp[0] - hp[1]));
         let (h1b, h2b) = (line(hpb[0] + hpb[1]), line(hpb[0] - hpb[1]));
         let w1 = mix(0.06, 0.21, smoothstep(0.24, 0.72, shade));
         let w2 = mix(0.05, 0.18, smoothstep(0.54, 0.90, shade));
-        let stroke = |w: f32, v: f32| 1. - smoothstep(w - 0.05, w + 0.06, v);
+        // Box-filter a thin diagonal line over the pixel footprint. Restore
+        // the site's exact smoothstep as we approach its native resolution.
+        let half = 0.10 / scale;
+        let stroke = |w: f32, v: f32| {
+            let overlap = (w + half - v).clamp(0., 2. * w);
+            let filtered = (overlap / (2. * half)).min(1.);
+            let native = 1. - smoothstep(w - 0.05, w + 0.06, v);
+            mix(filtered, native, smoothstep(0.5, 1., scale))
+        };
         let hatch1 = (stroke(w1, h1) * smoothstep(0.22, 0.44, shade * tooth))
             .max(stroke(w1, h1b) * smoothstep(0.26, 0.48, shade * tooth_b) * 0.55);
         let hatch2 = (stroke(w2, h2) * smoothstep(0.52, 0.76, shade * tooth))
             .max(stroke(w2, h2b) * smoothstep(0.56, 0.80, shade * tooth_b) * 0.55);
-        let base_wash =
-            shade.powf(1.55) * 0.42 * (0.32 + 0.68 * depth_fade) * (0.86 + 0.28 * grain);
+        let base_wash = shade.powf(1.55)
+            * mix(0.52, 0.42, scale)
+            * (0.32 + 0.68 * depth_fade)
+            * (0.86 + 0.28 * grain);
         let hatch =
             (hatch1 * 0.71).max(hatch2 * 0.96) * (0.32 + 0.68 * depth_fade) * (0.82 + 0.30 * grain);
         base_wash
@@ -516,21 +586,21 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
     } else {
         let nb = l[3].max(r[3]).max(u[3].max(d[3]));
         let nb_fade = 1. - ((nb - 0.22) * 2.28).clamp(0., 0.80);
-        (sil * (0.32 + 0.68 * nb_fade) * 0.90).max(hair)
+        (sil * (0.32 + 0.68 * nb_fade) * 0.90 * weight).max(hair)
     };
     ink.clamp(0., 0.94)
 }
 
-/// Both passes: ink coverage, rows top-down.
-pub fn draw(orient: Quat, w: usize, h: usize) -> Vec<f32> {
+/// The live hero uses a 360 CSS px canvas at up to 2x backing scale.
+pub fn draw(orient: Quat, w: usize, h: usize, backing_scale: f32) -> Vec<f32> {
     let g = gbuffer(&q_to_mat3(orient), w, h);
-    style(&g, w, h)
+    style(&g, w, h, Shape::Donut.canvas_width() * backing_scale)
 }
 
-/// `draw` for any product object.
+/// Busy marks use the respective 2x product canvas as the pen reference.
 pub fn draw_shape(shape: Shape, orient: Quat, w: usize, h: usize) -> Vec<f32> {
     let g = gbuffer_shape(shape, &q_to_mat3(orient), w, h);
-    style(&g, w, h)
+    style(&g, w, h, shape.canvas_width() * 2.)
 }
 
 /// Calm, single-stroke pen for UI chrome. The noise follows the mark, not
@@ -703,22 +773,46 @@ mod tests {
         for (x, y) in [(0, 0), (w - 1, h - 1), (19, 23), (34, 23)] {
             g[x + y * w] = [0.3, 0.7, 0.1, 0.8];
         }
-        let tex = Tex { data: &g, w, h };
-        let alpha = style(&g, w, h);
-        for (i, pixel) in alpha.iter().enumerate() {
-            let (x, y) = (i % w, h - 1 - i / w);
-            assert_eq!(
-                pixel.to_bits(),
-                style_pixel(&tex, x, y).to_bits(),
-                "{x},{y}"
-            );
+        for reference in [h as f32, 120., 720.] {
+            let tex = Tex {
+                data: &g,
+                w,
+                h,
+                scale: h as f32 / reference,
+            };
+            let alpha = style(&g, w, h, reference);
+            for (i, pixel) in alpha.iter().enumerate() {
+                let (x, y) = (i % w, h - 1 - i / w);
+                assert_eq!(
+                    pixel.to_bits(),
+                    style_pixel(&tex, x, y).to_bits(),
+                    "{x},{y} at {reference}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mobile_heroes_keep_the_website_ink_weight() {
+        // Mean alpha of the face-on jcode.sh WebGL canvas: 0.0746 at
+        // 360px and 0.0591 at 720px. Allow for filtering and quantization.
+        for (scale, expected) in [(1, 0.0746), (2, 0.0591)] {
+            for side in [88, 120, 140] {
+                let n = side * scale;
+                let alpha = draw(Spin::default().orient, n, n, scale as f32);
+                let mean = alpha.iter().sum::<f32>() / alpha.len() as f32;
+                assert!((mean - expected).abs() < 0.012, "{side}pt @{scale}x: {mean}");
+                let mid = &alpha[n * (n / 2)..][..n];
+                assert_eq!(mid[n / 2], 0., "clear hole");
+                assert!(mid[n / 10..n / 5].iter().any(|&a| a > 0.4), "outer rim");
+            }
         }
     }
 
     #[test]
     fn draws_contour_hatch_and_clear_paper() {
         let orient = q_norm(q_mul(q_axis_angle(1., 0., 0., 0.9), [1., 0., 0., 0.]));
-        let a = draw(orient, 96, 96);
+        let a = draw(orient, 96, 96, 1.);
         assert!(a.iter().all(|v| v.is_finite() && (0. ..=0.94).contains(v)));
         // Corners are paper; the drawing has solid strokes and light areas.
         assert_eq!(a[0], 0.);
@@ -751,7 +845,7 @@ mod preview {
     fn ink_png() {
         let orient = super::q_norm(super::q_axis_angle(0.8, 0.6, 0., 0.9));
         let n = 400;
-        let a = super::draw(orient, n, n);
+        let a = super::draw(orient, n, n, 2.);
         let img = image::GrayImage::from_fn(n as u32, n as u32, |x, y| {
             image::Luma([(255. * (1. - a[x as usize + y as usize * n] * (1. - 0.067))) as u8])
         });

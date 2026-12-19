@@ -100,7 +100,7 @@ impl MobileApp {
             .child(crate::ink_border::ink_object_spinner(
                 activity_shape(activity),
                 20.,
-                t.text_muted,
+                t.text_strong,
             ))
             .child(
                 div()
