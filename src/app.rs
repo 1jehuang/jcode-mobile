@@ -21,6 +21,7 @@ mod a11y;
 #[cfg(any(test, all(target_os = "android", debug_assertions)))]
 mod android_debug_probe;
 mod attachments;
+mod inline_html;
 mod deep_link_glue;
 #[path = "push_glue.rs"]
 mod push_glue;
@@ -307,6 +308,7 @@ pub struct MobileApp {
 
 impl MobileApp {
     pub fn new(safe: SafeArea, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        inline_html::install();
         // The opt-in Android share probe must be offline before reading any
         // persisted account, not merely replace the rendered transcript.
         let offline = cfg!(test)

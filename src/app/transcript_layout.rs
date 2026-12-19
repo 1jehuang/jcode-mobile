@@ -200,9 +200,46 @@ fn collapsed_height(count: usize) -> Pixels {
 }
 
 impl super::MobileApp {
-    /// All commands have the same one-line geometry. Reserve the full height
-    /// of long runs, but only lay out the rows inside the scroll clip.
+    /// A successful preview uses measured geometry. All other commands
+    /// retain the one-line height and long-run virtualization.
     pub(super) fn tool_rows(
+        &self,
+        calls: &[jcode_mobile_core::ToolCall],
+        theme: &crate::theme::Theme,
+    ) -> Vec<AnyElement> {
+        use gpui::prelude::*;
+        // Interactive previews are measured cards, not one-line commands.
+        // Keep ordinary runs virtualized on either side of a preview.
+        if super::inline_html::available()
+            && calls
+                .iter()
+                .any(|call| call.name == jcode_mobile_core::inline_html::NAME)
+        {
+            let mut elements = Vec::new();
+            let mut start = 0;
+            for (index, call) in calls.iter().enumerate() {
+                let Some(doc) = call.inline_document() else {
+                    continue;
+                };
+                elements.extend(self.tool_headers(&calls[start..index], theme));
+                elements.push(
+                    super::inline_html::Card {
+                        tab: self.active_tab,
+                        call: call.id.clone(),
+                        doc,
+                        theme: *theme,
+                    }
+                    .into_any_element(),
+                );
+                start = index + 1;
+            }
+            elements.extend(self.tool_headers(&calls[start..], theme));
+            return elements;
+        }
+        self.tool_headers(calls, theme)
+    }
+
+    fn tool_headers(
         &self,
         calls: &[jcode_mobile_core::ToolCall],
         theme: &crate::theme::Theme,
@@ -436,7 +473,16 @@ pub(super) fn key_visible(
         // Header text, glyphs and inputs cannot change the single-line height.
         // Visible rows still use the current call, never a cached element.
         entry.tool_calls.len().hash(&mut hash);
-        if text.is_empty() && reasoning.is_empty() {
+        let mut has_preview = false;
+        for tool in &entry.tool_calls {
+            if tool.name == jcode_mobile_core::inline_html::NAME {
+                // Status alone cannot distinguish a rejected or truncated input.
+                let ready = super::inline_html::available() && tool.inline_document().is_some();
+                ready.hash(&mut hash);
+                has_preview |= ready;
+            }
+        }
+        if !has_preview && text.is_empty() && reasoning.is_empty() {
             collapsed = entry.tool_calls.len();
         }
     }

@@ -111,6 +111,74 @@ fn benchmark_grouped_tools_and_history_prepend(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn inline_html_replaces_only_the_successful_header_and_scrolls_with_the_chat(
+    cx: &mut TestAppContext,
+) {
+    use jcode_mobile_core::inline_html::{NAME, RECEIPT};
+    let (view, cx) = mount(cx);
+    let mut card = tool_group(3);
+    card.id = 1000;
+    let call = &mut card.tool_calls[1];
+    call.name = NAME.into();
+    call.input =
+        serde_json::json!({"title":"XPS","html":"<button>Map</button>".repeat(1400)}).to_string();
+    call.output = RECEIPT.into();
+    call.status = ToolStatus::Running;
+    super::super::inline_html::TEST_READER.set(true);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.follow = true;
+        app.session.transcript = (0..35)
+            .map(|i| {
+                let mut row = long_entry(i);
+                row.reasoning.clear();
+                row.text = format!("Earlier row {i}: {}", "memory map ".repeat(10));
+                row
+            })
+            .chain(std::iter::once(card))
+            .collect();
+        cx.notify();
+    });
+    draw(cx);
+    let id = "html-preview-group-1";
+    assert!(cx.debug_bounds(id).is_none());
+    assert!(cx.debug_bounds("tool-group-1").is_some());
+    let update = |cx: &mut VisualTestContext, status| {
+        view.update(cx, |app, cx| {
+            app.session.transcript.last_mut().unwrap().tool_calls[1].status = status;
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+    };
+    update(cx, ToolStatus::Succeeded);
+    let bounds = cx.debug_bounds(id).expect("visible completed preview");
+    assert!(bounds.size.width > px(250.) && bounds.size.height > px(220.));
+    assert!(cx.debug_bounds("tool-group-0").unwrap().bottom() <= bounds.top());
+    assert!(cx.debug_bounds("tool-group-2").unwrap().top() >= bounds.bottom());
+    assert!(cx.debug_bounds("tool-group-1").is_none());
+    view.update(cx, |app, cx| {
+        app.follow = false;
+        app.transcript_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    });
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds(id).is_none());
+    view.update(cx, |app, cx| {
+        app.follow = true;
+        cx.notify();
+    });
+    draw(cx);
+    draw(cx);
+    assert_eq!(cx.debug_bounds(id), Some(bounds));
+    update(cx, ToolStatus::Failed("not ready".into()));
+    assert!(cx.debug_bounds(id).is_none());
+    assert!(cx.debug_bounds("tool-group-1").is_some());
+    super::super::inline_html::TEST_READER.set(false);
+}
+
+#[gpui::test]
 fn grouped_tools_match_full_layout_and_tap_targets(cx: &mut TestAppContext) {
     use super::super::navigation_coverage::tap;
     const COUNT: usize = 128;
