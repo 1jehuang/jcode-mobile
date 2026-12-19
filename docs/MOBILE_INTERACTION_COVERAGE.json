@@ -1225,8 +1225,10 @@
         "debug_selector:literal:composer-connection-status": 1,
         "debug_selector:literal:voice-status": 1,
         "id:literal:chat-composer": 1,
+        "id:literal:chat-metadata": 1,
         "id:literal:composer-input": 1,
         "outline_button:literal:local-delivery-checked": 1,
+        "outline_button:literal:review-computer-message": 1,
         "round_button:literal:attach-photo": 1,
         "round_button:literal:cancel-dictation": 1,
         "round_button:literal:send": 1,
@@ -1282,11 +1284,34 @@
             "src/app/synced_chat_tests.rs::local_composer_hides_cloud_controls_and_stop_button",
             "src/app/synced_chat_more_tests.rs::submission_completion_preserves_new_typing_and_parked_drafts"
           ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/niri_layout_gap_tests.rs::slow_gap_preserves_editor_and_merges_inventory_without_replaying"
+          ],
+          "note": "Draft-only computer editors retain input and photos without a Cloud route while the laptop confirms creation."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/voice_live_tests.rs::release_before_mic_start_keeps_original_photos_and_later_edits_separate",
+            "src/app/voice_live_tests.rs::removing_then_reattaching_a_photo_revokes_the_original_pull",
+            "src/app/voice_live_tests.rs::failed_speech_does_not_lend_photos_to_a_following_pull"
+          ],
+          "note": "Auto-send uses photos from the start of the gesture. Later edits stay separate. Removing an attachment revokes the original send. Microphone and transcription events are synthetic."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/synced_chat_photo_tests.rs::failed_voice_submission_restores_only_on_explicit_review"
+          ],
+          "note": "A failed computer voice send can be restored only on explicit review and cannot overwrite a typed draft."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 5
+        "on_click": 6
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_composer_for",
@@ -1316,10 +1341,12 @@
     },
     {
       "controls": {
+        "debug_selector:literal:new-session": 1,
         "debug_selector:literal:session-tab-viewport": 1,
         "debug_selector:literal:tab-focus": 1,
         "debug_selector:macro:format:literal:tab-mark-{id}": 1,
         "debug_selector:macro:format:literal:tab-{id}": 1,
+        "id:literal:new-session": 1,
         "id:literal:session-tabs": 1,
         "id:tuple:literal:tab": 1
       },
@@ -1343,7 +1370,7 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Tabs use the header without menu or add controls. A swipe past the edge is inert without an account, creates a tab when signed in, and parks/restores the draft. Held scrubs use the same positions.",
+          "note": "The fitted tab strip shares the header with New session. A swipe past the edge is inert without an account, creates a tab when signed in, and parks/restores the draft. Held scrubs use the same positions.",
           "tests": [
             "src/app/navigation_coverage.rs::drawer_new_switch_close_refresh_and_account_hit_test",
             "src/app/interaction_fuzz.rs::raw_held_tab_scrubs_sessions_without_menu_or_release_click",
@@ -1365,11 +1392,18 @@
             "src/app/tab_motion.rs::tests::busy_tabs_stay_compact_and_focus_snaps_with_reduced_motion",
             "src/app/tab_motion.rs::tests::raw_touch_reversal_returns_to_the_same_pixel_on_panel_and_header"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/navigation_coverage.rs::header_plus_opens_one_new_tab_and_preserves_the_previous_draft"
+          ],
+          "note": "Tap the 44-point plus with and without an account. Each accepted tap creates one new tab without losing the previous draft."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 1,
+        "on_click": 2,
         "on_mouse_up": 1
       },
       "handler": false,
@@ -2890,14 +2924,14 @@
     {
       "controls": {
         "debug_selector:dynamic:selector": 1,
-        "debug_selector:macro:format:literal:drawer-tab-close-{id}": 1,
-        "id:dynamic:selector": 1,
-        "id:tuple:literal:drawer-tab-close": 1
+        "debug_selector:literal:drawer-branch": 1,
+        "debug_selector:literal:drawer-close-cue": 1,
+        "id:dynamic:selector": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Taps switch and close standalone tabs and open a filtered cloud result. An open cloud session has one row with a nested close button. Closing the tab leaves the session listed and the drawer open without activating the row.",
+          "note": "Tap to switch tabs and open a filtered Cloud result. Swipe the open Cloud row to close just its tab. Its session stays listed and the drawer stays open.",
           "tests": [
             "src/app/navigation_coverage.rs::drawer_new_switch_close_refresh_and_account_hit_test",
             "src/app/navigation_coverage.rs::drawer_live_first_and_search_hit_test",
@@ -2914,7 +2948,7 @@
         },
         {
           "kind": "gap",
-          "note": "These taps do not verify visual transitions of the working spinner, truncation of long metadata and todo indicators, or screen-reader activation of the nested close button.",
+          "note": "Fixture coverage does not verify device momentum, screen-reader navigation, or ellipsis placement across every type size.",
           "tests": []
         },
         {
@@ -2923,11 +2957,30 @@
           "tests": [
             "src/app/drawer_sessions.rs::tests::drawer_omits_empty_sessions_without_losing_real_drafts_or_older_rows"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/navigation_coverage.rs::drawer_tab_swipe_only_closes_the_original_tab_on_lift",
+            "src/app/navigation_coverage.rs::docked_tab_swipe_keeps_drafts_and_cannot_close_the_last_tab",
+            "src/app/navigation_coverage.rs::drawer_vertical_scroll_and_history_drag_never_close_a_tab"
+          ],
+          "note": "Phone and docked raw swipes follow the finger. Reversal, cancellation, reordering, vertical scrolling, saved history and the last tab cannot close a different tab."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/drawer_sessions.rs::tests::drawer_branches_follow_their_checkout_not_the_active_tab",
+            "src/app/drawer_sessions.rs::tests::drawer_branch_fits_second_line_on_small_phones",
+            "src/app/drawer_sessions.rs::tests::pending_computer_tab_never_borrows_cloud_metadata"
+          ],
+          "note": "Search live branch names and measure the second metadata line at 320 points. Reject stale checkouts. An unconfirmed computer tab shows its host without guessing a runtime or Git ref."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 2
+        "on_click": 1,
+        "on_scroll_wheel": 1
       },
       "handler": false,
       "owner": "src/app/drawer_sessions.rs::impl:MobileApp::render_drawer_row",
@@ -3754,6 +3807,7 @@
         "debug_selector:literal:session-map": 1,
         "debug_selector:macro:format:literal:map-add-{row}": 1,
         "debug_selector:macro:format:literal:map-card-{id}": 1,
+        "debug_selector:macro:format:literal:map-ring-{id}": 1,
         "debug_selector:macro:format:literal:map-window-{id}": 1,
         "debug_selector:macro:format:literal:map-workspace-{row}": 1,
         "id:literal:session-map": 1,
@@ -3823,6 +3877,15 @@
             "src/app/session_map_tests.rs::a_held_gap_pans_pinches_and_continues_to_pan_without_inserting"
           ],
           "note": "Pinch translation tracks the moving midpoint in both axes before the first release. Lifting either contact hands off to the remaining finger and retains scale, draft and toolbar position."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_map_tests.rs::spreading_on_a_parked_card_previews_then_opens_that_card",
+            "src/app/session_map_tests.rs::panning_a_session_to_center_moves_the_ring_not_the_editor",
+            "src/app/session_map_tests.rs::pointer_ring_follows_card_without_moving_it_and_done_keeps_focus"
+          ],
+          "note": "Pan, point or spread over a parked card. The preview ring moves without changing the active draft. Reaching chat scale and releasing opens that card. Cancellation and Done leave the original chat active."
         }
       ],
       "coverage_scope": "partial",
@@ -3928,7 +3991,10 @@
       "renderer": true,
       "handler": false,
       "events": {},
-      "controls": {"debug_selector:literal:jump-face": 1},
+      "controls": {
+        "debug_selector:literal:jump-face": 1,
+        "pill:dynamic:expression": 1
+      },
       "coverage_scope": "partial",
       "coverage": [
         {
@@ -3948,6 +4014,13 @@
             "src/app/jump_status_tests.rs::working_pill_has_a_compact_face_and_full_tap_area",
             "src/app/panel_preview.rs::tests::saved_scroll_and_multiline_draft_preview_match_destination_geometry"
           ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/session_scene/glass.rs::glass_samples_one_field_across_glyphs_and_overlapping_surfaces"
+          ],
+          "note": "The capsule and editor share a single sampling field at contact, including fractional offsets."
         }
       ]
     },
@@ -4477,6 +4550,14 @@
             "src/app/niri_layout_gap_tests.rs::unsupported_gaps_do_not_cross_workspaces_or_fall_back_to_cloud"
           ],
           "note": "GPUI map taps insert at a selected strip, stack or column gap. Drags and pinches do not insert. Loopback laptop placement never fakes focus or silently creates a Cloud tab."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/niri_layout_gap_tests.rs::slow_gap_preserves_editor_and_merges_inventory_without_replaying",
+            "src/app/niri_layout_gap_tests.rs::failed_or_stale_gap_never_attaches_or_retargets_a_draft"
+          ],
+          "note": "Tap a laptop gap and edit before the loopback receipt. Preserve the same draft and attachments while polling, merging inventory, closing or rejecting a stale result. No automatic message is sent."
         }
       ]
     },
@@ -4520,13 +4601,55 @@
           "note": "Checks native single-line paint order, rounded contour steps, clipping and compact queued height without asserting exact platform-specific raster pixels."
         }
       ]
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:computer-voice-pending": 1,
+        "debug_selector:macro:format:literal:voice-photos-{id}": 1,
+        "debug_selector:macro:format:literal:voice-queued-{id}": 1
+      },
+      "owner": "src/app/voice.rs::impl:MobileApp::pending_voice_prompts",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/voice_live_tests.rs::pending_voice_photo_parks_with_its_own_tab_and_ignores_late_completion",
+            "src/app/synced_chat_photo_tests.rs::refused_voice_photo_stays_with_draft_instead_of_sending_text",
+            "src/app/synced_chat_photo_http_tests.rs::voice_pull_sends_only_original_photo_to_ready_computer",
+            "src/app/synced_chat_photo_http_tests.rs::voice_pull_without_photo_uses_same_ready_computer_route"
+          ],
+          "note": "Only the owning pending message previews reserved photos. Changing tabs, a refused send and a late completion cannot duplicate or silently drop them."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/session_scene/glass.rs::impl:Glass::pin_face",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_glass_meets_the_paper_not_the_hit_target",
+            "src/session_scene/glass.rs::glass_samples_one_field_across_glyphs_and_overlapping_surfaces"
+          ],
+          "note": "Measure the pinned paper independently of its tap area. Synthetic glyphs and overlapping surfaces share one fade. Device GPU performance is not measured."
+        }
+      ]
     }
   ],
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
     "control_site_count": 342,
-    "event_site_count": 191,
+    "event_site_count": 188,
     "owner_count": 179
   }
 }
