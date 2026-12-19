@@ -230,9 +230,12 @@ fn synced_tool_result_image_renders_on_grouped_card_and_survives_identical_poll(
         cx.simulate_resize(size(px(390.), px(844.)));
         draw(cx);
         assert!(cx.debug_bounds("tool-image-card").is_some());
+        cx.run_until_parked();
+        draw(cx);
         let bounds = cx.debug_bounds(selector).expect("grouped result must render inline media");
         let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
-        assert!(bounds.size.height >= px(240.));
+        assert!(bounds.size.width >= viewport.size.width - px(44.));
+        assert!((bounds.size.height - bounds.size.width / 2. - px(4.)).abs() <= px(1.), "{bounds:?}");
         assert!(bounds.left() >= viewport.left() && bounds.right() <= viewport.right());
         assert!(cx.debug_bounds("synced-output-8").is_none());
     }

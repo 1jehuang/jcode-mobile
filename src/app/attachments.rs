@@ -4,8 +4,8 @@
 //! and never follow the user into another conversation. A picker that returns
 //! after a tab switch still delivers into the tab that opened it.
 //!
-//! Thumbnails are decoded off the main thread into small bitmaps. Rows keep a
-//! fixed size while one is loading, so decoding never moves the transcript.
+//! Thumbnails decode off the main thread. Draft and prompt grids reserve
+//! fixed tiles. Assistant images use the available transcript column.
 use crate::ink_border::InkBorder;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -58,7 +58,6 @@ pub(super) struct State {
     /// One owner for the full native batch, including delayed terminal events.
     target: Option<Pick>,
     thumbs: Thumbs,
-    viewer: Option<Viewer>,
 }
 
 #[derive(Clone, Copy)]
@@ -67,13 +66,6 @@ struct Pick {
     tab: u64,
     source: Source,
     local: bool,
-}
-
-struct Viewer {
-    token: Rc<()>,
-    tab: u64,
-    image: Thumb,
-    zoom: f32,
 }
 
 /// Decoded thumbnails retain loading and failure separately, so broken media
@@ -112,7 +104,6 @@ pub(super) fn caption(items: &[SessionImage]) -> String {
 impl MobileApp {
     pub(super) fn media_owns_tab(&self, tab: u64) -> bool {
         self.attach.target.is_some_and(|pick| pick.tab == tab)
-            || self.attach.viewer.as_ref().is_some_and(|view| view.tab == tab)
     }
 
     /// A picker for a parked tab must not block sends in the foreground tab.
@@ -317,7 +308,6 @@ impl MobileApp {
     /// Nothing is drawn over the chat, so the native viewfinder may show.
     pub(super) fn camera_unobstructed(&self) -> bool {
         self.screen == super::Screen::Chat
-            && self.attach.viewer.is_none()
             && !self.drawer_open
             && self.drawer_t <= 0.
             && self.drawer_pull.is_none()
@@ -561,196 +551,22 @@ impl MobileApp {
     fn transcript_photo(
         &self,
         image: &SessionImage,
-        side: f32,
+        tile: Option<f32>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if image.is_video() {
-            // Video chips are not image-viewer controls.
-            return self.photo(image, side, t, cx);
-        }
-        let tab = self.active_tab;
-        let bytes = image.bytes.clone();
-        let open = div()
-            .id(("open-photo", image.id))
-            .debug_selector({
-                let id = image.id;
-                move || format!("open-photo-{id}")
-            })
-            .size(px(side))
-            .max_w_full()
-            .overflow_hidden()
-            .cursor_pointer()
-            .a11y_button("Open image")
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                if this.active_tab != tab {
-                    return;
-                }
-                window.blur(cx);
-                window.dismiss_virtual_keyboard();
-                let token = Rc::new(());
-                this.attach.viewer = Some(Viewer {
-                    token: token.clone(),
-                    tab: this.active_tab,
-                    image: Thumb::Loading,
-                    zoom: 1.0,
-                });
-                let bytes = bytes.clone();
-                let task = cx.background_spawn(async move { thumbnail(&bytes, 2048) });
-                cx.spawn(async move |this, cx| {
-                    let decoded = task.await;
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(view) = this
-                            .attach
-                            .viewer
-                            .as_mut()
-                            .filter(|v| Rc::ptr_eq(&v.token, &token))
-                        {
-                            view.image = decoded
-                                .map(|i| Thumb::Ready(Arc::new(i)))
-                                .unwrap_or(Thumb::Unavailable);
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-                cx.notify();
-            }));
-        let Thumb::Ready(bitmap) = self.thumb(image, cx) else {
-            return open
-                .child(self.photo(image, side, t, cx))
-                .into_any_element();
-        };
-        let reuse = (side != DRAFT_PHOTO).then(|| {
-            let image = image.clone();
-            let id = image.id;
-            inline_photo::control(
-                if side == PROMPT_PHOTO {
-                    "Add"
-                } else {
-                    "Add to draft"
-                },
-                t,
-            )
-            .id(("reuse-photo", id))
-            .debug_selector(move || format!("reuse-photo-{id}"))
-            .a11y_button("Add image to draft")
-            .right_0()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                if this.active_tab == tab {
-                    haptics::play(Haptic::Light);
-                    this.paste_photo(image.clone(), cx);
-                }
-            }))
-        });
-        inline_photo::InlinePhoto {
-            tab,
-            image: image.clone(),
-            bitmap,
-            side,
-            open,
-            reuse,
-        }
-        .into_any_element()
-    }
-
-    pub(super) fn close_image(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = self.attach.viewer.take() else {
-            return false;
-        };
-        if let Thumb::Ready(img) = view.image {
-            cx.drop_image(img, None);
-        }
-        cx.notify();
-        true
-    }
-
-    pub(super) fn image_viewer(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let view = self.attach.viewer.as_ref()?;
-        if view.tab != self.active_tab || !matches!(self.screen, super::Screen::Chat) {
-            self.close_image(cx);
-            return None;
-        }
-        let zoom = view.zoom;
-        let mut panel = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .p(px(8.))
-            .gap(px(8.))
-            .bg(t.background);
-        match &view.image {
-            Thumb::Ready(data) => {
-                let img = gpui::img(gpui::ImageSource::Render(data.clone()))
-                    .object_fit(gpui::ObjectFit::Contain);
-                panel = panel
-                    .child(
-                        div()
-                            .id("viewer-scroll")
-                            .debug_selector(|| "viewer-viewport".into())
-                            .min_h_0()
-                            .flex_1()
-                            .w_full()
-                            .overflow_scroll()
-                            .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, _, cx| {
-                                cx.stop_propagation();
-                                if event.phase == gpui::TouchPhase::Moved && event.delta.is_finite()
-                                {
-                                    if let Some(view) = &mut this.attach.viewer {
-                                        view.zoom =
-                                            (view.zoom * (1.0 + event.delta)).clamp(1.0, 6.0);
-                                        cx.notify();
-                                    }
-                                }
-                            }))
-                            .child(
-                                img.debug_selector(|| "viewer-bitmap".into())
-                                    .w(gpui::relative(zoom))
-                                    .h(gpui::relative(zoom))
-                                    .flex_none(),
-                            ),
-                    )
-                    .child(
-                        outline_button(
-                            "viewer-zoom",
-                            if zoom > 1.0 {
-                                "Fit to screen"
-                            } else {
-                                "View detail"
-                            },
-                            true,
-                            t,
-                        )
-                        .a11y_text_button()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(view) = &mut this.attach.viewer {
-                                view.zoom = if view.zoom > 1.0 { 1.0 } else { 2.0 };
-                                cx.notify();
-                            }
-                        })),
-                    );
+        if !image.is_video()
+            && let Thumb::Ready(bitmap) = self.thumb(image, cx)
+        {
+            return inline_photo::InlinePhoto {
+                tab: self.active_tab,
+                image: image.clone(),
+                bitmap,
+                tile,
             }
-            state => {
-                panel = panel.child(div().flex_1().child(if matches!(state, Thumb::Loading) {
-                    "Loading image…"
-                } else {
-                    "Image unavailable"
-                }))
-            }
+            .into_any_element();
         }
-        Some(
-            panel
-                .child(
-                    outline_button("viewer-close", "Close image", true, t)
-                        .a11y_text_button()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_image(cx);
-                        })),
-                )
-                .into_any_element(),
-        )
+        self.photo(image, tile.unwrap_or(PROMPT_PHOTO), t, cx)
     }
 
     /// The photos of a sent prompt, shown above its text.
@@ -767,7 +583,7 @@ impl MobileApp {
             div().flex().flex_wrap().gap(px(PHOTO_GAP)).pt(px(PHOTO_GAP)).children(
                 images
                     .iter()
-                    .map(|image| self.transcript_photo(image, PROMPT_PHOTO, t, cx))
+                    .map(|image| self.transcript_photo(image, Some(PROMPT_PHOTO), t, cx))
                     .collect::<Vec<_>>(),
             ),
         )
@@ -787,14 +603,16 @@ impl MobileApp {
         Some(
             div()
                 .debug_selector(move || format!("assistant-image-{first}"))
+                .w_full()
+                .min_w_0()
                 .flex()
-                .flex_wrap()
+                .flex_col()
                 .gap(px(6.))
                 .pt(px(4.))
                 .children(
                     images
                         .iter()
-                        .map(|image| self.transcript_photo(image, 240., t, cx))
+                        .map(|image| self.transcript_photo(image, None, t, cx))
                         .collect::<Vec<_>>(),
                 ),
         )
@@ -827,7 +645,7 @@ impl MobileApp {
                     let thumbnail = if preview {
                         self.photo(image, DRAFT_PHOTO, t, cx)
                     } else {
-                        self.transcript_photo(image, DRAFT_PHOTO, t, cx)
+                        self.transcript_photo(image, Some(DRAFT_PHOTO), t, cx)
                     };
                     div()
                         .flex()

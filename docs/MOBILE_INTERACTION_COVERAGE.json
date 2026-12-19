@@ -89,7 +89,7 @@
             "src/app/pinned_prompt_tests.rs::peek_and_photo_only_prompts_remain_tappable_without_an_ordinal",
             "src/app/attachment_tests.rs::inline::pinned_prompt_docks_after_live_photo_rows"
           ],
-          "note": "Taps numbered, unnumbered and photo-only pins, restores a coalesced row and returns to the tail. Opens a thumbnail in the last wrapped gallery row before the caption docks, then taps the pin to return to the gallery. No physical touch momentum."
+          "note": "Taps numbered, unnumbered and photo-only pins, restores a coalesced row and returns to the tail. Zooms a thumbnail in the last wrapped gallery row before the caption docks, then taps the pin to return to the gallery. No physical touch momentum."
         },
         {
           "kind": "state_model_mocked",
@@ -275,68 +275,24 @@
       "coverage_scope": "partial"
     },
     {
-      "renderer": false,
-      "handler": false,
-      "events": {
-        "on_click": 2,
-        "on_pinch": 1
-      },
-      "controls": {
-        "debug_selector:literal:viewer-bitmap": 1,
-        "debug_selector:literal:viewer-viewport": 1,
-        "id:literal:viewer-scroll": 1,
-        "outline_button:literal:viewer-close": 1,
-        "outline_button:literal:viewer-zoom": 1
-      },
-      "owner": "src/app/attachments.rs::impl:MobileApp::image_viewer",
-      "coverage": [
-        {
-          "kind": "hit_tested",
-          "tests": [
-            "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview"
-          ],
-          "note": "A generated image opens fitted to the viewport. Tapping View detail enlarges both bitmap dimensions, then Close dismisses the viewer."
-        },
-        {
-          "kind": "platform_device_required",
-          "tests": [],
-          "note": "Physical-device pinch zoom, panning enlarged photos, keyboard dismissal and screen-reader activation require separate acceptance."
-        }
-      ],
-      "coverage_scope": "partial"
-    },
-    {
       "renderer": true,
       "handler": false,
-      "events": {
-        "on_click": 2
-      },
-      "controls": {
-        "debug_selector:dynamic:block": 1,
-        "debug_selector:macro:format:literal:reuse-photo-{id}": 1,
-        "id:tuple:literal:open-photo": 1,
-        "id:tuple:literal:reuse-photo": 1
-      },
+      "events": {},
+      "controls": {},
       "owner": "src/app/attachments.rs::impl:MobileApp::transcript_photo",
       "coverage": [
         {
           "kind": "hit_tested",
           "tests": [
-            "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview"
+            "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview",
+            "src/app/attachment_tests.rs::inline::photo_taps_zoom_without_adding_to_draft"
           ],
-          "note": "Tapping the generated assistant image opens its decoded bitmap in the viewer."
+          "note": "Decoded replies fit the transcript at three phone widths. Sent and generated photos zoom and fit on tap without mutating the draft."
         },
         {
           "kind": "platform_device_required",
           "tests": [],
-          "note": "Physical-device pinch zoom, panning enlarged photos, keyboard dismissal and screen-reader activation require separate acceptance."
-        },
-        {
-          "kind": "hit_tested",
-          "note": "Reuse sent and generated images directly in a draft without opening the full-screen viewer or sending a message.",
-          "tests": [
-            "src/app/attachment_tests.rs::inline::inline_photo_reuses_generated_and_sent_bytes_without_opening"
-          ]
+          "note": "Physical-device pinch precision and screen-reader activation still require a device."
         }
       ],
       "coverage_scope": "partial"
@@ -1881,33 +1837,6 @@
     {
       "renderer": true,
       "handler": false,
-      "events": {},
-      "controls": {},
-      "owner": "src/app/inline_photo.rs::control",
-      "coverage_scope": "partial",
-      "coverage": [
-        {
-          "kind": "hit_tested",
-          "note": "Inline pinch and pan stay on the originating photo. Fit releases the next scroll to the transcript, and tapping a fitted draft still opens or removes it.",
-          "tests": [
-            "src/app/attachment_tests.rs::inline::inline_photo_pinch_anchors_in_place_and_keeps_map_ownership",
-            "src/app/attachment_tests.rs::inline::inline_photo_pan_clamps_and_fit_restores_chat_scroll",
-            "src/app/attachment_tests.rs::inline::draft_pinch_preserves_viewer_tap_and_remove",
-            "src/app/attachment_tests.rs::inline::inline_photo_does_not_claim_caption_selection"
-          ]
-        },
-        {
-          "kind": "hit_tested",
-          "note": "Reuse sent and generated images directly in a draft without opening the full-screen viewer or sending a message.",
-          "tests": [
-            "src/app/attachment_tests.rs::inline::inline_photo_reuses_generated_and_sent_bytes_without_opening"
-          ]
-        }
-      ]
-    },
-    {
-      "renderer": true,
-      "handler": false,
       "events": {
         "on_mouse_event": 2
       },
@@ -1917,11 +1846,11 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Inline pinch and pan stay on the originating photo. Fit releases the next scroll to the transcript, and tapping a fitted draft still opens or removes it.",
+          "note": "Inline pinch and pan stay on the originating photo. Fitting a zoomed photo releases the next scroll to chat and keeps the draft remove action available.",
           "tests": [
             "src/app/attachment_tests.rs::inline::inline_photo_pinch_anchors_in_place_and_keeps_map_ownership",
             "src/app/attachment_tests.rs::inline::inline_photo_pan_clamps_and_fit_restores_chat_scroll",
-            "src/app/attachment_tests.rs::inline::draft_pinch_preserves_viewer_tap_and_remove",
+            "src/app/attachment_tests.rs::inline::draft_pinch_preserves_tap_to_fit_and_remove",
             "src/app/attachment_tests.rs::inline::inline_photo_does_not_claim_caption_selection"
           ]
         }
@@ -1936,28 +1865,34 @@
       },
       "controls": {
         "debug_selector:macro:format:literal:inline-bitmap-{id}": 1,
-        "debug_selector:macro:format:literal:zoom-photo-{id}": 1,
-        "id:tuple:literal:zoom-photo": 1
+        "debug_selector:macro:format:literal:open-photo-{id}": 1,
+        "id:tuple:literal:open-photo": 1
       },
       "owner": "src/app/inline_photo.rs::impl:RenderOnce for InlinePhoto::render",
       "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Inline pinch and pan stay on the originating photo. Fit releases the next scroll to the transcript, and tapping a fitted draft still opens or removes it.",
+          "note": "Inline pinch and pan stay on the originating photo. Fitting a zoomed photo releases the next scroll to chat and keeps the draft remove action available.",
           "tests": [
             "src/app/attachment_tests.rs::inline::inline_photo_pinch_anchors_in_place_and_keeps_map_ownership",
             "src/app/attachment_tests.rs::inline::inline_photo_pan_clamps_and_fit_restores_chat_scroll",
-            "src/app/attachment_tests.rs::inline::draft_pinch_preserves_viewer_tap_and_remove",
+            "src/app/attachment_tests.rs::inline::draft_pinch_preserves_tap_to_fit_and_remove",
             "src/app/attachment_tests.rs::inline::inline_photo_does_not_claim_caption_selection"
           ]
         },
         {
           "kind": "hit_tested",
-          "note": "Reuse sent and generated images directly in a draft without opening the full-screen viewer or sending a message.",
+          "note": "Tap sent and generated photos to zoom and fit in place, with no fullscreen viewer or Add to draft action.",
           "tests": [
-            "src/app/attachment_tests.rs::inline::inline_photo_reuses_generated_and_sent_bytes_without_opening"
+            "src/app/attachment_tests.rs::inline::photo_taps_zoom_without_adding_to_draft",
+            "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview"
           ]
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Physical touchscreen pinch precision and screen-reader activation require device checks."
         }
       ]
     },

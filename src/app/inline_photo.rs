@@ -2,10 +2,9 @@
 //! and the thumbnail cache are independent of the view's current transform.
 use super::{THUMB_PX, Thumb, thumbnail};
 use crate::app::a11y::A11yExt as _;
-use crate::theme::Theme;
 use gpui::{
-    App, Bounds, Div, Entity, PinchEvent, Pixels, Point, RenderImage, RenderOnce, ScrollWheelEvent,
-    Stateful, TouchPhase, Window, canvas, div, prelude::*, px, relative,
+    App, Bounds, Entity, PinchEvent, Pixels, Point, RenderImage, RenderOnce, ScrollWheelEvent,
+    TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
 use jcode_mobile_core::SessionImage;
 use std::sync::Arc;
@@ -21,9 +20,7 @@ pub(super) struct InlinePhoto {
     pub(super) tab: u64,
     pub(super) image: SessionImage,
     pub(super) bitmap: Arc<RenderImage>,
-    pub(super) side: f32,
-    pub(super) open: Stateful<Div>,
-    pub(super) reuse: Option<Stateful<Div>>,
+    pub(super) tile: Option<f32>,
 }
 
 struct Transform {
@@ -47,7 +44,7 @@ impl Transform {
         }
     }
 
-    // Clamp against the *contained image*, not the square letterbox. A wide
+    // Clamp against the *contained image*, not the letterbox. A wide
     // screenshot must not pan vertically into empty space, even at max zoom.
     fn clamp(&mut self, bounds: Bounds<Pixels>, aspect: f32) {
         let width = bounds.size.width;
@@ -155,29 +152,6 @@ fn gestures(state: Entity<Transform>, aspect: f32) -> impl IntoElement {
     .inset_0()
 }
 
-pub(super) fn control(text: &'static str, t: &Theme) -> Div {
-    div()
-        .absolute()
-        .bottom_0()
-        .min_w(px(44.))
-        .h(px(44.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .child(
-            div()
-                .rounded_full()
-                .px(px(7.))
-                .py(px(4.))
-                .bg(t.background.opacity(0.86))
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(t.text_strong)
-                .child(text),
-        )
-}
-
 impl RenderOnce for InlinePhoto {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.image.id;
@@ -206,7 +180,7 @@ impl RenderOnce for InlinePhoto {
         // Decode detail only for an enlarged large preview. Keep showing the
         // cached thumbnail until ready, and release the texture at Fit/unmount.
         if zoom > 1.
-            && self.side * MAX_ZOOM > THUMB_PX as f32
+            && self.tile.is_none()
             && size.width.0.max(size.height.0) >= THUMB_PX as i32
             && state.read(cx).detail.is_none()
         {
@@ -234,53 +208,61 @@ impl RenderOnce for InlinePhoto {
             Some(Thumb::Ready(data)) => data.clone(),
             _ => self.bitmap,
         };
-        let t = Theme::get(cx);
-        let has_controls = self.reuse.is_some();
-        div()
+        let frame = div()
+            .id(("open-photo", id))
+            .debug_selector(move || format!("open-photo-{id}"))
             .relative()
-            .size(px(self.side))
             .max_w_full()
             .flex_none()
             .overflow_hidden()
-            .rounded(px(8.))
+            .rounded(px(8.));
+        let frame = match self.tile {
+            Some(side) => frame.size(px(side)),
+            // Size from the column (not the screen) and keep tall screenshots
+            // contained. Zoom affects only the bitmap, never row measurements.
+            None => frame
+                .w_full()
+                .aspect_ratio(aspect)
+                .min_h(px(44.))
+                .max_h(px(560.)),
+        };
+        frame
+            .cursor_pointer()
+            .a11y_button(if zoom > 1. {
+                "Fit image"
+            } else {
+                "Zoom image in place"
+            })
             .child(
-                self.open.flex().items_center().justify_center().child(
-                    gpui::img(gpui::ImageSource::Render(bitmap))
-                        .debug_selector(move || format!("inline-bitmap-{id}"))
-                        .relative()
-                        .left(offset.x)
-                        .top(offset.y)
-                        .w(relative(zoom))
-                        .h(relative(zoom))
-                        .flex_none()
-                        .object_fit(gpui::ObjectFit::Contain),
-                ),
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui::img(gpui::ImageSource::Render(bitmap))
+                            .debug_selector(move || format!("inline-bitmap-{id}"))
+                            .relative()
+                            .left(offset.x)
+                            .top(offset.y)
+                            .w(relative(zoom))
+                            .h(relative(zoom))
+                            .flex_none()
+                            .object_fit(gpui::ObjectFit::Contain),
+                    ),
             )
             .child(gestures(state.clone(), aspect))
-            .when(has_controls, |el| {
-                el.child(
-                    control(if zoom > 1. { "Fit" } else { "2×" }, &t)
-                        .id(("zoom-photo", id))
-                        .debug_selector(move || format!("zoom-photo-{id}"))
-                        .left_0()
-                        .a11y_button(if zoom > 1. {
-                            "Fit image"
-                        } else {
-                            "Zoom image in place"
-                        })
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            state.update(cx, |s, cx| {
-                                if s.zoom > 1. {
-                                    s.fit(window, cx);
-                                } else {
-                                    s.zoom = 2.;
-                                }
-                                cx.notify();
-                            });
-                        }),
-                )
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                state.update(cx, |s, cx| {
+                    if s.zoom > 1. {
+                        s.fit(window, cx);
+                    } else {
+                        s.zoom = 2.;
+                    }
+                    cx.notify();
+                });
             })
-            .children(self.reuse)
     }
 }

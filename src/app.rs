@@ -4366,9 +4366,6 @@ impl Render for MobileApp {
         let body = self.wrap_wide(body, &t, window, cx);
         self.drawer_insets = (top, base);
         let drawer = self.render_drawer(&t, window, cx);
-        let viewer = self.image_viewer(&t, cx);
-        let viewing = viewer.is_some();
-        let body = viewer.unwrap_or(body);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let body = match &self.notification_demo {
             Some(demo) => {
@@ -4390,10 +4387,6 @@ impl Render for MobileApp {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keep_current_tab()))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.keep_current_tab();
-                if event.keystroke.key == "escape" && this.close_image(cx) {
-                    cx.stop_propagation();
-                    return;
-                }
                 if cfg!(target_os = "android")
                     && event.keystroke.key == "escape"
                     && this.system_back(window, cx)
@@ -4410,13 +4403,13 @@ impl Render for MobileApp {
             .on_pinch(
                 cx.listener(move |this, ev: &gpui::PinchEvent, _, cx| {
                     this.keep_current_tab();
-                    if !viewing { this.session_map_pinch(ev, cx) }
+                    this.session_map_pinch(ev, cx);
                 }),
             )
             .child(body)
             // A software keyboard belongs above every app overlay, as UIKit
             // does. The drawer must not occlude its own search/transfer keys.
-            .when(!viewing, |d| d.children(drawer))
+            .children(drawer)
             .when(kb_visible, |d| {
                 let this = cx.entity().downgrade();
                 let on_key: std::rc::Rc<dyn Fn(crate::sim_keyboard::Key, &mut Window, &mut App)> =

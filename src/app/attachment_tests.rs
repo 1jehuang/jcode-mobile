@@ -473,27 +473,31 @@ fn assistant_image_only_row_has_a_visible_inline_preview(cx: &mut TestAppContext
         cx.notify();
     });
     crate::app::navigation_coverage::draw(cx);
-    let selector = Box::leak(format!("assistant-image-{id}").into_boxed_str());
-    let bounds = cx.debug_bounds(selector).expect("assistant inline image region");
-    assert!(bounds.size.width >= px(240.) && bounds.size.height >= px(240.));
     cx.run_until_parked();
-    view.read_with(cx, |app, _| {
-        assert!(app.attach.thumbs.0.borrow().get(&id).is_some_and(|thumb| matches!(thumb, Thumb::Ready(_))),
-            "generated PNG must decode into a render image, not stay a placeholder");
-    });
-    tap(cx, Box::leak(format!("open-photo-{id}").into_boxed_str()));
-    cx.run_until_parked();
-    crate::app::navigation_coverage::draw(cx);
-    let fitted = cx.debug_bounds("viewer-bitmap").unwrap().size;
-    assert_eq!(fitted, cx.debug_bounds("viewer-viewport").unwrap().size);
-    assert!(fitted.height > px(0.));
-    tap(cx, "viewer-zoom");
-    crate::app::navigation_coverage::draw(cx);
-    let enlarged = cx.debug_bounds("viewer-bitmap").unwrap().size;
-    assert!(enlarged.width > fitted.width && enlarged.height > fitted.height);
-    view.read_with(cx, |app, _| assert_eq!(app.attach.viewer.as_ref().unwrap().zoom, 2.0));
-    tap(cx, "viewer-close");
-    view.read_with(cx, |app, _| assert!(app.attach.viewer.is_none()));
+    let open = Box::leak(format!("open-photo-{id}").into_boxed_str());
+    let bitmap = Box::leak(format!("inline-bitmap-{id}").into_boxed_str());
+    for width in [320., 390., 430.] {
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 844.));
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(width), px(844.)));
+        crate::app::navigation_coverage::draw(cx);
+        let fit = cx.debug_bounds(open).expect("decoded image must be visible");
+        let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
+        assert!(fit.left() >= viewport.left() && fit.right() <= viewport.right());
+        assert!(fit.size.width >= viewport.size.width - px(44.), "{fit:?} in {viewport:?}");
+        assert!((fit.size.width - fit.size.height * 2.).abs() <= px(1.), "{fit:?}");
+        assert_eq!(cx.debug_bounds(bitmap), Some(fit));
+        tap(cx, open);
+        crate::app::navigation_coverage::draw(cx);
+        assert_eq!(cx.debug_bounds(open), Some(fit), "zoom must not reflow chat");
+        assert_eq!(cx.debug_bounds(bitmap).unwrap().size.width, fit.size.width * 2.);
+        assert!(cx.debug_bounds("viewer-close").is_none());
+        tap(cx, open);
+        crate::app::navigation_coverage::draw(cx);
+        assert_eq!(cx.debug_bounds(bitmap), Some(fit));
+    }
 }
 
 #[gpui::test]
@@ -630,9 +634,8 @@ mod inline {
         assert_eq!(zoomed.center().x, fit.center().x - px(20.));
         view.read_with(cx, |app, _| {
             assert!(!app.map.visible());
-            assert!(app.attach.viewer.is_none());
         });
-        let outside = point(px(360.), fit.center().y);
+        let outside = point(fit.right() + px(3.), fit.center().y);
         let pinch = |cx: &mut VisualTestContext, phase, position, delta| {
             cx.simulate_event(gpui::PinchEvent {
                 phase,
@@ -660,14 +663,13 @@ mod inline {
         pinch(cx, TouchPhase::Ended, fit.center(), 0.);
         view.read_with(cx, |app, _| {
             assert!(app.map.open());
-            assert!(app.attach.viewer.is_none());
         });
     }
 
     #[gpui::test]
     fn inline_photo_pan_clamps_and_fit_restores_chat_scroll(cx: &mut TestAppContext) {
         let (view, cx, image) = setup(cx, &"Earlier line\n".repeat(80));
-        let zoom = selector("zoom-photo", image.id);
+        let zoom = selector("open-photo", image.id);
         let bitmap = selector("inline-bitmap", image.id);
         let fit = cx.debug_bounds(bitmap).unwrap();
         let scroll = view.read_with(cx, |app, _| app.transcript_scroll.clone());
@@ -688,11 +690,11 @@ mod inline {
         touch(cx, 15, TouchPhase::Cancelled, at);
         let panned = cx.debug_bounds(bitmap).unwrap();
         assert_eq!(panned.left(), fit.left(), "stop at the actual image edge");
-        assert_eq!(panned.center().y, fit.center().y, "letterbox cannot scroll");
+        assert!(panned.center().y > fit.center().y, "pan the enlarged bitmap, not chat");
+        assert!(panned.top() <= fit.top());
         assert_eq!(scroll.offset(), before);
         view.read_with(cx, |app, _| {
             assert!(!app.swipe.active && !app.drawer_open);
-            assert!(app.attach.viewer.is_none());
         });
         tap(cx, zoom);
         draw(cx);
@@ -713,6 +715,7 @@ mod inline {
         cx.simulate_resize(gpui::size(px(320.), px(568.)));
         let last = png(24);
         let open = selector("open-photo", last.id);
+        let bitmap = selector("inline-bitmap", last.id);
         view.update(cx, |app, cx| {
             app.device = Some((320., 568.));
             app.session.apply_synced_messages(serde_json::from_value(serde_json::json!([
@@ -744,8 +747,10 @@ mod inline {
         scroll(cx, contact - px(60.));
         assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
         tap(cx, open);
-        view.read_with(cx, |app, _| assert!(app.attach.viewer.is_some()));
-        tap(cx, "viewer-close");
+        draw(cx);
+        assert_eq!(cx.debug_bounds(bitmap).unwrap().size.width, px(PROMPT_PHOTO * 2.));
+        tap(cx, open);
+        draw(cx);
         scroll(cx, contact);
         assert_eq!(cx.debug_bounds("prompt-badge-1").unwrap(), badge);
         assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
@@ -760,52 +765,38 @@ mod inline {
     }
 
     #[gpui::test]
-    fn inline_photo_reuses_generated_and_sent_bytes_without_opening(cx: &mut TestAppContext) {
+    fn photo_taps_zoom_without_adding_to_draft(cx: &mut TestAppContext) {
         let (view, cx, generated) = setup(cx, "Draw a preview");
         let sent = png(32);
         let sent_id = sent.id;
         view.update(cx, |app, cx| {
-            app.composer
-                .update(cx, |input, cx| input.set_text("Keep this draft", cx));
-            app.session.attach_images_to_last_prompt(vec![sent.clone()]);
+            app.composer.update(cx, |input, cx| input.set_text("Keep this draft", cx));
+            app.session.attach_images_to_last_prompt(vec![sent]);
             cx.notify();
         });
         draw(cx);
         cx.run_until_parked();
         draw(cx);
-        let add = selector("reuse-photo", generated.id);
-        let sent_add = selector("reuse-photo", sent_id);
-        let sent_zoom = selector("zoom-photo", sent_id);
-        let a = cx.debug_bounds(sent_add).unwrap();
-        let z = cx.debug_bounds(sent_zoom).unwrap();
-        assert!(a.size.width >= px(44.) && z.size.width >= px(44.) && z.right() <= a.left());
-        let open = selector("open-photo", sent_id);
-        let center = cx.debug_bounds(open).unwrap().center();
-        assert!(!a.contains(&center) && !z.contains(&center));
-        tap(cx, add);
-        tap(cx, add); // duplicate must go through the normal attachment guard
-        tap(cx, sent_add);
+        for id in [generated.id, sent_id] {
+            let open = selector("open-photo", id);
+            let bitmap = selector("inline-bitmap", id);
+            assert!(cx.debug_bounds(selector("reuse-photo", id)).is_none());
+            let before = cx.debug_bounds(bitmap).unwrap();
+            tap(cx, open);
+            draw(cx);
+            assert_eq!(cx.debug_bounds(bitmap).unwrap().size.width, before.size.width * 2.);
+            tap(cx, open);
+            draw(cx);
+            assert_eq!(cx.debug_bounds(bitmap), Some(before));
+        }
         view.read_with(cx, |app, cx| {
-            assert_eq!(app.attach.pending, [generated.clone(), sent.clone()]);
+            assert!(app.attach.pending.is_empty());
             assert_eq!(app.composer.read(cx).text(), "Keep this draft");
-            assert!(app.attach.viewer.is_none());
-        });
-        tap(cx, "attachment-0");
-        view.update(cx, |app, cx| {
-            assert_eq!(app.attach.pending, [sent]);
-            app.attach.pending.extend([png(16), png(18), png(20)]);
-            cx.notify();
-        });
-        tap(cx, add);
-        view.read_with(cx, |app, _| {
-            assert_eq!(app.attach.pending.len(), MAX_ATTACHMENTS);
-            assert!(!app.attach.pending.contains(&generated));
-            assert!(app.attach.viewer.is_none());
         });
     }
 
     #[gpui::test]
-    fn draft_pinch_preserves_viewer_tap_and_remove(cx: &mut TestAppContext) {
+    fn draft_pinch_preserves_tap_to_fit_and_remove(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
         let draft = png(32);
         let id = draft.id;
@@ -823,11 +814,11 @@ mod inline {
             fit.size.width * 2.
         );
         view.read_with(cx, |app, _| {
-            assert!(app.attach.viewer.is_none() && !app.map.visible())
+            assert!(!app.map.visible())
         });
         tap(cx, open);
-        view.read_with(cx, |app, _| assert!(app.attach.viewer.is_some()));
-        tap(cx, "viewer-close");
+        draw(cx);
+        assert_eq!(cx.debug_bounds(bitmap), Some(fit));
         tap(cx, "attachment-0");
         view.read_with(cx, |app, _| assert!(app.attach.pending.is_empty()));
     }
@@ -835,7 +826,7 @@ mod inline {
     #[gpui::test]
     fn inline_photo_does_not_claim_caption_selection(cx: &mut TestAppContext) {
         let (view, cx, image) = setup(cx, "Draw a preview");
-        tap(cx, selector("zoom-photo", image.id));
+        tap(cx, selector("open-photo", image.id));
         draw(cx);
         let photo = cx.debug_bounds(selector("open-photo", image.id)).unwrap();
         let position = point(photo.left() + px(25.), photo.bottom() + px(18.));
@@ -856,7 +847,7 @@ mod inline {
         });
         tap(cx, "selection-done");
         view.read_with(cx, |app, _| {
-            assert!(app.attach.viewer.is_none() && app.attach.pending.is_empty())
+            assert!(app.attach.pending.is_empty())
         });
     }
 }

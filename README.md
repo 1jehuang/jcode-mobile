@@ -20,7 +20,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - Swipe right from the **leftmost 10%** of the chat to open the sessions drawer. Search by title, computer, or `/repo`. Live conversations appear first, then recent history. Blank tabs stay out of history, but tabs with unsent drafts remain reachable.
 - Completed plans appear under the final reply. Tap the summary to see individual tasks. Filled dots mean completed tasks, hollow dots mean canceled ones.
 - **Accounts & limits** appears above suggestions in an empty chat and in the sessions drawer. Bars show usage, percentages show what remains, and the clock shows time until reset.
-- Pinch a photo in chat or tap **2×** to zoom, then drag to pan. **Fit** restores the original view. Tap **Add** on a sent photo or **Add to draft** on a generated image to reuse it without sending a message.
+- Images in replies fit the chat column. Tap a photo to zoom in place, drag to pan, or pinch to adjust the zoom. Tap again to fit the whole image.
 - To attach media, tap **+ → Photos & Videos** beside the input line. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
