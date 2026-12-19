@@ -251,7 +251,9 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
 }
 
 #[gpui::test]
-fn earlier_history_tap_retries_preserves_position_and_jumps_to_new_tail(cx: &mut TestAppContext) {
+fn earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail(
+    cx: &mut TestAppContext,
+) {
     let older = format!("{TAIL}&before_seq=25");
     let (base, seen, server) = requests(vec![
         (older.clone(), json!({"error":{"message":"test outage"}})),
@@ -281,10 +283,11 @@ fn earlier_history_tap_retries_preserves_position_and_jumps_to_new_tail(cx: &mut
         cx.debug_bounds("earlier-history").unwrap().size.height,
         px(44.)
     );
-    tap(cx, "earlier-history");
     pump(cx, |cx| {
         view.read_with(cx, |app, _| app.synced.chats[&tab].history.retry)
     });
+    draw(cx);
+    assert_eq!(seen.load(Ordering::SeqCst), 1, "no automatic retry loop");
     view.read_with(cx, |app, _| {
         assert_eq!(app.session.phase, ConnectionPhase::Connected);
         assert_eq!(app.session.transcript.len(), 64);
@@ -321,6 +324,72 @@ fn earlier_history_tap_retries_preserves_position_and_jumps_to_new_tail(cx: &mut
     });
     server.join().unwrap();
     assert_eq!(seen.load(Ordering::SeqCst), 2);
+}
+
+#[gpui::test]
+fn earlier_history_starts_before_the_edge_and_keeps_the_visible_row(cx: &mut TestAppContext) {
+    let (base, seen, server) = requests(vec![(format!("{TAIL}&before_seq=32"), page(0, 32))]);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        app.open_local_chat(live(), None, cx);
+        app.offline = false;
+        app.apply_local_tail(app.active_tab, Ok(tail(32, 96)), None);
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    let viewport = view.update(cx, |app, cx| {
+        app.follow = false;
+        let scroll = &app.transcript_scroll;
+        let viewport = scroll.bounds();
+        scroll.set_offset(point(px(0.), px(-86.)));
+        cx.notify();
+        viewport
+    });
+    draw(cx);
+    let anchor = cx.debug_bounds("entry-32").unwrap();
+    assert!(anchor.top() < viewport.top() && anchor.bottom() > viewport.top());
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.transcript.len() == 96)
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("entry-32"), Some(anchor));
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    server.join().unwrap();
+}
+
+#[gpui::test]
+fn short_history_fills_automatically_without_releasing_follow(cx: &mut TestAppContext) {
+    let (base, seen, server) = requests(vec![
+        (format!("{TAIL}&before_seq=26"), page(25, 26)),
+        (format!("{TAIL}&before_seq=25"), page(0, 25)),
+    ]);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        app.open_local_chat(live(), Some("Draft".into()), cx);
+        app.offline = false;
+        app.apply_local_tail(app.active_tab, Ok(tail(26, 27)), None);
+        cx.notify();
+    });
+    pump(cx, |cx| {
+        draw(cx);
+        view.read_with(cx, |app, _| app.session.transcript.len() == 27)
+    });
+    draw(cx);
+    view.read_with(cx, |app, cx| {
+        assert!(app.follow);
+        assert_eq!(app.composer.read(cx).text(), "Draft");
+        assert_eq!(
+            -app.transcript_scroll.offset().y,
+            app.transcript_scroll.max_offset().y
+        );
+        assert!(app.transcript_scroll.max_offset().y > px(0.));
+    });
+    assert!(cx.debug_bounds("earlier-history").is_none());
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    server.join().unwrap();
 }
 
 #[gpui::test]

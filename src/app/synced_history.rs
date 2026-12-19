@@ -14,6 +14,10 @@ use jcode_mobile_core::{
 };
 use std::time::Instant;
 
+// A tool-heavy 64-message window can be shorter than one phone screen.
+// Bound the work even for a long run of messages with no visible rows.
+const PREFETCH_PAGES: u8 = 3;
+
 #[derive(Default)]
 pub(super) struct History {
     pages: SyncedPages,
@@ -22,6 +26,8 @@ pub(super) struct History {
     waiting: Option<SyncedSnapshot>,
     pub(super) loading_before: Option<u64>,
     load_number: u64,
+    filling_tail: bool,
+    prefetched: u8,
     retry: bool,
     opened: Option<Instant>,
     render_started: Option<Instant>,
@@ -49,6 +55,7 @@ impl History {
         // ask for the same cursor before the abandoned request comes back.
         self.load_number = self.load_number.wrapping_add(1);
         self.loading_before = Some(cursor);
+        self.filling_tail = false;
         self.retry = false;
         Some(self.load_number)
     }
@@ -60,6 +67,7 @@ impl History {
     }
 
     pub(super) fn begin_open(&mut self) {
+        self.prefetched = 0;
         if self.validated.is_none() {
             self.opened = Some(Instant::now());
         }
@@ -263,7 +271,16 @@ impl MobileApp {
             return;
         }
         if let Some(cursor) = self.synced.chats[&tab].history.pages.first_seq() {
-            self.load_earlier_history(tab, cursor, Some((seq, 16)), cx);
+            // A deliberate jump takes priority over a speculative prepend.
+            let history = &mut self.synced.chats.get_mut(&tab).unwrap().history;
+            history.loading_before = None;
+            self.load_earlier_history(tab, cursor, Some((seq, 16)), false, cx);
+        }
+    }
+
+    pub(in crate::app) fn reading_back(&mut self) {
+        if let Some(chat) = self.synced.chats.get_mut(&self.active_tab) {
+            chat.history.prefetched = 0;
         }
     }
 
@@ -275,7 +292,9 @@ impl MobileApp {
             return;
         };
         let h = &mut chat.history;
-        h.loading_before = None;
+        if !h.filling_tail || h.waiting.is_some() {
+            h.loading_before = None;
+        }
         if let Some(tail) = h.waiting.take() {
             h.pages = tail.install(&mut self.session);
             h.reading_earlier = false;
@@ -293,7 +312,8 @@ impl MobileApp {
         let h = &self.synced.chats.get(&tab)?.history;
         let cursor = h.pages.first_seq()?;
         let loading = h.loading_before.is_some();
-        let label = h.earlier_label();
+        let auto = !loading && !h.retry && h.prefetched < PREFETCH_PAGES && !self.offline;
+        let label = if auto { "Loading earlier messages…" } else { h.earlier_label() };
         // When the page is short the pager itself may never scroll off the
         // top. Use it for the same jump rather than obscuring it with a pin.
         let prior = h.pages.prior_prompt.as_ref().filter(|_| !loading && !h.retry);
@@ -302,15 +322,36 @@ impl MobileApp {
             div()
                 .id(("earlier-history", tab))
                 .debug_selector(|| "earlier-history".into())
-                .a11y_text_button()
+                .when(!loading && (!auto || target.is_some()), |d| d.a11y_text_button())
                 .w_full()
                 .h(px(44.))
                 .flex_none()
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_color(t.text_muted)
                 .text_size(crate::system::fs(13.))
+                .when(auto, |d| {
+                    // Prepaint runs after the real scroll clamp and any prepend
+                    // correction. Never page from a previous tab's offset, or
+                    // from the initial zero offset before scroll_to_bottom.
+                    let view = cx.entity().downgrade();
+                    d.child(gpui::canvas(move |bounds, window, cx| {
+                        let viewport = window.content_mask().bounds;
+                        if viewport.size.height > px(0.)
+                            && viewport.top() - bounds.bottom() < viewport.size.height * 2.
+                        {
+                            cx.defer(move |cx| {
+                                let _ = view.update(cx, |app, cx| {
+                                    if app.screen == Screen::Chat && !app.map.open() {
+                                        app.load_earlier_history(tab, cursor, None, true, cx);
+                                    }
+                                });
+                            });
+                        }
+                    }, |_, _, _, _| {}).absolute().inset_0())
+                })
                 .when_some(prior, |d, p| {
                     let text =
                         jcode_mobile_core::session::user_prompt_text(&p.text).unwrap_or_default();
@@ -327,14 +368,14 @@ impl MobileApp {
                     )
                 })
                 .when(prior.is_none(), |d| d.child(label))
-                .when(!loading, |d| {
+                .when(!loading && (!auto || target.is_some()), |d| {
                     d.cursor_pointer()
                         .active(|s| s.bg(t.surface))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(seq) = target {
                                 this.show_prior_prompt(tab, seq, cx);
                             } else {
-                                this.load_earlier_history(tab, cursor, None, cx);
+                                this.load_earlier_history(tab, cursor, None, false, cx);
                             }
                         }))
                 })
@@ -347,6 +388,7 @@ impl MobileApp {
         tab: u64,
         cursor: u64,
         target: Option<(u64, u8)>,
+        auto: bool,
         cx: &mut Context<Self>,
     ) {
         if self.active_tab != tab || self.offline {
@@ -361,13 +403,24 @@ impl MobileApp {
         };
         let poll = chat.poll_generation;
         let h = &mut chat.history;
+        if auto && (h.retry || h.prefetched >= PREFETCH_PAGES) {
+            return;
+        }
         let Some(number) = h.begin_earlier(cursor) else {
             return;
         };
         let pages = h.pages.clone();
         let id = chat.session.session_id.clone();
-        self.stream_motion.release(&self.transcript_scroll);
-        self.follow = false;
+        if auto {
+            h.prefetched += 1;
+            h.filling_tail = self.follow;
+        } else {
+            // A prompt jump owns its own bounded cursor walk. Don't start a
+            // second walk until the reader actually scrolls further back.
+            h.prefetched = if target.is_some() { PREFETCH_PAGES } else { 0 };
+            self.stream_motion.release(&self.transcript_scroll);
+            self.follow = false;
+        }
         let expected = account.clone();
         let task = cx.background_spawn(async move {
             let page = mobile_sync::transcript_window(&account, &id, Some(cursor), None)?;
@@ -399,12 +452,16 @@ impl MobileApp {
                     return;
                 }
                 h.loading_before = None;
-                if this.follow {
+                if this.follow && !h.filling_tail {
                     return;
                 }
                 match result {
                     Ok((older, found)) => {
-                        if found {
+                        if this.follow {
+                            // The newly measured maximum includes the prefix.
+                            // Do not animate it as an incoming assistant chunk.
+                            this.stream_motion.reset();
+                        } else if found {
                             this.stream_motion.reset();
                             // 44pt earlier-history control and its 14pt gap.
                             let inset = if older.pages.first_seq().is_some() {
@@ -418,7 +475,7 @@ impl MobileApp {
                             this.stream_motion.prepend(prior.size.height);
                         }
                         h.pages = older.install(&mut this.session);
-                        h.reading_earlier = true;
+                        h.reading_earlier = !this.follow;
                         // Only continue if the fresh page confirms the same
                         // target. Each request rechecks the account, session,
                         // active tab, cursor, generation and follow state.
@@ -429,7 +486,7 @@ impl MobileApp {
                                 .filter(|next| *next > seq && *next < cursor)
                             && h.pages.prior_prompt.as_ref().is_some_and(|p| p.seq == seq)
                         {
-                            this.load_earlier_history(tab, next, Some((seq, remaining - 1)), cx);
+                            this.load_earlier_history(tab, next, Some((seq, remaining - 1)), false, cx);
                         }
                     }
                     Err(_) => h.retry = true,

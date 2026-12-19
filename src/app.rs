@@ -2886,6 +2886,9 @@ impl MobileApp {
                                 // release immediately, regardless of listener order
                                 // or how far the streaming animation trails the end.
                                 if delta.y.abs() >= delta.x.abs() {
+                                    if delta.y > px(0.) {
+                                        this.reading_back();
+                                    }
                                     if this.follow && delta.y > px(0.) {
                                         this.stream_motion.release(&this.transcript_scroll);
                                     }
