@@ -3,7 +3,7 @@
   "aps": {
     "alert": {
       "title": "Release notes · 38s",
-      "subtitle": "Draft the release notes",
+      "subtitle": "Needs input · Cloud",
       "body": "Should I include the new keyboard shortcuts?"
     },
     "sound": "default",
@@ -17,5 +17,6 @@
   "kind": "needs_input",
   "session_id": "session_preview_notes",
   "turn_id": 44,
+  "origin": "Cloud",
   "duration_secs": 38
 }

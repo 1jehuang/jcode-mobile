@@ -1,13 +1,11 @@
-//! Small vector stand-ins for the widget's SF Symbols. The progress path uses
-//! the same 16pt circle, 2.5pt stroke, rounded ends and 12 o'clock start.
+//! Desktop approximations of the widget symbols and task progress rings.
 use super::*;
 use gpui::{PathBuilder, point};
 use jcode_mobile_core::agents::AgentState;
 
 #[derive(Copy, Clone)]
 pub(super) enum Mark {
-    Cloud,
-    Laptop,
+    Check,
     Status(AgentState),
     Ring(f32),
 }
@@ -29,10 +27,10 @@ pub(super) fn mark(kind: Mark, color: Hsla, size: f32) -> impl IntoElement {
                 Mark::Ring(fraction) => {
                     let at = |t: f32| {
                         let (s, c) = (t * std::f32::consts::TAU).sin_cos();
-                        p(8. + 8. * s, 8. - 8. * c)
+                        p(8. + 7. * s, 8. - 7. * c)
                     };
                     let arc = |amount| {
-                        let mut path = PathBuilder::stroke(px(2.5));
+                        let mut path = PathBuilder::stroke(px(2.));
                         path.move_to(at(0.));
                         for i in 1..=64 {
                             path.line_to(at(amount * i as f32 / 64.));
@@ -45,10 +43,10 @@ pub(super) fn mark(kind: Mark, color: Hsla, size: f32) -> impl IntoElement {
                         for t in [0., fraction] {
                             let mut cap = PathBuilder::fill();
                             let tip = at(t);
-                            cap.move_to(tip + p(1.25, 0.));
+                            cap.move_to(tip + p(1., 0.));
                             for i in 1..=12 {
                                 let (s, c) = (std::f32::consts::TAU * i as f32 / 12.).sin_cos();
-                                cap.line_to(tip + p(c * 1.25, s * 1.25));
+                                cap.line_to(tip + p(c, s));
                             }
                             cap.close();
                             paint(cap, color);
@@ -56,36 +54,16 @@ pub(super) fn mark(kind: Mark, color: Hsla, size: f32) -> impl IntoElement {
                     }
                     return;
                 }
-                Mark::Cloud => {
-                    pen = PathBuilder::fill();
-                    pen.move_to(p(3., 13.));
-                    pen.cubic_bezier_to(p(2.8, 7.), p(-0.8, 13.), p(-1., 7.5));
-                    pen.cubic_bezier_to(p(12.5, 6.), p(3.3, 1.), p(11., 1.2));
-                    pen.cubic_bezier_to(p(12., 13.), p(17., 6.5), p(17., 13.));
-                    pen.close();
-                }
-                Mark::Laptop => {
-                    pen.add_polygon(&[p(2., 12.), p(2., 3.), p(14., 3.), p(14., 12.)], true);
-                    pen.move_to(p(0., 13.));
-                    pen.line_to(p(16., 13.));
+                Mark::Check => {
+                    pen.add_polygon(&[p(1., 8.), p(6., 13.), p(15., 3.)], false);
                 }
                 Mark::Status(AgentState::Running) => {
-                    pen.add_polygon(&[p(7., 7.), p(1., 13.), p(3., 15.), p(9., 9.)], false);
-                    pen.move_to(p(3., 3.5));
-                    pen.curve_to(p(10., 3.), p(7., 0.));
-                    pen.add_polygon(
-                        &[
-                            p(10., 3.),
-                            p(12., 5.),
-                            p(12.8, 4.3),
-                            p(15., 6.5),
-                            p(11.8, 9.7),
-                            p(9.6, 7.5),
-                            p(10.2, 6.8),
-                            p(7., 4.),
-                        ],
-                        false,
-                    );
+                    pen = PathBuilder::stroke(px(2.));
+                    for (x, height) in [(1.5, 4.), (4.75, 10.), (8., 15.), (11.25, 8.), (14.5, 4.)]
+                    {
+                        pen.move_to(p(x, 8. - height / 2.));
+                        pen.line_to(p(x, 8. + height / 2.));
+                    }
                 }
                 Mark::Status(AgentState::Waiting) => {
                     pen.move_to(p(4., 12.));

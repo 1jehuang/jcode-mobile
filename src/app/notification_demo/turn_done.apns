@@ -3,7 +3,7 @@
   "aps": {
     "alert": {
       "title": "Fix login · 4m 12s",
-      "subtitle": "3/4 Can you fix the login bug?",
+      "subtitle": "Finished · 3/4 tasks · Cloud",
       "body": "Fixed token refresh. All 12 tests pass."
     },
     "sound": "default",
@@ -17,5 +17,6 @@
   "kind": "turn_done",
   "session_id": "session_preview_login",
   "turn_id": 42,
+  "origin": "Cloud",
   "duration_secs": 252
 }

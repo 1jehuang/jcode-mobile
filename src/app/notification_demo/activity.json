@@ -26,7 +26,13 @@
           "since": 1797580749,
           "done": 1,
           "active": 0,
-          "total": 3
+          "total": 3,
+          "position": {
+            "output": 1,
+            "workspace": 2,
+            "column": 3,
+            "row": 2
+          }
         },
         {
           "id": "session_preview_login",
@@ -104,7 +110,13 @@
           "state": "error",
           "detail": "Signing failed",
           "origin": "Laptop",
-          "since": 1797580749
+          "since": 1797580749,
+          "position": {
+            "output": 1,
+            "workspace": 2,
+            "column": 3,
+            "row": 2
+          }
         }
       ],
       "todosDone": 0,
@@ -135,6 +147,71 @@
       ],
       "todosDone": 3,
       "todosTotal": 7,
+      "more": 0,
+      "updatedAt": 1797580800
+    }
+  },
+  {
+    "name": "Workspace",
+    "state": {
+      "running": 1,
+      "waiting": 1,
+      "errored": 1,
+      "items": [
+        {
+          "id": "session_preview_tests",
+          "title": "Test checkout",
+          "state": "waiting",
+          "detail": "Awaiting input",
+          "origin": "Laptop",
+          "since": 1797580728,
+          "done": 3,
+          "active": 1,
+          "total": 5,
+          "position": {
+            "output": 1,
+            "workspace": 2,
+            "column": 3,
+            "row": 1
+          }
+        },
+        {
+          "id": "session_preview_build",
+          "title": "iOS build",
+          "state": "error",
+          "detail": "Signing failed",
+          "origin": "Laptop",
+          "since": 1797580749,
+          "done": 1,
+          "active": 0,
+          "total": 3,
+          "position": {
+            "output": 1,
+            "workspace": 2,
+            "column": 3,
+            "row": 2
+          }
+        },
+        {
+          "id": "session_preview_docs",
+          "title": "Update docs",
+          "state": "running",
+          "detail": "Checking links",
+          "origin": "Laptop",
+          "since": 1797580645,
+          "done": 2,
+          "active": 1,
+          "total": 6,
+          "position": {
+            "output": 1,
+            "workspace": 2,
+            "column": 1,
+            "row": 1
+          }
+        }
+      ],
+      "todosDone": 6,
+      "todosTotal": 14,
       "more": 0,
       "updatedAt": 1797580800
     }
@@ -173,7 +250,13 @@
           "plan": "Fix provisioning and package the next beta for testers",
           "done": 1,
           "active": 1,
-          "total": 3
+          "total": 3,
+          "position": {
+            "output": 1,
+            "workspace": 2,
+            "column": 3,
+            "row": 2
+          }
         },
         {
           "id": "session_preview_checks",
@@ -192,7 +275,13 @@
           "since": 1797580645,
           "done": 2,
           "active": 1,
-          "total": 6
+          "total": 6,
+          "position": {
+            "output": 1,
+            "workspace": 2,
+            "column": 1,
+            "row": 1
+          }
         },
         {
           "id": "session_preview_login",

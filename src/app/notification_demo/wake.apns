@@ -15,5 +15,6 @@
     "target-content-id": "session_preview_checks"
   },
   "kind": "wake",
-  "session_id": "session_preview_checks"
+  "session_id": "session_preview_checks",
+  "origin": "Cloud"
 }

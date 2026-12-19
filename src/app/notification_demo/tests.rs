@@ -432,6 +432,86 @@ fn live_activity_rows_and_islands_route_without_sending(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn live_workspace_uses_placement_not_urgency_and_still_opens_by_id(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    tap(cx, "alerts-live");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("live-tile-0").is_none(),
+        "Cloud has no placement"
+    );
+    assert!(cx.debug_bounds("live-tile-1").is_some());
+    for _ in 0..3 {
+        tap(cx, "live-prev");
+    }
+    draw(cx);
+    for id in ["live-tile-0", "live-tile-1", "live-tile-2"] {
+        assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+    }
+    view.read_with(cx, |app, _| {
+        let state = app.notification_demo.as_ref().unwrap().live.current();
+        for item in &state.items {
+            let session = app
+                .synced
+                .sessions
+                .iter()
+                .find(|s| s.session_id == item.id)
+                .unwrap();
+            assert_eq!(item.position, session.live_layout().map(Into::into));
+        }
+    });
+    tap(cx, "live-tab-compact");
+    draw(cx);
+    assert!(cx.debug_bounds("island-tile").is_some());
+    hold(cx, "live-island");
+    tap(cx, "live-tile-1");
+    view.read_with(cx, |app, _| {
+        check_chat(app, "session_preview_build", None);
+        assert_eq!(
+            app.laptop_tile(app.active_tab).unwrap().position.row.get(),
+            2
+        );
+    });
+    tap(cx, "alerts-toggle");
+    tap(cx, "live-tab-minimal");
+    draw(cx);
+    assert!(cx.debug_bounds("island-tile").is_some());
+    tap(cx, "live-island");
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.session.session_id.as_deref(),
+            Some("session_preview_tests")
+        );
+        assert!(app.is_local_chat() && app.auto_send.is_none());
+    });
+}
+
+#[gpui::test]
+fn large_type_reduces_rows_instead_of_clipping_a_link(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(2., true, true);
+    let (view, cx) = mount(cx);
+    tap(cx, "alerts-live");
+    view.update(cx, |app, _| app.device = Some((320., 568.)));
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    for id in ["live-tab-lock", "live-tab-expanded", "live-tab-banner"] {
+        tap(cx, id);
+        draw(cx);
+        let container = if id == "live-tab-expanded" {
+            "live-island"
+        } else {
+            "live-lock"
+        };
+        let card = cx.debug_bounds(container).unwrap();
+        let row = cx.debug_bounds("live-row-0").unwrap();
+        assert!(card.size.height <= px(160.) && row.bottom() <= card.bottom());
+        assert!(cx.debug_bounds("live-row-1").is_none());
+        let count = cx.debug_bounds("live-count").unwrap();
+        assert!(count.left() >= card.left() && count.right() <= card.right());
+    }
+}
+
+#[gpui::test]
 fn live_activity_limits_and_ended_state(cx: &mut TestAppContext) {
     let _settings = crate::system::settings_fixture(1., true, true);
     let (view, cx) = mount(cx);
@@ -458,7 +538,13 @@ fn live_activity_limits_and_ended_state(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("live-row-3").is_none());
     tap(cx, "live-tab-lock");
     draw(cx);
-    assert!(cx.debug_bounds("live-lock").unwrap().size.height <= px(160.));
+    let normal = cx.debug_bounds("live-lock").unwrap();
+    assert!(normal.size.height <= px(160.));
+    assert!(cx.debug_bounds("live-row-2").unwrap().bottom() <= normal.bottom());
+    assert!(
+        cx.debug_bounds("live-row-3").is_none(),
+        "no clipped row or invisible link"
+    );
     tap(cx, "live-clip");
     draw(cx);
     let lock = cx.debug_bounds("live-lock").unwrap();

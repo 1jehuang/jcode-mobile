@@ -3,7 +3,7 @@
   "aps": {
     "alert": {
       "title": "iOS build · 51s",
-      "subtitle": "1/3 Build the iPhone app",
+      "subtitle": "Failed · W2 D1 · □□■□ C3 R2",
       "body": "Signing failed. The distribution certificate has expired."
     },
     "sound": "default",
@@ -17,5 +17,12 @@
   "kind": "turn_error",
   "session_id": "session_preview_build",
   "turn_id": 43,
-  "duration_secs": 51
+  "origin": "Laptop",
+  "duration_secs": 51,
+  "position": {
+    "output": 1,
+    "workspace": 2,
+    "column": 3,
+    "row": 2
+  }
 }
