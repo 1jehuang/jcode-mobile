@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Swipe left to close a tab",
+  "caption": "Drag an open tab to the left until the red Close tab label appears.",
+  "alt_before": "The entire sidebar moves left with the drag, exposing part of the conversation.",
+  "alt_after": "Only the second row moves. A red Close tab label appears at its right edge.",
+  "fixture": "swipe-tab",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 284, 780, 424],
+  "focus": [374, 142, 275, 140]
+}

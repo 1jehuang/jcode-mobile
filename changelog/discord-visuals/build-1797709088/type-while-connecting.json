@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Type while the laptop connects",
+  "caption": "Start a draft in the new tab while your computer connects. The text stays unsent.",
+  "alt_before": "The words Plan a lakeside walk appear in the original trails chat with its model and sign-in details.",
+  "alt_after": "The same words appear in a new Laptop draft under Starting session… You can keep typing. The send arrow is dim.",
+  "fixture": "map-typing",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1400, 780, 240],
+  "focus": [24, 24, 724, 70]
+}

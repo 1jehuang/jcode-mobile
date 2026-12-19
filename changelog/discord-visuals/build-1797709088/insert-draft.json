@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Insert a laptop session",
+  "caption": "Tap + between two laptop chats. A new tab opens before the computer confirms the session.",
+  "alt_before": "The first tab remains selected with the existing sunset conversation in view.",
+  "alt_after": "A sixth tab appears. The second tab is selected, with an Opening session message below it.",
+  "fixture": "map-draft",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 90, 780, 912],
+  "focus": [86, 16, 540, 86]
+}

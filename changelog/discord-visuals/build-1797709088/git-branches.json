@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Git branches beside the repo",
+  "caption": "See which branch each session uses, even when several chats share one repo.",
+  "alt_before": "The sidebar lists the same trails repo, laptop and runtime for each chat.",
+  "alt_after": "A purple branch icon and the names main, lake-routes and checklist appear beside the repo.",
+  "fixture": "sidebar",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 282, 654, 414],
+  "focus": [116, 62, 218, 315]
+}

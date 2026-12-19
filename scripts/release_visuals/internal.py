@@ -13,6 +13,10 @@ import os
 from pathlib import Path
 import threading
 
+MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
+SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
+STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
+
 
 def illustration():
     """A locally drawn travel poster as the image tool's output, not a screenshot."""
@@ -85,7 +89,7 @@ def messages(action):
         add('user', 'What causes the red glow at sunset?')
         add('assistant', 'Sunlight travels through more air at sunset. \ue200cite\ue202turn0view0\ue201 '
             'Shorter blue wavelengths scatter away, leaving warm reds and oranges.')
-    elif action == 'voice':
+    elif action in ('voice', 'read-reply', 'reply-edge'):
         add('user', 'Plan a weekend by the lake.')
         add('assistant', '**Stop 1: Pine Ridge**\n\nFollow the marked trail beyond the old lookout. '
             'Bring a map, a windbreaker and plenty of water.\n\nAllow an hour for the walk and another '
@@ -108,14 +112,18 @@ def inventory(action):
     titles = ('Trail guide', 'Lake map', 'Packing list', 'Ferry times')
     if action == 'chat-tabs':
         titles += ('Weather', 'Photos', 'Picnic', 'Campsites')
-    elif action != 'drawer':
+    elif action not in ('drawer', *SIDEBAR, *MAP):
         titles = titles[:1]
-    return [dict(session_id=f'trail-{i}', title=title, source='local', host='Laptop', live=True,
-                 context=dict(runtime='serverless', execution_machine='Laptop', repo='trails',
-                              session_actions=True, model='gpt-5.1', auth_method='oauth',
-                              account_masked_email='a***z@example.invalid' if action == 'footer' else None),
-                 layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
-            for i, title in enumerate(titles)]
+    sessions = [dict(session_id=f'trail-{i}', title=title, source='local', host='Laptop', live=True,
+                     context=dict(runtime='serverless', execution_machine='Laptop', repo='trails',
+                                  session_actions=True, model='gpt-5.1', auth_method='oauth',
+                                  account_masked_email='a***z@example.invalid' if action == 'footer' else None),
+                     layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
+                for i, title in enumerate(titles)]
+    if action in ('sidebar', 'branch-search'):
+        for session, branch in zip(sessions, ('main', 'lake-routes', 'checklist', 'ferry')):
+            session['context']['git'] = dict(branch=branch, changed=0, untracked=0, ahead=0, behind=0)
+    return sessions
 
 
 def photo_history(*, refreshed):
@@ -151,6 +159,17 @@ def start(action, profile):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def do_POST(self):
+            # Hold a synthetic session-start request open. Never create a
+            # session, accept a message or return a receipt to either build.
+            size = int(self.headers.get('Content-Length', 0))
+            if (action in ('map-draft', 'map-typing') and self.path == '/mobile/commands'
+                    and 0 < size < 128 and json.loads(self.rfile.read(size))
+                    == {'kind': 'local_repo', 'session_id': 'trail-0'}):
+                STARTING.set()
+                threading.Event().wait(15)
+            self.send_error(405)
 
         def do_GET(self):
             path = self.path.partition('?')[0]
@@ -197,8 +216,20 @@ def interact(action, touch):
                   'sleep', '0.08', 'mousemove', 300, 600, 'sleep', '0.3', 'mouseup', 1)
         elif action == 'fit-image':
             touch('click', 1)
-    elif action == 'chat-hold':
+    elif action in ('chat-hold', *MAP):
         touch('mousemove', 255, 360, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
+        if action in MAP:
+            # Show map from the message menu on both builds.
+            touch('sleep', '0.35', 'mousemove', 151, 794, 'click', 1, 'sleep', '0.5')
+        if action == 'map-target':
+            touch('mousemove', 300, 739)
+        elif action in ('map-draft', 'map-typing'):
+            # Tap the gap between Trail guide and Lake map. No Enter or Send.
+            touch('mousemove', 210, 739, 'click', 1, 'sleep', '0.65')
+            if not STARTING.wait(timeout=3):
+                raise RuntimeError('The first laptop gap did not request a new session')
+            if action == 'map-typing':
+                touch('mousemove', 234, 1525, 'click', 1, 'sleep', '0.25', 'type', 'Plan a lakeside walk')
     elif action == 'drawer':
         # Start 20% across: inside the older drawer zone but outside the new edge.
         touch('mousemove', 156, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 240, 670,
@@ -208,3 +239,19 @@ def interact(action, touch):
         touch('mousemove', 380, 545, 'click', '--repeat', 24, '--delay', 25, 4, 'sleep', '0.7',
               'mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.06', 'mousemove', 372, 1495,
               'sleep', '0.08', 'mousemove', 372, 1448)
+
+    elif action in SIDEBAR:
+        # Open from inside the leftmost tenth on both revisions.
+        touch('mousemove', 24, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 125, 670,
+              'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1, 'sleep', '0.5')
+        if action == 'branch-search':
+            touch('mousemove', 150, 138, 'click', 1, 'sleep', '0.3', 'type', 'routes')
+        elif action != 'sidebar':
+            touch('mousemove', 468, 482, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 377, 482,
+                  'sleep', '0.09', 'mousemove', 205, 482, 'sleep', '0.15')
+            if action == 'sidebar-closed':
+                touch('mouseup', 1)
+    elif action == 'read-reply':
+        touch('mousemove', 380, 545, 'click', '--repeat', 9, '--delay', 30, 4)
+    elif action == 'start-tab':
+        touch('mousemove', 730, 140, 'click', 1)

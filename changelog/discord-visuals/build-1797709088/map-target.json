@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Follow the next chat on the map",
+  "caption": "Move over the second card to preview its title and see the ring move with it.",
+  "alt_before": "The first card stays outlined and the toolbar still says Trail guide, 1 of 5.",
+  "alt_after": "The blue ring moves to the second card and the toolbar changes to Lake map, 2 of 5.",
+  "fixture": "map-target",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 88, 780, 824],
+  "focus": [30, 494, 360, 322]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "The chat stays in history",
+  "caption": "Release the swipe to close Lake map. Its history stays in the sidebar without an Open label.",
+  "alt_before": "Releasing the swipe closes the whole sidebar and returns to the sunset conversation.",
+  "alt_after": "The sidebar stays open. Lake map is still listed, but only Packing list and Ferry times say Open.",
+  "fixture": "sidebar-closed",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 88, 780, 760],
+  "focus": [12, 344, 632, 394]
+}

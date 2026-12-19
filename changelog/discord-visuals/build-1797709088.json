@@ -1,0 +1,26 @@
+[
+  {
+    "text": "Swipe left on a sidebar tab to close it without deleting its history.",
+    "scenes": ["swipe-to-close", "keep-history"]
+  },
+  {
+    "text": "See the Git branch beside the repo, and use the top-right + to start a session.",
+    "scenes": ["git-branches", "find-by-branch", "header-plus", "start-session"]
+  },
+  {
+    "text": "On the session map, a blue ring shows which chat will open when you zoom in.",
+    "scenes": ["map-ring", "map-target"]
+  },
+  {
+    "text": "Tap + between sessions to start typing while your computer connects.",
+    "scenes": ["insert-draft", "type-while-connecting"]
+  },
+  {
+    "text": "Voice messages now send the photos you attached without leaving duplicates in the editor.",
+    "text_only": "A still image cannot verify which photos were sent or whether the editor removed only those photos. This preview does not record audio or send messages."
+  },
+  {
+    "text": "Replies stay easier to read as they slide behind pinned prompts and chat controls.",
+    "scenes": ["pinned-prompt", "chat-controls"]
+  }
+]

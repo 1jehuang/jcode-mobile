@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "A blue ring marks the zoom target",
+  "caption": "Open the session map to see which conversation will open when you zoom in.",
+  "alt_before": "A single thin outline marks the first laptop card.",
+  "alt_after": "A double blue ring surrounds the first laptop card.",
+  "fixture": "map-hold",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 530, 780, 380],
+  "focus": [32, 50, 166, 316]
+}

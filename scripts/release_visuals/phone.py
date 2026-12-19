@@ -18,6 +18,8 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
 INTERNAL_DEVICES = dict.fromkeys((
     'reply-image', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
     'edits', 'citations', 'footer', 'chat-hold', 'session-map', 'drawer', 'voice', 'refresh-photo',
+    'sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search', 'map-hold', 'map-target', 'map-draft',
+    'read-reply', 'reply-edge', 'start-tab', 'map-typing',
 ), (390, 844))
 SIZES = DEVICES | INTERNAL_DEVICES
 

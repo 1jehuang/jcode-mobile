@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Read up to the pinned prompt",
+  "caption": "The blur follows the pinned prompt more closely, keeping the line beneath it readable.",
+  "alt_before": "The words plenty of water are blurred below the pinned weekend question.",
+  "alt_after": "The words plenty of water are legible just below the same question.",
+  "fixture": "reply-edge",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 186, 762, 268],
+  "focus": [15, 68, 320, 48]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "New session in the top right",
+  "caption": "The tab strip leaves room for a new session button at the right edge.",
+  "alt_before": "Nine tab marks span the header with no plus button.",
+  "alt_after": "Nine tab marks fit beside a plus button on the far right.",
+  "fixture": "chat-tabs",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 76, 780, 132],
+  "focus": [699, 40, 63, 56]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Tap + for a fresh chat",
+  "caption": "A tap in the top-right corner opens a new tab without replacing your conversation.",
+  "alt_before": "The sunset question and reply stay on screen after the tap.",
+  "alt_after": "The new middle tab is selected and a blank conversation opens beneath the header.",
+  "fixture": "start-tab",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 84, 780, 316],
+  "focus": [262, 15, 220, 94]
+}

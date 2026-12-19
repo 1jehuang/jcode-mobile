@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Find a chat by branch",
+  "caption": "Search for part of a branch name to find its session.",
+  "alt_before": "Searching for routes returns No matching sessions.",
+  "alt_after": "The same search finds Lake map on the lake-routes branch.",
+  "fixture": "branch-search",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 88, 654, 254],
+  "focus": [16, 114, 626, 127]
+}

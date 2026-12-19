@@ -1,0 +1,13 @@
+{
+  "before": "build-1797705560",
+  "after": "build-1797709088",
+  "title": "Read around the chat controls",
+  "caption": "While reading older messages, the text beside Latest stays clearer as the reply slides behind the editor.",
+  "alt_before": "A band of blur covers the reply on both sides of Latest and text shows through the editor.",
+  "alt_after": "The words next to Latest are sharper and the text beneath the editor is fainter.",
+  "fixture": "read-reply",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1256, 780, 374],
+  "focus": [16, 110, 744, 190]
+}
