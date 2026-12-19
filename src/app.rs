@@ -2967,29 +2967,20 @@ impl MobileApp {
                     } else {
                         "Jump to latest".into()
                     };
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(px(14.))
-                            .right(px(14.))
-                            .bottom(px(8.))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                Self::jump_pill(status, t)
-                                    .id("jump")
-                                    .debug_selector(|| "jump".into())
-                                    .a11y_button(spoken)
-                                    .cursor_pointer()
-                                    .active(|s| s.opacity(0.7))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.stream_motion.reset();
-                                        this.follow = true;
-                                        // The next layout anchors to the current tail.
-                                        cx.notify()
-                                    })),
-                            ),
-                    )
+                    d.child(Self::jump_overlay().child(
+                        Self::jump_pill(status, t, &glass)
+                            .id("jump")
+                            .debug_selector(|| "jump".into())
+                            .a11y_button(spoken)
+                            .cursor_pointer()
+                            .active(|s| s.opacity(0.7))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.stream_motion.reset();
+                                this.follow = true;
+                                // The next layout anchors to the current tail.
+                                cx.notify()
+                            })),
+                    ))
                 })
                 .into_any_element()
         };
@@ -3187,18 +3178,24 @@ impl MobileApp {
         Self::activity_for(&self.session)
     }
 
-    fn jump_pill(status: String, t: &Theme) -> gpui::Div {
-        // Keep the button easy to hit without obscuring two lines of chat.
+    fn jump_overlay() -> gpui::Div {
+        div().absolute().left(px(14.)).right(px(14.)).bottom_0().flex().justify_center()
+    }
+
+    fn jump_pill(status: String, t: &Theme, glass: &crate::session_scene::glass::Glass) -> gpui::Div {
+        // Bias the visible face down, leaving the extra hit area above it
+        // rather than extending it into the Git controls or composer.
         div()
             .min_h(px(44.)).max_w_full().min_w_0()
-            .flex().items_center().justify_center()
+            .flex().items_end().justify_center().pb(px(4.))
             .child(
                 div()
                     .debug_selector(|| "jump-face".into())
                     .relative().min_w_0().max_w_full().min_h(px(26.))
                     .px(px(10.)).py(px(4.)).gap(px(5.)).rounded_full()
-                    .flex().items_center().bg(t.background)
-                    .child(crate::ink_border::ink_frame(999., t.border_focus))
+                    .flex().items_center().bg(t.surface.opacity(0.66)).shadow_sm()
+                    .child(glass.jump_face())
+                    .child(crate::ink_border::ink_frame(999., t.border_focus.opacity(0.8)))
                     .text_color(t.text_strong).text_size(crate::system::fs(11.))
                     .line_height(crate::system::fs(16.))
                     .child(div().flex_none().child("↓"))

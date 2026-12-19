@@ -96,8 +96,8 @@ impl MobileApp {
                     .child(column)))
                 .children(prompt)
                 .children(transcript_scrollbar(parked.scroll.bounds().size.height, max, offset, t))
-                .when(show_jump, |d| d.child(div().absolute().left(px(14.)).right(px(14.)).bottom(px(8.))
-                    .flex().justify_center().child(Self::jump_pill(Self::jump_status_text_for(session), t))))
+                .when(show_jump, |d| d.child(Self::jump_overlay()
+                    .child(Self::jump_pill(Self::jump_status_text_for(session), t, &glass))))
                 .into_any_element()
         };
         Some(div().id(("panel-preview", id)).debug_selector(move || format!("panel-preview-{id}"))

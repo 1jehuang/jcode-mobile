@@ -36,6 +36,10 @@ fn assert_centered(view: &Entity<MobileApp>, cx: &mut VisualTestContext, width: 
     assert!((f32::from(bounds.center().x - transcript.center().x)).abs() <= 1., "{bounds:?}, transcript {transcript:?}");
     assert!(bounds.size.height >= px(44.), "44pt minimum touch target: {bounds:?}");
     assert!(bounds.origin.x >= px(13.) && bounds.right() <= px(width - 13.), "inset pill: {bounds:?}");
+    let face = cx.debug_bounds("jump-face").unwrap();
+    assert_eq!(bounds.bottom(), transcript.bottom());
+    assert_eq!(face.bottom(), transcript.bottom() - px(4.));
+    assert!(bounds.bottom() <= cx.debug_bounds("chat-composer").unwrap().top());
 }
 
 #[gpui::test]
@@ -128,7 +132,7 @@ fn working_pill_has_a_compact_face_and_full_tap_area(cx: &mut TestAppContext) {
     let face = cx.debug_bounds("jump-face").unwrap();
     assert_eq!(face.size.height, px(26.));
     assert!(face.size.width <= px(90.));
-    assert_eq!(face.center(), target.center());
+    assert_eq!(face.center().x, target.center().x);
     cx.simulate_click(point(target.center().x, target.top() + px(3.)), gpui::Modifiers::default());
     draw(cx);
     view.read_with(cx, |app, _| assert!(app.follow));

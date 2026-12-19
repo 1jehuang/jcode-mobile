@@ -3,26 +3,49 @@
 //! before the first sprite is drawn. Each swipe panel owns its own measurements.
 use gpui::{
     App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Path, Pixels, Point, ScaledPixels, Scene, ScrollHandle, Stateful, Window, point, px,
+    LayoutId, Path, Pixels, Point, ScaledPixels, Scene, ScrollHandle, Stateful, Styled, Window,
+    point, px,
 };
 use std::{cell::Cell, rc::Rc};
 
 /// Also materialize this much of a virtualized tool run under a multiline draft.
 pub(crate) const UNDERPAINT: f32 = 240.;
 
+#[derive(Default)]
+struct Overlays {
+    pin: Cell<Pixels>,
+    jump: Cell<Option<Bounds<Pixels>>>,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Glass(Rc<Cell<Pixels>>);
+pub(crate) struct Glass(Rc<Overlays>);
 
 impl Glass {
     pub(crate) fn pin(&self, height: Pixels) {
-        self.0.set(height);
+        self.0.pin.set(height);
     }
 
-    pub(crate) fn scroll(self, handle: &ScrollHandle, inner: Stateful<Div>) -> impl IntoElement {
+    /// Measure the face, not its larger tap target. The pill can change width
+    /// with every tool name, elapsed-time unit or accessibility text size.
+    pub(crate) fn jump_face(&self) -> impl IntoElement + use<> {
+        let overlays = self.0.clone();
+        gpui::canvas(
+            move |bounds, _, _| overlays.jump.set(Some(bounds.dilate(px(1.5)))),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    pub(crate) fn scroll(
+        &self,
+        handle: &ScrollHandle,
+        inner: Stateful<Div>,
+    ) -> impl IntoElement + use<> {
         Scroller {
             inner,
             handle: handle.clone(),
-            glass: self,
+            glass: self.clone(),
         }
     }
 }
@@ -85,7 +108,8 @@ impl Element for Scroller {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let top = bounds.top() + self.glass.0.get();
+        let top = bounds.top() + self.glass.0.pin.get();
+        let jump = self.glass.0.jump.get();
         let bottom = bounds.bottom();
         // The enclosing panel ends at the composer bottom. A camera or pull
         // gesture instead keeps its smaller, original clip. Never extend the
@@ -94,18 +118,21 @@ impl Element for Scroller {
         let extra = (window.content_mask().bounds.bottom() - bottom)
             .min(remaining)
             .clamp(px(0.), px(UNDERPAINT));
-        let frosted = top > bounds.top() || extra > px(0.);
+        let frosted = jump.is_some() || top > bounds.top() || extra > px(0.);
         bounds.size.height += extra;
         if frosted {
             window.paint_path(
-                marker(bounds, top, bottom, BEGIN),
+                marker(bounds, top, bottom, BEGIN, jump),
                 gpui::transparent_black(),
             );
         }
         self.inner
             .paint(id, inspector, bounds, layout, prepaint, window, cx);
         if frosted {
-            window.paint_path(marker(bounds, top, bottom, END), gpui::transparent_black());
+            window.paint_path(
+                marker(bounds, top, bottom, END, None),
+                gpui::transparent_black(),
+            );
         }
     }
 }
@@ -115,16 +142,28 @@ impl Element for Scroller {
 const BEGIN: Point<f32> = Point { x: -2., y: -1. };
 const END: Point<f32> = Point { x: -2., y: -2. };
 
-fn marker(bounds: Bounds<Pixels>, top: Pixels, bottom: Pixels, tag: Point<f32>) -> Path<Pixels> {
+fn marker(
+    bounds: Bounds<Pixels>,
+    top: Pixels,
+    bottom: Pixels,
+    tag: Point<f32>,
+    jump: Option<Bounds<Pixels>>,
+) -> Path<Pixels> {
     let mut path = Path::new(bounds.origin);
     let a = point(px(1.), top);
     path.push_triangle((a, point(px(1.), bottom), a), (tag, tag, tag));
+    if let Some(face) = jump {
+        path.push_triangle(
+            (face.origin, face.bottom_right(), face.origin),
+            (tag, tag, tag),
+        );
+    }
     path.bounds = bounds;
     path
 }
 
 pub(super) fn is_marker(path: &Path<ScaledPixels>) -> bool {
-    path.vertices.len() == 3
+    matches!(path.vertices.len(), 3 | 6)
         && path.vertices[0].st_position.x == BEGIN.x
         && path.color.is_transparent()
 }
@@ -134,6 +173,7 @@ pub(super) struct Region {
     end: u32,
     top: ScaledPixels,
     bottom: ScaledPixels,
+    jump: Option<Bounds<ScaledPixels>>,
     clip: Bounds<ScaledPixels>,
     unit: ScaledPixels,
 }
@@ -151,6 +191,9 @@ pub(super) fn regions(scene: &Scene) -> Vec<Region> {
                 unit: a.xy_position.x,
                 top: a.xy_position.y,
                 bottom: path.vertices[1].xy_position.y,
+                jump: (path.vertices.len() == 6).then(|| {
+                    Bounds::from_corners(path.vertices[3].xy_position, path.vertices[4].xy_position)
+                }),
             });
         } else if let Some(region) = result
             .iter_mut()
@@ -162,6 +205,51 @@ pub(super) fn regions(scene: &Scene) -> Vec<Region> {
         }
     }
     result
+}
+
+/// Split only glyphs touching the pill. Keep the central span in one piece,
+/// using a few narrower strips at each rounded cap instead of a rectangular
+/// smudge over the adjacent characters. All masks stay inside the original.
+fn jump_slices(
+    band: Bounds<ScaledPixels>,
+    face: Bounds<ScaledPixels>,
+    visible: Bounds<ScaledPixels>,
+    mut draw: impl FnMut(Bounds<ScaledPixels>, bool),
+) {
+    let mut piece = |x1, y1, x2, y2, soft| {
+        let area = Bounds::from_corners(point(x1, y1), point(x2, y2)).intersect(&band);
+        if area.left() < area.right() && area.top() < area.bottom() && area.intersects(&visible) {
+            draw(area, soft);
+        }
+    };
+    piece(band.left(), band.top(), band.right(), face.top(), false);
+    piece(
+        band.left(),
+        face.bottom(),
+        band.right(),
+        band.bottom(),
+        false,
+    );
+    let radius = face.size.height * 0.5;
+    if visible.left() >= face.left() + radius && visible.right() <= face.right() - radius {
+        piece(face.left(), face.top(), face.right(), face.bottom(), true);
+        return;
+    }
+    for (lo, hi, inset) in [
+        (0., 0.1, 0.55),
+        (0.1, 0.25, 0.24),
+        (0.25, 0.75, 0.04),
+        (0.75, 0.9, 0.24),
+        (0.9, 1., 0.55),
+    ] {
+        let top = face.top() + face.size.height * lo;
+        let bottom = face.top() + face.size.height * hi;
+        let left = face.left() + radius * inset;
+        let right = face.right() - radius * inset;
+        piece(band.left(), top, left, bottom, false);
+        piece(left, top, right, bottom, true);
+        piece(right, top, band.right(), bottom, false);
+    }
 }
 
 // Sample the existing atlas at logical-point offsets. Only the covered parts of
@@ -197,7 +285,8 @@ pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
                     let visible = original.bounds.intersect(&mask);
                     let Some(r) = regions.iter().find(|r| {
                         r.start < original.order && original.order < r.end
-                            && (visible.top() < r.top || visible.bottom() > r.bottom)
+                            && (visible.top() < r.top || visible.bottom() > r.bottom
+                                || r.jump.is_some_and(|face| face.intersects(&visible)))
                             && r.clip.intersects(&visible)
                     }) else {
                         target.push(*original);
@@ -205,13 +294,9 @@ pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
                     };
                     // Split straddling glyphs rather than blurring the entire
                     // line as its baseline crosses the edge of the overlay.
-                    let mut sprite = *original;
-                    for (lo, hi, soft) in [(r.clip.top(), r.top, true), (r.top, r.bottom, false), (r.bottom, r.clip.bottom(), true)] {
-                        let y = lo.max(mask.top());
-                        let end = hi.min(mask.bottom());
-                        if y >= end || y >= visible.bottom() || end <= visible.top() { continue; }
-                        sprite.content_mask.bounds.origin.y = y;
-                        sprite.content_mask.bounds.size.height = end - y;
+                    let mut draw = |bounds, soft| {
+                        let mut sprite = *original;
+                        sprite.content_mask.bounds = bounds;
                         if soft {
                             sprite.$($alpha).+ = original.$($alpha).+ / TAPS.len() as f32;
                             for (x, y) in TAPS {
@@ -219,9 +304,20 @@ pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
                                 target.push(sprite);
                             }
                         } else {
-                            sprite.bounds = original.bounds;
-                            sprite.$($alpha).+ = original.$($alpha).+;
                             target.push(sprite);
+                        }
+                    };
+                    for (lo, hi, soft) in [(r.clip.top(), r.top, true), (r.top, r.bottom, false), (r.bottom, r.clip.bottom(), true)] {
+                        let y = lo.max(mask.top());
+                        let end = hi.min(mask.bottom());
+                        if y >= end || y >= visible.bottom() || end <= visible.top() { continue; }
+                        let mut band = mask;
+                        band.origin.y = y;
+                        band.size.height = end - y;
+                        if !soft && let Some(face) = r.jump.filter(|p| p.intersects(&visible)) {
+                            jump_slices(band, face, visible, &mut draw);
+                        } else {
+                            draw(band, soft);
                         }
                     }
                 }
@@ -242,8 +338,16 @@ fn glass_blurs_only_covered_transcript_slices() {
 
     let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
     let panel = rect(10., 20., 180., 300.);
+    let pill = rect(45., 230., 110., 26.);
     let fence = |tag| {
-        let mut p = marker(panel, px(60.), px(260.), tag).scale(2.);
+        let mut p = marker(
+            panel,
+            px(60.),
+            px(260.),
+            tag,
+            (tag == BEGIN).then_some(pill),
+        )
+        .scale(2.);
         p.content_mask.bounds = panel.scale(2.);
         p
     };
@@ -270,18 +374,21 @@ fn glass_blurs_only_covered_transcript_slices() {
     scene.insert_primitive(fence(BEGIN));
     scene.insert_primitive(glyph(24., 52.)); // half under the prompt
     scene.insert_primitive(glyph(24., 170.)); // reading area
+    scene.insert_primitive(glyph(24., 234.)); // next to the pill
+    scene.insert_primitive(glyph(75., 234.)); // underneath its face
     scene.insert_primitive(glyph(24., 275.)); // under the composer
     scene.insert_primitive(glyph(240., 275.)); // neighboring panel
     scene.insert_primitive(fence(END));
     scene.insert_primitive(glyph(24., 28.)); // pin text, not the transcript
+    scene.insert_primitive(glyph(75., 234.)); // foreground label at the same location
     scene.finish();
 
     let mut out = Scene::default();
     assert!(super::project(&scene, &mut out));
     assert!(out.paths.is_empty());
-    assert_eq!(scene.monochrome_sprites.len(), 5);
+    assert_eq!(scene.monochrome_sprites.len(), 8);
     let sprites = &out.monochrome_sprites;
-    assert_eq!(sprites.len(), 2 * TAPS.len() + 4);
+    assert_eq!(sprites.len(), 3 * TAPS.len() + 6);
     let sharp = |x, y| {
         sprites
             .iter()
@@ -292,6 +399,15 @@ fn glass_blurs_only_covered_transcript_slices() {
         px(60.).scale(2.)
     );
     assert!(sharp(24., 170.).is_some());
+    assert!(sharp(24., 234.).is_some());
+    assert!(sharp(75., 234.).is_some());
+    assert_eq!(
+        sprites
+            .iter()
+            .filter(|s| s.content_mask.bounds == pill.scale(2.))
+            .count(),
+        TAPS.len()
+    );
     assert!(sharp(240., 275.).is_some());
     assert!(sharp(24., 28.).is_some());
     for (y, h) in [(20., 40.), (260., 60.)] {
