@@ -26,6 +26,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - Mobile session synchronization and continuation.
 - iOS integrations for notifications, sharing, deep links, and extensions.
 - A desktop preview for iterating on the mobile interface.
+- [Experimental glasses client](docs/GLASSES.md) in Mobile core for the Frame Kernel Bluetooth simulator. Not a shipped iOS or Android pairing feature.
 
 Some capabilities require a configured account, a compatible Jcode server, or platform-specific provisioning. See the focused guides below for setup details and limitations.
 

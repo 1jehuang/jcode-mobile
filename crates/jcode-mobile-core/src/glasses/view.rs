@@ -18,6 +18,8 @@ enum State {
     Live,
     Accepted,
     Working,
+    Progress(String),
+    Attention,
     Done,
     Stopped,
 }
@@ -89,6 +91,11 @@ impl View {
             MessageAccepted { session_id } if session_id == &self.session => {
                 self.reset(State::Accepted)
             }
+            PermissionRequest { session_id, .. } | WakeRequested { session_id, .. }
+                if session_id == &self.session =>
+            {
+                self.state = State::Attention
+            }
             ToolStart { session_id, .. }
             | BackgroundProgress {
                 session_id,
@@ -98,7 +105,14 @@ impl View {
                 if self.state == State::Done {
                     self.reset(State::Working);
                 }
-                self.state = State::Working;
+                self.state = match event {
+                    BackgroundProgress {
+                        percent: Some(n), ..
+                    } if (0.0..=100.0).contains(n) => {
+                        State::Progress(format!("WORK {} PCT", *n as u8))
+                    }
+                    _ => State::Working,
+                };
                 self.text_done |= matches!(event, ToolStart { .. });
             }
             TextDelta {
@@ -166,6 +180,8 @@ impl View {
             State::Locked => Page::Clear,
             State::Accepted => Page::Progress("ACCEPTED"),
             State::Working => Page::Progress("WORKING"),
+            State::Progress(ref text) => Page::Progress(text),
+            State::Attention => Page::Alert("CHECK PHONE"),
             State::Stopped => Page::Alert("STOPPED"),
             State::Done if self.pages.is_empty() => Page::Progress("DONE"),
             _ => self
@@ -295,13 +311,22 @@ mod tests {
         for private in [
             json!({"ev":"history", "messages":[{"role":"user", "content":"prompt"}]}),
             json!({"ev":"reasoning_delta", "text":"private"}),
-            json!({"ev":"permission_request", "request_id":"1", "tool_name":"secret", "description":"allow?"}),
             json!({"ev":"tool_input_delta", "call_id":"1", "delta":"private"}),
             json!({"ev":"tool_done", "call_id":"1", "name":"private", "output":"private"}),
         ] {
             send(&mut v, private);
             assert_eq!(v.page(), Page::Progress("ACCEPTED"));
         }
+        send(
+            &mut v,
+            json!({"ev":"permission_request", "request_id":"1", "tool_name":"secret", "description":"allow?"}),
+        );
+        assert_eq!(v.page(), Page::Alert("CHECK PHONE"));
+        send(
+            &mut v,
+            json!({"ev":"background_progress", "task_id":"1", "label":"secret", "summary":"private", "percent":42.3}),
+        );
+        assert_eq!(v.page(), Page::Progress("WORK 42 PCT"));
         send(
             &mut v,
             json!({"ev":"background_progress", "task_id":"1", "label":"secret", "summary":"private"}),
