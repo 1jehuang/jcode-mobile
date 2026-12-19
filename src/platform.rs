@@ -133,7 +133,8 @@ impl PanInput {
         })
     }
 
-    /// Called only by the 2D canvas, after GPUI has recognized a scroll.
+    /// For direct manipulation without a fling (map, photo, sidebar tab),
+    /// only after GPUI has recognized a scroll.
     pub(crate) fn free_pan(&self) -> Option<(TouchPhase, Point<Pixels>)> {
         let (pointer, phase, position) = self.contact.get()?;
         if phase == TouchPhase::Moved {

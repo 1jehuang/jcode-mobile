@@ -5,7 +5,8 @@
 mod sessions;
 
 use crate::ink_border::InkBorder;
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use crate::platform::PanInput;
+use gpui::{AnyElement, Context, ScrollWheelEvent, TouchPhase, Window, div, prelude::*, px};
 use jcode_mobile_core::Request;
 use super::a11y::A11yExt as _;
 use jcode_mobile_core::jcode_sdk::SessionInfo;
@@ -26,7 +27,91 @@ pub(super) const PULL_ZONE_SHARE: f32 = 0.1;
 /// Pull-to-open travel (share of drawer width) that commits the open.
 const OPEN_SHARE: f32 = 0.25;
 
+/// Only a real finger lift can close a tab. Never treat a pause, an ordinary
+/// wheel tick, or the momentum from the previous row as another swipe.
+const TAB_CLOSE: f32 = 96.;
+
+pub(super) struct TabSwipe {
+    tab: u64,
+    travel: f32,
+    returning: Option<std::time::Instant>,
+}
+
+impl TabSwipe {
+    // A horizontal row drag is not a fling. Use raw travel when available,
+    // including the actual lift point rather than GPUI's predicted overshoot.
+    fn advance(&mut self, ev: &ScrollWheelEvent, cx: &gpui::App) -> TouchPhase {
+        if let Some((phase, at)) = cx.try_global::<PanInput>().and_then(PanInput::free_pan) {
+            self.travel = f32::from(ev.position.x - at.x);
+            if phase == TouchPhase::Ended {
+                return TouchPhase::Ended;
+            }
+        } else {
+            self.travel -= f32::from(ev.delta.pixel_delta(px(20.)).x);
+        }
+        ev.touch_phase
+    }
+
+    fn reveal(&self) -> f32 {
+        let distance = self.travel.clamp(0., TAB_CLOSE * 1.5);
+        let Some(start) = self.returning else { return distance };
+        let t = start.elapsed().as_secs_f32() / crate::swipe::SETTLE.as_secs_f32();
+        distance * (1. - crate::swipe::ease_out_cubic(t))
+    }
+}
+
 impl MobileApp {
+    fn begin_drawer_tab_swipe(&mut self, tab: u64, ev: &ScrollWheelEvent, window: &Window, cx: &mut Context<Self>) {
+        if ev.touch_phase != TouchPhase::Started || self.drawer_pull.is_some()
+            || (!self.drawer_open && self.screen_width(window) < super::ios_system::WIDE_MIN)
+        {
+            return;
+        }
+        // GPUI includes the movement that crossed touch slop in Started. A
+        // zero-delta start (e.g. catching a fling) defers the axis decision.
+        let delta = ev.delta.pixel_delta(px(20.));
+        let travel = -f32::from(delta.x);
+        if travel < f32::from(delta.y).abs() * 1.5 {
+            return;
+        }
+        self.drawer_phased = true;
+        self.drawer_finger = false;
+        let mut swipe = TabSwipe { tab, travel: 0., returning: None };
+        swipe.advance(ev, cx);
+        self.drawer_tab_swipe = Some(swipe);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn continue_drawer_tab_swipe(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) -> bool {
+        let Some(swipe) = self.drawer_tab_swipe.as_mut() else { return false };
+        if ev.touch_phase == TouchPhase::Started {
+            self.drawer_tab_swipe = None;
+            cx.notify();
+            return false;
+        }
+        if swipe.returning.is_some() { return false; }
+        let delta = ev.delta.pixel_delta(px(20.));
+        if swipe.travel == 0. && -f32::from(delta.x) < f32::from(delta.y).abs() * 1.5 {
+            self.drawer_tab_swipe = None;
+            return false;
+        }
+        let phase = swipe.advance(ev, cx);
+        if phase == TouchPhase::Ended && swipe.travel >= TAB_CLOSE {
+            let tab = swipe.tab;
+            self.drawer_tab_swipe = None;
+            self.close_tab(tab, cx);
+        } else if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            if swipe.travel > 0. && !crate::system::reduce_motion() {
+                swipe.returning = Some(std::time::Instant::now());
+            } else {
+                self.drawer_tab_swipe = None;
+            }
+        }
+        cx.notify();
+        true
+    }
+
     pub(super) fn open_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.blur(cx);
         self.show_drawer(cx);
@@ -135,6 +220,7 @@ impl MobileApp {
         self.cancel_drawer_pull(cx);
         // Silent: callers often already confirmed a tab or settings action.
         self.drawer_open = false;
+        self.drawer_tab_swipe = None;
         self.drawer_drag = 0.;
         self.drawer_drag_last = None;
         self.drawer_finger = false;
@@ -237,7 +323,7 @@ impl MobileApp {
             .pb(px(self.drawer_insets.1))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.render_drawer_search(t))
-            .child(self.render_session_list(t, cx))
+            .child(self.render_session_list(t, window, cx))
             .child(self.render_account_footer(t, cx));
         // GPUI hit-tests every pan event at the original contact. The panel
         // slides out from under that point, so keep movement and release on
@@ -259,6 +345,9 @@ impl MobileApp {
                 if !this.drawer_open {
                     return;
                 }
+                // GPUI ends momentum with a final nonzero Ended delta too.
+                let coasting = this.drawer_phased && !this.drawer_finger
+                    && ev.touch_phase != gpui::TouchPhase::Started;
                 match ev.touch_phase {
                     gpui::TouchPhase::Started => {
                         this.drawer_phased = true;
@@ -270,10 +359,6 @@ impl MobileApp {
                     }
                     gpui::TouchPhase::Moved => {}
                 }
-                // Momentum after the lift must not start dragging the drawer
-                // shut: the release already decided.
-                let coasting = this.drawer_phased && !this.drawer_finger
-                    && ev.touch_phase == gpui::TouchPhase::Moved;
                 if ev.touch_phase == gpui::TouchPhase::Cancelled {
                     if this.drawer_drag_last.take().is_some() {
                         this.drawer_t = (this.drawer_t + this.drawer_drag / width).clamp(0., 1.);

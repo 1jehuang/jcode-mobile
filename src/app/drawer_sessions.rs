@@ -286,10 +286,18 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn render_session_list(
-        &self,
+        &mut self,
         t: &Theme,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if let Some(start) = self.drawer_tab_swipe.as_ref().and_then(|s| s.returning) {
+            if start.elapsed() >= crate::swipe::SETTLE {
+                self.drawer_tab_swipe = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
         let query = self.drawer_search.read(cx).text().trim().to_lowercase();
         let rows = self.drawer_rows(&query, cx);
         // Never hide live work behind older history. Filter the full catalog,
@@ -306,6 +314,7 @@ impl MobileApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.drawer_scroll)
             .flex()
             .flex_col()
@@ -379,6 +388,9 @@ impl MobileApp {
         let sid = row.source.session_id().map(str::to_owned);
         let tab = row.tab.map(|(id, _)| id);
         let selected = tab == Some(self.active_tab);
+        let closable = tab.filter(|_| self.tab_order.len() > 1);
+        let swipe = self.drawer_tab_swipe.as_ref().filter(|s| Some(s.tab) == closable);
+        let reveal = swipe.map_or(0., super::TabSwipe::reveal);
         let title = row.source.title().replace(['\n', '\r'], " ");
         let details = row.source.details();
         let ink = Ink::new(t, details.runtime);
@@ -420,7 +432,10 @@ impl MobileApp {
                     .font_weight(gpui::FontWeight::MEDIUM),
                 )
                 .flex_1(),
-            );
+            )
+            .when(tab.is_some() && !selected, |d| {
+                d.child(label("Open", t.text_muted, 11.).flex_none())
+            });
         // Keep the path and runtime legible on small phones and with larger
         // type. The status line has room for counters without adding a row.
         let edits = details.edits.map(|(added, removed)| {
@@ -479,10 +494,18 @@ impl MobileApp {
         if let Some((added, removed)) = details.edits {
             description.push_str(&format!(", {added} added, {removed} removed"));
         }
+        if tab.is_some() {
+            description.push_str(if selected { ", current tab" } else { ", open tab" });
+        }
+        if closable.is_some() {
+            description.push_str(", swipe left to close tab");
+        }
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .a11y_button(description)
+            .relative()
+            .overflow_hidden()
             .mx(px(5.))
             .flex_none()
             .min_h(px(64.))
@@ -492,6 +515,11 @@ impl MobileApp {
             .cursor_pointer()
             .when(selected, |d| d.bg(t.surface_elevated))
             .active(|d| d.bg(t.surface))
+            .when_some(closable, |d, id| {
+                d.on_scroll_wheel(cx.listener(move |this, ev, window, cx| {
+                    this.begin_drawer_tab_swipe(id, ev, window, cx);
+                }))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.screen = Screen::Chat;
                 if let Some(id) = tab {
@@ -505,36 +533,41 @@ impl MobileApp {
             }))
             .child(
                 div()
+                    .relative()
+                    .left(px(-reveal))
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(3.))
                     .line_height(relative(1.22))
-                    .pl(px(8.))
-                    .pr(px(4.))
+                    .px(px(8.))
                     .py(px(9.))
                     .child(heading)
                     .child(meta)
                     .child(status),
             )
-            .when_some(tab.filter(|_| self.tab_order.len() > 1), |d, id| {
+            .when(reveal > 0., |d| {
+                let ready = reveal >= super::TAB_CLOSE && swipe.is_some_and(|s| s.returning.is_none());
                 d.child(
                     div()
-                        .id(("drawer-tab-close", id))
-                        .debug_selector(move || format!("drawer-tab-close-{id}"))
-                        .a11y_button("Close tab")
-                        .cursor_pointer()
-                        .flex_none()
-                        .size(px(44.))
+                        .debug_selector(|| "drawer-close-cue".into())
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(reveal))
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(label("×", t.text_muted, 16.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(id, cx);
-                        })),
+                        .bg(if ready { t.error } else { t.error.opacity(0.15) })
+                        .when(reveal >= 48., |d| {
+                            let size = f32::from(crate::system::fs(12.));
+                            let text = if reveal >= 6. * size { "Close tab" } else { "Close" };
+                            d.child(label(text, if ready { t.background } else { t.error }, 12.)
+                                .max_w_full().truncate())
+                        }),
                 )
             })
             .into_any_element()

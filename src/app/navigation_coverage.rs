@@ -113,6 +113,23 @@ pub(super) fn drawer(view: &Entity<MobileApp>, cx: &mut VisualTestContext) {
     });
 }
 
+fn swipe_drawer_tab(cx: &mut VisualTestContext, selector: &'static str) {
+    use gpui::TouchPhase::*;
+    draw(cx);
+    let row = cx.debug_bounds(selector).unwrap();
+    let start = row.center();
+    let finish = start - gpui::point(px(126.), px(0.));
+    touch_at(cx, 81, Started, start);
+    touch_at(cx, 81, Moved, start - gpui::point(px(36.), px(0.)));
+    touch_at(cx, 81, Moved, finish);
+    let cue = cx.debug_bounds("drawer-close-cue").expect("swipe did not reveal the close cue");
+    assert!(row.contains(&cue.center()) && cue.size.width > px(100.));
+    assert_eq!(cx.debug_bounds(selector), Some(row), "row hit target moved");
+    let (_, pulses) = crate::haptics::capture(|| touch_at(cx, 81, Ended, finish));
+    assert_eq!(pulses, [crate::haptics::Haptic::Rigid]);
+    assert!(cx.debug_bounds("drawer-close-cue").is_none());
+}
+
 #[gpui::test]
 fn directory_sheet_hit_test_invalid_same_valid_and_dismiss(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
@@ -347,11 +364,12 @@ fn drawer_new_switch_close_refresh_and_account_hit_test(cx: &mut TestAppContext)
         cx.notify();
     });
     drawer(&view, cx);
-    tap(cx, "drawer-tab-close-1");
+    swipe_drawer_tab(cx, "drawer-tab-1");
     view.read_with(cx, |app, _| {
         assert_eq!(app.tab_order, [0]);
         assert!(app.drawer_open, "close must not bubble into tab switch");
     });
+    // The horizontal swipe must not leave a fling that eats the next tap.
     tap(cx, "drawer-account");
     view.read_with(cx, |app, _| {
         assert!(matches!(app.screen, Screen::Settings));
@@ -467,18 +485,13 @@ fn drawer_merged_tab_close_hit_test(cx: &mut TestAppContext) {
     });
     drawer(&view, cx);
     draw(cx);
-    let row = cx.debug_bounds("drawer-session-alpha").unwrap();
-    let close = cx.debug_bounds("drawer-tab-close-1").unwrap();
-    assert!(
-        row.contains(&close.center()),
-        "close must belong to the cloud row"
-    );
+    assert!(cx.debug_bounds("drawer-tab-close-1").is_none());
     assert!(
         cx.debug_bounds("drawer-tab-1").is_none(),
         "duplicate tab row"
     );
 
-    tap(cx, "drawer-tab-close-1");
+    swipe_drawer_tab(cx, "drawer-session-alpha");
     view.read_with(cx, |app, _| {
         assert_eq!(app.tab_order, [0]);
         assert_eq!(app.active_tab, 0);
@@ -490,6 +503,125 @@ fn drawer_merged_tab_close_hit_test(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("drawer-session-alpha").is_some());
     assert!(cx.debug_bounds("drawer-tab-close-1").is_none());
     assert!(cx.debug_bounds("drawer-tab-close-0").is_none());
+}
+
+#[gpui::test]
+fn drawer_tab_swipe_only_closes_the_original_tab_on_lift(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.session_list = serde_json::from_value(serde_json::json!([
+            {"session_id":"one", "status":"idle", "updated_at_ms":2},
+            {"session_id":"two", "status":"idle", "updated_at_ms":1}
+        ])).unwrap();
+        app.drawer_open_session("one".into(), cx);
+        app.drawer_open_session("two".into(), cx);
+        app.focus_tab(0, cx);
+    });
+    drawer(&view, cx);
+    draw(cx);
+    let at = cx.debug_bounds("drawer-session-one").unwrap().center();
+    let pan = |cx: &mut VisualTestContext, touch_phase, x, y| {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+            touch_phase,
+            ..Default::default()
+        });
+        draw(cx);
+    };
+    for (start, step, end) in [
+        (-30., -20., Ended), (-135., 105., Ended), (-135., 0., Cancelled), (125., 0., Ended),
+    ] {
+        pan(cx, Started, start, 0.);
+        pan(cx, Moved, step, 0.);
+        pan(cx, end, 0., 0.);
+        // A fling can deliver more distance and even another nonzero Ended.
+        pan(cx, Moved, -140., 0.);
+        pan(cx, Ended, -140., 0.);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.tab_order.len(), 3);
+            assert!(app.drawer_open && !app.swipe.active);
+            assert_eq!(app.drawer_drag, 0.);
+        });
+    }
+    pan(cx, Started, 0., 0.);
+    pan(cx, Moved, -130., 0.);
+    view.update(cx, |app, cx| {
+        assert_eq!(app.tab_order.len(), 3, "must wait for lift");
+        app.session.session_list[1].updated_at_ms = Some(10);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("drawer-session-two").unwrap().contains(&at));
+    pan(cx, Ended, 0., 0.);
+    pan(cx, Moved, -140., 0.);
+    pan(cx, Ended, -140., 0.);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.tab_order, [0, 2]);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.drawer_open && app.drawer_tab_swipe.is_none());
+    });
+}
+
+#[gpui::test]
+fn docked_tab_swipe_keeps_drafts_and_cannot_close_the_last_tab(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.device = Some((1024., 844.));
+        app.composer.update(cx, |input, cx| input.set_text("Keep me", cx));
+        app.new_tab(cx);
+        app.composer.update(cx, |input, cx| input.set_text("Close this", cx));
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(px(1024.), px(844.)));
+    swipe_drawer_tab(cx, "drawer-tab-1");
+    let at = cx.debug_bounds("drawer-tab-0").unwrap().center();
+    let end = at - gpui::point(px(120.), px(0.));
+    touch_at(cx, 91, Started, at);
+    touch_at(cx, 91, Moved, end);
+    assert!(cx.debug_bounds("drawer-close-cue").is_none());
+    touch_at(cx, 91, Ended, end);
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.tab_order, [0]);
+        assert_eq!(app.composer.read(cx).text(), "Keep me");
+        assert!(!app.drawer_open && !app.swipe.active);
+    });
+}
+
+#[gpui::test]
+fn drawer_vertical_scroll_and_history_drag_never_close_a_tab(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.session_list = (0..24).map(|i| serde_json::from_value(serde_json::json!({
+            "session_id":format!("item{i}"), "status":"idle", "updated_at_ms":100-i
+        })).unwrap()).collect();
+        app.drawer_open_session("item1".into(), cx);
+        app.focus_tab(0, cx);
+    });
+    drawer(&view, cx);
+    draw(cx);
+    let at = cx.debug_bounds("drawer-session-item1").unwrap().center();
+    let end = at - gpui::point(px(20.), px(85.));
+    touch_at(cx, 90, Started, at);
+    touch_at(cx, 90, Moved, end);
+    touch_at(cx, 90, Cancelled, end);
+    view.read_with(cx, |app, _| {
+        assert!(app.drawer_scroll.offset().y < px(-60.));
+        assert!(app.drawer_open && app.drawer_tab_swipe.is_none());
+    });
+    let at = cx.debug_bounds("drawer-session-item4").unwrap().center();
+    let end = at - gpui::point(px(125.), px(0.));
+    touch_at(cx, 91, Started, at);
+    touch_at(cx, 91, Moved, end);
+    touch_at(cx, 91, Ended, end);
+    view.read_with(cx, |app, _| {
+        assert!(!app.drawer_open, "a history-only row still drags the drawer");
+        assert_eq!(app.tab_order, [0, 1]);
+        assert_eq!(app.active_tab, 0);
+    });
 }
 
 #[gpui::test]

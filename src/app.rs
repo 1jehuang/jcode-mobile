@@ -274,6 +274,7 @@ pub struct MobileApp {
     /// Drawer touch phases seen, and whether a finger is on the drawer now.
     drawer_phased: bool,
     drawer_finger: bool,
+    drawer_tab_swipe: Option<sidebar::TabSwipe>,
     /// Pull-to-open from the left zone of the chat: rightward travel (px)
     /// and its last event. See `sidebar.rs`.
     drawer_pull: Option<f32>,
@@ -530,6 +531,7 @@ impl MobileApp {
             drawer_drag_last: None,
             drawer_phased: false,
             drawer_finger: false,
+            drawer_tab_swipe: None,
             drawer_pull: None,
             drawer_pull_last: None,
             pan_origin: None,
@@ -1806,6 +1808,7 @@ fn gesture_map(t: &Theme) -> gpui::Div {
         .child(label("Chat gesture map", t.text_strong, 14.))
         .child(label(format!("Sessions: swipe right from the left edge ({:.0}%).",
             sidebar::PULL_ZONE_SHARE * 100.), t.text_secondary, 12.).whitespace_normal())
+        .child(label("In Sessions, swipe left on an open tab to close it. Tap outside the sidebar to dismiss it.", t.text_secondary, 12.).whitespace_normal())
         .child(div().debug_selector(|| "gesture-zones".into()).flex().gap(px(4.)).h(px(124.))
             .child(zone(t.ok).debug_selector(|| "gesture-drawer-zone".into())
                 .w(gpui::relative(sidebar::PULL_ZONE_SHARE)).flex_none()
