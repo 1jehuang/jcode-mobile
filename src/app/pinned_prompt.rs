@@ -322,16 +322,20 @@ pub(super) fn transcript(
             } else {
                 leading_text(&raw)
             };
+            let feather = if crate::system::reduce_transparency() { px(0.) } else {
+                extra.min(natural - height).clamp(px(0.), line * 0.5)
+            };
             let pin = Pin {
                 text_height: if joined { lines } else { lines + extra },
-                height,
+                // Only the leading lines own paper in the joined state.
+                // Normalizing its gradient to the entire paste instead makes
+                // the fill disappear through those lines long before the seam.
+                height: if joined { lines + px(PADDING) + feather } else { height },
                 gallery_width: gallery.width,
                 // Use the same solid, stepped paper as the inline row. Only
                 // the surrounding backdrop lets the answer show through.
                 opacity: 1.,
-                feather: if crate::system::reduce_transparency() { px(0.) } else {
-                    extra.min(natural - height).clamp(px(0.), line * 0.5)
-                },
+                feather,
                 joined,
             };
             let seam = joined.then_some(lines + px(INSET + PADDING));

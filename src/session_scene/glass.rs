@@ -15,6 +15,7 @@ pub(crate) const UNDERPAINT: f32 = 240.;
 /// and measured-row overscan large enough to cover it too.
 pub(crate) const BOARD_UNDERPAINT: f32 = 450.;
 const HEAD: f32 = 0.64;
+const PAPER_EDGE: f32 = 0.97;
 const FOOT: f32 = 0.78;
 
 // Contrast can gently fall off over a line of text. Defocus belongs *under*
@@ -250,12 +251,15 @@ impl Element for Scroller {
             .glass
             .0
             .fades(top, bottom, offset + (top - dock), below);
+        // When the space narrows, retreat under the surface. Never squeeze
+        // a full blur transition into the last few pixels of a glyph.
+        let spill = fades.map(|v| v.min(px(SPILL)));
         bounds.origin.y -= above;
         bounds.size.height += above + below;
         let frosted = jump.is_some() || top > bounds.top() || fades.x > px(0.) || below > px(0.);
         if frosted {
             window.paint_path(
-                marker(bounds, top, bottom, fades, BEGIN, jump),
+                marker(bounds, top, bottom, spill, BEGIN, jump),
                 gpui::transparent_black(),
             );
         }
@@ -263,7 +267,7 @@ impl Element for Scroller {
             .paint(id, inspector, bounds, layout, prepaint, window, cx);
         if frosted {
             window.paint_path(
-                marker(bounds, top, bottom, fades, END, None),
+                marker(bounds, top, bottom, spill, END, None),
                 gpui::transparent_black(),
             );
             let bg = Theme::get(cx).background;
@@ -278,11 +282,23 @@ impl Element for Scroller {
                     window.paint_quad(gpui::fill(covered, bg));
                 }
             }
-            // One continuous material from the board through the pin, then
-            // out into the reader. No separate rectangle on the tap target.
+            // Hide the cut ends of letters where the paper occludes a line.
+            // Rejoin the normal wash exactly where the frost releases. The
+            // three adjoining pieces never double-tint the transcript.
+            let (edge, shoulder) = if top > dock {
+                (PAPER_EDGE, spill.x)
+            } else {
+                (HEAD, px(0.))
+            };
+            let tint = if shoulder > px(0.) {
+                HEAD * (1. - shoulder / fades.x)
+            } else {
+                HEAD
+            };
             for (y, height, from, to) in [
-                (dock, top - dock, HEAD, HEAD),
-                (top, fades.x, HEAD, 0.),
+                (dock, top - dock, HEAD, edge),
+                (top, shoulder, edge, tint),
+                (top + shoulder, fades.x - shoulder, tint, 0.),
                 (bottom - fades.y, fades.y, 0., FOOT),
             ] {
                 if height > px(0.) {
@@ -305,17 +321,17 @@ fn marker(
     bounds: Bounds<Pixels>,
     top: Pixels,
     bottom: Pixels,
-    fades: Point<Pixels>,
+    spill: Point<Pixels>,
     tag: Point<f32>,
     jump: Option<Bounds<Pixels>>,
 ) -> Path<Pixels> {
     let mut path = Path::new(bounds.origin);
     let a = point(px(1.), top);
-    // Texture coordinates are not transformed by GPUI. Store the two fade
+    // Texture coordinates are not transformed by GPUI. Store the two spill
     // lengths there in logical points and scale them with the unit marker.
     path.push_triangle(
         (a, point(px(1.), bottom), a),
-        (tag, tag, fades.map(f32::from)),
+        (tag, tag, spill.map(f32::from)),
     );
     if let Some(face) = jump {
         path.push_triangle(
@@ -348,11 +364,8 @@ pub(super) fn regions(scene: &Scene) -> Vec<Region> {
         let clip = path.clipped_bounds();
         let a = &path.vertices[0];
         if a.st_position == BEGIN {
-            // Shortening a wash (handoff, end of document, keyboard) moves
-            // the frost farther *under* its owner. Never squeeze a 100% to
-            // 0% blur transition into the few remaining pixels of a glyph.
             let unit = a.xy_position.x;
-            let spill = path.vertices[2].st_position.map(|v| unit * v.min(SPILL));
+            let spill = path.vertices[2].st_position.map(|v| unit * v);
             result.push(Region {
                 start: path.order,
                 end: 0,
@@ -524,7 +537,16 @@ pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
                             if weight <= 0. { continue; }
                             sprite.$($alpha).+ = original.$($alpha).+ * weight;
                             for &(x, y) in taps {
-                                sprite.bounds.origin = original.bounds.origin + point(r.unit * x, r.unit * y);
+                                let offset = point(r.unit * x, r.unit * y);
+                                let mut source = visible;
+                                source.origin += offset;
+                                if !source.intersects(&bounds) { continue; }
+                                // A tap can move clipped pixels back into the
+                                // destination. Respect both ends of the sample.
+                                if visible != original.bounds {
+                                    sprite.content_mask.bounds = bounds.intersect(&source);
+                                }
+                                sprite.bounds.origin = original.bounds.origin + offset;
                                 target.push(sprite);
                             }
                         }
@@ -553,7 +575,7 @@ fn glass_blurs_only_covered_transcript_slices() {
             panel,
             px(60.),
             px(260.),
-            point(px(32.), px(32.)),
+            point(px(SPILL), px(SPILL)),
             tag,
             (tag == BEGIN).then_some(pill),
         )
