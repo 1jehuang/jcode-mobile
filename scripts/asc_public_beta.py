@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 sys.path.insert(0, os.path.dirname(__file__))
 from asc import call
 from post_discord_release import load_webhook, webhook_url
-from testflight_release import cancel_pending, check_pending, queue_release
+from testflight_release import cancel_pending, check_destination, check_pending, delegate, queue_release
 
 APP = "6830033634"
 GROUP = "Public Beta"
@@ -53,6 +53,7 @@ def main(argv=None):
         webhook = None if args.no_discord else load_webhook()
         if webhook:
             webhook_url(webhook)  # Validate before making any distribution changes.
+            check_destination(args.announcement_state_dir, webhook)
     except ValueError as error:
         parser.error(str(error))
     if not args.no_discord and not webhook:
@@ -77,6 +78,10 @@ def main(argv=None):
     print("build", ver, bid)
     if args.no_discord:
         # A previous submission of this exact build may still be in review.
+        try:
+            delegate(args.announcement_state_dir, '--skip', ver)
+        except Exception as error:
+            parser.error(f'Cannot confirm opt-out on the announcement host ({type(error).__name__}). No Apple changes made.')
         cancel_pending(bid, args.announcement_state_dir)
         print('Discord announcement explicitly disabled for this build')
 
@@ -109,6 +114,8 @@ def main(argv=None):
 
     if webhook:
         try:
+            if delegate(args.announcement_state_dir, '--queue', ver):
+                return
             job = queue_release(bid, ver, webhook, args.announcement_state_dir)
             check_pending(job, call, webhook, execute=True)
         except Exception as error:

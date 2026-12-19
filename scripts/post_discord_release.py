@@ -69,7 +69,7 @@ def _fit_notes(notes, budget):
     return excerpt.rstrip() + '…'
 
 
-def format_announcement(*, version, channel, notes, label, link):
+def format_announcement(*, version, channel, notes, label=None, link=None):
     """Fit one Mobile announcement, always preserving the heading and destination."""
     notes = re.sub(r'<!--.*?-->', '', notes, flags=re.DOTALL).strip().replace('\r\n', '\n')
     if not notes:
@@ -81,7 +81,7 @@ def format_announcement(*, version, channel, notes, label, link):
             lines = (line.strip() for line in notes.splitlines())
             notes = '\n'.join('- ' + re.sub(r'^(?:[-*+]\s+|•\s*)', '', line)
                               for line in lines if line)
-    suffix = f'\n\n[{label}](<{link}>)'
+    suffix = f'\n\n[{label}](<{link}>)' if link is not None else ''
     budget = LIMIT - len((prefix + suffix).encode('utf-16-le')) // 2
     if budget < 1:
         raise ValueError('Build metadata is too long for Discord')

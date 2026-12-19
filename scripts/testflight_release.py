@@ -6,14 +6,17 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 
 from post_discord_release import (edit_discord_message, format_announcement, load_webhook,
                                   post_to_discord, webhook_url)
 
 APP = '6830033634'
+BUILD_NUMBER = re.compile(r'[0-9]+(?:\.[0-9]+){0,2}')
 REVIEW_STATES = {'WAITING_FOR_BETA_REVIEW', 'IN_BETA_REVIEW', 'BETA_APPROVED', 'READY_FOR_BETA_TESTING'}
 
 
@@ -29,6 +32,29 @@ def state_root(state_dir):
     return Path(state_dir or Path.home() / '.local/share/jcode-mobile/testflight-announcements')
 
 
+def delegate(state_dir, action, number, *, notes=None):
+    """Only a configured client forwards actions. Never fall back to a second POST."""
+    if not (state_root(state_dir) / 'managed-host').is_file():
+        return False
+    if action not in ('--queue', '--build', '--prepare', '--skip') or not number or not BUILD_NUMBER.fullmatch(number):
+        raise ValueError('Invalid managed TestFlight operation')
+    if action != '--skip' and 'DISCORD_RELEASE_WEBHOOK' in os.environ:
+        raise ValueError('A local webhook override cannot redirect the managed watcher')
+    tool = 'testflight-watch' if action in ('--prepare', '--skip') else 'release-notes'
+    # Remote command arguments must be fixed strings or strictly numeric. Only
+    # explicitly public-safe notes go over stdin, never credentials or the IPA.
+    subprocess.run(['ssh', '-F', str(Path.home() / '.jcode/cloud/ssh_config'), '-o', 'BatchMode=yes',
+                    'jcode-cloud', f'.local/bin/jcode-mobile-{tool}', action, number, '--execute'],
+                   input=notes or '', text=True, timeout=90, check=True)
+    return True
+
+
+def opted_out(receipt, number):
+    if not BUILD_NUMBER.fullmatch(number):
+        raise ValueError('Invalid TestFlight build number')
+    return receipt.with_suffix('.skip').exists() or (receipt.parent / f'build-{number}.skip').exists()
+
+
 def receipt_path(state_dir, bid):
     if not re.fullmatch(r'[a-zA-Z0-9-]+', bid):
         raise ValueError('Invalid App Store Connect build ID')
@@ -37,6 +63,15 @@ def receipt_path(state_dir, bid):
 
 def webhook_hash(webhook):
     return hashlib.sha256(webhook.encode()).hexdigest()
+
+
+def check_destination(state_dir, webhook):
+    root = state_root(state_dir)
+    if (root / 'managed-host').exists() and 'DISCORD_RELEASE_WEBHOOK' in os.environ:
+        raise ValueError('A local webhook override cannot redirect the managed watcher')
+    watch = root / 'watch'
+    if watch.exists() and json.loads(watch.read_text())['webhook_sha256'] != webhook_hash(webhook):
+        raise ValueError('Configured webhook does not match the TestFlight watcher')
 
 
 def job_data(build_number, webhook):
@@ -200,8 +235,11 @@ def deliver(release, content, webhook, state_dir, queued=False):
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
     webhook_url(webhook)  # A bad URL is not an uncertain delivery.
     receipt = receipt_path(state_dir, bid)
-    if receipt.with_suffix('.skip').exists():
+    if (receipt.parent / 'managed-host').exists():
+        raise ValueError('Discord delivery is managed on jcode-cloud')
+    if opted_out(receipt, build_number):
         raise ValueError('Discord explicitly disabled for this build')
+    check_destination(state_dir, webhook)
     if queued:
         # Distribution may have been cancelled or redirected during Apple reads.
         pending = receipt.with_suffix('.pending')
@@ -225,7 +263,14 @@ def deliver(release, content, webhook, state_dir, queued=False):
         verb = 'Updated'
     else:
         # Do not automatically retry an ambiguous POST, even across invocations.
-        message_id = post_to_discord(webhook, content)
+        try:
+            message_id = post_to_discord(webhook, content)
+        except HTTPError as error:
+            if error.code == 429:
+                # Discord explicitly rejected this request. Let the next timer
+                # tick try again instead of treating it like a lost response.
+                receipt.unlink()
+            raise
         verb = 'Posted'
     record.update(state='announced', message_id=str(message_id))
     save_state(receipt, record, replace=True)
@@ -249,8 +294,10 @@ def check_pending(path, call, webhook, execute):
                 return
         data = json.loads(path.read_text())
         number = data['build_number']
-        if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', number):
-            raise ValueError('Invalid queued TestFlight build number')
+        if opted_out(receipt, number):
+            if execute:
+                path.unlink(missing_ok=True)
+            return
         if execute and (not webhook or data != job_data(number, webhook)):
             raise ValueError('Missing or changed Discord webhook for queued release')
         announce(number, call, webhook, execute=execute, state_dir=path.parent, queued_id=path.stem)
@@ -294,6 +341,9 @@ def main():
     try:
         if args.pending:
             return drain_pending(call, load_webhook(), args.execute, args.state_dir)
+        if args.execute and delegate(args.state_dir, '--queue' if args.queue else '--build',
+                                     args.queue or args.build):
+            return 0
         if args.queue is not None:
             follow_public_beta(args.queue, call, load_webhook(), args.execute, args.state_dir)
         else:
