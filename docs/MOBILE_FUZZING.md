@@ -308,6 +308,21 @@ configuration, and failure steps with the test revision. The remaining checklist
   remain reachable with the keyboard and large accessibility text.
 - Exercise VoiceOver activation/focus and native copy/share sheets. Verify safe
   areas, clipped content, animations and actual haptic feedback visually/on hardware.
+- Swipe right just inside and just outside the leftmost 10% of a phone chat.
+  Only the inside swipe should open the drawer. Swipe it left, then repeat with
+  a tap on the dimmed chat. Check that it closes fully and chat taps work again.
+- Pull left past the last phone tab. Release before and after the edge **+**
+  fills in. Only the second pull should create a tab. Verify the old draft stays
+  in its tab and a linked computer row stops at its last window.
+- Move both fingers during the first pinch, then lift one and keep dragging.
+  Check that the map follows the midpoint and then the remaining finger. Drag
+  across a gap **+** to pan, then tap it to insert a single tab in that gap.
+- Long-press a supported live laptop tab and a message in that chat. Check the
+  destination of each new session on the laptop. An unavailable computer must
+  not silently redirect a new session to Cloud.
+- Pull up from the input line while reading an older reply. Check that the mic
+  appears without jumping to the latest message, waveform peaks fit the reveal
+  (up to 64 points), and scrolling the transcript alone never starts recording.
 - Deny then grant microphone permission, start/release/lock/cancel a recording,
   interrupt/background it, and verify successful transcription cannot overwrite a
   newly typed draft or arrive in another tab. Verify the recording time limit.

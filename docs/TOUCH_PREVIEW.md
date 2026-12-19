@@ -89,12 +89,34 @@ keyboard integration, or an iOS simulator. Safe areas, keyboard insets, platform
 services, haptics, and system interaction still need real iPhone testing. The
 preview connects to real services and uses real stored accounts, not mock data.
 
-The bottom-overscroll microphone gesture also records real audio on Linux.
+## Trying the gestures
+
+- Swipe right from the leftmost 10% of the **phone screen**, not the desktop
+  window, to open the sessions drawer. Swipe it left or tap the dimmed chat to
+  close it. At the default 390-point width, the opening zone is 39 points wide.
+- Swipe horizontally farther inside the chat to switch tabs. On a phone row,
+  pull left past the last tab and release when the **+** at the right edge
+  fills in to create a tab.
+- On a touchscreen, pinch away from a photo and move both fingers. The map
+  should follow their midpoint on the first pinch. Lift one finger and keep
+  dragging with the other. With a mouse, long-press a tab or chat message and
+  choose **Show map** instead. Tap a small **+** to
+  [insert a session](../README.md#exploring-the-session-map) in that gap.
+  Dragging across it should only pan the map.
+
+## Voice input
+
+Pull-to-talk records real audio on Linux.
 It requires `parec` and a PulseAudio-compatible server (PipeWire PulseAudio works).
-Pull upward past the newest message while holding your finger down, then release
+Pull up from the input line at any scroll position. Hold to speak, then release
 to transcribe and send. Release while still deeply pulled to lock hands-free, then tap
 **the microphone** to stop and send, or **Cancel dictation** in the input line to discard.
-Moving back down before releasing finishes the recording, even after a deep pull. Recognition uses the shared `jcode-voice` Nari protocol through the authenticated Jcode cloud realtime relay, streaming microphone PCM while capture is active. It does not upload batch previews or use a Groq fallback. See `docs/VOICE_GESTURES.md` for details.
+
+Move back down without lifting to finish a segment, then pull up again to start
+another. The 24 waveform bars can reach 64 points when fully revealed. Scrolling
+the transcript itself never starts the microphone.
+
+Recognition uses the shared `jcode-voice` Nari protocol through the authenticated Jcode cloud realtime relay, streaming microphone PCM while capture is active. It does not upload batch previews or use a Groq fallback. See [Voice gestures](VOICE_GESTURES.md) for details.
 
 Sign in to Jcode. The preview and iPhone use the account's cloud bearer, not a local Nari API key. The relay must be deployed with its own server-side Nari credential. No provider key is copied to the phone. Never copy keys into documentation, screenshots, shell history, or bug reports.
 

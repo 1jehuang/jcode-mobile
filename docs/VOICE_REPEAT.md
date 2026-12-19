@@ -2,17 +2,18 @@
 
 One held finger can send several voice messages in a row:
 
-1. Overscroll past the bottom of the chat (32 px). Recording starts.
-2. Speak, then move back down (to 16 px or less) without lifting. That segment
+1. Pull up from the input line at any scroll position. Recording starts when
+   the input line has moved up 32 visible points.
+2. Speak, then move back down until 16 points or less remain. That segment
    finishes and is transcribed and sent in the background.
-3. Pull out again in the same motion. A new segment records immediately.
+3. Without lifting, pull back up to 32 points to record the next segment.
 4. Repeat as often as you like. Lifting mid-recording still sends, and lifting
    while deeply pulled (96 px or more) still locks the mic on.
 
 ## How it works
 
 - `voice_gesture.rs`: reverse-to-stop emits `Finish` and returns to `Pulling`
-  instead of the terminal `Finished` state. START/STOP hysteresis (32/16 px)
+  instead of the terminal `Finished` state. START/STOP hysteresis (32/16 points)
   keeps finger jitter from re-triggering. `Finished` is now reserved for a
   capture startup failure, which still ignores the rest of that drag.
 - `app/voice.rs`: an auto-send recording that finishes is moved into a

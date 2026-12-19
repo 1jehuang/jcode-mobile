@@ -14,7 +14,9 @@ Live text aggregates per-session revisions in capture order. Corrections replace
 
 ## Waveform and gestures
 
-Measured microphone levels drive 24 compact bars beside the existing overscroll mic, without an extra card or status row. Linux meters real PCM in 50 ms windows. iOS uses AVAudioRecorder metering on its recording worker. Native objects remain off the UI thread.
+Voice works from the input line at any scroll position. Starting a pull there doesn't jump to the latest message or turn on automatic scrolling. A swipe that starts in the transcript scrolls the conversation instead.
+
+The microphone appears below the input line, flanked by 24 bars. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Linux measures PCM in 50 ms windows. iOS uses AVAudioRecorder metering on its recording worker. Native objects remain off the UI thread.
 
 Pull upward to begin recording, speak while holding, then move back down in the same gesture to finish. Passing the deep threshold does not lock while held. Only releasing while still deeply pulled locks recording. Cancel immediately discards capture and provisional speech.
 
@@ -23,7 +25,7 @@ Pull upward to begin recording, speak while holding, then move back down in the 
 - Provisional text is separate from the saved original draft, selection and scroll state.
 - Cancel or navigation restores the original only while the editor still contains our exact provisional text. Manual edits are never overwritten.
 - Final recognition replaces provisional speech rather than appending it twice.
-- Overscroll auto-send sends only the authoritative spoken text, never the typed draft. Disconnected results remain available for review.
+- Pull-to-talk sends only the final spoken text, never the typed draft. Disconnected results remain available for review.
 - Failed or empty final recognition preserves available provisional speech as an unsent review draft.
 - Generation, tab and capture-phase checks reject stale revisions. Cancellation also interrupts a pending network finalization.
 - The PCM queue and latest-revision mailbox are bounded. Queue overflow fails closed rather than silently dropping speech.

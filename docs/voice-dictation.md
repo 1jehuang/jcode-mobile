@@ -4,7 +4,7 @@ Mobile dictation streams native microphone audio through the signed-in account's
 Jcode cloud relay. It shares `jcode-voice::NariSession` with desktop. There is no
 phone provider key, direct-provider fallback, batch preview, or final WAV upload.
 The server owns the Nari credential. See `LIVE_VOICE.md` for protocol and rollout
-history, and `VOICE_GESTURES.md` for the current pull/reverse/lock interaction.
+history, and [Voice gestures](VOICE_GESTURES.md) for how to record and send.
 
 ## Draft and lifecycle safety
 
@@ -60,15 +60,18 @@ This validates public-certificate transport, not a physical iPhone recording.
 ## Physical iPhone acceptance checklist
 
 1. Install the corrected TestFlight build and sign in with a voice-enabled Jcode
-   account. Pull upward to begin recording. Confirm the iOS permission prompt and
-   orange system microphone indicator. Permission denial must preserve the draft.
+   account. While reading an earlier message, pull up from the input line. Check
+   that recording starts without jumping to the bottom. Confirm the permission
+   prompt and orange microphone indicator. Denial must preserve the draft.
 2. Record a short phrase and confirm live recognition and measured waveform.
    Reverse the pull to finish. Confirm spoken text is finalized once, and any
    typed draft remains intact. Verify send behavior from `VOICE_GESTURES.md`.
-3. Deep-release to lock, then stop. Confirm recording does not stop during a held
-   speaking pause, and that the microphone indicator turns off after finalization.
-4. Start again and Cancel dictation. Repeat while switching/closing tabs, opening
-   Settings and signing out. No canceled speech should be sent.
+3. Pull farther and pause while holding. Confirm the mic stays on through the
+   pause. Lift to send the segment once, even on a deep pull. Check that the
+   microphone indicator turns off after finalization.
+4. Start again and tap **×** to cancel dictation. Repeat while switching or
+   closing tabs, opening Settings and signing out. No canceled speech should be
+   sent.
 5. Background the app or cause an audio interruption while recording. Confirm
    capture stops and the interrupted recording is not committed as successful.
 6. Start again immediately after cancel. A temporary busy error is acceptable

@@ -1,4 +1,8 @@
-# Reversible overscroll voice gestures
+# Pull to talk from the input line
+
+Start on the **input line** at any scroll position. Pull up while reading an older reply to record without jumping to the bottom. A swipe that starts in the transcript scrolls it instead. The same recording thresholds apply throughout the chat.
+
+## Example: replying to the latest message
 
 At the newest message, deliberately drag upward beyond the transcript's bottom:
 
@@ -9,13 +13,17 @@ At the newest message, deliberately drag upward beyond the transcript's bottom:
 
 After locking, tap the microphone to stop and transcribe, or use the cancel control in the input line to discard. Start and finish have one-shot light haptics. The lock confirmation happens on release, never during the upward pull. Reverse-to-finish consumes the rest of the drag, so moving up again before lifting cannot start a second recording.
 
-The entire chat and composer translate together without adding cards or resizing from gesture status. A bare mic and 24 actual amplitude bars are revealed below the composer. Held displacement follows the finger, and released displacement settles with a critically damped spring. Reduce Motion snaps released travel without changing capture semantics.
+The chat and input line move together to reveal the mic and 24 bars driven by microphone levels. The bars fit the space you reveal, with peaks up to 64 points. The view follows your finger, then springs back on release. Reduce Motion removes the spring without changing how recording works.
 
-Recognized text appears in the input while recording through the shared `jcode-voice` Nari realtime WebSocket integration. Microphone PCM is streamed during capture, and stopping finalizes that stream rather than uploading the full recording to a batch API. There is no Groq fallback. The authenticated Jcode cloud relay keeps the Nari credential server-side. Overscroll sends only the spoken result, never an unrelated typed draft. Disconnected results stay in the draft for review. Cancel and navigation restore owned provisional text without overwriting user edits. See `LIVE_VOICE.md` for details.
+## Live transcription
+
+Recognized text appears in the input while recording through the shared `jcode-voice` Nari realtime WebSocket integration. Microphone PCM is streamed during capture, and stopping finalizes that stream rather than uploading the full recording to a batch API. There is no Groq fallback. The authenticated Jcode cloud relay keeps the Nari credential server-side. Pull-to-talk sends only the spoken result, never an unrelated typed draft. Disconnected results stay in the draft for review. Cancel and navigation restore owned provisional text without overwriting user edits. See [Live voice](LIVE_VOICE.md) and [Repeated pull-to-talk](VOICE_REPEAT.md) for details.
 
 Nari authentication or stream failures stop dictation and show an actionable error instead of falling back to another provider. Native audio failures, empty results and stale callbacks never send messages. A finish during permission/startup is remembered and applied when startup completes.
 
 ## Linux desktop simulator
+
+Try a drag halfway through a long chat. Measure upward travel from the resting input line at the bottom of the phone, not from the end of the transcript.
 
 The same recognizer runs in the native desktop phone preview with mouse-to-touch emulation. With Wayland GPUI backend support it can also receive hardware touch, which is a separate device acceptance requirement. About 40 raw logical pixels beyond the bottom reaches START. Roughly 240 raw pixels reaches the visible LOCK position, but hands-free mode begins only if the finger is released there.
 
@@ -38,4 +46,4 @@ justrust check
 justrust test --workspace voice -- --test-threads=1
 ```
 
-Coverage includes exact release-position boundaries, deep up/down reversal, shallow release, consumed tails, cancellation, startup races, stale completions, typed-draft safety, disconnected/empty results, GPUI wheel routing, momentum exclusion, smooth settling, frame-rate consistency, finite bounds and Reduce Motion.
+Coverage includes START/STOP boundaries, repeated segments, deep reversal, shallow release, cancellation, startup races, stale completions, typed-draft safety, disconnected/empty results, input-line pulls while reading older messages, waveform bounds, GPUI wheel routing, momentum exclusion, smooth settling, frame-rate consistency and Reduce Motion.
