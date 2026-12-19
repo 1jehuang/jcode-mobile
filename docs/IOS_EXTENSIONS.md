@@ -62,11 +62,32 @@ to `App::on_open_urls`. For dev: `JCODE_MOBILE_OPEN_URL=jcode://... ` on launch.
 
 ## Live Activity / Dynamic Island
 
-`sync_live_activity()` derives a `LiveState` (status, session title, tool) on
-state changes and calls `jcode_live_start/update/end` in JcodeBridge (ActivityKit
-has no C API, so Swift owns the `Activity`). The widget renders Lock Screen and
-Dynamic Island compact/expanded/minimal views. Tapping opens
-`jcode://session/<id>`. Requires `NSSupportsLiveActivities` (set in Info.plist).
+On iOS 16.2+ with `NSSupportsLiveActivities`, `sync_live_activity()` passes
+the account-wide `AgentsState` as JSON to `jcode_live_sync`. JcodeBridge owns
+one ActivityKit activity, adopts remote starts and reports token changes.
+For local snapshots over 3,800 bytes it shortens text, then drops trailing
+rows as needed. An empty snapshot ends the activity with **All agents idle**
+on the Lock Screen for a minute. Sign-out requests immediate removal via
+`jcode_live_end`.
+
+- **Lock Screen / expanded:** show up to three sessions, two at larger text
+  sizes and one at accessibility sizes. Rows use the session title (then plan,
+  then `Jcode`), status, elapsed time and task progress when available. A live
+  computer position adds a locator such as `W2 D1 · C3 R1`. Each row opens
+  `jcode://session/<id>`. Tapping the activity itself opens the first session.
+- **Compact:** the leading tile marks the first session. `W2 D1 +2` means
+  workspace 2 on display 1, plus two other agents. Without a position, show
+  the status symbol and a short title or initials instead.
+- **Minimal:** show just the tile or, without a position, initials. A ring
+  surrounds the fallback symbol or initials when aggregate progress is known.
+
+The fixed 4 × 2 grid starts at the top left. Dim cells are guides, not other
+windows. Out-of-grid positions never wrap. Rows keep numeric coordinates,
+and small island marks show `C`/`R` numbers if both fit two digits. Otherwise
+they use the fallback symbol or initials. The widget hides Cloud and invalid
+positions, and all positions when ActivityKit marks the snapshot stale. Links
+still work. See [the spatial contract](PUSH.md#position-and-alert-subtitles)
+and [preview modes](PUSH.md#simulating-alerts).
 
 ## Share extension
 
