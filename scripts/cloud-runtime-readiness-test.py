@@ -21,7 +21,16 @@ class ReadinessTests(unittest.TestCase):
     def test_old_live_gateway_is_rejected(self):
         report = gate.check_health({"ok": True, "capabilities": ["turns.v1", "exec_worker.v1", "run_hook.v1"]})
         self.assertFalse(report["compatible"])
-        self.assertEqual(report["missing_capabilities"], ["turn_context.v1", "turns.cancel.v1"])
+        self.assertEqual(report["missing_capabilities"], [
+            "mobile.cloud.v1", "turn_context.v1", "turns.cancel.v1", "turns.stream.v1",
+        ])
+
+    def test_relay_capable_gateway_without_direct_streaming_is_rejected(self):
+        for missing in ("mobile.cloud.v1", "turns.stream.v1"):
+            with self.subTest(missing=missing):
+                capabilities = sorted(gate.REQUIRED_CAPABILITIES - {missing})
+                report = gate.check_health({"ok": True, "capabilities": capabilities})
+                self.assertEqual(report, {"compatible": False, "missing_capabilities": [missing]})
 
     def test_unhealthy_or_malformed_health_is_rejected(self):
         for health in [None, [], {}, {"ok": False}, {"ok": 1}, {"ok": True, "capabilities": "turns.v1"}, {"ok": True, "capabilities": [1]}]:

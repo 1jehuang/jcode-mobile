@@ -65,7 +65,7 @@ impl<'a> Location<'a> {
         Self {
             repo: repo(path),
             machine: match workspace {
-                Workspace::Execution => "Sandbox",
+                Workspace::Execution => "Cloud",
                 Workspace::Persistent => "Cloud VM",
                 Workspace::Discover => "Jcode Cloud",
             },
