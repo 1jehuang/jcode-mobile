@@ -1,201 +1,184 @@
 # Mobile release notes and Discord announcements
 
-Jcode Mobile sends **one message per public release** to Jcode Discord
-**#release-notes** through `jcode-mobile-releases`. Like the TUI, it shows
-the version, release channel, user-visible changes and a link. Write the
-most important changes first. Long notes are shortened for Discord, not
-split into follow-up posts. Full notes stay in TestFlight or on GitHub.
+Use **one Discord message per TestFlight build** in Jcode **#release-notes**.
+The `jcode-mobile-releases` webhook can announce internal availability without
+making the build public. If the build later qualifies for Public Beta, the
+watcher edits that message by ID (`PATCH`) instead of sending a second post.
+The watcher only reads App Store Connect. It never uploads, changes tester
+access, writes notes to Apple or submits a build for review.
 
-- **iOS:** distributing a specific build with `asc_public_beta.py` queues the
-  announcement by default. The host waits for external availability. Uploading
-  an IPA or testing internally does not publish or announce it. If you submitted
-  a public build directly in App Store Connect, use `--queue` below.
-- **Other Mobile updates:** publishing a GitHub Release in `1jehuang/jcode-mobile`
-  triggers the release workflow. Drafts, commits and tags alone do not post.
+## Upload an iOS build
 
-## Preferred iOS flow: notes belong to the TestFlight build
-
-Write release-specific notes once, then attach them to the exact TestFlight
-build's **What to Test** field when distributing it:
+Write a short, public-safe UTF-8 summary of **user-visible changes only**.
+Put the most important change first. Omit links, private tester notes, commit
+messages, logs and implementation details. Pass the exact signed IPA:
 
 ```sh
-python3 scripts/asc_public_beta.py BUILD_NUMBER --notes-file release-notes.md
+python3 scripts/asc_upload.py target/ios/JcodeMobile.ipa --discord-notes-file /path/to/notes.txt
 ```
 
-This uses the existing distribution process: sets en-US notes for that build,
-adds it to Public Beta, and submits for beta review if needed. It does not build
-or upload an IPA. Run it only for an approved, tested candidate whose upload has
-already processed successfully. `BUILD_NUMBER` is the IPA's `CFBundleVersion`,
-not the marketing version `1.0` or an Apple build UUID.
+The uploader stages the summary against the IPA's `CFBundleVersion` before
+upload. If staging fails, fix the file or host and retry with the same flag.
+For another uploader, stage the notes **before uploading**. `BUILD` means
+that exact number, not the marketing version or Apple build UUID:
 
-This command queues the build after successful distribution and checks it
-immediately. The announcement uses the notes **read back from Apple** at the
-time of posting. Public distribution requires an exact build, explicit `--notes`
-or `--notes-file`, and a valid webhook configuration. Missing or malformed
-configuration stops the command **before any Apple changes**, instead of
-silently skipping the announcement. `--announce-discord` is the default.
-Only use `--no-discord` for an intentional opt-out. It suppresses posting and
-cancels any pending job for that exact build in the same state directory.
-It cannot retract a post already sent.
+```sh
+jcode-mobile-testflight-watch --prepare BUILD --execute < /path/to/notes.txt
+```
 
-The Discord post identifies Jcode Mobile, marketing version, build number, iOS
-TestFlight beta, the attached notes, and the Public Beta join link. It only posts
-after Apple confirms all of the following:
+Once enabled, the watcher discovers new uploads even outside these scripts.
+For valid, unexpired iOS builds it announces internal availability when Apple
+reports internal `IN_BETA_TESTING` and external `READY_FOR_BETA_SUBMISSION`.
+The notice includes the staged summary, never a join link. Without notes,
+it sends only the app, version, build and **Internal testers only** label.
+Neither staging nor upload completion confirms delivery. Check the
+[receipt](#diagnostics-and-recovery).
+
+**Explicit opt-out:** replace `--discord-notes-file PATH` with `--no-discord`,
+or run `jcode-mobile-testflight-watch --skip BUILD --execute` before using
+another uploader. Omitting notes is **not** an opt-out. A skip suppresses
+both discovery and queued announcements for that build, including later
+public updates. It cannot retract a message already sent.
+
+## Approved Public Beta distribution
+
+Only for an approved, tested and processed candidate, attach the public
+**What to Test** notes to the exact build and distribute it:
+
+```sh
+python3 scripts/asc_public_beta.py BUILD --notes-file release-notes.md
+```
+
+The installed equivalent is `jcode-mobile-public-beta`. Unlike the watcher,
+this **writes to Apple**: it sets en-US notes, adds the build to Public Beta
+and submits for review if needed. The default `--announce-discord` requires
+an exact build, `--notes` or `--notes-file` and a valid webhook before Apple
+changes. It queues and checks the build after distribution. Honor an explicit
+`--no-discord` here too. On a managed client, a failed opt-out stops the
+command before distribution changes.
+
+Both discovery and the public queue require all of these checks before a
+public post or edit, even for builds submitted directly in App Store Connect:
 
 - Processing is `VALID` and the build is not expired.
 - External build state is `IN_BETA_TESTING`, not merely waiting for review.
-- Public Beta has an enabled TestFlight public link.
+- The build has nonempty en-US **What to Test** notes read back from Apple.
+- Public Beta has an enabled, valid TestFlight join link.
 - The exact Apple build ID belongs to that group, following pagination.
 
-If beta review or group assignment is still pending, the user timer checks
-every five minutes while the release host is running, catching up after downtime.
-It performs **only Apple reads**, never resubmits, and never scans for historical
-builds to backfill. The timer skips an empty queue. To preview the whole queue,
-check one build, or make a deliberate manual announcement:
+The public message uses those Apple notes and the verified join link, not the
+staged summary. If there is no internal message, the first post is public.
+Pending review or group assignment is not public availability. Wait for the
+timer rather than repeating distribution. No GitHub token or release is needed.
 
-```sh
-python3 scripts/testflight_release.py --pending
-python3 scripts/testflight_release.py --build BUILD_NUMBER
-python3 scripts/testflight_release.py --build BUILD_NUMBER --execute
-```
+## Single watcher on Linux
 
-No GitHub release or GitHub token is needed for this flow. Use the same host and
-receipt directory for distribution, scheduled checks and manual recovery.
+Use `jcode-cloud` as the **only** watcher and the workstation as a managed
+client. Both need `/usr/bin/python3` with `cryptography`, the existing App
+Store Connect setup, a running systemd user manager and a private webhook
+file. The installer validates configuration locally, not delivery. Keep the
+webhook out of Git, logs and shell history. Use an owner-only UTF-8 regular
+file (`0600`, not a symlink) at `~/.config/jcode-mobile/discord-release-webhook`
+or under `$XDG_CONFIG_HOME` instead of `~/.config`. Leave the environment
+override `DISCORD_RELEASE_WEBHOOK` unset on the client. The watcher pins the
+webhook fingerprint, so a changed destination stops delivery.
 
-### Already submitted in App Store Connect?
-
-First confirm the update wasn't announced or explicitly opted out. On **one**
-release host, hand the exact build to the same timer without resubmitting it:
-
-```sh
-python3 scripts/testflight_release.py --queue BUILD_NUMBER            # preview
-python3 scripts/testflight_release.py --queue BUILD_NUMBER --execute  # queue or post if live
-```
-
-This path only reads Apple. It requires an externally submitted build, notes
-and membership in the enabled Public Beta group. It refuses internal-only
-uploads. If the build is still in review, the timer checks it again. If already
-live, the command verifies availability and posts once. The installed
-`jcode-mobile-release-notes` wrapper accepts the same flags.
-
-### Scheduled follow-up on Linux
-
-The workstation and managed release VM use `jcode-mobile-discord.timer`. To
-install or update the tools, export only this committed release tooling, not app
-sources or credentials:
+Export only the committed tooling, **including `testflight_watch.py`**, not
+credentials, build output or the app checkout:
 
 ```sh
 rev=$(git rev-parse HEAD)
 git archive -o "$rev.tar" "$rev" -- scripts/asc.py scripts/asc_public_beta.py \
-  scripts/post_discord_release.py scripts/testflight_release.py \
+  scripts/post_discord_release.py scripts/testflight_release.py scripts/testflight_watch.py \
   scripts/install-release-announcer.sh scripts/systemd/jcode-mobile-discord.*
-# On the configured release host, unpack the archive in an empty directory.
-tar -xf "$rev.tar"
-scripts/install-release-announcer.sh "$rev"
 ```
 
-The installer switches both `~/.local/bin/jcode-mobile-*` release wrappers to a
-verified copy under `~/.local/share/jcode-mobile-release-tools/COMMIT/scripts/`
-via the `current` symlink. It enables the per-user timer, which runs
-`jcode-mobile-release-notes --pending --execute` against the default directory.
-It requires `/usr/bin/python3` with `cryptography`, the existing private config
-and a running systemd user manager. It does not provision credentials. Check or
-pause automatic delivery with:
+On each host set `rev` to the full commit SHA, unpack with `tar -xf "$rev.tar"`
+in an empty directory and install for that host's role:
+
+- `jcode-cloud`: `scripts/install-release-announcer.sh "$rev"`
+- Workstation: `scripts/install-release-announcer.sh "$rev" --managed-client`
+
+The installer switches the three `~/.local/bin/jcode-mobile-*` release wrappers
+to one verified snapshot and enables `jcode-mobile-discord.timer`. The client
+requires `~/.jcode/cloud/ssh_config`, no local watcher and no pending jobs.
+It forwards staging, skips and explicit public delivery requests over SSH to
+`jcode-cloud`, never falling back to a local post. Do not override the default
+state directory or run a second watcher.
+
+Installation alone does **not** enable discovery. On first setup, preview
+and explicitly enable discovery **only on `jcode-cloud`**:
+
+```sh
+jcode-mobile-testflight-watch --enable
+jcode-mobile-testflight-watch --enable --execute
+```
+
+There is **no automatic backfill**. By default only uploads after enablement
+are watched. To include the current processed build, add `--include-current BUILD`
+to both setup commands with its exact number. Never reset the boundary on an
+upgrade. Every five minutes, if `watch` or a pending job exists, the timer
+runs `jcode-mobile-testflight-watch --poll --execute`. It checks public jobs
+first, then revisits uploads to catch late processing and public availability.
+
+## Diagnostics and recovery
+
+Check on **`jcode-cloud`**, not the client. Without `--execute` the watcher
+and `jcode-mobile-release-notes` (installed `scripts/testflight_release.py`)
+only preview. The public commands do not preview internal notices.
 
 ```sh
 systemctl --user list-timers jcode-mobile-discord.timer
 journalctl --user -u jcode-mobile-discord.service -n 20
-systemctl --user disable --now jcode-mobile-discord.timer  # pause follow-up
-systemctl --user enable --now jcode-mobile-discord.timer   # resume
+jcode-mobile-testflight-watch --poll       # queue and discovery
+jcode-mobile-release-notes --pending       # explicit public jobs only
+jcode-mobile-release-notes --build BUILD   # one live public build
 ```
 
-### Credentials and duplicate protection
+The owner's durable state is in
+`~/.local/share/jcode-mobile/testflight-announcements/`:
 
-The release machine needs the existing App Store Connect key used by `asc.py`
-(Python `cryptography` dependency). Do not move or change the Apple key setup.
-All three release scripts automatically load the announcements-channel webhook
-from `~/.config/jcode-mobile/discord-release-webhook`, or
-`$XDG_CONFIG_HOME/jcode-mobile/discord-release-webhook` when set. Provision this
-UTF-8 file securely outside the repository on each release machine, including
-the managed VM. It must be a nonempty regular file owned by the current user
-with owner-only permissions (for example, `0600`), not a symlink. Surrounding
-whitespace is stripped. Invalid or insecure files fail before distribution
-changes. The installer checks the destination format without contacting Discord.
+- Check `APPLE_BUILD_ID.json` for the exact `build_number`, `state: announced`
+  and `message_id`. Verify that message in `#release-notes` when available.
+  Report pending, not delivered, without confirmation. An internal receipt
+  does not confirm public availability.
+- `build-BUILD.notes` stores the staged summary. `build-BUILD.skip` or
+  `APPLE_BUILD_ID.skip` means opted out. Do not remove these to force a post.
+  `APPLE_BUILD_ID.pending` binds a public job to the number and webhook
+  fingerprint. Apple read errors leave it queued. Invalid, expired or rejected
+  builds are dropped. After a Discord rate limit (HTTP 429), the timer retries
+  on its next run.
+- `posting_uncertain` blocks another `POST`. Check the channel before any
+  retry. If delivered, preserve the receipt, set `state` to `announced` and
+  record the confirmed `message_id`. Only remove an uncertain receipt after
+  confirming **no** message was sent. A failed public `PATCH` can retry against
+  the same internal ID. Never delete a confirmed receipt or switch directories
+  to retry.
 
-`DISCORD_RELEASE_WEBHOOK`, when present, takes precedence over the file (an
-empty override counts as missing configuration). Keep the webhook outside Git
-and never print it or put its value in command history. The GitHub Actions
-secret is configured separately and is not automatically available to local
-release scripts. This does not change the direct TestFlight release process.
-
-The default directory is `~/.local/share/jcode-mobile/testflight-announcements/`.
-`APPLE_BUILD_ID.pending` holds only the build number and a webhook fingerprint.
-Requeueing cannot redirect a pending job. If the configured webhook is missing
-or different under systemd, delivery stops rather than switching channels.
-Apple read errors leave the request queued.
-Expired, invalid or rejected builds are dropped. A receipt `APPLE_BUILD_ID.json`
-takes precedence over the queue. Exclusive creation prevents concurrent commands
-from posting the same build twice.
-
-Use one release machine per build. If using a custom shared directory, pass
-`--announcement-state-dir` to the distribution command and `--state-dir` to
-the standalone command. Schedule `--pending --execute --state-dir DIRECTORY`
-yourself for that directory. The supplied timer only watches the default path.
-
-Before sending, the receipt is durably marked `posting_uncertain`. If the network
-fails or a process exits during posting, future attempts refuse to repost until
-an operator checks Discord. If a message exists, set the receipt's state to
-`announced` and save its `message_id`. Only remove an uncertain receipt after
-confirming that no message was delivered. Do not delete receipts or use ephemeral
-state directories to retry. There is no automatic cross-machine deduplication
-unless those machines share the receipt directory.
-
-For iOS, choose this build-linked flow **or** the GitHub-release flow below,
-not both for the same update, since their deduplication keys are different.
-
-## Configured managed release host, November 16, 2026
-
-The existing Jcode Discord `#release-notes` channel now has a dedicated
-`jcode-mobile-releases` webhook. Its private URL is configured in the mobile
-repository's `DISCORD_RELEASE_WEBHOOK` Actions secret and in the owner-only
-config file on the workstation and account-managed `jcode-cloud` VM. No Apple
-key was moved to Actions, and hosted justrust is not part of Discord delivery.
-
-The first real announcement was posted on November 16, 2026 at 15:27 UTC for
-already-public TestFlight build `1794831158` (Apple ID
-`138864da-e281-443e-be66-d3f796905787`). Discord acknowledged message
-`1571909582672887899`, and the browser independently verified its sender, build
-number, attached notes and TestFlight link in `#release-notes`. The delivery
-receipt is retained on the VM and synchronized to the workstation to prevent
-reposting that build. No IPA was uploaded and no Apple distribution state was
-changed by this setup.
-
-The managed VM's app checkout has a separate release-candidate history and local
-changes. Use the separately installed commands for approved builds, independent
-of the frozen app checkout:
+For an externally submitted build outside discovery or a failed queue handoff,
+check the receipt, channel and opt-out first. Adopt the exact build **without
+resubmitting it**. This requires public notes and Public Beta membership and
+refuses internal-only uploads:
 
 ```sh
-# Attach notes, distribute an already processed and approved build, and queue
-# the availability-gated Discord announcement.
-~/.local/bin/jcode-mobile-public-beta BUILD_NUMBER --notes-file release-notes.md
-
-# Preview existing build notes, or add --execute after Apple review clears.
-~/.local/bin/jcode-mobile-release-notes --build BUILD_NUMBER
+jcode-mobile-release-notes --queue BUILD            # preview
+jcode-mobile-release-notes --queue BUILD --execute  # follow review or deliver if live
 ```
 
-These commands automatically read the private config and share the VM's durable
-announcement receipts. Do not invoke the workstation announcement command for
-the same build unless its receipt has been synchronized from the VM. The earlier
-checkout-level commands remain useful on a checkout containing the current
-release scripts. When updating the standalone tools, install a new immutable
-script snapshot and repoint both wrappers together, without copying build output
-or changing the candidate's source checkout.
+To pause scheduled checks use `systemctl --user disable --now jcode-mobile-discord.timer`.
+Resume with `systemctl --user enable --now jcode-mobile-discord.timer`.
+
+**Historical public receipt (November 16, 2026):** preserve the receipt for
+build `1794831158`, Apple ID `138864da-e281-443e-be66-d3f796905787`, Discord
+message `1571909582672887899`. Do not reannounce it.
 
 ## Optional GitHub-release flow
 
 For Android or releases tracked on GitHub, use the body of a published release
 in `1jehuang/jcode-mobile`. The `discord-release.yml` workflow posts it with a
-**Jcode Mobile** heading. Prereleases are labeled **beta**.
+**Jcode Mobile** heading. Prereleases are labeled **beta**. Drafts, commits and
+tags alone do not post. Do not also announce the same update through TestFlight:
+the two flows have independent duplicate protection.
 
 Set the repository Actions secret `DISCORD_RELEASE_WEBHOOK` to the dedicated
 Mobile webhook in the same channel used by the TUI and Desktop. The webhooks
@@ -231,5 +214,6 @@ python3 -m unittest discover -s scripts -p 'test_*release.py' -v
 python3 -m unittest discover -s scripts -p 'test_asc_public_beta.py' -v
 ```
 
-Both flows disable mentions and reserve space for the identity and destination
-link within 2,000 UTF-16 units. Announcement failure never undoes a shipped build.
+Both flows disable mentions and shorten long notes to fit one message of up to
+2,000 UTF-16 units, preserving the heading and any destination link. Announcement
+failure never undoes a shipped build.
