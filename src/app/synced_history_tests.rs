@@ -375,6 +375,71 @@ fn earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail(
 }
 
 #[gpui::test]
+fn synced_latest_age_tracks_deferred_replies_while_reading_back(cx: &mut TestAppContext) {
+    const NOW: u64 = 1_735_689_720_000; // 2025-01-01T00:02:00Z
+    let mut messages = rows(0..66);
+    messages[63]["role"] = json!("user");
+    messages[64]["created_at"] = json!("2025-01-01T00:00:00Z");
+    messages[65]["created_at"] = json!("2025-01-01T00:01:00Z");
+    let messages: Vec<mobile_sync::SyncedMessage> = serde_json::from_value(messages).unwrap();
+    let window = |first: usize, unchanged: bool| TranscriptWindow {
+        session: live(),
+        messages: (!unchanged).then(|| messages[first..first + 64].to_vec()),
+        older: first > 0,
+        revision: Some(format!("{first:064x}")),
+        prior_prompt: None,
+    };
+
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let mut initial = window(0, false);
+        initial.session.busy = true;
+        app.apply_local_tail(app.active_tab, Ok(initial.into()), None);
+        cx.notify();
+        app.active_tab
+    });
+    draw(cx);
+    view.update(cx, |app, cx| {
+        app.follow = false;
+        app.stream_motion.release(&app.transcript_scroll);
+        app.transcript_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    });
+    draw(cx);
+    let anchor = cx.debug_bounds("entry-0").unwrap();
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            MobileApp::jump_status_at(&app.session, NOW),
+            ("Working".into(), None)
+        );
+    });
+
+    for (first, unchanged, label) in [
+        (1, false, "Latest · 2m ago"),
+        (2, false, "Latest · 1m ago"),
+        (2, true, "Latest · 1m ago"),
+    ] {
+        view.update(cx, |app, cx| {
+            let changed = app.apply_local_tail(tab, Ok(window(first, unchanged).into()), None);
+            assert_eq!(changed, !unchanged);
+            assert!(!app.follow && app.local_tail_waiting());
+            assert_eq!(app.session.transcript.last().unwrap().id, 63);
+            assert_eq!(
+                MobileApp::jump_status_at(&app.session, NOW),
+                (label.into(), Some(NOW + 60_000))
+            );
+            if changed {
+                cx.notify();
+            }
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("jump").is_some());
+        assert_eq!(cx.debug_bounds("entry-0"), Some(anchor));
+    }
+}
+
+#[gpui::test]
 fn earlier_history_starts_before_the_edge_and_keeps_the_visible_row(cx: &mut TestAppContext) {
     let (base, seen, server) = requests(vec![(format!("{TAIL}&before_seq=32"), page(0, 32))]);
     let (view, cx) = mount(cx);

@@ -56,6 +56,63 @@ fn jump_status_idle_centered_and_tap_repins(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("jump").is_none());
 }
 
+#[test]
+fn latest_age_refreshes_only_at_label_changes_and_never_replaces_activity() {
+    let mut session = SessionState::default();
+    let end = 1_735_689_600_123;
+    session.turn_finished_at_ms = Some(end);
+    for (elapsed, label, next) in [
+        (59_999, "59s", 60_000),
+        (60_000, "1m", 120_000),
+        (3_600_002, "1h", 7_200_000),
+        (86_400_000, "1d", 172_800_000),
+        (29 * 86_400_000, "4w", 30 * 86_400_000),
+        (30 * 86_400_000, "1mo", 60 * 86_400_000),
+    ] {
+        assert_eq!(MobileApp::jump_status_at(&session, end + elapsed),
+            (format!("Latest · {label} ago"), Some(end + next)));
+    }
+    assert_eq!(MobileApp::jump_status_at(&session, end - 1), ("Latest".into(), None));
+    session.is_processing = true;
+    assert_eq!(MobileApp::jump_status_at(&session, end), ("Working".into(), None));
+    session.is_reasoning = true;
+    assert_eq!(MobileApp::jump_status_at(&session, end), ("Thinking".into(), None));
+}
+
+#[gpui::test]
+fn visible_latest_age_wakes_once_and_jump_cancels_the_next_wakeup(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+    let (view, cx) = scrolled_up(cx);
+    let show_age = |cx: &mut VisualTestContext, elapsed| {
+        view.update(cx, |app, cx| {
+            app.session.turn_finished_at_ms = Some(sidebar::now_ms() - elapsed);
+            assert_eq!(app.jump_status_text(), "Latest · 2m ago");
+            cx.notify();
+        });
+        assert_centered(&view, cx, 390.);
+        draw(cx);
+        cx.dispatcher.run_until_parked();
+    };
+    show_age(cx, 150_000);
+    let wakes = Rc::new(Cell::new(0));
+    let _observe = cx.update(|_, cx| {
+        let wakes = wakes.clone();
+        cx.observe(&view, move |_, _| wakes.set(wakes.get() + 1))
+    });
+    cx.executor().advance_clock(Duration::from_secs(15));
+    assert_eq!(wakes.get(), 0);
+    cx.executor().advance_clock(Duration::from_secs(16));
+    assert_eq!(wakes.get(), 1, "one timer shared across draws");
+    show_age(cx, 160_000);
+    tap(cx, "jump");
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("jump").is_none());
+    wakes.set(0);
+    cx.executor().advance_clock(Duration::from_secs(30));
+    assert_eq!(wakes.get(), 0, "no refresh after repinning");
+}
+
 #[gpui::test]
 fn working_pill_has_a_compact_face_and_full_tap_area(cx: &mut TestAppContext) {
     let _settings = crate::system::settings_fixture(1., false, false);

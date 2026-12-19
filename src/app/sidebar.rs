@@ -490,18 +490,26 @@ pub(super) fn created_ms(session_id: &str) -> Option<u64> {
 }
 
 pub(super) fn time_ago(created_ms: u64, now_ms: u64) -> String {
-    let seconds = now_ms.saturating_sub(created_ms) / 1_000;
-    let minutes = seconds / 60;
-    let hours = minutes / 60;
-    let days = hours / 24;
-    match () {
-        _ if seconds < 60 => format!("{seconds}s ago"),
-        _ if minutes < 60 => format!("{minutes}m ago"),
-        _ if hours < 24 => format!("{hours}h ago"),
-        _ if days < 7 => format!("{days}d ago"),
-        _ if days < 30 => format!("{}w ago", days / 7),
-        _ => format!("{}mo ago", days / 30),
-    }
+    time_ago_and_next(created_ms, now_ms).0
+}
+
+/// The label and the first wall-clock millisecond when it will change.
+pub(super) fn time_ago_and_next(created_ms: u64, now_ms: u64) -> (String, u64) {
+    const MIN: u64 = 60_000;
+    const HOUR: u64 = 60 * MIN;
+    const DAY: u64 = 24 * HOUR;
+    let age = now_ms.saturating_sub(created_ms);
+    let (unit, suffix, limit) = match age {
+        a if a < MIN => (1_000, "s", MIN),
+        a if a < HOUR => (MIN, "m", HOUR),
+        a if a < DAY => (HOUR, "h", DAY),
+        a if a < 7 * DAY => (DAY, "d", 7 * DAY),
+        a if a < 30 * DAY => (7 * DAY, "w", 30 * DAY),
+        _ => (30 * DAY, "mo", u64::MAX),
+    };
+    let count = age / unit;
+    let next = (count + 1).saturating_mul(unit).min(limit);
+    (format!("{count}{suffix} ago"), created_ms.saturating_add(next))
 }
 
 #[cfg(test)]

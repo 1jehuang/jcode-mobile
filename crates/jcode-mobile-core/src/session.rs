@@ -279,6 +279,22 @@ pub struct TranscriptEntry {
     pub is_queued: bool,
 }
 
+/// A computer snapshot dates each saved reply, not the turn as a whole.
+/// Skip notices, but never reach past a newer prompt or an unfinished tool round.
+pub fn synced_reply_at_ms(messages: &[crate::mobile_sync::SyncedMessage]) -> Option<u64> {
+    for row in messages.iter().rev() {
+        let text = row.display_text.as_deref().unwrap_or(&row.content);
+        match transcript::history_role(&row.role, text) {
+            "assistant" if row.tool_calls.is_empty() && (!text.trim().is_empty() || !row.images.is_empty()) => {
+                return crate::timing::timestamp_ms(row.created_at.as_deref()?);
+            }
+            "assistant" | "tool" | "user" | "jarvis_user" => return None,
+            _ => continue,
+        }
+    }
+    None
+}
+
 /// Decode synced metadata into the same prose/tool phases as cloud history.
 /// Old snapshots retain visible summaries rather than guessed tool identities.
 pub fn synced_transcript_entries(
@@ -556,6 +572,8 @@ pub struct SessionState {
     pub session_list: Vec<jcode_sdk::SessionInfo>,
     pub is_processing: bool,
     pub is_reasoning: bool,
+    /// Observed turn end or dated computer reply. Cloud history alone is undated.
+    pub turn_finished_at_ms: Option<u64>,
     pub model_name: Option<String>,
     pub provider_name: Option<String>,
     pub available_models: Vec<String>,
@@ -619,6 +637,7 @@ impl Default for SessionState {
             session_list: vec![],
             is_processing: false,
             is_reasoning: false,
+            turn_finished_at_ms: None,
             model_name: None,
             provider_name: None,
             working_dir: None,
@@ -676,6 +695,7 @@ impl SessionState {
 
     /// Replace a synced snapshot and its inline media as one reducer update.
     pub fn apply_synced_messages(&mut self, messages: Vec<crate::mobile_sync::SyncedMessage>) {
+        self.turn_finished_at_ms = synced_reply_at_ms(&messages);
         SyncedPages::default().prepend(messages, false).install(self);
     }
     pub fn title_for(&self, session_id: &str) -> Option<&str> {
@@ -742,6 +762,7 @@ impl SessionState {
     pub fn apply_intent(&mut self, intent: LocalIntent) {
         match intent {
             LocalIntent::UserSentMessage(text) => {
+                self.turn_finished_at_ms = None;
                 let e = self.entry(Role::User, text);
                 self.local_turn = LocalTurn {
                     started: Some(Instant::now()),
@@ -773,6 +794,7 @@ impl SessionState {
             }
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
+                self.turn_finished_at_ms = None;
                 self.transcript.clear();
                 self.pending_interrupts.clear();
                 self.interrupt_receipts.clear();
@@ -797,6 +819,9 @@ impl SessionState {
             ConnectionOutput::CachedSessions(sessions) | ConnectionOutput::StartupSessions(sessions) => {
                 self.apply_event(ApiEvent::Sessions { sessions })
             }
+        }
+        if self.is_processing || self.is_reasoning {
+            self.turn_finished_at_ms = None;
         }
     }
 
@@ -893,6 +918,11 @@ impl SessionState {
     }
 
     fn turn_over(&mut self) {
+        // Idle heartbeats and the TurnDone following a stop must not restart the clock.
+        if self.is_processing || self.is_reasoning {
+            self.turn_finished_at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+        }
         self.local_turn = LocalTurn::default();
         self.is_processing = false;
         self.is_reasoning = false;
@@ -933,6 +963,7 @@ impl SessionState {
                     self.local_turn = LocalTurn::default();
                     self.server_phase = None;
                     self.status_detail = None;
+                    self.turn_finished_at_ms = None;
                     self.todo_state = None;
                     self.synced_todo_replay = None;
                     self.todo_finished_at_ms = None;
@@ -1212,6 +1243,7 @@ impl SessionState {
         let same_session = self.session_id.as_ref().is_none_or(|id| id == &session_id);
         if !same_session {
             self.local_turn = LocalTurn::default();
+            self.turn_finished_at_ms = None;
             self.apply_intent(LocalIntent::CancelledQueuedInterrupts);
         }
         self.session_id = Some(session_id);
@@ -1696,6 +1728,53 @@ mod tests {
     }
     fn sid() -> String {
         "s".into()
+    }
+
+    #[test]
+    fn turn_finish_clock_needs_an_observed_end_and_never_restarts_on_idle() {
+        let mut s = SessionState::default();
+        let idle = || E::SessionStatus { session_id: sid(), status: "idle".into(), pending_soft_interrupts: None };
+        let done = || E::TurnDone { session_id: sid(), pending_soft_interrupts: None };
+        s.apply_history(sid(), vec![hm("assistant", "undated")], vec![]);
+        ev(&mut s, idle());
+        assert_eq!(s.turn_finished_at_ms, None);
+        text(&mut s, "reply");
+        ev(&mut s, E::TextDone { session_id: sid(), message_id: None });
+        assert_eq!(s.turn_finished_at_ms, None, "tools may still run");
+        ev(&mut s, done());
+        assert!(s.turn_finished_at_ms.is_some_and(|t| t > 0));
+        s.turn_finished_at_ms = Some(42);
+        ev(&mut s, idle());
+        ev(&mut s, done());
+        assert_eq!(s.turn_finished_at_ms, Some(42));
+        s.apply_intent(LocalIntent::UserSentMessage("next".into()));
+        assert_eq!(s.turn_finished_at_ms, None);
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Disconnected));
+        assert_eq!(s.turn_finished_at_ms, None);
+        text(&mut s, "resumed");
+        ev(&mut s, E::TurnStopped { session_id: sid(), reason: TurnStopReason::Interrupted,
+            message: String::new(), provider_stop_reason: None });
+        assert!(s.turn_finished_at_ms.is_some());
+        s.apply_history("another".into(), vec![hm("assistant", "other reply")], vec![]);
+        assert_eq!(s.turn_finished_at_ms, None);
+    }
+
+    #[test]
+    fn synced_reply_clock_skips_notices_but_never_reuses_an_old_turn() {
+        use serde_json::json;
+        let reply = json!({"seq":1,"role":"assistant","text":"done","created_at":"2025-01-01T00:00:00Z"});
+        let mut s = SessionState::default();
+        for (last, expected) in [
+            (json!({"role":"system","text":"notice","created_at":"2025-01-01T00:01:00Z"}), Some(1_735_689_600_000)),
+            (json!({"role":"user","text":"next"}), None),
+            (json!({"role":"assistant","text":"unknown time","created_at":"bad"}), None),
+            (json!({"role":"tool","text":"result","created_at":"2025-01-01T00:01:00Z"}), None),
+        ] {
+            let mut last = last;
+            last["seq"] = json!(2);
+            s.apply_synced_messages(serde_json::from_value(json!([reply, last])).unwrap());
+            assert_eq!(s.turn_finished_at_ms, expected);
+        }
     }
 
     #[test]

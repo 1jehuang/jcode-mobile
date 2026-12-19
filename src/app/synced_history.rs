@@ -100,6 +100,7 @@ impl History {
 pub(super) struct Tail {
     pub(super) session: SyncedSession,
     revision: Option<String>,
+    reply_at_ms: Option<u64>,
     snapshot: Option<SyncedSnapshot>,
     preview_only: bool,
 }
@@ -109,6 +110,7 @@ impl Tail {
         Self {
             session,
             revision: None,
+            reply_at_ms: None,
             snapshot: None,
             preview_only: false,
         }
@@ -120,6 +122,7 @@ impl From<TranscriptWindow> for Tail {
         Self {
             session: window.session,
             revision: window.revision,
+            reply_at_ms: window.messages.as_deref().and_then(jcode_mobile_core::session::synced_reply_at_ms),
             snapshot: window.messages.map(|rows| {
                 let mut snapshot = SyncedPages::default().prepend(rows, window.older);
                 snapshot.pages.prior_prompt = window.prior_prompt;
@@ -582,6 +585,10 @@ impl MobileApp {
         let mut changed = false;
         let window = tail.snapshot.is_some() || tail.revision.is_some();
         if let Some(snapshot) = tail.snapshot {
+            // The jump pill describes the newest reply, even while its rows
+            // wait offscreen. Loading an older page must not roll this back.
+            changed = state.turn_finished_at_ms != tail.reply_at_ms;
+            state.turn_finished_at_ms = tail.reply_at_ms;
             h.revision = tail.revision;
             // Refresh in-place tool results and prose when the visible start
             // is stable. Delay a moving page edge until jump-to-latest.
@@ -592,7 +599,7 @@ impl MobileApp {
                     || h.loading_before.is_some()
                     || h.pages.first_seq() != snapshot.pages.first_seq())
             {
-                changed = h.waiting.is_none();
+                changed |= h.waiting.is_none();
                 h.waiting = Some(snapshot);
             } else {
                 h.install(snapshot, state);
@@ -631,6 +638,15 @@ impl MobileApp {
         // connection. `live` only says whether this particular session can
         // accept a command, not whether its computer is online.
         tail.session.busy &= tail.session.can_message();
+        if tail.session.busy && !state.is_processing {
+            state.turn_finished_at_ms = None;
+        } else if state.is_processing && !tail.session.busy && tail.session.can_message()
+            && state.phase == ConnectionPhase::Connected && state.turn_finished_at_ms.is_none()
+        {
+            // Older computers may omit message dates. Only count an observed
+            // live stop, never an initial idle read or a heartbeat expiring.
+            state.turn_finished_at_ms = Some(crate::app::sidebar::now_ms());
+        }
         let title = Some(tail.session.display_title());
         let banner = error
             .or_else(|| chat.delivery_error.clone())

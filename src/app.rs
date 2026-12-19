@@ -2952,6 +2952,21 @@ impl MobileApp {
                     d.child(bar)
                 })
                 .when((!at_bottom && max > px(0.)) || self.local_tail_waiting(), |d| {
+                    let now = sidebar::now_ms();
+                    let (status, next) = Self::jump_status_at(&self.session, now);
+                    let spoken: SharedString = if let Some(next) = next {
+                        // Reuse one wakeup across redraws. GPUI drops this task when
+                        // the pill disappears, changes age, or resumes live status.
+                        window.use_keyed_state(("jump-age", next), cx, |_, cx| {
+                            cx.spawn(async move |clock, cx| {
+                                cx.background_executor().timer(Duration::from_millis(next - now)).await;
+                                let _ = clock.update(cx, |_, cx| cx.notify());
+                            })
+                        });
+                        format!("Jump to {status}").into()
+                    } else {
+                        "Jump to latest".into()
+                    };
                     d.child(
                         div()
                             .absolute()
@@ -2961,10 +2976,10 @@ impl MobileApp {
                             .flex()
                             .justify_center()
                             .child(
-                                Self::jump_pill(self.jump_status_text(), t)
+                                Self::jump_pill(status, t)
                                     .id("jump")
                                     .debug_selector(|| "jump".into())
-                                    .a11y_button("Jump to latest")
+                                    .a11y_button(spoken)
                                     .cursor_pointer()
                                     .active(|s| s.opacity(0.7))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -3190,14 +3205,22 @@ impl MobileApp {
             )
     }
 
-    /// Same activity precedence and tool headline as the transcript rows.
-    /// Keep this purely data driven so a settled pill never schedules a frame.
+    #[cfg(test)]
     fn jump_status_text(&self) -> String {
         Self::jump_status_text_for(&self.session)
     }
 
     fn jump_status_text_for(session: &SessionState) -> String {
-        match Self::activity_for(session) {
+        Self::jump_status_at(session, sidebar::now_ms()).0
+    }
+
+    /// Preview panels share the label but never start timers.
+    fn jump_status_at(session: &SessionState, now: u64) -> (String, Option<u64>) {
+        let status = match Self::activity_for(session) {
+            None if let Some(end) = session.turn_finished_at_ms.filter(|&ms| ms > 0 && ms <= now) => {
+                let (age, next) = sidebar::time_ago_and_next(end, now);
+                return (format!("Latest · {age}"), Some(next));
+            }
             None => "Latest".into(),
             Some("thinking") => "Thinking".into(),
             Some("running tools") => {
@@ -3219,7 +3242,8 @@ impl MobileApp {
             }
             Some("responding") => "Responding".into(),
             Some(_) => "Working".into(),
-        }
+        };
+        (status, None)
     }
 
     fn activity_for(session: &SessionState) -> Option<&'static str> {
