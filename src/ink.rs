@@ -165,20 +165,12 @@ fn map_shape(shape: Shape, p: V3) -> f32 {
     }
 }
 
-thread_local! {
-    static SHAPE: std::cell::Cell<Shape> = const { std::cell::Cell::new(Shape::Donut) };
-}
-
 /// Radius enclosing every `Shape` (the form tower's corners reach ~1.45).
 const BOUND: f32 = 1.5;
 
-fn map(p: V3) -> f32 {
-    map_shape(SHAPE.with(|s| s.get()), p)
-}
-
-fn calc_normal(p: V3) -> V3 {
+fn calc_normal(shape: Shape, p: V3) -> V3 {
     let e = 0.0025f32;
-    let s = |o: V3| map([p[0] + o[0], p[1] + o[1], p[2] + o[2]]);
+    let s = |o: V3| map_shape(shape, [p[0] + o[0], p[1] + o[1], p[2] + o[2]]);
     let (a, b, c, d) = (s([e, -e, -e]), s([-e, -e, e]), s([-e, e, -e]), s([e, e, e]));
     normalize([
         e * a - e * b - e * c + e * d,
@@ -193,87 +185,118 @@ fn q8(v: f32) -> f32 {
 
 /// Pass 1 (`FS_GBUF`). Rows are stored bottom-up, like a GL framebuffer.
 pub fn gbuffer(rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> {
-    let shape = SHAPE.with(|s| s.get());
+    gbuffer_shape(Shape::Donut, rot, w, h)
+}
+
+fn gbuffer_shape(shape: Shape, rot: &Mat3, w: usize, h: usize) -> Vec<[f32; 4]> {
     let mut out = vec![[0.5, 0.5, 0., 0.]; w * h];
     let light = normalize([-0.48, 0.72, 0.50]);
-    let threads = worker_threads(w * h);
-    let rows_per = h.div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        for (chunk_i, chunk) in out.chunks_mut(rows_per * w).enumerate() {
-            scope.spawn(move || {
-                SHAPE.with(|s| s.set(shape));
-                for (i, px) in chunk.iter_mut().enumerate() {
-                    let (x, y) = (i % w, chunk_i * rows_per + i / w);
-                    let uv = [
-                        ((x as f32 + 0.5) / w as f32) * 2. - 1.,
-                        ((y as f32 + 0.5) / h as f32) * 2. - 1.,
-                    ];
-                    let oro = mul_t(rot, [0., 0., 4.836]);
-                    let ord = mul_t(rot, normalize([uv[0], uv[1], -2.466]));
-                    // Every object fits inside radius BOUND: rays that miss
-                    // it are background, and marching starts at its surface.
-                    let b = dot(oro, ord);
-                    let disc = b * b - (dot(oro, oro) - BOUND * BOUND);
-                    if disc < 0. {
-                        continue;
-                    }
-                    let (near, far) = (-b - disc.sqrt(), -b + disc.sqrt());
-                    let mut t = near.max(1.5);
-                    let mut hit = false;
-                    for _ in 0..64 {
-                        let d = map([
-                            oro[0] + ord[0] * t,
-                            oro[1] + ord[1] * t,
-                            oro[2] + ord[2] * t,
-                        ]);
-                        if d < 0.0018 {
-                            hit = true;
-                            break;
-                        }
-                        t += d;
-                        if t > far.min(8.) {
-                            break;
-                        }
-                    }
-                    if !hit {
-                        continue;
-                    }
-                    let pos = [
+    let oro = mul_t(rot, [0., 0., 4.836]);
+    let bound_offset = dot(oro, oro) - BOUND * BOUND;
+    raster_rows(&mut out, w, |y, row| {
+        let v = ((y as f32 + 0.5) / h as f32) * 2. - 1.;
+        for (x, px) in row.iter_mut().enumerate() {
+            let u = ((x as f32 + 0.5) / w as f32) * 2. - 1.;
+            let ord = mul_t(rot, normalize([u, v, -2.466]));
+            // Every object fits inside radius BOUND: rays that miss
+            // it are background, and marching starts at its surface.
+            let b = dot(oro, ord);
+            let disc = b * b - bound_offset;
+            if disc < 0. {
+                continue;
+            }
+            let root = disc.sqrt();
+            let (near, far) = (-b - root, -b + root);
+            let mut t = near.max(1.5);
+            let mut hit = false;
+            for _ in 0..64 {
+                let d = map_shape(
+                    shape,
+                    [
                         oro[0] + ord[0] * t,
                         oro[1] + ord[1] * t,
                         oro[2] + ord[2] * t,
-                    ];
-                    let n = calc_normal(pos);
-                    let at =
-                        |k: f32| map([pos[0] + n[0] * k, pos[1] + n[1] * k, pos[2] + n[2] * k]);
-                    let ao = 1.
-                        - (0.08 - at(0.08)).max(0.) * 3.2
-                        - (0.20 - at(0.20)).max(0.) * 1.4
-                        - (0.40 - at(0.40)).max(0.) * 0.55;
-                    let nw = normalize(mul(rot, n));
-                    let diff = dot(nw, light).max(0.) * ao.clamp(0.25, 1.0);
-                    *px = [
-                        q8(nw[0] * 0.5 + 0.5),
-                        q8(nw[1] * 0.5 + 0.5),
-                        q8(diff),
-                        q8(((t - 2.2) / 4.0).clamp(0.01, 1.0)),
-                    ];
+                    ],
+                );
+                if d < 0.0018 {
+                    hit = true;
+                    break;
                 }
-            });
+                t += d;
+                if t > far.min(8.) {
+                    break;
+                }
+            }
+            if !hit {
+                continue;
+            }
+            let pos = [
+                oro[0] + ord[0] * t,
+                oro[1] + ord[1] * t,
+                oro[2] + ord[2] * t,
+            ];
+            let n = calc_normal(shape, pos);
+            let at = |k: f32| {
+                map_shape(
+                    shape,
+                    [pos[0] + n[0] * k, pos[1] + n[1] * k, pos[2] + n[2] * k],
+                )
+            };
+            let ao = 1.
+                - (0.08 - at(0.08)).max(0.) * 3.2
+                - (0.20 - at(0.20)).max(0.) * 1.4
+                - (0.40 - at(0.40)).max(0.) * 0.55;
+            let nw = normalize(mul(rot, n));
+            let diff = dot(nw, light).max(0.) * ao.clamp(0.25, 1.0);
+            *px = [
+                q8(nw[0] * 0.5 + 0.5),
+                q8(nw[1] * 0.5 + 0.5),
+                q8(diff),
+                q8(((t - 2.2) / 4.0).clamp(0.01, 1.0)),
+            ];
         }
     });
     out
 }
 
-/// Small images (spinners) run on the calling thread: spawning workers
-/// costs more than the raymarch itself below about 128x128.
-fn worker_threads(pixels: usize) -> usize {
-    if pixels < 128 * 128 {
-        return 1;
+/// Both passes use the caller for at least one chunk. Spinners and tests
+/// (which already run in parallel) never start raster workers.
+fn raster_rows<T: Send>(out: &mut [T], w: usize, draw: impl Fn(usize, &mut [T]) + Sync) {
+    if out.is_empty() {
+        return;
     }
-    std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 8)
+    let run = |start: usize, chunk: &mut [T]| {
+        for (i, row) in chunk.chunks_mut(w).enumerate() {
+            draw(start + i, row);
+        }
+    };
+    if cfg!(test) || out.len() < 128 * 128 {
+        return run(0, out);
+    }
+
+    static THREADS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+    });
+    let h = out.len() / w;
+    let threads = (*THREADS).min(h);
+    if threads == 1 {
+        return run(0, out);
+    }
+    // Only one pass can borrow extra cores at a time. Concurrent draws
+    // still make progress on their callers instead of waiting or fanning out.
+    static PARALLEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_permit) = PARALLEL.try_lock() else {
+        return run(0, out);
+    };
+    let rows_per = h.div_ceil(threads);
+    let (own, rest) = out.split_at_mut(rows_per * w);
+    std::thread::scope(|scope| {
+        let run = &run;
+        for (i, chunk) in rest.chunks_mut(rows_per * w).enumerate() {
+            scope.spawn(move || run((i + 1) * rows_per, chunk));
+        }
+        run(0, own);
+    });
 }
 
 fn fract(x: f32) -> f32 {
@@ -324,11 +347,33 @@ struct Tex<'a> {
 }
 
 impl Tex<'_> {
+    /// No ink is possible if every sampled depth is zero. The contour can
+    /// reach 4.5 px of tremor + 1.265 px of stroke, the hairlines at most
+    /// 5.4 px. Allow another pixel for bilinear filtering in both axes.
+    fn ink_spans(&self) -> Vec<std::ops::Range<usize>> {
+        const PAD: usize = 7;
+        let mut spans = vec![self.w..0; self.h];
+        for (y, row) in self.data.chunks_exact(self.w).take(self.h).enumerate() {
+            let hit = |p: &[f32; 4]| p[3] != 0.;
+            let Some(first) = row.iter().position(hit) else {
+                continue;
+            };
+            let last = row.iter().rposition(hit).unwrap();
+            let left = first.saturating_sub(PAD);
+            let right = (last + PAD + 1).min(self.w);
+            for span in &mut spans[y.saturating_sub(PAD)..(y + PAD + 1).min(self.h)] {
+                span.start = span.start.min(left);
+                span.end = span.end.max(right);
+            }
+        }
+        spans
+    }
+
     /// LINEAR filtering with CLAMP_TO_EDGE, like the WebGL texture.
     fn sample(&self, uv: [f32; 2]) -> [f32; 4] {
         let x = (uv[0] * self.w as f32 - 0.5).clamp(0., self.w as f32 - 1.);
         let y = (uv[1] * self.h as f32 - 0.5).clamp(0., self.h as f32 - 1.);
-        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x0, y0) = (x as usize, y as usize); // Already clamped nonnegative.
         let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
         let (fx, fy) = (x - x0 as f32, y - y0 as f32);
         let g = |x: usize, y: usize| self.data[x + y * self.w];
@@ -347,14 +392,10 @@ fn add(uv: [f32; 2], x: f32, y: f32) -> [f32; 2] {
 
 /// Hairline edge for one offset sample point (`hEdge` / `h2Edge`).
 fn hair_edge(tex: &Tex, uv: [f32; 2], tx: f32, ty: f32) -> f32 {
-    let (c, l, r) = (
-        tex.sample(uv),
-        tex.sample(add(uv, -tx, 0.)),
-        tex.sample(add(uv, tx, 0.)),
-    );
+    let (l, r) = (tex.sample(add(uv, -tx, 0.)), tex.sample(add(uv, tx, 0.)));
     let (u, d) = (tex.sample(add(uv, 0., ty)), tex.sample(add(uv, 0., -ty)));
     let depth = smoothstep(0.038, 0.11, (l[3] - r[3]).abs().max((u[3] - d[3]).abs()));
-    let normal = if c[3] > 0. && l[3] > 0. && r[3] > 0. && u[3] > 0. && d[3] > 0. {
+    let normal = if l[3] > 0. && r[3] > 0. && u[3] > 0. && d[3] > 0. && tex.sample(uv)[3] > 0. {
         smoothstep(0.09, 0.23, len2(l, r).max(len2(u, d))) * 0.85
     } else {
         0.
@@ -366,18 +407,17 @@ fn hair_edge(tex: &Tex, uv: [f32; 2], tx: f32, ty: f32) -> f32 {
 pub fn style(g: &[[f32; 4]], w: usize, h: usize) -> Vec<f32> {
     let tex = Tex { data: g, w, h };
     let mut out = vec![0f32; w * h];
-    let threads = worker_threads(w * h);
-    let rows_per = h.div_ceil(threads).max(1);
-    let tex = &tex;
-    std::thread::scope(|scope| {
-        for (chunk_i, chunk) in out.chunks_mut(rows_per * w).enumerate() {
-            scope.spawn(move || {
-                for (i, px) in chunk.iter_mut().enumerate() {
-                    let (x, row) = (i % w, chunk_i * rows_per + i / w);
-                    let y = h - 1 - row; // GL origin is bottom-left.
-                    *px = style_pixel(tex, x, y);
-                }
-            });
+    if out.is_empty() {
+        return out;
+    }
+    let spans = tex.ink_spans();
+    if spans.iter().all(|span| span.is_empty()) {
+        return out;
+    }
+    raster_rows(&mut out, w, |row, pixels| {
+        let y = h - 1 - row; // GL origin is bottom-left.
+        for x in spans[y].clone() {
+            pixels[x] = style_pixel(&tex, x, y);
         }
     });
     out
@@ -427,7 +467,6 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
     } else {
         0.
     };
-    let grain = hash21([(sc[0] * 0.75).floor(), (sc[1] * 0.75).floor()]);
     let depth_fade = 1. - ((depth - 0.22) * 2.28).clamp(0., 0.80);
     let sil = smoothstep(0.035, 0.11, d_edge);
     let crease = smoothstep(0.08, 0.22, n_edge);
@@ -447,6 +486,7 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
         * (0.32 + 0.68 * depth_fade);
 
     let ink = if depth > 0. {
+        let grain = hash21([(sc[0] * 0.75).floor(), (sc[1] * 0.75).floor()]);
         let shade = 1. - c[2];
         let hp = [sc[0] + tremor[0] * 1.1, sc[1] + tremor[1] * 1.1];
         let th2 = [
@@ -483,14 +523,13 @@ fn style_pixel(tex: &Tex, x: usize, y: usize) -> f32 {
 
 /// Both passes: ink coverage, rows top-down.
 pub fn draw(orient: Quat, w: usize, h: usize) -> Vec<f32> {
-    draw_shape(Shape::Donut, orient, w, h)
+    let g = gbuffer(&q_to_mat3(orient), w, h);
+    style(&g, w, h)
 }
 
 /// `draw` for any product object.
 pub fn draw_shape(shape: Shape, orient: Quat, w: usize, h: usize) -> Vec<f32> {
-    let prev = SHAPE.with(|s| s.replace(shape));
-    let g = gbuffer(&q_to_mat3(orient), w, h);
-    SHAPE.with(|s| s.set(prev));
+    let g = gbuffer_shape(shape, &q_to_mat3(orient), w, h);
     style(&g, w, h)
 }
 
@@ -598,6 +637,11 @@ impl Default for Spin {
 }
 
 impl Spin {
+    /// True until a release has decayed back to the idle spin rate.
+    pub fn is_flinging(&self) -> bool {
+        self.speed > IDLE_SPEED
+    }
+
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0., 0.05);
         let ex = self.speed - IDLE_SPEED;
@@ -642,6 +686,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raster_tests_stay_on_the_caller() {
+        let caller = std::thread::current().id();
+        for n in [40, 160] {
+            let mut rows = vec![0u8; n * n];
+            raster_rows(&mut rows, n, |_, _| {
+                assert_eq!(std::thread::current().id(), caller);
+            });
+        }
+    }
+
+    #[test]
+    fn sparse_style_matches_full_shader() {
+        let (w, h) = (53, 41);
+        let mut g = vec![[0.5, 0.5, 0., 0.]; w * h];
+        for (x, y) in [(0, 0), (w - 1, h - 1), (19, 23), (34, 23)] {
+            g[x + y * w] = [0.3, 0.7, 0.1, 0.8];
+        }
+        let tex = Tex { data: &g, w, h };
+        let alpha = style(&g, w, h);
+        for (i, pixel) in alpha.iter().enumerate() {
+            let (x, y) = (i % w, h - 1 - i / w);
+            assert_eq!(
+                pixel.to_bits(),
+                style_pixel(&tex, x, y).to_bits(),
+                "{x},{y}"
+            );
+        }
+    }
+
+    #[test]
     fn draws_contour_hatch_and_clear_paper() {
         let orient = q_norm(q_mul(q_axis_angle(1., 0., 0., 0.9), [1., 0., 0., 0.]));
         let a = draw(orient, 96, 96);
@@ -655,12 +729,15 @@ mod tests {
     #[test]
     fn spin_matches_donut_js_motion() {
         let mut s = Spin::default();
+        assert!(!s.is_flinging());
         s.release(1000., 0.);
+        assert!(s.is_flinging());
         assert!((s.speed - 11.).abs() < 1e-3);
         for _ in 0..200 {
             s.tick(0.05);
         }
         assert_eq!(s.speed, IDLE_SPEED);
+        assert!(!s.is_flinging());
         s.drag(f32::NAN, 3.);
         assert!(s.orient.iter().all(|v| v.is_finite()));
     }
