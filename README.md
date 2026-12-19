@@ -54,6 +54,8 @@ Tap a small **+** between cards to insert a tab there. The card on the left (or 
 
 ### Reading session details
 
+The sidebar shows the Git branch next to the repo on the second line when a live computer reports it or the Cloud tab has inspected its checkout. Search by branch name to find matching sessions.
+
 Below the editor, the left side shows the inference runtime and the machine running tools. A purple ink cloud means **Serverless**. With the keyboard closed, the right side shows the model and authentication method (such as OAuth or API key) as space allows, not an email address. Tap Git status next to the `/repo` (`±` and a file count, or `✓` for clean) to see the branch and changes.
 
 **Synced** means the conversation is saved but that session isn't accepting messages on the computer. Other sessions on the same computer can still be live. **Sends to Cloud** tells you where the next message will go, even while the keyboard is open. Opening a conversation never transfers it.

@@ -25,6 +25,7 @@ type Tab<'a> = (u64, &'a SessionState);
 struct Row<'a> {
     source: Source<'a>,
     tab: Option<Tab<'a>>,
+    branch: Option<&'a str>,
     live: bool,
     working: bool,
     activity: Option<u64>,
@@ -88,6 +89,22 @@ impl<'a> Source<'a> {
             }
             Self::Tab(_, s) => s.working_dir.as_deref().is_some_and(contains),
         }
+    }
+
+    // Computer context has its own host and liveness checks. Never borrow a
+    // Cloud checkout for a computer or infer a ref from a folder name.
+    fn branch(self, tab: Option<Tab<'a>>) -> Option<&'a str> {
+        if let Self::Computer(s) = self {
+            return Some(&s.live_git()?.branch);
+        }
+        let (_, state) = tab?;
+        let (cwd, branch) = state.git_branch.as_ref()?;
+        if state.working_dir.as_ref() != Some(cwd)
+            || matches!(self, Self::Cloud(s) if s.working_dir.as_ref().is_some_and(|d| d != cwd))
+        {
+            return None;
+        }
+        clean(Some(branch))
     }
 
     fn details(self) -> Details<'a> {
@@ -240,7 +257,6 @@ impl MobileApp {
                 || matches!(source, Source::Cloud(s) if !jcode_mobile_core::startup_sessions::has_history(s))
                 || id.is_some_and(|id| id.trim().is_empty() || !seen.insert(id))
                 || matches!(source, Source::Cloud(s) if s.archived || s.parent_session_id.is_some())
-                || !source.matches(query)
             {
                 continue;
             }
@@ -248,6 +264,10 @@ impl MobileApp {
                 Source::Tab(id, state) => Some((id, state)),
                 _ => id.and_then(|id| open.get(id).copied()),
             };
+            let branch = source.branch(tab);
+            if !source.matches(query) && !branch.is_some_and(|b| b.to_lowercase().contains(query)) {
+                continue;
+            }
             let processing = tab.is_some_and(|(_, s)| s.is_processing);
             let connected = tab.is_some_and(|(_, s)| s.phase == ConnectionPhase::Connected);
             let (live, working, activity) = match source {
@@ -276,6 +296,7 @@ impl MobileApp {
             rows.push(Row {
                 source,
                 tab,
+                branch,
                 live,
                 working,
                 activity: activity.or_else(|| id.and_then(created_ms)),
@@ -444,7 +465,7 @@ impl MobileApp {
                 .child(div().text_color(t.ok).child(format!("+{added}")))
                 .child(div().text_color(t.error).child(format!("−{removed}")))
         });
-        let compact = self.drawer_width() < 310. || crate::system::text_scale() > 1.1
+        let compact = row.branch.is_some() || self.drawer_width() < 310. || crate::system::text_scale() > 1.1
             || details.edits.is_some_and(|(a, b)| a >= 1000 || b >= 1000);
         let mut meta = line()
             .gap(px(2.))
@@ -453,6 +474,13 @@ impl MobileApp {
             .child(field(
                 div().text_color(ink.repo).child(details.repo.clone()),
             ))
+            .when_some(row.branch, |d, branch| {
+                let color = crate::app::git_info::ref_color();
+                d.child(crate::ink_border::ink_icon("icons/git-branch.svg", 12., 12., color))
+                    .child(field(div().text_color(color).child(branch.to_owned()))
+                        .debug_selector(|| "drawer-branch".into())
+                        .max_w(relative(0.36)))
+            })
             .child("·")
             .child(
                 field(
@@ -483,7 +511,11 @@ impl MobileApp {
         } else {
             meta = meta.children(edits);
         }
-        let mut description = format!("{title}, {}, {}", details.repo, details.machine);
+        let mut description = format!("{title}, {}", details.repo);
+        if let Some(branch) = row.branch {
+            description.push_str(&format!(", branch {branch}"));
+        }
+        description.push_str(&format!(", {}", details.machine));
         if let Some(runtime) = details.runtime {
             description.push_str(&format!(", {}", runtime.label()));
         }
@@ -579,6 +611,68 @@ mod tests {
     use super::Runtime;
     use crate::app::navigation_coverage::mount;
     use serde_json::json;
+
+    #[gpui::test]
+    fn drawer_branches_follow_their_checkout_not_the_active_tab(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.session_list = serde_json::from_value(json!([
+                {"session_id":"cloud", "status":"idle", "working_dir":"/repo"},
+                {"session_id":"closed", "status":"idle", "working_dir":"/repo"}
+            ])).unwrap();
+            app.session.session_id = Some("cloud".into());
+            app.session.git_branch = Some(("/repo".into(), "fix/Sidebar".into()));
+            app.new_tab(cx);
+            app.synced.sessions = serde_json::from_value(json!([{
+                "session_id":"desk", "source":"local", "host":"laptop", "live":true,
+                "context":{"execution_machine":"laptop", "repo":"repo", "runtime":"local",
+                    "git":{"branch":"release/chat", "changed":1, "untracked":0, "ahead":0, "behind":0}}
+            }])).unwrap();
+            let rows = app.drawer_rows("sidebar", cx);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].branch, Some("fix/Sidebar"));
+            assert_eq!(rows[0].tab.unwrap().0, 0);
+            assert_eq!(app.drawer_rows("release", cx)[0].branch, Some("release/chat"));
+            app.synced.sessions[0].live = false;
+            assert!(app.drawer_rows("release", cx).is_empty());
+            app.synced.sessions[0].live = true;
+            app.synced.sessions[0].host = Some("unrelated".into());
+            assert!(app.drawer_rows("release", cx).is_empty());
+            app.parked[0].session.working_dir = Some("/different".into());
+            assert!(app.drawer_rows("sidebar", cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn drawer_branch_fits_second_line_on_small_phones(cx: &mut gpui::TestAppContext) {
+        use crate::app::navigation_coverage::{draw, drawer};
+        use gpui::{px, size};
+        let _settings = crate::system::settings_fixture(1.3, false, false);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.device = Some((320., 720.));
+            app.synced.sessions = serde_json::from_value(json!([{
+                "session_id":"desk", "source":"local", "host":"laptop", "live":true,
+                "context":{"execution_machine":"laptop", "repo":"long-project-name", "runtime":"serverless",
+                    "git":{"branch":"feature/a-very-long-branch-which-must-not-wrap", "changed":1,
+                        "untracked":0, "ahead":0, "behind":0}}, "edit_stats":{"added":5321,"removed":135}
+            }])).unwrap();
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(320.), px(720.)));
+        drawer(&view, cx);
+        draw(cx);
+        let row = cx.debug_bounds("drawer-local-session-desk").unwrap();
+        let branch = cx.debug_bounds("drawer-branch").unwrap();
+        assert!(branch.size.width >= px(30.) && row.intersect(&branch) == branch, "{row:?} {branch:?}");
+        assert!((row.center().y - branch.center().y).abs() < px(6.), "{row:?} {branch:?}");
+        view.update(cx, |app, cx| {
+            app.synced.sessions[0].live = false;
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("drawer-branch").is_none());
+    }
 
     #[gpui::test]
     fn drawer_interleaves_repos_and_workspaces_by_activity(cx: &mut gpui::TestAppContext) {

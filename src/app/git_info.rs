@@ -30,7 +30,7 @@ fn rgb8(r: u8, g: u8, b: u8) -> Hsla {
     }
     .into()
 }
-fn ref_color() -> Hsla {
+pub(super) fn ref_color() -> Hsla {
     if crate::system::is_light() {
         rgb8(118, 82, 190)
     } else {
@@ -258,6 +258,7 @@ mod lifecycle_tests {
             assert!(app.session.repo_root.is_none());
             app.finish_git(&account, generation, &context, Ok(snapshot("main")), cx);
             assert_eq!(app.session.repo_root.as_deref(), Some("/fixture"));
+            assert_eq!(app.session.git_branch, Some(("/fixture/src".into(), "main".into())));
             assert!(!app.git_info.loading);
             assert_eq!(app.git_info.snapshot.as_ref().unwrap().branch, "main");
             app.refresh_git(cx);
@@ -791,10 +792,13 @@ impl MobileApp {
                     .filter(|root| context.2.as_deref().is_some_and(|cwd| {
                         std::path::Path::new(cwd).starts_with(root)
                     }));
+                self.session.git_branch = self.session.repo_root.as_ref()
+                    .and_then(|_| Some((context.2.clone()?, snapshot.branch.clone())));
                 self.git_info.snapshot = Some(snapshot);
             }
             Err(e) if e == jcode_mobile_core::git_info::NOT_A_REPOSITORY => {
                 self.session.repo_root = None;
+                self.session.git_branch = None;
                 self.git_info.snapshot = None;
                 self.git_info.error = Some(format!(
                     "{e}. Open a session in a project folder to see its Git status."
