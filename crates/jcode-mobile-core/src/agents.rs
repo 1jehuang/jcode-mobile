@@ -6,7 +6,9 @@
 //! the Worker's view with its own open tabs, which are fresher.
 
 use crate::cloud::Account;
+use crate::mobile_sync::SessionLayout;
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 pub const MAX_ITEMS: usize = 6;
@@ -20,6 +22,27 @@ pub enum AgentState {
     Running,
 }
 
+/// One-based coordinates, never a persisted window ID, focus event or route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPosition {
+    pub output: NonZeroU16,
+    pub workspace: NonZeroU16,
+    pub column: NonZeroU16,
+    pub row: NonZeroU16,
+}
+
+impl From<SessionLayout> for AgentPosition {
+    fn from(layout: SessionLayout) -> Self {
+        let SessionLayout { output, workspace, column, row, .. } = layout;
+        Self { output, workspace, column, row }
+    }
+}
+
+// A single bad optional placement must not discard the entire account state.
+fn optional_position<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AgentPosition>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
 /// One row on the Lock Screen. JSON keys match the Swift Codable type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentItem {
@@ -31,6 +54,8 @@ pub struct AgentItem {
     /// Where it runs ("Cloud", "XPS 14"), when the host reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    #[serde(default, deserialize_with = "optional_position", skip_serializing_if = "Option::is_none")]
+    pub position: Option<AgentPosition>,
     /// Unix seconds the current state began, for a live timer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
@@ -75,6 +100,9 @@ impl AgentsState {
         self.running == other.running
             && self.waiting == other.waiting
             && self.errored == other.errored
+            && self.todos_done == other.todos_done
+            && self.todos_total == other.todos_total
+            && self.more == other.more
             && self.items == other.items
     }
 }
@@ -125,6 +153,7 @@ pub fn merge(server: Option<&AgentsState>, local: &[LocalAgent], now: i64) -> Ag
                 state: s,
                 detail: String::new(),
                 origin: None,
+                position: None,
                 since: None,
                 plan: None,
                 done: None,
@@ -139,6 +168,8 @@ pub fn merge(server: Option<&AgentsState>, local: &[LocalAgent], now: i64) -> Ag
     }
     out.items.sort_by_key(|i| i.state);
     out.items.truncate(MAX_ITEMS);
+    let hidden = (out.running + out.waiting + out.errored).saturating_sub(out.items.len() as u32);
+    if hidden > 0 || out.more.is_some() { out.more = Some(hidden); }
     out.updated_at = now;
     out
 }
@@ -273,11 +304,29 @@ mod tests {
     use super::*;
 
     fn item(id: &str, s: AgentState) -> AgentItem {
-        AgentItem { id: id.into(), title: id.into(), state: s, detail: String::new(), origin: None, since: None,
+        AgentItem { id: id.into(), title: id.into(), state: s, detail: String::new(), origin: None, position: None, since: None,
             plan: None, done: None, active: None, total: None }
     }
     fn local(id: &str, s: Option<AgentState>) -> LocalAgent {
         LocalAgent { id: id.into(), title: id.into(), state: s, detail: String::new() }
+    }
+
+    #[test]
+    fn optional_coordinates_and_aggregate_changes_refresh_the_widget() {
+        let mut original = merge(None, &[local("a", Some(AgentState::Running))], 7);
+        let mut json = serde_json::to_value(&original).unwrap();
+        json["items"][0]["position"] = serde_json::json!({"workspace":2,"output":1,"column":3,"row":2});
+        let positioned: AgentsState = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&positioned).unwrap(), json);
+        assert!(!original.same_content(&positioned));
+        assert!(positioned.same_content(&merge(Some(&positioned), &[], 10)));
+        for invalid in [serde_json::json!(0), serde_json::json!(65536), serde_json::json!("2")] {
+            json["items"][0]["position"]["column"] = invalid;
+            assert_eq!(serde_json::from_value::<AgentsState>(json.clone()).unwrap(), original);
+        }
+        let before = original.clone();
+        original.todos_done = Some(5);
+        assert!(!original.same_content(&before));
     }
 
     #[test]

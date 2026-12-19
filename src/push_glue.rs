@@ -30,7 +30,7 @@ mod tests {
                     title: "Confidential old account task".into(),
                     state: agents::AgentState::Running,
                     detail: "Private project path".into(),
-                    origin: None, since: None, plan: None,
+                    origin: None, position: None, since: None, plan: None,
                     done: None, active: None, total: None,
                 }],
                 ..Default::default()

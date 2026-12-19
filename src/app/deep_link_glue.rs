@@ -14,6 +14,41 @@ mod tests {
     use crate::app::{init, lifecycle_coverage::fixture_app};
     use gpui::TestAppContext;
 
+    #[gpui::test]
+    fn activity_follows_live_computer_not_focus_or_transcript_state(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(fixture_app);
+        view.update(cx, |app, cx| {
+            let inventory = |column, live| serde_json::from_value(serde_json::json!([{
+                "session_id":"build", "source":"local", "host":"Laptop", "live":live,
+                "layout":{"output":1,"workspace":2,"column":column,"row":2,
+                          "active":true,"focused":false,"focused_at_ms":1}
+            }])).unwrap();
+            app.synced.replace_sessions(inventory(3, true));
+            assert!(app.route_known_local_chat("build", None, cx));
+            app.agents_status = Some(serde_json::from_value(serde_json::json!({
+                "running":0,"waiting":1,"errored":0,
+                "items":[{"id":"build","title":"Build","origin":"Laptop","state":"waiting"}]
+            })).unwrap());
+            let now = (app.synced.last_live("build").unwrap() / 1000) as i64;
+            let before = app.activity_snapshot(now);
+            let item = &before.items[0];
+            assert_eq!(item.state, jcode_mobile_core::agents::AgentState::Waiting);
+            assert_eq!(serde_json::to_value(item.position).unwrap(),
+                serde_json::json!({"output":1,"workspace":2,"column":3,"row":2}));
+            assert!(app.activity_snapshot(now + 46).items[0].position.is_none());
+            app.synced.replace_sessions(inventory(1, true));
+            let moved = app.activity_snapshot(now);
+            assert!(!before.same_content(&moved));
+            assert_eq!(moved.items[0].position.unwrap().column.get(), 1);
+            app.agents_status.as_mut().unwrap().items[0].origin = Some("Cloud".into());
+            assert!(app.activity_snapshot(now).items[0].position.is_none());
+            app.agents_status = Some(moved);
+            app.synced.replace_sessions(inventory(1, false));
+            assert!(app.activity_snapshot(now).items[0].position.is_none());
+        });
+    }
+
     #[test]
     fn offline_parser_fixtures_do_not_install_global_url_channels() {
         for (url, expected) in [
@@ -213,15 +248,38 @@ impl MobileApp {
         // This runs for both active and parked connection batches. Account-wide
         // discovery rows are never evidence that this process owns a busy turn.
         self.sync_turn_keepalive();
-        let local: Vec<_> = std::iter::once(&self.session)
-            .chain(self.parked.iter().filter(|p| !p.lazy_startup).map(|p| &p.session))
-            .filter_map(ios_ext::local_agent)
-            .collect();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or_default();
-        let merged = jcode_mobile_core::agents::merge(self.agents_status.as_ref(), &local, now);
-        ios_ext::sync_live(&merged);
+        ios_ext::sync_live(&self.activity_snapshot(now));
+    }
+
+    fn activity_snapshot(&self, now: i64) -> jcode_mobile_core::agents::AgentsState {
+        // A mirrored computer transcript isn't a local socket. In particular,
+        // it can look idle while its agent is waiting for the user's answer.
+        let local: Vec<_> = std::iter::once((self.active_tab, &self.session))
+            .chain(self.parked.iter().filter(|p| !p.lazy_startup).map(|p| (p.id, &p.session)))
+            .filter(|(tab, _)| self.computer_session(*tab).is_none())
+            .filter_map(|(_, s)| ios_ext::local_agent(s))
+            .collect();
+        let mut merged = jcode_mobile_core::agents::merge(self.agents_status.as_ref(), &local, now);
+        // Use the same live-only mapping as the tab strip. Never place a
+        // Cloud continuation at its old computer's coordinates. Preserve the
+        // Worker's position if the paged inventory hasn't reached that ID.
+        for item in &mut merged.items {
+            if item.origin.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("Cloud"))
+                || local.iter().any(|a| a.id == item.id)
+            {
+                item.position = None;
+            } else if let Some(session) = self.synced.sessions.iter().find(|s| s.session_id == item.id) {
+                item.position = session.live_layout()
+                    .filter(|_| self.synced.last_live(&item.id).is_some_and(|ms| {
+                        (now as u64).saturating_sub(ms / 1000) <= 45
+                    }))
+                    .map(Into::into);
+            }
+        }
+        merged
     }
 }

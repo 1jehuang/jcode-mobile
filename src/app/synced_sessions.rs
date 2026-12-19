@@ -890,6 +890,11 @@ impl MobileApp {
         self.route_fresh_layout(foreground, cx);
         self.mirror_laptop_closes(foreground, cx);
         self.refresh_map_windows(cx);
+        // Moving a window changes its Live Activity tile even when there is
+        // no new agent text. The activity cache suppresses identical updates.
+        if !self.offline && self.agents_status.is_some() {
+            self.sync_live_activity();
+        }
         cx.notify();
         true
     }
