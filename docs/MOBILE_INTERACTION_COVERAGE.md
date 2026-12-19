@@ -22,8 +22,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **158 owners, 190 static event-call sites, and
-320 control/helper-family sites**. Of those owners, 137 have named regression
+The reviewed snapshot records **161 owners, 190 static event-call sites, and
+322 control/helper-family sites**. Of those owners, 140 have named regression
 evidence and 21 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -65,6 +65,11 @@ external entry points.
 | Browser login cancellation | `browser_cancel_old_failure_and_old_success_cannot_replace_new_login` injects old/current completion identities | Native browser launch, OAuth return URLs, and real cancellation timing need a platform run. |
 | Interactive sign-in illustration | `raw_touch_rotates_the_rendered_donut` drives touch through the rendered illustration | Cross-platform mouse capture, multi-pointer conflicts, and animation smoothness need manual checks. |
 | Chat transcript and follow state | `live_tools_release_follow_on_small_upward_scroll`, `attached_cloud_history_and_footer_stay_inside_phone` check scroll/follow and narrow layouts | Live socket streaming and every tool/markdown branch are not implied by fixture rendering. |
+| Numbered prompt preview | `pinned_prompt_fits_narrow_phone_with_todos` checks the preview insets at 320 points. `pinned_number_survives_a_sliding_tail_and_restored_prompt` checks the same number before, outside and back inside the loaded window. | Fixture bounds and turn identity, not native text wrapping or VoiceOver. |
+| Earlier messages | `earlier_history_starts_before_the_edge_and_keeps_the_visible_row` checks the scroll anchor during prefetch. `earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail` taps retry after a failed read and jumps to the latest window. `short_history_fills_automatically_without_releasing_follow` checks automatic fill. | Loopback pages and modeled offsets, not device momentum or live service latency. |
+| Turn activity | `narrow_synced_row_keeps_time_and_one_line_across_phase_changes` checks elapsed time at narrow widths. `provider_phases_and_usage_are_scoped_to_this_turn` and `synced_tools_and_progress_never_borrow_cloud_metrics` distinguish reported Cloud usage from computer progress. | Synthetic status events, not live provider reporting or device timer accuracy. |
+| Transcript glass | `glass_blurs_only_covered_transcript_slices` checks the parts of glyphs under the prompt and composer without blurring the pin text, reading area or neighboring panel. | Synthetic monochrome scene, not device pixels or GPU performance. |
+| Session swipe previews | `swipe_shows_real_local_rows_before_lift_both_ways` reveals each neighbor on a small drag. `swipe_cloud_reply_paints_only_the_exposed_window_before_lift` rejects stale or hidden replies. | Computer reads use loopback and Cloud replies are injected. Native gesture timing still needs a device. |
 | Composer, typed draft, send/stop | `composer_send_disabled_for_disconnected_missing_session_and_blank_input`, `composer_send_records_local_message_then_queues_processing_followup`, `composer_stop_requires_ready_session_and_does_not_fake_cancel_ack` hit-test readiness, local send/queue and stop-request behavior | No socket exists. Local optimistic intent is not server receipt, interruption, cancellation acknowledgment, or native audio capture. |
 | Transcript tool rows and jump/error controls | `transcript_tool_badge_is_right_aligned_and_taps_do_not_expand`, `working_pill_has_a_compact_face_and_full_tap_area`, `transcript_jump_control_restores_follow_without_discarding_draft`, `transcript_and_empty_error_banners_dismiss_safely_offline` | Estimates depend on the text supplied by the session. Physical device behavior still needs checking. |
 | Session overview | Hold a tab or chat message and choose **Show map**, or pinch with two fingers. Raw pinch and spread, retained intermediate sizes, cancellation, navigation at partial zoom and full Fit, live transcript changes, stacked windows and draft ownership are tested. | Verify physical two-finger recognition and reduced motion on device. |

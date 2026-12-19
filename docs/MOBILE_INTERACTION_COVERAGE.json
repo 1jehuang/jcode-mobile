@@ -11,10 +11,31 @@
         {
           "kind": "state_model_mocked",
           "tests": [
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail",
+            "src/app/synced_history_tests.rs::pinned_prompt_outside_the_window_loads_the_real_user_row"
+          ],
+          "note": "After a pin tap the full inline user row returns at the top inset, both from a windowed spacer and from loopback history. These are row bounds, not checks of the number badge or photo pixels."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:macro:format:literal:prompt-preview-{number}": 1
+      },
+      "owner": "src/app/pinned_prompt.rs::preview",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
             "src/app/pinned_prompt_tests.rs::pinned_prompt_fits_narrow_phone_with_todos",
+            "src/app/synced_history_tests.rs::pinned_number_survives_a_sliding_tail_and_restored_prompt",
             "src/app/pinned_prompt.rs::pinned_prompt_compacts_voice_and_pastes_without_splitting_graphemes"
           ],
-          "note": "Checks narrow chat geometry below todos, voice text and bounded Unicode previews. Native fonts and screen readers still need device checks."
+          "note": "At 320 points the numbered preview spans the pin between its 14-point insets. The same turn keeps its number as the synced window slides past it and restores it. Text fixtures check whitespace and grapheme-safe truncation, not native line breaking."
         }
       ]
     },
@@ -982,6 +1003,35 @@
       "renderer": true
     },
     {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:activity-elapsed": 1
+      },
+      "owner": "src/app/activity_status.rs::impl:MobileApp::activity_row",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/activity_status.rs::tests::narrow_synced_row_keeps_time_and_one_line_across_phase_changes",
+            "src/app/activity_status.rs::tests::observation_resets_and_only_ticks_when_armed"
+          ],
+          "note": "Rendered 320- and 390-point fixtures keep elapsed time visible at a stable row height when thinking changes to a long tool name. A test clock checks reset, scheduling and cancellation, not device frame timing."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/activity_status.rs::tests::provider_phases_and_usage_are_scoped_to_this_turn",
+            "src/app/activity_status.rs::tests::synced_tools_and_progress_never_borrow_cloud_metrics",
+            "src/app/activity_status.rs::tests::only_fresh_matching_running_agents_supply_synced_turn_time"
+          ],
+          "note": "Synthetic events scope Cloud phases and reported usage to one turn. Synced tool intent and progress use no Cloud metrics. A fresh matching running agent supplies turn time, otherwise the observed duration is a lower bound."
+        }
+      ]
+    },
+    {
       "controls": {
         "id:literal:chat-swipe": 1
       },
@@ -993,6 +1043,22 @@
             "src/app/scroll_tests.rs::live_tools_release_follow_on_small_upward_scroll",
             "src/app/scroll_tests.rs::drawer_scroll_does_not_move_transcript_or_release_follow"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/swipe_history_tests.rs::swipe_shows_real_local_rows_before_lift_both_ways",
+            "src/app/swipe_history_tests.rs::swipe_never_walks_legacy_pages_or_retries_each_frame"
+          ],
+          "note": "Small horizontal wheel movements reveal both neighboring computer sessions before direction lock without changing the active draft or scroll position. A legacy reply triggers one loopback tail request, not a page walk or per-frame retries."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/swipe.rs::tests::small_peek_reveals_before_lock_and_settles_without_navigation",
+            "src/app/swipe_history_tests.rs::swipe_cancellation_vertical_lock_and_rapid_reversals_scope_the_read"
+          ],
+          "note": "Direct gesture calls check that a small peek can settle without navigation and that vertical lock, cancellation and rapid reversals limit which preview can receive history."
         },
         {
           "kind": "platform_device_required",
@@ -2487,6 +2553,13 @@
             "src/app/panel_preview.rs::tests::wheel_over_preview_continues_and_commits_without_idle_timeout"
           ],
           "note": "Wheel movement, cancellation and Ended over the inert neighboring shield continue the shared swipe exactly once; cancelled gestures cannot idle-commit."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/map_cloud.rs::tests::swipe_cloud_reply_paints_only_the_exposed_window_before_lift"
+          ],
+          "note": "Injected Cloud history populates only the exposed preview before lift. The opposite panel and a cancelled swipe reject replies, and the active draft stays put. No live Cloud connection is made."
         }
       ],
       "coverage_scope": "partial",
@@ -2816,10 +2889,18 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "A 44-point top control retries a failed loopback page and loads earlier rows. The previous first row stays fixed, a new moving window waits until the latest button is tapped, and the draft survives. No physical-device scrolling is asserted.",
+          "note": "After a failed loopback prefetch, no automatic retry occurs. Tapping the 44-point retry control preserves the first row position. Jump loads the waiting tail with the draft intact.",
           "tests": [
-            "src/app/synced_history_tests.rs::earlier_history_tap_retries_preserves_position_and_jumps_to_new_tail"
+            "src/app/synced_history_tests.rs::earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail"
           ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/synced_history_tests.rs::earlier_history_starts_before_the_edge_and_keeps_the_visible_row",
+            "src/app/synced_history_tests.rs::short_history_fills_automatically_without_releasing_follow"
+          ],
+          "note": "A modeled offset starts a loopback read before the top edge and keeps a partially visible row fixed. A short history fills across two pages without releasing follow or losing the draft. Device momentum is not simulated."
         }
       ],
       "coverage_scope": "partial",
@@ -3610,6 +3691,31 @@
       ]
     },
     {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/session_scene/glass.rs::impl:Glass::scroll",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/session_scene/glass.rs::glass_blurs_only_covered_transcript_slices"
+          ],
+          "note": "A synthetic GPUI scene checks that only the parts of monochrome glyphs under the pin and composer are blurred. The reading area, pin text and adjacent panel stay sharp. Native compositing, image quality and GPU timing need device checks."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_tracks_scroll_and_latest_turn",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail"
+          ],
+          "note": "Wheel input over the pin scrolls the rendered transcript. Tapping the pin and jump restores the inline entry and then the tail. These input checks do not compare pixels."
+        }
+      ]
+    },
+    {
       "owner": "src/platform.rs::impl:PlatformWindow for MobileWindow::on_input",
       "renderer": false,
       "handler": true,
@@ -3964,8 +4070,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 320,
+    "control_site_count": 322,
     "event_site_count": 190,
-    "owner_count": 158
+    "owner_count": 161
   }
 }
