@@ -1,0 +1,15 @@
+{
+  "before": "build-1794725000",
+  "after": "build-1794827452",
+  "published_at": "2026-11-16T11:23:09Z",
+  "entry": "The attachment and send buttons take up less space without shrinking their tap targets.",
+  "title": "More room for the draft",
+  "caption": "The plus and send arrow sit in smaller circles with matching space at each end of the composer.",
+  "alt_before": "Small plus and arrow symbols inside large, unevenly spaced circles beside a draft.",
+  "alt_after": "Larger plus and arrow symbols centered in smaller circles. The same draft starts farther left.",
+  "fixture": "connected-draft",
+  "draft": "Polish the composer",
+  "appearance": "light",
+  "crop": [0, 1436, 780, 122],
+  "focus": [34, 23, 710, 80]
+}

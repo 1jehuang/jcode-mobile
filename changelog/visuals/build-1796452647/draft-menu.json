@@ -1,0 +1,15 @@
+{
+  "before": "build-1794827452",
+  "after": "build-1796452647",
+  "published_at": "2026-12-05T06:44:07Z",
+  "entry": "Paste text or images directly into a draft.",
+  "title": "Press and hold to paste",
+  "caption": "Holding the same draft now opens Paste and Select All above the text.",
+  "alt_before": "Holding the draft places the caret after Add a release note, with no editing menu.",
+  "alt_after": "Paste and Select All appear in a new row above Add a release note.",
+  "fixture": "edit-menu",
+  "draft": "Add a release note",
+  "appearance": "dark",
+  "crop": [0, 835, 780, 174],
+  "focus": [126, 29, 350, 49]
+}

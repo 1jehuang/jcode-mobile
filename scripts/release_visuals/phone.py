@@ -1,0 +1,134 @@
+"""Capture the unmodified Linux GPUI phone preview, never the user's display."""
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+# Only named actions, never scene-supplied commands, environment, or URLs.
+# Geometry is in points. X11 draws at 2x, including text and vector icons.
+DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
+           'git-clean': (390, 844), 'edit-menu': (390, 844)}
+
+
+def sandbox(scene, binary, fixture):
+    action = scene['fixture']
+    w, h = DEVICES[action]
+    icds = sorted(Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json'))
+    if not icds:
+        raise RuntimeError('Install the Mesa lavapipe Vulkan driver for software rendering')
+    env = {
+        'PATH': '/usr/bin:/bin', 'HOME': '/tmp/home', 'USER': 'preview', 'LANG': 'C.UTF-8',
+        'XDG_RUNTIME_DIR': '/tmp/runtime', 'XDG_DATA_HOME': '/tmp/data',
+        'VK_DRIVER_FILES': str(icds[0]), 'LIBGL_ALWAYS_SOFTWARE': '1', 'LP_NUM_THREADS': '4',
+        'GPUI_X11_SCALE_FACTOR': '2', 'JCODE_MOBILE_SIZE': f'{w}x{h}',
+        'JCODE_MOBILE_FRAMELESS': '1', 'JCODE_MOBILE_REDUCE_MOTION': '1',
+        'JCODE_MOBILE_APPEARANCE': scene['appearance'], 'JCODE_MOBILE_DRAFT': scene['draft'],
+    }
+    args = ['bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+            '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
+            '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+            '--dir', '/tmp/home', '--dir', '/tmp/runtime', '--chdir', '/tmp/home',
+            '--ro-bind', str(binary), '/preview', '--ro-bind', str(Path(__file__).resolve()), '/phone.py']
+    for system in ('/lib', '/lib64', '/etc/fonts', '/etc/ld.so.cache', '/etc/X11'):
+        args.extend(['--ro-bind-try', system, system])
+    if action == 'six-tabs':
+        env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
+    elif action == 'connected-draft':
+        args.extend(['--ro-bind', str(fixture), '/fixture'])
+        env['JCODE_MOBILE_KEYBOARD'] = '0'
+    else:
+        env['JCODE_MOBILE_DEMO'] = 'git-clean' if action == 'git-clean' else 'todos'
+    return [*args, '/usr/bin/python3', '-I', '/phone.py', action], env
+
+
+def capture(scene, binary, fixture=None):
+    from PIL import Image
+
+    args, env = sandbox(scene, binary, fixture)
+    result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+    if result.returncode:
+        raise RuntimeError('Private phone preview failed: ' + result.stderr.decode(errors='replace')[-1000:])
+    with Image.open(io.BytesIO(result.stdout), formats=['PNG']) as frame:
+        if frame.size != tuple(v * 2 for v in DEVICES[scene['fixture']]):
+            raise ValueError('Unexpected native phone dimensions')
+        return frame.convert('RGB')
+
+
+def _profile(account):
+    # This path only exists in the new mount namespace. Never load a host profile.
+    path = Path('/tmp/data/jcode-mobile/account.json')
+    path.parent.mkdir(mode=0o700, parents=True)
+    path.write_text(json.dumps(account))
+
+
+def _xdotool(*args):
+    return subprocess.check_output(['xdotool', *map(str, args)], text=True, timeout=12).strip()
+
+
+def _inside(action):
+    from PIL import ImageGrab
+
+    os.umask(0o077)
+    os.chmod('/tmp/runtime', 0o700)
+    w, h = (v * 2 for v in DEVICES[action])
+    # Both X11 transports (abstract socket and /tmp) are private to this run.
+    server = subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', f'{w}x{h}x24',
+                               '-nolisten', 'tcp', '-noreset'], stdout=subprocess.PIPE, text=True)
+    number = server.stdout.readline().strip()
+    if not number.isdigit():
+        raise RuntimeError('Private Xvfb did not start')
+    os.environ['DISPLAY'] = ':' + number
+    if action == 'six-tabs':
+        # The historical TABS hook checks for a profile, even for blank tabs.
+        # Empty key, unserved loopback, no requests to an actual service.
+        _profile({'api_key': '', 'name': 'Offline preview', 'api_base': 'http://127.0.0.1:9'})
+    if action == 'connected-draft':
+        # Use the repository's stock simulator to enable Send. No message is sent.
+        fixture = subprocess.Popen(['/fixture', '--history-size', '0', '--duration-secs', '30',
+                                    '--log', '/tmp/stages'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        account = json.loads(fixture.stdout.readline())['account']
+        if not (re.fullmatch(r'http://127\.0\.0\.1:[0-9]+', account['api_base']) and
+                account['email'].endswith('@example.invalid')):
+            raise ValueError('Expected the loopback-only simulator fixture')
+        _profile(account)
+    app = subprocess.Popen(['/preview'], stdout=subprocess.DEVNULL)
+    window = _xdotool('search', '--sync', '--all', '--onlyvisible', '--pid', app.pid,
+                      '--class', '^jcode-mobile$')
+    if not window.isdigit():
+        raise RuntimeError('Expected one GPUI phone window')
+    _xdotool('windowmove', window, 0, 0, 'windowfocus', window)
+    geometry = dict(row.split('=') for row in _xdotool('getwindowgeometry', '--shell', window).splitlines())
+    if [int(geometry[k]) for k in ('X', 'Y', 'WIDTH', 'HEIGHT')] != [0, 0, w, h]:
+        raise RuntimeError('GPUI did not fill the private 2x display')
+    if action == 'connected-draft':
+        deadline = time.monotonic() + 8
+        while '"api_history"' not in Path('/tmp/stages').read_text():
+            if fixture.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError('Empty simulator session did not become ready')
+            time.sleep(.05)
+    # Let software rendering settle. The caller independently replays the entire
+    # action in a second new namespace and rejects even a single changed pixel.
+    time.sleep(1.4)
+    if action == 'git-clean':
+        _xdotool('mousemove', 210, 1320, 'click', 1)  # Dismiss the stock Git panel.
+    elif action == 'edit-menu':
+        _xdotool('mousemove', 510, 1494, 'mousedown', 1, 'sleep', '0.95', 'mouseup', 1)
+    time.sleep(1.2)
+    frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+    low, high = frame.convert('L').getextrema()
+    if app.poll() is not None or high - low < 50:
+        raise RuntimeError('Preview exited or did not paint')
+    frame.save(sys.stdout.buffer, 'PNG')
+    # The private PID namespace and tmpfs are torn down on exit, including timeout.
+
+
+if __name__ == '__main__':
+    if __file__ != '/phone.py' or not Path('/preview').is_file():
+        raise SystemExit('Use render.py to create a private capture namespace')
+    _inside(sys.argv[1])

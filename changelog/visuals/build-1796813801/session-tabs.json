@@ -1,0 +1,15 @@
+{
+  "before": "build-1796452647",
+  "after": "build-1796813801",
+  "published_at": "2026-12-09T11:06:32Z",
+  "entry": "Scroll the tab bar to reach more sessions without shrinking the tabs.",
+  "title": "Readable tabs in a crowded header",
+  "caption": "With six blank sessions open, the scrollable strip keeps two neighboring labels visible beside the selected tab.",
+  "alt_before": "Only the selected New session label is visible between the menu and plus buttons.",
+  "alt_after": "The same header shows three New session tabs, with the rightmost one selected.",
+  "fixture": "six-tabs",
+  "draft": "",
+  "appearance": "dark",
+  "crop": [0, 62, 750, 160],
+  "focus": [113, 38, 523, 84]
+}
