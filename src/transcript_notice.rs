@@ -41,7 +41,7 @@ pub(crate) fn for_entry(entry: &TranscriptEntry) -> Option<Notice<'_>> {
 }
 
 pub(crate) fn is_prompt(entry: &TranscriptEntry) -> bool {
-    entry.role == Role::User && !entry.is_queued
+    entry.is_prompt()
 }
 
 /// Live notices are already typed. Older raw SDK values use the shared

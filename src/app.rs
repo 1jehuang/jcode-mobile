@@ -1618,12 +1618,18 @@ impl MobileApp {
         .detach();
     }
 
-    fn send(&self, build: impl FnOnce(u64) -> Request) {
+    fn send(&mut self, build: impl FnOnce(u64) -> Request) {
         if self.offline {
             return;
         }
         if let Some(c) = &self.connection {
-            c.send(build);
+            c.send(|id| {
+                let request = build(id);
+                if matches!(request, Request::SoftInterrupt { .. } | Request::SoftInterruptWithImages { .. }) {
+                    self.session.bind_queued_interrupt(id);
+                }
+                request
+            });
         }
     }
 

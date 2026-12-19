@@ -177,6 +177,8 @@ fn composer_send_records_local_message_then_queues_processing_followup(cx: &mut 
         assert!(app.connection.is_none());
     });
     draw(cx);
+    assert!(cx.debug_bounds("cloud-queued-1").is_none());
+    assert!(cx.debug_bounds("cloud-queued-2").is_some());
     assert!(
         cx.debug_bounds("stop").is_some(),
         "clearing a processing draft reveals stop"

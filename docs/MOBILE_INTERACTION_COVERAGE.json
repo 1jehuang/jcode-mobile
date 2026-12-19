@@ -381,11 +381,11 @@
           "note": "Arbitrary provider content and exhaustive physical-device rendering are not proven by these fixtures."
         },
         {
-          "kind": "state_model_mocked",
+          "kind": "hit_tested",
           "tests": [
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
           ],
-          "note": "The offline composer test sends twice, checks that the follow-up alone is queued and redraws the transcript. Native speech and remote delivery are not exercised."
+          "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
         }
       ]
     },
@@ -4071,11 +4071,11 @@
       "owner": "src/app.rs::impl:MobileApp::pending_card",
       "coverage": [
         {
-          "kind": "state_model_mocked",
+          "kind": "hit_tested",
           "tests": [
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
           ],
-          "note": "The offline composer test sends twice, checks that the follow-up alone is queued and redraws the transcript. Native speech and remote delivery are not exercised."
+          "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
         }
       ],
       "coverage_scope": "partial"
@@ -4138,7 +4138,7 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 322,
+    "control_site_count": 323,
     "event_site_count": 190,
     "owner_count": 163
   }
