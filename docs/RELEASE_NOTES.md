@@ -168,6 +168,14 @@ jcode-mobile-release-notes --queue BUILD --execute  # follow review or deliver i
 To pause scheduled checks use `systemctl --user disable --now jcode-mobile-discord.timer`.
 Resume with `systemctl --user enable --now jcode-mobile-discord.timer`.
 
+**Watcher activation (December 19, 2026):** `jcode-cloud` and its workstation
+client installed release tooling `5fbc69e`. The owner retained eight confirmed
+historical receipts. Discovery started with build `1797669361` (Apple ID
+`92c14ed9-6635-4b46-a515-794d65c5b72e`), not the older backlog. Discord
+acknowledged message `1583773998721011733` at 09:12:26 UTC. It appeared once
+in `#release-notes` as **Internal testers only** without a join link. A second
+service run left the receipt unchanged. No Apple distribution changes were made.
+
 **Historical public receipt (November 16, 2026):** preserve the receipt for
 build `1794831158`, Apple ID `138864da-e281-443e-be66-d3f796905787`, Discord
 message `1571909582672887899`. Do not reannounce it.
