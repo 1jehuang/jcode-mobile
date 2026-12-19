@@ -87,7 +87,8 @@ impl<'a> Source<'a> {
                 s.save_label.as_deref().is_some_and(contains)
                     || s.working_dir.as_deref().is_some_and(contains)
             }
-            Self::Tab(_, s) => s.working_dir.as_deref().is_some_and(contains),
+            Self::Tab(_, s) => s.working_dir.as_deref().is_some_and(contains)
+                || s.computer_draft.as_deref().is_some_and(contains),
         }
     }
 
@@ -98,6 +99,9 @@ impl<'a> Source<'a> {
             return Some(&s.live_git()?.branch);
         }
         let (_, state) = tab?;
+        if state.computer_draft.is_some() {
+            return None;
+        }
         let (cwd, branch) = state.git_branch.as_ref()?;
         if state.working_dir.as_ref() != Some(cwd)
             || matches!(self, Self::Cloud(s) if s.working_dir.as_ref().is_some_and(|d| d != cwd))
@@ -120,13 +124,16 @@ impl<'a> Source<'a> {
                 ),
                 s.edit_stats.map(|e| (e.added, e.removed)),
             ),
-            Self::Tab(_, s) => (
-                Location::cloud(
-                    s.cloud_workspace(),
-                    s.repo_root.as_deref().or(s.working_dir.as_deref()),
-                ),
-                None,
-            ),
+            Self::Tab(_, s) => {
+                let location = match s.computer_draft.as_deref() {
+                    Some(machine) => Location { repo: None, machine, runtime: None },
+                    None => Location::cloud(
+                        s.cloud_workspace(),
+                        s.repo_root.as_deref().or(s.working_dir.as_deref()),
+                    ),
+                };
+                (location, None)
+            }
         };
         Details {
             repo: location.repo.unwrap_or_else(|| "No folder".into()),
@@ -611,6 +618,23 @@ mod tests {
     use super::Runtime;
     use crate::app::navigation_coverage::mount;
     use serde_json::json;
+
+    #[gpui::test]
+    fn pending_computer_tab_never_borrows_cloud_metadata(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.computer_draft = Some("Laptop".into());
+            app.session.working_dir = Some("/old".into());
+            app.session.git_branch = Some(("/old".into(), "stale".into()));
+            let rows = app.drawer_rows("laptop", cx);
+            assert_eq!(rows.len(), 1);
+            let details = rows[0].source.details();
+            assert_eq!(details.machine, "Laptop");
+            assert_eq!(details.repo, "No folder");
+            assert_eq!(details.runtime, None);
+            assert_eq!(rows[0].branch, None);
+        });
+    }
 
     #[gpui::test]
     fn drawer_branches_follow_their_checkout_not_the_active_tab(cx: &mut gpui::TestAppContext) {
