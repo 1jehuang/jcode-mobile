@@ -313,7 +313,10 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn prompt_base(&self, tab: u64) -> usize {
-        self.synced.chats.get(&tab).map_or(0, |chat| chat.history.prompt_base())
+        self.synced.chats.get(&tab).map_or_else(
+            || self.tab_session(tab).map_or(0, |state| state.hidden_user_prompts),
+            |chat| chat.history.prompt_base(),
+        )
     }
 
     pub(in crate::app) fn show_prior_prompt(&mut self, tab: u64, seq: u64, cx: &mut Context<Self>) {

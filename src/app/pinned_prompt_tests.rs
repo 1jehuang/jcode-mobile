@@ -118,6 +118,42 @@ fn pinned_prompt_tracks_scroll_and_latest_turn(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cloud_history_offset_numbers_active_and_parked_pins(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let event = serde_json::from_value(serde_json::json!({
+            "ev":"history", "session_id":"cloud-history", "messages":[
+                {"role":"system", "content":"Earlier conversation compacted - 350 historical messages hidden from the UI. Scroll to the top to load older history. Hidden user prompts: 98."},
+                {"role":"user", "content":"First visible prompt"},
+                {"role":"user", "content":"[Scheduled task]\ncheck later"},
+                {"role":"user", "content":"One hundred"},
+                {"role":"assistant", "content":long_answer(5).text}
+            ]
+        })).unwrap();
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.apply(ConnectionOutput::Event(event));
+        cx.notify();
+    });
+    draw_measured(&view, cx);
+    let pin = cx.debug_bounds("pinned-prompt-4-100").unwrap();
+    tap(cx, "pinned-prompt-4-100");
+    draw(cx);
+    assert!(cx.debug_bounds("entry-4").is_some());
+    tap(cx, "jump");
+    draw(cx);
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.swipe.touch_phase(TouchPhase::Started);
+        assert!(app.swipe.feed(100., 0., std::time::Instant::now()));
+        assert_eq!(app.prompt_base(app.active_tab), 0);
+        cx.notify();
+    });
+    draw(cx);
+    let parked = cx.debug_bounds("preview-pinned-prompt-4-100").unwrap();
+    assert_eq!(parked.size, pin.size);
+}
+
+#[gpui::test]
 fn pinned_prompt_ignores_queued_notices_and_auto_continuations(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

@@ -8,6 +8,40 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+/// The daemon includes the absolute prompt offset in its leading history stub.
+/// Read the wire row before role repair, filtering or inserting image rows. A
+/// quoted marker in user/assistant text or a later notice is not metadata.
+fn hidden_user_prompts(messages: &[HistoryMessage]) -> Option<usize> {
+    let first = messages.first()?;
+    if first.role != "system" || first.content.len() > 256 {
+        return None;
+    }
+    let (marker, count) = first.content.rsplit_once(" Hidden user prompts: ")?;
+    let number = |s: &str| s.parse::<u32>().ok().filter(|_| !s.starts_with('+'));
+    let count = number(count.strip_suffix('.')?)?;
+    let (window, compacted) = match marker.strip_prefix("Earlier conversation compacted - ") {
+        Some(window) => (window, true),
+        None => (marker.strip_prefix("Earlier remote history - ")?, false),
+    };
+    let (hidden, description) = window.split_once(' ')?;
+    let hidden = number(hidden)?;
+    // A recent window may itself have omitted an archive marker. Its prompt
+    // count already includes that archive, so it can exceed the omitted rows.
+    if hidden == 0 || (compacted && count > hidden) {
+        return None;
+    }
+    if !compacted || description != "historical messages hidden from the UI. Scroll to the top to load older history." {
+        let counts = description.strip_prefix("older historical messages hidden. Showing ")?
+            .strip_suffix(" messages. Scroll to the top to load more.")?;
+        let counts = if compacted { counts.strip_suffix(" compacted")? } else { counts };
+        let (visible, total) = counts.split_once(" of ")?;
+        if hidden.checked_add(number(visible)?)? != number(total)? {
+            return None;
+        }
+    }
+    Some(count as usize)
+}
+
 /// These indexes only reconcile live/optimistic entries with a snapshot.
 /// A fresh open has no tail, so hashing the entire transcript buys nothing.
 fn history_tail_indexes(messages: &[HistoryMessage], has_tail: bool) -> (HashSet<&str>, HashSet<&str>, HashSet<&str>) {
@@ -387,6 +421,7 @@ impl SyncedPages {
 
 impl SyncedSnapshot {
     pub fn install(self, state: &mut SessionState) -> SyncedPages {
+        state.hidden_user_prompts = 0;
         state.todo_finished_at_ms = self.todo_finished_at_ms;
         state.synced_todo_replay = Some(self.todo_replay);
         state.transcript = self.entries;
@@ -555,6 +590,8 @@ pub struct Notice {
 pub struct SessionState {
     pub phase: ConnectionPhase,
     pub transcript: Vec<TranscriptEntry>,
+    /// Human prompts outside the daemon's rendered history, not an image offset.
+    pub hidden_user_prompts: usize,
     /// Photos attached to user prompts, keyed by transcript entry id.
     pub images: HashMap<u64, Vec<SessionImage>>,
     /// Explicit Cloud destination before the first attach has supplied an ID.
@@ -626,6 +663,7 @@ impl Default for SessionState {
         Self {
             phase: ConnectionPhase::Disconnected,
             transcript: vec![],
+            hidden_user_prompts: 0,
             images: HashMap::new(),
             requested_workspace: crate::Workspace::Discover,
             requested_home: false,
@@ -796,6 +834,7 @@ impl SessionState {
             LocalIntent::ClearedConversation => {
                 self.turn_finished_at_ms = None;
                 self.transcript.clear();
+                self.hidden_user_prompts = 0;
                 self.pending_interrupts.clear();
                 self.interrupt_receipts.clear();
                 self.synced_todo_replay = None;
@@ -960,6 +999,7 @@ impl SessionState {
                 self.account_usage.clear();
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
+                    self.hidden_user_prompts = 0;
                     self.local_turn = LocalTurn::default();
                     self.server_phase = None;
                     self.status_detail = None;
@@ -1240,6 +1280,7 @@ impl SessionState {
 
     fn apply_history(&mut self, session_id: String, messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
         self.synced_todo_replay = None;
+        self.hidden_user_prompts = hidden_user_prompts(&messages).unwrap_or(0);
         let same_session = self.session_id.as_ref().is_none_or(|id| id == &session_id);
         if !same_session {
             self.local_turn = LocalTurn::default();
@@ -2632,6 +2673,49 @@ mod tests {
             "source": {"kind": "user_input"},
             "anchor": {"kind": "user_prompt", "ordinal": ordinal},
         })).unwrap()
+    }
+
+    #[test]
+    fn cloud_prompt_offset_tracks_the_wire_snapshot_not_image_ordinals() {
+        let compact = "Earlier conversation compacted - 80 historical messages hidden from the UI. Scroll to the top to load older history. Hidden user prompts: 12.";
+        let partial = "Earlier conversation compacted - 70 older historical messages hidden. Showing 10 of 80 compacted messages. Scroll to the top to load more. Hidden user prompts: 9.";
+        let recent = "Earlier remote history - 2 older historical messages hidden. Showing 3 of 5 messages. Scroll to the top to load more. Hidden user prompts: 13.";
+        let mut s = SessionState::default();
+        for (marker, hidden) in [(recent, 13), (compact, 12), (partial, 9)] {
+            let messages = vec![hm("system", marker), hm("user", "DM from fox: ready"),
+                hm("jarvis_user", "look"), hm("assistant", "done")];
+            s.apply_history(sid(), messages, vec![rendered(0, &photo(8)), generated(4, Some(0))]);
+            assert_eq!(s.hidden_user_prompts, hidden);
+            assert_eq!(s.transcript[1].text, marker);
+            let prompt = s.transcript.iter().find(|entry| entry.role == Role::User).unwrap();
+            assert_eq!(s.images_for(prompt.id), [photo(8)]);
+        }
+        s.apply_history(sid(), vec![hm("user", "from the start")], vec![]);
+        assert_eq!(s.hidden_user_prompts, 0);
+        s.apply_history(sid(), vec![hm("system", compact)], vec![]);
+        s.apply_intent(LocalIntent::ClearedConversation);
+        assert_eq!(s.hidden_user_prompts, 0);
+        s.apply_history(sid(), vec![hm("system", compact)], vec![]);
+        s.apply_synced_messages(vec![]);
+        assert_eq!(s.hidden_user_prompts, 0);
+    }
+
+    #[test]
+    fn cloud_prompt_offset_rejects_prose_malformed_and_nonleading_markers() {
+        let marker = "Earlier remote history - 8 older historical messages hidden. Showing 2 of 10 messages. Scroll to the top to load more. Hidden user prompts: 7.";
+        for role in ["user", "assistant", "tool", "background_task"] {
+            assert_eq!(hidden_user_prompts(&[hm(role, marker)]), None);
+        }
+        assert_eq!(hidden_user_prompts(&[hm("tool", ""), hm("system", marker)]), None);
+        for invalid in [
+            "Hidden user prompts: 77.".to_owned(),
+            "Earlier conversation compacted - hello. Hidden user prompts: 2.".to_owned(),
+            marker.replace("of 10", "of 11"), marker.replace("7.", "-7."),
+            marker.replace("7.", "18446744073709551615."), marker.replace("7.", "7. extra"),
+            marker.replace(" Hidden user prompts: 7.", ""),
+        ] {
+            assert_eq!(hidden_user_prompts(&[hm("system", &invalid)]), None, "{invalid}");
+        }
     }
 
     #[test]
