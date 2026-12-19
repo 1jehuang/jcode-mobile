@@ -61,11 +61,26 @@ pub enum Release {
 }
 
 impl Swipe {
+    fn reset_travel(&mut self) {
+        self.dx = 0.;
+        self.dy = 0.;
+        self.vertical = false;
+        self.peeking = false;
+        self.active = false;
+        self.last_event = None;
+    }
+
     /// Record a scroll event's phase. Returns true when the event is fling
     /// momentum arriving after the finger lifted.
     pub fn touch_phase(&mut self, phase: gpui::TouchPhase) -> bool {
         match phase {
             gpui::TouchPhase::Started => {
+                // A previous wheel event or a raw lift may have left a
+                // direction lock without a matching scroll end. Repeated
+                // Started events within the same contact keep its travel.
+                if !self.finger {
+                    self.reset_travel();
+                }
                 self.phased = true;
                 self.finger = true;
                 self.spent = false;
@@ -159,12 +174,7 @@ impl Swipe {
         } else {
             self.offset(width, can_prev, can_next, now).0
         };
-        self.dx = 0.0;
-        self.dy = 0.0;
-        self.vertical = false;
-        self.peeking = false;
-        self.active = false;
-        self.last_event = None;
+        self.reset_travel();
         self.settle = (!landing && from != 0.0).then_some((from, now));
         self.switch_settle = (landing && from != 0.0).then_some((from, now));
     }
@@ -172,16 +182,14 @@ impl Swipe {
     /// Feeds a scroll delta. Returns true when the gesture is horizontal and was consumed.
     pub fn feed(&mut self, dx: f32, dy: f32, now: Instant) -> bool {
         self.peeking = false;
-        // A held finger may pause as long as it likes without starting over.
-        if !self.finger
+        // Only an unphased wheel needs an idle timeout. On a touch lift the
+        // finger flag is already clear when we receive the final delta.
+        if !self.phased
             && self
                 .last_event
                 .is_some_and(|last| now.duration_since(last) > IDLE_END)
         {
-            self.dx = 0.0;
-            self.dy = 0.0;
-            self.active = false;
-            self.vertical = false;
+            self.reset_travel();
         }
         self.last_event = Some(now);
         if self.vertical {
@@ -210,12 +218,7 @@ impl Swipe {
     pub fn release(&mut self, width: f32, can_prev: bool, can_next: bool, now: Instant) -> Release {
         let dx = self.dx;
         let was = self.dragging();
-        self.peeking = false;
-        self.active = false;
-        self.dx = 0.0;
-        self.dy = 0.0;
-        self.vertical = false;
-        self.last_event = None;
+        self.reset_travel();
         if !was {
             return Release::Cancel;
         }
@@ -816,6 +819,25 @@ mod tests {
         // The next finger starts clean.
         assert!(!s.touch_phase(gpui::TouchPhase::Started));
         assert!(!s.spent() && s.finger_down());
+    }
+
+    #[test]
+    fn first_touch_after_wheel_scroll_peeks_and_commits_even_after_a_pause() {
+        let now = Instant::now();
+        let lift = now + IDLE_END * 5;
+        for (dx, direction) in [(-COMMIT, 1), (COMMIT, -1)] {
+            let mut s = Swipe::default();
+            assert!(!s.feed(0., 30., now));
+            assert!(!s.touch_phase(gpui::TouchPhase::Started));
+            assert!(!s.feed(dx / 10., 0., now));
+            s.peek_neighbor();
+            assert!(s.dragging() && !s.active);
+            assert!(s.feed(dx * 0.9, 0., now));
+            // Match panel_wheel: the touch ends before the last delta arrives.
+            assert!(!s.touch_phase(gpui::TouchPhase::Ended));
+            assert!(s.feed(0., 0., lift));
+            assert!(matches!(s.release(390., true, true, lift), Release::Switch(d) if d == direction));
+        }
     }
 
     #[test]
