@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797649800, reading and swiping through chat, December 19, 2026 (UTC)
+
+- **Internal only.** Upload `COMPLETE`. At 03:17:29 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `cedd114e-5acb-4a42-81bc-7e098e81816c`. One internal group, zero external groups. No external review or App Store submission.
+- The transcript scrolls behind a frosted prompt and composer. Pinned text wraps beneath its number. Earlier pages load before the top edge. A sideways drag shows the neighboring transcript and its activity clock before lift. Pausing mid-swipe no longer cancels a completed drag.
+- Signed Mobile `aba02b3e96b07bec7105066a5f074f1899e27ba2` on `a231689` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. IPA SHA-256 `027c883e71197f4e76f5422e607355bd0b231d29d4b289a0777113cc06e8acbe`. Verified four signatures, 36 sealed resources, three profiles and `20261219-0309+aba02b3e`.
+- Signed source: 960 tests passed, 0 failed, 20 ignored. Clean main `b8b7e9f`: 72 focused checks passed. Native Linux previews checked both swipe directions, a held lift, light and dark appearances, and 320-point large text with Reduce Motion. No physical iPhone test.
+- A delayed loopback prepend preserved the reading text pixel for pixel. The pin and inline badge agree, but a partial synced history has no global prompt count. Their numbers can increase as earlier user turns become known. No backend change was deployed.
+
 ## Build 1797644232, spatial agent notifications, December 19, 2026 (UTC)
 
 - **Internal only.** Upload `COMPLETE`. At 01:45:11 UTC Apple returned `VALID`, unexpired and `IN_BETA_TESTING` for `850341ac-9316-46f5-b442-481f2f4ad6f8`. One internal group, zero external groups. No external review or App Store submission.
