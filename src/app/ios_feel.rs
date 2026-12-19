@@ -1179,11 +1179,17 @@ impl MobileApp {
         let Some((origin, dx)) = self.feel.g.tab_scrub() else {
             return;
         };
-        let Some(index) = self.tab_order.iter().position(|id| *id == origin) else {
+        // An options hold on an inactive tab must not switch workspaces just
+        // because the finger drifted. Once scrubbing starts, allow a return
+        // to the original tab even if the finger moves back within the slop.
+        if self.feel.g.tab_options_ready() {
+            return;
+        }
+        let tabs: Vec<_> = self.workspace_tabs(origin).collect();
+        let Some(index) = tabs.iter().position(|id| *id == origin) else {
             return;
         };
-        let index = crate::tabs::scrub_index(index, self.tab_order.len(), dx);
-        let id = self.tab_order[index];
+        let id = tabs[crate::tabs::scrub_index(index, tabs.len(), dx)];
         if id != self.active_tab {
             self.focus_tab(id, cx);
         }

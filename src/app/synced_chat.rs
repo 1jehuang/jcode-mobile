@@ -70,6 +70,9 @@ async fn fetch_local_poll(
 
 pub(super) struct LocalChat {
     session: SyncedSession,
+    // Transcript polls can carry a newer account report than the catalog.
+    // A swipe-only history read never renews the displayed route or limits.
+    context_poll_ms: Option<u64>,
     // A transcript can predate the last live inventory. It must not move a
     // window back to an old workspace or erase a newer position.
     tile: Option<Tile>,
@@ -90,6 +93,7 @@ impl LocalChat {
         Self {
             tile: Tile::from_session(&session),
             session,
+            context_poll_ms: None,
             submitting: false,
             pending: None,
             uncertain: false,
@@ -106,6 +110,10 @@ impl MobileApp {
     pub(in crate::app) fn computer_session(&self, tab: u64) -> Option<&SyncedSession> {
         let chat = self.synced.chats.get(&tab)?;
         Some(&chat.session)
+    }
+
+    pub(in crate::app) fn computer_context_poll_ms(&self, tab: u64) -> Option<u64> {
+        self.synced.chats.get(&tab)?.context_poll_ms
     }
 
     pub(in crate::app) fn laptop_tile(&self, tab: u64) -> Option<&Tile> {
@@ -129,6 +137,7 @@ impl MobileApp {
             // Preview metadata can change while a parked tab has no poll.
             // Neither the list nor the preview owns that tab's delivery state.
             chat.session.context.clone_from(&row.context);
+            chat.context_poll_ms = None;
             chat.session.host.clone_from(&row.host);
             chat.session.model.clone_from(&row.model);
             chat.session.cwd.clone_from(&row.cwd);

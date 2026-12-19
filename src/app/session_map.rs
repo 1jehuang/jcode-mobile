@@ -19,6 +19,13 @@ use std::time::Instant;
 const MAP_START: f32 = 0.08;
 /// Strips, as on desktop.
 pub(super) const STRIPS: usize = 4;
+/// The same rows the map presents, flattened top to bottom. A phone strip is
+/// never part of a computer workspace, even if their numbers match.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TabWorkspace<'a> {
+    Computer((&'a str, u16, u16)),
+    Phone(usize),
+}
 /// Mini panel size relative to the screen.
 const SCALE: f32 = 0.2;
 const GAP: f32 = 8.;
@@ -531,6 +538,13 @@ impl MobileApp {
             self.entered_session_map(cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn tab_workspace(&self, id: u64) -> TabWorkspace<'_> {
+        match self.laptop_tile(id) {
+            Some(tile) => TabWorkspace::Computer(tile.workspace()),
+            None => TabWorkspace::Phone(self.map.row(id)),
+        }
     }
 
     fn map_layout(&self, screen: (f32, f32)) -> Layout {

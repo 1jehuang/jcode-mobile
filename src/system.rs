@@ -6,7 +6,7 @@
 //! Settings are read from UIKit on iOS and refreshed whenever the app becomes
 //! active. On Linux the preview simulates them with env vars:
 //! `JCODE_MOBILE_TEXT_SCALE=1.3`, `JCODE_MOBILE_REDUCE_MOTION=1`,
-//! `JCODE_MOBILE_APPEARANCE=light|dark`.
+//! `JCODE_MOBILE_REDUCE_TRANSPARENCY=1`, `JCODE_MOBILE_APPEARANCE=light|dark`.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
@@ -23,6 +23,7 @@ use crate::theme::Theme;
 static TEXT_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 #[cfg(not(test))]
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+static REDUCE_TRANSPARENCY: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static LIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -90,6 +91,10 @@ pub fn reduce_motion() -> bool {
     REDUCE_MOTION.load(Ordering::Relaxed)
 }
 
+pub fn reduce_transparency() -> bool {
+    REDUCE_TRANSPARENCY.load(Ordering::Relaxed)
+}
+
 pub fn is_light() -> bool {
     #[cfg(test)]
     {
@@ -127,15 +132,18 @@ pub fn scale_for_category(category: &str) -> f32 {
 /// anything changed. Call at startup and whenever the app becomes active.
 pub fn refresh(cx: &mut App) -> bool {
     #[cfg(not(test))]
-    let (scale, reduce, light) = imp::read();
+    let (scale, reduce, light, opaque) = imp::read();
     #[cfg(test)]
     let (scale, reduce, light) =
         TEST_OVERRIDE.with(|value| value.get().unwrap_or((1., false, false)));
     let changed = scale != text_scale() || reduce != reduce_motion() || light != is_light();
     #[cfg(not(test))]
+    let changed = changed || opaque != reduce_transparency();
+    #[cfg(not(test))]
     {
         TEXT_SCALE.store(scale.to_bits(), Ordering::Relaxed);
         REDUCE_MOTION.store(reduce, Ordering::Relaxed);
+        REDUCE_TRANSPARENCY.store(opaque, Ordering::Relaxed);
         LIGHT.store(light, Ordering::Relaxed);
     }
     #[cfg(test)]
@@ -242,8 +250,9 @@ pub fn clear_index() {
 
 #[cfg(target_os = "android")]
 mod imp {
-    pub fn read() -> (f32, bool, bool) {
-        crate::android_services::settings()
+    pub fn read() -> (f32, bool, bool, bool) {
+        let (scale, reduce, light) = crate::android_services::settings();
+        (scale, reduce, light, false)
     }
     pub fn install() {}
     pub fn index(sessions: &[(String, String, Option<String>)]) -> bool {
@@ -261,7 +270,7 @@ mod imp {
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod imp {
-    pub fn read() -> (f32, bool, bool) {
+    pub fn read() -> (f32, bool, bool, bool) {
         let scale = std::env::var("JCODE_MOBILE_TEXT_SCALE")
             .ok()
             .and_then(|s| s.parse::<f32>().ok())
@@ -269,7 +278,8 @@ mod imp {
             .unwrap_or(1.0);
         let reduce = std::env::var("JCODE_MOBILE_REDUCE_MOTION").is_ok_and(|v| v != "0");
         let light = std::env::var("JCODE_MOBILE_APPEARANCE").is_ok_and(|v| v == "light");
-        (scale, reduce, light)
+        let opaque = std::env::var("JCODE_MOBILE_REDUCE_TRANSPARENCY").is_ok_and(|v| v != "0");
+        (scale, reduce, light, opaque)
     }
     pub fn install() {}
     pub fn index(sessions: &[(String, String, Option<String>)]) -> bool {
@@ -301,9 +311,10 @@ mod imp {
     #[link(name = "UIKit", kind = "framework")]
     unsafe extern "C" {
         fn UIAccessibilityIsReduceMotionEnabled() -> bool;
+        fn UIAccessibilityIsReduceTransparencyEnabled() -> bool;
     }
 
-    pub fn read() -> (f32, bool, bool) {
+    pub fn read() -> (f32, bool, bool, bool) {
         unsafe {
             let app: *mut AnyObject = msg_send![objc2::class!(UIApplication), sharedApplication];
             let scale = if app.is_null() {
@@ -325,7 +336,7 @@ mod imp {
             } else {
                 msg_send![traits, userInterfaceStyle]
             };
-            (scale, reduce, style == 1)
+            (scale, reduce, style == 1, UIAccessibilityIsReduceTransparencyEnabled())
         }
     }
 
@@ -339,6 +350,7 @@ mod imp {
                 "UIApplicationDidBecomeActiveNotification",
                 "UIContentSizeCategoryDidChangeNotification",
                 "UIAccessibilityReduceMotionStatusDidChangeNotification",
+                "UIAccessibilityReduceTransparencyStatusDidChangeNotification",
             ] {
                 let token = NSNotificationCenter::defaultCenter()
                     .addObserverForName_object_queue_usingBlock(

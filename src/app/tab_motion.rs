@@ -1,55 +1,56 @@
-//! Drive the header from the same gesture as the session panel. The native
-//! horizontal scroll view continues to own direct pans and their momentum.
+//! Drive the fitted session strip from the exact panel being exposed. Only the
+//! active chat advances the animation. A parked map panel is a settled snapshot.
 
 use super::MobileApp;
-use crate::tabs::{Frame, Strip};
-use gpui::{Context, Window, point, px};
+use crate::tabs::{self, Slot};
+use gpui::{Context, Window};
 
 impl MobileApp {
-    pub(super) fn tab_strip_frame(
+    pub(super) fn tab_strip_slots(
         &mut self,
-        slots: Strip,
-        selected: usize,
+        tab: u64,
+        viewport: f32,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Frame {
-        let preview = self
-            .swipe
-            .preview(selected > 0, selected + 1 < self.tab_order.len())
-            .map(|(direction, progress)| {
-                (selected.saturating_add_signed(direction as isize), progress)
-            })
-            // Crossing zero during a reversal is not a release. Keep the
-            // original scroll anchor until the finger actually lifts.
-            .or_else(|| self.swipe.active.then_some((selected, 0.)));
-        let native = -f32::from(self.tab_strip_scroll.offset().x);
-        let frame = slots.frame(
-            &mut self.tab_strip_anchor,
-            selected,
-            preview,
-            native,
-            cx.background_executor().now(),
-            crate::system::reduce_motion(),
-        );
-        if frame.offset != native {
-            self.tab_strip_scroll
-                .set_offset(point(px(-frame.offset), px(0.)));
-        }
-        if frame.moving {
+    ) -> Vec<Slot> {
+        let live = tab == self.active_tab;
+        let reduce = crate::system::reduce_motion();
+        let drag = if live && !reduce && self.swipe.dragging() {
+            // Crossing zero during a reversal isn't a release.
+            Some(self.swipe_target().unwrap_or((tab, 0.)))
+        } else {
+            None
+        };
+        let rows = self
+            .tab_order
+            .iter()
+            .map(|&id| (id, self.tab_workspace(id)))
+            .collect();
+        let mut slots = tabs::layout(viewport, rows, drag.map_or(tab, |(id, _)| id));
+        if live
+            && self.tab_motion.animate(
+                &mut slots,
+                viewport,
+                tab,
+                drag.map(|(_, progress)| progress),
+                cx.background_executor().now(),
+                reduce,
+            )
+        {
             window.request_animation_frame();
         }
-        frame
+        slots
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::navigation_coverage::{draw, mount, tap};
-    use gpui::TouchPhase::{Ended, Moved, Started};
+    use crate::app::navigation_coverage::{draw, mount, tap, touch_at};
+    use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
     use gpui::{
         Bounds, Entity, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase,
-        VisualTestContext,
+        VisualTestContext, point, px,
     };
     use std::time::Duration;
 
@@ -87,131 +88,87 @@ mod tests {
 
     fn advance(cx: &mut VisualTestContext, elapsed: Duration) {
         cx.executor().advance_clock(elapsed);
-        cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
-        });
+        cx.update(|window, cx| window.simulate_next_frame(cx));
         draw(cx);
     }
 
-    /// Measure rendered bounds, not the desired scroll handle. No slot should
-    /// resize, move vertically, or move relative to the one next to it.
-    fn displacement(cx: &mut VisualTestContext, initial: [Bounds<Pixels>; 2]) -> f32 {
-        let current = pair(cx);
-        let dx = current[0].left() - initial[0].left();
-        for (before, after) in initial.into_iter().zip(current) {
-            assert_eq!(before.size, after.size);
-            assert_eq!(before.top(), after.top());
-            assert_eq!(after.left() - before.left(), dx);
-            assert_eq!(after.size.height, px(44.));
-        }
-        f32::from(dx)
-    }
-
     #[gpui::test]
-    fn panel_drag_moves_the_strip_continuously_through_commit_and_fling(cx: &mut TestAppContext) {
+    fn drag_exchanges_only_the_neighbor_width_and_lands_without_a_jump(cx: &mut TestAppContext) {
         let (view, cx) = crowded(cx);
         let panel = point(px(195.), px(260.));
-        let initial = pair(cx);
-        let slot = f32::from(initial[1].left() - initial[0].left());
-        let mut samples = Vec::new();
+        let [a, b] = pair(cx);
+        assert!(a.size.width > b.size.width);
+        let edges = ["tab-0", "tab-10"].map(|id| cx.debug_bounds(id).unwrap());
         wheel(cx, panel, Started, 0.);
         for i in 0..=4 {
             wheel(cx, panel, Moved, -24.);
-            let dx = displacement(cx, initial);
-            samples.push(dx);
-            assert!((dx + slot * i as f32 / 4.).abs() <= 0.5, "{samples:?}");
+            let [left, right] = pair(cx);
+            assert_eq!(left.left(), a.left());
+            assert_eq!(right.right(), b.right());
+            assert_eq!(left.right(), right.left());
+            let target = a.size.width + (b.size.width - a.size.width) * (i as f32 / 4.);
+            assert!((left.size.width - target).abs() <= px(1.));
+            assert_eq!(
+                edges,
+                ["tab-0", "tab-10"].map(|id| cx.debug_bounds(id).unwrap())
+            );
         }
+        let landed = pair(cx);
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
         for (phase, dx) in [(Ended, 0.), (Moved, -48.), (Moved, -12.), (Ended, 0.)] {
             wheel(cx, panel, phase, dx);
-            let x = displacement(cx, initial);
-            samples.push(x);
-            assert_eq!(
-                x, -slot,
-                "focus commit or coast shifted the strip: {samples:?}"
-            );
+            assert_eq!(pair(cx), landed, "lift or momentum moved the fitted strip");
             view.read_with(cx, |app, _| assert_eq!(app.active_tab, 6));
         }
-        eprintln!("GPUI tab dx, swipe / commit / momentum: {samples:?}");
     }
 
     #[gpui::test]
     fn raw_touch_reversal_returns_to_the_same_pixel_on_panel_and_header(cx: &mut TestAppContext) {
-        use gpui::{PlatformInput, TouchEvent, TouchId};
-
         let (view, cx) = crowded(cx);
         let initial = pair(cx);
-        let half_slot = f32::from(initial[1].left() - initial[0].left()) / 2.;
         let header = cx.debug_bounds("session-tab-viewport").unwrap().center();
-        for (id, start, travel) in [(1, point(px(195.), px(260.)), half_slot), (2, header, 72.)] {
-            let mut samples = Vec::new();
-            for (phase, direction) in [
-                (Started, 0.),
-                (Moved, -1.),
-                (Moved, 0.),
-                (Moved, 1.),
-                (Moved, 0.),
-                (TouchPhase::Cancelled, 0.),
-            ] {
-                cx.update(|window, cx| {
-                    window.dispatch_event(
-                        PlatformInput::Touch(TouchEvent {
-                            id: TouchId(id),
-                            phase,
-                            position: start + point(px(direction * 72.), px(0.)),
-                            predicted_position: None,
-                            force: Some(0.5),
-                        }),
-                        cx,
-                    );
-                    window.draw(cx).clear(cx);
-                });
-                let dx = displacement(cx, initial);
-                samples.push(dx);
-                assert_eq!(dx, direction * travel, "contact {id}: {samples:?}");
+        for (id, start) in [(1, point(px(195.), px(260.))), (2, header)] {
+            touch_at(cx, id, Started, start);
+            touch_at(cx, id, Moved, start - point(px(72.), px(0.)));
+            let mid = pair(cx);
+            if id == 1 {
+                assert!((mid[0].size.width - mid[1].size.width).abs() <= px(1.));
+            } else {
+                assert_eq!(mid, initial, "header cannot scroll away");
             }
-            eprintln!("GPUI raw touch {id} tab dx: {samples:?}");
+            touch_at(cx, id, Moved, start);
+            touch_at(cx, id, Cancelled, start);
+            assert_eq!(pair(cx), initial);
         }
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
     }
 
     #[gpui::test]
-    fn manual_pan_and_momentum_interrupt_a_tap_reveal_without_recentring(cx: &mut TestAppContext) {
+    fn tap_retargets_from_last_paint_and_header_cannot_fling_out_of_view(cx: &mut TestAppContext) {
         let (view, cx) = crowded(cx);
         let at = cx.debug_bounds("session-tab-viewport").unwrap().center();
         let initial = pair(cx);
         tap(cx, "tab-6");
         draw(cx);
-        assert_eq!(displacement(cx, initial), 0.);
+        assert_eq!(pair(cx), initial);
         advance(cx, Duration::from_millis(40));
-        let mut expected = displacement(cx, initial);
-        let slot = f32::from(initial[1].left() - initial[0].left());
+        let mid = pair(cx);
         assert!(
-            expected < 0. && expected > -slot,
-            "tap did not glide: {expected}"
+            mid[1].size.width > initial[1].size.width && mid[1].size.width < initial[0].size.width
         );
-        let mut samples = vec![expected];
+        tap(cx, "tab-5");
+        assert_eq!(pair(cx), mid);
+        advance(cx, crate::swipe::SETTLE);
         for (phase, dx) in [
             (Started, 11.),
-            (Moved, 18.),
+            (Moved, 180.),
             (Ended, 2.),
             (Moved, 12.),
-            (Moved, 5.),
             (Ended, 1.),
         ] {
             wheel(cx, at, phase, dx);
-            expected += dx;
-            samples.push(displacement(cx, initial));
-            assert!(
-                (samples.last().unwrap() - expected).abs() <= 0.5,
-                "{samples:?}"
-            );
-            advance(cx, Duration::from_millis(16));
-            assert_eq!(displacement(cx, initial), *samples.last().unwrap());
+            assert_eq!(pair(cx), initial);
         }
-        advance(cx, crate::swipe::SETTLE);
-        assert_eq!(displacement(cx, initial), *samples.last().unwrap());
-        view.read_with(cx, |app, _| assert_eq!(app.active_tab, 6));
-        eprintln!("GPUI tab dx, tap / interrupt / momentum: {samples:?}");
+        view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
     }
 }

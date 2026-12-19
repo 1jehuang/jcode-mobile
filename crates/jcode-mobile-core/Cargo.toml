@@ -15,6 +15,8 @@ dirs = "6"
 ureq = { version = "3", features = ["json"] }
 # Harness API client, Jcode Cloud control plane and pure-Rust SSH (iOS-safe).
 jcode-sdk = { git = "https://github.com/1jehuang/jcode", rev = "462019b6e2e8c2ad16e9753dd68fc21823768931", features = ["ssh-native"] }
+# Use exactly the daemon/TUI's provider-specific prompt cache accounting.
+jcode-compaction-core = { git = "https://github.com/1jehuang/jcode", rev = "462019b6e2e8c2ad16e9753dd68fc21823768931" }
 # Match the SDK's pure-Rust SSH stack, with RSA disabled.
 russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }
 rand = "0.10"

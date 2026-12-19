@@ -5,7 +5,7 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:macro:format:literal:prompt-badge-{n}": 1
+        "debug_selector:dynamic:block": 1
       },
       "owner": "src/app/pinned_prompt.rs::card",
       "coverage_scope": "partial",
@@ -16,9 +16,10 @@
             "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail",
             "src/app/synced_history_tests.rs::synced_prompt_count_correction_withdrawal_and_parked_parity",
             "src/app/pinned_prompt_tests.rs::peek_and_photo_only_prompts_remain_tappable_without_an_ordinal",
-            "src/app/transcript_layout.rs::tests::prompt_badge_presence_and_width_invalidate_only_prompt_heights"
+            "src/app/transcript_layout.rs::tests::numbers_do_not_reflow_prompts_but_delivery_changes_height",
+            "src/app/composer_coverage.rs::gutter_numbers_preserve_full_prompt_width_and_queue_positions"
           ],
-          "note": "A tap restores the inline card from a spacer. Inline badge selectors track 99, 100 and unknown, including a photo-only turn. Measured heights distinguish absent badges from single-digit ones. Not a check of photo pixels."
+          "note": "A tap restores the inline card from a spacer. Colored gutter selectors track 99, 100 and unknown, including a photo-only turn. Changing digits preserves text width, while queue delivery remeasures the status line. Not a check of photo pixels."
         }
       ]
     },
@@ -74,9 +75,11 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/app/pinned_prompt_tests.rs::pinned_prompt_ignores_queued_notices_and_auto_continuations",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_hands_off_without_covering_the_incoming_turn",
+            "src/app/pinned_prompt_tests.rs::pinned_prompt_keeps_one_line_until_the_viewport_is_too_short",
             "src/app/panel_preview.rs::tests::pinned_prompt_stays_with_its_parked_chat"
           ],
-          "note": "Checks SDK-classified system notices, queued turns and an independent pin and scroll position on a parked tab."
+          "note": "The previous prompt stays above a visible later turn until the handoff, including the one-line large-type fallback. Queues and system notices do not replace it. A parked tab keeps its own pin and scroll position."
         },
         {
           "kind": "hit_tested",
@@ -1306,16 +1309,18 @@
         {
           "kind": "hit_tested",
           "tests": [
-            "src/app/navigation_coverage.rs::crowded_header_shows_and_switches_neighbor_tabs",
-            "src/app/niri_layout_tests.rs::crowded_header_keeps_workspace_captions_and_neighbors_visible"
+            "src/app/navigation_coverage.rs::crowded_header_fits_and_switches_all_tabs",
+            "src/app/niri_layout_tests.rs::crowded_header_keeps_all_workspaces_visible"
           ],
-          "note": "Crowded headers keep the selected tab and a full neighbor hittable on small phones with or without desktop layout."
+          "note": "Every tab fits on a single line with full-height touch bounds. The selected title gets priority and the gaps follow the map workspace order. Small marks are not a substitute for the larger drawer and map targets."
         },
         {
           "kind": "hit_tested",
           "note": "A positioned tab shows one title line without a workspace badge and retains its location in the accessibility label.",
           "tests": [
-            "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits"
+            "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
+            "src/app/niri_layout_tests.rs::paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs",
+            "src/app/niri_layout_tests.rs::holding_another_workspace_for_options_does_not_focus_it"
           ]
         },
         {
@@ -1337,8 +1342,8 @@
           "kind": "hit_tested",
           "note": "Measure actual GPUI tab bounds under synthetic panel swipe, tap, momentum, interruption and reversal. Titles keep a single row; physical display frame pacing is not measured.",
           "tests": [
-            "src/app/tab_motion.rs::tests::manual_pan_and_momentum_interrupt_a_tap_reveal_without_recentring",
-            "src/app/tab_motion.rs::tests::panel_drag_moves_the_strip_continuously_through_commit_and_fling",
+            "src/app/tab_motion.rs::tests::tap_retargets_from_last_paint_and_header_cannot_fling_out_of_view",
+            "src/app/tab_motion.rs::tests::drag_exchanges_only_the_neighbor_width_and_lands_without_a_jump",
             "src/app/tab_motion.rs::tests::raw_touch_reversal_returns_to_the_same_pixel_on_panel_and_header"
           ]
         }
@@ -1755,7 +1760,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "The single status line preserves drafts and distinct Git and picker tap targets. Computer facts never open Cloud selectors. The Cloud destination remains visible when typing.",
+          "note": "The routing line preserves drafts and distinct Git and picker tap targets. Computer facts never open Cloud selectors. The Cloud destination remains visible when typing.",
           "tests": [
             "src/app/synced_chat_tests.rs::local_composer_hides_cloud_controls_and_stop_button",
             "src/app/composer_context.rs::tests::computer_line_preserves_distinct_controls_and_preview_ownership",
@@ -1771,6 +1776,33 @@
             "src/app/synced_history_tests.rs::synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands",
             "src/app/composer_context.rs::tests::compaction_preserves_the_mask_and_never_abbreviates_the_destination",
             "src/app/composer_context.rs::tests::computer_route_and_executor_are_independent_and_never_use_the_phone_account"
+          ]
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:chat-usage": 1,
+        "debug_selector:literal:usage-context": 1,
+        "debug_selector:literal:usage-limits": 1,
+        "id:literal:chat-usage": 1
+      },
+      "owner": "src/app/composer_usage.rs::impl:MobileApp::render_composer_usage",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "note": "Injected usage frames and heartbeats check context, quota ownership, reset deadlines and swipe previews. GPUI checks the read-only row, scaled widths, safe area and a long draft above the simulated keyboard. No native IME, screen reader or live provider is exercised.",
+          "tests": [
+            "src/app/composer_usage_tests.rs::whole_usage_facts_compact_before_omitting_limits",
+            "src/app/composer_usage_tests.rs::usage_is_one_read_only_line_above_the_safe_area",
+            "src/app/composer_usage_tests.rs::usage_yields_to_the_keyboard_and_keeps_the_long_draft",
+            "src/app/composer_usage_tests.rs::limits_follow_only_a_fresh_unambiguous_workspace_route",
+            "src/app/composer_usage_tests.rs::direct_computer_report_expires_and_never_follows_an_archived_route",
+            "src/app/composer_usage_tests.rs::live_limits_use_the_same_host_and_never_borrow_cloud_context_in_a_swipe"
           ]
         }
       ]
@@ -2357,7 +2389,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Representative raw mouse/touch capture, held tab, cancellation, rename and scene transition routes exercise wrapper routing. Static on_mouse_event counts are not every possible gesture interleaving.",
+          "note": "Raw input covers tab scrubbing, small movements during a hold on another workspace, cancellation, rename and scene transitions. Static on_mouse_event counts are not every possible gesture interleaving.",
           "tests": [
             "src/app/interaction_fuzz.rs::raw_edge_capture_is_cancelled_when_screen_changes",
             "src/app/interaction_fuzz.rs::raw_held_tab_scrubs_sessions_without_menu_or_release_click",
@@ -3750,6 +3782,29 @@
       ]
     },
     {
+      "owner": "src/session_scene/glass.rs::impl:Glass::stack",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": ["src/app/panel_preview.rs::tests::board_underpaint_keeps_native_scroll_and_preview_geometry"],
+          "note": "GPUI painted quads put the original inline prompt behind the live and parked board, outside the native scroll viewport. Device compositing and GPU timing remain manual checks."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/todo_completion.rs::tests::sideways_drag_over_tall_board_moves_only_the_panel",
+            "src/app/todo_completion.rs::tests::pinned_todo_keeps_intent_and_progress_when_tapped"
+          ],
+          "note": "Taps toggle the measured board and horizontal drags still page without moving its inner scroll."
+        }
+      ]
+    },
+    {
       "owner": "src/session_scene/glass.rs::impl:Glass::jump_face",
       "renderer": true,
       "handler": false,
@@ -3821,9 +3876,11 @@
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/session_scene/glass.rs::glass_blurs_only_covered_transcript_slices"
+            "src/session_scene/glass.rs::glass_blurs_only_covered_transcript_slices",
+            "src/session_scene/glass.rs::edge_fades_track_scroll_even_without_pins_and_yield_to_incoming_prompts",
+            "src/app/panel_preview.rs::tests::unpinned_transcript_fades_only_at_scrolled_edges"
           ],
-          "note": "A synthetic GPUI scene checks that only the parts of monochrome glyphs under the pin and composer are blurred. The reading area, pin text and adjacent panel stay sharp. Native compositing, image quality and GPU timing need device checks."
+          "note": "A synthetic GPUI scene checks normalized blur ramps and sharp foreground labels. Headless painted quads verify unpinned edge fades retreat at each document endpoint. Native compositing, image quality and GPU timing need device checks."
         },
         {
           "kind": "hit_tested",
@@ -4265,8 +4322,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 332,
+    "control_site_count": 336,
     "event_site_count": 193,
-    "owner_count": 168
+    "owner_count": 170
   }
 }

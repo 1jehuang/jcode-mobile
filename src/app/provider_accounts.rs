@@ -2,8 +2,9 @@
 //! Jcode login. Never wake a second workspace just to populate this card.
 use super::*;
 use jcode_mobile_core::account_usage::{
-    AccountStatus, AccountUsageRow, masked_email, reported_name,
+    AccountStatus, AccountUsageRow, UsageWindow, masked_email, reported_name,
 };
+use jcode_mobile_core::mobile_sync::SyncedSession;
 
 const LIVE_FOR_MS: u64 = 45_000;
 const RUNTIME_FRESH: Duration = Duration::from_secs(300);
@@ -62,29 +63,42 @@ fn coverage(accounts: &[AccountUsageRow], now: u64) -> (usize, usize) {
 
 /// Select a route only when its identity is unambiguous. An internal OAuth
 /// label is stronger than a masked email, which can collide even on one host.
-fn current_route(session: &SessionState, accounts: &mut Vec<AccountUsageRow>) -> Option<usize> {
+fn matching_routes<'a>(
+    session: &'a SessionState,
+    accounts: &'a [AccountUsageRow],
+) -> impl Iterator<Item = usize> + 'a {
     let provider = provider_name(session.provider_name.as_deref().unwrap_or_default());
-    let method = session.auth_method.as_deref();
+    let label = session.account_label.as_deref().filter(|s| !s.is_empty());
     let email = session
         .account_masked_email
         .as_deref()
         .and_then(masked_email);
-    if method != Some("api_key") {
-        let label = session.account_label.as_deref().filter(|s| !s.is_empty());
-        let mut matches = accounts.iter().enumerate().filter(|(_, row)| {
-            row.provider == provider
-                && match label {
-                    Some(label) => row.label == label,
-                    None => email == Some(row.name.as_str()),
-                }
-        });
-        if let Some((index, _)) = matches.next() {
+    accounts.iter().enumerate().filter_map(move |(index, row)| {
+        (session.auth_method.as_deref() != Some("api_key")
+            && row.provider == provider
+            && match label {
+                Some(label) => row.label == label,
+                None => email == Some(row.name.as_str()),
+            })
+        .then_some(index)
+    })
+}
+
+fn current_route(session: &SessionState, accounts: &mut Vec<AccountUsageRow>) -> Option<usize> {
+    {
+        let mut matches = matching_routes(session, accounts);
+        if let Some(index) = matches.next() {
             return matches.next().is_none().then_some(index);
         }
     }
     // A credential-blind Cloud workspace may only report the active route.
     // Never list all model-picker choices or use the phone's login as a hint.
-    let name = reported_name(method?, email)?;
+    let provider = provider_name(session.provider_name.as_deref().unwrap_or_default());
+    let email = session
+        .account_masked_email
+        .as_deref()
+        .and_then(masked_email);
+    let name = reported_name(session.auth_method.as_deref()?, email)?;
     if (name == "OAuth" && !accounts.is_empty()) || (provider == "Provider" && email.is_none()) {
         return None;
     }
@@ -98,6 +112,13 @@ struct Computer<'a> {
     inventory: &'a [AccountUsageRow],
     routes: Vec<&'a str>,
     active_email: Option<&'a str>,
+}
+
+/// Only attributable, unexpired windows cross into the composer. No account
+/// identifier (including the internal routing label) is needed for display.
+pub(super) struct Limits<'a> {
+    pub windows: Vec<&'a UsageWindow>,
+    pub expires_at_ms: u64,
 }
 
 // Leave room for the live-session shortcuts on small phones. Prefer a real
@@ -173,6 +194,147 @@ impl MobileApp {
         }
     }
 
+    fn workspace_report<'a>(
+        &'a self,
+        current: Option<&'a SessionState>,
+        workspace: Workspace,
+    ) -> Option<&'a SessionState> {
+        self.connected_cloud_tabs()
+            .map(|(s, _)| s)
+            .chain(current)
+            .filter(|s| {
+                s.cloud_workspace() == workspace
+                    && s.account_usage_received
+                        .is_some_and(|at| at.elapsed() < RUNTIME_FRESH)
+            })
+            .max_by_key(|s| s.account_usage_received)
+    }
+
+    fn live_reports(&self, now: u64) -> impl Iterator<Item = (&SyncedSession, u64)> {
+        self.synced.sessions.iter().filter_map(move |row| {
+            let until = self
+                .synced
+                .last_live(&row.session_id)?
+                .saturating_add(LIVE_FOR_MS);
+            (row.can_message() && until > now).then_some((row, until))
+        })
+    }
+
+    fn computer_account<'a>(
+        &'a self,
+        tab: u64,
+        local: &'a SyncedSession,
+        now: u64,
+    ) -> Option<(&'a AccountUsageRow, u64)> {
+        let context = local.context.as_ref()?;
+        let email = masked_email(context.account_masked_email.as_deref()?)?;
+        if !local.can_message() || context.auth_method.as_deref() != Some("oauth") {
+            return None;
+        }
+        // A regular transcript poll may carry this chat's own report. Don't
+        // renew an older catalog inventory just because we saw its host again.
+        let id = &local.session_id;
+        let polled = self.computer_context_poll_ms(tab);
+        let (route, until) = if polled > self.synced.last_live(id) {
+            (local, polled?.saturating_add(LIVE_FOR_MS))
+        } else {
+            self.live_reports(now).find(|(s, _)| &s.session_id == id)?
+        };
+        let reported = route.context.as_ref()?;
+        if until <= now
+            || local.host != route.host
+            || context.auth_method != reported.auth_method
+            || context.account_masked_email != reported.account_masked_email
+        {
+            return None;
+        }
+        let host = local.host.as_deref().filter(|h| !h.trim().is_empty());
+        let others = self
+            .live_reports(now)
+            .filter(|(s, _)| &s.session_id != id && host.is_some() && host == s.host.as_deref());
+        let mut best = (0, 0);
+        let mut result = None;
+        let mut provider = None;
+        for (row, deadline) in std::iter::once((route, until)).chain(others) {
+            let Some(inventory) = row.context.as_ref().map(|c| &c.account_usage) else {
+                continue;
+            };
+            let mut matches = inventory.iter().filter(|a| a.name == email);
+            let account = matches.next();
+            // Repeated inventories are fine. Colliding masks within a report
+            // or across provider families cannot identify the serving login.
+            if let Some(a) = account {
+                if matches.next().is_some() || provider.is_some_and(|p| p != a.provider) {
+                    return None;
+                }
+                provider = Some(a.provider);
+            }
+            let score = coverage(inventory, now);
+            if score > best {
+                best = score;
+                result = account.map(|a| (a, until.min(deadline)));
+            }
+        }
+        result
+    }
+
+    pub(super) fn composer_limits<'a>(
+        &'a self,
+        session: &'a SessionState,
+        tab: u64,
+        now: u64,
+    ) -> Option<Limits<'a>> {
+        self.account.as_ref()?;
+        let id = session.session_id.as_deref().filter(|id| !id.is_empty())?;
+        let (account, mut expires_at_ms) = if let Some(local) = self.computer_session(tab) {
+            if local.session_id != id
+                || !matches!(
+                    session.phase,
+                    ConnectionPhase::Connected | ConnectionPhase::Provisioning { .. }
+                )
+            {
+                return None;
+            }
+            self.computer_account(tab, local, now)?
+        } else {
+            if session.phase != ConnectionPhase::Connected || self.session_is_local_chat(session) {
+                return None;
+            }
+            let report = self.workspace_report(Some(session), session.cloud_workspace())?;
+            let mut matches = matching_routes(session, &report.account_usage);
+            let row = &report.account_usage[matches.next()?];
+            let email = session
+                .account_masked_email
+                .as_deref()
+                .and_then(masked_email);
+            if matches.next().is_some()
+                || email
+                    .zip(masked_email(&row.name))
+                    .is_some_and(|(a, b)| a != b)
+            {
+                return None;
+            }
+            let age = report.account_usage_received?.elapsed();
+            let ttl = RUNTIME_FRESH.checked_sub(age)?;
+            (row, now.saturating_add(ttl.as_millis() as u64))
+        };
+        if account.error.is_some() || expires_at_ms <= now {
+            return None;
+        }
+        let windows: Vec<_> = account
+            .windows
+            .iter()
+            .filter(|w| w.resets_at_ms.is_none_or(|at| at > now))
+            .collect();
+        if let Some(reset) = windows.iter().filter_map(|w| w.resets_at_ms).min() {
+            expires_at_ms = expires_at_ms.min(reset);
+        }
+        (!windows.is_empty()).then_some(Limits {
+            windows,
+            expires_at_ms,
+        })
+    }
+
     fn provider_groups(&self, session: &SessionState, now: u64) -> Vec<Group> {
         let mut groups = Vec::new();
         if self.account.is_none() {
@@ -189,16 +351,7 @@ impl MobileApp {
             (Workspace::Execution, "Cloud sandbox"),
             (Workspace::Discover, "Cloud workspace"),
         ] {
-            let snapshot = self
-                .connected_cloud_tabs()
-                .map(|(s, _)| s)
-                .chain(current)
-                .filter(|s| {
-                    s.cloud_workspace() == workspace
-                        && s.account_usage_received
-                            .is_some_and(|at| at.elapsed() < RUNTIME_FRESH)
-                })
-                .max_by_key(|s| s.account_usage_received);
+            let snapshot = self.workspace_report(current, workspace);
             let mut accounts = snapshot
                 .map(|s| s.account_usage.clone())
                 .unwrap_or_default();
@@ -217,13 +370,7 @@ impl MobileApp {
         // Each daemon publishes inventory on one live row, not necessarily
         // the open chat or even one with messages. Preserve computer order.
         let mut computers: Vec<Computer<'_>> = Vec::new();
-        for row in self.synced.sessions.iter().filter(|row| {
-            row.can_message()
-                && self
-                    .synced
-                    .last_live(&row.session_id)
-                    .is_some_and(|at| now.saturating_sub(at) < LIVE_FOR_MS)
-        }) {
+        for (row, _) in self.live_reports(now) {
             let Some(context) = &row.context else {
                 continue;
             };

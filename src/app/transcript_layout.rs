@@ -3,6 +3,7 @@
 //! Keep the native ScrollHandle and exact full-document geometry. Native
 //! layout measures all variable-height rows. Measured rows and fixed-height
 //! tool runs use equal-height spacers outside the visible content.
+use crate::session_scene::glass::{BOARD_UNDERPAINT, UNDERPAINT};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
     LayoutId, Pixels, Window, px,
@@ -46,7 +47,7 @@ impl Reader {
         Self {
             top,
             exact: true,
-            before: scroll.min(min_max) - px(OVERSCAN),
+            before: scroll.min(min_max) - px(OVERSCAN.max(BOARD_UNDERPAINT)),
             after: scroll + viewport + px(OVERSCAN),
         }
     }
@@ -69,7 +70,7 @@ impl Reader {
             top: px(12.),
             exact: !has_footer,
             before: near - viewport - px(OVERSCAN),
-            after: far + px(OVERSCAN),
+            after: far + px(OVERSCAN.max(BOARD_UNDERPAINT)),
         }
     }
 
@@ -89,7 +90,14 @@ pub(super) fn numbered_entries(
     session: &jcode_mobile_core::SessionState,
 ) -> impl Iterator<Item = (&TranscriptEntry, Option<usize>)> {
     let mut number = session.hidden_user_prompts;
+    let mut queued = 0;
     session.transcript.iter().map(move |entry| {
+        // Pending positions are local to this tab and do not advance the
+        // delivered counter, even when the first loaded turn is unknown.
+        if entry.is_queued {
+            queued += 1;
+            return (entry, Some(queued));
+        }
         if crate::transcript_notice::is_prompt(entry) {
             number = number.and_then(|n| n.checked_add(1));
         }
@@ -226,10 +234,11 @@ impl super::MobileApp {
             gpui::canvas(
                 move |bounds, window, cx| {
                     let clip = window.content_mask().bounds;
-                    let start = ((clip.top() - bounds.top()) / step).floor() as usize;
-                    // The editor's glass reveals a few more tool lines than
-                    // the native hit-test clip. Keep the rest virtualized.
-                    let bottom = clip.bottom() + px(crate::session_scene::glass::UNDERPAINT);
+                    // Only materialize the extra tool lines that could paint
+                    // under the board or editor, never their hitboxes.
+                    let top = (clip.top() - px(BOARD_UNDERPAINT)).max(px(0.));
+                    let start = ((top - bounds.top()) / step).floor() as usize;
+                    let bottom = clip.bottom() + px(UNDERPAINT);
                     let end = (((bottom - bounds.top()) / step).ceil() as usize)
                         .min(headers.len());
                     if start >= end {
@@ -296,12 +305,17 @@ impl Rows {
     pub fn note_prompt(
         &mut self,
         index: usize,
-        entry: &TranscriptEntry,
+        session: &jcode_mobile_core::SessionState,
         number: Option<usize>,
         height: Option<Pixels>,
     ) {
+        let entry = &session.transcript[index];
+        // An empty row must not evict the previous anchor from a coalesced
+        // run. Photo-only prompts still have a caption and a real tap target.
         if !crate::transcript_notice::is_prompt(entry)
-            || jcode_mobile_core::session::user_prompt_text(&entry.text).is_none()
+            || !jcode_mobile_core::session::user_prompt_text(&entry.text).is_some_and(|text| {
+                !text.trim().is_empty() || !session.images_for(entry.id).is_empty()
+            })
         {
             return;
         }
@@ -407,7 +421,7 @@ pub(super) fn key(
 pub(super) fn key_visible(
     tab: u64,
     entry: &TranscriptEntry,
-    prompt: usize,
+    _prompt: usize,
     expanded: &std::collections::HashSet<String>,
     width: f32,
     text: &str,
@@ -419,12 +433,9 @@ pub(super) fn key_visible(
     std::mem::discriminant(&entry.role).hash(&mut hash);
     let activity = crate::transcript_notice::for_entry(entry).is_some();
     if entry.role == Role::User && !activity {
-        // Acknowledgement replaces a compact queued card with the full prompt.
+        // The status line disappears on delivery. Number changes are only
+        // paint changes: neither a known ordinal nor a Q label takes width.
         entry.is_queued.hash(&mut hash);
-        // Only ordinary prompts display the badge. Inserting older prompts
-        // across a digit boundary must not invalidate assistant prose.
-        // Zero means no badge at all, which gives the text more room.
-        prompt.checked_ilog10().hash(&mut hash);
     }
     if activity {
         expanded
@@ -461,7 +472,7 @@ pub(super) fn key_visible(
 type Measurements = HashMap<(u64, u64), (Key, Pixels)>;
 
 /// Content-derived geometry only, with no row/account identifiers or raw text.
-/// The fingerprint includes rendered text, role, and prompt badge digit width.
+/// The fingerprint includes rendered text, role, and pending status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct GeometryKey {
     fingerprint: u64,
@@ -704,15 +715,18 @@ mod tests {
     }
 
     #[test]
-    fn prompt_badge_presence_and_width_invalidate_only_prompt_heights() {
+    fn numbers_do_not_reflow_prompts_but_delivery_changes_height() {
         let mut row = entry();
         let expanded = Default::default();
         let geometry = |e: &TranscriptEntry, n| key(1, e, n, &expanded, 292.).geometry();
         assert_eq!(geometry(&row, 0), geometry(&row, 100));
         row.role = Role::User;
-        assert_ne!(geometry(&row, 0), geometry(&row, 1));
-        assert_ne!(geometry(&row, 99), geometry(&row, 100));
-        assert_eq!(geometry(&row, 100), geometry(&row, 101));
+        assert_eq!(geometry(&row, 0), geometry(&row, 1));
+        assert_eq!(geometry(&row, 99), geometry(&row, 100));
+        let delivered = geometry(&row, 100);
+        row.is_queued = true;
+        assert_ne!(geometry(&row, 1), delivered);
+        assert_eq!(geometry(&row, 1), geometry(&row, 10));
     }
 
     #[test]
@@ -726,6 +740,7 @@ mod tests {
         assert!(!unknown.skip(Some(px(50.))));
         assert!(!reader(900.).skip(Some(px(200.))));
         assert!(!reader(600.).skip(Some(px(10.))));
+        assert!(!reader(550.).skip(Some(px(10.))), "under expanded board");
         assert!(reader(0.).skip(Some(px(50.))));
         assert!(reader(2200.).skip(Some(px(50.))));
     }

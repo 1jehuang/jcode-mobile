@@ -321,11 +321,7 @@ impl MobileApp {
             (key.is_none(), key)
         });
         for (i, id) in slots.into_iter().zip(ids) {
-            if id != self.tab_order[i] {
-                self.tab_order[i] = id;
-                // The active ID and count can be unchanged after a move.
-                self.tab_strip_anchor = None;
-            }
+            self.tab_order[i] = id;
         }
     }
 

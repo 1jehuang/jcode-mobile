@@ -2,6 +2,7 @@
 //! state, and switches between the sign-in, chat and settings screens.
 
 use crate::ink_border::{InkBorder, ink_divider};
+use crate::session_scene::glass;
 use jcode_mobile_core::mobile_sync::SessionShortcut;
 use std::time::Duration;
 
@@ -84,6 +85,7 @@ mod scroll_tests;
 mod session_map;
 mod session_facts;
 mod composer_context;
+mod composer_usage;
 mod sidebar;
 mod startup_tabs;
 mod startup_cloud;
@@ -193,10 +195,8 @@ pub struct MobileApp {
     startup_cloud_seeded: bool,
     /// Tab ids in display order (includes `active_tab`).
     tab_order: Vec<u64>,
-    /// Stable tab slots share a single reveal and emphasis animation.
-    tab_motion: std::collections::HashMap<u64, crate::tabs::Highlight>,
-    tab_strip_scroll: ScrollHandle,
-    tab_strip_anchor: Option<crate::tabs::Anchor>,
+    /// Selection motion on the live header only, never on projected panels.
+    tab_motion: crate::tabs::Motion,
     transcript_scroll: ScrollHandle,
     todos_expanded: bool,
     todo_scroll: ScrollHandle,
@@ -471,8 +471,6 @@ impl MobileApp {
             startup_cloud_seeded: false,
             tab_order: vec![0],
             tab_motion: Default::default(),
-            tab_strip_scroll: ScrollHandle::new(),
-            tab_strip_anchor: None,
             transcript_scroll: ScrollHandle::new(),
             todos_expanded: false,
             todo_scroll: ScrollHandle::new(),
@@ -1275,18 +1273,23 @@ impl MobileApp {
             self.keep_current_tab();
             haptics::play(Haptic::Rigid);
         }
+        let sibling = if id == self.active_tab {
+            let (prev, next) = self.tab_neighbors();
+            next.or(prev)
+        } else {
+            None
+        };
         self.forget_tab_focus(id, manual);
         self.tab_order.remove(pos);
         self.cancel_media_for_tab(id);
         self.forget_local_chat(id);
-        self.tab_motion.remove(&id);
         if id == self.active_tab {
             self.open_started = None;
             self.cancel_voice(cx);
             if let Some(c) = self.connection.take() {
                 c.stop();
             }
-            let next = self.tab_order[pos.min(self.tab_order.len() - 1)];
+            let next = sibling.unwrap_or_else(|| self.tab_order[pos.min(self.tab_order.len() - 1)]);
             let i = self.parked.iter().position(|p| p.id == next).unwrap();
             let p = self.parked.swap_remove(i);
             self.attach.menu = false;
@@ -2141,7 +2144,7 @@ impl MobileApp {
             .into_any_element()
     }
 
-    /// Fixed menu and add controls flank a horizontally scrollable session strip.
+    /// Fixed controls flank a fitted, workspace-grouped overview of every tab.
     fn render_header(
         &mut self,
         tab: u64,
@@ -2153,35 +2156,19 @@ impl MobileApp {
         // Phone width minus side buttons and padding.
         let width = self.content_width();
         let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
-        let count = self.tab_order.len();
-        let slots = tabs::Strip::new(viewport, count);
-        let selected = self.tab_order.iter().position(|id| *id == tab).unwrap_or(0);
         let live = tab == self.active_tab;
-        // A parked map panel shows its settled header. It must not move the
-        // user's tab strip or advance the live selection animation.
-        let (frame, scroll) = if live {
-            (self.tab_strip_frame(slots, selected, window, cx), self.tab_strip_scroll.clone())
-        } else {
-            let frame = slots.frame(&mut None, selected, None, 0., cx.background_executor().now(), true);
-            let scroll = ScrollHandle::new();
-            scroll.set_offset(gpui::point(px(-frame.offset), px(0.)));
-            (frame, scroll)
-        };
+        let slots = self.tab_strip_slots(tab, viewport, window, cx);
         let mut strip = div()
             .id("session-tabs")
             .role(gpui::Role::TabList)
             .relative()
             .flex_none()
-            .w(px(slots.track))
+            .w(px(viewport))
             .h(px(44.));
-        for (pos, &id) in self.tab_order.iter().enumerate() {
-            if !live && (slots.left(pos) + slots.width <= frame.offset || slots.left(pos) >= frame.offset + viewport) {
-                continue;
-            }
-            let focused = pos == selected;
-            let weight = if live {
-                frame.emphasis(pos, self.tab_motion.entry(id).or_default())
-            } else if focused { 1. } else { 0. };
+        for slot in slots {
+            let id = slot.id;
+            let focused = id == tab;
+            let weight = slot.focus;
             let tile = self.laptop_tile(id);
             let s = self.tab_session(id);
             let title: SharedString = s
@@ -2204,23 +2191,31 @@ impl MobileApp {
                 t.background.blend(t.raised.opacity(weight))
             };
             let color = t.text_secondary.blend(t.text_strong.opacity(weight));
-            // Workspace information stays in the accessibility description.
-            // Positioned sessions share the same single title row and bounds.
-            let content = div()
+            // Keep even the narrowest marks individually tappable and named
+            // for assistive technology. A busy mark is taller and brighter.
+            let compact = slot.width < 42.;
+            let mut content = div()
                 .debug_selector(move || format!("tab-title-{id}"))
                 .absolute()
                 .left_0()
                 .right_0()
                 .top(px((44. - tabs::TAB_HEIGHT) / 2.))
                 .h(px(tabs::TAB_HEIGHT))
-                .px(px(6.))
                 .flex()
                 .justify_center()
                 .items_center()
-                .gap(px(6.))
-                .overflow_hidden()
-                .when(busy, |d| d.child(crate::ink_border::ink_spinner(13., t.text)))
-                .child(label(title.clone(), color, 12.).min_w_0().truncate());
+                .overflow_hidden();
+            if compact {
+                let height = if busy || held { 22. } else if slot.same_row { 16. } else { 11. };
+                let ink = if held { t.accent } else if busy { t.ok }
+                    else if slot.same_row { t.text_secondary } else { t.text_muted };
+                let width = (slot.width * 0.46).min(if busy || held { 5. } else { 3. });
+                content = content.child(div().flex_none().w(px(width)).h(px(height)).rounded_full().bg(ink));
+            } else {
+                content = content.px(px(9.)).gap(px(5.))
+                    .when(busy, |d| d.child(crate::ink_border::ink_spinner(13., t.text)))
+                    .child(label(title.clone(), color, 12.).min_w_0().truncate());
+            }
             strip = strip.child(
                 div()
                     .id(("tab", id))
@@ -2232,18 +2227,16 @@ impl MobileApp {
                     })
                     .aria_selected(focused)
                     .absolute()
-                    .left(px(slots.left(pos)))
+                    .left(px(slot.left))
                     .bottom_0()
-                    .w(px(slots.width))
+                    .w(px(slot.width))
                     .h(px(44.))
                     .cursor_pointer()
-                    // Preserve the compact pill while making the full row a
-                    // forgiving touch target, including its long-press area.
-                    .child(
+                    .when(!compact, |d| d.child(
                         div()
                             .absolute()
-                            .left_0()
-                            .right_0()
+                            .left(px(3.))
+                            .right(px(3.))
                             .top(px((44. - tabs::TAB_HEIGHT) / 2.))
                             .h(px(tabs::TAB_HEIGHT))
                             .rounded_full()
@@ -2258,7 +2251,7 @@ impl MobileApp {
                                         if held { t.text } else { t.text_muted },
                                     )),
                             ),
-                    )
+                    ))
                     .child(content)
                     .when(live, |d| d.child(self.feel_tab_hit(id)))
                     // The root recognizer owns hold-to-scrub; quick taps switch.
@@ -2306,8 +2299,7 @@ impl MobileApp {
                     .on_click(cx.listener(|this, _, window, cx| this.open_drawer(window, cx))),
             )
             .child(div().id("session-tab-viewport").debug_selector(|| "session-tab-viewport".into())
-                .w(px(viewport)).h(px(44.)).flex_none().overflow_x_scroll()
-                .track_scroll(&scroll).child(strip))
+                .w(px(viewport)).h(px(44.)).flex_none().overflow_hidden().child(strip))
             .child(
                 div()
                     .id("new-session")
@@ -2341,17 +2333,23 @@ impl MobileApp {
             )
     }
 
-    /// Tab ids left and right of the active one.
+    /// Ignore interleaved slots from other map rows. In particular, a manually
+    /// opened Cloud tab can sit between two windows on the same computer.
+    fn workspace_tabs(&self, origin: u64) -> impl Iterator<Item = u64> + '_ {
+        let workspace = self.tab_workspace(origin);
+        self.tab_order.iter().copied().filter(move |&id| self.tab_workspace(id) == workspace)
+    }
+
     fn tab_neighbors(&self) -> (Option<u64>, Option<u64>) {
-        let i = self
-            .tab_order
-            .iter()
-            .position(|id| *id == self.active_tab)
-            .unwrap_or(0);
-        let prev = i
-            .checked_sub(1)
-            .and_then(|p| self.tab_order.get(p).copied());
-        (prev, self.tab_order.get(i + 1).copied())
+        let mut tabs = self.workspace_tabs(self.active_tab);
+        let mut previous = None;
+        while let Some(id) = tabs.next() {
+            if id == self.active_tab {
+                return (previous, tabs.next());
+            }
+            previous = Some(id);
+        }
+        (None, None)
     }
 
     fn end_swipe(&mut self, cx: &mut Context<Self>) {
@@ -2532,10 +2530,8 @@ impl MobileApp {
             window.request_animation_frame();
         }
         let inner = self.render_chat_inner(t, window, cx);
-        let new_session_progress = self
-            .account
-            .as_ref()
-            .and_then(|_| self.swipe.new_session_preview(next.is_some()));
+        let new_session_progress = self.can_overscroll_to_new_session()
+            .then(|| self.swipe.new_session_preview(next.is_some())).flatten();
         let panels = div()
             .id("chat-swipe")
             .relative()
@@ -2740,7 +2736,7 @@ impl MobileApp {
                     .into_any_element(),
                 );
             }
-            rows.note_prompt(index, e, layout.prompt, layout.height);
+            rows.note_prompt(index, &self.session, layout.prompt, layout.height);
             if let Some(report) = todos.take_after(e.id) {
                 rows.push(report);
             }
@@ -2817,6 +2813,7 @@ impl MobileApp {
             None
         };
         self.suggestions_shown = recent.is_some();
+        let glass = glass::Glass::default();
         let body = if empty
             && ((self.open_resumes && self.open_started.is_some()) || self.opening_local_history())
         {
@@ -2838,8 +2835,8 @@ impl MobileApp {
                 })
                 .into_any_element()
         } else {
-            let (column, prompt, glass) = pinned_prompt::transcript(
-                rows, self.active_tab, self.prior_prompt(self.active_tab), &self.transcript_scroll, t, cx,
+            let (column, prompt) = pinned_prompt::transcript(
+                rows, self.active_tab, self.prior_prompt(self.active_tab), &self.transcript_scroll, &glass, t, cx,
             );
             div()
                 .relative()
@@ -2969,8 +2966,7 @@ impl MobileApp {
                     )
                 },
             )
-            .children(todos.pinned)
-            .child(body)
+            .child(glass.stack(body, todos.pinned, t.background))
             .children(camera)
             .child(self.render_composer(t, window, cx))
             .into_any_element();
@@ -3019,6 +3015,7 @@ impl MobileApp {
             (false, false) => "pinned-todos",
         };
         let card = div().id(id).debug_selector(move || id.into()).min_w_0().flex_none()
+            .when(!finished, |d| d.bg(t.surface.opacity(0.30)))
             .when(!preview, |d| {
                 let description = if finished { "Completed todos" } else { "Todo list" };
                 d.a11y_button(description).cursor_pointer()
@@ -3174,7 +3171,7 @@ impl MobileApp {
         div().absolute().left(px(14.)).right(px(14.)).bottom_0().flex().justify_center()
     }
 
-    fn jump_pill(status: String, t: &Theme, glass: &crate::session_scene::glass::Glass) -> gpui::Div {
+    fn jump_pill(status: String, t: &Theme, glass: &glass::Glass) -> gpui::Div {
         // Bias the visible face down, leaving the extra hit area above it
         // rather than extending it into the Git controls or composer.
         div()
@@ -3185,7 +3182,7 @@ impl MobileApp {
                     .debug_selector(|| "jump-face".into())
                     .relative().min_w_0().max_w_full().min_h(px(26.))
                     .px(px(10.)).py(px(4.)).gap(px(5.)).rounded_full()
-                    .flex().items_center().bg(t.surface.opacity(0.66)).shadow_sm()
+                    .flex().items_center().bg(glass::wash(t.surface, 0.76, 0.58)).shadow_sm()
                     .child(glass.jump_face())
                     .child(crate::ink_border::ink_frame(999., t.border_focus.opacity(0.8)))
                     .text_color(t.text_strong).text_size(crate::system::fs(11.))
@@ -3423,33 +3420,22 @@ impl MobileApp {
             .into_any_element();
     }
 
-    /// Unconfirmed prompts have no turn number. Keep the normal prompt color
-    /// and contrast, but reserve a short status line instead of dimming prose.
+    /// A queue position isn't a delivered turn. Keep its label until the real
+    /// receipt arrives, but use the transcript's own text, gutter and photos.
     fn pending_card(
+        position: usize,
         stage: &'static str,
         text: &str,
         photos: Option<gpui::Div>,
         t: &Theme,
     ) -> gpui::Div {
-        use crate::system::fs;
-        let text = jcode_mobile_core::session::user_prompt_text(text).unwrap_or_default();
-        let preview = pinned_prompt::preview_text(text.trim());
-        div()
-            .flex().flex_col().flex_none().min_w_0().w_full()
-            .px(px(10.)).py(px(5.)).rounded(px(9.))
-            .bg(Theme::prompt_background(0))
-            .child(
-                div().flex().items_center().gap(px(5.))
-                    .text_size(fs(11.)).line_height(fs(16.)).text_color(t.text_secondary)
-                    .child(div().size(px(6.)).flex_none().rounded_full().bg(t.border_focus))
-                    .child(div().min_w_0().truncate().child(stage)),
-            )
-            .children(photos)
-            .when(!preview.is_empty(), |d| {
-                d.child(div().min_w_0().w_full().overflow_hidden()
-                    .text_size(fs(13.5)).line_height(fs(21.)).text_color(t.text_strong)
-                    .line_clamp(3).text_ellipsis().child(preview))
-            })
+        use unicode_segmentation::UnicodeSegmentation;
+        let text = jcode_mobile_core::session::user_prompt_text(text).unwrap_or_default().trim();
+        let text = match text.grapheme_indices(true).nth(256) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text.to_owned(),
+        };
+        pinned_prompt::card(Some(position), Some(stage), text, photos, t).flex_none().min_w_0()
     }
 
     fn render_regular_entry(
@@ -3463,6 +3449,7 @@ impl MobileApp {
     ) -> AnyElement {
         match e.role {
             Role::User if e.is_queued => Self::pending_card(
+                prompt_n.expect("queued entries have a local position"),
                 "Queued",
                 &e.text,
                 self.render_prompt_photos(images, t, cx),
@@ -3475,6 +3462,7 @@ impl MobileApp {
             .into_any_element(),
             Role::User => pinned_prompt::card(
                 prompt_n,
+                None,
                 jcode_mobile_core::session::user_prompt_text(&e.text)
                     .unwrap_or(&e.text).trim().to_owned(),
                 self.render_prompt_photos(images, t, cx),
@@ -3567,7 +3555,7 @@ impl MobileApp {
     fn render_composer(
         &self,
         t: &Theme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.render_composer_for(
@@ -3588,7 +3576,7 @@ impl MobileApp {
         pending: &[jcode_mobile_core::SessionImage],
         preview_tab: Option<u64>,
         t: &Theme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let preview = preview_tab.is_some();
@@ -3647,7 +3635,18 @@ impl MobileApp {
         let plan_space = if self.keyboard_up && session.todo_state.as_ref().is_some_and(|s| !s.todos.is_empty()) {
             48.
         } else { 0. };
-        let max_lines = ((available - reserve - plan_space) / line_height).floor().clamp(1., 6.) as usize;
+        // While typing, spend only space left after a full six-line editor.
+        // An absent reading or a compact keyboard costs no extra gap or row.
+        let usage_height = composer_usage::height() + gap;
+        let spare = available - reserve - plan_space;
+        let draft_space = line_height * if self.keyboard_up { 6. } else { 1. };
+        let usage = if !compact && spare >= usage_height + draft_space {
+            self.render_composer_usage(session, preview_tab, t, window, cx)
+        } else {
+            None
+        };
+        let spare = spare - if usage.is_some() { usage_height } else { 0. };
+        let max_lines = (spare / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
             composer.update(cx, |input, cx| {
                 input.visible_lines = Some(max_lines);
@@ -3675,13 +3674,7 @@ impl MobileApp {
             .px(px(12.))
             .py(px(gap))
             .relative()
-            .bg(with_alpha(t.background, 0.64))
-            .child(div().absolute().left_0().right_0().top(px(-10.)).h(px(10.))
-                .bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(with_alpha(t.background, 0.), 0.),
-                    gpui::linear_color_stop(with_alpha(t.background, 0.64), 1.),
-                )))
+            .bg(glass::wash(t.background, glass::FOOT, 0.74))
             .when_some(
                 if preview
                     || self.voice.auto_send
@@ -3833,6 +3826,7 @@ impl MobileApp {
                     ),
             )
             .child(metadata)
+            .children(usage)
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one

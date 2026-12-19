@@ -55,9 +55,8 @@ impl MobileApp {
             }
         }
         self.tab_order = vec![self.active_tab];
-        self.tab_motion.clear();
+        self.tab_motion = Default::default();
         self.startup_cloud_seeded = false;
-        self.tab_strip_anchor = None;
         self.composer.update(cx, |input, cx| {
             input.restore_draft(InputDraft::default(), cx)
         });

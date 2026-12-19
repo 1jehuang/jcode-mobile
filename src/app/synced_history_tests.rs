@@ -147,7 +147,12 @@ fn synced_prompt_count_correction_withdrawal_and_parked_parity(cx: &mut TestAppC
         ),
     ] {
         view.update(cx, |app, cx| {
-            assert!(app.apply_local_tail(tab, Ok(numbered_window(480, count).into()), None));
+            let mut window = numbered_window(480, count);
+            window.prior_prompt = Some(mobile_sync::PriorPrompt {
+                seq: 470,
+                text: "Earlier question".into(),
+            });
+            assert!(app.apply_local_tail(tab, Ok(window.into()), None));
             assert_eq!(app.session.hidden_user_prompts, count.map(|n| n - 1));
             let buffer = app.session.transcript.as_ptr();
             let mut window = numbered_window(480, count);
@@ -488,6 +493,14 @@ fn pinned_number_survives_a_sliding_tail_and_restored_prompt(cx: &mut TestAppCon
 
 #[gpui::test]
 fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppContext) {
+    // The newest prompt is still inline. Its count can't label the text-only
+    // lookback, which could have skipped an intervening photo.
+    let mut current = page(25, 89);
+    current["session"]["message_count"] = json!(89);
+    current["messages"][63] = json!({"seq":88,"role":"user","text":"And the next change?"});
+    // The real first page below also corrects this stale tail count.
+    current["prompt_count"] = json!(5);
+    current["prior_prompt"] = json!({"seq":12,"text":"What changed?"});
     let mut intermediate = page(20, 25);
     intermediate["prior_prompt"] = json!({"seq": 12, "text": "What changed?"});
     let mut previous = page(0, 20);
@@ -496,26 +509,29 @@ fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppCont
     previous["messages"][7] = json!({"seq":7,"role":"user","text":"Fix the failure."});
     previous["messages"][12] = json!({"seq":12,"role":"user","text":"What changed? Show details."});
     let (base, seen, server) = requests(vec![
+        (TAIL.into(), current),
         (format!("{TAIL}&before_seq=25"), intermediate),
         (format!("{TAIL}&before_seq=20"), previous),
     ]);
     let (view, cx) = mount(cx);
     let tab = view.update(cx, |app, cx| {
-        app.account.as_mut().unwrap().api_base = base;
+        let account = app.account.as_mut().unwrap();
+        account.api_base = base;
+        let current = mobile_sync::transcript_window(account, "paged", None, None).unwrap();
         app.open_local_chat(live(), Some("keep draft".into()), cx);
         app.offline = false;
         let tab = app.active_tab;
-        let mut current = tail(25, 89);
-        current.snapshot.as_mut().unwrap().pages.prior_prompt = Some(mobile_sync::PriorPrompt {
-            seq: 12,
-            text: "What changed?".into(),
-        });
-        app.apply_local_tail(tab, Ok(current), None);
+        app.apply_local_tail(tab, Ok(current.into()), None);
+        assert_eq!(app.session.hidden_user_prompts, Some(4));
+        assert_eq!(app.prior_prompt_number(tab), None);
         cx.notify();
         tab
     });
     draw(cx);
     assert!(cx.debug_bounds("entry-12").is_none());
+    assert!(cx.debug_bounds("prompt-badge-5").is_some());
+    let pin = cx.debug_bounds("pinned-earlier-12").unwrap();
+    assert!(pin.bottom() <= cx.debug_bounds("entry-88").unwrap().top());
     assert!(cx.debug_bounds("prompt-preview-unknown").is_some());
     tap(cx, "pinned-earlier-12");
     pump(cx, |cx| {
@@ -540,8 +556,9 @@ fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppCont
     // Jumping past other prompts in the same fetched page must still count
     // them, without counting the hidden reminder or changing the scroll anchor.
     assert!(cx.debug_bounds("pinned-prompt-12-3").is_some());
+    assert!(cx.debug_bounds("prompt-badge-4").is_some());
     server.join().unwrap();
-    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
 }
 
 #[gpui::test]

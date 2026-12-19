@@ -8,13 +8,24 @@ use jcode_mobile_core::session::user_prompt_text;
 use std::{cell::Cell, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// A turn keeps its color in history, the pin and its parked preview. Queue
+/// positions use the same palette but a Q prefix, never a guessed turn number.
+fn number_ink(number: usize, t: &Theme) -> gpui::Hsla {
+    const INK: [(u32, u32); 6] = [
+        (0x80caff, 0x12628b), (0xc3a6ff, 0x7347a5), (0x87d6b3, 0x13684f),
+        (0xf4bc77, 0x8c510d), (0xf49fca, 0x9b386b), (0x84d6dc, 0x086670),
+    ];
+    let (dark, light) = INK[number.saturating_sub(1) % INK.len()];
+    gpui::rgb(if t.background.l < 0.5 { dark } else { light }).into()
+}
+
 /// Keep the number in the preview's text run. A separate flex child would
 /// reserve a blank gutter under the number on every continuation line.
 pub(super) fn preview(number: Option<usize>, text: String, lines: usize, t: &Theme) -> Div {
     let content = if let Some(n) = number {
         let prefix = format!("#{n}");
         let style = gpui::HighlightStyle {
-            color: Some(t.text_secondary),
+            color: Some(number_ink(n, t)),
             font_weight: Some(gpui::FontWeight::SEMIBOLD),
             ..Default::default()
         };
@@ -45,43 +56,66 @@ pub(super) fn preview(number: Option<usize>, text: String, lines: usize, t: &The
         .child(content)
 }
 
-/// Full inline prompts may also contain photos.
-pub(super) fn card(number: Option<usize>, text: String, photos: Option<Div>, t: &Theme) -> Div {
-    let bg = Theme::prompt_background(0);
-    div()
-        .flex()
-        .items_start()
-        .gap(px(6.))
-        .children(number.map(|n| {
-            let number = n.to_string();
-            div()
-                .debug_selector(move || format!("prompt-badge-{n}"))
-                .flex_none()
-                .mt(px(4.))
-                .w(fs((number.len() as f32 * 7. + 8.).max(20.)))
-                .h(fs(20.))
-                .rounded_full()
-                .bg(bg)
-                .text_center()
-                .text_size(fs(10.))
-                .line_height(fs(20.))
-                .text_color(t.text_secondary)
-                .child(number)
-        }))
-        .child(
-            div()
-                .min_w_0()
-                .flex_shrink_1()
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(8.))
-                .bg(bg)
-                .text_size(fs(13.5))
-                .line_height(fs(21.))
-                .text_color(t.text_strong)
-                .children(photos)
-                .child(text),
-        )
+/// Use the same bubble, wrapping width and photo layout at every stage. The
+/// identifier lives in the column's 14pt margin, outside the flex calculation.
+pub(super) fn card(
+    number: Option<usize>,
+    status: Option<&'static str>,
+    text: String,
+    photos: Option<Div>,
+    t: &Theme,
+) -> Div {
+    let queued = status.is_some();
+    let body = div()
+        .min_w_0()
+        .flex_shrink_1()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .bg(Theme::prompt_background(0))
+        .text_size(fs(13.5))
+        .line_height(fs(21.))
+        .text_color(t.text_strong)
+        .when_some(status, |d, stage| {
+            d.child(div().text_size(fs(11.)).line_height(fs(16.))
+                .text_color(t.text_secondary).child(stage))
+        })
+        .children(photos);
+    let body = if queued {
+        body.when(!text.is_empty(), |d| {
+            d.child(div().min_w_0().overflow_hidden().line_clamp(3).text_ellipsis().child(text))
+        })
+    } else {
+        body.child(text)
+    };
+    div().relative().flex().items_start().child(body).children(number.map(|n| {
+        let value = if queued { format!("Q{n}") } else { n.to_string() };
+        // At three digits the right edge uses a few points of the bubble's
+        // own padding. Longer labels use the row gap rather than stealing
+        // text width, hitting the bezel or reducing type to a few pixels.
+        let long = value.len() > 3;
+        let width = match value.len() {
+            1 | 2 => 12.,
+            3 => 16.,
+            n => n as f32 * 6. + 1.,
+        };
+        let font = (width / (0.61 * value.len() as f32)).min(10.);
+        div()
+            .debug_selector(move || {
+                if queued { format!("queue-number-{n}") } else { format!("prompt-badge-{n}") }
+            })
+            .absolute()
+            .left(px(-13.))
+            .top(if long { px(-11.) } else { px(4.) })
+            .w(px(width))
+            .text_right()
+            .whitespace_nowrap()
+            .text_size(px(font))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .line_height(if long { px(11.) } else if queued { fs(16.) } else { fs(21.) })
+            .text_color(number_ink(n, t))
+            .child(value)
+    }))
 }
 
 /// Bound shaping work on large pastes. GPUI applies the final width-aware ellipsis.
@@ -104,10 +138,10 @@ pub(super) fn transcript(
     tab: u64,
     prior: Option<&jcode_mobile_core::mobile_sync::PriorPrompt>,
     scroll: &ScrollHandle,
+    glass: &Glass,
     t: &Theme,
     cx: &Context<MobileApp>,
-) -> (Div, Option<AnyElement>, Glass) {
-    let glass = Glass::default();
+) -> (Div, Option<AnyElement>) {
     let prompts = std::mem::take(&mut rows.prompts);
     let column = div()
         .w_full()
@@ -118,9 +152,9 @@ pub(super) fn transcript(
         .px(px(14.))
         .py(px(12.))
         .children(rows.finish());
-    let earlier = prior.filter(|_| prompts.is_empty()).map(|p| p.seq);
-    if prompts.is_empty() && earlier.is_none() {
-        return (column, None, glass);
+    let prior_seq = prior.map(|p| p.seq);
+    if prompts.is_empty() && prior_seq.is_none() {
+        return (column, None);
     }
 
     let positions = Rc::new(Cell::new(Vec::new()));
@@ -135,12 +169,22 @@ pub(super) fn transcript(
             let rows = positions.take();
             // The column may have been skipped by a hidden ancestor.
             rows.get(prompts.last().map_or(0, |p| p.child))?;
-            let first = prompts.partition_point(|p| rows[p.child].bottom() <= viewport.top());
+            // A new prompt near the bottom doesn't replace the turn at the top,
+            // even when following. Keep a tall inline prompt readable until
+            // less than one line of its text (above the bottom padding) remains.
+            let line = fs(21.);
+            let first = prompts.partition_point(|p| {
+                let row = &rows[p.child];
+                row.top() + p.inset < viewport.top()
+                    && row.bottom() < viewport.top() + line + px(4.)
+            });
             let prompt = first.checked_sub(1).map(|i| &prompts[i]);
-            let next = prompts.get(first).map(|p| rows[p.child].top());
-            // At the live end never pin an older turn above the new inline prompt.
-            let at_end = scroll.max_offset().y + scroll.offset().y <= px(1.);
-            if next.is_some() && at_end {
+            let next = prompts.get(first).map(|p| rows[p.child].top() + p.inset);
+            // Compact before yielding the top to the incoming inline card.
+            // Always leave at least half the viewport for the conversation.
+            let room = (viewport.size.height * 0.5)
+                .min(next.unwrap_or(viewport.bottom()) - viewport.top());
+            if room < px(44.) {
                 return None;
             }
             let owner = view.upgrade()?;
@@ -150,7 +194,7 @@ pub(super) fn transcript(
                 let entry = session.transcript.get(prompt.entry)?;
                 (entry.id, prompt.number, &entry.text)
             } else {
-                let prior = app.prior_prompt(tab).filter(|p| Some(p.seq) == earlier)?;
+                let prior = app.prior_prompt(tab).filter(|p| Some(p.seq) == prior_seq)?;
                 // Keep the ordinary Load earlier control tappable at the top.
                 if rows[0].bottom() > viewport.top() {
                     return None;
@@ -166,12 +210,14 @@ pub(super) fn transcript(
                 return None;
             };
             let preview = tab != app.active_tab;
-            let lines = if viewport.size.height < fs(240.) {
+            // The card and pin have 4pt and 5pt of padding on each side.
+            let lines = if viewport.size.height < fs(240.) || room < line * 2. + px(18.) {
                 1
             } else {
                 2
             };
-            let action = if earlier.is_some() {
+            let earlier = prompt.is_none();
+            let action = if earlier {
                 "Load earlier prompt"
             } else {
                 "Show prompt"
@@ -183,7 +229,7 @@ pub(super) fn transcript(
             let pin = div()
                 .debug_selector(move || {
                     let prefix = if preview { "preview-" } else { "" };
-                    if earlier.is_some() {
+                    if earlier {
                         format!("{prefix}pinned-earlier-{id}")
                     } else if let Some(number) = number {
                         format!("{prefix}pinned-prompt-{id}-{number}")
@@ -197,24 +243,10 @@ pub(super) fn transcript(
                 .flex()
                 .flex_col()
                 .justify_center()
-                .bg(with_alpha(t.background, 0.46))
+                .bg(glass::wash(t.background, glass::HEAD, glass::HEAD))
                 .px(px(14.))
                 .py(px(5.))
-                .child(self::preview(number, text, lines, &t))
-                // Soften partially scrolled lines without extending the hit target.
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(px(-12.))
-                        .h(px(12.))
-                        .bg(gpui::linear_gradient(
-                            180.,
-                            gpui::linear_color_stop(with_alpha(t.background, 0.46), 0.),
-                            gpui::linear_color_stop(with_alpha(t.background, 0.), 1.),
-                        )),
-                );
+                .child(self::preview(number, text, lines, &t));
             let mut pin = if preview {
                 pin.into_any_element()
             } else {
@@ -251,7 +283,7 @@ pub(super) fn transcript(
                             cx.notify();
                         });
                     });
-                if earlier.is_some() {
+                if earlier {
                     pin.into_any_element()
                 } else {
                     app.feel_hit(crate::gestures::Target::Message(id), pin.into_any_element())
@@ -265,13 +297,10 @@ pub(super) fn transcript(
                 window,
                 cx,
             );
-            // Leave room for reading and never cover the incoming prompt.
-            if measured.height > viewport.size.height * 0.4
-                || next.is_some_and(|y| y < viewport.top() + measured.height + px(4.))
-            {
+            if measured.height > room {
                 return None;
             }
-            underlay.pin(measured.height);
+            underlay.pin(measured.height, next);
             pin.prepaint_at(viewport.origin, window, cx);
             Some(pin)
         },
@@ -283,7 +312,7 @@ pub(super) fn transcript(
     )
     .absolute()
     .inset_0();
-    (column, Some(overlay.into_any_element()), glass)
+    (column, Some(overlay.into_any_element()))
 }
 
 #[test]
