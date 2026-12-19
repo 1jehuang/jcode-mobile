@@ -325,6 +325,9 @@ Third output line".into(),
         let (view, cx) = mount(cx);
         view.update(cx, |app, cx| {
             app.seed_todo_demo(false);
+            // A single native line paints a quad. Wrapped prompts instead
+            // use an outline path that painted_quads() cannot observe.
+            app.session.transcript[0].text = "Review the changes".into();
             app.session.transcript.extend((20..50).map(history));
             app.follow = false;
             cx.notify();
@@ -357,8 +360,8 @@ Third output line".into(),
                 let quads = window.painted_quads();
                 let face = quads.iter().find(|q| q.bounds == card.scale(scale)).expect("card tint");
                 let prompt = quads.iter().find(|q| {
-                    // The numbered bubble extends into both side margins.
-                    q.bounds.left() == (row.left() - px(8.)).scale(scale)
+                    // 8pt extension, 20pt badge and 6pt gap.
+                    q.bounds.left() == (row.left() + px(18.)).scale(scale)
                         && q.bounds.top() == row.top().scale(scale)
                         && q.bounds.size.height == row.size.height.scale(scale)
                         && q.bounds.size.width > px(100.).scale(scale)
