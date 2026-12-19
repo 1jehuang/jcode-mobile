@@ -14,9 +14,9 @@ dirs = "6"
 # Direct HTTP for account deletion (same ureq the SDK already links).
 ureq = { version = "3", features = ["json"] }
 # Harness API client, Jcode Cloud control plane and pure-Rust SSH (iOS-safe).
-jcode-sdk = { git = "https://github.com/1jehuang/jcode", rev = "a292ff399e8cc8bd9fb2f97f9b367ff3926579b2", features = ["ssh-native"] }
+jcode-sdk = { git = "https://github.com/1jehuang/jcode", rev = "747ec3517a7873088fe7b8a12ed363b31da54530", features = ["ssh-native"] }
 # Use exactly the daemon/TUI's provider-specific prompt cache accounting.
-jcode-compaction-core = { git = "https://github.com/1jehuang/jcode", rev = "a292ff399e8cc8bd9fb2f97f9b367ff3926579b2" }
+jcode-compaction-core = { git = "https://github.com/1jehuang/jcode", rev = "747ec3517a7873088fe7b8a12ed363b31da54530" }
 # Match the SDK's pure-Rust SSH stack, with RSA disabled.
 russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }
 rand = "0.10"
@@ -33,4 +33,4 @@ security-framework = { version = "3", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-jcode-harness-api = { git = "https://github.com/1jehuang/jcode", rev = "a292ff399e8cc8bd9fb2f97f9b367ff3926579b2" }
+jcode-harness-api = { git = "https://github.com/1jehuang/jcode", rev = "747ec3517a7873088fe7b8a12ed363b31da54530" }
