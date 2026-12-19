@@ -34,6 +34,7 @@ def feed(*numbers, next_url=None):
 
 class WatchTests(unittest.TestCase):
     def setUp(self):
+        self.gallery = self.enterContext(patch('discord_gallery.catalog', return_value={}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'state'
         self.asc = FakeASC()
         self.page = feed(BUILD, '101')

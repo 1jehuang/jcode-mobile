@@ -6,6 +6,7 @@ import json
 import sys
 from urllib.parse import urlencode
 
+import discord_media
 from post_discord_release import format_announcement, load_webhook, webhook_url
 import testflight_release as tf
 
@@ -45,23 +46,32 @@ def enable(root, call, webhook, execute=False, include_current=None):
     return config
 
 
-def prepare(root, number, notes=None, *, execute=False):
-    """Stage only intentional, public-safe Discord text, or opt out before upload."""
+def prepare(root, number, notes=None, *, bundle=None, execute=False):
+    """Stage approved Discord copy and optional comparison cards as one atomic file."""
     if not number or not tf.BUILD_NUMBER.fullmatch(number):
         raise ValueError('Invalid TestFlight build number')
+    if bundle is not None:
+        if notes is not None:
+            raise ValueError('The visual bundle already includes its notes')
+        media = discord_media.unpack(bundle, number)
+        notes = bundle['notes']
+        if not execute:
+            discord_media.preview(media)
     if notes is not None:
         notes = notes.strip()
         if not notes or len(notes) > 4000:
             raise ValueError('Provide 1 to 4000 characters of public-safe Discord notes')
         format_announcement(version='preview', channel='preview', notes=notes)
     action = '--skip' if notes is None else '--prepare'
+    if bundle is not None:
+        action = '--prepare-visuals'
     if execute:
-        if tf.delegate(root, action, number, notes=notes):
+        if tf.delegate(root, action, number, notes=json.dumps(bundle) if bundle else notes):
             return
         if not (root / 'watch').is_file():
             raise ValueError('Stage notes and opt-outs on the configured TestFlight watcher or its managed client')
         suffix = 'skip' if notes is None else 'notes'
-        tf.save_state(root / f'build-{number}.{suffix}', {'notes': notes}, replace=True)
+        tf.save_state(root / f'build-{number}.{suffix}', bundle or {'notes': notes}, replace=True)
     print(f'Discord {action} for TestFlight build {number}')
 
 
@@ -90,11 +100,8 @@ def check_build(root, build, included, call, webhook, execute):
     if tf.opted_out(path, number) or path.with_suffix('.pending').exists():
         return  # Explicit publication jobs own this release until review clears.
     previous = json.loads(path.read_text()) if path.exists() else None
-    if previous is not None:
-        if previous.get('state') != 'announced':
-            raise ValueError('Uncertain delivery requires manual inspection')
-        if previous.get('audience') != 'internal':
-            return
+    if previous is not None and previous.get('state') != 'announced':
+        raise ValueError('Uncertain delivery requires manual inspection')
 
     def related(name, kind):
         ref = build['relationships'][name]['data']
@@ -107,28 +114,40 @@ def check_build(root, build, included, call, webhook, execute):
         return
     detail = related('buildBetaDetail', 'buildBetaDetails')
     external = detail.get('externalBuildState')
+    refresh = previous is not None
     if external == 'IN_BETA_TESTING':
+        media = discord_media.public_media(number)
+        refresh = refresh and previous.get('audience') != 'internal'
+        if refresh and (not media or previous.get('visuals_sha256') == discord_media.fingerprint(media)):
+            return  # No new pictures. Avoid re-reading every release from Apple.
         # Even a build live in some other external group is not necessarily a
         # public release. Recheck the exact ID, English notes, link and membership.
         release = tf.load_release(number, call, queued_id=bid)
-        content = tf.format_message(release)
-    elif (not previous and detail.get('internalBuildState') == 'IN_BETA_TESTING'
+    elif (detail.get('internalBuildState') == 'IN_BETA_TESTING'
           and external == 'READY_FOR_BETA_SUBMISSION'):
+        if previous and previous.get('audience') != 'internal':
+            return  # Never downgrade an announcement.
         # Never copy private tester notes, commit messages, or build logs to Discord.
         notes_file = root / f'build-{number}.notes'
-        notes = json.loads(notes_file.read_text())['notes'] if notes_file.exists() else ''
+        staged = {'notes': ''}
+        if notes_file.exists():
+            with notes_file.open('rb') as stream:
+                staged = discord_media.read_bundle(stream)
+        media = {} if set(staged) == {'notes'} else discord_media.unpack(staged, number)
+        if refresh and (not media or previous.get('visuals_sha256') == discord_media.fingerprint(media)):
+            return
         release = {'build_id': bid, 'build_number': number, 'version': version['version'],
-                   'audience': 'internal', 'notes': notes}
-        title = f"{version['version']} (build {number})"
-        channel = 'iOS TestFlight · **Internal testers only**'
-        content = (format_announcement(version=title, channel=channel, notes=notes)
-                   if notes else f'## Jcode Mobile {title}\n{channel}')
+                   'audience': 'internal', 'notes': staged['notes']}
     else:
         return
+    content = tf.format_message(release)
     if execute:
-        tf.deliver(release, content, webhook, root)
+        tf.deliver(release, content, webhook, root, media=media, visuals_only=refresh)
     else:
+        if refresh:
+            print(f"Update comparisons only on Discord message {previous['message_id']}")
         print(content)
+        discord_media.preview(media)
 
 
 def poll(root, call, webhook, execute=False, *, config=None):
@@ -159,6 +178,7 @@ def main(argv=None):
     action.add_argument('--enable', action='store_true', help='Start watching future uploads on this host')
     action.add_argument('--poll', action='store_true', help='Drain the public queue and check for new builds')
     action.add_argument('--prepare', metavar='BUILD', help='Stage public-safe internal summary from stdin')
+    action.add_argument('--prepare-visuals', metavar='BUILD', help='Stage reviewed notes and PNG cards from stdin')
     action.add_argument('--skip', metavar='BUILD', help='Suppress this build before upload')
     parser.add_argument('--include-current', metavar='BUILD', help='Also include this exact latest build at setup')
     parser.add_argument('--state-dir')
@@ -170,6 +190,12 @@ def main(argv=None):
         print('Preview only. No state changes or Discord sends.')
     root = tf.state_root(args.state_dir)
     try:
+        if args.prepare_visuals is not None:
+            bundle = discord_media.read_bundle(sys.stdin)
+            if not isinstance(bundle, dict):
+                raise ValueError('Expected a reviewed comparison bundle')
+            prepare(root, args.prepare_visuals, bundle=bundle, execute=args.execute)
+            return 0
         if args.prepare is not None or args.skip is not None:
             notes = sys.stdin.read(4001) if args.prepare is not None else None
             prepare(root, args.prepare or args.skip, notes, execute=args.execute)

@@ -1,5 +1,7 @@
 import contextlib
+import hashlib
 import io
+import json
 from pathlib import Path
 import plistlib
 import sys
@@ -67,6 +69,30 @@ class UploadReleaseTests(unittest.TestCase):
     def test_skip_before_first_apple_write(self):
         self.assertEqual(upload.cli(['--no-discord', self.ipa]), 0)
         self.assert_staged(None)
+
+    def test_exact_ipa_checked_and_bundle_staged_before_apple_write(self):
+        bundle = {'ipa_sha256': hashlib.sha256(Path(self.ipa).read_bytes()).hexdigest(), 'notes': self.text}
+        self.notes.write_text(json.dumps(bundle))
+        self.assertEqual(upload.cli([self.ipa, '--discord-visuals-file', str(self.notes)]), 0)
+        self.assertEqual(self.events.mock_calls[:3], [self.lookup,
+                         call.watch.prepare(self.release.state_root.return_value, '0042.7', bundle=bundle, execute=True),
+                         call.asc('POST', '/v1/buildUploads', ANY)])
+        self.assertNotIn(self.text.strip(), str(self.events.asc.call_args_list))
+
+    def test_mismatched_ipa_or_missing_bundle_stops_before_apple_write(self):
+        for data in ['null', '{', json.dumps({'ipa_sha256': '1' * 64})]:
+            self.events.reset_mock()
+            self.events.asc.side_effect = self.responses
+            self.notes.write_text(data)
+            with self.assertRaisesRegex(SystemExit, 'Discord staging failed'):
+                upload.cli([self.ipa, '--discord-visuals-file', str(self.notes)])
+            self.assertEqual(self.events.mock_calls, [self.lookup])
+
+    def test_visual_bundle_is_exclusive_with_notes_and_opt_out(self):
+        for additional in [['--no-discord'], ['--discord-notes-file', str(self.notes)]]:
+            with self.assertRaises(SystemExit):
+                upload.cli([self.ipa, '--discord-visuals-file', str(self.notes), *additional])
+            self.assertEqual(self.events.mock_calls, [])
 
     def test_default_main_and_positional_cli_need_no_new_imports_or_app_gate(self):
         self.app['id'] = 'other'

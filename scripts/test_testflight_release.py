@@ -182,6 +182,9 @@ class TestFlightEligibilityTests(unittest.TestCase):
 
 
 class TestFlightAnnouncementTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('discord_gallery.catalog', return_value={}))
+
     def receipt(self, directory):
         files = list(Path(directory).rglob('*.json'))
         self.assertEqual(len(files), 1, files)
@@ -255,6 +258,7 @@ class TestFlightAnnouncementTests(unittest.TestCase):
 
 class TestFlightQueueTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('discord_gallery.catalog', return_value={}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'state'
         self.receipt = self.root / f'{BUILD_ID}.json'
         self.asc = FakeASC()

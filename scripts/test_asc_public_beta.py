@@ -15,6 +15,7 @@ WEBHOOK = 'https://discord.com/api/webhooks/123/private-test-token'
 
 class PublicBetaTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('discord_gallery.catalog', return_value={}))
         self.requests = []
         self.localizations = []
         self.review_status = 200

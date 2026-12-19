@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Preview or announce one TestFlight build or drain pending public releases."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -12,8 +13,9 @@ import tempfile
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 
+import discord_media
 from post_discord_release import (edit_discord_message, format_announcement, load_webhook,
-                                  post_to_discord, webhook_url)
+                                  post_to_discord, read_discord_message, webhook_url)
 
 APP = '6830033634'
 BUILD_NUMBER = re.compile(r'[0-9]+(?:\.[0-9]+){0,2}')
@@ -36,13 +38,14 @@ def delegate(state_dir, action, number, *, notes=None):
     """Only a configured client forwards actions. Never fall back to a second POST."""
     if not (state_root(state_dir) / 'managed-host').is_file():
         return False
-    if action not in ('--queue', '--build', '--prepare', '--skip') or not number or not BUILD_NUMBER.fullmatch(number):
+    staging = ('--prepare', '--prepare-visuals', '--skip')
+    if action not in (*staging, '--queue', '--build') or not number or not BUILD_NUMBER.fullmatch(number):
         raise ValueError('Invalid managed TestFlight operation')
     if action != '--skip' and 'DISCORD_RELEASE_WEBHOOK' in os.environ:
         raise ValueError('A local webhook override cannot redirect the managed watcher')
-    tool = 'testflight-watch' if action in ('--prepare', '--skip') else 'release-notes'
+    tool = 'testflight-watch' if action in staging else 'release-notes'
     # Remote command arguments must be fixed strings or strictly numeric. Only
-    # explicitly public-safe notes go over stdin, never credentials or the IPA.
+    # reviewed notes and their optional PNGs go over stdin, never credentials or the IPA.
     subprocess.run(['ssh', '-F', str(Path.home() / '.jcode/cloud/ssh_config'), '-o', 'BatchMode=yes',
                     'jcode-cloud', f'.local/bin/jcode-mobile-{tool}', action, number, '--execute'],
                    input=notes or '', text=True, timeout=90, check=True)
@@ -198,6 +201,11 @@ def load_release(build_number, call, *, queued_id=None, for_queue=False):
 
 
 def format_message(release):
+    if release.get('audience') == 'internal':
+        title = f"{release['version']} (build {release['build_number']})"
+        channel = 'iOS TestFlight · **Internal testers only**'
+        return (format_announcement(version=title, channel=channel, notes=release['notes'])
+                if release['notes'] else f'## Jcode Mobile {title}\n{channel}')
     return format_announcement(
         version=f"{release['version']} (build {release['build_number']})",
         channel='iOS TestFlight beta', notes=release['notes'],
@@ -211,6 +219,7 @@ def follow_public_beta(build_number, call, webhook=None, execute=False, state_di
     if not execute:
         print('Preview only. Delivery waits for verified external availability.')
         print(content)
+        discord_media.preview(discord_media.public_media(build_number))
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
@@ -224,11 +233,12 @@ def announce(build_number, call, webhook=None, execute=False, state_dir=None, *,
     content = format_message(release)
     if not execute:
         print(content)
+        discord_media.preview(discord_media.public_media(build_number))
         return
     return deliver(release, content, webhook, state_dir, queued_id is not None)
 
 
-def deliver(release, content, webhook, state_dir, queued=False):
+def deliver(release, content, webhook, state_dir, queued=False, *, media=None, visuals_only=False):
     """One POST per Apple build. Public availability upgrades the same message."""
     bid, build_number = release['build_id'], release['build_number']
     if not webhook:
@@ -237,15 +247,51 @@ def deliver(release, content, webhook, state_dir, queued=False):
     receipt = receipt_path(state_dir, bid)
     if (receipt.parent / 'managed-host').exists():
         raise ValueError('Discord delivery is managed on jcode-cloud')
+    if media is None:
+        media = discord_media.public_media(build_number) if release.get('public_link') else {}
+    # Serialize edits as well as posts. A late internal comparison must not race
+    # a queue worker promoting that very message to a public announcement.
+    receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(receipt.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _deliver_locked(receipt, release, content, webhook, queued, media, visuals_only)
+    finally:
+        os.close(fd)
+
+
+def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_only):
+    bid, build_number = release['build_id'], release['build_number']
     if opted_out(receipt, build_number):
         raise ValueError('Discord explicitly disabled for this build')
-    check_destination(state_dir, webhook)
+    check_destination(receipt.parent, webhook)
     if queued:
         # Distribution may have been cancelled or redirected during Apple reads.
         pending = receipt.with_suffix('.pending')
         if not pending.exists() or json.loads(pending.read_text()) != job_data(build_number, webhook):
             raise ValueError('Queued announcement cancelled or webhook configuration changed')
     record = {**release, 'webhook_sha256': webhook_hash(webhook), 'state': 'posting_uncertain'}
+    if media:
+        record.update(visuals_sha256=discord_media.fingerprint(media), visual_count=len(media['embeds']))
+    if visuals_only:
+        # Never create a receipt or fall through to POST from a refresh.
+        saved = json.loads(receipt.read_text())
+        if (not media or saved.get('state') != 'announced' or not saved.get('message_id')
+                or any(saved.get(k) != record.get(k) for k in (
+                    'build_id', 'build_number', 'version', 'audience', 'webhook_sha256'))
+                or saved.get('notes', '').split() != release['notes'].split()):
+            raise ValueError('Visuals do not match the confirmed announcement')
+        if saved.get('visuals_sha256') == record['visuals_sha256']:
+            return
+        message = read_discord_message(webhook, saved['message_id'])
+        if message.get('content') != format_message(saved):
+            raise ValueError('The original announcement changed. Inspect it before updating visuals.')
+        # Keep the original wording, availability, and links byte-for-byte.
+        message_id = edit_discord_message(webhook, saved['message_id'], None, **media)
+        saved.update(visuals_sha256=record['visuals_sha256'], visual_count=record['visual_count'])
+        save_state(receipt, saved, replace=True)
+        print(f'Updated visuals for TestFlight build {build_number} on Discord message {message_id}')
+        return message_id
     try:
         save_state(receipt, record)
     except FileExistsError:
@@ -259,12 +305,16 @@ def deliver(release, content, webhook, state_dir, queued=False):
                 or saved['webhook_sha256'] != record['webhook_sha256']):
             raise ValueError('Internal receipt does not match build or webhook')
         # If an edit times out the original ID remains safe to edit again.
-        message_id = edit_discord_message(webhook, saved['message_id'], content)
+        if saved.get('visuals_sha256'):
+            # Public announcements use only independently reviewed public pairs,
+            # not an internal comparison against a different baseline.
+            media = {'files': [], 'embeds': [], **media}
+        message_id = edit_discord_message(webhook, saved['message_id'], content, **media)
         verb = 'Updated'
     else:
         # Do not automatically retry an ambiguous POST, even across invocations.
         try:
-            message_id = post_to_discord(webhook, content)
+            message_id = post_to_discord(webhook, content, **media)
         except HTTPError as error:
             if error.code == 429:
                 # Discord explicitly rejected this request. Let the next timer

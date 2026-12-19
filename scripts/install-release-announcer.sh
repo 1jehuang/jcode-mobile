@@ -11,7 +11,8 @@ root=$HOME/.local/share/jcode-mobile-release-tools
 state=$HOME/.local/share/jcode-mobile/testflight-announcements
 bin=$HOME/.local/bin
 units=$HOME/.config/systemd/user
-scripts=(asc.py asc_public_beta.py testflight_release.py testflight_watch.py post_discord_release.py)
+scripts=(asc.py asc_public_beta.py testflight_release.py testflight_watch.py post_discord_release.py
+         discord_gallery.py discord_media.py)
 dest=$root/$revision/scripts
 mkdir -p "$root" "$bin" "$units"
 stage=$(mktemp -d "$root/.install.XXXXXXXX")
