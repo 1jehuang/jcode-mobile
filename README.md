@@ -36,11 +36,11 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-Tabs fill the header. The tallest, underlined mark is the current tab. Gaps separate workspaces. Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer, tap the dimmed chat or swipe left outside an open tab.
+The tallest, underlined mark in the header is the current tab. Gaps separate workspaces. Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer, tap the dimmed chat or swipe left outside an open tab.
 
 - **Close a tab:** In the sidebar, swipe left on an open session until **Close tab** fills in, then lift. Slide back to cancel. The sidebar stays open, saved history is not deleted, and the last tab stays open.
 
-- **New phone tab:** Pull left past the last tab in a phone row. Release when the **+** at the right edge fills in. A linked computer's row stops at its last window.
+- **New phone tab:** Tap **+** at the top right. You can also pull left past the last tab in a phone row and release when the **+** fills in. A linked computer's row stops at its last window.
 - **New session on the same laptop:** Long-press a tab or chat message from a supported live laptop session. Choose a new session in that repo or in the laptop's home directory, or fork the session. If the menu offers a Cloud alternative instead, it asks for confirmation before using Cloud.
 - **Settings:** Open the sessions drawer and tap the account row with the gear at the bottom.
 

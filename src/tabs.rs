@@ -33,8 +33,11 @@ pub fn layout<K: Ord + Copy>(viewport: f32, mut tabs: Vec<(u64, K)>, selected: u
         .windows(2)
         .filter(|pair| pair[0].1 != pair[1].1)
         .count() as f32;
-    let gap = (viewport * 0.18 / breaks.max(1.)).min(10.);
     let count = tabs.len() as f32;
+    // Compress workspace separators before taking a crowded tab below 22pt.
+    // The total gap budget still caps at 18% for very dense strips.
+    let budget = (viewport - 22. * count).max(2. * breaks).min(viewport * 0.18);
+    let gap = (budget / breaks.max(1.)).min(10.);
     let available = viewport - gap * breaks;
     let width = (available / count).min(MAX_WIDTH);
     let mut x = ((available - width * count) * 0.5).max(0.);

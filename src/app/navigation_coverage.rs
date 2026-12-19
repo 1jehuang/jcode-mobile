@@ -276,6 +276,29 @@ fn old_connection_cannot_change_a_reused_tab_or_its_parked_copy(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn header_plus_opens_one_new_tab_and_preserves_the_previous_draft(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.composer.update(cx, |input, cx| input.set_text("Keep my draft", cx));
+    });
+    tap(cx, "new-session");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.tab_order, [0, 1]);
+        assert_eq!(app.active_tab, 1);
+        assert!(!app.drawer_open && !app.dir_picker);
+        assert!(app.composer.read(cx).text().is_empty());
+    });
+    tap(cx, "tab-0");
+    view.update(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "Keep my draft");
+        app.account = None;
+        cx.notify();
+    });
+    tap(cx, "new-session");
+    view.read_with(cx, |app, _| assert_eq!(app.tab_order, [0, 1]));
+}
+
+#[gpui::test]
 fn right_edge_new_session_has_no_directory_sheet_and_preserves_draft(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -774,10 +797,11 @@ pub(super) fn check_crowded_header(
             draw(cx);
             let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
             assert!(cx.debug_bounds("menu").is_none());
-            assert!(cx.debug_bounds("new-session").is_none());
-            let chat_width = view.read_with(cx, |app, _| app.content_width());
-            assert_eq!(viewport.size.width, px(chat_width - 20.));
-            assert_eq!(viewport.center().x, px(width / 2.));
+            let plus = cx.debug_bounds("new-session").unwrap();
+            assert_eq!(plus.size, gpui::size(px(44.), px(44.)));
+            assert_eq!(viewport.right(), plus.left());
+            assert_eq!(viewport.center().y, plus.center().y);
+            assert!(plus.right() <= px(width) && plus.right() >= px(width - 4.));
             let targets = TABS.map(|id| cx.debug_bounds(id).unwrap());
             assert_eq!(targets.first().unwrap().left(), viewport.left());
             assert_eq!(targets.last().unwrap().right(), viewport.right());

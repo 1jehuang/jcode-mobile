@@ -2154,7 +2154,7 @@ impl MobileApp {
             .into_any_element()
     }
 
-    /// Fit every workspace's tabs across the full inset chat width.
+    /// Reserve one full tap target to the right of the fitted workspace strip.
     fn render_header(
         &mut self,
         tab: u64,
@@ -2163,8 +2163,10 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use crate::ink_border::tab_mark;
-        const INSET: f32 = 10.;
-        let viewport = (self.content_width() - 2. * INSET).max(40.);
+        const LEFT: f32 = 10.;
+        const RIGHT: f32 = 2.;
+        const ADD: f32 = 44.;
+        let viewport = (self.content_width() - LEFT - RIGHT - ADD).max(40.);
         let live = tab == self.active_tab;
         let slots = self.tab_strip_slots(tab, viewport, window, cx);
         let mut strip = div()
@@ -2267,13 +2269,35 @@ impl MobileApp {
                     })),
             );
         }
+        let connected = self.account.is_some();
         div()
             .flex()
             .items_center()
-            .px(px(INSET))
+            .pl(px(LEFT))
+            .pr(px(RIGHT))
             .h(px(48.))
             .bg(t.background)
             .child(strip)
+            .child(
+                div()
+                    .id("new-session")
+                    .debug_selector(|| "new-session".into())
+                    .flex_none()
+                    .size(px(ADD))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::ink_border::ink_icon(
+                        "icons/plus.svg", 22., 22., if connected { t.text_strong } else { t.text_muted },
+                    ))
+                    .when(live && connected, |d| {
+                        d.a11y_button("New session")
+                            .cursor_pointer()
+                            .active(|s| s.bg(t.surface))
+                            .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx)))
+                    }),
+            )
     }
 
     /// Ignore interleaved slots from other map rows. In particular, a manually
@@ -4710,7 +4734,7 @@ mod monkey_tests {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
             });
-            for selector in ["tab-0", "send"] {
+            for selector in ["tab-0", "new-session", "send"] {
                 let bounds = cx.debug_bounds(selector).expect("primary control rendered");
                 assert!(
                     bounds.size.width >= px(44.) && bounds.size.height >= px(44.),
