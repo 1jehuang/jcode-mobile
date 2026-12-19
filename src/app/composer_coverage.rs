@@ -179,10 +179,58 @@ fn composer_send_records_local_message_then_queues_processing_followup(cx: &mut 
     draw(cx);
     assert!(cx.debug_bounds("cloud-queued-1").is_none());
     assert!(cx.debug_bounds("cloud-queued-2").is_some());
+    assert!(cx.debug_bounds("prompt-badge-1").is_some());
+    assert!(cx.debug_bounds("queue-number-1").is_some());
+    assert!(cx.debug_bounds("prompt-badge-2").is_none());
     assert!(
         cx.debug_bounds("stop").is_some(),
         "clearing a processing draft reveals stop"
     );
+}
+
+#[gpui::test]
+fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(660.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 660.));
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.hidden_user_prompts = None;
+        app.session.apply_intent(LocalIntent::UserSentMessage("A compact prompt with enough words to wrap near the edge. ".repeat(3)));
+        cx.notify();
+    });
+    draw(cx);
+    let original = cx.debug_bounds("entry-1").unwrap();
+    for (hidden, name) in [(0, "prompt-badge-1"), (98, "prompt-badge-99"),
+        (99, "prompt-badge-100"), (999, "prompt-badge-1000")] {
+        view.update(cx, |app, cx| {
+            app.session.hidden_user_prompts = Some(hidden);
+            cx.notify();
+        });
+        draw(cx);
+        let number = cx.debug_bounds(name).unwrap();
+        assert!(number.left() >= px(0.) && number.left() < original.left());
+        assert!(number.bottom() <= original.top() || number.right() <= original.left() + px(4.));
+        assert_eq!(cx.debug_bounds("entry-1").unwrap(), original);
+    }
+    view.update(cx, |app, cx| {
+        app.session.apply_intent(LocalIntent::UserQueuedInterrupt("first".into()));
+        app.session.apply_intent(LocalIntent::UserQueuedInterrupt("second".into()));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("queue-number-1").unwrap().top() < cx.debug_bounds("queue-number-2").unwrap().top());
+    assert!(cx.debug_bounds("prompt-badge-1001").is_none());
+    view.update(cx, |app, cx| {
+        app.session.apply(ConnectionOutput::Event(serde_json::from_value(serde_json::json!({
+            "ev":"soft_interrupt_injected","session_id":"s","client_ids":[],"point":"remote"
+        })).unwrap()));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("queue-number-1").is_some());
+    assert!(cx.debug_bounds("queue-number-2").is_none());
+    assert!(cx.debug_bounds("prompt-badge-1001").is_some());
 }
 
 #[gpui::test]

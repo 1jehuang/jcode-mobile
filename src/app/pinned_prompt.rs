@@ -8,13 +8,24 @@ use jcode_mobile_core::session::user_prompt_text;
 use std::{cell::Cell, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// A turn keeps its color in history, the pin and its parked preview. Queue
+/// positions use the same palette but a Q prefix, never a guessed turn number.
+fn number_ink(number: usize, t: &Theme) -> gpui::Hsla {
+    const INK: [(u32, u32); 6] = [
+        (0x80caff, 0x12628b), (0xc3a6ff, 0x7347a5), (0x87d6b3, 0x13684f),
+        (0xf4bc77, 0x8c510d), (0xf49fca, 0x9b386b), (0x84d6dc, 0x086670),
+    ];
+    let (dark, light) = INK[number.saturating_sub(1) % INK.len()];
+    gpui::rgb(if t.background.l < 0.5 { dark } else { light }).into()
+}
+
 /// Keep the number in the preview's text run. A separate flex child would
 /// reserve a blank gutter under the number on every continuation line.
 pub(super) fn preview(number: Option<usize>, text: String, lines: usize, t: &Theme) -> Div {
     let content = if let Some(n) = number {
         let prefix = format!("#{n}");
         let style = gpui::HighlightStyle {
-            color: Some(t.text_secondary),
+            color: Some(number_ink(n, t)),
             font_weight: Some(gpui::FontWeight::SEMIBOLD),
             ..Default::default()
         };
@@ -45,43 +56,66 @@ pub(super) fn preview(number: Option<usize>, text: String, lines: usize, t: &The
         .child(content)
 }
 
-/// Full inline prompts may also contain photos.
-pub(super) fn card(number: Option<usize>, text: String, photos: Option<Div>, t: &Theme) -> Div {
-    let bg = Theme::prompt_background(0);
-    div()
-        .flex()
-        .items_start()
-        .gap(px(6.))
-        .children(number.map(|n| {
-            let number = n.to_string();
-            div()
-                .debug_selector(move || format!("prompt-badge-{n}"))
-                .flex_none()
-                .mt(px(4.))
-                .w(fs((number.len() as f32 * 7. + 8.).max(20.)))
-                .h(fs(20.))
-                .rounded_full()
-                .bg(bg)
-                .text_center()
-                .text_size(fs(10.))
-                .line_height(fs(20.))
-                .text_color(t.text_secondary)
-                .child(number)
-        }))
-        .child(
-            div()
-                .min_w_0()
-                .flex_shrink_1()
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(8.))
-                .bg(bg)
-                .text_size(fs(13.5))
-                .line_height(fs(21.))
-                .text_color(t.text_strong)
-                .children(photos)
-                .child(text),
-        )
+/// Use the same bubble, wrapping width and photo layout at every stage. The
+/// identifier lives in the column's 14pt margin, outside the flex calculation.
+pub(super) fn card(
+    number: Option<usize>,
+    status: Option<&'static str>,
+    text: String,
+    photos: Option<Div>,
+    t: &Theme,
+) -> Div {
+    let queued = status.is_some();
+    let body = div()
+        .min_w_0()
+        .flex_shrink_1()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .bg(Theme::prompt_background(0))
+        .text_size(fs(13.5))
+        .line_height(fs(21.))
+        .text_color(t.text_strong)
+        .when_some(status, |d, stage| {
+            d.child(div().text_size(fs(11.)).line_height(fs(16.))
+                .text_color(t.text_secondary).child(stage))
+        })
+        .children(photos);
+    let body = if queued {
+        body.when(!text.is_empty(), |d| {
+            d.child(div().min_w_0().overflow_hidden().line_clamp(3).text_ellipsis().child(text))
+        })
+    } else {
+        body.child(text)
+    };
+    div().relative().flex().items_start().child(body).children(number.map(|n| {
+        let value = if queued { format!("Q{n}") } else { n.to_string() };
+        // At three digits the right edge uses a few points of the bubble's
+        // own padding. Longer labels use the row gap rather than stealing
+        // text width, hitting the bezel or reducing type to a few pixels.
+        let long = value.len() > 3;
+        let width = match value.len() {
+            1 | 2 => 12.,
+            3 => 16.,
+            n => n as f32 * 6. + 1.,
+        };
+        let font = (width / (0.61 * value.len() as f32)).min(10.);
+        div()
+            .debug_selector(move || {
+                if queued { format!("queue-number-{n}") } else { format!("prompt-badge-{n}") }
+            })
+            .absolute()
+            .left(px(-13.))
+            .top(if long { px(-11.) } else { px(4.) })
+            .w(px(width))
+            .text_right()
+            .whitespace_nowrap()
+            .text_size(px(font))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .line_height(if long { px(11.) } else if queued { fs(16.) } else { fs(21.) })
+            .text_color(number_ink(n, t))
+            .child(value)
+    }))
 }
 
 /// Bound shaping work on large pastes. GPUI applies the final width-aware ellipsis.

@@ -89,7 +89,14 @@ pub(super) fn numbered_entries(
     session: &jcode_mobile_core::SessionState,
 ) -> impl Iterator<Item = (&TranscriptEntry, Option<usize>)> {
     let mut number = session.hidden_user_prompts;
+    let mut queued = 0;
     session.transcript.iter().map(move |entry| {
+        // Pending positions are local to this tab and do not advance the
+        // delivered counter, even when the first loaded turn is unknown.
+        if entry.is_queued {
+            queued += 1;
+            return (entry, Some(queued));
+        }
         if crate::transcript_notice::is_prompt(entry) {
             number = number.and_then(|n| n.checked_add(1));
         }
@@ -407,7 +414,7 @@ pub(super) fn key(
 pub(super) fn key_visible(
     tab: u64,
     entry: &TranscriptEntry,
-    prompt: usize,
+    _prompt: usize,
     expanded: &std::collections::HashSet<String>,
     width: f32,
     text: &str,
@@ -419,12 +426,9 @@ pub(super) fn key_visible(
     std::mem::discriminant(&entry.role).hash(&mut hash);
     let activity = crate::transcript_notice::for_entry(entry).is_some();
     if entry.role == Role::User && !activity {
-        // Acknowledgement replaces a compact queued card with the full prompt.
+        // The status line disappears on delivery. Number changes are only
+        // paint changes: neither a known ordinal nor a Q label takes width.
         entry.is_queued.hash(&mut hash);
-        // Only ordinary prompts display the badge. Inserting older prompts
-        // across a digit boundary must not invalidate assistant prose.
-        // Zero means no badge at all, which gives the text more room.
-        prompt.checked_ilog10().hash(&mut hash);
     }
     if activity {
         expanded
@@ -461,7 +465,7 @@ pub(super) fn key_visible(
 type Measurements = HashMap<(u64, u64), (Key, Pixels)>;
 
 /// Content-derived geometry only, with no row/account identifiers or raw text.
-/// The fingerprint includes rendered text, role, and prompt badge digit width.
+/// The fingerprint includes rendered text, role, and pending status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct GeometryKey {
     fingerprint: u64,
@@ -704,15 +708,18 @@ mod tests {
     }
 
     #[test]
-    fn prompt_badge_presence_and_width_invalidate_only_prompt_heights() {
+    fn numbers_do_not_reflow_prompts_but_delivery_changes_height() {
         let mut row = entry();
         let expanded = Default::default();
         let geometry = |e: &TranscriptEntry, n| key(1, e, n, &expanded, 292.).geometry();
         assert_eq!(geometry(&row, 0), geometry(&row, 100));
         row.role = Role::User;
-        assert_ne!(geometry(&row, 0), geometry(&row, 1));
-        assert_ne!(geometry(&row, 99), geometry(&row, 100));
-        assert_eq!(geometry(&row, 100), geometry(&row, 101));
+        assert_eq!(geometry(&row, 0), geometry(&row, 1));
+        assert_eq!(geometry(&row, 99), geometry(&row, 100));
+        let delivered = geometry(&row, 100);
+        row.is_queued = true;
+        assert_ne!(geometry(&row, 1), delivered);
+        assert_eq!(geometry(&row, 1), geometry(&row, 10));
     }
 
     #[test]

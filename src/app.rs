@@ -3408,33 +3408,22 @@ impl MobileApp {
             .into_any_element();
     }
 
-    /// Unconfirmed prompts have no turn number. Keep the normal prompt color
-    /// and contrast, but reserve a short status line instead of dimming prose.
+    /// A queue position isn't a delivered turn. Keep its label until the real
+    /// receipt arrives, but use the transcript's own text, gutter and photos.
     fn pending_card(
+        position: usize,
         stage: &'static str,
         text: &str,
         photos: Option<gpui::Div>,
         t: &Theme,
     ) -> gpui::Div {
-        use crate::system::fs;
-        let text = jcode_mobile_core::session::user_prompt_text(text).unwrap_or_default();
-        let preview = pinned_prompt::preview_text(text.trim());
-        div()
-            .flex().flex_col().flex_none().min_w_0().w_full()
-            .px(px(10.)).py(px(5.)).rounded(px(9.))
-            .bg(Theme::prompt_background(0))
-            .child(
-                div().flex().items_center().gap(px(5.))
-                    .text_size(fs(11.)).line_height(fs(16.)).text_color(t.text_secondary)
-                    .child(div().size(px(6.)).flex_none().rounded_full().bg(t.border_focus))
-                    .child(div().min_w_0().truncate().child(stage)),
-            )
-            .children(photos)
-            .when(!preview.is_empty(), |d| {
-                d.child(div().min_w_0().w_full().overflow_hidden()
-                    .text_size(fs(13.5)).line_height(fs(21.)).text_color(t.text_strong)
-                    .line_clamp(3).text_ellipsis().child(preview))
-            })
+        use unicode_segmentation::UnicodeSegmentation;
+        let text = jcode_mobile_core::session::user_prompt_text(text).unwrap_or_default().trim();
+        let text = match text.grapheme_indices(true).nth(256) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text.to_owned(),
+        };
+        pinned_prompt::card(Some(position), Some(stage), text, photos, t).flex_none().min_w_0()
     }
 
     fn render_regular_entry(
@@ -3448,6 +3437,7 @@ impl MobileApp {
     ) -> AnyElement {
         match e.role {
             Role::User if e.is_queued => Self::pending_card(
+                prompt_n.expect("queued entries have a local position"),
                 "Queued",
                 &e.text,
                 self.render_prompt_photos(images, t, cx),
@@ -3460,6 +3450,7 @@ impl MobileApp {
             .into_any_element(),
             Role::User => pinned_prompt::card(
                 prompt_n,
+                None,
                 jcode_mobile_core::session::user_prompt_text(&e.text)
                     .unwrap_or(&e.text).trim().to_owned(),
                 self.render_prompt_photos(images, t, cx),

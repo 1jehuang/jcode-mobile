@@ -5,7 +5,7 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:macro:format:literal:prompt-badge-{n}": 1
+        "debug_selector:dynamic:block": 1
       },
       "owner": "src/app/pinned_prompt.rs::card",
       "coverage_scope": "partial",
@@ -16,9 +16,10 @@
             "src/app/pinned_prompt_tests.rs::pinned_prompt_tap_restores_windowed_entry_and_jump_returns_to_tail",
             "src/app/synced_history_tests.rs::synced_prompt_count_correction_withdrawal_and_parked_parity",
             "src/app/pinned_prompt_tests.rs::peek_and_photo_only_prompts_remain_tappable_without_an_ordinal",
-            "src/app/transcript_layout.rs::tests::prompt_badge_presence_and_width_invalidate_only_prompt_heights"
+            "src/app/transcript_layout.rs::tests::numbers_do_not_reflow_prompts_but_delivery_changes_height",
+            "src/app/composer_coverage.rs::gutter_numbers_preserve_full_prompt_width_and_queue_positions"
           ],
-          "note": "A tap restores the inline card from a spacer. Inline badge selectors track 99, 100 and unknown, including a photo-only turn. Measured heights distinguish absent badges from single-digit ones. Not a check of photo pixels."
+          "note": "A tap restores the inline card from a spacer. Colored gutter selectors track 99, 100 and unknown, including a photo-only turn. Changing digits preserves text width, while queue delivery remeasures the status line. Not a check of photo pixels."
         }
       ]
     },
