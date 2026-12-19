@@ -1816,7 +1816,7 @@ fn gesture_map(t: &Theme) -> gpui::Div {
         .child(div().relative().flex().flex_wrap().justify_center().gap(px(10.)).p(px(10.))
             .rounded(px(18.)).bg(t.selection).child(crate::ink_border::ink_frame(18., t.border_focus))
             .child(label("↑ Voice", t.text_strong, 13.)).child(label("→ Camera", t.text_strong, 13.)))
-        .child(label("Voice: from the input line, pull up and speak. Slide back down to send, or pull farther and lift to lock. Tap × to discard.", t.text_secondary, 12.))
+        .child(label("Voice: pull up from the input line and speak, even while reading older messages. Lift or slide back down to send. Tap × to discard.", t.text_secondary, 12.))
 }
 
 fn label(text: impl Into<SharedString>, color: Hsla, size: f32) -> gpui::Div {
