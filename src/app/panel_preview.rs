@@ -18,6 +18,7 @@ impl MobileApp {
             .filter(|_| !(parked.lazy_startup && loaded))
             .map(|text| orb_row(crate::ink::Shape::Kernel, text, t.text_muted));
         let earlier = self.earlier_preview_label(id);
+        let glass = glass::Glass::default();
         let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
         let empty = earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
         let body = if empty && opening {
@@ -108,7 +109,7 @@ impl MobileApp {
             let max = parked.scroll.max_offset().y;
             let offset = if parked.follow { max } else { -parked.scroll.offset().y };
             let show_jump = max - offset >= px(56.);
-            let (column, prompt, glass) = pinned_prompt::transcript(rows, id, self.prior_prompt(id), &scroll, t, cx);
+            let (column, prompt) = pinned_prompt::transcript(rows, id, self.prior_prompt(id), &scroll, &glass, t, cx);
             div().relative().flex_1().min_h_0()
                 .child(glass.scroll(&scroll, div().id("preview-transcript").debug_selector(|| "preview-transcript".into())
                     .size_full().overflow_y_scroll().track_scroll(&scroll)
@@ -126,8 +127,10 @@ impl MobileApp {
             })
             // Match the destination even on a lazy tab whose summary arrived
             // before its first transcript. Never reuse the active tab's board.
-            .children(todos.pinned)
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().when(empty, |d| d.overflow_hidden()).child(body))
+            .child(glass.stack(
+                div().relative().flex_1().min_h_0().flex().flex_col().when(empty, |d| d.overflow_hidden()).child(body).into_any_element(),
+                todos.pinned, t.background,
+            ))
             .child(div().id("preview-composer").debug_selector(|| "preview-composer".into())
                 .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, Some(parked.id), t, window, cx)))
             // Paint an opaque hit-test layer last. The matching visuals are not
@@ -283,6 +286,91 @@ Third output line".into(),
         assert_eq!(cx.debug_bounds("entry-63"), Some(last));
         assert_eq!(cx.debug_bounds("chat-composer"), Some(composer));
         view.read_with(cx, |app, cx| assert_eq!(app.composer.read(cx).text(), DRAFT));
+    }
+
+    #[gpui::test]
+    fn unpinned_transcript_fades_only_at_scrolled_edges(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        prepare_destination(&view, cx);
+        let handle = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+        let viewport = handle.bounds();
+        let edges = |cx: &mut VisualTestContext| cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let mut strip = viewport;
+            strip.size.height = px(32.);
+            let quads = window.painted_quads();
+            let top = quads.iter().any(|q| q.bounds == strip.scale(scale));
+            strip.origin.y = viewport.bottom() - strip.size.height;
+            let bottom = quads.iter().any(|q| q.bounds == strip.scale(scale));
+            (top, bottom)
+        });
+        assert_eq!(edges(cx), (true, true));
+        view.update(cx, |_, cx| {
+            handle.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(edges(cx), (false, true));
+        view.update(cx, |_, cx| {
+            handle.scroll_to_bottom();
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(edges(cx), (true, false));
+    }
+
+    #[gpui::test]
+    fn board_underpaint_keeps_native_scroll_and_preview_geometry(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.seed_todo_demo(false);
+            app.session.transcript.extend((20..50).map(history));
+            app.follow = false;
+            cx.notify();
+        });
+        draw(cx);
+        let handle = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+        view.update(cx, |_, cx| {
+            handle.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+        draw(cx);
+        let board = cx.debug_bounds("pinned-todos").unwrap();
+        let first = cx.debug_bounds("entry-1").unwrap();
+        assert!(first.top() >= handle.bounds().top() && handle.bounds().top() >= board.bottom(),
+            "first {first:?}, viewport {:?}, board {board:?}", handle.bounds());
+        let delta = board.center().y - first.center().y;
+        view.update(cx, |_, cx| {
+            handle.set_offset(point(px(0.), delta));
+            cx.notify();
+        });
+        draw(cx);
+
+        let check = |cx: &mut VisualTestContext, card, row, scroll: &ScrollHandle| {
+            let card = cx.debug_bounds(card).unwrap();
+            let row = cx.debug_bounds(row).unwrap();
+            near(card.center().y, row.center().y, "row behind board");
+            assert!(row.bottom() <= scroll.bounds().top(), "outside the native hit-test clip");
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                let quads = window.painted_quads();
+                let face = quads.iter().find(|q| q.bounds == card.scale(scale)).expect("card tint");
+                let prompt = quads.iter().find(|q| {
+                    q.bounds.top() == row.top().scale(scale)
+                        && q.bounds.size.width > px(100.).scale(scale)
+                        && q.bounds.size.width < face.bounds.size.width
+                }).expect("real inline prompt background, not a copy of the pin");
+                assert!(prompt.order < face.order, "board must paint last");
+                assert!(prompt.content_mask.bounds.top() <= prompt.bounds.top());
+            });
+        };
+        check(cx, "pinned-todos", "entry-1", &handle);
+        park_and_preview(&view, cx);
+        let preview = preview_scroll();
+        check(cx, "preview-pinned-todos", "preview-entry-1", &preview);
+        assert_eq!(preview.offset(), handle.offset());
+        assert_eq!(preview.max_offset(), handle.max_offset());
     }
 
     #[gpui::test]

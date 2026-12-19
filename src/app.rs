@@ -2,6 +2,7 @@
 //! state, and switches between the sign-in, chat and settings screens.
 
 use crate::ink_border::InkBorder;
+use crate::session_scene::glass;
 use jcode_mobile_core::mobile_sync::SessionShortcut;
 use std::time::Duration;
 
@@ -2811,6 +2812,7 @@ impl MobileApp {
             None
         };
         self.suggestions_shown = recent.is_some();
+        let glass = glass::Glass::default();
         let body = if empty
             && ((self.open_resumes && self.open_started.is_some()) || self.opening_local_history())
         {
@@ -2832,8 +2834,8 @@ impl MobileApp {
                 })
                 .into_any_element()
         } else {
-            let (column, prompt, glass) = pinned_prompt::transcript(
-                rows, self.active_tab, self.prior_prompt(self.active_tab), &self.transcript_scroll, t, cx,
+            let (column, prompt) = pinned_prompt::transcript(
+                rows, self.active_tab, self.prior_prompt(self.active_tab), &self.transcript_scroll, &glass, t, cx,
             );
             div()
                 .relative()
@@ -2963,8 +2965,7 @@ impl MobileApp {
                     )
                 },
             )
-            .children(todos.pinned)
-            .child(body)
+            .child(glass.stack(body, todos.pinned, t.background))
             .children(camera)
             .child(self.render_composer(t, window, cx))
             .into_any_element();
@@ -3013,6 +3014,7 @@ impl MobileApp {
             (false, false) => "pinned-todos",
         };
         let card = div().id(id).debug_selector(move || id.into()).min_w_0().flex_none()
+            .when(!finished, |d| d.bg(t.surface.opacity(0.30)))
             .when(!preview, |d| {
                 let description = if finished { "Completed todos" } else { "Todo list" };
                 d.a11y_button(description).cursor_pointer()
@@ -3158,7 +3160,7 @@ impl MobileApp {
         div().absolute().left(px(14.)).right(px(14.)).bottom_0().flex().justify_center()
     }
 
-    fn jump_pill(status: String, t: &Theme, glass: &crate::session_scene::glass::Glass) -> gpui::Div {
+    fn jump_pill(status: String, t: &Theme, glass: &glass::Glass) -> gpui::Div {
         // Bias the visible face down, leaving the extra hit area above it
         // rather than extending it into the Git controls or composer.
         div()
@@ -3169,7 +3171,7 @@ impl MobileApp {
                     .debug_selector(|| "jump-face".into())
                     .relative().min_w_0().max_w_full().min_h(px(26.))
                     .px(px(10.)).py(px(4.)).gap(px(5.)).rounded_full()
-                    .flex().items_center().bg(t.surface.opacity(0.66)).shadow_sm()
+                    .flex().items_center().bg(glass::wash(t.surface, 0.76, 0.58)).shadow_sm()
                     .child(glass.jump_face())
                     .child(crate::ink_border::ink_frame(999., t.border_focus.opacity(0.8)))
                     .text_color(t.text_strong).text_size(crate::system::fs(11.))
@@ -3651,13 +3653,7 @@ impl MobileApp {
             .px(px(12.))
             .py(px(gap))
             .relative()
-            .bg(with_alpha(t.background, 0.64))
-            .child(div().absolute().left_0().right_0().top(px(-10.)).h(px(10.))
-                .bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(with_alpha(t.background, 0.), 0.),
-                    gpui::linear_color_stop(with_alpha(t.background, 0.64), 1.),
-                )))
+            .bg(glass::wash(t.background, glass::FOOT, 0.74))
             .when_some(
                 if preview
                     || self.voice.auto_send

@@ -3,6 +3,7 @@
 //! Keep the native ScrollHandle and exact full-document geometry. Native
 //! layout measures all variable-height rows. Measured rows and fixed-height
 //! tool runs use equal-height spacers outside the visible content.
+use crate::session_scene::glass::{BOARD_UNDERPAINT, UNDERPAINT};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
     LayoutId, Pixels, Window, px,
@@ -46,7 +47,7 @@ impl Reader {
         Self {
             top,
             exact: true,
-            before: scroll.min(min_max) - px(OVERSCAN),
+            before: scroll.min(min_max) - px(OVERSCAN.max(BOARD_UNDERPAINT)),
             after: scroll + viewport + px(OVERSCAN),
         }
     }
@@ -69,7 +70,7 @@ impl Reader {
             top: px(12.),
             exact: !has_footer,
             before: near - viewport - px(OVERSCAN),
-            after: far + px(OVERSCAN),
+            after: far + px(OVERSCAN.max(BOARD_UNDERPAINT)),
         }
     }
 
@@ -233,10 +234,11 @@ impl super::MobileApp {
             gpui::canvas(
                 move |bounds, window, cx| {
                     let clip = window.content_mask().bounds;
-                    let start = ((clip.top() - bounds.top()) / step).floor() as usize;
-                    // The editor's glass reveals a few more tool lines than
-                    // the native hit-test clip. Keep the rest virtualized.
-                    let bottom = clip.bottom() + px(crate::session_scene::glass::UNDERPAINT);
+                    // Only materialize the extra tool lines that could paint
+                    // under the board or editor, never their hitboxes.
+                    let top = (clip.top() - px(BOARD_UNDERPAINT)).max(px(0.));
+                    let start = ((top - bounds.top()) / step).floor() as usize;
+                    let bottom = clip.bottom() + px(UNDERPAINT);
                     let end = (((bottom - bounds.top()) / step).ceil() as usize)
                         .min(headers.len());
                     if start >= end {
@@ -738,6 +740,7 @@ mod tests {
         assert!(!unknown.skip(Some(px(50.))));
         assert!(!reader(900.).skip(Some(px(200.))));
         assert!(!reader(600.).skip(Some(px(10.))));
+        assert!(!reader(550.).skip(Some(px(10.))), "under expanded board");
         assert!(reader(0.).skip(Some(px(50.))));
         assert!(reader(2200.).skip(Some(px(50.))));
     }

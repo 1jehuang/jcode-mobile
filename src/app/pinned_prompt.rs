@@ -138,10 +138,10 @@ pub(super) fn transcript(
     tab: u64,
     prior: Option<&jcode_mobile_core::mobile_sync::PriorPrompt>,
     scroll: &ScrollHandle,
+    glass: &Glass,
     t: &Theme,
     cx: &Context<MobileApp>,
-) -> (Div, Option<AnyElement>, Glass) {
-    let glass = Glass::default();
+) -> (Div, Option<AnyElement>) {
     let prompts = std::mem::take(&mut rows.prompts);
     let column = div()
         .w_full()
@@ -154,7 +154,7 @@ pub(super) fn transcript(
         .children(rows.finish());
     let prior_seq = prior.map(|p| p.seq);
     if prompts.is_empty() && prior_seq.is_none() {
-        return (column, None, glass);
+        return (column, None);
     }
 
     let positions = Rc::new(Cell::new(Vec::new()));
@@ -243,24 +243,10 @@ pub(super) fn transcript(
                 .flex()
                 .flex_col()
                 .justify_center()
-                .bg(with_alpha(t.background, 0.46))
+                .bg(glass::wash(t.background, glass::HEAD, glass::HEAD))
                 .px(px(14.))
                 .py(px(5.))
-                .child(self::preview(number, text, lines, &t))
-                // Soften partially scrolled lines without extending the hit target.
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(px(-12.))
-                        .h(px(12.))
-                        .bg(gpui::linear_gradient(
-                            180.,
-                            gpui::linear_color_stop(with_alpha(t.background, 0.46), 0.),
-                            gpui::linear_color_stop(with_alpha(t.background, 0.), 1.),
-                        )),
-                );
+                .child(self::preview(number, text, lines, &t));
             let mut pin = if preview {
                 pin.into_any_element()
             } else {
@@ -314,7 +300,7 @@ pub(super) fn transcript(
             if measured.height > room {
                 return None;
             }
-            underlay.pin(measured.height);
+            underlay.pin(measured.height, next);
             pin.prepaint_at(viewport.origin, window, cx);
             Some(pin)
         },
@@ -326,7 +312,7 @@ pub(super) fn transcript(
     )
     .absolute()
     .inset_0();
-    (column, Some(overlay.into_any_element()), glass)
+    (column, Some(overlay.into_any_element()))
 }
 
 #[test]

@@ -3741,6 +3741,29 @@
       ]
     },
     {
+      "owner": "src/session_scene/glass.rs::impl:Glass::stack",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": ["src/app/panel_preview.rs::tests::board_underpaint_keeps_native_scroll_and_preview_geometry"],
+          "note": "GPUI painted quads put the original inline prompt behind the live and parked board, outside the native scroll viewport. Device compositing and GPU timing remain manual checks."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/todo_completion.rs::tests::sideways_drag_over_tall_board_moves_only_the_panel",
+            "src/app/todo_completion.rs::tests::pinned_todo_keeps_intent_and_progress_when_tapped"
+          ],
+          "note": "Taps toggle the measured board and horizontal drags still page without moving its inner scroll."
+        }
+      ]
+    },
+    {
       "owner": "src/session_scene/glass.rs::impl:Glass::jump_face",
       "renderer": true,
       "handler": false,
@@ -3812,9 +3835,11 @@
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/session_scene/glass.rs::glass_blurs_only_covered_transcript_slices"
+            "src/session_scene/glass.rs::glass_blurs_only_covered_transcript_slices",
+            "src/session_scene/glass.rs::edge_fades_track_scroll_even_without_pins_and_yield_to_incoming_prompts",
+            "src/app/panel_preview.rs::tests::unpinned_transcript_fades_only_at_scrolled_edges"
           ],
-          "note": "A synthetic GPUI scene checks that only the parts of monochrome glyphs under the pin and composer are blurred. The reading area, pin text and adjacent panel stay sharp. Native compositing, image quality and GPU timing need device checks."
+          "note": "A synthetic GPUI scene checks normalized blur ramps and sharp foreground labels. Headless painted quads verify unpinned edge fades retreat at each document endpoint. Native compositing, image quality and GPU timing need device checks."
         },
         {
           "kind": "hit_tested",
