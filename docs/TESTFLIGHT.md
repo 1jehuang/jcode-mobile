@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797671239, compact tab focus, December 19, 2026 (UTC)
+
+- **Internal only.** Upload `COMPLETE`. At 09:16:18 UTC Apple reported build `bb16ffc5-d5b4-414e-b7bb-4f3626fd1167` as `VALID`, unexpired and `IN_BETA_TESTING` with one internal group and zero external groups. No external review or App Store submission.
+- The managed watcher's receipt and Discord message `1583775946845065288` matched the staged summary, internal tester label and build number. No invitation link.
+- Tabs keep their positions and touch targets. A taller mark and a moving underline identify the current session without opening a title pill. Busy sessions retain their activity color. Session names remain in the drawer and accessibility labels.
+- Signed Mobile `2b4aab3b05561f5147b7a20a4034a626685ea8d4` on `827ec36` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. Main change `adf254e`. Managed build `20261219-090830531-15`. IPA SHA-256 `f2d2ef256c42e27654f335e3f32700899372a73f94730868bf6198e2262e7be4`. Verified four executable signatures, 37 resource seals, three distribution profiles, `20261219-0905+2b4aab3b` and matching arm64 symbols.
+- Locked workspace tests: 1,009 passed on the signed source and 1,035 on main, each with 0 failed and 20 ignored. Native Linux GPUI previews at 320, 390 and 430 points covered light and dark appearances, large type and reduced motion. With 32 tabs, a tap changed only the two affected marks and their underlines. Reversing a swipe restored identical pixels and committing switched from session 14 to 15. No physical iPhone test.
+
 ## Build 1797669361, ink lines, Send and version row, December 19, 2026 (UTC)
 
 - **Internal only.** Upload `COMPLETE`. At 08:42:11 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `92c14ed9-6635-4b46-a515-794d65c5b72e`. One internal group, zero external groups. No external review or App Store submission.
