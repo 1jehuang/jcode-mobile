@@ -28,6 +28,7 @@ use a11y::A11yExt as _;
 #[cfg(test)]
 mod account_coverage;
 mod account_profile;
+mod activity_status;
 mod apple_sign_in;
 mod cloud_machine;
 #[cfg(test)]
@@ -2769,6 +2770,7 @@ impl MobileApp {
             .map(|notice| self.render_live_notice(notice, &self.expanded_notices, t, cx))
             .collect();
         if let Some(a) = self.activity() {
+            let observed = self.observe_activity(at_bottom, window, cx);
             self.activity_orb
                 .update(cx, |o, cx| o.set_state(orb_state(a), cx));
             // Live notices ("Interrupted") share the activity row's steady
@@ -2784,7 +2786,7 @@ impl MobileApp {
                         .gap(px(14.))
                         .children(notices)
                         .child(
-                            orb_row(activity_shape(a), a, t.text_muted)
+                            self.activity_row(self.active_tab, &self.session, a, Some(observed), t)
                                 .id("transcript-activity")
                                 .debug_selector(|| "transcript-activity".into()),
                         ),

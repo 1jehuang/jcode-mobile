@@ -521,6 +521,8 @@ pub struct AlertTurn {
 struct LocalTurn {
     /// Only a send we observed, never the start of an attach or a stream.
     started: Option<Instant>,
+    /// Unlike Settings, the activity line must not reuse the previous turn's usage.
+    has_usage: bool,
     prompt_id: Option<u64>,
     /// The wire reports TurnStopped before the terminal Error on failure.
     stopped: Option<AlertTurn>,
@@ -705,6 +707,15 @@ impl SessionState {
         !self.pending_interrupts.is_empty()
     }
 
+    pub fn turn_started(&self) -> Option<Instant> {
+        self.local_turn.started
+    }
+
+    /// Latest reported provider call in this turn, not a cumulative total.
+    pub fn live_tokens(&self) -> Option<(u64, u64)> {
+        self.local_turn.has_usage.then_some((self.token_input, self.token_output))
+    }
+
     fn fresh_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -732,11 +743,13 @@ impl SessionState {
         match intent {
             LocalIntent::UserSentMessage(text) => {
                 let e = self.entry(Role::User, text);
-                if Alert::apple_fallback() {
-                    self.local_turn = LocalTurn {
-                        started: Some(Instant::now()), prompt_id: Some(e.id), stopped: None,
-                    };
-                }
+                self.local_turn = LocalTurn {
+                    started: Some(Instant::now()),
+                    prompt_id: Alert::apple_fallback().then_some(e.id),
+                    ..Default::default()
+                };
+                self.server_phase = None;
+                self.status_detail = None;
                 self.transcript.push(e);
                 self.is_processing = true;
                 self.error_banner = None;
@@ -796,12 +809,15 @@ impl SessionState {
                 self.local_turn = LocalTurn::default();
                 self.is_processing = false;
                 self.is_reasoning = false;
+                self.server_phase = None;
+                self.status_detail = None;
             }
             ConnectionPhase::Disconnected | ConnectionPhase::Sleeping | ConnectionPhase::Reconnecting { .. } => {
                 self.local_turn = LocalTurn::default();
                 self.is_processing = false;
                 self.is_reasoning = false;
                 self.server_phase = None;
+                self.status_detail = None;
                 self.finish_streaming();
             }
             ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. } => {}
@@ -915,6 +931,8 @@ impl SessionState {
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     self.local_turn = LocalTurn::default();
+                    self.server_phase = None;
+                    self.status_detail = None;
                     self.todo_state = None;
                     self.synced_todo_replay = None;
                     self.todo_finished_at_ms = None;
@@ -1021,9 +1039,13 @@ impl SessionState {
                     }),
                 }
             }
+            TokenUsage { session_id, .. } | ConnectionPhase { session_id, .. }
+            | BackgroundProgress { session_id, .. }
+                if self.session_id.as_ref().is_some_and(|id| id != &session_id) => {}
             TokenUsage { input, output, .. } => {
                 self.token_input = input;
                 self.token_output = output;
+                self.local_turn.has_usage = self.is_processing || self.is_reasoning;
             }
             ConnectionPhase { phase, .. } => {
                 self.server_phase = if phase.is_empty() { None } else { Some(phase) }

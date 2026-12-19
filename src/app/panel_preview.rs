@@ -67,7 +67,7 @@ impl MobileApp {
             }
             if let Some(activity) = Self::activity_for(session) {
                 parked.preview_activity_orb.update(cx, |orb, cx| orb.set_state(orb_state(activity), cx));
-                rows.push(orb_row(super::activity_shape(activity), activity, t.text_muted).into_any_element());
+                rows.push(self.activity_row(id, session, activity, None, t).into_any_element());
             }
             if let Some(error) = &session.error_banner {
                 rows.push(banner(error, t.error, t).into_any_element());
