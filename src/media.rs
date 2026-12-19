@@ -180,6 +180,9 @@ pub fn format(media_type: &str) -> Option<gpui::ImageFormat> {
 }
 
 #[cfg(target_os = "ios")]
+pub(crate) use imp::symbol;
+
+#[cfg(target_os = "ios")]
 mod imp {
     use super::{Event, Source, emit};
     use jcode_mobile_core::SessionImage;
@@ -199,7 +202,7 @@ mod imp {
     }
 
     /// A bridge symbol, or None on an older bundle that lacks it.
-    fn symbol(name: &CStr) -> Option<*mut c_void> {
+    pub(crate) fn symbol(name: &CStr) -> Option<*mut c_void> {
         // SAFETY: plain dynamic lookup. Callers transmute to the Swift signature.
         unsafe {
             let path = c"@executable_path/Frameworks/JcodeBridge.framework/JcodeBridge";

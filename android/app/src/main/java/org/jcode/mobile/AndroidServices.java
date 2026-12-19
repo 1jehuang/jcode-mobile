@@ -55,7 +55,15 @@ public final class AndroidServices {
     private static final Object ACCOUNT_LOCK = new Object();
     private static final String ACCOUNT_KEY = "jcode.accounts.aes-gcm.v1";
     private static final int MAX_ACCOUNT = 1024 * 1024;
-    public AndroidServices(Activity activity) { this.activity = activity; nativeInit(); }
+    private final InlineHtml previews;
+    public AndroidServices(Activity activity) {
+        this.activity = activity;
+        previews = new InlineHtml(activity, this::nativeHtmlFrame);
+        nativeInit();
+    }
+    private native void nativeHtmlFrame(long request, byte[] png);
+    public boolean supportsInlineHtml(String unused) { return InlineHtml.available(); }
+    public boolean inlineHtml(String payload) { return previews.open(payload); }
     private native void nativeInit();
     private native void nativeMedia(long request, int status, byte[] data, String mediaType);
     private native void nativeResume(String url);
@@ -93,6 +101,7 @@ public final class AndroidServices {
     }
     public void onPause() { foreground = false; stopObservingSettings(); audioStop(); }
     public void onDestroy() {
+        previews.closeAll();
         foreground = false; TurnKeepAliveService.cancel(activity); stopObservingSettings(); audioStop();
         if (picking) finishMedia(mediaRequest, 2);
         else cleanupCamera();
