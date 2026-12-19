@@ -4,6 +4,7 @@
 
 - **Internal only.** At 19:47:53 UTC Apple confirmed one completed upload for iOS 1.0 build `24a23368-4594-4d50-a94e-9954fbf8fe0b`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group, no external groups. No public submission or distribution.
 - The watcher recorded one internal receipt. Discord message `1583934492366741515` matched the staged summary and internal-only label at 19:50:11 UTC, with no join link.
+- At 20:04:20 UTC the managed watcher added 12 matched Linux GPUI phone comparisons in 10 embeds on that same message. All 10 Discord CDN PNGs matched the reviewed bytes. A still could not verify which photos a voice message sent. The 20:05 UTC poll left the edit and original wording unchanged.
 - Swipe left on a sidebar tab to close it without deleting history. Branch names appear beside repositories and are searchable. The top-right **+** opens a new session. Map zoom opens the highlighted card, and inserting a laptop neighbor opens an editable draft while the computer confirms creation.
 - Transcript blur follows the pinned prompt, jump button and editor edges. Voice sends use the photos attached at gesture start, leaving unrelated text and later photos in the composer.
 - Signed Mobile `d063d8e8400da4263d929b432042e3866315767e` on the previous release source, with iOS dependency `272b0b4bbad0f9765919979440532b9c90a93eb4`. Main integration `2a07c91` excludes unrelated work in progress. Managed build `20261219-194105458-15`, stamp `20261219-1936+d063d8e8`, IPA SHA-256 `f4da99dd9dab1f52a70e9f15b3a55ed37657efd908b47eea193580b43b9b7fc8`. Matched both source archives, four signatures, 36 resource seals, three distribution profiles and the arm64 symbol UUID.
@@ -14,6 +15,7 @@
 
 - **Internal only.** At 18:49:27 UTC Apple confirmed iOS 1.0 build `0ee0f10e-b4ee-49a8-9a87-bd7da1282491` was `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. No public review or distribution.
 - The watcher recorded one internal announcement. Discord message `1583919391014260868` matched the combined notes and internal-only label, without a join link.
+- At 20:01:31 UTC the managed watcher added 15 matched Linux GPUI phone comparisons covering all 11 announcement items in 10 embeds. All 10 Discord CDN PNGs matched the reviewed bytes. The 20:05 UTC poll left the same message, original wording and edit timestamp unchanged.
 - Reply images fit the chat column. Tap to zoom, drag or pinch in place, and tap again to fit. There is no fullscreen viewer or photo-to-draft action. Refreshing history keeps photos on the correct tool card.
 - The full `3c15229` release is included. Hold a message to start a separate repo or home session on the named, supported laptop, or fork there. The map pans during the first pinch and accepts insertions at gaps. Tabs fill the header. The drawer opens from the leftmost 10% and dismisses completely.
 - Pull up from the composer while reading older messages to record with a taller waveform. The footer separates runtime and machine from model and sign-in method, without email. The purple ink cloud identifies Serverless.

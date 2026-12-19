@@ -1,0 +1,6 @@
+[
+  {
+    "text": "Interactive diagrams now appear in chat. Tap a preview to explore it full screen, then tap Done to return to the conversation.",
+    "text_only": "The chat thumbnail and full-screen reader require the native iOS or Android WebView. Both unmodified Linux builds opt out. Synthetic Linux frames would show neither change."
+  }
+]
