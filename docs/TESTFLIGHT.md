@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797656405, verified prompt numbers, December 19, 2026 (UTC)
+
+- **Internal only.** Upload `COMPLETE`. At 05:08:16 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `56f24553-94e1-4355-a2e8-cadb3a241dc7`. One internal group, zero external groups. No external review or App Store submission.
+- Inline prompts, pins and swipe previews show the same global number when known. Attached Cloud history uses the daemon’s hidden-prompt count. A short unattached preview does not prove the start of a chat. When the number is unknown, tap the text or photo caption to return to the original without a badge or arrow.
+- A clipped computer history can use a verified overlap or an optional `prompt_count` on the existing newest-page response. No extra reads for numbering. The desktop and Worker experiments were not deployed, so a partial history can remain unnumbered until earlier pages establish its position.
+- Signed Mobile `efb2d258077403808a71d40b4c23572fb6a70968` on `7b07750` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. Main changes `b7e19f2` and `bf15799`. IPA SHA-256 `54dcee41361099eccd480438b85fab3fbb0a29da0c20e4e963b514d32a732d3a`. Verified four signatures, 36 resource seals, three distribution profiles, `20261219-0452+efb2d258` and the matching arm64 symbol UUID.
+- Serial app and core suites: 980 passed on the signed source and 997 on clean main, each with 0 failed and 20 ignored. Linux GPUI loopback previews at 390 and 320 points checked #100, an unnumbered photo, taps back to both originals, and swipes in both directions with a pause before lift. The narrow preview used 1.4× text with Reduce Motion. A delayed older page added badges without moving the reading lines. No physical iPhone test.
+
 ## Build 1797650593, Latest pill and pinned todo swipes, December 19, 2026 (UTC)
 
 - **Internal only.** Upload `COMPLETE`. At 03:28:34 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `7309acde-019a-4429-bcf0-a3cbeea54a9a`. One internal group, zero external groups. No external review or App Store submission.
