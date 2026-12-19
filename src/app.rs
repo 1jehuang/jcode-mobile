@@ -2,6 +2,7 @@
 //! state, and switches between the sign-in, chat and settings screens.
 
 use crate::ink_border::InkBorder;
+use jcode_mobile_core::mobile_sync::SessionShortcut;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -122,21 +123,6 @@ enum Screen {
     SignIn,
     Chat,
     Settings,
-}
-
-#[derive(Clone, Copy)]
-enum SessionShortcut {
-    Repo,
-    Home,
-}
-
-impl SessionShortcut {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Repo => "New session in this repo",
-            Self::Home => "New session in home",
-        }
-    }
 }
 
 enum SignInOutcome {
@@ -1315,35 +1301,6 @@ impl MobileApp {
         cx.notify();
     }
 
-    /// Resolve again at click time. Never interpret a computer-local directory
-    /// on a Cloud machine or fall through to Home for a missing repo path.
-    fn shortcut_target(&self, id: u64, shortcut: SessionShortcut) -> Option<(Workspace, Option<String>)> {
-        self.account.as_ref()?;
-        let source = self.tab_session(id)?;
-        if self.session_is_local_chat(source) {
-            return None;
-        }
-        let dir = match shortcut {
-            SessionShortcut::Repo => {
-                let path = source.repo_root.as_ref().or(source.working_dir.as_ref())?;
-                Some(jcode_mobile_core::prefs::normalize_dir(path)?)
-            }
-            SessionShortcut::Home => None,
-        };
-        Some((source.cloud_workspace(), dir))
-    }
-
-    fn start_from_tab(&mut self, id: u64, shortcut: SessionShortcut, cx: &mut Context<Self>) {
-        let Some((workspace, dir)) = self.shortcut_target(id, shortcut) else { return };
-        if !self.insert_empty_tab_after(id, cx) {
-            return;
-        }
-        self.session.requested_home = dir.is_none();
-        self.session.working_dir = dir.clone();
-        self.open_cloud_connection(None, dir, None, false, workspace, cx);
-        cx.notify();
-    }
-
     fn render_tab_menu(&self, id: u64, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let s = self.tab_session(id);
         let title = s
@@ -1352,7 +1309,6 @@ impl MobileApp {
         let session_id = s.and_then(|s| s.session_id.clone());
         let many = self.tab_order.len() > 1;
         let local = s.is_some_and(|s| self.session_is_local_chat(s));
-        let can_fork = self.account.is_some() && !self.offline && session_id.is_some() && !local;
         let row = |key: &'static str, text: &'static str, color: Hsla, enabled: bool| {
             div()
                 .id(key)
@@ -1401,30 +1357,23 @@ impl MobileApp {
                 }),
             ));
         }
-        list = list
-            .child(
-                row("tm-rename", "Rename", t.text, !local).when(!local, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| this.feel_rename_tab(id, cx)))
-                }),
-            )
-            .child(
-                row(
-                    "tm-fork",
-                    "Fork session",
-                    if can_fork { t.text } else { t.text_muted },
-                    can_fork,
-                )
-                .when(can_fork, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| this.fork_tab(id, cx)))
-                }),
-            );
-        for (key, shortcut) in [("tm-new-repo", SessionShortcut::Repo), ("tm-new-home", SessionShortcut::Home)] {
-            let enabled = self.shortcut_target(id, shortcut).is_some();
-            list = list.child(row(key, shortcut.label(), t.text, enabled).when(enabled, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| {
+        if !local {
+            list = list.child(row("tm-rename", "Rename", t.text, true).on_click(
+                cx.listener(move |this, _, _, cx| this.feel_rename_tab(id, cx)),
+            ));
+        }
+        for (key, action) in [
+            ("tm-fork", SessionShortcut::Fork),
+            ("tm-new-repo", SessionShortcut::Repo),
+            ("tm-new-home", SessionShortcut::Home),
+        ] {
+            let shortcut = self.tab_shortcut(id, action);
+            let enabled = shortcut.available();
+            list = list.child(row(key, shortcut.label(false), t.text, enabled).when(enabled, |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| {
                     if this.tab_menu == Some(id) {
                         close(this, cx);
-                        this.start_from_tab(id, shortcut, cx);
+                        this.run_shortcut(&shortcut, window, cx);
                     }
                 }))
             }));
@@ -4705,6 +4654,7 @@ impl MobileApp {
         .find(|input| input.read(cx).is_focused(window))
         .cloned()
         .or_else(|| self.focused_rename_input(window, cx))
+        .or_else(|| self.shortcut_input().filter(|i| i.read(cx).is_focused(window)).cloned())
         .or_else(|| {
             self.apple_link
                 .as_ref()

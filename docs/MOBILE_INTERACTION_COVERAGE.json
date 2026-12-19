@@ -1503,7 +1503,6 @@
         "row:dynamic:key": 1,
         "row:literal:tm-close": 1,
         "row:literal:tm-copy": 1,
-        "row:literal:tm-fork": 1,
         "row:literal:tm-map": 1,
         "row:literal:tm-open": 1,
         "row:literal:tm-others": 1,
@@ -1518,7 +1517,8 @@
             "src/app/overlay_coverage.rs::tab_shortcuts_use_the_held_workspace_not_the_active_tab",
             "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
             "src/app/overlay_coverage.rs::rename_save_cancel_empty_unicode_and_settled_keyboard_viewports",
-            "src/app/modal_ownership_coverage.rs::tab_menu_owns_overlaps_and_local_actions"
+            "src/app/modal_ownership_coverage.rs::tab_menu_owns_overlaps_and_local_actions",
+            "src/app/session_shortcut_tests.rs::computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor"
           ]
         },
         {
@@ -1536,7 +1536,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 9
+        "on_click": 8
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_tab_menu",
@@ -2392,15 +2392,16 @@
         "debug_selector:literal:msg-menu-dismiss": 1,
         "id:dynamic:id": 1,
         "id:literal:msg-menu-dismiss": 1,
+        "id:tuple:literal:msg-actions": 1,
         "row:dynamic:key": 1,
-        "row:literal:msg-fork": 1,
+        "row:literal:msg-close": 1,
         "row:literal:msg-map": 1,
         "row:literal:msg-select": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "The hold menu opens passage selection, keeps unavailable or stale forks inert, and starts fresh repo/home tabs without copying history, attachments or drafts. Explicit Home bypasses the saved directory on retries.",
+          "note": "Raw hold and tap close only the held tab and restore its neighbor's draft. A stale close cannot remove either tab. Loopback tests check computer commands, delayed results, and the separately confirmed Cloud copy. Cloud Home skips the saved directory.",
           "tests": [
             "src/app/overlay_coverage.rs::transcript_menu_has_selection_fork_and_fresh_session_actions",
             "src/app/overlay_coverage.rs::message_shortcuts_start_fresh_and_preserve_the_source",
@@ -2408,7 +2409,11 @@
             "src/app/overlay_coverage.rs::raw_message_hold_copy_and_cancel_preserve_transcript_and_draft",
             "src/app/overlay_coverage.rs::unavailable_fork_is_inert_and_eligibility_requires_cloud_session",
             "src/app/overlay_coverage.rs::stale_enabled_fork_handler_rechecks_eligibility_before_forking",
-            "src/app/overlay_coverage.rs::selection_is_read_only_copyable_and_done_releases_focus"
+            "src/app/overlay_coverage.rs::selection_is_read_only_copyable_and_done_releases_focus",
+            "src/app/overlay_coverage.rs::transcript_hold_closes_only_its_tab_and_restores_the_neighbor",
+            "src/app/overlay_coverage.rs::stale_transcript_close_cannot_remove_either_tab",
+            "src/app/session_shortcut_tests.rs::computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor",
+            "src/app/session_shortcut_tests.rs::delayed_computer_shortcut_does_not_steal_focus"
           ]
         },
         {
@@ -2430,6 +2435,42 @@
       },
       "handler": false,
       "owner": "src/app/ios_feel.rs::impl:MobileApp::render_msg_menu",
+      "renderer": true
+    },
+    {
+      "controls": {
+        "debug_selector:dynamic:key": 1,
+        "debug_selector:literal:shortcut-input": 1,
+        "debug_selector:macro:format:literal:shortcut-dir-{i}": 1,
+        "id:dynamic:key": 1,
+        "id:literal:session-options": 1,
+        "id:literal:shortcut-dismiss": 1,
+        "id:literal:shortcut-input": 1,
+        "id:tuple:literal:shortcut-dir": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Cancel leaves the computer untouched. A valid Cloud path or explicit Home opens a blank tab. An empty fork message does nothing. A separate first message enqueues one transfer via loopback without clearing matching drafts.",
+          "tests": [
+            "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
+            "src/app/overlay_coverage.rs::transcript_cloud_alternatives_require_confirmation_and_preserve_the_computer",
+            "src/app/session_shortcut_tests.rs::cloud_shortcut_fields_and_actions_stay_above_the_keyboard",
+            "src/app/session_shortcut_tests.rs::legacy_fork_needs_a_separate_message_and_keeps_identical_drafts"
+          ]
+        },
+        {
+          "kind": "platform_device_required",
+          "note": "Native keyboard presentation and production Cloud checkout availability need a signed-in device.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {
+        "on_click": 4
+      },
+      "handler": false,
+      "owner": "src/app/session_shortcuts.rs::impl:MobileApp::render_shortcut_sheet",
       "renderer": true
     },
     {

@@ -4,6 +4,8 @@
 mod account_isolation_tests;
 #[path = "synced_chat.rs"]
 mod chat;
+#[path = "session_shortcuts.rs"]
+mod shortcuts;
 #[cfg(test)]
 #[path = "niri_layout_tests.rs"]
 mod niri_layout_tests;
@@ -29,6 +31,8 @@ pub(super) struct State {
     last_request: Option<std::time::Instant>,
     inventory_timer: bool,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
+    pub(super) shortcut_sheet: Option<shortcuts::Sheet>,
+    starting_sessions: std::collections::HashSet<u64>,
     pub(super) sessions: Vec<SyncedSession>,
     pub(super) accounts_expanded: bool,
     commands: Vec<Command>,
@@ -37,6 +41,8 @@ pub(super) struct State {
     submitting: bool,
     /// Only the submitted draft may be cleared by its asynchronous response.
     submitted_draft: Option<(String, String)>,
+    /// The independent Cloud fork input owns neither the drawer nor chat draft.
+    fork_editor: Option<gpui::EntityId>,
     uncertain_submission: bool,
     uncertain_command: Option<(String, String)>,
     polling: Option<String>,
@@ -763,31 +769,11 @@ impl MobileApp {
         }) {
             return;
         }
-        let text = self.transfer_input.read(cx).text().trim().to_string();
-        if text.is_empty() {
+        let draft = self.transfer_input.read(cx).text().to_string();
+        if draft.trim().is_empty() {
             return;
         }
-        self.synced.submitting = true;
-        self.synced.submitted_draft = Some((
-            session.session_id.clone(),
-            self.transfer_input.read(cx).text().to_string(),
-        ));
-        let generation = self.auth_generation;
-        haptics::play(Haptic::Light);
-        self.synced.error = None;
-        let request_account = account.clone();
-        let task =
-            cx.background_spawn(
-                async move { mobile_sync::transfer(&request_account, &session, &text) },
-            );
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.complete_synced_transfer(&account, generation, result, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.start_cloud_transfer(account, session, draft, cx);
     }
 
     /// Continue a synced session that has no live computer receiver.
@@ -810,12 +796,22 @@ impl MobileApp {
         if text.is_empty() {
             return;
         }
+        self.session.error_banner = None;
+        self.start_cloud_transfer(account, session, text, cx);
+    }
+
+    fn start_cloud_transfer(
+        &mut self,
+        account: Account,
+        session: SyncedSession,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         self.synced.submitting = true;
         self.synced.submitted_draft = Some((session.session_id.clone(), text.clone()));
         let generation = self.auth_generation;
         haptics::play(Haptic::Light);
         self.synced.error = None;
-        self.session.error_banner = None;
         let request_account = account.clone();
         let task =
             cx.background_spawn(
@@ -985,9 +981,14 @@ impl MobileApp {
         }
         self.synced.submitting = false;
         let submitted_draft = self.synced.submitted_draft.take();
+        let fork_editor = self.synced.fork_editor.take();
         match result {
             Ok(command) => {
-                if let Some((source, text)) = submitted_draft.as_ref() {
+                if let Some(editor) = fork_editor {
+                    if self.shortcut_input().is_some_and(|input| input.entity_id() == editor) {
+                        self.dismiss_shortcut(cx);
+                    }
+                } else if let Some((source, text)) = submitted_draft.as_ref() {
                     if self.synced.selected.as_deref() == Some(source.as_str())
                         && self.transfer_input.read(cx).text() == *text
                     {
@@ -1007,6 +1008,9 @@ impl MobileApp {
             Err(error) => {
                 // A lost response may have enqueued successfully. Reconcile before retrying.
                 haptics::play(Haptic::Error);
+                if fork_editor.is_some() {
+                    self.toast("Check Cloud sessions before retrying");
+                }
                 self.synced.submitted_draft = submitted_draft;
                 self.synced.uncertain_submission = true;
                 self.synced.error = Some(format!("{error}. Refresh sessions before retrying."));

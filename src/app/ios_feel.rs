@@ -98,6 +98,7 @@ fn recorder(
 impl MobileApp {
     pub(super) fn has_tab_interaction(&self) -> bool {
         self.feel.menu.is_some()
+            || self.synced.shortcut_sheet.is_some()
             || self.feel.rename.is_some()
             || self.feel.selection.is_some()
             || self.feel.g.tab_scrub().is_some()
@@ -115,6 +116,8 @@ impl MobileApp {
             window.blur(cx);
             window.dismiss_virtual_keyboard();
         } else if self.feel.selection.take().is_some() || self.feel.rename.take().is_some() {
+            window.blur(cx);
+        } else if self.synced.shortcut_sheet.take().is_some() {
             window.blur(cx);
         } else if self.feel.menu.is_some() {
             self.close_menu(cx);
@@ -325,7 +328,7 @@ impl MobileApp {
         Scene {
             pushed: self.screen == Screen::Settings,
             sheet_open: self.model_picker && chat,
-            at_top: at_top && !self.dir_picker && !drawer && !map,
+            at_top: at_top && !self.dir_picker && self.synced.shortcut_sheet.is_none() && !drawer && !map,
             // Voice has its own press-and-release lifecycle, separate from reconnect.
             dictate: false,
             menus: chat
@@ -335,6 +338,7 @@ impl MobileApp {
                 && !self.model_picker
                 && !self.dir_picker
                 && self.tab_menu.is_none()
+                && self.synced.shortcut_sheet.is_none()
                 && self.feel.menu.is_none()
                 && self.feel.selection.is_none()
                 && self.feel.rename.is_none(),
@@ -854,7 +858,7 @@ impl MobileApp {
                     }
                     let (p, b) = (e.position, e.button);
                     h.update(cx, |this, cx| {
-                        if this.git_info.open {
+                        if this.git_info.open || this.synced.shortcut_sheet.is_some() {
                             return;
                         }
                         this.sync_gestures();
@@ -881,7 +885,7 @@ impl MobileApp {
                     let p = e.position;
                     let active = h
                         .update(cx, |this, cx| {
-                            if this.git_info.open {
+                            if this.git_info.open || this.synced.shortcut_sheet.is_some() {
                                 return false;
                             }
                             this.feel.g.moved(p);
@@ -905,7 +909,7 @@ impl MobileApp {
                     let swallow = h
                         .update(cx, |this, cx| {
                             this.finish_panel_lift(cx);
-                            if this.git_info.open {
+                            if this.git_info.open || this.synced.shortcut_sheet.is_some() {
                                 return false;
                             }
                             this.feel_up(window, cx)
@@ -931,7 +935,7 @@ impl MobileApp {
                             // Finish the tab swipe here so it never stays parked
                             // between two sessions.
                             this.finish_panel_touch(e, cx);
-                            if this.git_info.open {
+                            if this.git_info.open || this.synced.shortcut_sheet.is_some() {
                                 return false;
                             }
                             this.sync_gestures();
@@ -986,7 +990,7 @@ impl MobileApp {
                                 }
                                 _ => {}
                             }
-                            if this.git_info.open {
+                            if this.git_info.open || this.synced.shortcut_sheet.is_some() {
                                 return false;
                             }
                             // Modal controls can overlap the recorded Git handle.
@@ -1141,6 +1145,7 @@ impl MobileApp {
             .when(self.feel.rename.is_some(), |d| {
                 d.child(self.render_rename(t, cx))
             })
+            .children(self.render_shortcut_sheet(t, cx))
             .when_some(self.feel.toast.clone(), |d, (msg, at)| {
                 let age = at.elapsed().as_secs_f32();
                 let o = (age / 0.15).min(1.) * ((1.6 - age) / 0.3).clamp(0., 1.);
@@ -1150,14 +1155,17 @@ impl MobileApp {
                         .left_0()
                         .right_0()
                         .top(px(60.))
+                        .px(px(12.))
                         .flex()
                         .justify_center()
                         .opacity(o)
                         .child(
                             div()
+                                .min_w_0()
+                                .max_w_full()
                                 .px(px(14.))
                                 .py(px(7.))
-                                .rounded_full()
+                                .rounded(px(16.))
                                 .bg(t.surface_elevated)
                                 .border_1()
                                 .border_color(t.border)
@@ -1221,13 +1229,6 @@ impl MobileApp {
             .map(|e| e.text.clone())
     }
 
-    fn can_fork_message_session(&self) -> bool {
-        self.account.is_some()
-            && !self.offline
-            && self.session.session_id.is_some()
-            && !self.session_is_local_chat(&self.session)
-    }
-
     fn render_msg_menu(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(m) = &self.feel.menu else {
             return div().into_any_element();
@@ -1243,26 +1244,27 @@ impl MobileApp {
         let screen = self.feel.g.screen;
         let mw = f(crate::system::fs(268.)).max(268.).min((f(screen.size.width) - 24.).max(1.));
         let can_close = self.tab_order.len() > 1;
+        const ROW_HEIGHT: f32 = 44.;
         let rows = if can_close { 6. } else { 5. };
-        let mh = (rows * 44_f32 + 10.).min((f(screen.size.height) - 20.).max(1.));
+        let mh = (rows * ROW_HEIGHT + 10.).min((f(screen.size.height) - 20.).max(1.));
         let sx = f(m.at.x - screen.origin.x);
         let sy = f(m.at.y - screen.origin.y);
         let left = (sx - mw / 2.).clamp(12., (f(screen.size.width) - mw - 12.).max(12.));
         let bottom = (f(screen.size.height) - mh - 12.).max(8.);
         let below = sy + 14. <= bottom;
         let top = if below { sy + 14. } else { sy - 14. - mh }.clamp(8., bottom);
-        let can_fork = self.can_fork_message_session();
-        let row = |id: &'static str, text: &'static str, glyph: &'static str, enabled: bool| {
-            let destructive = id == "msg-close";
+        let compact = mw < f(crate::system::fs(256.));
+        let row = |id: &'static str, text: &'static str, glyph: &'static str, enabled: bool, destructive: bool| {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .h(px(44.))
+                .h(px(ROW_HEIGHT))
                 .flex_none()
                 .px(px(14.))
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .rounded(px(9.))
                 .when(enabled, |d| d.a11y_button(text).cursor_pointer().hover(|d| d.bg(t.surface)))
                 .child(label(
@@ -1271,6 +1273,21 @@ impl MobileApp {
                     14.,
                 ).min_w_0().truncate())
                 .child(label(glyph, if destructive { t.error } else { t.text_secondary }, 14.).flex_none())
+        };
+        let shortcut_row = |key, action, glyph, cx: &mut Context<Self>| {
+            let shortcut = self.tab_shortcut(source_tab, action);
+            let enabled = !m.closing && shortcut.available();
+            row(key, shortcut.label(compact), glyph, enabled, false).when(enabled, |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| {
+                    if owns_menu(this) {
+                        // Don't leave the fading menu intercepting touches on
+                        // the new sheet or delaying a fast computer result.
+                        this.feel.menu = None;
+                        this.feel.menu_anim = 0.;
+                        this.run_shortcut(&shortcut, window, cx);
+                    }
+                }))
+            })
         };
         div()
             .occlude()
@@ -1305,8 +1322,9 @@ impl MobileApp {
                     .border_color(t.border)
                     .shadow_lg()
                     .child(
-                        row("msg-select", "Select and copy passage", "↔", true).on_click(
+                        row("msg-select", if compact { "Select and copy" } else { "Select and copy passage" }, "↔", true, false).on_click(
                             cx.listener(move |this, _, window, cx| {
+                                if !owns_menu(this) { return; }
                                 if let Some(text) = this.entry_text(entry) {
                                     window.blur(cx);
                                     window.dismiss_virtual_keyboard();
@@ -1333,21 +1351,9 @@ impl MobileApp {
                             }),
                         ),
                     )
+                    .child(shortcut_row("msg-fork", SessionShortcut::Fork, "⑂", cx))
                     .child(
-                        row("msg-fork", "Fork session", "⑂", can_fork).when(can_fork, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                // A queued click must not fork a different session
-                                // if navigation happened after this menu was drawn.
-                                if !owns_menu(this) { return; }
-                                if this.can_fork_message_session() {
-                                    this.fork_tab(source_tab, cx);
-                                }
-                                this.close_menu(cx)
-                            }))
-                        }),
-                    )
-                    .child(
-                        row("msg-map", "Show map", "⊞", !m.closing).on_click(
+                        row("msg-map", "Show map", "⊞", !m.closing, false).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 if owns_menu(this) {
                                     this.feel.menu = None;
@@ -1359,22 +1365,10 @@ impl MobileApp {
                             }),
                         ),
                     )
-                    .children([
-                        ("msg-new-repo", SessionShortcut::Repo, "+"),
-                        ("msg-new-home", SessionShortcut::Home, "⌂"),
-                    ].into_iter().map(|(key, shortcut, glyph)| {
-                        let enabled = !m.closing && self.shortcut_target(source_tab, shortcut).is_some();
-                        row(key, shortcut.label(), glyph, enabled).when(enabled, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                if owns_menu(this) {
-                                    this.close_menu(cx);
-                                    this.start_from_tab(source_tab, shortcut, cx);
-                                }
-                            }))
-                        })
-                    }))
+                    .child(shortcut_row("msg-new-repo", SessionShortcut::Repo, "+", cx))
+                    .child(shortcut_row("msg-new-home", SessionShortcut::Home, "⌂", cx))
                     .when(can_close, |list| {
-                        list.child(row("msg-close", "Close tab", "×", !m.closing).on_click(
+                        list.child(row("msg-close", "Close tab", "×", !m.closing, true).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 if owns_menu(this) && this.tab_order.len() > 1 {
                                     this.feel.menu = None;
@@ -1541,22 +1535,13 @@ impl MobileApp {
         let Some(sid) = self.tab_session(id).and_then(|s| s.session_id.clone()) else {
             return;
         };
-        self.tab_menu = None;
-        let new = self.next_tab;
-        self.next_tab += 1;
-        let at = self
-            .tab_order
-            .iter()
-            .position(|t| *t == id)
-            .map_or(self.tab_order.len(), |i| i + 1);
-        self.tab_order.insert(at, new);
         let title = self.tab_session(id).and_then(|s| s.session_title.clone());
-        self.park_active(cx);
-        self.active_tab = new;
-        self.session = Default::default();
+        self.tab_menu = None;
+        if !self.insert_empty_tab_after(id, cx) {
+            return;
+        }
         self.session.session_title = title;
         self.start_connection_target(None, None, Some(sid), cx);
-        haptics::play(Haptic::Light);
         cx.notify();
     }
 

@@ -337,7 +337,7 @@ fn suggested_sessions<'a>(sessions: &'a [SessionInfo], open_sessions: &[&str]) -
 }
 
 /// Distinct working dirs, most used first, ties broken by recency.
-fn recent_dirs(sessions: &[SessionInfo]) -> Vec<String> {
+pub(super) fn recent_dirs(sessions: &[SessionInfo]) -> Vec<String> {
     let mut rows: Vec<&SessionInfo> = sessions.iter().filter(|s| s.parent_session_id.is_none()).collect();
     rows.sort_by_key(|s| std::cmp::Reverse(super::sidebar::created_ms(&s.session_id).unwrap_or(0)));
     // (dir, uses, recency rank)

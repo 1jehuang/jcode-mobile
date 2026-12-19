@@ -1,0 +1,530 @@
+//! Both hold menus operate on the held tab, including a parked tab. Capture the
+//! destination as well: loss of a computer heartbeat must never turn a queued
+//! tap into a Cloud request (or vice versa).
+use super::*;
+use crate::app::{SessionShortcut, Workspace, label, recent_dirs};
+use crate::text_input::{TextInput, TextInputEvent};
+use gpui::{AnyElement, Entity, Window};
+use jcode_mobile_core::prefs::normalize_dir;
+use std::time::Duration;
+
+#[derive(Clone, PartialEq)]
+enum Target {
+    Unavailable,
+    Computer(Option<String>),
+    CloudFork,
+    Fresh(Workspace, Option<String>),
+    ChooseRepo(Workspace),
+    OfferCloud,
+}
+
+#[derive(Clone, PartialEq)]
+pub(in crate::app) struct Shortcut {
+    tab: u64,
+    generation: u64,
+    session: Option<String>,
+    action: SessionShortcut,
+    target: Target,
+}
+
+impl Shortcut {
+    pub(in crate::app) fn available(&self) -> bool {
+        self.target != Target::Unavailable
+    }
+
+    pub(in crate::app) fn label(&self, compact: bool) -> &'static str {
+        use SessionShortcut::*;
+        match (&self.target, self.action) {
+            (Target::OfferCloud, Fork) => "Fork in Cloud…",
+            (Target::OfferCloud, Home) if compact => "Cloud home…",
+            (Target::OfferCloud, Repo) if compact => "Cloud repo…",
+            (Target::OfferCloud, Home) => "New in Cloud home…",
+            (Target::OfferCloud, Repo) => "Choose Cloud repo…",
+            (Target::ChooseRepo(_), Repo) => "Choose a repo…",
+            (_, Fork) => "Fork session",
+            (_, Home) if compact => "New in home",
+            (_, Repo) if compact => "New in this repo",
+            (_, Home) => "New session in home",
+            (_, Repo) => "New session in this repo",
+        }
+    }
+}
+
+pub(in crate::app) struct Sheet {
+    shortcut: Shortcut,
+    input: Option<Entity<TextInput>>,
+}
+
+impl MobileApp {
+    pub(in crate::app) fn tab_shortcut(&self, tab: u64, action: SessionShortcut) -> Shortcut {
+        let source = self.tab_session(tab);
+        let session = source.and_then(|s| s.session_id.clone());
+        let target = match (source, self.computer_session(tab)) {
+            (None, _) => Target::Unavailable,
+            _ if self.account.is_none() => Target::Unavailable,
+            (_, Some(computer)) => {
+                if session.as_ref() != Some(&computer.session_id) {
+                    Target::Unavailable
+                } else if computer.supports_session_actions() {
+                    Target::Computer(computer.host.clone())
+                } else {
+                    Target::OfferCloud
+                }
+            }
+            (Some(s), None) if self.session_is_local_chat(s) => Target::Unavailable,
+            (Some(s), None) => match action {
+                SessionShortcut::Fork if self.offline || session.is_none() => Target::Unavailable,
+                SessionShortcut::Fork => Target::CloudFork,
+                SessionShortcut::Home => Target::Fresh(s.cloud_workspace(), None),
+                SessionShortcut::Repo => {
+                    let dir = s
+                        .repo_root
+                        .as_deref()
+                        .and_then(normalize_dir)
+                        .or_else(|| s.working_dir.as_deref().and_then(normalize_dir));
+                    match dir {
+                        Some(dir) => Target::Fresh(s.cloud_workspace(), Some(dir)),
+                        None => Target::ChooseRepo(s.cloud_workspace()),
+                    }
+                }
+            },
+        };
+        Shortcut {
+            tab,
+            generation: self.auth_generation,
+            session,
+            action,
+            target,
+        }
+    }
+
+    pub(in crate::app) fn run_shortcut(
+        &mut self,
+        shortcut: &Shortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = shortcut.tab;
+        if self.tab_shortcut(tab, shortcut.action) != *shortcut {
+            self.toast("Session changed. Open the menu again.");
+            cx.notify();
+            return;
+        }
+        match &shortcut.target {
+            Target::Unavailable => return,
+            Target::Computer(_) => self.start_computer_session(tab, shortcut.action, cx),
+            Target::CloudFork => self.fork_tab(tab, cx),
+            Target::Fresh(workspace, dir) => self.fresh_session(tab, *workspace, dir.clone(), cx),
+            Target::ChooseRepo(_) | Target::OfferCloud => {
+                window.blur(cx);
+                window.dismiss_virtual_keyboard();
+                let placeholder = match shortcut.action {
+                    SessionShortcut::Fork => Some("First message"),
+                    SessionShortcut::Repo => Some("/path/to/repo"),
+                    SessionShortcut::Home => None,
+                };
+                let input = placeholder.map(|text| {
+                    let input = cx.new(|cx| {
+                        let mut input = TextInput::new(text, cx);
+                        input.max_lines = if shortcut.action == SessionShortcut::Repo {
+                            1
+                        } else {
+                            2
+                        };
+                        input
+                    });
+                    cx.subscribe(&input, |this, sender, event, cx| {
+                        if matches!(event, TextInputEvent::Submit)
+                            && this.shortcut_input() == Some(&sender)
+                        {
+                            this.confirm_shortcut(None, cx);
+                        }
+                        cx.notify();
+                    })
+                    .detach();
+                    input
+                });
+                self.synced.shortcut_sheet = Some(Sheet {
+                    shortcut: shortcut.clone(),
+                    input,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn fresh_session(
+        &mut self,
+        tab: u64,
+        workspace: Workspace,
+        dir: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.insert_empty_tab_after(tab, cx) {
+            self.session.requested_home = dir.is_none();
+            self.session.working_dir = dir.clone();
+            self.open_cloud_connection(None, dir, None, false, workspace, cx);
+        }
+    }
+
+    fn start_computer_session(
+        &mut self,
+        tab: u64,
+        action: SessionShortcut,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.account.clone() else {
+            return;
+        };
+        let Some(source) = self.computer_session(tab).cloned() else {
+            return;
+        };
+        if self.offline {
+            self.toast("Connect to start a computer session");
+            return;
+        }
+        if !self.synced.starting_sessions.insert(tab) {
+            self.toast("Still waiting for the computer…");
+            return;
+        }
+        let generation = self.auth_generation;
+        let origin = self.active_tab;
+        let id = source.session_id.clone();
+        let host = source.host.clone();
+        self.toast("Starting session on computer…");
+        let owner = account.clone();
+        let request = cx.background_spawn(async move { action.start_on_computer(&owner, &source) });
+        cx.spawn(async move |this, cx| {
+            let current = |app: &MobileApp| {
+                !app.offline
+                    && app.synced_request_current(&account, generation)
+                    && app.tab_order.contains(&tab)
+                    && app
+                        .computer_session(tab)
+                        .is_some_and(|s| s.session_id == id && s.host == host)
+            };
+            // The acknowledgement can precede the first sync and heartbeat.
+            // Poll only reads. Never replay a POST after an uncertain result.
+            let result = async {
+                let mut command = request.await?;
+                let deadline = std::time::Instant::now() + Duration::from_secs(75);
+                for _ in 0..60 {
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    if !this.read_with(cx, |app, _| current(app)).unwrap_or(false) {
+                        return Err("Source session closed".to_string());
+                    }
+                    let owner = account.clone();
+                    if let Some(child) = action.destination(&id, &command)? {
+                        if let Ok(session) = cx
+                            .background_spawn(async move { mobile_sync::lookup(&owner, &child) })
+                            .await
+                        {
+                            if !session.can_transfer() || (host.is_some() && session.host != host) {
+                                return Err("Session returned by another machine".to_string());
+                            }
+                            if session.can_message() {
+                                return Ok(session);
+                            }
+                        }
+                    } else {
+                        let receipt = command.command_id.clone();
+                        if let Ok(next) = cx
+                            .background_spawn(async move { mobile_sync::command(&owner, &receipt) })
+                            .await
+                        {
+                            command = next;
+                        }
+                    }
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                }
+                Err("No confirmation yet. Check your computer before retrying.".into())
+            }
+            .await;
+            let _ = this.update(cx, |app, cx| {
+                if !app.synced_request_current(&account, generation) {
+                    return;
+                }
+                app.synced.starting_sessions.remove(&tab);
+                if !current(app) {
+                    return;
+                }
+                match result {
+                    Ok(session) => app.open_computer_result(tab, origin, session, cx),
+                    Err(error) => {
+                        haptics::play(Haptic::Error);
+                        app.toast(&error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_computer_result(
+        &mut self,
+        source: u64,
+        origin: u64,
+        session: SyncedSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.seed_startup_local(&session, cx);
+        let Some(tab) = self.tab_order.iter().copied().find(|&tab| {
+            self.computer_session(tab)
+                .is_some_and(|s| s.session_id == session.session_id)
+        }) else {
+            return;
+        };
+        self.tab_order.retain(|&t| t != tab);
+        let pos = self
+            .tab_order
+            .iter()
+            .position(|&t| t == source)
+            .map_or(self.tab_order.len(), |i| i + 1);
+        self.tab_order.insert(pos, tab);
+        self.map.set_row(tab, self.map.row(source));
+        if self.active_tab == origin
+            && self.screen == Screen::Chat
+            && !self.drawer_open
+            && !self.map.visible()
+            && !self.has_tab_interaction()
+            && !self.dir_picker
+            && !self.model_picker
+        {
+            self.focus_tab(tab, cx);
+        } else {
+            self.toast("Computer session ready in a new tab");
+        }
+    }
+
+    pub(in crate::app) fn shortcut_input(&self) -> Option<&Entity<TextInput>> {
+        self.synced.shortcut_sheet.as_ref()?.input.as_ref()
+    }
+
+    fn confirm_shortcut(&mut self, choice: Option<(Workspace, String)>, cx: &mut Context<Self>) {
+        let Some(sheet) = self.synced.shortcut_sheet.as_ref() else {
+            return;
+        };
+        let shortcut = &sheet.shortcut;
+        let tab = shortcut.tab;
+        if self.tab_shortcut(tab, shortcut.action) != *shortcut {
+            self.dismiss_shortcut(cx);
+            self.toast("Session changed. Open the menu again.");
+            return;
+        }
+        let text = sheet
+            .input
+            .as_ref()
+            .map(|i| i.read(cx).text().trim().to_string())
+            .unwrap_or_default();
+        match shortcut.action {
+            SessionShortcut::Repo => {
+                let workspace = match shortcut.target {
+                    Target::ChooseRepo(workspace) => workspace,
+                    _ => Workspace::Discover,
+                };
+                let (workspace, path) = choice.unwrap_or((workspace, text));
+                let Some(dir) = normalize_dir(&path) else {
+                    self.toast("Use an absolute path");
+                    cx.notify();
+                    return;
+                };
+                self.fresh_session(tab, workspace, Some(dir), cx);
+            }
+            SessionShortcut::Home => self.fresh_session(tab, Workspace::Discover, None, cx),
+            SessionShortcut::Fork => {
+                let Some(session) = self.computer_session(tab).cloned() else {
+                    return;
+                };
+                let Some(account) = self.account.clone() else {
+                    return;
+                };
+                if text.is_empty() {
+                    self.toast("Enter a first message");
+                } else if self.offline {
+                    self.toast("Connect to fork in Cloud");
+                } else if self.synced.submitting
+                    || self.synced.uncertain_submission
+                    || self.synced.polling.is_some()
+                    || self.local_transfer_in_flight(&session.session_id)
+                {
+                    self.toast("Check the pending Cloud copy first");
+                } else {
+                    self.synced.fork_editor = self.shortcut_input().map(Entity::entity_id);
+                    self.blur_on_render = true;
+                    self.focus_tab(tab, cx);
+                    self.start_cloud_transfer(account, session, text, cx);
+                    self.toast("Forking in Cloud…");
+                }
+                cx.notify();
+                return;
+            }
+        }
+        self.dismiss_shortcut(cx);
+    }
+
+    pub(super) fn dismiss_shortcut(&mut self, cx: &mut Context<Self>) {
+        self.synced.shortcut_sheet = None;
+        self.blur_on_render = true;
+        cx.notify();
+    }
+
+    pub(in crate::app) fn render_shortcut_sheet(
+        &self,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let sheet = self.synced.shortcut_sheet.as_ref()?;
+        let shortcut = &sheet.shortcut;
+        let sending = sheet
+            .input
+            .as_ref()
+            .is_some_and(|i| self.synced.fork_editor == Some(i.entity_id()));
+        let (title, note, button) = match shortcut.action {
+            SessionShortcut::Fork => (
+                "Fork in Cloud",
+                "Send a first message to copy the synced text. Files and tools stay on your computer.",
+                "Send in Cloud",
+            ),
+            SessionShortcut::Home => (
+                "Cloud home",
+                "Open a fresh tab in your Cloud home directory?",
+                "Open in Cloud",
+            ),
+            SessionShortcut::Repo => (
+                "Cloud repo",
+                "Choose or enter a Cloud checkout. No files are copied.",
+                "Open in Cloud",
+            ),
+        };
+        let action = |key: &'static str, text: &'static str| {
+            div()
+                .id(key)
+                .debug_selector(move || key.into())
+                .a11y_button(text)
+                .flex_none()
+                .min_h(px(44.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .child(label(text, t.accent, 14.))
+        };
+        let mut body = div()
+            .id("session-options")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(16.))
+            .pb(px(12.))
+            .child(label(title, t.text_strong, 16.).flex_none());
+        if !self.keyboard_up && shortcut.target == Target::OfferCloud {
+            let reason = if self
+                .computer_session(shortcut.tab)
+                .is_some_and(SyncedSession::can_message)
+            {
+                "This computer supports messages only."
+            } else {
+                "This session isn’t running on your computer."
+            };
+            body = body.child(label(reason, t.text, 13.).flex_none());
+        }
+        if !self.keyboard_up {
+            body = body.child(label(note, t.text_secondary, 13.).flex_none());
+        }
+        if !self.keyboard_up
+            && shortcut.action == SessionShortcut::Repo
+            && let Some(source) = self.tab_session(shortcut.tab)
+        {
+            let catalog = self.cloud_catalog(source);
+            if let Some(first) = catalog.first() {
+                let workspace = Workspace::for_session(&first.session_id);
+                for (i, path) in recent_dirs::recent_dirs(catalog).into_iter().enumerate() {
+                    body = body.child(
+                        div()
+                            .id(("shortcut-dir", i))
+                            .debug_selector(move || format!("shortcut-dir-{i}"))
+                            .a11y_button(format!("Open in Cloud: {path}"))
+                            .min_h(px(44.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .child(label(path.clone(), t.accent, 13.).truncate())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_shortcut(Some((workspace, path.clone())), cx)
+                            })),
+                    );
+                }
+            }
+        }
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .flex_col()
+                .bg(gpui::black().opacity(0.5))
+                .child(
+                    div()
+                        .id("shortcut-dismiss")
+                        .flex_1()
+                        .min_h(px(8.))
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_shortcut(cx))),
+                )
+                .child(
+                    div()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .bg(t.background)
+                        .rounded_t(px(18.))
+                        .pt(px(16.))
+                        .child(body)
+                        .when_some(sheet.input.clone().filter(|_| !sending), |d, input| {
+                            d.child(
+                                div()
+                                    .id("shortcut-input")
+                                    .debug_selector(|| "shortcut-input".into())
+                                    .flex_none()
+                                    .px(px(16.))
+                                    .child(input),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(8.))
+                                .flex()
+                                .justify_between()
+                                .child(
+                                    action(
+                                        "shortcut-cancel",
+                                        if sending { "Hide" } else { "Cancel" },
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.dismiss_shortcut(cx)),
+                                    ),
+                                )
+                                .when(sending, |d| {
+                                    d.items_center()
+                                        .child(label("Forking in Cloud…", t.text, 13.))
+                                })
+                                .when(!sending, |d| {
+                                    d.child(action("shortcut-confirm", button).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.confirm_shortcut(None, cx)
+                                        }),
+                                    ))
+                                }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
