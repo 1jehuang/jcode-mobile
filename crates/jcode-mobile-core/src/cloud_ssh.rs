@@ -768,6 +768,7 @@ impl CloudSsh {
             }
         };
         let startup_failed = channel.startup_failed.clone();
+        let outgoing = channel.outgoing.clone();
         let transport = ApiTransport {
             channel,
             master: self.clone(),
@@ -799,13 +800,7 @@ impl CloudSsh {
         match connected.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(result) => result
                 .map(|client| (client, shutdown))
-                .map_err(|error| {
-                    if startup_failed.load(Ordering::Acquire) {
-                        Error::new(ErrorKind::StartupFailed, CLOUD_LAUNCH_FAILED)
-                    } else {
-                        error
-                    }
-                }),
+                .map_err(|error| hello_error(error, &startup_failed, &outgoing)),
             Err(error) => {
                 shutdown();
                 match error {
@@ -821,6 +816,22 @@ impl CloudSsh {
 // credentials. A rejected launcher is actionable and must not trigger cloud
 // reprovisioning and six exponential reconnect delays.
 const CLOUD_LAUNCH_FAILED: &str = "Jcode could not start the cloud session. The cloud companion may need an update or serverless sign-in. Update Jcode on the cloud workspace and reconnect.";
+
+fn hello_error(
+    error: Error,
+    startup_failed: &AtomicBool,
+    outgoing: &tokio::sync::mpsc::UnboundedSender<Outgoing>,
+) -> Error {
+    if startup_failed.load(Ordering::Acquire) {
+        return Error::new(ErrorKind::StartupFailed, CLOUD_LAUNCH_FAILED);
+    }
+    // The hello write can hit a broken pipe before the SDK reader sees EOF.
+    // Both indicate the same disconnect, but a live transport error does not.
+    if error.kind == ErrorKind::Transport && outgoing.is_closed() {
+        return Error::new(ErrorKind::Disconnected, "SSH API channel closed");
+    }
+    error
+}
 
 async fn pump_channel(
     mut channel: russh::Channel<russh::client::Msg>,
@@ -1426,6 +1437,19 @@ mod tests {
             drop(master);
             server.finish();
         }
+    }
+
+    #[test]
+    fn hello_write_racing_eof_preserves_launch_and_protocol_errors() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let failed = AtomicBool::new(false);
+        let classify = |kind| hello_error(Error::new(kind, "fixture"), &failed, &tx);
+        assert_eq!(classify(ErrorKind::Transport).kind, ErrorKind::Transport);
+        drop(rx);
+        assert_eq!(classify(ErrorKind::Transport).kind, ErrorKind::Disconnected);
+        assert_eq!(classify(ErrorKind::Protocol).kind, ErrorKind::Protocol);
+        failed.store(true, Ordering::Release);
+        assert_eq!(classify(ErrorKind::Transport).kind, ErrorKind::StartupFailed);
     }
 
     #[test]
