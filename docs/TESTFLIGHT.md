@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797705560, inline images and laptop gestures, December 19, 2026 (UTC)
+
+- **Internal only.** At 18:49:27 UTC Apple confirmed iOS 1.0 build `0ee0f10e-b4ee-49a8-9a87-bd7da1282491` was `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. No public review or distribution.
+- The watcher recorded one internal announcement. Discord message `1583919391014260868` matched the combined notes and internal-only label, without a join link.
+- Reply images fit the chat column. Tap to zoom, drag or pinch in place, and tap again to fit. There is no fullscreen viewer or photo-to-draft action. Refreshing history keeps photos on the correct tool card. The build also includes laptop session actions, map insertion, edge swipes, compact prompt changes and search display work from `3c15229`.
+- Signed Mobile `db3d4d40a30eab748aac09063ffa2cb928a7161b`, with main image commits `7be8328` and `c8ca02a`. Jcode iOS dependency `272b0b4bbad0f9765919979440532b9c90a93eb4`. Managed build `20261219-183948912-15`. IPA SHA-256 `982d85e4344edde2df7e587c1e7c659cb4f5f11412e2a65f067361bddd1a1511`. Verified four signatures, 36 resource seals, three distribution profiles, stamp `20261219-1838+db3d4d40` and matching arm64 symbols.
+- Locked workspace tests: 1,077 passed on main and 1,070 passed on signed source, each with 20 ignored. A transient SSH close test failed on the first shipping run, then passed alone and in the full rerun. The separate laptop worker fix `79bef91f9` passed 83 targeted tests. The mobile client read back the expected thumbnail, and GPUI rendered the actual worker payload at 320, 390 and 430 points. No physical iPhone test.
+
 ## Build 1797676526, continuous numbered prompt bubbles, December 19, 2026 (UTC)
 
 - **Internal only.** At 10:45:17 UTC Apple confirmed upload and build `03d1744a-7417-4ef0-a4a6-c95d993ff4e4` was `COMPLETE`, `VALID`, unexpired and `IN_BETA_TESTING` for iOS 1.0. One internal group, zero external groups. No external review or App Store submission.
