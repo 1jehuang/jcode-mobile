@@ -18,6 +18,7 @@ mod execution;
 pub mod gateway;
 pub mod git_info;
 pub mod glasses;
+pub mod inline_html;
 pub mod mobile_sync;
 pub mod prefs;
 pub mod routes;
