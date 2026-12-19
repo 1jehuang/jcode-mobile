@@ -32,6 +32,8 @@ mod account_coverage;
 mod account_profile;
 mod activity_status;
 mod apple_sign_in;
+#[cfg(test)]
+mod citation_tests;
 mod cloud_machine;
 #[cfg(test)]
 mod composer_coverage;
@@ -3352,7 +3354,7 @@ impl MobileApp {
                         .debug_selector(move || detail_id.clone())
                         .pl(px(13.))
                         .ink_left(t.border_focus)
-                        .child(crate::markdown::render(notice.detail, t)),
+                        .child(crate::markdown::render(notice.detail, t, crate::markdown::Source::Notice)),
                 )
             })
             .into_any_element();
@@ -3434,7 +3436,7 @@ impl MobileApp {
                 if !text.is_empty() {
                     let body = match visible {
                         Some(row) => crate::markdown::render_streaming(text, t, row.text_fade),
-                        None => crate::markdown::render(text, t),
+                        None => crate::markdown::render(text, t, crate::markdown::Source::Reply),
                     };
                     col = col.child(div().pt(px(4.)).child(body));
                 }

@@ -8,6 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+mod citations;
+pub use citations::assistant_display_text;
+
 /// The daemon includes the absolute prompt offset in its leading history stub.
 /// Read the wire row before role repair, filtering or inserting image rows. A
 /// quoted marker in user/assistant text or a later notice is not metadata.
@@ -1076,8 +1079,10 @@ impl SessionState {
             .iter()
             .rev()
             .take_while(|e| !e.is_prompt())
-            .find(|e| e.role == Role::Assistant && !e.text.trim().is_empty())
-            .map(|e| e.text.clone())
+            .filter(|e| e.role == Role::Assistant)
+            .map(|e| assistant_display_text(&e.text, e.is_streaming))
+            .find(|text| !text.trim().is_empty())
+            .map(|text| text.into_owned())
             .unwrap_or_else(|| "Finished without a text response".into())
     }
 

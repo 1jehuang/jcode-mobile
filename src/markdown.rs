@@ -23,8 +23,8 @@ pub fn render_reasoning(src: &str, t: &Theme) -> AnyElement {
     render_parsed(&cached_parse(src), &muted, &[], "markdown-reasoning")
 }
 
-pub fn render(src: &str, t: &Theme) -> AnyElement {
-    render_parsed(&cached_parse(src), t, &[], "markdown-answer")
+pub(crate) fn render(src: &str, t: &Theme, source: Source) -> AnyElement {
+    render_parsed(&cached_parse_for(src, source), t, &[], "markdown-answer")
 }
 
 /// A uniform alpha deficit over the newest released source bytes only.
@@ -35,7 +35,7 @@ pub(crate) struct StreamFade {
 }
 
 pub(crate) fn render_streaming(src: &str, t: &Theme, fade: StreamFade) -> AnyElement {
-    let parsed = cached_parse(src);
+    let parsed = cached_parse_for(src, Source::Live);
     let fades = block_fades(src, &parsed, fade);
     render_parsed(&parsed, t, &fades, "markdown-answer")
 }
@@ -46,7 +46,7 @@ pub(crate) fn render_reasoning_streaming(src: &str, t: &Theme, fade: StreamFade)
         text_strong: t.text_muted,
         ..*t
     };
-    let parsed = cached_parse(src);
+    let parsed = cached_parse_for(src, Source::Live);
     let fades = block_fades(src, &parsed, fade);
     render_parsed(&parsed, &muted, &fades, "markdown-reasoning")
 }
@@ -71,7 +71,7 @@ fn block_fades(src: &str, parsed: &ParsedMarkdown, fade: StreamFade) -> Vec<Stre
         return Vec::new();
     }
     let start = src.floor_char_boundary(src.len().saturating_sub(fade.bytes));
-    let old = cached_parse(&src[..start]);
+    let old = cached_parse_for(&src[..start], Source::Live);
     parsed
         .0
         .iter()
@@ -219,35 +219,60 @@ const CACHE_ENTRIES: usize = 128;
 // not just this source limit, governs admission, including span-heavy documents.
 const MAX_CACHED_SOURCE: usize = CACHE_BYTES / 4;
 
+// Key by the unmodified source and its interpretation. In particular a live
+// prefix can end inside a marker. Keep raw byte offsets for block_fades, and
+// run the display projection only on cache misses, not every animation frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Reply,
+    Live,
+    Notice,
+}
+
+impl Source {
+    fn parse(self, src: &str) -> ParsedMarkdown {
+        match self {
+            Self::Notice => parse_markdown(src),
+            Self::Reply | Self::Live => parse_markdown(
+                &jcode_mobile_core::session::assistant_display_text(src, self == Self::Live),
+            ),
+        }
+    }
+}
+
+type CacheEntry = (Box<str>, Arc<ParsedMarkdown>, usize, Source);
+
 #[derive(Default)]
 struct ParseCache {
-    entries: VecDeque<(Box<str>, Arc<ParsedMarkdown>, usize)>,
+    entries: VecDeque<CacheEntry>,
     bytes: usize,
 }
 
 impl ParseCache {
+    #[cfg(test)]
     fn get(&mut self, src: &str) -> Arc<ParsedMarkdown> {
+        self.get_for(src, Source::Reply)
+    }
+
+    fn get_for(&mut self, src: &str, source: Source) -> Arc<ParsedMarkdown> {
         if let Some(index) = self
             .entries
             .iter()
-            .position(|(key, _, _)| key.as_ref() == src)
+            .position(|(key, _, _, kind)| *kind == source && key.as_ref() == src)
         {
             let entry = self.entries.remove(index).unwrap();
             let parsed = Arc::clone(&entry.1);
             self.entries.push_back(entry);
             return parsed;
         }
-        let parsed = Arc::new(parse_markdown(src));
-        let bytes = src.len()
-            + parsed.bytes()
-            + std::mem::size_of::<(Box<str>, Arc<ParsedMarkdown>, usize)>()
-            + 64;
+        let parsed = Arc::new(source.parse(src));
+        let bytes = src.len() + parsed.bytes() + std::mem::size_of::<CacheEntry>() + 64;
         if src.len() <= MAX_CACHED_SOURCE && bytes <= CACHE_BYTES {
             while self.entries.len() >= CACHE_ENTRIES || self.bytes + bytes > CACHE_BYTES {
                 self.bytes -= self.entries.pop_front().unwrap().2;
             }
             self.entries
-                .push_back((src.into(), Arc::clone(&parsed), bytes));
+                .push_back((src.into(), Arc::clone(&parsed), bytes, source));
             self.bytes += bytes;
         }
         parsed
@@ -255,15 +280,19 @@ impl ParseCache {
 }
 
 fn cached_parse(src: &str) -> Arc<ParsedMarkdown> {
+    cached_parse_for(src, Source::Reply)
+}
+
+fn cached_parse_for(src: &str, source: Source) -> Arc<ParsedMarkdown> {
     if src.len() > MAX_CACHED_SOURCE {
-        return Arc::new(parse_markdown(src));
+        return Arc::new(source.parse(src));
     }
     static CACHE: OnceLock<Mutex<ParseCache>> = OnceLock::new();
     CACHE
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(src)
+        .get_for(src, source)
 }
 
 fn parse_markdown(src: &str) -> ParsedMarkdown {
@@ -489,6 +518,54 @@ fn ordered_item(line: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn citation_cache_preserves_raw_prefix_offsets_and_real_link_styles() {
+        let old = "**Résumé** 🍵. \u{e200}ci";
+        let new = "te\u{e202}turn0view0\u{e201} [Proof](https://example.test/article)";
+        let raw = format!("{old}{new}");
+        let mut cache = ParseCache::default();
+        assert_eq!(
+            *cache.get_for(old, Source::Live),
+            parse_markdown("**Résumé** 🍵.")
+        );
+        assert_eq!(*cache.get(old), parse_markdown(old));
+        assert_eq!(*cache.get_for(&raw, Source::Notice), parse_markdown(&raw));
+        let parsed = cache.get_for(&raw, Source::Live);
+        assert!(Arc::ptr_eq(&parsed, &cache.get_for(&raw, Source::Live)));
+        assert_eq!(parsed, cache.get(&raw));
+        let text = block_inline(&parsed.0[0]).unwrap();
+        assert_eq!(text.text.as_ref(), "Résumé 🍵. Proof");
+        assert!(
+            text.spans
+                .iter()
+                .any(|(range, style)| style.link && &text.text[range.clone()] == "Proof")
+        );
+        let fades = block_fades(
+            &raw,
+            &parsed,
+            StreamFade {
+                bytes: new.len(),
+                amount: 0.5,
+            },
+        );
+        assert_eq!(fades[0].bytes, " Proof".len());
+    }
+
+    #[test]
+    fn citation_filter_precedes_markdown_layout_but_keeps_code_literal() {
+        let marker = "\u{e200}cite\u{e202}turn0view0\u{e201}";
+        let source = format!(
+            "# Title {marker}\n- Item {marker}\n> Quote {marker}\n`{marker}`\n```\n{marker}\n```"
+        );
+        let expected = format!("# Title\n- Item\n> Quote\n`{marker}`\n```\n{marker}\n```");
+        assert_eq!(*cached_parse(&source), parse_markdown(&expected));
+        let large = "a".repeat(MAX_CACHED_SOURCE + 1);
+        assert_eq!(
+            *cached_parse(&format!("{large} {marker}")),
+            parse_markdown(&large)
+        );
+    }
 
     #[test]
     fn fades_merge_with_emphasis_without_overlapping_or_duplicating_bytes() {

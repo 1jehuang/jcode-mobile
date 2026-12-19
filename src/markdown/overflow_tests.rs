@@ -30,7 +30,7 @@ impl Render for Fixture {
                 .flex()
                 .flex_col()
                 .child(render_reasoning(&self.source, &theme))
-                .child(render(&self.source, &theme))
+                .child(render(&self.source, &theme, Source::Reply))
                 .into_any_element()
         };
         div().w(px(self.width)).whitespace_nowrap().child(

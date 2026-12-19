@@ -1209,7 +1209,13 @@ impl MobileApp {
             .transcript
             .iter()
             .find(|e| e.id == entry)
-            .map(|e| e.text.clone())
+            .map(|e| match e.role {
+                super::Role::Assistant => {
+                    jcode_mobile_core::session::assistant_display_text(&e.text, e.is_streaming)
+                        .into_owned()
+                }
+                _ => e.text.clone(),
+            })
     }
 
     fn render_msg_menu(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
