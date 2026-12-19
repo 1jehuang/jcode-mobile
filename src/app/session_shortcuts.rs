@@ -32,7 +32,7 @@ impl Shortcut {
         matches!(self.target, Target::ChooseRepo(_))
     }
 
-    pub(in crate::app) fn on_computer(&self) -> bool {
+    pub(in crate::app) fn targets_computer(&self) -> bool {
         matches!(self.target, Target::Computer(_))
     }
 
@@ -40,8 +40,18 @@ impl Shortcut {
         self.target != Target::Unavailable
     }
 
-    pub(in crate::app) fn label(&self, compact: bool) -> &'static str {
+    pub(in crate::app) fn label(&self, compact: bool) -> String {
         use SessionShortcut::*;
+        if let Target::Computer(host) = &self.target {
+            let machine = crate::app::session_facts::clean(host.as_deref()).unwrap_or("computer");
+            return match self.action {
+                Repo if compact => format!("New on {machine}"),
+                Home if compact => format!("Home on {machine}"),
+                Repo => format!("New in repo on {machine}"),
+                Home => format!("New in home on {machine}"),
+                Fork => format!("Fork on {machine}"),
+            };
+        }
         match (&self.target, self.action) {
             (Target::OfferCloud, Fork) => "Fork in Cloud…",
             (Target::OfferCloud, Home) if compact => "Cloud home…",
@@ -54,7 +64,7 @@ impl Shortcut {
             (_, Repo) if compact => "New in this repo",
             (_, Home) => "New session in home",
             (_, Repo) => "New session in this repo",
-        }
+        }.into()
     }
 }
 
@@ -199,7 +209,8 @@ impl MobileApp {
         let origin = self.active_tab;
         let id = source.session_id.clone();
         let host = source.host.clone();
-        self.toast("Starting session on computer…");
+        let machine = crate::app::session_facts::clean(host.as_deref()).unwrap_or("your computer");
+        self.toast(&format!("Starting session on {machine}…"));
         let owner = account.clone();
         let request = cx.background_spawn(async move { action.start_on_computer(&owner, &source) });
         cx.spawn(async move |this, cx| {
@@ -428,7 +439,7 @@ impl MobileApp {
                 .computer_session(shortcut.tab)
                 .is_some_and(SyncedSession::can_message)
             {
-                "This computer supports messages only."
+                "Update Jcode on your computer and reconnect to start sessions there. This action uses Cloud instead."
             } else {
                 "This session isn’t running on your computer."
             };

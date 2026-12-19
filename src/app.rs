@@ -1315,18 +1315,18 @@ impl MobileApp {
         let session_id = s.and_then(|s| s.session_id.clone());
         let many = self.tab_order.len() > 1;
         let local = s.is_some_and(|s| self.session_is_local_chat(s));
-        let row = |key: &'static str, text: &'static str, color: Hsla, enabled: bool| {
+        let row = |key: &'static str, text: &str, color: Hsla, enabled: bool| {
             div()
                 .id(key)
                 .debug_selector(move || key.into())
-                .when(enabled, |d| d.a11y_button(text))
+                .when(enabled, |d| d.a11y_button(text.to_owned()))
                 .flex_none()
                 .min_h(px(44.))
                 .px(px(12.))
                 .py(px(12.))
                 .rounded(px(10.))
                 .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(t.surface)))
-                .child(label(text, if enabled { color } else { t.text_muted }, 14.))
+                .child(label(text.to_owned(), if enabled { color } else { t.text_muted }, 14.))
         };
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.tab_menu = None;
@@ -1375,7 +1375,7 @@ impl MobileApp {
         ] {
             let shortcut = self.tab_shortcut(id, action);
             let enabled = shortcut.available();
-            list = list.child(row(key, shortcut.label(false), t.text, enabled).when(enabled, |d| {
+            list = list.child(row(key, &shortcut.label(false), t.text, enabled).when(enabled, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {
                     if this.tab_menu == Some(id) {
                         close(this, cx);

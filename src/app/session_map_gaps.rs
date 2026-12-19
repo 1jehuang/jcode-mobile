@@ -91,7 +91,7 @@ impl MobileApp {
                 .and_then(|s| s.session_title.as_deref())
                 .unwrap_or("New session")
         };
-        let supported = shortcut.available() && (!computer || shortcut.on_computer());
+        let supported = shortcut.available() && (!computer || shortcut.targets_computer());
         let color = if supported { t.accent } else { t.text_muted };
         let stroke = (arm / 7.).max(1.);
         let bar = |width, height| {

@@ -153,6 +153,83 @@ fn computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor(cx: &mut 
 }
 
 #[gpui::test]
+fn transcript_hold_creates_an_independent_session_on_the_busy_laptop(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (view, cx) = setup(cx);
+    let (base, server) = api("local_repo", "new-in-repo", 4);
+    let tab = computer(&view, cx, base, true);
+    view.update(cx, |app, cx| {
+        let mut parent = app.computer_session(tab).unwrap().clone();
+        parent.busy = true;
+        app.apply_local_poll(tab, Ok(jcode_mobile_core::mobile_sync::SyncedTranscript {
+            session: parent,
+            messages: serde_json::from_value(json!([{"seq":3,"role":"assistant","text":ANSWER}])).unwrap(),
+        }), None);
+        assert!(app.computer_session(tab).unwrap().busy);
+        let repo = app.tab_shortcut(tab, SessionShortcut::Repo);
+        assert!(repo.targets_computer());
+        assert_eq!(repo.label(false), "New in repo on laptop");
+        assert_eq!(repo.label(true), "New on laptop");
+        assert_eq!(app.tab_shortcut(tab, SessionShortcut::Home).label(false), "New in home on laptop");
+        assert_eq!(app.tab_shortcut(tab, SessionShortcut::Fork).label(false), "Fork on laptop");
+        cx.notify();
+    });
+    draw(cx);
+    let position = cx.debug_bounds("entry-3").expect("busy source message").center();
+    cx.simulate_event(LongPressEvent { phase: TouchPhase::Started, start_position: position, position });
+    draw(cx);
+    let repo = cx.debug_bounds("msg-new-repo").unwrap();
+    assert!(repo.bottom() <= cx.debug_bounds("msg-fork").unwrap().top());
+    view.update(cx, |app, _| app.offline = false);
+    tap(cx, "msg-new-repo");
+    cx.dispatcher.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.dispatcher.run_until_parked();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !view.read_with(cx, |app, _| app.active_tab != tab && app.has_local_history(app.active_tab)) {
+        assert!(Instant::now() < deadline, "new laptop session did not arrive");
+        std::thread::sleep(Duration::from_millis(1));
+        cx.dispatcher.run_until_parked();
+    }
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        let child = app.computer_session(app.active_tab).unwrap();
+        assert_eq!(child.session_id, "new-in-repo");
+        assert_eq!(child.host.as_deref(), Some("laptop"));
+        assert!(app.connection.is_none() && app.synced.shortcut_sheet.is_none());
+        assert!(app.session.transcript.is_empty() && app.composer.read(cx).text().is_empty());
+        app.focus_tab(tab, cx);
+        assert_eq!(app.composer.read(cx).text(), "Source draft");
+        assert_eq!(app.session.transcript[0].text, ANSWER);
+    });
+    server.join().unwrap();
+    cx.executor().forbid_parking();
+}
+
+#[gpui::test]
+fn losing_session_actions_never_retargets_a_laptop_tap_to_cloud(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let tab = computer(&view, cx, "http://127.0.0.1:1/v1".into(), true);
+    cx.update(|window, cx| view.update(cx, |app, cx| {
+        let held = app.tab_shortcut(tab, SessionShortcut::Repo);
+        assert!(held.targets_computer());
+        let mut row = app.computer_session(tab).unwrap().clone();
+        row.context = None;
+        app.apply_local_poll(tab, Ok(jcode_mobile_core::mobile_sync::SyncedTranscript {
+            session: row, messages: vec![],
+        }), None);
+        let fresh = app.tab_shortcut(tab, SessionShortcut::Repo);
+        assert!(!fresh.targets_computer() && fresh.label(true).contains("Cloud"));
+        app.run_shortcut(&held, window, cx);
+        assert!(app.synced.shortcut_sheet.is_none() && app.connection.is_none());
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.tab_order.len(), 2);
+        assert_eq!(app.composer.read(cx).text(), "Source draft");
+        assert!(app.feel.toast.as_ref().unwrap().0.contains("Session changed"));
+    }));
+}
+
+#[gpui::test]
 fn delayed_computer_shortcut_does_not_steal_focus(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let (base, server) = api("local_home", "other", 3);
