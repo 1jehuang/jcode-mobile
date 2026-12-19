@@ -1,6 +1,7 @@
 //! The prompt for the turn being read, pinned below the task board. Resolve it
 //! from this frame's native row positions, never from an estimated scroll offset.
 use super::*;
+use crate::session_scene::glass::Glass;
 use crate::system::fs;
 use gpui::{AvailableSpace, Div, point, size};
 use jcode_mobile_core::session::user_prompt_text;
@@ -23,7 +24,7 @@ pub(super) fn preview(number: usize, text: String, lines: usize, t: &Theme) -> D
         .px(px(8.))
         .py(px(4.))
         .rounded(px(8.))
-        .bg(Theme::prompt_background(0))
+        .bg(with_alpha(Theme::prompt_background(0), 0.55))
         .text_size(fs(13.5))
         .line_height(fs(21.))
         .text_color(t.text_strong)
@@ -96,7 +97,8 @@ pub(super) fn transcript(
     scroll: &ScrollHandle,
     t: &Theme,
     cx: &Context<MobileApp>,
-) -> (Div, Option<AnyElement>) {
+) -> (Div, Option<AnyElement>, Glass) {
+    let glass = Glass::default();
     let prompts = std::mem::take(&mut rows.prompts);
     let column = div()
         .w_full()
@@ -109,7 +111,7 @@ pub(super) fn transcript(
         .children(rows.finish());
     let earlier = prior.filter(|_| prompts.is_empty()).map(|p| p.seq);
     if prompts.is_empty() && earlier.is_none() {
-        return (column, None);
+        return (column, None, glass);
     }
 
     let positions = Rc::new(Cell::new(Vec::new()));
@@ -118,6 +120,7 @@ pub(super) fn transcript(
     let view = cx.entity().downgrade();
     let scroll = scroll.clone();
     let t = *t;
+    let underlay = glass.clone();
     let overlay = gpui::canvas(
         move |viewport, window, cx| {
             let rows = positions.take();
@@ -172,7 +175,7 @@ pub(super) fn transcript(
                 .flex()
                 .flex_col()
                 .justify_center()
-                .bg(t.background)
+                .bg(with_alpha(t.background, 0.46))
                 .px(px(14.))
                 .py(px(5.))
                 .child(self::preview(number, text, lines, &t))
@@ -186,7 +189,7 @@ pub(super) fn transcript(
                         .h(px(12.))
                         .bg(gpui::linear_gradient(
                             180.,
-                            gpui::linear_color_stop(t.background, 0.),
+                            gpui::linear_color_stop(with_alpha(t.background, 0.46), 0.),
                             gpui::linear_color_stop(with_alpha(t.background, 0.), 1.),
                         )),
                 );
@@ -246,6 +249,7 @@ pub(super) fn transcript(
             {
                 return None;
             }
+            underlay.pin(measured.height);
             pin.prepaint_at(viewport.origin, window, cx);
             Some(pin)
         },
@@ -257,7 +261,7 @@ pub(super) fn transcript(
     )
     .absolute()
     .inset_0();
-    (column, Some(overlay.into_any_element()))
+    (column, Some(overlay.into_any_element()), glass)
 }
 
 #[test]

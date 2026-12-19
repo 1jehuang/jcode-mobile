@@ -2876,14 +2876,14 @@ impl MobileApp {
                 })
                 .into_any_element()
         } else {
-            let (column, prompt) = pinned_prompt::transcript(
+            let (column, prompt, glass) = pinned_prompt::transcript(
                 rows, self.active_tab, self.prior_prompt(self.active_tab), &self.transcript_scroll, t, cx,
             );
             div()
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .child(
+                .child(glass.scroll(&self.transcript_scroll,
                     div()
                         // Stateful descendants (for example code-pane scroll)
                         // must not reuse another tab's same-sequence row state.
@@ -2946,7 +2946,7 @@ impl MobileApp {
                             .absolute()
                             .inset_0()
                         }),
-                )
+                ))
                 .children(prompt)
                 .when_some(transcript_scrollbar(viewport, max, off, t), |d, bar| {
                     d.child(bar)
@@ -2993,7 +2993,8 @@ impl MobileApp {
                 })
                 .into_any_element()
         };
-        let body = self.feel_transcript(body, t);
+        let camera = self.render_camera_pane(self.camera_unobstructed(), cx);
+        let body = self.feel_transcript(body, t, !empty && camera.is_none());
         let content = div()
             .flex()
             .flex_col()
@@ -3017,7 +3018,7 @@ impl MobileApp {
             )
             .children(todos.pinned)
             .child(body)
-            .children(self.render_camera_pane(self.camera_unobstructed(), cx))
+            .children(camera)
             .child(self.render_composer(t, window, cx))
             .into_any_element();
         self.feel_voice_surface(content, t, cx)
@@ -3685,7 +3686,14 @@ impl MobileApp {
             .gap(px(gap))
             .px(px(12.))
             .py(px(gap))
-            .bg(t.background)
+            .relative()
+            .bg(with_alpha(t.background, 0.64))
+            .child(div().absolute().left_0().right_0().top(px(-10.)).h(px(10.))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(with_alpha(t.background, 0.), 0.),
+                    gpui::linear_color_stop(with_alpha(t.background, 0.64), 1.),
+                )))
             .when_some(
                 if preview
                     || self.voice.auto_send
@@ -3756,6 +3764,7 @@ impl MobileApp {
                     .min_h(px(editor_height))
                     .relative()
                     .rounded(px(editor_height / 2.))
+                    .bg(with_alpha(t.background, 0.28))
                     .child(self.composer_recorder())
                     .child(crate::ink_border::ink_frame(
                         editor_height / 2.,

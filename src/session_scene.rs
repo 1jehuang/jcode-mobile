@@ -13,6 +13,8 @@ use gpui::{
     TransformationMatrix, canvas, div, prelude::*, size,
 };
 
+pub(crate) mod glass;
+
 // Regular path vertices have nonnegative texture coordinates.
 const FENCE: Point<f32> = Point { x: -1., y: -1. };
 
@@ -91,7 +93,7 @@ fn is_fence(path: &Path<ScaledPixels>) -> bool {
 
 /// Native renderers consume the already-sorted batches. Preserve their order
 /// and atlas tiles, copying only the geometry, not GPUI's replay/event state.
-/// Ordinary chat frames take the no-copy path.
+/// Frames with neither projected panels nor frosted chrome take the no-copy path.
 pub(crate) fn project(scene: &Scene, out: &mut Scene) -> bool {
     let mut fences = scene.paths.iter().filter(|path| is_fence(path));
     let mut panels = Vec::new();
@@ -108,7 +110,8 @@ pub(crate) fn project(scene: &Scene, out: &mut Scene) -> bool {
             clip: source.intersect(&begin.content_mask.bounds),
         });
     }
-    if panels.is_empty() {
+    let regions = glass::regions(scene);
+    if panels.is_empty() && regions.is_empty() {
         return false;
     }
     // Each primitive array is sorted by draw order. Walk each just once.
@@ -146,15 +149,13 @@ pub(crate) fn project(scene: &Scene, out: &mut Scene) -> bool {
         p.rect(&mut u.bounds);
         u.thickness *= p.scale;
     });
-    out.monochrome_sprites.clone_from(&scene.monochrome_sprites);
+    glass::sprites(scene, out, &regions);
     project_batch!(monochrome_sprites, s, p, {
         s.transformation = p.matrix().compose(s.transformation);
     });
-    out.subpixel_sprites.clone_from(&scene.subpixel_sprites);
     project_batch!(subpixel_sprites, s, p, {
         s.transformation = p.matrix().compose(s.transformation);
     });
-    out.polychrome_sprites.clone_from(&scene.polychrome_sprites);
     project_batch!(polychrome_sprites, s, p, {
         p.rect(&mut s.bounds);
         s.corner_radii *= p.scale;
@@ -165,7 +166,7 @@ pub(crate) fn project(scene: &Scene, out: &mut Scene) -> bool {
     });
     out.paths.clear();
     out.paths
-        .extend(scene.paths.iter().filter(|path| !is_fence(path)).cloned());
+        .extend(scene.paths.iter().filter(|path| !is_fence(path) && !glass::is_marker(path)).cloned());
     project_batch!(paths, path, p, {
         p.rect(&mut path.bounds);
         for v in &mut path.vertices {

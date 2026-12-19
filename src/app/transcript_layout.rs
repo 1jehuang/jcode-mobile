@@ -190,7 +190,10 @@ impl super::MobileApp {
                 move |bounds, window, cx| {
                     let clip = window.content_mask().bounds;
                     let start = ((clip.top() - bounds.top()) / step).floor() as usize;
-                    let end = (((clip.bottom() - bounds.top()) / step).ceil() as usize)
+                    // The editor's glass reveals a few more tool lines than
+                    // the native hit-test clip. Keep the rest virtualized.
+                    let bottom = clip.bottom() + px(crate::session_scene::glass::UNDERPAINT);
+                    let end = (((bottom - bounds.top()) / step).ceil() as usize)
                         .min(headers.len());
                     if start >= end {
                         return None;

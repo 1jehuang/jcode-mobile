@@ -86,11 +86,11 @@ impl MobileApp {
             let max = parked.scroll.max_offset().y;
             let offset = if parked.follow { max } else { -parked.scroll.offset().y };
             let show_jump = max - offset >= px(56.);
-            let (column, prompt) = pinned_prompt::transcript(rows, id, self.prior_prompt(id), &scroll, t, cx);
+            let (column, prompt, glass) = pinned_prompt::transcript(rows, id, self.prior_prompt(id), &scroll, t, cx);
             div().relative().flex_1().min_h_0()
-                .child(div().id("preview-transcript").debug_selector(|| "preview-transcript".into())
+                .child(glass.scroll(&scroll, div().id("preview-transcript").debug_selector(|| "preview-transcript".into())
                     .size_full().overflow_y_scroll().track_scroll(&scroll)
-                    .child(column))
+                    .child(column)))
                 .children(prompt)
                 .children(transcript_scrollbar(parked.scroll.bounds().size.height, max, offset, t))
                 .when(show_jump, |d| d.child(div().absolute().left(px(14.)).right(px(14.)).bottom(px(8.))
@@ -105,7 +105,7 @@ impl MobileApp {
             // Match the destination even on a lazy tab whose summary arrived
             // before its first transcript. Never reuse the active tab's board.
             .children(todos.pinned)
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(body))
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().when(empty, |d| d.overflow_hidden()).child(body))
             .child(div().id("preview-composer").debug_selector(|| "preview-composer".into())
                 .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, Some(parked.id), t, window, cx)))
             // Paint an opaque hit-test layer last. The matching visuals are not

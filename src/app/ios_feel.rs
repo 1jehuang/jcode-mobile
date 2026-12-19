@@ -445,7 +445,7 @@ impl MobileApp {
 
     /// The transcript area (empty or not): records bounds for pull to refresh,
     /// shifts content down while pulling and shows the refresh indicator.
-    pub(super) fn feel_transcript(&self, body: AnyElement, t: &Theme) -> AnyElement {
+    pub(super) fn feel_transcript(&self, body: AnyElement, t: &Theme, underpaint: bool) -> AnyElement {
         let pull = self.feel.g.pull;
         let dictate = self.feel.g.dictate_pull;
         let refreshing = self.feel.g.refreshing.is_some();
@@ -460,7 +460,7 @@ impl MobileApp {
             .min_h_0()
             .flex()
             .flex_col()
-            .overflow_hidden()
+            .when(!underpaint || show, |d| d.overflow_hidden())
             .child(recorder(self.feel.rec.clone(), |r, b| {
                 r.transcript = Some(b)
             }))
