@@ -1,5 +1,5 @@
-//! Fit borrows an attached cloud tab's live catalog. A parked startup window
-//! stays dormant until selected, when its own attach supplies full history.
+//! The map and horizontal drags borrow an attached cloud tab's live catalog.
+//! A parked startup window stays dormant until selected and attached.
 use super::{Account, Connection, ConnectionPhase, MobileApp, ParkedTab, Screen, account_profile};
 use futures::StreamExt;
 use gpui::{AppContext as _, Context};
@@ -29,7 +29,7 @@ impl Window {
     }
 
     fn current(&self, app: &MobileApp, account: &Account, generation: u64) -> bool {
-        app.map.open()
+        app.history_preview_visible(self.tab)
             && !app.offline
             && app.screen == Screen::Chat
             && app.auth_generation == generation
@@ -123,7 +123,15 @@ impl MobileApp {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<()>> {
-        if self.offline || !self.map.open() || self.screen != Screen::Chat {
+        self.load_cloud_previews(None, cx)
+    }
+
+    pub(super) fn load_cloud_previews(
+        &self,
+        only: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<()>> {
+        if self.offline || (only.is_none() && !self.map.open()) || self.screen != Screen::Chat {
             return None;
         }
         let account = self.account.clone()?;
@@ -132,6 +140,7 @@ impl MobileApp {
         let reads: Vec<_> = self
             .parked
             .iter()
+            .filter(|p| only.is_none_or(|tab| tab == p.id) && !self.swipe_reads.pending(p.id))
             .filter_map(|p| {
                 let id = Window::vacant(self, p)?;
                 sources.iter().find_map(|&(owner, attached, link)| {
@@ -163,9 +172,62 @@ impl MobileApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::navigation_coverage::mount;
-    use gpui::TestAppContext;
+    use crate::app::navigation_coverage::{draw, mount};
+    use gpui::{ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase::*, point, px};
     use jcode_mobile_core::{Role, SessionState};
+
+    #[gpui::test]
+    fn swipe_cloud_reply_paints_only_the_exposed_window_before_lift(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            let [previous, next] = ["previous", "next"].map(|id| {
+                let mut seed = SessionState::default();
+                seed.session_id = Some(id.into());
+                Window { tab: app.seed_startup_tab(seed, cx).unwrap(), id: id.into() }
+            });
+            app.tab_order.swap(0, 1);
+            app.composer.update(cx, |input, cx| input.set_text("draft", cx));
+            let owner = app.account.clone().unwrap();
+            let generation = app.auth_generation;
+            let install = |app: &mut MobileApp, window: &Window| {
+                let history = serde_json::from_value(serde_json::json!({
+                    "ev":"history", "session_id":window.id,
+                    "messages":[{"role":"assistant", "content":"real cloud answer"}]
+                })).unwrap();
+                window.install(app, &owner, generation, history)
+            };
+            let pan = |phase, dx| ScrollWheelEvent {
+                position: point(px(220.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+                modifiers: Default::default(),
+                touch_phase: phase,
+            };
+            app.offline = false;
+            app.panel_wheel(&pan(Started, 0.), cx);
+            app.panel_wheel(&pan(Moved, -8.), cx);
+            assert!(next.current(app, &owner, generation));
+            assert!(!install(app, &previous));
+            app.panel_wheel(&pan(Cancelled, 0.), cx);
+            assert!(!install(app, &next), "late answer during snap-back");
+            app.panel_wheel(&pan(Started, 0.), cx);
+            app.panel_wheel(&pan(Moved, 8.), cx);
+            assert!(!install(app, &next));
+            assert!(install(app, &previous));
+            app.offline = true;
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("panel-preview-1").is_some());
+        assert!(cx.debug_bounds("preview-transcript").is_some());
+        view.read_with(cx, |app, cx| {
+            assert!(app.swipe.finger_down() && !app.map.open());
+            assert_eq!(app.active_tab, 0);
+            assert_eq!(app.composer.read(cx).text(), "draft");
+            assert!(app.parked.iter().all(|p| p.lazy_startup && p.connection.is_none()));
+            assert_eq!(app.parked[0].session.transcript[0].text, "real cloud answer");
+            assert!(app.parked[1].session.transcript.is_empty());
+        });
+    }
 
     #[gpui::test]
     fn cloud_window_installs_only_into_the_original_dormant_tab(cx: &mut TestAppContext) {

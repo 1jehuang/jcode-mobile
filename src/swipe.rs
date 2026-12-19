@@ -21,6 +21,8 @@ pub struct Swipe {
     dy: f32,
     /// Once scrolling vertically, keep that decision until the gesture ends.
     vertical: bool,
+    /// Show a real neighbor before locking the gesture to horizontal travel.
+    peeking: bool,
     pub active: bool,
     pub last_event: Option<Instant>,
     /// Release animation: (start offset, start time).
@@ -93,6 +95,20 @@ impl Swipe {
         self.finger
     }
 
+    /// A small sideways movement can reveal a tab without claiming a pan
+    /// that might still become vertical. Never call this for drawer/camera
+    /// gestures or an edge with no tab.
+    pub fn peek_neighbor(&mut self) {
+        self.peeking = self.dx.abs() >= 4. && self.dx.abs() > self.dy.abs() * 2.;
+        if self.peeking {
+            self.finish_settle();
+        }
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.peeking || self.active
+    }
+
     pub fn spent(&self) -> bool {
         self.spent
     }
@@ -119,7 +135,7 @@ impl Swipe {
     /// Destination direction and progress toward committing, only while dragging.
     /// Missing neighbors and vertical scrolling never advertise navigation.
     pub fn preview(&self, can_prev: bool, can_next: bool) -> Option<(i32, f32)> {
-        if !self.active {
+        if !self.dragging() {
             return None;
         }
         let direction = if self.dx < 0.0 && can_next {
@@ -146,6 +162,7 @@ impl Swipe {
         self.dx = 0.0;
         self.dy = 0.0;
         self.vertical = false;
+        self.peeking = false;
         self.active = false;
         self.last_event = None;
         self.settle = (!landing && from != 0.0).then_some((from, now));
@@ -154,6 +171,7 @@ impl Swipe {
 
     /// Feeds a scroll delta. Returns true when the gesture is horizontal and was consumed.
     pub fn feed(&mut self, dx: f32, dy: f32, now: Instant) -> bool {
+        self.peeking = false;
         // A held finger may pause as long as it likes without starting over.
         if !self.finger
             && self
@@ -191,7 +209,8 @@ impl Swipe {
     /// Ends the gesture. `can_prev`/`can_next` say whether a neighbor exists.
     pub fn release(&mut self, width: f32, can_prev: bool, can_next: bool, now: Instant) -> Release {
         let dx = self.dx;
-        let was = self.active;
+        let was = self.dragging();
+        self.peeking = false;
         self.active = false;
         self.dx = 0.0;
         self.dy = 0.0;
@@ -260,7 +279,7 @@ impl Swipe {
             }
             return (from * (1.0 - ease_out_cubic(t)), true);
         }
-        if reduce_motion && !self.active {
+        if reduce_motion && !self.dragging() {
             self.settle = None;
             return (0.0, false);
         }
@@ -284,7 +303,7 @@ impl Swipe {
         can_next: bool,
         now: Instant,
     ) -> (f32, bool) {
-        if self.active {
+        if self.dragging() {
             // Edges with no neighbor resist much harder.
             let edge = (self.dx > 0.0 && !can_prev) || (self.dx < 0.0 && !can_next);
             let r = resist(self.dx, width);
@@ -305,6 +324,28 @@ impl Swipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_peek_reveals_before_lock_and_settles_without_navigation() {
+        let now = Instant::now();
+        for sign in [-1., 1.] {
+            let mut s = Swipe::default();
+            assert!(!s.feed(sign * 3., 0., now));
+            s.peek_neighbor();
+            assert!(!s.dragging());
+            assert!(!s.feed(sign, 0., now));
+            s.peek_neighbor();
+            assert!(s.dragging() && !s.active);
+            let offset = s.panel_offset(390., true, true, now).0;
+            assert_eq!(offset.signum(), sign);
+            assert!(matches!(s.release(390., true, true, now), Release::Cancel));
+            assert!(!s.dragging());
+            if !crate::system::reduce_motion() {
+                assert_eq!(s.panel_offset(390., true, true, now).0, offset);
+            }
+            assert_eq!(s.panel_offset(390., true, true, now + SETTLE), (0., false));
+        }
+    }
 
     #[test]
     fn fresh_vertical_pan_drops_preview_after_switch_or_snap_back() {

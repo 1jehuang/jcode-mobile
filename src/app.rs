@@ -92,6 +92,7 @@ mod simulator_keyboard_tests;
 mod status_coverage;
 mod stream_motion;
 mod stream_presentation;
+mod swipe_preview;
 #[cfg(test)]
 mod streaming_tests;
 #[cfg(test)]
@@ -243,6 +244,7 @@ pub struct MobileApp {
     default_dir_input: Entity<TextInput>,
     /// Horizontal swipe between tabs, like the desktop workspace pull.
     swipe: crate::swipe::Swipe,
+    swipe_reads: swipe_preview::Reads,
     spinner_step: usize,
     /// Armed only while a visible text spinner needs another tick.
     spinner_tick: Option<gpui::Task<()>>,
@@ -508,6 +510,7 @@ impl MobileApp {
             prefs,
             default_dir_input,
             swipe: Default::default(),
+            swipe_reads: Default::default(),
             spinner_step: 0,
             spinner_tick: None,
             transcript_heights: Default::default(),
@@ -2393,6 +2396,7 @@ impl MobileApp {
     }
 
     fn end_swipe_with(&mut self, allow_new: bool, cx: &mut Context<Self>) {
+        self.swipe_reads.end_drag();
         let width = self.content_width();
         let (prev, next) = self.tab_neighbors();
         let now = std::time::Instant::now();
@@ -2442,14 +2446,14 @@ impl MobileApp {
         }
         if self.swipe.finger_down() {
             self.swipe.touch_phase(gpui::TouchPhase::Ended);
-            if self.swipe.active {
+            if self.swipe.dragging() {
                 self.end_swipe(cx);
             }
         }
     }
 
     fn swipe_engaged(&self) -> bool {
-        self.swipe.active || self.swipe.finger_down() || self.drawer_pull.is_some()
+        self.swipe.dragging() || self.swipe.finger_down() || self.drawer_pull.is_some()
     }
 
     /// Both the active viewport and the inert neighbor shield own the same
@@ -2470,6 +2474,7 @@ impl MobileApp {
         }
         if ev.touch_phase == gpui::TouchPhase::Cancelled {
             self.pan_origin = None;
+            self.swipe_reads.end_drag();
             self.swipe
                 .cancel(self.content_width(), std::time::Instant::now());
             cx.notify();
@@ -2483,6 +2488,7 @@ impl MobileApp {
         }
         let d = ev.delta.pixel_delta(px(20.));
         let was_active = self.swipe.active;
+        let was_dragging = self.swipe.dragging();
         if self
             .swipe
             .feed(f32::from(d.x), f32::from(d.y), std::time::Instant::now())
@@ -2502,6 +2508,19 @@ impl MobileApp {
                 self.swipe.restart_spent();
                 self.begin_drawer_pull(travel, ev.touch_phase == gpui::TouchPhase::Ended, cx);
                 return;
+            }
+        } else if self.swipe.dx != 0. {
+            let (prev, next) = self.tab_neighbors();
+            if (self.swipe.dx < 0. && next.is_some())
+                || (self.swipe.dx > 0. && prev.is_some()
+                    && !self.pan_opens_camera(ev.position) && !self.pull_opens_drawer(ev.position))
+            {
+                self.swipe.peek_neighbor();
+            }
+        }
+        if was_dragging || self.swipe.dragging() {
+            if ev.touch_phase != gpui::TouchPhase::Ended {
+                self.prepare_swipe_preview(cx);
             }
             cx.notify();
         }
@@ -2523,7 +2542,7 @@ impl MobileApp {
         let now = std::time::Instant::now();
         // Trackpads without touch phases: a pause ends the gesture.
         // A finger still on the glass decides by lifting, not by pausing.
-        if self.swipe.active
+        if self.swipe.dragging()
             && !self.swipe.finger_down()
             && self
                 .swipe
@@ -2544,8 +2563,9 @@ impl MobileApp {
         } else {
             None
         };
+        self.prepare_swipe_preview(cx);
         let preview = neighbor.and_then(|id| self.render_panel_preview(id, t, window, cx));
-        if settling || self.swipe.active {
+        if settling || self.swipe.dragging() {
             window.request_animation_frame();
         }
         let inner = self.render_chat_inner(t, window, cx);

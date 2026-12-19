@@ -137,11 +137,15 @@ struct MapRead {
     validated: Option<Instant>,
 }
 
+#[cfg(test)]
+#[path = "swipe_history_tests.rs"]
+mod swipe_tests;
+
 impl MapRead {
     // Recheck before starting a queued GET and after it completes. A focus
     // followed by another park changes the poll generation, not the tab id.
     fn current(&self, app: &MobileApp, account: &Account, generation: u64) -> bool {
-        app.map.open()
+        app.history_preview_visible(self.tab)
             && app.screen == Screen::Chat
             && !app.offline
             && app.active_tab != self.tab
@@ -170,7 +174,7 @@ impl MapRead {
         let (owner, id) = (account.clone(), self.id.clone());
         let result = cx
             .background_spawn(async move {
-                mobile_sync::transcript_window(&owner, &id, None, revision.as_deref())
+                mobile_sync::preview_window(&owner, &id, revision.as_deref())
                     .map(Tail::from)
             })
             .await;
@@ -179,6 +183,7 @@ impl MapRead {
         let _ = this.update(&mut cx, |app, cx| {
             if current(app)
                 && tail.session.can_transfer()
+                && tail.session.session_id == self.id
                 && app.apply_local_tail(self.tab, Ok(tail), None)
             {
                 cx.notify();
@@ -199,13 +204,24 @@ impl MobileApp {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<()>> {
-        if self.offline || !self.map.open() || self.screen != Screen::Chat {
+        self.load_local_previews(None, cx)
+    }
+
+    pub(in crate::app) fn load_local_previews(
+        &self,
+        only: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<()>> {
+        if self.offline || (only.is_none() && !self.map.open()) || self.screen != Screen::Chat {
             return None;
         }
         let account = self.account.clone()?;
         let generation = self.auth_generation;
         let mut reads = Vec::new();
         for p in &self.parked {
+            if only.is_some_and(|tab| tab != p.id) || self.swipe_reads.pending(p.id) {
+                continue;
+            }
             let Some(chat) = self.synced.chats.get(&p.id) else {
                 continue;
             };

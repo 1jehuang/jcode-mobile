@@ -31,6 +31,27 @@ pub fn transcript_window(
     before: Option<u64>,
     known: Option<&str>,
 ) -> Result<TranscriptWindow, String> {
+    read_window(account, id, before, known, false)
+}
+
+/// Read at most one recent window for an inert parked session. Never walk
+/// legacy history just because the user dragged past a tab.
+pub fn preview_window(
+    account: &Account,
+    id: &str,
+    known: Option<&str>,
+) -> Result<TranscriptWindow, String> {
+    read_window(account, id, None, known, true)
+}
+
+fn read_window(
+    account: &Account,
+    id: &str,
+    before: Option<u64>,
+    known: Option<&str>,
+    preview: bool,
+) -> Result<TranscriptWindow, String> {
+    const MAX_MESSAGES: usize = 64;
     let path = transcript_path(id)?;
     let mut query = format!("{path}?after_seq=-1&tail=1&prompt_hint=1");
     if let Some(cursor) = before {
@@ -51,6 +72,12 @@ pub fn transcript_window(
         // their ascending protocol. Never show just its oldest page as current.
         if before.is_some() || value.get("older").is_some() || value.get("unchanged").is_some() {
             return Err("Server did not return a synced history window".into());
+        }
+        if preview
+            && (value["more"].as_bool() != Some(false)
+                || value["messages"].as_array().is_none_or(|rows| rows.len() > MAX_MESSAGES))
+        {
+            return Err("Legacy history needs a full session open".into());
         }
         let full = read_transcript(account, id, &path, Some(value))?;
         return Ok(TranscriptWindow {
@@ -75,7 +102,7 @@ pub fn transcript_window(
     if page.session.session_id != id || !page.session.can_transfer() {
         return Err("Computer sync returned a different session or source".into());
     }
-    if page.more || !valid_revision(&page.revision) || page.messages.len() > 64 {
+    if page.more || !valid_revision(&page.revision) || page.messages.len() > MAX_MESSAGES {
         return Err("Invalid synced history window".into());
     }
     if page.unchanged {
