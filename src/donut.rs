@@ -2,7 +2,13 @@
 //! website's own `site-visual` torus field, screened through the 45-degree
 //! halftone lattice with the same gamma, radius and motion.
 
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use crate::donut_field::{DonutOptions, render};
 use gpui::{
@@ -97,13 +103,52 @@ fn dots_requested() -> bool {
     *DOTS.get_or_init(|| std::env::var("JCODE_DONUT").is_ok_and(|v| v == "dots"))
 }
 
-/// The jcode.sh ink engine state: spin, the last frame time, and the
-/// uploaded frame (dropped from the sprite atlas when replaced).
+// At idle the rim moves about one logical pixel in 50 ms. A torus spinning
+// about an in-plane axis repeats after HALF a turn (197 of Spin's 50 ms steps).
+// Drag and fling poses are not periodic and never enter the shared cache.
+const IDLE_STEP: Duration = Duration::from_millis(50);
+const HALF_TURN: usize = 197;
+
+type MaskKey = (crate::ink::Quat, u32, u32, f32);
+
+fn ink_mask(key: MaskKey, periodic: bool) -> Arc<[u8]> {
+    // Only immutable CPU alpha crosses windows. Keep a single turn's worth
+    // of masks, at most 14.8 MiB at the largest (140 pt @2x) hero size.
+    static MASKS: Mutex<VecDeque<(MaskKey, Arc<[u8]>)>> = Mutex::new(VecDeque::new());
+    let (orient, w, h, opacity) = key;
+    let cacheable = periodic && w <= 280 && h <= 280;
+    if cacheable {
+        let mut masks = MASKS.lock().unwrap();
+        if let Some(i) = masks.iter().rposition(|(k, _)| *k == key) {
+            let hit = masks.remove(i).unwrap();
+            let alpha = hit.1.clone();
+            masks.push_back(hit);
+            return alpha;
+        }
+    }
+    // Do not hold the shared lock while rasterizing.
+    let alpha: Arc<[u8]> = crate::ink::draw(orient, w as usize, h as usize)
+        .into_iter()
+        .map(|a| (a * opacity * 255.).round() as u8)
+        .collect();
+    if cacheable {
+        let mut masks = MASKS.lock().unwrap();
+        if masks.len() == HALF_TURN {
+            masks.pop_front();
+        }
+        masks.push_back((key, alpha.clone()));
+    }
+    alpha
+}
+
+/// Only the currently uploaded frame lives in the window's sprite atlas.
 struct InkCache {
     spin: crate::ink::Spin,
+    idle_frame: Option<usize>,
     last_tick: Option<Instant>,
-    drawn: Option<(crate::ink::Quat, u32, u32)>,
-    image: Option<std::sync::Arc<gpui::RenderImage>>,
+    wake: Option<(gpui::EntityId, gpui::Task<()>)>,
+    drawn: Option<(MaskKey, [u8; 3])>,
+    image: Option<Arc<gpui::RenderImage>>,
     samples: Vec<(Instant, f32, f32)>,
 }
 
@@ -111,7 +156,9 @@ impl Default for InkCache {
     fn default() -> Self {
         Self {
             spin: Default::default(),
+            idle_frame: Some(0),
             last_tick: None,
+            wake: None,
             drawn: None,
             image: None,
             samples: Vec::new(),
@@ -120,10 +167,43 @@ impl Default for InkCache {
 }
 
 impl InkCache {
+    fn advance(&mut self, now: Instant, animate: bool) {
+        if !animate {
+            self.last_tick = None;
+            self.wake = None;
+            return;
+        }
+        let last = *self.last_tick.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(last);
+        if self.spin.is_flinging() {
+            self.spin.tick(elapsed.as_secs_f32());
+            self.last_tick = Some(now);
+        } else if elapsed >= IDLE_STEP {
+            // Carry normal timer jitter but never catch up a backgrounded app.
+            self.last_tick = Some(if elapsed < IDLE_STEP * 2 {
+                last + IDLE_STEP
+            } else {
+                now
+            });
+            self.spin.tick(IDLE_STEP.as_secs_f32());
+            if let Some(frame) = &mut self.idle_frame {
+                *frame += 1;
+                if *frame == HALF_TURN {
+                    *frame = 0;
+                    self.spin = Default::default();
+                }
+            }
+        }
+    }
+
     fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let now = Instant::now();
+        let before = self.spin.orient;
         self.spin
             .drag(f32::from(to.x - from.x), f32::from(to.y - from.y));
+        if self.spin.orient != before {
+            self.idle_frame = None;
+        }
         self.samples.push((now, f32::from(to.x), f32::from(to.y)));
         while self.samples.len() > 2 && now.duration_since(self.samples[0].0).as_secs_f32() > 0.09 {
             self.samples.remove(0);
@@ -153,17 +233,32 @@ fn paint_ink(
     bounds: Bounds<Pixels>,
     ink: Hsla,
     animate: bool,
-    cache: &mut InkCache,
+    state: &Rc<RefCell<DonutCache>>,
     window: &mut Window,
+    cx: &mut App,
 ) {
-    let now = Instant::now();
-    if animate {
-        let dt = cache
-            .last_tick
-            .map_or(0., |t| now.duration_since(t).as_secs_f32());
-        cache.spin.tick(dt);
+    let now = cx.background_executor().now();
+    let cache = &mut state.borrow_mut().ink;
+    cache.advance(now, animate);
+    let view = window.current_view();
+    if animate && cache.spin.is_flinging() {
+        cache.wake = None;
+        window.request_animation_frame();
+    } else if let Some(last) = cache.last_tick
+        && cache.wake.as_ref().is_none_or(|(id, _)| *id != view)
+    {
+        let wait = (last + IDLE_STEP).saturating_duration_since(now);
+        let timer = cx.background_executor().timer(wait);
+        let state = Rc::downgrade(state);
+        let wake = cx.spawn(async move |cx| {
+            timer.await;
+            if let Some(state) = state.upgrade() {
+                state.borrow_mut().ink.wake = None;
+                cx.update(|cx| cx.notify(view));
+            }
+        });
+        cache.wake = Some((view, wake));
     }
-    cache.last_tick = Some(now);
     // donut.js caps the backing scale at 2.
     let scale = window.scale_factor().clamp(1., 2.);
     let w = (f32::from(bounds.size.width) * scale)
@@ -172,22 +267,23 @@ fn paint_ink(
     let h = (f32::from(bounds.size.height) * scale)
         .round()
         .clamp(1., 1024.) as u32;
-    let key = (cache.spin.orient, w, h);
+    let rgba = ink.to_rgb();
+    let color = [
+        (rgba.b * 255.) as u8,
+        (rgba.g * 255.) as u8,
+        (rgba.r * 255.) as u8,
+    ];
+    let key = ((cache.spin.orient, w, h, ink.a), color);
     if cache.drawn != Some(key) || cache.image.is_none() {
-        let alpha = crate::ink::draw(cache.spin.orient, w as usize, h as usize);
-        let rgba = ink.to_rgb();
-        let (r, g, b) = (
-            (rgba.r * 255.) as u8,
-            (rgba.g * 255.) as u8,
-            (rgba.b * 255.) as u8,
-        );
+        let alpha = ink_mask(key.0, cache.idle_frame.is_some());
         let mut buf = image::RgbaImage::new(w, h);
-        for (px, a) in buf.pixels_mut().zip(alpha) {
+        let [b, g, r] = color;
+        for (px, &a) in buf.pixels_mut().zip(alpha.iter()) {
             // GPUI sprites are BGRA, straight alpha.
-            *px = image::Rgba([b, g, r, (a * ink.a * 255.).round() as u8]);
+            *px = image::Rgba([b, g, r, a]);
         }
         let frame = image::Frame::new(buf);
-        let next = std::sync::Arc::new(gpui::RenderImage::new(vec![frame]));
+        let next = Arc::new(gpui::RenderImage::new(vec![frame]));
         if let Some(old) = cache.image.replace(next) {
             let _ = window.drop_image(old);
         }
@@ -306,7 +402,7 @@ impl RenderOnce for InteractiveDonut {
         let Self { side, ink, started } = self;
         let rotation =
             window.use_keyed_state("hero-donut-rotation", cx, |_, _| Rotation::default());
-        interactive_donut(side, ink, started, rotation, cx)
+        interactive_donut(side, ink, started, rotation)
     }
 }
 
@@ -315,11 +411,7 @@ fn interactive_donut(
     ink: Hsla,
     started: Instant,
     rotation: gpui::Entity<Rotation>,
-    cx: &App,
 ) -> impl IntoElement {
-    let tilt = rotation.read(cx).tilt;
-    let spin = rotation.read(cx).spin;
-    let cache = rotation.read(cx).cache.clone();
     let down = rotation.clone();
     let movement = rotation.clone();
     let up = rotation.clone();
@@ -363,7 +455,12 @@ fn interactive_donut(
                 state.last = None;
             });
         })
-        .child(donut_canvas(side, ink, started, tilt, spin, cache))
+        .child(Hero {
+            side,
+            ink,
+            started,
+            rotation: Some(touch.clone()),
+        })
         .child(
             canvas(
                 |_, _, _| {},
@@ -404,15 +501,46 @@ pub fn spinning_donut(side: f32, ink: Hsla, started: Instant) -> impl IntoElemen
 /// Self-animating donut without touch handling, for screens where overlays
 /// (the drawer) may cover it. Window-level drag listeners ignore occlusion.
 pub fn animated_donut(side: f32, ink: Hsla, started: Instant) -> impl IntoElement {
-    thread_local! {
-        // Persist spin and the uploaded frame across renders of the home hero.
-        static CACHE: Rc<RefCell<DonutCache>> = Rc::default();
+    Hero {
+        side,
+        ink,
+        started,
+        rotation: None,
     }
-    let cache = CACHE.with(Rc::clone);
-    div()
-        .flex_none()
-        .size(px(side))
-        .child(donut_canvas(side, ink, started, 0., 0., cache))
+}
+
+// A timer should redraw the illustration, not rebuild the sign-in form,
+// composer, recent directories and every tab around it.
+#[derive(Clone, PartialEq, IntoElement)]
+struct Hero {
+    side: f32,
+    ink: Hsla,
+    started: Instant,
+    rotation: Option<gpui::Entity<Rotation>>,
+}
+
+impl RenderOnce for Hero {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::ink_border::retained_ink(self, window, cx)
+    }
+}
+
+impl gpui::Render for Hero {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let rotation = self
+            .rotation
+            .clone()
+            .unwrap_or_else(|| window.use_state(cx, |_, _| Rotation::default()));
+        let state = rotation.read(cx);
+        donut_canvas(
+            self.side,
+            self.ink,
+            self.started,
+            state.tilt,
+            state.spin,
+            state.cache.clone(),
+        )
+    }
 }
 
 fn donut_canvas(
@@ -425,22 +553,20 @@ fn donut_canvas(
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-            let (tilt, spin, animate) = orientation(
-                started.elapsed().as_secs_f64(),
-                crate::system::reduce_motion(),
-                tilt,
-                spin,
-            );
-            let w = f32::from(bounds.size.width);
-            if !dots_requested() {
-                let animate = !crate::system::reduce_motion();
-                paint_ink(bounds, ink, animate, &mut cache.borrow_mut().ink, window);
-                if animate {
-                    window.request_animation_frame();
-                }
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
+            if bounds.intersect(&window.content_mask().bounds).is_empty()
+                || !crate::ink_border::window_visible(window)
+            {
                 return;
             }
+            let animate = window.is_window_active() && !crate::system::reduce_motion();
+            if !dots_requested() {
+                paint_ink(bounds, ink, animate, &cache, window, cx);
+                return;
+            }
+            let (tilt, spin, animate) =
+                orientation(started.elapsed().as_secs_f64(), !animate, tilt, spin);
+            let w = f32::from(bounds.size.width);
             let mut cache = cache.borrow_mut();
             cache.prepare(w, tilt, spin);
             let s = w / CELLS;
@@ -474,6 +600,54 @@ fn donut_canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_ink_reuses_exact_masks_and_skips_redundant_paints() {
+        let mut cache = InkCache::default();
+        let start = Instant::now();
+        cache.advance(start, true);
+        let first = cache.spin.orient;
+        let key = (first, 38, 38, 0.7);
+        let mask = ink_mask(key, true);
+        assert_eq!(mask, ink_mask(key, false));
+        assert!(Arc::ptr_eq(&mask, &ink_mask(key, true)));
+        assert_ne!(mask, ink_mask((first, 38, 38, 0.2), true));
+        assert_eq!(ink_mask((first, 39, 38, 0.7), true).len(), 39 * 38);
+        cache.advance(start + IDLE_STEP - Duration::from_nanos(1), true);
+        assert_eq!(cache.spin.orient, first);
+        for i in 1..HALF_TURN {
+            cache.advance(start + IDLE_STEP * i as u32, true);
+            assert_ne!(cache.spin.orient, first);
+        }
+        // The torus's axis is just shy of pointing straight back at wrap.
+        let axis = crate::ink::q_to_mat3(cache.spin.orient)[2];
+        assert!(axis[2] < -0.999 && axis[0].hypot(axis[1]) < 0.02);
+        cache.advance(start + IDLE_STEP * HALF_TURN as u32, true);
+        assert_eq!(cache.spin.orient, first);
+        assert_eq!(cache.idle_frame, Some(0));
+    }
+
+    #[test]
+    fn manual_ink_rotation_bypasses_idle_cycle_and_pause_does_not_catch_up() {
+        let mut cache = InkCache::default();
+        let start = Instant::now();
+        cache.advance(start, true);
+        cache.drag(point(px(0.), px(0.)), point(px(0.), px(0.)));
+        assert_eq!(cache.idle_frame, Some(0), "a tap is not a rotation");
+        cache.drag(point(px(0.), px(0.)), point(px(10.), px(14.)));
+        assert!(cache.idle_frame.is_none());
+        let drag = cache.spin.orient;
+        cache.advance(start + Duration::from_millis(1), false);
+        let resume = start + Duration::from_secs(10);
+        cache.advance(resume, true);
+        assert_eq!(cache.spin.orient, drag);
+        cache.spin.release(400., 0.);
+        cache.advance(resume + Duration::from_millis(8), true);
+        assert_ne!(
+            cache.spin.orient, drag,
+            "fling must not wait for the idle timer"
+        );
+    }
 
     // Original sampling/geometry path, intentionally independent of the cache.
     fn legacy_dots(lum: &[f32], w: f32) -> Vec<(u32, u32, u32)> {
@@ -656,15 +830,62 @@ mod tests {
     }
 
     impl gpui::Render for DonutFixture {
-        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-            interactive_donut(
-                140.,
-                gpui::white(),
-                Instant::now(),
-                self.rotation.clone(),
-                cx,
-            )
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            interactive_donut(140., gpui::white(), Instant::now(), self.rotation.clone())
         }
+    }
+
+    #[gpui::test]
+    fn active_hero_ticks_only_at_idle_deadlines_and_stops_for_reduce_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        if dots_requested() {
+            return;
+        }
+        let _motion = crate::system::settings_fixture(1., false, false);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.set_view_retention(true);
+            DonutFixture {
+                rotation: cx.new(|_| Rotation::default()),
+            }
+        });
+        let state = view.read_with(cx, |v, cx| v.rotation.read(cx).cache.clone());
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                assert!(window.is_window_active());
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(cx);
+        assert!(state.borrow().ink.wake.is_some());
+        let first = state.borrow().ink.image.clone().unwrap();
+        cx.executor().advance_clock(IDLE_STEP / 2);
+        draw(cx);
+        assert!(Arc::ptr_eq(
+            &first,
+            state.borrow().ink.image.as_ref().unwrap()
+        ));
+        cx.run_until_parked();
+        cx.update(|window, _| window.reset_layout_stats());
+        cx.executor().advance_clock(IDLE_STEP / 2);
+        cx.run_until_parked();
+        let stats = cx.update(|window, _| window.layout_stats());
+        assert_eq!(stats.views_built, 1, "only the ink child should update");
+        assert_eq!(stats.views_reused, 1, "reuse the surrounding layout");
+        assert!(!Arc::ptr_eq(
+            &first,
+            state.borrow().ink.image.as_ref().unwrap()
+        ));
+        let _reduce = crate::system::settings_fixture(1., true, false);
+        draw(cx);
+        assert!(state.borrow().ink.wake.is_none());
+        let paused = state.borrow().ink.spin.orient;
+        cx.executor().advance_clock(IDLE_STEP * 3);
+        draw(cx);
+        assert_eq!(state.borrow().ink.spin.orient, paused);
     }
 
     #[gpui::test]
@@ -774,6 +995,12 @@ mod tests {
                 "vertical drag must tilt the hero"
             );
             assert!(rotation.last.is_none(), "release must end the drag");
+            if !dots_requested() {
+                let cache = rotation.cache.borrow();
+                let ((pose, ..), _) = cache.ink.drawn.expect("painted the hero");
+                assert_ne!(pose, crate::ink::Spin::default().orient);
+                assert_eq!(pose, cache.ink.spin.orient);
+            }
         });
     }
 
