@@ -633,3 +633,76 @@ fn direct_loopback_only_negative_enrollment_selects_vm_and_switch_cannot_change_
     assert_eq!(client.get_history(SID).unwrap()[0].content, "unchanged");
     server.join().unwrap();
 }
+
+#[test]
+fn direct_loopback_only_an_injection_receipt_confirms_a_follow_up() {
+    use crate::{LocalIntent, SessionState};
+    let (port, server) = fixture(|s| {
+        s.login();
+        s.attach(None);
+        for id in 1..=4 {
+            let mut post = s.expect("/v1/mobile/turn");
+            let tid = post.headers["x-jcode-turn-id"].clone();
+            let path = format!("/v1/sessions/{SID}/turns/{tid}");
+            post.stream();
+            let follow = s.expect(&format!("{path}/interleave"));
+            assert_eq!(follow.body["client_id"], format!("ios-{id}"));
+            let result = json!({"session_id":SID, "turn_id":tid, "response":"finished"});
+            match id {
+                1 => post.sse(json!({"type":"progress","events":[
+                    {"kind":"interleaved","display_role":"user","client_ids":["ios-1"]}
+                ]})),
+                2 => post.sse(json!({"type":"progress","events":[
+                    {"kind":"interleaved","display_role":"system","client_ids":["ios-2"]},
+                    {"kind":"interleaved","client_ids":["ios-2"]},
+                    {"kind":"interleaved","display_role":"user","client_ids":["other-phone"]}
+                ]})),
+                3 => {
+                    // /result may contain only the final answer. Do not infer
+                    // injection from that answer or retry a possibly seen send.
+                    follow.respond(202, json!({"queued":true}));
+                    drop(post);
+                    s.expect(&format!("{path}/result")).ok(result);
+                    continue;
+                }
+                _ => {
+                    follow.respond(202, json!({"queued":true}));
+                    post.end("409 Conflict", "turn execution or persistence failed: turn explicitly cancelled".into());
+                    continue;
+                }
+            }
+            // A terminal SSE frame can beat the control POST's 202 response.
+            post.end("200 OK", result.to_string());
+            follow.respond(202, json!({"queued":true}));
+        }
+    });
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    let mut state = SessionState::default();
+    state.apply(ConnectionOutput::Event(E::HelloOk {
+        version: jcode_sdk::api::API_VERSION_MAJOR,
+        server: client.server.clone(),
+        capabilities: client.capabilities.clone(),
+    }));
+    state.apply(ConnectionOutput::Event(E::Attached { session: client.attach_session(SID).unwrap() }));
+    for id in 1..=4 {
+        state.apply_intent(LocalIntent::UserSentMessage("begin".into()));
+        client.send_message(SID, "begin", vec![], None).unwrap();
+        assert!(matches!(next(&events), E::MessageAccepted { .. }));
+        state.apply_intent(LocalIntent::UserQueuedInterrupt("again".into()));
+        state.bind_queued_interrupt(id);
+        let entry = state.transcript.last().unwrap().id;
+        client.soft_interrupt_with_id(SID, "again", vec![], false, Some(&format!("ios-{id}"))).unwrap();
+        loop {
+            let event = next(&events);
+            let done = matches!(event, E::TurnDone { .. });
+            state.apply(ConnectionOutput::Event(event));
+            if done { break; }
+        }
+        assert!(!state.is_processing && !state.has_pending_interrupts());
+        assert_eq!(state.interrupt_unconfirmed(entry), id != 1);
+        assert_eq!(state.transcript.iter().find(|e| e.id == entry).unwrap().is_prompt(), id == 1);
+        assert_eq!(state.error_banner.as_deref().is_some_and(|s| s.contains("before resending")), id != 1);
+    }
+    server.join().unwrap();
+}
