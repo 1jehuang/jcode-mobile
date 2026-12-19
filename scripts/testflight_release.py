@@ -286,8 +286,15 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
         message = read_discord_message(webhook, saved['message_id'])
         if message.get('content') != format_message(saved):
             raise ValueError('The original announcement changed. Inspect it before updating visuals.')
-        # Keep the original wording, availability, and links byte-for-byte.
-        message_id = edit_discord_message(webhook, saved['message_id'], None, **media)
+        # A previous PATCH may have reached Discord but lost its reply. Reconcile
+        # that delivery without re-uploading the same files or rewriting copy.
+        message_id = saved['message_id']
+        if not discord_media.matches(message, media['embeds']):
+            if media.get('files') and any(not re.fullmatch(
+                    rf'mobile-{re.escape(build_number)}-[a-z0-9-]+-[a-f0-9]{{16}}\.png', f.get('filename', ''))
+                    for f in message.get('attachments', [])):
+                raise ValueError('Unexpected attachment on the internal announcement')
+            message_id = edit_discord_message(webhook, message_id, None, **media)
         saved.update(visuals_sha256=record['visuals_sha256'], visual_count=record['visual_count'])
         save_state(receipt, saved, replace=True)
         print(f'Updated visuals for TestFlight build {build_number} on Discord message {message_id}')
@@ -305,10 +312,9 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
                 or saved['webhook_sha256'] != record['webhook_sha256']):
             raise ValueError('Internal receipt does not match build or webhook')
         # If an edit times out the original ID remains safe to edit again.
-        if saved.get('visuals_sha256'):
-            # Public announcements use only independently reviewed public pairs,
-            # not an internal comparison against a different baseline.
-            media = {'files': [], 'embeds': [], **media}
+        # A visual PATCH could have succeeded just before its receipt write
+        # failed. Never rely on that receipt to decide whether to clear files.
+        media = {'files': [], 'embeds': [], **media}
         message_id = edit_discord_message(webhook, saved['message_id'], content, **media)
         verb = 'Updated'
     else:

@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import struct
+from urllib.parse import urlsplit
 import zlib
 
 from discord_gallery import release_embeds, validate_cards
@@ -23,6 +24,29 @@ def public_media(number):
 def fingerprint(media):
     # Internal attachment names and gallery URLs include the PNG content hash.
     return hashlib.sha256(json.dumps(media['embeds'], sort_keys=True).encode()).hexdigest()
+
+
+def matches(message, embeds):
+    """Discord replaces attachment:// references with signed CDN image URLs."""
+    received = message.get('embeds')
+    if not isinstance(received, list) or len(received) != len(embeds):
+        return False
+    for actual, expected in zip(received, embeds):
+        if (not isinstance(actual, dict) or any(actual.get(k) != expected.get(k)
+                                               for k in ('title', 'description', 'url'))):
+            return False
+        image = actual.get('image')
+        url = image.get('url') if isinstance(image, dict) else None
+        wanted = expected['image']['url']
+        if url == wanted:
+            continue
+        if not isinstance(url, str) or not wanted.startswith('attachment://'):
+            return False
+        parts = urlsplit(url)
+        if (parts.scheme != 'https' or parts.netloc not in ('cdn.discordapp.com', 'media.discordapp.net')
+                or parts.path.rsplit('/', 1)[-1] != wanted.removeprefix('attachment://')):
+            return False
+    return True
 
 
 def preview(media):

@@ -1,5 +1,10 @@
 # Mobile release notes and Discord announcements
 
+Illustrate **each** change that a real before/after pair can show. Use the
+[internal comparison workflow](RELEASE_VISUALS.md#internal-testflight-announcements)
+to create a reviewed file with notes and inline PNGs for the signed IPA. New
+visuals can also be added to an already announced build **without reposting**.
+
 For visible UI changes in a confirmed public build, also follow the
 [changelog visual review](RELEASE_VISUALS.md). In the source checkout,
 `python3 scripts/testflight_release.py --visuals BUILD_NUMBER` checks that
@@ -19,8 +24,24 @@ Put the most important change first. Omit links, private tester notes, commit
 messages, logs and implementation details. Pass the exact signed IPA:
 
 ```sh
-python3 scripts/asc_upload.py target/ios/JcodeMobile.ipa --discord-notes-file /path/to/notes.txt
+python3 scripts/asc_upload.py target/ios/JcodeMobile.ipa --discord-visuals-file /path/to/reviewed.json
 ```
+
+The bundle contains the notes. Its build number and signed IPA digest must
+match before upload. Use `--discord-notes-file /path/to/notes.txt` instead
+for text-only changes or to announce first and finish visual review later.
+For the latter, keep the same words in the coverage plan. Once reviewed, use
+the installed client to preview, then stage it. No new upload is required:
+
+```sh
+jcode-mobile-testflight-watch --prepare-visuals BUILD < /path/to/reviewed.json
+jcode-mobile-testflight-watch --prepare-visuals BUILD --execute < /path/to/reviewed.json
+```
+
+On the next eligible poll, the watcher checks the receipt, webhook, audience,
+notes and live message. If the images changed it edits **only** the visuals on
+the confirmed ID. A failed edit can retry without adding duplicate files. The
+service never renders, reads a live chat or needs a website checkout or Pillow.
 
 The uploader stages the summary against the IPA's `CFBundleVersion` before
 upload. If staging fails, fix the file or host and retry with the same flag.
@@ -39,7 +60,7 @@ it sends only the app, version, build and **Internal testers only** label.
 Neither staging nor upload completion confirms delivery. Check the
 [receipt](#diagnostics-and-recovery).
 
-**Explicit opt-out:** replace `--discord-notes-file PATH` with `--no-discord`,
+**Explicit opt-out:** replace either Discord file option with `--no-discord`,
 or run `jcode-mobile-testflight-watch --skip BUILD --execute` before using
 another uploader. Omitting notes is **not** an opt-out. A skip suppresses
 both discovery and queued announcements for that build, including later
@@ -72,7 +93,13 @@ public post or edit, even for builds submitted directly in App Store Connect:
 - The exact Apple build ID belongs to that group, following pagination.
 
 The public message uses those Apple notes and the verified join link, not the
-staged summary. If there is no internal message, the first post is public.
+staged summary or internal attachments. It includes every card for the exact
+`mobile/build-<number>` in `https://jcode.sh/release-visuals/discord.json`.
+Each opens its own changelog comparison. If the website is offline or its
+reviews finish later, text goes first. Discovery checks again for changed
+visuals and revalidates public eligibility before an image-only edit. A missing
+index never clears public images. There is no search by marketing version,
+timestamp or latest build. If there is no internal message, the first post is public.
 Pending review or group assignment is not public availability. Wait for the
 timer rather than repeating distribution. No GitHub token or release is needed.
 
@@ -94,6 +121,7 @@ credentials, build output or the app checkout:
 ```sh
 rev=$(git rev-parse HEAD)
 git archive -o "$rev.tar" "$rev" -- scripts/asc.py scripts/asc_public_beta.py \
+  scripts/discord_gallery.py scripts/discord_media.py \
   scripts/post_discord_release.py scripts/testflight_release.py scripts/testflight_watch.py \
   scripts/install-release-announcer.sh scripts/systemd/jcode-mobile-discord.*
 ```
@@ -147,7 +175,11 @@ The owner's durable state is in
   and `message_id`. Verify that message in `#release-notes` when available.
   Report pending, not delivered, without confirmation. An internal receipt
   does not confirm public availability.
-- `build-BUILD.notes` stores the staged summary. `build-BUILD.skip` or
+- `visual_count` and `visuals_sha256` identify the last acknowledged set of
+  comparison cards. A card can contain more than one pair. A plain text receipt
+  has neither field. All confirmed posts retain their original message IDs.
+- `build-BUILD.notes` stores the staged summary and optional reviewed images
+  together, not the IPA or source frames. `build-BUILD.skip` or
   `APPLE_BUILD_ID.skip` means opted out. Do not remove these to force a post.
   `APPLE_BUILD_ID.pending` binds a public job to the number and webhook
   fingerprint. Apple read errors leave it queued. Invalid, expired or rejected
@@ -192,6 +224,8 @@ in `1jehuang/jcode-mobile`. The `discord-release.yml` workflow posts it with a
 **Jcode Mobile** heading. Prereleases are labeled **beta**. Drafts, commits and
 tags alone do not post. Do not also announce the same update through TestFlight:
 the two flows have independent duplicate protection.
+Only an exact `build-<number>` release tag can select a published Mobile gallery.
+Other tags keep their regular text announcement.
 
 Set the repository Actions secret `DISCORD_RELEASE_WEBHOOK` to the dedicated
 Mobile webhook in the same channel used by the TUI and Desktop. The webhooks

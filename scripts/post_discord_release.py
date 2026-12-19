@@ -156,6 +156,10 @@ def _discord_request(url, method, content, *, embeds=None, files=None):
         message = json.load(response)
     if not isinstance(message, dict) or not message.get('id'):
         raise ValueError('Discord did not acknowledge the announcement. Inspect channel before retrying')
+    if embeds is not None and not discord_media.matches(message, embeds):
+        raise ValueError('Discord did not acknowledge the reviewed comparisons')
+    if files == [] and message.get('attachments'):
+        raise ValueError('Discord did not remove the internal files')
     return message['id']
 
 
@@ -178,7 +182,8 @@ def read_discord_message(webhook, message_id):
                                      headers={'User-Agent': 'jcode-mobile-release-bot'})
     with urllib.request.urlopen(request, timeout=30) as response:
         message = json.load(response)
-    if not isinstance(message, dict) or message.get('id') != str(message_id):
+    if (not isinstance(message, dict) or message.get('id') != str(message_id)
+            or message.get('webhook_id') != urllib.parse.urlsplit(webhook).path.split('/')[3]):
         raise ValueError('Discord returned a different message')
     return message
 

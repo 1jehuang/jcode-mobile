@@ -7,19 +7,24 @@ without waiting to be asked:
 
 1. Commit your changes.
 2. Build and sign: `scripts/ios-bundle.sh --testflight`
-3. Write a short, public-safe summary of **user-visible changes only**. Upload
-   the exact IPA you just built (App Store Connect key under `~/.appstoreconnect`):
+3. Write short, public-safe notes about **user-visible changes only**. For
+   **every** item that can be shown, [review and bundle a comparison](docs/RELEASE_VISUALS.md#internal-testflight-announcements)
+   against the prior signed build. Include each distinct state, not just one
+   hero screenshot. Give any text-only item a specific reason. Upload the exact
+   IPA you just built (App Store Connect key under `~/.appstoreconnect`):
 
    ```sh
-   python3 scripts/asc_upload.py target/ios/JcodeMobile.ipa --discord-notes-file /path/to/notes.txt
+   python3 scripts/asc_upload.py target/ios/JcodeMobile.ipa --discord-visuals-file /path/to/reviewed.json
    ```
 
-   Honor an explicit opt-out with `--no-discord` **instead of** the notes flag.
-   A plain upload still triggers a notice. Fix staging failures rather than
-   dropping the flag.
+   Use `--discord-notes-file /path/to/notes.txt` for a wholly nonvisual update
+   or when review must finish later. In the latter case finish the comparisons
+   and use `--prepare-visuals` for that same build and wording. Honor an explicit
+   opt-out with `--no-discord` **instead of** either flag. A plain upload still
+   triggers a notice. Fix staging failures rather than dropping the flag.
 4. Report the build number and commit. Check the [delivery receipt](docs/RELEASE_NOTES.md#diagnostics-and-recovery)
    and verify the Discord message for that build when available. Report the
-   confirmed message ID, pending delivery or the explicit opt-out.
+   confirmed message ID and comparison count, pending delivery or the explicit opt-out.
 
 Do not post manually or distribute to Public Beta as part of this workflow.
 The watcher announces internal availability without a join link.
@@ -34,4 +39,5 @@ sources with the same synthetic inputs, review the real Linux GPUI phone
 previews, then check `python3 scripts/testflight_release.py --visuals BUILD`.
 Do not label these as device screenshots. Keep nonvisual changes text-only.
 Visual tooling and recipes are not iOS app edits. Never sign, upload, announce
-or distribute a build just to update the gallery.
+or distribute a build just to update the gallery. Never put internal-only
+captures or their source pins on the public website.

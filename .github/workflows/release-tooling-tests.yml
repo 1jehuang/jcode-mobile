@@ -3,6 +3,8 @@ name: Mobile release tooling tests
 on:
   push:
     paths:
+      - 'changelog/discord-visuals/**'
+      - 'scripts/discord_*.py'
       - 'changelog/visuals/**'
       - 'docs/TESTFLIGHT.md'
       - 'scripts/release_visuals/**'
@@ -20,6 +22,8 @@ on:
       - '.github/workflows/release-tooling-tests.yml'
   pull_request:
     paths:
+      - 'changelog/discord-visuals/**'
+      - 'scripts/discord_*.py'
       - 'changelog/visuals/**'
       - 'docs/TESTFLIGHT.md'
       - 'scripts/release_visuals/**'
@@ -50,6 +54,8 @@ jobs:
           python-version: '3.12'
       - name: Validate public Mobile visual recipes without third-party packages
         run: python3 -S scripts/release_visuals/render.py --validate
+      - name: Check every internal Mobile announcement item has comparisons or an explanation
+        run: python3 -S scripts/discord_visuals.py --validate
       - name: Install offline test dependencies
         run: python3 -m pip install cryptography Pillow
       - name: Test Mobile visual provenance and capture safeguards offline

@@ -1,11 +1,81 @@
 # Mobile release visuals
 
-Use a **Linux GPUI phone preview** to illustrate a change in a public Mobile
-release. These are real frames of the shared Rust app, not iPhone screenshots,
+Use a **Linux GPUI phone preview** for every demonstrable change in Mobile
+release notes. These are real frames of the shared Rust app, not iPhone screenshots,
 Apple Simulator evidence or a test of a physical gesture. Keep that label with
-the pictures. This is a **post-release editorial step**, independent of
+the pictures. Public comparisons are a **post-release editorial step**, independent of
 [distribution and announcements](RELEASE_NOTES.md). It requires no Apple or
 Discord access and cannot upload or announce anything.
+
+## Internal TestFlight announcements
+
+Keep the **internal** ledger, captures and review files separate from the
+public changelog. Use the last relevant internal build as the baseline. Never
+send internal captures to the website importer, even if a build is promoted.
+The same offline prerequisites as [public capture](#capture-and-check) apply.
+
+1. Pin both builds in `changelog/discord-visuals/sources.json` with the four
+   source fields described below and `ipa_sha256` for each exact signed IPA.
+   In each `## Build <number>` section of `docs/TESTFLIGHT.md` record the
+   full **Signed Mobile** revision, **Jcode** revision and **IPA SHA-256** in
+   backticks. A confirmed baseline needs `**Internal only.**`, the actual
+   `IN_BETA_TESTING` status and confirmation of no external groups. For an
+   unuploaded candidate use a line `- **Signed for internal testing.**` instead.
+   Confirm its actual status separately after upload. Never infer eligibility
+   from an upload, local pin or a previous build's receipt.
+2. Write `changelog/discord-visuals/build-<number>.json` as an ordered list of
+   notes. The `text` fields **are** the Discord summary. For an existing post
+   keep its exact words. Assign every demonstrable change one or more scenes.
+   Include all distinct states (for example zoom, pan and fit). A scene shared
+   across items appears once. A `text_only` explanation is for things a matched
+   still cannot prove, not a way to choose only the highlights. For example:
+
+   ```json
+   [
+     {"text": "Tap an image to zoom in place.", "scenes": ["tap-to-zoom"]},
+     {"text": "Faster startup.", "text_only": "A still cannot demonstrate elapsed time."}
+   ]
+   ```
+
+3. For each scene use `changelog/discord-visuals/build-<number>/<slug>.json`
+   with a named internal fixture, empty draft, matched crop, caption and both
+   alt texts. Omit `published_at`. `internal.py` supplies synthetic inputs,
+   never UI pixels. For the photo-refresh fixture the disposable simulator
+   serves the same tool first with the photo, then without its bytes after a
+   real pull. Both app binaries are unmodified. No microphone, real chat, real
+   file or user account is needed. Never invent UI for unavailable gestures.
+4. Render both sides twice and replay them. Use a fresh private directory:
+
+   ```sh
+   n=1797705560  # replace with the exact signed build
+   work=$(mktemp -d)
+   set -- changelog/discord-visuals/build-"$n"/*.json
+   python3 -S scripts/discord_visuals.py --validate --build "$n"
+   python3 scripts/release_visuals/render.py --internal --prepare --jcode ../jcode \
+     --artifacts "$work/bins" "$@"
+   python3 scripts/release_visuals/render.py --internal --artifacts "$work/bins" \
+     --output "$work/captures" "$@"
+   python3 scripts/release_visuals/render.py --internal --check --artifacts "$work/bins" \
+     --output "$work/captures" "$@"
+   set -- --build "$n" --captures "$work/captures" --website ../jcode-website --review "$work/cards"
+   python3 scripts/discord_visuals.py "$@"
+   ```
+
+5. Check every source pair and every PNG at native size, plus `notes.txt` and
+   `embeds.json`. The trusted website checkout provides just the compositor
+   and fonts. It groups neighboring scenes into at most ten cards without
+   discarding any. Reject mismatched states, clipped copy or private content.
+   Then create a bundle. This rechecks all reviewed bytes and refuses edits:
+
+   ```sh
+   python3 scripts/discord_visuals.py "$@" --reviewed --output "$work/reviewed.json"
+   jcode-mobile-testflight-watch --prepare-visuals "$n" < "$work/reviewed.json"
+   ```
+
+6. Follow [the uploader or late-edit instructions](RELEASE_NOTES.md#upload-an-ios-build).
+   A preview is not an upload. Confirm delivery using the existing Discord ID,
+   unchanged copy and actual image count. Do not commit the bundle, binaries,
+   setup output or internal PNGs. This tooling is not a reason to ship an IPA.
 
 ## Choose a comparison
 
@@ -85,8 +155,19 @@ Nothing is captured from the current login or display. Fixtures in
 | `connected-draft` | Use the same stock `mobile_latency_fixture` from build 1794827452 with zero messages, solely inside private loopback. Enable the send arrow without sending. |
 | `git-clean` | Open the stock clean Git demo, then dismiss its panel so the composer is visible. |
 | `edit-menu` | Long-press the stock offline todo demo's prefilled draft. No clipboard access is needed. |
+| `synced-result` | Expand the same older, output-only test result. The new neutral `tool` heading does not invent a tool name or success status. |
+| `jump-status` | Scroll to the top of a long checklist while the last synced message reports a running tool call. `cargo test` is display data, never executed. |
+| `image-viewer` | Tap the same inline Mobile app icon on a 375×667-point phone. The viewer opens fitted, with a View detail button. |
 
-The last three run at 390×844 points. New interactions belong in a reviewed,
+The last three use an empty draft and the stock session deep link. Inside each
+private namespace, [public_sync.py](../scripts/release_visuals/public_sync.py)
+serves only the two read-only lookup and transcript GETs on loopback. Both
+versions receive the same synthetic messages and empty-key profile. The image
+is the unmodified `AppIcon.png` from both December pins, checked by SHA-256.
+No real account, linked computer or host clipboard is involved. Keep directional
+swipe behavior text-only: a still cannot show how scrolling responds to a swipe.
+
+Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
 named fixture, not arbitrary shell commands or side-dependent scene options.
 `crop` is `[x, y, width, height]` in native **pixels**. Optional `focus` uses the
 same format relative to that crop and only limits the change outlines. Do not

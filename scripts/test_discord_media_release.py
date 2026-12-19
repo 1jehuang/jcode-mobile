@@ -1,0 +1,324 @@
+"""Offline end-to-end tests: recipe coverage, packaging, staging and Discord wire format."""
+import base64
+import contextlib
+from email.parser import BytesParser
+from email.policy import default
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.parse import unquote
+
+from PIL import Image
+
+import discord_media as media
+import discord_visuals as visuals
+import post_discord_release as discord
+import testflight_release as tf
+import testflight_watch as watch
+from test_discord_gallery_release import CARD
+from test_testflight_release import BUILD, BUILD_ID, FakeASC, MEMBERS, PUBLIC_LINK, WEBHOOK
+from test_testflight_watch_release import feed
+
+
+def png(color='red'):
+    data = io.BytesIO()
+    Image.new('RGB', (6, 4), color).save(data, 'PNG')
+    return data.getvalue()
+
+
+def card(slug='header', color='red'):
+    data = png(color)
+    return dict(CARD, slug=slug, sha256=hashlib.sha256(data).hexdigest(), png=base64.b64encode(data).decode())
+
+
+def bundle():
+    return {'schema': 1, 'build_number': BUILD, 'ipa_sha256': 'b' * 64, 'notes': 'More room for tabs.\nNew menu.',
+            'reviewed': True, 'cards': [card(), card('menu', 'blue')]}
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_all_items_accounted_for_in_notes_order(self):
+        items = [{'text': 'Zoom a reply.', 'scenes': ['zoom', 'pan']},
+                 {'text': 'Tap to fit.', 'scenes': ['zoom']},
+                 {'text': 'Faster sync.', 'text_only': 'Timing has no visual difference.'}]
+        self.assertEqual(visuals.coverage(items, {'pan', 'zoom'}),
+                         ('Zoom a reply.\nTap to fit.\nFaster sync.', ['zoom', 'pan']))
+        for missing in [{'text': 'An uncovered change.'}, {'text': 'Header.', 'scenes': []},
+                        {'text': 'Header.', 'scenes': ['missing']}, {'text': 'Skipped.', 'text_only': ''},
+                        {'text': '@everyone', 'scenes': ['pan']}, {'text': 'Private /home/name', 'scenes': ['pan']}]:
+            with self.subTest(item=missing), self.assertRaises(ValueError):
+                visuals.coverage([*items, missing], {'zoom', 'pan'})
+        with self.assertRaisesRegex(ValueError, 'Unassigned'):
+            visuals.coverage(items, {'pan', 'zoom', 'extra'})
+
+    def test_review_required_and_changed_card_or_copy_stops_packaging(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        record = bundle()
+        pairs = []
+        for c in record['cards']:
+            meta = c.copy()
+            pairs.append((meta, base64.b64decode(meta.pop('png'))))
+        args = (BUILD_ID, record['ipa_sha256'], record['notes'], pairs, root / 'review')
+        output = root / 'bundle.json'
+        visuals.package(*args, None)
+        self.assertFalse(output.exists())
+        visuals.package(*args, output)
+        self.assertEqual(json.loads(output.read_text()), record)
+        self.assertEqual(output.stat().st_mode & 0o077, 0)
+        for file in (args[-1] / 'notes.txt', args[-1] / 'embeds.json', next(args[-1].glob('*.png'))):
+            before = file.read_bytes()
+            file.write_bytes(b'altered')
+            with self.assertRaises(ValueError):
+                visuals.package(*args, root / 'bad')
+            file.write_bytes(before)
+            self.assertFalse((root / 'bad').exists())
+
+    def test_invalid_bundle_or_png_rejected_before_staging(self):
+        for field, value in [('build_number', '103'), ('ipa_sha256', 'x'), ('notes', ''), ('reviewed', False),
+                             ('cards', []), ('cards', [card()] * 11), ('cards', [dict(card(), sha256='1' * 64)]),
+                             ('cards', [dict(card(), url='https://other.example')]), ('cards', [card('bad\nname')])]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                media.unpack({**bundle(), field: value}, BUILD)
+        for data in (b'not an image', png() + b'extra', png()[:-1], png()[:34] + b'X' + png()[35:]):
+            with self.assertRaises(ValueError):
+                media.check_png(data)
+
+    def test_no_uploads_or_reads_of_arbitrary_files_from_staging_payload(self):
+        stdin = io.StringIO(json.dumps(dict(bundle(), path='/home/other/photo.png')))
+        with patch('sys.stdin', stdin), patch.object(tf, 'delegate') as send, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(watch.main(['--prepare-visuals', BUILD, '--execute']), 1)
+        send.assert_not_called()
+
+    def test_github_announcement_only_uses_an_exact_build_tag(self):
+        for tag in (BUILD_ID, 'v0.9.0', 'build-102-rc', 'build-101'):
+            item = {'tag_name': tag, 'id': 8, 'published_at': '2026-12-01', 'body': 'Better tabs.',
+                    'html_url': 'https://github.com/owner/project/releases/tag/' + tag}
+            pending = dict(item, body=discord.pending_marker(tag))
+            with (self.subTest(tag=tag), patch('discord_gallery.catalog', return_value={'mobile': {BUILD_ID: [CARD]}}),
+                  patch.object(discord, 'github_request', side_effect=[item, {}, pending, {}]),
+                  patch.object(discord, 'post_to_discord', return_value='123') as post):
+                discord.announce('owner/project', tag, 'token', WEBHOOK, True)
+                self.assertEqual(post.call_args.kwargs, media.public_media(BUILD) if tag == BUILD_ID else {})
+
+
+def parse_request(request):
+    if request.get_header('Content-type') == 'application/json':
+        return json.loads(request.data), []
+    header = f"Content-Type: {request.get_header('Content-type')}\r\n\r\n".encode()
+    parts = list(BytesParser(policy=default).parsebytes(header + request.data).iter_parts())
+    params = json.loads(parts[0].get_payload(decode=True))
+    files = []
+    for i, part in enumerate(parts[1:]):
+        if (part.get_param('name', header='content-disposition') != f'files[{i}]'
+                or part.get_content_type() != 'image/png'):
+            raise ValueError('Incorrect Discord file part')
+        files.append((part.get_filename(), part.get_payload(decode=True)))
+    return params, files
+
+
+class DeliveryTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.enterContext(patch.dict('os.environ', {}, clear=True))
+        self.asc = FakeASC()
+        self.page = feed(BUILD)
+        self.asc.responses[unquote(watch.FEED)] = (200, self.page)
+        self.catalog = self.enterContext(patch('discord_gallery.catalog', return_value={}))
+        self.calls = []
+        self.message = {'id': '1234', 'webhook_id': WEBHOOK.split('/')[5]}
+        self.transport = self.enterContext(patch.object(discord.urllib.request, 'urlopen', side_effect=self.request))
+        watch.enable(self.root, self.asc, WEBHOOK, True, include_current=BUILD)
+        self.receipt = self.root / f'{BUILD_ID}.json'
+
+    def request(self, request, timeout):
+        method = request.get_method()
+        if method in ('PATCH', 'GET'):
+            self.assertEqual(request.full_url, WEBHOOK + '/messages/1234')
+        else:
+            self.assertEqual(request.full_url, WEBHOOK + '?wait=true')
+        if method != 'GET':
+            payload, files = parse_request(request)
+            self.assertEqual(payload['allowed_mentions'], {'parse': []})
+            self.calls.append((method, payload, files))
+            self.message.update(payload)
+        return io.BytesIO(json.dumps(self.message).encode())
+
+    def poll(self, status=0):
+        self.assertEqual(watch.poll(self.root, self.asc, WEBHOOK, True), status)
+
+    def public(self):
+        self.page['included'][0]['attributes']['externalBuildState'] = 'IN_BETA_TESTING'
+
+    def publish_cards(self):
+        self.catalog.return_value = {'mobile': {BUILD_ID: [CARD, dict(CARD, slug='menu')]}}
+
+    def test_internal_first_post_contains_every_pair_and_no_link(self):
+        self.publish_cards()  # Must never use a public fixture for an internal-only announcement.
+        staged = bundle()
+        with patch('sys.stdin', io.StringIO(json.dumps(staged))):
+            self.assertEqual(watch.main(['--prepare-visuals', BUILD, '--state-dir', str(self.root), '--execute']), 0)
+        self.assertEqual((self.root / f'{BUILD_ID}.notes').stat().st_mode & 0o077, 0)
+        self.poll()
+        self.poll()
+        self.assertEqual(len(self.calls), 1)
+        method, payload, files = self.calls[0]
+        self.assertEqual(method, 'POST')
+        self.assertNotIn('https:', json.dumps(payload))
+        self.assertIn('Internal testers only', payload['content'])
+        self.assertEqual(len(files), 2)
+        self.assertEqual(payload['embeds'], media.unpack(staged, BUILD)['embeds'])
+        for i, (name, data) in enumerate(files):
+            self.assertEqual(payload['embeds'][i]['image']['url'], 'attachment://' + name)
+            self.assertEqual(payload['attachments'][i]['id'], i)
+            self.assertEqual(payload['attachments'][i]['filename'], name)
+            self.assertEqual(data, base64.b64decode(staged['cards'][i]['png']))
+        self.assertNotIn('png', self.receipt.read_text())
+        self.assertEqual(json.loads(self.receipt.read_text())['visual_count'], 2)
+        self.catalog.assert_not_called()
+
+    def test_staging_after_post_changes_images_once_without_rewriting_copy(self):
+        watch.prepare(self.root, BUILD, 'More room for tabs. New menu.', execute=True)
+        self.poll()
+        old = self.message['content']
+        watch.prepare(self.root, BUILD, bundle=bundle(), execute=True)
+        self.assertEqual(watch.poll(self.root, self.asc, WEBHOOK), 0)
+        self.assertEqual(self.transport.call_count, 1)
+        self.poll()
+        self.poll()
+        self.assertEqual([method for method, _, _ in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(self.message['content'], old)
+        self.assertNotIn('content', self.calls[1][1])
+        self.assertEqual(len(self.calls[1][2]), 2)
+        self.assertEqual(self.transport.call_count, 3)  # POST, verified GET, PATCH
+
+    def test_promote_on_original_id_and_do_not_leak_internal_media(self):
+        watch.prepare(self.root, BUILD, bundle=bundle(), execute=True)
+        self.poll()
+        self.public()
+        self.poll()
+        self.assertEqual(self.calls[-1][1]['embeds'], [])
+        self.assertEqual(self.calls[-1][1]['attachments'], [])
+        self.assertIn(PUBLIC_LINK, self.message['content'])
+        self.publish_cards()
+        self.asc.responses[MEMBERS][1]['data'] = []
+        self.poll()
+        self.assertEqual(len(self.calls), 2)
+        self.asc.responses[MEMBERS][1]['data'] = [{'id': BUILD_ID}]
+        self.poll()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH', 'PATCH'])
+        self.assertNotIn('content', self.calls[-1][1])
+        self.assertEqual(len(self.message['embeds']), 2)
+        self.assertIn('/mobile/build-102/header.png', self.message['embeds'][0]['image']['url'])
+        self.catalog.return_value = {}  # outage must never strip existing visuals
+        self.poll()
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(json.loads(self.receipt.read_text())['message_id'], '1234')
+
+    def test_lost_receipt_after_upload_reconciles_signed_cdn_urls_without_another_patch(self):
+        watch.prepare(self.root, BUILD, bundle()['notes'], execute=True)
+        self.poll()
+        watch.prepare(self.root, BUILD, bundle=bundle(), execute=True)
+        with patch.object(tf, 'save_state', side_effect=OSError('interrupted after PATCH')):
+            self.poll(1)
+        self.assertNotIn('visual_count', json.loads(self.receipt.read_text()))
+        for embed in self.message['embeds']:
+            name = embed['image']['url'].removeprefix('attachment://')
+            embed['image']['url'] = f'https://cdn.discordapp.com/attachments/1/2/{name}?ex=123'
+        self.poll()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(json.loads(self.receipt.read_text())['visual_count'], 2)
+
+    def test_promotion_after_unacknowledged_internal_edit_always_removes_files(self):
+        watch.prepare(self.root, BUILD, bundle()['notes'], execute=True)
+        self.poll()
+        watch.prepare(self.root, BUILD, bundle=bundle(), execute=True)
+        with patch.object(tf, 'save_state', side_effect=OSError('interrupted after PATCH')):
+            self.poll(1)
+        self.assertTrue(self.message['attachments'])
+        self.public()
+        self.poll()
+        self.assertEqual(self.message['attachments'], [])
+        self.assertEqual(self.message['embeds'], [])
+
+    def test_wrong_webhook_or_other_attachment_blocks_overwriting_original(self):
+        watch.prepare(self.root, BUILD, bundle()['notes'], execute=True)
+        self.poll()
+        watch.prepare(self.root, BUILD, bundle=bundle(), execute=True)
+        for changed in ({'webhook_id': 'wrong'}, {'attachments': [{'filename': 'other.png'}]}):
+            with patch.dict(self.message, changed):
+                self.poll(1)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_mismatched_gallery_reply_never_confirms_delivery(self):
+        watch.prepare(self.root, BUILD, bundle=bundle(), execute=True)
+        with patch.object(media, 'matches', return_value=False):
+            self.poll(1)
+        self.poll(1)
+        self.assertEqual([c[0] for c in self.calls], ['POST'])
+        self.assertEqual(json.loads(self.receipt.read_text())['state'], 'posting_uncertain')
+
+    def test_public_queue_sends_exact_gallery_and_never_reposts(self):
+        self.public()
+        self.publish_cards()
+        tf.queue_release(BUILD_ID, BUILD, WEBHOOK, self.root)
+        self.assertEqual(tf.drain_pending(self.asc, WEBHOOK, True, self.root), 0)
+        self.poll()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls[0][1]['embeds']), 2)
+        self.assertEqual(self.calls[0][2], [])
+        self.assertIn(PUBLIC_LINK, self.message['content'])
+
+    def test_lost_edit_retries_only_same_patch_and_respects_opt_out(self):
+        self.public()
+        self.poll()
+        original = self.receipt.read_bytes()
+        self.publish_cards()
+        with patch.object(tf, 'edit_discord_message', side_effect=TimeoutError('details')):
+            self.poll(1)
+        self.assertEqual(self.receipt.read_bytes(), original)
+        self.poll()
+        self.catalog.return_value['mobile'][BUILD_ID].append(dict(CARD, slug='third'))
+        self.poll()
+        self.assertEqual(len(self.message['embeds']), 3)
+        watch.prepare(self.root, BUILD, execute=True)
+        self.publish_cards()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH', 'PATCH'])
+
+    def test_no_replacement_on_changed_message_or_wrong_notes(self):
+        watch.prepare(self.root, BUILD, bundle()['notes'], execute=True)
+        self.poll()
+        watch.prepare(self.root, BUILD, bundle=dict(bundle(), notes='Another release'), execute=True)
+        self.poll(1)
+        self.assertEqual(self.transport.call_count, 1)
+        watch.prepare(self.root, BUILD, bundle=bundle(), execute=True)
+        self.message['content'] = 'Different message'
+        self.poll(1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn('visuals_sha256', json.loads(self.receipt.read_text()))
+
+    def test_managed_client_passes_only_a_checked_bundle_over_stdin(self):
+        client = self.root / 'client'
+        client.mkdir()
+        (client / 'managed-host').touch()
+        with patch.object(tf.subprocess, 'run') as ssh:
+            watch.prepare(client, BUILD, bundle=bundle(), execute=True)
+            self.assertEqual(ssh.call_args.args[0][-3:], ['--prepare-visuals', BUILD, '--execute'])
+            self.assertNotIn('More room', ' '.join(ssh.call_args.args[0]))
+            self.assertEqual(json.loads(ssh.call_args.kwargs['input']), bundle())
+            with self.assertRaises(ValueError):
+                watch.prepare(client, '103', bundle=bundle(), execute=True)
+            ssh.assert_called_once()
+        self.assertEqual(list(client.iterdir()), [client / 'managed-host'])
+        self.transport.assert_not_called()
