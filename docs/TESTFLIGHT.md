@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797709440, interactive diagrams, December 19, 2026 (UTC)
+
+- **Internal only.** Apple confirmed one completed upload, iOS 1.0 build `7b1757d0-ff13-4515-af4b-1b403b5f7e26`, `VALID`, unexpired and `IN_BETA_TESTING` at 19:59:09 UTC. One internal group, no external groups. No public submission.
+- Interactive diagrams now appear in chat. Tap a preview to explore it full screen, then tap Done to return to the conversation. The managed watcher’s internal-only message `1583937007606964307` matched the staged copy at 20:00:10 UTC. No link or attachments. The reader and thumbnail require a native WebView, so the Linux comparison would show neither change.
+- Signed Mobile `b47a1e64c3c5171ab8412db515c037869e89d723` on `d063d8e`. Jcode iOS dependency `432e47be38b645ffeebda89d66b9e3cbd2d7f017`. Managed build `20261219-194446815-15`, stamp `20261219-1943+b47a1e64`. IPA SHA-256 `7267e6a44cf8f244640fea5f143be41aef9644ebb80010fed8821919cfd445fe`. All four signatures, 36 resource seals, three distribution profiles, exported reader symbol and arm64 symbol UUID verified.
+- The signed source passed 1,095 locked-workspace tests. Mainline integration passed 1,108. A loopback provider exercised the real companion, gateway, tool execution, API stream, history and opt-out reconnect. Android API 35 with lavapipe rendered a captured 23,441-byte diagram, scrolled away and back, switched views, recalculated a memory map and reopened from history. WebKitGTK verified the offline filter and interaction, not UIKit. No physical iPhone test.
+- Direct Cloud uses the submission flag. A serverless companion must also carry the per-turn renderer marker through the hosted agent request (Jcode `c7eee1bd8`). Unsupported clients stay opted out.
+
 ## Build 1797709088, session navigation and voice photos, December 19, 2026 (UTC)
 
 - **Internal only.** At 19:47:53 UTC Apple confirmed one completed upload for iOS 1.0 build `24a23368-4594-4d50-a94e-9954fbf8fe0b`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group, no external groups. No public submission or distribution.
