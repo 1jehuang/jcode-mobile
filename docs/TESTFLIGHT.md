@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797669361, ink lines, Send and version row, December 19, 2026 (UTC)
+
+- **Internal only.** Upload `COMPLETE`. At 08:42:11 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `92c14ed9-6635-4b46-a515-794d65c5b72e`. One internal group, zero external groups. No external review or App Store submission.
+- Regular session tabs already used the composer pen. Compact tab marks, session-map frames, drawer edges, menus, transcript frames and dividers now use that pen too. The Send arrow dims instead of becoming an ellipsis while unavailable. The empty chat shows `Jcode version (0.1.0), dev (#1797669361)` on one line, with the source stamp kept in diagnostics.
+- Signed Mobile `827ec3692d4d96e39f9cc2885f807c7f5ae995b4` on `19b8743` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. Main changes: `44ecc09`, `63804af`, `bb6dd08` and `208b50a`. Managed iOS build `20261219-083602094-15`. IPA SHA-256 `427bc72eb00404f8e3f51c78cfdf20206906df8504e0da36e8e50eb47c2d11ce`. Verified four executable signatures, 37 resource seals, three distribution profiles, `20261219-0826+827ec369` and matching arm64 symbols.
+- Locked workspace tests on the signed source: 1,008 passed, 0 failed, 20 ignored. Native Linux GPUI previews checked compact tabs at 320 points, an offline draft at 390, the session map and the 940-point sidebar with enlarged text. No physical iPhone test.
+
 ## Build 1797667792, workspace tabs, transcript glass and composer usage, December 19, 2026 (UTC)
 
 - **Internal only.** Upload `COMPLETE`. At 08:18:05 UTC Apple confirmed `VALID`, unexpired and `IN_BETA_TESTING` for `73a1f099-1f78-4b62-af04-e6d5a51bcfc8`. One internal group, zero external groups. No external review or App Store submission.
