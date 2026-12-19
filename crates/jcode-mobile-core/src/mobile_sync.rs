@@ -803,6 +803,9 @@ pub fn submit_message(
     let mut body = serde_json::json!({
         "kind": "message", "session_id": session.session_id, "text": text.trim()
     });
+    if crate::inline_html::available() {
+        body["supports_inline_html"] = true.into();
+    }
     if !images.is_empty() {
         body["images"] = images
             .iter()

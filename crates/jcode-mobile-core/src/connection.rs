@@ -424,6 +424,7 @@ fn open(config: &Config, workspace: &mut Workspace, inbox: &Mutex<Inbox>, emit: 
         Endpoint::Custom(factory) => {
             let options = ConnectOptions {
                 client_name: format!("{}/{}", crate::cloud::CLIENT_NAME, env!("CARGO_PKG_VERSION")),
+                supports_inline_html: crate::inline_html::available(),
                 ensure_runtime: false,
                 ..Default::default()
             };

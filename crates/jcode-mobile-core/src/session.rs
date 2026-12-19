@@ -219,6 +219,11 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
+    fn settled_preview(&self) -> bool {
+        self.name == crate::inline_html::NAME
+            && !matches!(self.status, ToolStatus::StreamingInput | ToolStatus::Running)
+    }
+
     fn new(id: impl Into<String>, name: impl Into<String>, status: ToolStatus) -> Self {
         Self { id: id.into(), name: name.into(), input: String::new(), output: String::new(), status }
     }
@@ -580,7 +585,9 @@ fn project_synced(messages: Vec<DecodedMessage>) -> (Vec<TranscriptEntry>, HashM
             card.output = text;
             vec![card]
         } else { Vec::new() };
-        cards.extend(message.tool_calls.into_iter().map(|tool| {
+        cards.extend(message.tool_calls.into_iter().filter(|tool| {
+            tool.name != crate::inline_html::NAME || message.role == "assistant"
+        }).map(|tool| {
             let mut card = ToolCall::new(tool.id, tool.name, ToolStatus::Running);
             card.input = tool_input_text(tool.input);
             card
@@ -589,11 +596,13 @@ fn project_synced(messages: Vec<DecodedMessage>) -> (Vec<TranscriptEntry>, HashM
             let status = if result.is_error { ToolStatus::Failed(result.content.clone()) }
                 else { ToolStatus::Succeeded };
             if let Some(card) = cards.iter_mut().find(|c| c.id == result.tool_use_id) {
+                if card.name == crate::inline_html::NAME && message.role != "tool" { continue; }
                 card.output = result.content;
                 card.status = status;
             } else if let Some(entry) = entries.iter_mut().rev()
                 .find(|e| e.tool_calls.iter().any(|c| c.id == result.tool_use_id)) {
                 let card = entry.tool_calls.iter_mut().find(|c| c.id == result.tool_use_id).unwrap();
+                if card.name == crate::inline_html::NAME && message.role != "tool" { continue; }
                 card.output = result.content;
                 card.status = status;
                 anchor = Some(entry.id);
@@ -1266,6 +1275,11 @@ impl SessionState {
                     self.finish_streaming();
                 }
             },
+            // A late event from the previous session must not complete a card
+            // with the same call ID in this tab.
+            ToolStart { session_id, .. } | ToolInputDelta { session_id, .. }
+            | ToolCall { session_id, .. } | ToolExec { session_id, .. } | ToolDone { session_id, .. }
+                if self.session_id.as_ref().is_some_and(|id| id != &session_id) => {}
             ToolStart { call_id, name, .. } => {
                 if self.find_tool(&call_id).is_none() {
                     self.with_streaming_assistant(AssistantPhase::Tools, |e| {
@@ -1274,6 +1288,7 @@ impl SessionState {
                 }
             }
             ToolInputDelta { call_id, delta, .. } => match self.find_tool(&call_id) {
+                Some(t) if t.settled_preview() => {}
                 Some(t) => t.input.push_str(&delta),
                 None => self.with_streaming_assistant(AssistantPhase::Tools, |e| {
                     let mut t = self::ToolCall::new(call_id, "", ToolStatus::StreamingInput);
@@ -1287,6 +1302,7 @@ impl SessionState {
                     v => serde_json::to_string_pretty(&v).unwrap_or_default(),
                 };
                 match self.find_tool(&call_id) {
+                    Some(t) if t.settled_preview() => {}
                     Some(t) => {
                         t.input = input;
                         fill_name(t, name);
@@ -1299,6 +1315,7 @@ impl SessionState {
                 }
             }
             ToolExec { call_id, name, .. } => match self.find_tool(&call_id) {
+                Some(t) if t.settled_preview() => {}
                 Some(t) => {
                     t.status = ToolStatus::Running;
                     fill_name(t, name);
@@ -1310,6 +1327,10 @@ impl SessionState {
             ToolDone { call_id, name, output, error, .. } => {
                 let status = error.map(ToolStatus::Failed).unwrap_or(ToolStatus::Succeeded);
                 match self.find_tool(&call_id) {
+                    Some(t) if t.settled_preview() => {}
+                    Some(t) if t.name == crate::inline_html::NAME && t.name != name => {
+                        t.status = ToolStatus::Unknown;
+                    }
                     Some(t) => {
                         t.output = output;
                         t.status = status;
