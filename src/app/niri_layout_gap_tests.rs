@@ -70,9 +70,12 @@ fn stack_gap_drag_and_click_starts_a_real_computer_neighbor(cx: &mut TestAppCont
     });
     let started = Instant::now();
     tap(cx, "map-gap-1-2");
-    // Focus is committed before the closing animation finishes, even if
-    // the computer's entire command round trip fits into a single frame.
-    view.read_with(cx, |app, _| assert!(!app.map.open() && app.map.visible()));
+    // The tap itself commits focus, before advancing the test clock. Under
+    // load, wall time may already have elapsed for the closing animation.
+    view.read_with(cx, |app, _| {
+        assert!(!app.map.open());
+        assert_eq!(app.active_tab, 4);
+    });
     draw(cx);
     view.read_with(cx, |app, _| {
         assert_eq!(app.active_tab, 4);

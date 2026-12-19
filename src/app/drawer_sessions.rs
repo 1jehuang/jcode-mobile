@@ -87,8 +87,7 @@ impl<'a> Source<'a> {
                 s.save_label.as_deref().is_some_and(contains)
                     || s.working_dir.as_deref().is_some_and(contains)
             }
-            Self::Tab(_, s) => s.working_dir.as_deref().is_some_and(contains)
-                || s.computer_draft.as_deref().is_some_and(contains),
+            Self::Tab(_, s) => s.computer_draft.as_deref().or(s.working_dir.as_deref()).is_some_and(contains),
         }
     }
 
@@ -626,6 +625,9 @@ mod tests {
             app.session.computer_draft = Some("Laptop".into());
             app.session.working_dir = Some("/old".into());
             app.session.git_branch = Some(("/old".into(), "stale".into()));
+            assert!(app.drawer_rows("laptop", cx).is_empty(), "keep blank tabs out of history");
+            app.composer.update(cx, |i, cx| i.set_text("draft", cx));
+            assert!(app.drawer_rows("old", cx).is_empty());
             let rows = app.drawer_rows("laptop", cx);
             assert_eq!(rows.len(), 1);
             let details = rows[0].source.details();
