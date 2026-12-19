@@ -157,6 +157,31 @@ fn inline_html_replaces_only_the_successful_header_and_scrolls_with_the_chat(
     assert!(cx.debug_bounds("tool-group-0").unwrap().bottom() <= bounds.top());
     assert!(cx.debug_bounds("tool-group-2").unwrap().top() >= bounds.bottom());
     assert!(cx.debug_bounds("tool-group-1").is_none());
+    // An interactive card must yield vertical pans to the transcript. Starting
+    // on its bitmap must not open the reader or snap back to the newest row.
+    use super::super::navigation_coverage::touch_at;
+    let start = bounds.center();
+    let before = view.read_with(cx, |app, _| app.transcript_scroll.offset().y);
+    touch_at(cx, 1, gpui::TouchPhase::Started, start);
+    for step in 1..=5 {
+        touch_at(
+            cx,
+            1,
+            gpui::TouchPhase::Moved,
+            point(start.x, start.y + px(20. * step as f32)),
+        );
+    }
+    touch_at(
+        cx,
+        1,
+        gpui::TouchPhase::Cancelled,
+        point(start.x, start.y + px(100.)),
+    );
+    draw(cx);
+    view.read_with(cx, |app, _| {
+        assert!(!app.follow);
+        assert!(app.transcript_scroll.offset().y > before + px(45.));
+    });
     view.update(cx, |app, cx| {
         app.follow = false;
         app.transcript_scroll.set_offset(point(px(0.), px(0.)));
