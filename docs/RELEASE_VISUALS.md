@@ -85,8 +85,19 @@ Nothing is captured from the current login or display. Fixtures in
 | `connected-draft` | Use the same stock `mobile_latency_fixture` from build 1794827452 with zero messages, solely inside private loopback. Enable the send arrow without sending. |
 | `git-clean` | Open the stock clean Git demo, then dismiss its panel so the composer is visible. |
 | `edit-menu` | Long-press the stock offline todo demo's prefilled draft. No clipboard access is needed. |
+| `synced-result` | Expand the same older, output-only test result. The new neutral `tool` heading does not invent a tool name or success status. |
+| `jump-status` | Scroll to the top of a long checklist while the last synced message reports a running tool call. `cargo test` is display data, never executed. |
+| `image-viewer` | Tap the same inline Mobile app icon on a 375×667-point phone. The viewer opens fitted, with a View detail button. |
 
-The last three run at 390×844 points. New interactions belong in a reviewed,
+The last three use an empty draft and the stock session deep link. Inside each
+private namespace, [public_sync.py](../scripts/release_visuals/public_sync.py)
+serves only the two read-only lookup and transcript GETs on loopback. Both
+versions receive the same synthetic messages and empty-key profile. The image
+is the unmodified `AppIcon.png` from both December pins, checked by SHA-256.
+No real account, linked computer or host clipboard is involved. Keep directional
+swipe behavior text-only: a still cannot show how scrolling responds to a swipe.
+
+Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
 named fixture, not arbitrary shell commands or side-dependent scene options.
 `crop` is `[x, y, width, height]` in native **pixels**. Optional `focus` uses the
 same format relative to that crop and only limits the change outlines. Do not

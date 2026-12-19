@@ -1,0 +1,15 @@
+{
+  "before": "build-1796452647",
+  "after": "build-1796813801",
+  "published_at": "2026-12-09T11:06:32Z",
+  "entry": "Images open fitted to the screen. Pinch or use the zoom buttons to see details.",
+  "title": "A closer look at images",
+  "caption": "Tapping the same image now fits it to the screen. Choose “View detail” to zoom in.",
+  "alt_before": "The black and white app icon stays inline below the request to show it, with the message box still visible.",
+  "alt_after": "The same icon fills the available width above the “View detail” and “Close image” buttons.",
+  "fixture": "image-viewer",
+  "draft": "",
+  "appearance": "light",
+  "crop": [0, 134, 750, 1200],
+  "focus": [278, 1014, 194, 42]
+}

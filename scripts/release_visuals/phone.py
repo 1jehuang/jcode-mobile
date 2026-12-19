@@ -12,8 +12,9 @@ import time
 
 # Only named actions, never scene-supplied commands, environment, or URLs.
 # Geometry is in points. X11 draws at 2x, including text and vector icons.
+PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-viewer': (375, 667)}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
-           'git-clean': (390, 844), 'edit-menu': (390, 844)}
+           'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
 
 
 def sandbox(scene, binary, fixture):
@@ -42,6 +43,13 @@ def sandbox(scene, binary, fixture):
     elif action == 'connected-draft':
         args.extend(['--ro-bind', str(fixture), '/fixture'])
         env['JCODE_MOBILE_KEYBOARD'] = '0'
+    elif action in PUBLIC_SYNC:
+        script = Path(__file__).resolve()
+        args.extend(['--ro-bind', str(script.with_name('public_sync.py')), '/fixtures/public_sync.py'])
+        if action == 'image-viewer':
+            icon = script.parents[2] / 'ios-res/Icons.xcassets/AppIcon.appiconset/AppIcon.png'
+            args.extend(['--ro-bind', str(icon), '/icon.png'])
+        env.update(JCODE_MOBILE_OPEN_URL='jcode://session/preview', JCODE_MOBILE_KEYBOARD='0')
     else:
         env['JCODE_MOBILE_DEMO'] = 'git-clean' if action == 'git-clean' else 'todos'
     return [*args, '/usr/bin/python3', '-I', '/phone.py', action], env
@@ -84,6 +92,10 @@ def _inside(action):
     if not number.isdigit():
         raise RuntimeError('Private Xvfb did not start')
     os.environ['DISPLAY'] = ':' + number
+    if action in PUBLIC_SYNC:
+        sys.path.insert(0, '/fixtures')  # Only the read-only helper is mounted here.
+        import public_sync
+        ready = public_sync.start(action, _profile)
     if action == 'six-tabs':
         # The historical TABS hook checks for a profile, even for blank tabs.
         # Empty key, unserved loopback, no requests to an actual service.
@@ -106,6 +118,8 @@ def _inside(action):
     geometry = dict(row.split('=') for row in _xdotool('getwindowgeometry', '--shell', window).splitlines())
     if [int(geometry[k]) for k in ('X', 'Y', 'WIDTH', 'HEIGHT')] != [0, 0, w, h]:
         raise RuntimeError('GPUI did not fill the private 2x display')
+    if action in PUBLIC_SYNC and not ready.wait(8):
+        raise RuntimeError('The linked session transcript was not requested')
     if action == 'connected-draft':
         deadline = time.monotonic() + 8
         while '"api_history"' not in Path('/tmp/stages').read_text():
@@ -119,6 +133,8 @@ def _inside(action):
         _xdotool('mousemove', 210, 1320, 'click', 1)  # Dismiss the stock Git panel.
     elif action == 'edit-menu':
         _xdotool('mousemove', 510, 1494, 'mousedown', 1, 'sleep', '0.95', 'mouseup', 1)
+    elif action in PUBLIC_SYNC:
+        public_sync.interact(action, _xdotool)
     time.sleep(1.2)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
     low, high = frame.convert('L').getextrema()

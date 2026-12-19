@@ -36,8 +36,8 @@ def validate(scene, pins):
     draft = scene.get('draft')
     if not isinstance(draft, str) or len(draft) > 80 or common.PRIVATE.search(draft):
         raise ValueError('Use a short, synthetic draft')
-    if (fixture == 'six-tabs') != (not draft.strip()):
-        raise ValueError('Use an empty draft for blank tabs, a nonempty draft for composer fixtures')
+    if (fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC) != (not draft.strip()):
+        raise ValueError('Use an empty draft for tabs and synced sessions, a nonempty draft for composer fixtures')
     x, y, w, h = scene['crop']
     width, height = phone.DEVICES[fixture]
     if x + w > width * 2 or y + h > height * 2:
