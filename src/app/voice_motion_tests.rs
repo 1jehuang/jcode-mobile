@@ -54,12 +54,14 @@ fn voice_native_cancel_discards_capture_without_snapping_chat(cx: &mut TestAppCo
 
 #[cfg(any(target_os = "ios", target_os = "linux"))]
 #[gpui::test]
-fn voice_bottom_handoff_uses_only_same_event_residual_travel(cx: &mut TestAppContext) {
+fn voice_composer_pull_works_while_reading_without_jumping_to_latest(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::touch_at;
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
     cx.simulate_resize(gpui::size(px(390.), px(844.)));
     view.update(cx, |app, cx| {
         app.follow = false;
+        app.composer.update(cx, |i, cx| i.set_text("Keep draft", cx));
         app.session.transcript = (0..40).map(|index| TranscriptEntry {
             id: index, role: Role::Assistant,
             text: format!("Offline transcript message {index}"),
@@ -71,35 +73,46 @@ fn voice_bottom_handoff_uses_only_same_event_residual_travel(cx: &mut TestAppCon
     for _ in 0..3 {
         cx.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
     }
-    view.update(cx, |app, cx| {
+    let (composer, offset) = view.update(cx, |app, _| {
         assert!(app.offline && app.voice.recording.is_none());
         let max = app.transcript_scroll.max_offset().y;
-        assert!(max > px(20.), "fixture must really scroll");
+        assert!(max > px(100.), "fixture must really scroll");
         app.follow = false;
-        app.transcript_scroll.set_offset(point(px(0.), -max + px(20.)));
-        let at = app.feel.g.transcript.unwrap().center();
-        app.feel.rec.borrow_mut().composer = app.feel.g.transcript;
-        let wheel = |dy| ScrollWheelEvent {
-            position: at,
-            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
-            touch_phase: TouchPhase::Moved,
-            modifiers: Modifiers::default(),
-        };
-        // Temporarily enable eligibility, but residual travel stays far below
-        // START so no capture action can be generated or native mic accessed.
+        let offset = point(px(0.), -max / 2.);
+        app.transcript_scroll.set_offset(offset);
         app.offline = false;
-        assert!(!app.voice_wheel_eligible(&wheel(-10.)));
-        assert!(!app.feel_voice_wheel(&wheel(-10.), cx));
-        assert_eq!(app.transcript_scroll.offset().y, -max + px(20.));
-        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
-        assert!(app.voice_wheel_eligible(&wheel(-30.)));
-        assert!(app.feel_voice_wheel(&wheel(-30.), cx));
-        app.offline = true;
+        assert!(!app.voice_wheel_eligible(&ScrollWheelEvent {
+            position: app.feel.g.transcript.unwrap().center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        }));
+        (app.feel.rec.borrow().composer.unwrap().center(), offset)
+    });
+    touch_at(cx, 84, TouchPhase::Started, composer);
+    let moved = composer - point(px(0.), px(24.));
+    touch_at(cx, 84, TouchPhase::Moved, moved);
+    view.update(cx, |app, _| {
         assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Pulling);
-        close(app.feel.voice_gesture.pull, 10. / (1. + 10. / 160.));
-        assert_eq!(app.transcript_scroll.offset().y, -max);
-        assert!(app.follow);
-        assert!(!app.voice.starting && !app.voice.busy && app.voice.recording.is_none());
+        assert!(app.feel.voice_gesture.pull > 0.);
+        assert_eq!(app.transcript_scroll.offset(), offset);
+        assert!(!app.follow);
+        // Seed startup only after the real recognizer owns the gesture.
+        app.offline = true;
+        app.feel.voice_gesture.feed(-80., false);
+        app.voice.starting = true;
+        app.voice.busy = true;
+        app.voice.auto_send = true;
+    });
+    let deep = moved - point(px(0.), px(60.));
+    touch_at(cx, 84, TouchPhase::Moved, deep);
+    assert!(cx.debug_bounds("voice-overscroll-mic").is_some());
+    touch_at(cx, 84, TouchPhase::Cancelled, deep);
+    view.read_with(cx, |app, cx| {
+        assert!(!app.follow && !app.voice.starting && !app.voice.busy);
+        assert_eq!(app.transcript_scroll.offset(), offset);
+        assert_eq!(app.composer.read(cx).text(), "Keep draft");
+        assert!(app.voice.recording.is_none());
     });
 }
 

@@ -172,16 +172,6 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn voice_distance_to_bottom(&self) -> f32 {
-        let logical = f(self.transcript_scroll.max_offset().y + self.transcript_scroll.offset().y);
-        let painted = if self.follow {
-            f(self.stream_motion.shift())
-        } else {
-            0.
-        };
-        (logical + painted).max(0.)
-    }
-
     /// Voice starts only from a swipe up that began on the input line, so
     /// scrolling the transcript never opens dictation.
     fn voice_pan_on_composer(&self, event: &ScrollWheelEvent) -> bool {
@@ -235,7 +225,6 @@ impl MobileApp {
             && self.voice_pan_on_composer(event)
             && delta.y < px(0.)
             && delta.y.abs() >= delta.x.abs()
-            && self.voice_distance_to_bottom() < -f(delta.y) + 0.5
     }
 
     /// Capture only the deliberate overscroll, not ordinary scrolling or the
@@ -268,24 +257,13 @@ impl MobileApp {
             .feel
             .voice_wheel_at
             .map_or(0., |at| now.duration_since(at).as_secs_f32());
-        let mut dy = f(delta.y);
+        let dy = f(delta.y);
         if !tracking {
             if !self.voice_wheel_eligible(event) {
                 return false;
             }
-            let remaining = self.voice_distance_to_bottom();
-            if remaining > 0. {
-                // The same event reaches the latest text and uncovers the mic.
-                // Only the excess is voice travel, never the ordinary scroll.
-                let offset = self.transcript_scroll.offset();
-                self.transcript_scroll.set_offset(gpui::point(
-                    offset.x,
-                    -self.transcript_scroll.max_offset().y,
-                ));
-                dy = (dy + remaining).min(0.);
-            }
-            self.stream_motion.reset();
-            self.follow = true;
+            // The composer owns the entire pull. Reading position and live
+            // follow belong to the transcript, even while it is streaming.
             self.feel.g.cancel();
             // Keep a settling displacement when the finger grabs it again.
             self.feel.voice_gesture.dismiss();

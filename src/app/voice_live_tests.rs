@@ -365,8 +365,16 @@ fn mocked_signal_renders_beside_mic_without_resizing_composer(cx: &mut TestAppCo
         let mic = cx.debug_bounds("voice-overscroll-mic").unwrap();
         assert_eq!(
             waveform.size,
-            gpui::size(px(crate::voice_visual::LIVE_WIDTH), px(26.))
+            gpui::size(px(crate::voice_visual::LIVE_WIDTH), reveal.size.height)
         );
+        let peak = cx.debug_bounds("voice-bar-23").unwrap();
+        if levels.last() == Some(&1.) {
+            assert!(peak.size.height > px(40.));
+        } else {
+            assert_eq!(peak.size.height, px(2.));
+        }
+        assert!(peak.top() >= reveal.top() && peak.bottom() <= reveal.bottom());
+        assert!((peak.center().y - mic.center().y).abs() <= px(0.5));
         assert!(waveform.left() < mic.left() && waveform.right() > mic.right());
         assert!(waveform.left() >= reveal.left() && waveform.right() <= reveal.right());
         assert_eq!(cx.debug_bounds("chat-composer"), Some(composer));

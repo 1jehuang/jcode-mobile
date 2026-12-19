@@ -51,6 +51,7 @@ const HISTORY_LEN: usize = 24;
 const SIDE_BARS: usize = HISTORY_LEN / 2;
 const BAR_WIDTH: f32 = 2.;
 const BAR_PITCH: f32 = 4.;
+const MAX_PEAK: f32 = 64.;
 const SIDE_WIDTH: f32 = (SIDE_BARS - 1) as f32 * BAR_PITCH + BAR_WIDTH;
 /// Width required by the waveform and microphone, excluding any touch padding.
 pub const LIVE_WIDTH: f32 = SIDE_WIDTH * 2. + 20. + 12.;
@@ -64,10 +65,13 @@ fn waveform_amplitudes(levels: &[f32]) -> [f32; HISTORY_LEN] {
     amplitudes
 }
 
-fn bar_geometry(index: usize, amplitude: f32) -> (f32, f32, f32) {
+fn bar_geometry(index: usize, amplitude: f32, reveal: f32) -> (f32, f32, f32) {
     let amplitude = if amplitude.is_finite() { amplitude.clamp(0., 1.) } else { 0. };
-    let height = 2. + amplitude * 18.;
-    ((index % SIDE_BARS) as f32 * BAR_PITCH, (26. - height) / 2., height)
+    // RMS is linear. A square-root display curve makes normal speech visible
+    // without inventing activity during silence or changing the recorded audio.
+    let peak = (reveal - 8.).clamp(BAR_WIDTH, MAX_PEAK);
+    let height = (BAR_WIDTH + amplitude.sqrt() * (peak - BAR_WIDTH)).min(reveal);
+    ((index % SIDE_BARS) as f32 * BAR_PITCH, (reveal - height) / 2., height)
 }
 
 pub fn render(pull: f32, phase: Phase, elapsed: f32, reduce_motion: bool, t: &Theme) -> AnyElement {
@@ -90,17 +94,18 @@ pub fn render_live(pull: f32, phase: Phase, _elapsed: f32, reduce_motion: bool, 
         .child(crate::ink_border::ink_icon("icons/microphone.svg", 20., 26., ink));
     let amplitudes = waveform_amplitudes(levels);
     let side = |start: usize| {
-        div().relative().w(px(SIDE_WIDTH)).h(px(26.)).flex_none()
+        div().relative().w(px(SIDE_WIDTH)).h(px(height)).flex_none()
             .children((0..SIDE_BARS).map(|index| {
-                let (left, top, height) = bar_geometry(index, amplitudes[start + index]);
+                let (left, top, height) = bar_geometry(index, amplitudes[start + index], height);
                 div().absolute().left(px(left)).top(px(top))
+                    .debug_selector(move || format!("voice-bar-{}", start + index))
                     .w(px(BAR_WIDTH)).h(px(height)).rounded_full().bg(ink)
             }))
     };
     // Reduced motion only removes the decorative reveal easing. Live signal
     // samples still update directly, with no interpolation or elapsed-time animation.
     let opacity = if reduce_motion { if height > 0. { 1. } else { 0. } } else { mic_opacity(height) };
-    let signal = div().flex().items_center().gap(px(6.)).w(px(LIVE_WIDTH)).h(px(26.)).flex_none()
+    let signal = div().flex().items_center().gap(px(6.)).w(px(LIVE_WIDTH)).h(px(height)).flex_none()
         .debug_selector(|| "voice-live-waveform".into())
         .child(side(0)).child(microphone).child(side(SIDE_BARS));
     div()
@@ -132,19 +137,23 @@ mod tests {
         assert_eq!(&levels[18..], &[0., 0., 0., 0., 1., 0.5]);
     }
     #[test]
-    fn waveform_geometry_stays_inside_existing_mic_height() {
+    fn waveform_peaks_use_the_reveal_without_clipping_or_inventing_sound() {
         assert_eq!(LIVE_WIDTH, 124.);
         for index in 0..HISTORY_LEN {
             for amplitude in [0., 0.5, 1., -1., 2., f32::NAN, f32::INFINITY] {
-                let (left, top, height) = bar_geometry(index, amplitude);
-                assert!(left >= 0. && left + BAR_WIDTH <= SIDE_WIDTH);
-                assert!((2. ..=20.).contains(&height));
-                assert!(top >= 0. && top + height <= 26.);
-                assert_eq!(top + height / 2., 13.);
+                for reveal in [0., 1., 16., 32., 52., 100., HEIGHT] {
+                    let (left, top, height) = bar_geometry(index, amplitude, reveal);
+                    assert!(left >= 0. && left + BAR_WIDTH <= SIDE_WIDTH);
+                    assert!((0. ..=MAX_PEAK).contains(&height));
+                    assert!(top >= 0. && top + height <= reveal);
+                    assert_eq!(top + height / 2., reveal / 2.);
+                }
             }
         }
-        assert_eq!(bar_geometry(0, 0.), (0., 12., 2.));
-        assert_eq!(bar_geometry(11, 1.), (44., 3., 20.));
+        assert_eq!(bar_geometry(0, 0., 52.), (0., 25., 2.));
+        assert_eq!(bar_geometry(11, 1., 52.), (44., 4., 44.));
+        assert_eq!(bar_geometry(11, 1., 100.), (44., 18., 64.));
+        assert!(bar_geometry(0, 0.04, 52.).2 > 10.);
     }
     #[test]
     fn preparing_never_claims_recording() {
