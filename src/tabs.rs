@@ -1,12 +1,9 @@
 //! A single fitted row, in the same reading order as the zoomed-out map.
-//! Keep the selected title legible. Crowded neighbors become individual marks
-//! with full-height hit regions, not a scroll track or a count hiding sessions.
+//! Focus changes the ink, never the positions of the marks or their hit regions.
 
 use std::time::Instant;
 
-pub const TAB_HEIGHT: f32 = 28.;
-const TITLE_WIDTH: f32 = 56.;
-const MAX_WIDTH: f32 = 208.;
+const MAX_WIDTH: f32 = 44.;
 
 /// Hold then slide one session per 44pt, anchored to the original tab.
 pub fn scrub_index(origin: usize, count: usize, dx: f32) -> usize {
@@ -38,28 +35,9 @@ pub fn layout<K: Ord + Copy>(viewport: f32, mut tabs: Vec<(u64, K)>, selected: u
         .count() as f32;
     let gap = (viewport * 0.18 / breaks.max(1.)).min(10.);
     let count = tabs.len() as f32;
-    let available = (viewport - gap * breaks).min(MAX_WIDTH * count);
-    let outside = tabs.iter().filter(|&&(_, row)| row != active).count() as f32;
-    let peers = count - outside - 1.;
-    let equal = available / count;
-    let (title, peer, other) = if equal >= TITLE_WIDTH || count == 1. {
-        (equal, equal, equal)
-    } else {
-        // A thin run stands for each other workspace, like Waybar. Give this
-        // row first use of spare space, including full labels if they fit.
-        let reserve = (available * 0.52).min(88.);
-        let other = ((available - reserve) / (outside + 1.6 * peers)).min(22.);
-        let row = available - outside * other;
-        let share = row / (peers + 1.);
-        if share >= TITLE_WIDTH {
-            (share.min(MAX_WIDTH), share.min(MAX_WIDTH), other)
-        } else {
-            let peer = ((row - reserve) / peers.max(1.)).min(22.);
-            ((row - peer * peers).min(MAX_WIDTH), peer, other)
-        }
-    };
-    let used = title + peer * peers + other * outside + gap * breaks;
-    let mut x = ((viewport - used) * 0.5).max(0.);
+    let available = viewport - gap * breaks;
+    let width = (available / count).min(MAX_WIDTH);
+    let mut x = ((available - width * count) * 0.5).max(0.);
     let mut previous = None;
     tabs.into_iter()
         .map(|(id, row)| {
@@ -67,14 +45,6 @@ pub fn layout<K: Ord + Copy>(viewport: f32, mut tabs: Vec<(u64, K)>, selected: u
                 x += gap;
             }
             previous = Some(row);
-            let same_row = row == active;
-            let width = if id == selected {
-                title
-            } else if same_row {
-                peer
-            } else {
-                other
-            };
             let left = x;
             x += width;
             Slot {
@@ -82,13 +52,13 @@ pub fn layout<K: Ord + Copy>(viewport: f32, mut tabs: Vec<(u64, K)>, selected: u
                 left,
                 width,
                 focus: f32::from(id == selected),
-                same_row,
+                same_row: row == active,
             }
         })
         .collect()
 }
 
-/// The finger interpolates between two complete fitted layouts. On release a
+/// The finger transfers focus between fixed marks. On release a
 /// tap, commit or cancellation continues from the last paint, not an estimate.
 #[derive(Default)]
 pub struct Motion {
@@ -144,11 +114,8 @@ impl Motion {
             })
         };
         if progress < 1. {
-            let blend = |a: f32, b: f32| a + (b - a) * progress;
             for (slot, old) in slots.iter_mut().zip(&self.from) {
-                slot.left = blend(old.left, slot.left);
-                slot.width = blend(old.width, slot.width);
-                slot.focus = blend(old.focus, slot.focus);
+                slot.focus = old.focus + (slot.focus - old.focus) * progress;
             }
         } else {
             self.settle = None;
@@ -180,33 +147,26 @@ mod tests {
     #[test]
     fn single_tab_is_capped_and_centered() {
         let slots = layout(300., vec![(1, 0)], 1);
-        assert_eq!(slots[0].width, 208.);
-        assert_eq!(slots[0].left, 46.);
+        assert_eq!(slots[0].width, 44.);
+        assert_eq!(slots[0].left, 128.);
     }
 
     #[test]
-    fn groups_follow_map_order_and_give_the_active_row_priority() {
-        let slots = layout(
-            270.,
-            vec![(9, 2), (8, 0), (7, 1), (6, 0), (5, 2), (4, 0)],
-            6,
-        );
+    fn groups_follow_map_order_without_shifting_on_focus() {
+        let tabs = vec![(9, 2), (8, 0), (7, 1), (6, 0), (5, 2), (4, 0)];
+        let slots = layout(270., tabs.clone(), 6);
         assert_eq!(
             slots.iter().map(|s| s.id).collect::<Vec<_>>(),
             [8, 6, 4, 7, 9, 5]
         );
         let gap = |i: usize| slots[i + 1].left - slots[i].left - slots[i].width;
         assert!(gap(0).abs() < 0.01 && gap(2) > 6. && gap(3) > 6.);
-        assert!(
-            slots[..3]
-                .iter()
-                .all(|s| s.same_row && s.width >= TITLE_WIDTH)
-        );
-        assert!(
-            slots[3..]
-                .iter()
-                .all(|s| !s.same_row && s.width < TITLE_WIDTH)
-        );
+        assert!(slots[..3].iter().all(|s| s.same_row));
+        assert!(slots[3..].iter().all(|s| !s.same_row));
+        for (a, b) in slots.iter().zip(layout(270., tabs, 9)) {
+            assert_eq!((a.id, a.left, a.width), (b.id, b.left, b.width));
+            assert_eq!(b.same_row, matches!(b.id, 9 | 5));
+        }
     }
 
     #[test]
@@ -222,14 +182,13 @@ mod tests {
                         );
                         assert_eq!(slots.len(), n as usize);
                         let mut end = 0.;
-                        for s in slots {
+                        for s in &slots {
                             assert!(s.width > 0. && s.width <= MAX_WIDTH + 0.01);
+                            assert_eq!(s.width, slots[0].width);
+                            assert_eq!(s.focus, f32::from(s.id == selected));
                             assert!(s.left >= end - 0.01);
                             end = s.left + s.width;
                             assert!(end <= width + 0.01, "{end} > {width} at {n} / {groups}");
-                            if s.id == selected {
-                                assert!(s.width >= 56f32.min(width * 0.4) - 0.01);
-                            }
                         }
                     }
                 }

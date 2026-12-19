@@ -82,8 +82,16 @@ mod tests {
         draw(cx);
     }
 
-    fn pair(cx: &mut VisualTestContext) -> [Bounds<Pixels>; 2] {
+    fn hits(cx: &mut VisualTestContext) -> [Bounds<Pixels>; 2] {
         ["tab-5", "tab-6"].map(|id| cx.debug_bounds(id).unwrap())
+    }
+
+    fn marks(cx: &mut VisualTestContext) -> [Bounds<Pixels>; 2] {
+        ["tab-mark-5", "tab-mark-6"].map(|id| cx.debug_bounds(id).unwrap())
+    }
+
+    fn focus_x(cx: &mut VisualTestContext) -> Pixels {
+        cx.debug_bounds("tab-focus").unwrap().center().x
     }
 
     fn advance(cx: &mut VisualTestContext, elapsed: Duration) {
@@ -93,71 +101,77 @@ mod tests {
     }
 
     #[gpui::test]
-    fn drag_exchanges_only_the_neighbor_width_and_lands_without_a_jump(cx: &mut TestAppContext) {
+    fn drag_moves_focus_without_moving_hit_targets_or_jumping_on_lift(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., false, false);
         let (view, cx) = crowded(cx);
         let panel = point(px(195.), px(260.));
-        let [a, b] = pair(cx);
-        assert!(a.size.width > b.size.width);
-        let edges = ["tab-0", "tab-10"].map(|id| cx.debug_bounds(id).unwrap());
+        let targets = hits(cx);
+        let [a, b] = marks(cx);
+        assert!(a.size.height > b.size.height);
         wheel(cx, panel, Started, 0.);
         for i in 0..=4 {
             wheel(cx, panel, Moved, -24.);
-            let [left, right] = pair(cx);
-            assert_eq!(left.left(), a.left());
-            assert_eq!(right.right(), b.right());
-            assert_eq!(left.right(), right.left());
-            let target = a.size.width + (b.size.width - a.size.width) * (i as f32 / 4.);
-            assert!((left.size.width - target).abs() <= px(1.));
-            assert_eq!(
-                edges,
-                ["tab-0", "tab-10"].map(|id| cx.debug_bounds(id).unwrap())
-            );
+            assert_eq!(hits(cx), targets);
+            let [left, right] = marks(cx);
+            let lerp = |a: Pixels, b: Pixels| a + (b - a) * (i as f32 / 4.);
+            assert!((focus_x(cx) - lerp(a.center().x, b.center().x)).abs() <= px(1.));
+            assert!((left.size.height - lerp(a.size.height, b.size.height)).abs() <= px(1.));
+            assert!((right.size.height - lerp(b.size.height, a.size.height)).abs() <= px(1.));
         }
-        let landed = pair(cx);
+        let landed = (marks(cx), focus_x(cx));
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
         for (phase, dx) in [(Ended, 0.), (Moved, -48.), (Moved, -12.), (Ended, 0.)] {
             wheel(cx, panel, phase, dx);
-            assert_eq!(pair(cx), landed, "lift or momentum moved the fitted strip");
+            assert_eq!(hits(cx), targets);
+            assert_eq!(
+                (marks(cx), focus_x(cx)),
+                landed,
+                "lift or momentum moved focus"
+            );
             view.read_with(cx, |app, _| assert_eq!(app.active_tab, 6));
         }
     }
 
     #[gpui::test]
     fn raw_touch_reversal_returns_to_the_same_pixel_on_panel_and_header(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., false, false);
         let (view, cx) = crowded(cx);
-        let initial = pair(cx);
+        let initial = (marks(cx), focus_x(cx));
         let header = cx.debug_bounds("session-tab-viewport").unwrap().center();
         for (id, start) in [(1, point(px(195.), px(260.))), (2, header)] {
             touch_at(cx, id, Started, start);
             touch_at(cx, id, Moved, start - point(px(72.), px(0.)));
-            let mid = pair(cx);
+            let mid = marks(cx);
             if id == 1 {
-                assert!((mid[0].size.width - mid[1].size.width).abs() <= px(1.));
+                assert!((mid[0].size.height - mid[1].size.height).abs() <= px(1.));
+                assert!(focus_x(cx) > initial.1);
             } else {
-                assert_eq!(mid, initial, "header cannot scroll away");
+                assert_eq!((mid, focus_x(cx)), initial, "header cannot scroll away");
             }
             touch_at(cx, id, Moved, start);
             touch_at(cx, id, Cancelled, start);
-            assert_eq!(pair(cx), initial);
+            assert_eq!((marks(cx), focus_x(cx)), initial);
         }
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
     }
 
     #[gpui::test]
     fn tap_retargets_from_last_paint_and_header_cannot_fling_out_of_view(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., false, false);
         let (view, cx) = crowded(cx);
         let at = cx.debug_bounds("session-tab-viewport").unwrap().center();
-        let initial = pair(cx);
+        let targets = hits(cx);
+        let initial = focus_x(cx);
         tap(cx, "tab-6");
         draw(cx);
-        assert_eq!(pair(cx), initial);
+        assert_eq!(focus_x(cx), initial);
         advance(cx, Duration::from_millis(40));
-        let mid = pair(cx);
-        assert!(
-            mid[1].size.width > initial[1].size.width && mid[1].size.width < initial[0].size.width
-        );
+        let mid = focus_x(cx);
+        assert!(initial < mid && mid < targets[1].center().x);
+        assert_eq!(hits(cx), targets);
         tap(cx, "tab-5");
-        assert_eq!(pair(cx), mid);
+        draw(cx);
+        assert_eq!(focus_x(cx), mid);
         advance(cx, crate::swipe::SETTLE);
         for (phase, dx) in [
             (Started, 11.),
@@ -167,8 +181,34 @@ mod tests {
             (Ended, 1.),
         ] {
             wheel(cx, at, phase, dx);
-            assert_eq!(pair(cx), initial);
+            assert_eq!(hits(cx), targets);
+            assert_eq!(focus_x(cx), initial);
         }
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
+    }
+
+    #[gpui::test]
+    fn busy_tabs_stay_compact_and_focus_snaps_with_reduced_motion(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1.6, true, true);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.session_title = Some("A long session name that would truncate".into());
+            app.session.phase = jcode_mobile_core::ConnectionPhase::Connected;
+            app.session.is_processing = true;
+            app.new_tab(cx);
+        });
+        draw(cx);
+        let target = cx.debug_bounds("tab-0").unwrap();
+        let busy = cx.debug_bounds("tab-mark-0").unwrap();
+        let selected = cx.debug_bounds("tab-mark-1").unwrap();
+        assert!(busy.size.height < selected.size.height);
+        assert!(selected.size.width < target.size.width / 4.);
+        assert_eq!(focus_x(cx), selected.center().x);
+        tap(cx, "tab-0");
+        draw(cx);
+        assert_eq!(cx.debug_bounds("tab-0"), Some(target));
+        assert_eq!(focus_x(cx), target.center().x);
+        assert_eq!(cx.debug_bounds("tab-mark-0").unwrap().size, selected.size);
+        assert!(cx.debug_bounds("tab-mark-1").unwrap().size.height < busy.size.height);
     }
 }

@@ -2152,7 +2152,7 @@ impl MobileApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        use crate::tabs;
+        use crate::ink_border::tab_mark;
         // Phone width minus side buttons and padding.
         let width = self.content_width();
         let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
@@ -2165,7 +2165,26 @@ impl MobileApp {
             .flex_none()
             .w(px(viewport))
             .h(px(44.));
+        // The same focus weights drive the marks and a single underline. Keep
+        // it separate from activity ink so even a busy tab is unmistakable.
+        if let Some(first) = slots.first() {
+            let x: f32 = slots.iter().map(|s| (s.left + s.width / 2.) * s.focus).sum();
+            let width = first.width.clamp(8., 14.);
+            strip = strip.child(
+                tab_mark(width, 2., t.text_strong)
+                    .debug_selector(|| "tab-focus".into())
+                    .absolute()
+                    .left(px((x - width / 2.).clamp(0., viewport - width)))
+                    .bottom(px(4.)),
+            );
+        }
+        // Snap shared edges, not each width independently. Otherwise a
+        // fractional slot can steal a pixel from the next tap target.
+        let scale = window.scale_factor();
+        let snap = |x: f32| (x * scale).round() / scale;
         for slot in slots {
+            let left = snap(slot.left);
+            let right = snap(slot.left + slot.width);
             let id = slot.id;
             let focused = id == tab;
             let weight = slot.focus;
@@ -2175,7 +2194,6 @@ impl MobileApp {
                 .and_then(|s| s.session_title.clone())
                 .unwrap_or_else(|| "New session".into())
                 .into();
-            // Busy tabs show the ink spinner; idle ones show only the title.
             let busy =
                 s.is_some_and(|s| matches!(s.phase, ConnectionPhase::Connected) && s.is_processing);
             let held = live && self.feel.g.tab_scrub().is_some_and(|(origin, dx)| {
@@ -2185,37 +2203,22 @@ impl MobileApp {
                     focused
                 }
             });
-            let bg = if held {
-                t.accent.opacity(0.18)
+            let (height, width, ink) = if held {
+                (20., 5., t.accent)
+            } else if busy {
+                (18., 4., t.ok)
+            } else if slot.same_row {
+                (14., 3., t.text_secondary)
             } else {
-                t.background.blend(t.raised.opacity(weight))
+                (10., 3., t.text_muted)
             };
-            let color = t.text_secondary.blend(t.text_strong.opacity(weight));
-            // Keep even the narrowest marks individually tappable and named
-            // for assistive technology. A busy mark is taller and brighter.
-            let compact = slot.width < 42.;
-            let mut content = div()
-                .debug_selector(move || format!("tab-title-{id}"))
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px((44. - tabs::TAB_HEIGHT) / 2.))
-                .h(px(tabs::TAB_HEIGHT))
-                .flex()
-                .justify_center()
-                .items_center()
-                .overflow_hidden();
-            if compact {
-                let height = if busy || held { 22. } else if slot.same_row { 16. } else { 11. };
-                let ink = if held { t.accent } else if busy { t.ok }
-                    else if slot.same_row { t.text_secondary } else { t.text_muted };
-                let width = (slot.width * 0.46).min(if busy || held { 5. } else { 3. });
-                content = content.child(crate::ink_border::tab_mark(width, height, ink));
+            let height = height + (24. - height) * weight;
+            let width = (width + (6. - width) * weight).min(slot.width * (0.46 + 0.24 * weight));
+            let ink = if busy {
+                ink
             } else {
-                content = content.px(px(9.)).gap(px(5.))
-                    .when(busy, |d| d.child(crate::ink_border::ink_spinner(13., t.text)))
-                    .child(label(title.clone(), color, 12.).min_w_0().truncate());
-            }
+                ink.blend(t.text_strong.opacity(weight))
+            };
             strip = strip.child(
                 div()
                     .id(("tab", id))
@@ -2227,32 +2230,18 @@ impl MobileApp {
                     })
                     .aria_selected(focused)
                     .absolute()
-                    .left(px(slot.left))
+                    .left(px(left))
                     .bottom_0()
-                    .w(px(slot.width))
+                    .w(px(right - left))
                     .h(px(44.))
                     .cursor_pointer()
-                    .when(!compact, |d| d.child(
-                        div()
-                            .absolute()
-                            .left(px(3.))
-                            .right(px(3.))
-                            .top(px((44. - tabs::TAB_HEIGHT) / 2.))
-                            .h(px(tabs::TAB_HEIGHT))
-                            .rounded_full()
-                            .bg(bg)
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .when(!held, |d| d.opacity(0.45 + 0.55 * weight))
-                                    .child(crate::ink_border::ink_frame(
-                                        tabs::TAB_HEIGHT / 2.,
-                                        if held { t.text } else { t.text_muted },
-                                    )),
-                            ),
-                    ))
-                    .child(content)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        tab_mark(width, height, ink)
+                            .debug_selector(move || format!("tab-mark-{id}")),
+                    )
                     .when(live, |d| d.child(self.feel_tab_hit(id)))
                     // The root recognizer owns hold-to-scrub; quick taps switch.
                     .on_mouse_up(

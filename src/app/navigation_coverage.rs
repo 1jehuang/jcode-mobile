@@ -586,9 +586,10 @@ pub(super) fn check_crowded_header(
         });
         const TABS: [&str; 11] = ["tab-1", "tab-2", "tab-3", "tab-4", "tab-5", "tab-6",
             "tab-7", "tab-8", "tab-9", "tab-10", "tab-11"];
-        const FACES: [&str; 11] = ["tab-title-1", "tab-title-2", "tab-title-3", "tab-title-4",
-            "tab-title-5", "tab-title-6", "tab-title-7", "tab-title-8", "tab-title-9",
-            "tab-title-10", "tab-title-11"];
+        const MARKS: [&str; 11] = ["tab-mark-1", "tab-mark-2", "tab-mark-3", "tab-mark-4",
+            "tab-mark-5", "tab-mark-6", "tab-mark-7", "tab-mark-8", "tab-mark-9",
+            "tab-mark-10", "tab-mark-11"];
+        let mut original = None;
         for (focus, neighbor) in [(1, 2), (6, 7), (11, 10)] {
             view.update(cx, |app, cx| app.focus_tab(focus, cx));
             draw(cx);
@@ -599,19 +600,31 @@ pub(super) fn check_crowded_header(
             let menu = cx.debug_bounds("menu").unwrap();
             let add = cx.debug_bounds("new-session").unwrap();
             assert!(menu.right() < viewport.left() && viewport.right() < add.left());
+            let targets = TABS.map(|id| cx.debug_bounds(id).unwrap());
+            assert_eq!(targets, *original.get_or_insert(targets));
+            let underline = cx.debug_bounds("tab-focus").unwrap();
             let mut edge = viewport.left();
             for id in 1..=11 {
-                let bounds = cx.debug_bounds(TABS[id as usize - 1]).unwrap();
+                let bounds = targets[id as usize - 1];
                 assert_eq!(bounds.intersect(&viewport), bounds, "clipped tab {id} at {width}");
-                assert!(bounds.left() >= edge && bounds.size.height >= px(44.));
-                assert!(bounds.size.width >= px(if focus == id { 76. } else { 6. }));
+                assert!(bounds.left() >= edge && bounds.size.height >= px(44.),
+                    "tab {id} at {width}: {bounds:?} after {edge:?}");
+                assert!(bounds.size.width >= px(14.));
                 if id > 1 {
                     assert_eq!(bounds.left() > edge, positioned, "group break at {id}");
                 }
                 edge = bounds.right();
-                let line = cx.debug_bounds(FACES[id as usize - 1]).unwrap();
-                assert_eq!(line.size.height, px(crate::tabs::TAB_HEIGHT));
-                assert_eq!(line.intersect(&bounds), line);
+                let mark = cx.debug_bounds(MARKS[id as usize - 1]).unwrap();
+                assert_eq!(mark.intersect(&bounds), mark);
+                assert!((mark.center().x - bounds.center().x).abs() <= px(1.));
+                assert!(mark.size.width <= px(6.));
+                if id == focus {
+                    assert_eq!(mark.size.height, px(24.));
+                    assert!(mark.bottom() < underline.top());
+                    assert!((underline.center().x - mark.center().x).abs() <= px(1.));
+                } else {
+                    assert!(mark.size.height < px(24.));
+                }
             }
             tap(cx, TABS[neighbor as usize - 1]);
             view.read_with(cx, |app, _| assert_eq!(app.active_tab, neighbor));

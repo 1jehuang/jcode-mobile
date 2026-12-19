@@ -1297,7 +1297,8 @@
         "debug_selector:literal:menu": 1,
         "debug_selector:literal:new-session": 1,
         "debug_selector:literal:session-tab-viewport": 1,
-        "debug_selector:macro:format:literal:tab-title-{id}": 1,
+        "debug_selector:literal:tab-focus": 1,
+        "debug_selector:macro:format:literal:tab-mark-{id}": 1,
         "debug_selector:macro:format:literal:tab-{id}": 1,
         "id:literal:menu": 1,
         "id:literal:new-session": 1,
@@ -1312,11 +1313,11 @@
             "src/app/navigation_coverage.rs::crowded_header_fits_and_switches_all_tabs",
             "src/app/niri_layout_tests.rs::crowded_header_keeps_all_workspaces_visible"
           ],
-          "note": "Every tab fits on a single line with full-height touch bounds. The selected title gets priority and the gaps follow the map workspace order. Small marks are not a substitute for the larger drawer and map targets."
+          "note": "Full-height tab targets stay fixed as the taller, underlined mark changes. Gaps follow map workspace order. Small marks are not a substitute for the larger drawer and map targets."
         },
         {
           "kind": "hit_tested",
-          "note": "A positioned tab shows one title line without a workspace badge and retains its location in the accessibility label.",
+          "note": "A positioned tab shows a mark without a title or workspace badge. Its accessibility label retains its title and location.",
           "tests": [
             "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
             "src/app/niri_layout_tests.rs::paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs",
@@ -1340,10 +1341,11 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Measure actual GPUI tab bounds under synthetic panel swipe, tap, momentum, interruption and reversal. Titles keep a single row; physical display frame pacing is not measured.",
+          "note": "Measure GPUI mark height, underline position and stable tap bounds through panel swipe, tap, momentum, interruption and reversal. Check busy tabs with reduced motion. Physical display frame pacing is not measured.",
           "tests": [
             "src/app/tab_motion.rs::tests::tap_retargets_from_last_paint_and_header_cannot_fling_out_of_view",
-            "src/app/tab_motion.rs::tests::drag_exchanges_only_the_neighbor_width_and_lands_without_a_jump",
+            "src/app/tab_motion.rs::tests::drag_moves_focus_without_moving_hit_targets_or_jumping_on_lift",
+            "src/app/tab_motion.rs::tests::busy_tabs_stay_compact_and_focus_snaps_with_reduced_motion",
             "src/app/tab_motion.rs::tests::raw_touch_reversal_returns_to_the_same_pixel_on_panel_and_header"
           ]
         }

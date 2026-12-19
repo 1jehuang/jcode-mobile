@@ -162,28 +162,26 @@ fn vertical(ink: Hsla) -> impl IntoElement + Styled {
         .w(px(RULE_WIDTH))
 }
 
-/// A collapsed tab is a filled pen mark, not a tiny hollow frame. Use the
-/// same pressure variation as the icons and keep its original hit area.
+/// The vertical tabs and horizontal focus stroke use the same round pen.
 fn tab_mask(w: usize, h: usize, scale: f32) -> Vec<f32> {
-    let radius = w as f32 / 2.;
+    let radius = w.min(h) as f32 / 2.;
+    let offset = |i: usize, len: usize| (radius - (i.min(len - 1 - i) as f32 + 0.5)).max(0.);
     let mut mask = vec![0.; w * h];
     for (y, row) in mask.chunks_exact_mut(w).enumerate() {
-        let end = (radius - (y.min(h - 1 - y) as f32 + 0.5)).max(0.);
+        let dy = offset(y, h);
         for (x, alpha) in row.iter_mut().enumerate() {
-            let offset = x as f32 + 0.5 - radius;
-            *alpha = (radius + 0.5 - offset.hypot(end)).clamp(0., 1.);
+            *alpha = (radius + 0.5 - offset(x, w).hypot(dy)).clamp(0., 1.);
         }
     }
     crate::ink::pen(&mask, w, h, 0.35 * scale)
 }
 
-pub fn tab_mark(width: f32, height: f32, ink: Hsla) -> impl IntoElement {
-    canvas(|_, _, _| {}, move |bounds, _, window, _| {
-        paint(bounds, Stroke::TabMark, ink, window)
-    })
-    .flex_none()
-    .w(px(width))
-    .h(px(height))
+pub fn tab_mark(width: f32, height: f32, ink: Hsla) -> gpui::Div {
+    div().flex_none().w(px(width)).h(px(height)).child(
+        canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            paint(bounds, Stroke::TabMark, ink, window)
+        }).size_full(),
+    )
 }
 
 /// Centre the stroke on the old one-pixel layout slot without clipping the wobble.
@@ -673,13 +671,14 @@ mod tests {
 
     #[test]
     fn collapsed_tab_marks_stay_filled_at_phone_widths() {
-        for (width, height) in [(1, 11), (3, 11), (3, 16), (5, 22)] {
+        for (width, height) in [(1, 10), (3, 14), (4, 18), (5, 20), (6, 24), (8, 2), (14, 2)] {
             for scale in [1, 2] {
                 let (w, h) = (width * scale, height * scale);
                 let mask = tab_mask(w, h, scale as f32);
                 assert_eq!(mask, tab_mask(w, h, scale as f32));
                 assert!(mask.chunks_exact(w).all(|row| row[w / 2] > 0.45));
-                if width == 5 {
+                assert!(mask.chunks_exact(w).nth(h / 2).unwrap().iter().all(|&a| a > 0.45));
+                if width == 6 {
                     assert!(mask[0] < mask[w / 2]); // rounded cap
                     let center = |y: usize| mask[y * w + w / 2];
                     assert!((w..h - w).any(|y| center(y) != center(y - 1)));
