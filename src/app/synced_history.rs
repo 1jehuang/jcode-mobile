@@ -805,6 +805,7 @@ impl MobileApp {
         state.working_dir.clone_from(&tail.session.cwd);
         state.is_processing = tail.session.busy;
         state.error_banner = banner;
+        chat.context_poll_ms = tail.session.can_message().then(crate::app::sidebar::now_ms);
         chat.session = tail.session;
         if changed {
             self.sync_turn_keepalive();

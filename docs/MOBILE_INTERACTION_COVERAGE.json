@@ -1757,7 +1757,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "The single status line preserves drafts and distinct Git and picker tap targets. Computer facts never open Cloud selectors. The Cloud destination remains visible when typing.",
+          "note": "The routing line preserves drafts and distinct Git and picker tap targets. Computer facts never open Cloud selectors. The Cloud destination remains visible when typing.",
           "tests": [
             "src/app/synced_chat_tests.rs::local_composer_hides_cloud_controls_and_stop_button",
             "src/app/composer_context.rs::tests::computer_line_preserves_distinct_controls_and_preview_ownership",
@@ -1773,6 +1773,33 @@
             "src/app/synced_history_tests.rs::synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands",
             "src/app/composer_context.rs::tests::compaction_preserves_the_mask_and_never_abbreviates_the_destination",
             "src/app/composer_context.rs::tests::computer_route_and_executor_are_independent_and_never_use_the_phone_account"
+          ]
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:chat-usage": 1,
+        "debug_selector:literal:usage-context": 1,
+        "debug_selector:literal:usage-limits": 1,
+        "id:literal:chat-usage": 1
+      },
+      "owner": "src/app/composer_usage.rs::impl:MobileApp::render_composer_usage",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "note": "Injected usage frames and heartbeats check context, quota ownership, reset deadlines and swipe previews. GPUI checks the read-only row, scaled widths, safe area and a long draft above the simulated keyboard. No native IME, screen reader or live provider is exercised.",
+          "tests": [
+            "src/app/composer_usage_tests.rs::whole_usage_facts_compact_before_omitting_limits",
+            "src/app/composer_usage_tests.rs::usage_is_one_read_only_line_above_the_safe_area",
+            "src/app/composer_usage_tests.rs::usage_yields_to_the_keyboard_and_keeps_the_long_draft",
+            "src/app/composer_usage_tests.rs::limits_follow_only_a_fresh_unambiguous_workspace_route",
+            "src/app/composer_usage_tests.rs::direct_computer_report_expires_and_never_follows_an_archived_route",
+            "src/app/composer_usage_tests.rs::live_limits_use_the_same_host_and_never_borrow_cloud_context_in_a_swipe"
           ]
         }
       ]

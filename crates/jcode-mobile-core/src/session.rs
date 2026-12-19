@@ -680,6 +680,14 @@ pub struct Notice {
     pub message: String,
 }
 
+/// Latest observed prompt, not total billed tokens or a transcript estimate.
+/// The daemon can report a cap change independently of a provider call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextWindow {
+    pub used: Option<u64>,
+    pub budget: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionState {
     pub phase: ConnectionPhase,
@@ -725,6 +733,7 @@ pub struct SessionState {
     pub server_version: Option<String>,
     pub token_input: u64,
     pub token_output: u64,
+    pub context_window: ContextWindow,
     pub status_detail: Option<String>,
     pub server_phase: Option<String>,
     pub error_banner: Option<String>,
@@ -784,6 +793,7 @@ impl Default for SessionState {
             server_version: None,
             token_input: 0,
             token_output: 0,
+            context_window: ContextWindow::default(),
             status_detail: None,
             server_phase: None,
             error_banner: None,
@@ -941,6 +951,7 @@ impl SessionState {
             }
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
+                self.context_window = ContextWindow::default();
                 self.turn_finished_at_ms = None;
                 self.transcript.clear();
                 self.hidden_user_prompts = Some(0);
@@ -974,6 +985,9 @@ impl SessionState {
     }
 
     fn apply_phase(&mut self, phase: ConnectionPhase) {
+        if phase != ConnectionPhase::Connected {
+            self.context_window = ContextWindow::default();
+        }
         self.phase = phase.clone();
         match phase {
             ConnectionPhase::Connected => self.error_banner = None,
@@ -1079,6 +1093,51 @@ impl SessionState {
         self.finish_streaming();
     }
 
+    fn forget_session_route(&mut self) {
+        self.context_window = ContextWindow::default();
+        self.provider_name = None;
+        self.model_name = None;
+        self.auth_method = None;
+        self.account_label = None;
+        self.account_masked_email = None;
+        self.account_usage.clear();
+        self.account_usage_received = None;
+    }
+
+    fn update_route(
+        &mut self,
+        provider: Option<String>,
+        model: Option<String>,
+        reasoning_effort: Option<String>,
+        auth_method: Option<String>,
+        account_label: Option<String>,
+        account_masked_email: Option<String>,
+    ) {
+        // Identity events are authoritative snapshots. An absent account
+        // means the route has none (API key, or no OAuth).
+        let email = account_masked_email.filter(|_| auth_method.as_deref() != Some("api_key"));
+        if (provider.is_some() && provider != self.provider_name)
+            || (model.is_some() && model != self.model_name)
+            || auth_method != self.auth_method
+            || account_label != self.account_label
+            || email != self.account_masked_email
+        {
+            self.context_window = ContextWindow::default();
+        }
+        self.auth_method = auth_method;
+        self.account_label = account_label;
+        self.account_masked_email = email;
+        if provider.is_some() {
+            self.provider_name = provider;
+        }
+        if model.is_some() {
+            self.model_name = model;
+        }
+        if reasoning_effort.is_some() {
+            self.reasoning_effort = reasoning_effort;
+        }
+    }
+
     fn apply_event(&mut self, event: ApiEvent) {
         use ApiEvent::*;
         match event {
@@ -1106,9 +1165,11 @@ impl SessionState {
                 self.account_usage_wanted = true;
                 self.account_usage_received = None;
                 self.account_usage.clear();
+                self.context_window = ContextWindow::default();
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     if self.session_id.is_some() {
+                        self.forget_session_route();
                         self.apply_intent(LocalIntent::CancelledQueuedInterrupts);
                     }
                     self.hidden_user_prompts = Some(0);
@@ -1222,13 +1283,27 @@ impl SessionState {
                     }),
                 }
             }
-            TokenUsage { session_id, .. } | ConnectionPhase { session_id, .. }
-            | BackgroundProgress { session_id, .. }
+            ConnectionPhase { session_id, .. } | BackgroundProgress { session_id, .. }
                 if self.session_id.as_ref().is_some_and(|id| id != &session_id) => {}
-            TokenUsage { input, output, .. } => {
+            TokenUsage { session_id, input, output, cache_read_input, cache_creation_input, effective_budget }
+                if self.session_id.as_ref() == Some(&session_id) => {
                 self.token_input = input;
                 self.token_output = output;
                 self.local_turn.has_usage = self.is_processing || self.is_reasoning;
+                // Anthropic splits prompt cache reads/writes out of input.
+                // OpenAI includes them. Output is not part of this prompt.
+                let used = jcode_compaction_core::effective_context_tokens_from_usage(
+                    self.provider_name.as_deref().unwrap_or_default(),
+                    input, cache_read_input, cache_creation_input,
+                );
+                self.context_window = ContextWindow {
+                    used: (used > 0).then_some(used),
+                    budget: effective_budget.filter(|&n| n > 0),
+                };
+            }
+            ContextCapChanged { session_id, effective_budget, .. }
+                if self.session_id.as_ref() == Some(&session_id) => {
+                self.context_window.budget = (effective_budget > 0).then_some(effective_budget);
             }
             ConnectionPhase { phase, .. } => {
                 self.server_phase = if phase.is_empty() { None } else { Some(phase) }
@@ -1298,55 +1373,28 @@ impl SessionState {
                 self.account_usage_received = Some(std::time::Instant::now());
             }
             RuntimeInfo { session_id, .. } | ModelInfo { session_id, .. }
+            | Models { session_id, .. } | Compacted { session_id, .. }
                 if self.session_id.as_ref().is_some_and(|id| id != &session_id) => {}
             RuntimeInfo { provider, model, reasoning_effort, auth_method, account_label, account_masked_email, routes, .. } => {
                 if !routes.is_empty() {
                     self.routes = routes;
                 }
-                // Identity events are authoritative snapshots: an absent
-                // account means the route has none (API key, or no OAuth).
-                self.account_masked_email = if auth_method.as_deref() == Some("api_key") {
-                    None
-                } else {
-                    account_masked_email
-                };
-                self.auth_method = auth_method;
-                self.account_label = account_label;
-                if provider.is_some() {
-                    self.provider_name = provider;
-                }
-                if model.is_some() {
-                    self.model_name = model;
-                }
-                if reasoning_effort.is_some() {
-                    self.reasoning_effort = reasoning_effort;
-                }
+                self.update_route(provider, model, reasoning_effort, auth_method, account_label, account_masked_email);
             }
             ModelInfo { provider, model, reasoning_effort, auth_method, account_label, account_masked_email, .. } => {
-                self.account_masked_email = if auth_method.as_deref() == Some("api_key") {
-                    None
-                } else {
-                    account_masked_email
-                };
-                self.auth_method = auth_method;
-                self.account_label = account_label;
-                if provider.is_some() {
-                    self.provider_name = provider;
-                }
-                if model.is_some() {
-                    self.model_name = model;
-                }
-                if reasoning_effort.is_some() {
-                    self.reasoning_effort = reasoning_effort;
-                }
+                self.update_route(provider, model, reasoning_effort, auth_method, account_label, account_masked_email);
             }
             Models { models, current, .. } => {
                 self.available_models = models;
-                if current.is_some() {
+                if current.is_some() && current != self.model_name {
+                    self.context_window = ContextWindow::default();
                     self.model_name = current;
                 }
             }
-            Compacted { message, .. } => self.notice(NoticeKind::Compaction, message),
+            Compacted { message, .. } => {
+                self.context_window.used = None;
+                self.notice(NoticeKind::Compaction, message);
+            }
             SessionRenamed { session_id, display_title, .. } => {
                 if self.session_id.is_none() || self.session_id.as_deref() == Some(&session_id) {
                     self.session_title = Some(display_title.clone());
@@ -1405,6 +1453,7 @@ impl SessionState {
         };
         let same_session = self.session_id.as_ref().is_none_or(|id| id == &session_id);
         if !same_session {
+            self.forget_session_route();
             self.local_turn = LocalTurn::default();
             self.turn_finished_at_ms = None;
             self.apply_intent(LocalIntent::CancelledQueuedInterrupts);
@@ -1661,6 +1710,10 @@ fn fill_name(t: &mut ToolCall, name: String) {
         t.name = name;
     }
 }
+
+#[cfg(test)]
+#[path = "context_window_tests.rs"]
+mod context_window_tests;
 
 #[cfg(test)]
 mod tests {

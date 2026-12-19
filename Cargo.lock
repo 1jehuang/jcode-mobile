@@ -3523,6 +3523,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-compaction-core"
+version = "0.1.0"
+source = "git+https://github.com/1jehuang/jcode?rev=462019b6e2e8c2ad16e9753dd68fc21823768931#462019b6e2e8c2ad16e9753dd68fc21823768931"
+dependencies = [
+ "jcode-message-types",
+ "serde_json",
+]
+
+[[package]]
 name = "jcode-core"
 version = "0.1.0"
 dependencies = [
@@ -3662,6 +3671,7 @@ dependencies = [
  "chrono",
  "core-foundation 0.10.1",
  "dirs 6.0.0",
+ "jcode-compaction-core",
  "jcode-harness-api",
  "jcode-sdk",
  "log",

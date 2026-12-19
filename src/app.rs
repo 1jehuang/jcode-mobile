@@ -85,6 +85,7 @@ mod scroll_tests;
 mod session_map;
 mod session_facts;
 mod composer_context;
+mod composer_usage;
 mod sidebar;
 mod startup_tabs;
 mod startup_cloud;
@@ -3545,7 +3546,7 @@ impl MobileApp {
     fn render_composer(
         &self,
         t: &Theme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.render_composer_for(
@@ -3566,7 +3567,7 @@ impl MobileApp {
         pending: &[jcode_mobile_core::SessionImage],
         preview_tab: Option<u64>,
         t: &Theme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let preview = preview_tab.is_some();
@@ -3625,7 +3626,18 @@ impl MobileApp {
         let plan_space = if self.keyboard_up && session.todo_state.as_ref().is_some_and(|s| !s.todos.is_empty()) {
             48.
         } else { 0. };
-        let max_lines = ((available - reserve - plan_space) / line_height).floor().clamp(1., 6.) as usize;
+        // While typing, spend only space left after a full six-line editor.
+        // An absent reading or a compact keyboard costs no extra gap or row.
+        let usage_height = composer_usage::height() + gap;
+        let spare = available - reserve - plan_space;
+        let draft_space = line_height * if self.keyboard_up { 6. } else { 1. };
+        let usage = if !compact && spare >= usage_height + draft_space {
+            self.render_composer_usage(session, preview_tab, t, window, cx)
+        } else {
+            None
+        };
+        let spare = spare - if usage.is_some() { usage_height } else { 0. };
+        let max_lines = (spare / line_height).floor().clamp(1., 6.) as usize;
         if composer.read(cx).visible_lines != Some(max_lines) {
             composer.update(cx, |input, cx| {
                 input.visible_lines = Some(max_lines);
@@ -3805,6 +3817,7 @@ impl MobileApp {
                     ),
             )
             .child(metadata)
+            .children(usage)
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one
