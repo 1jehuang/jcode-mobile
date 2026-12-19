@@ -82,16 +82,57 @@ enum Pointer {
 }
 
 type Contact = (Pointer, TouchPhase, Point<Pixels>);
+type Finger = (TouchId, Point<Pixels>);
 
 #[derive(Clone, Default)]
 pub(crate) struct PanInput {
     contact: Rc<Cell<Option<Contact>>>,
     panning: Rc<Cell<Option<Pointer>>>,
+    fingers: Rc<Cell<[Option<Finger>; 2]>>,
+    map_tail: Rc<Cell<Option<Finger>>>,
 }
 
 impl Global for PanInput {}
 
 impl PanInput {
+    /// GPUI deliberately ignores the remaining finger after a pinch. Only a
+    /// committed map pinch opts into continuing the drag, never a photo or a
+    /// cancelled zoom. The surviving finger is not at the old midpoint.
+    pub(crate) fn continue_map_pan(&self) {
+        if let Some((Pointer::Finger(_), TouchPhase::Ended, _)) = self.contact.get()
+            && let [Some(finger), None] | [None, Some(finger)] = self.fingers.get() {
+            self.map_tail.set(Some(finger));
+        }
+    }
+
+    fn track_fingers(&self, e: &TouchEvent) -> Option<ScrollWheelEvent> {
+        let mut fingers = self.fingers.get();
+        let slot = fingers.iter().position(|f| f.is_some_and(|(id, _)| id == e.id));
+        match e.phase {
+            TouchPhase::Started => {
+                self.map_tail.set(None);
+                if let Some(i) = slot.or_else(|| fingers.iter().position(Option::is_none)) {
+                    fingers[i] = Some((e.id, e.position));
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if let Some(i) = slot { fingers[i] = None; }
+                self.map_tail.set(None);
+            }
+            TouchPhase::Moved => fingers[slot?] = Some((e.id, e.position)),
+        }
+        self.fingers.set(fingers);
+        let (id, last) = self.map_tail.get()?;
+        if id != e.id { return None; }
+        self.map_tail.set(Some((id, e.position)));
+        Some(ScrollWheelEvent {
+            position: last,
+            delta: ScrollDelta::Pixels(e.position - last),
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        })
+    }
+
     /// Called only by the 2D canvas, after GPUI has recognized a scroll.
     pub(crate) fn free_pan(&self) -> Option<(TouchPhase, Point<Pixels>)> {
         let (pointer, phase, position) = self.contact.get()?;
@@ -107,6 +148,11 @@ impl PanInput {
         dispatch: impl FnOnce(PlatformInput) -> DispatchEventResult,
     ) -> DispatchEventResult {
         use TouchPhase::*;
+        if let PlatformInput::Touch(e) = &event && let Some(pan) = self.track_fingers(e) {
+            // Keep the real release for GPUI's PinchLifting state. Forward
+            // moves as wheel pixels only, with no new tap or long-press timer.
+            return dispatch(PlatformInput::ScrollWheel(pan));
+        }
         let sample = match &event {
             PlatformInput::Touch(e) => Some((Pointer::Finger(e.id), e.phase, e.position)),
             // The desktop preview emulates a finger inside Window::dispatch_event.
