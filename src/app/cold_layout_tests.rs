@@ -655,8 +655,8 @@ fn identical_prose_reuses_real_geometry_across_ids_and_tabs_but_not_changed_inpu
         );
         assert_eq!(
             heights.get(key(entry, 10, 362.)),
-            Some(original.heights[0]),
-            "an extra gutter digit leaves the same text width"
+            None,
+            "a wider number pill may rewrap the text"
         );
         assert_eq!(
             heights.get(key(entry, 1, 334.)),

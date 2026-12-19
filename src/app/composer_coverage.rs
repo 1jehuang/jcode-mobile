@@ -207,7 +207,8 @@ fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAp
             let scale = window.scale_factor();
             let (row, number, body) = (row.scale(scale), number.scale(scale), body.scale(scale));
             let zero = px(0.).scale(scale);
-            // Match a single painted bubble in this row, not a panel behind the transcript.
+            // The number has its own rounded background, never a rectangle
+            // that stretches into the message. The message may be a path.
             let painted = window.painted_quads().iter().any(|q| {
                 let r = q.corner_radii;
                 !q.background.is_transparent()
@@ -218,12 +219,12 @@ fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAp
                     && q.bounds.bottom() <= row.bottom()
                     && q.bounds.left() >= zero
                     && q.bounds.right() <= window.viewport_size().width.scale(scale)
-                    && number.is_contained_within(&q.bounds)
-                    && body.is_contained_within(&q.bounds)
+                    && q.bounds == number
+                    && !q.bounds.intersects(&body)
             });
             assert!(
                 painted,
-                "{name} and {content} must share a rounded background: {number:?}, {body:?}"
+                "{name} needs its own rounded background beside {content}: {number:?}, {body:?} in {row:?}"
             );
         });
         (number, body)
@@ -238,7 +239,7 @@ fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAp
     });
     draw(cx);
     let original = cx.debug_bounds("entry-1").unwrap();
-    let mut prompt_width = None;
+    assert!(cx.debug_bounds("prompt-badge-1").is_none());
     for (hidden, name, content) in [
         (0, "prompt-badge-1", "prompt-body-1"),
         (98, "prompt-badge-99", "prompt-body-99"),
@@ -250,17 +251,15 @@ fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAp
             cx.notify();
         });
         draw(cx);
-        let (_, body) = check_card(cx, "entry-1", name, content);
+        let (badge, body) = check_card(cx, "entry-1", name, content);
+        assert_eq!(badge.size.height, px(20.));
+        assert_eq!(badge.size.width, px(((hidden + 1).to_string().len() as f32 * 7. + 8.).max(20.)));
+        assert_eq!(body.left() - badge.right(), px(6. + 8.));
         assert!(
             body.size.width >= original.size.width * 0.85,
             "{name} crowds out the text"
         );
-        // Four digits may need more space, but ordinary numbers must not rewrap the prompt.
-        if hidden < 999 {
-            assert_eq!(cx.debug_bounds("entry-1").unwrap(), original);
-            let width = *prompt_width.get_or_insert(body.size.width);
-            assert!((body.size.width - width).abs() <= px(1.), "{name} changed text width");
-        }
+        assert!(body.right() <= px(314.));
     }
     view.update(cx, |app, cx| {
         app.session.apply_intent(LocalIntent::UserQueuedInterrupt("first".into()));
@@ -283,6 +282,43 @@ fn gutter_numbers_preserve_full_prompt_width_and_queue_positions(cx: &mut TestAp
     assert_eq!(reindexed.size, queued_body.size);
     assert!(cx.debug_bounds("queue-number-2").is_none());
     check_card(cx, "entry-2", "prompt-badge-1001", "prompt-body-1001");
+}
+
+#[gpui::test]
+fn queued_text_uses_the_delivered_bubble_without_a_status_row(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    for (width, scale, text) in [
+        (390., 1., "Yes"),
+        (320., 1.6, "Keep both lines here"),
+        (390., 1., "First line\nSecond line"),
+    ] {
+        let _settings = crate::system::settings_fixture(scale, false, false);
+        cx.simulate_resize(gpui::size(px(width), px(740.)));
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 740.));
+            app.session = SessionState::default();
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.hidden_user_prompts = Some(0);
+            app.session.apply_intent(LocalIntent::UserSentMessage(text.into()));
+            app.session.apply_intent(LocalIntent::UserQueuedInterrupt(text.into()));
+            cx.notify();
+        });
+        draw(cx);
+        let bounds = |cx: &mut gpui::VisualTestContext, name| cx.debug_bounds(name).unwrap();
+        let prompt = bounds(cx, "prompt-body-1");
+        let pending = bounds(cx, "queue-body-1");
+        assert_eq!(pending.size, prompt.size, "queue changed the shape of {text:?}");
+        // Q1 is two points wider than the circular single digit, as on Desktop.
+        assert_eq!(pending.left(), prompt.left() + px(2.));
+        assert_eq!(bounds(cx, "entry-2").size.height, bounds(cx, "entry-1").size.height);
+        assert_eq!(bounds(cx, "queue-number-1").size, gpui::size(px(22.), px(20.)));
+        assert_eq!(bounds(cx, "prompt-badge-1").size, gpui::size(px(20.), px(20.)));
+        if text == "Yes" {
+            assert_eq!(pending.size.height, px(21.));
+            assert_eq!(bounds(cx, "entry-2").size.height, px(29.));
+            assert!(pending.size.width < px(50.));
+        }
+    }
 }
 
 #[gpui::test]

@@ -8,6 +8,9 @@ use jcode_mobile_core::session::user_prompt_text;
 use std::{cell::Cell, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
+#[path = "prompt_background.rs"]
+mod paper;
+
 /// A turn keeps its color in history, the pin and its parked preview. Queue
 /// positions use the same palette but a Q prefix, never a guessed turn number.
 fn number_ink(number: usize, t: &Theme) -> gpui::Hsla {
@@ -23,14 +26,27 @@ const INSET: f32 = 5.;
 const PADDING: f32 = 4.;
 const MARGIN_EXTENSION: f32 = 8.;
 const COLUMN_PADDING: f32 = 14.;
-const BADGE_GAP: f32 = 5.;
+const BADGE_GAP: f32 = 6.;
 const PREVIEW_LIMIT: usize = 256;
 
-/// Up to three characters (including the queue prefix) fit inside the two
-/// margin extensions. Only a wider label needs to change the row measurement.
+/// Desktop's 20pt pill grows with each digit. Zero is the layout key for a
+/// prompt without a known ordinal, not an extra placeholder badge.
 pub(super) fn badge_width(number: usize, queued: bool) -> f32 {
+    if number == 0 { return 0.; }
     let digits = number.checked_ilog10().unwrap_or(0) + 1 + u32::from(queued);
-    if digits <= 3 { 2. * MARGIN_EXTENSION } else { digits as f32 * 5.5 }
+    (digits as f32 * 7. + 8.).max(20.)
+}
+
+fn gutter(n: usize, queued: bool) -> f32 {
+    badge_width(n, queued) + BADGE_GAP
+}
+
+fn prompt_ink(status: Option<&str>, t: &Theme) -> Hsla {
+    match status {
+        None | Some("Sent") => t.text_strong,
+        Some("Needs review") => t.warning,
+        Some(_) => gpui::rgb(if t.background.l < 0.5 { 0x91cfff } else { 0x125b84 }).into(),
+    }
 }
 
 /// The compact face and the inline row must shape the same text at the same
@@ -101,17 +117,23 @@ fn bubble(
     number: Option<usize>,
     status: Option<&'static str>,
     text: String,
-    mut photos: Option<Div>,
+    photos: Option<Div>,
     pin: Option<Pin>,
     t: &Theme,
 ) -> Div {
     let queued = status.is_some();
-    // The widest line may be far beyond the prefix we shape in a pin. Give
-    // both versions of a large paste the column rather than resizing at dock.
     let wide = !queued && truncation(&text).is_some();
+    // The Q marker already says queued. Only exceptional states and an
+    // empty dictation need a visible label. Never reserve a separate line.
+    let text = match status {
+        Some(stage) if text.is_empty() => stage.to_owned(),
+        Some("Needs review") => format!("Needs review: {text}"),
+        _ => text,
+    };
+    let text = gpui::StyledText::new(text);
+    let layout = text.layout().clone();
     let body = div()
         .min_w_0()
-        .flex_shrink_1()
         .when_some(number, |d, n| d.debug_selector(move || {
             if pin.is_some() { format!("pinned-body-{n}") }
             else if queued { format!("queue-body-{n}") }
@@ -120,69 +142,70 @@ fn bubble(
         .when_some(pin, |d, pin| {
             d.relative().min_w(pin.gallery_width).max_h(pin.text_height).overflow_hidden()
         })
-        .when_some(status, |d, stage| {
-            d.child(div().text_size(fs(11.)).line_height(fs(16.))
-                .text_color(t.text_secondary).child(stage))
-        })
-        .children(photos.take_if(|_| queued));
-    let body = if queued {
-        body.when(!text.is_empty(), |d| {
-            d.child(div().min_w_0().overflow_hidden().line_clamp(3).text_ellipsis().child(text))
-        })
-    } else {
-        body.child(text).when_some(pin.filter(|p| !p.joined && p.feather > px(0.)), |d, pin| {
+        .when(queued, |d| d.overflow_hidden().line_clamp(3).text_ellipsis())
+        .child(text)
+        .when_some(pin.filter(|p| !p.joined && p.feather > px(0.)), |d, pin| {
             d.child(div().absolute().bottom_0().left_0().right_0().h(pin.feather)
                 .bg(glass::wash(Theme::prompt_background(0), 0., 1.)))
-        })
-    };
-    let caption = div()
+        });
+    let face = div()
+        .relative()
         .min_w_0()
+        .flex_shrink_1()
+        .when(wide, |d| d.w_full())
+        .px(px(paper::SIDE))
+        .py(px(PADDING))
+        .text_size(fs(13.5))
+        .line_height(fs(21.))
+        .text_color(prompt_ink(status, t))
+        .when_some(pin, |d, pin| d.min_h(pin.height).debug_selector(move || {
+            number.map_or_else(|| "prompt-preview-unknown".into(), |n| format!("prompt-preview-{n}"))
+        }))
+        .child(paper::paper(layout, pin.map_or_else(|| Theme::prompt_background(0).into(), Pin::background)))
+        .child(body);
+    let caption = div()
         .flex()
         .items_start()
-        .when(number.is_some(), |d| d.gap(px(BADGE_GAP)))
-        .children(number.map(|n| {
+        .min_w_0()
+        .when_some(number, |d, n| {
             let value = if queued { format!("Q{n}") } else { n.to_string() };
-            let width = badge_width(n, queued);
-            let font = (width / (0.61 * value.len() as f32)).min(10.);
-            div()
+            let color = with_alpha(Theme::prompt_background(0), pin.map_or(1., |p| p.opacity));
+            let badge = div()
                 .debug_selector(move || {
                     if pin.is_some() { format!("pinned-badge-{n}") }
                     else if queued { format!("queue-number-{n}") }
                     else { format!("prompt-badge-{n}") }
                 })
                 .flex_none()
-                .w(px(width))
+                .mt(px(PADDING))
+                .w(px(badge_width(n, queued)))
+                .h(px(20.))
+                .rounded_full()
+                .bg(color)
                 .text_center()
                 .whitespace_nowrap()
-                .text_size(px(font))
+                .text_size(px(10.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .line_height(if queued { fs(16.) } else { fs(21.) })
+                .line_height(px(20.))
                 .text_color(number_ink(n, t))
-                .child(value)
-        }))
-        .child(body);
-    // The gap and two paddings total the same 16pt as an unnumbered card.
-    // The extra fill in the margins pays for the number column.
-    let face = div()
-        .min_w_0()
-        .when(wide, |d| d.w_full())
-        .when(number.is_some(), |d| d.pl(px(5.)).pr(px(6.)))
-        .when(number.is_none(), |d| d.px(px(8.)))
-        .py(px(PADDING))
-        .rounded(px(8.))
-        .bg(pin.map_or_else(|| Theme::prompt_background(0).into(), Pin::background))
-        .text_size(fs(13.5))
-        .line_height(fs(21.))
-        .text_color(t.text_strong)
-        .when_some(pin, |d, pin| d.min_h(pin.height).debug_selector(move || {
-            number.map_or_else(|| "prompt-preview-unknown".into(), |n| format!("prompt-preview-{n}"))
-        }))
-        // The number scrolls with the caption, not the first thumbnail.
-        .children(photos.map(|gallery| gallery.when_some(number, |d, n| {
-            d.ml(px(badge_width(n, false) + BADGE_GAP))
-        })))
-        .child(caption);
-    div().flex().items_start().when(number.is_some(), |d| d.mx(px(-MARGIN_EXTENSION))).child(face)
+                .child(value);
+            let badge = if let Some(stage) = status {
+                badge.id(("queue-stage", n)).role(gpui::Role::Label)
+                    .aria_label(format!("{stage}, position {n}")).into_any_element()
+            } else {
+                badge.into_any_element()
+            };
+            d.gap(px(BADGE_GAP)).child(badge)
+        })
+        .child(face);
+    // Keep photo controls above their caption. Only the caption and its
+    // badge dock. The gallery and the text share the same available width.
+    div().flex().flex_col().min_w_0()
+        .when(number.is_some(), |d| d.mx(px(-MARGIN_EXTENSION)))
+        .children(photos.map(|gallery| gallery
+            .ml(px(paper::SIDE + number.map_or(0., |n| gutter(n, queued))))
+            .mr(px(paper::SIDE))))
+        .child(caption)
 }
 
 /// The pager needs a one-line label, but a docked row keeps its line breaks.
@@ -265,8 +288,8 @@ pub(super) fn transcript(
                 (prior.seq, app.prior_prompt_number(tab), &prior.text)
             };
             let photos = if prompt.is_some() { session.images_for(id) } else { &[] };
-            let column = viewport.size.width - px(2. * (COLUMN_PADDING + MARGIN_EXTENSION));
-            let excess_width = number.map_or(0., |n| badge_width(n, false) - 2. * MARGIN_EXTENSION);
+            let column = viewport.size.width - px(2. * (COLUMN_PADDING + paper::SIDE));
+            let excess_width = number.map_or(0., |n| gutter(n, false) - 2. * MARGIN_EXTENSION);
             let gallery = super::attachments::prompt_photo_size(photos.len(), column - px(excess_width));
             let source = prompt.map(|p| {
                 let mut row = rows[p.child];
@@ -428,6 +451,18 @@ pub(super) fn transcript(
     .absolute()
     .inset_0();
     (column, Some(overlay.into_any_element()))
+}
+
+#[test]
+fn queued_prompt_ink_is_distinct_until_delivery_in_every_appearance() {
+    for t in [Theme::pure_black(), Theme::paper(), Theme::light_neutral()] {
+        let queued = prompt_ink(Some("Queued"), &t);
+        assert_ne!(queued, prompt_ink(None, &t));
+        assert_eq!(queued, prompt_ink(Some("Sending"), &t));
+        assert_eq!(queued, prompt_ink(Some("Transcribing…"), &t));
+        assert_eq!(prompt_ink(Some("Sent"), &t), t.text_strong);
+        assert_eq!(prompt_ink(Some("Needs review"), &t), t.warning);
+    }
 }
 
 #[test]

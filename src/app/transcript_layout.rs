@@ -432,8 +432,8 @@ pub(super) fn key_visible(
     reasoning.hash(&mut hash);
     std::mem::discriminant(&entry.role).hash(&mut hash);
     if entry.role == Role::User {
-        // Unknown and ordinary numbers share a wrap width. An unusually long
-        // label can narrow the body, and delivery removes the status line.
+        // The separate badge grows at digit boundaries. Queued text has a
+        // three-line cap which disappears on delivery.
         entry.is_queued.hash(&mut hash);
         super::pinned_prompt::badge_width(prompt, entry.is_queued)
             .to_bits()
@@ -716,20 +716,22 @@ mod tests {
     }
 
     #[test]
-    fn numbers_do_not_reflow_prompts_but_delivery_changes_height() {
+    fn prompt_height_keys_follow_the_number_pill_width_and_queue_clamp() {
         let mut row = entry();
         let expanded = Default::default();
         let geometry = |e: &TranscriptEntry, n| key(1, e, n, &expanded, 292.).geometry();
         assert_eq!(geometry(&row, 0), geometry(&row, 100));
         row.role = Role::User;
-        assert_eq!(geometry(&row, 0), geometry(&row, 1));
-        assert_eq!(geometry(&row, 99), geometry(&row, 100));
+        assert_ne!(geometry(&row, 0), geometry(&row, 1));
+        assert_eq!(geometry(&row, 1), geometry(&row, 9));
+        assert_ne!(geometry(&row, 9), geometry(&row, 10));
+        assert_ne!(geometry(&row, 99), geometry(&row, 100));
         assert_ne!(geometry(&row, 999), geometry(&row, 1000));
         assert_eq!(geometry(&row, 1000), geometry(&row, 9999));
         let delivered = geometry(&row, 100);
         row.is_queued = true;
         assert_ne!(geometry(&row, 1), delivered);
-        assert_eq!(geometry(&row, 1), geometry(&row, 10));
+        assert_ne!(geometry(&row, 1), geometry(&row, 10));
         assert_ne!(geometry(&row, 99), geometry(&row, 100)); // Q99 to Q100
     }
 
@@ -874,6 +876,11 @@ mod tests {
         entry.role = Role::System;
         entry.text = "DM from fox: Details\n\nMany more details".into();
         let mut expanded = std::collections::HashSet::new();
+        let swarm = key(0, &entry, 0, &expanded, 292.);
+        expanded.insert(crate::transcript_notice::expansion_key(entry.id));
+        assert_eq!(swarm, key(0, &entry, 0, &expanded, 292.));
+        expanded.clear();
+        entry.text = "File activity: src/lib.rs\n\nMany more details".into();
         let collapsed = key(0, &entry, 0, &expanded, 292.);
         heights.record(collapsed, px(24.));
         expanded.insert(crate::transcript_notice::expansion_key(entry.id));

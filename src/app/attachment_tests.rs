@@ -732,7 +732,7 @@ mod inline {
         let handle = view.read_with(cx, |app, _| app.transcript_scroll.clone());
         let first = cx.debug_bounds("entry-1").unwrap();
         let inline = cx.debug_bounds("prompt-body-1").unwrap();
-        assert_eq!(inline.top(), cx.debug_bounds(open).unwrap().bottom());
+        assert_eq!(inline.top(), cx.debug_bounds(open).unwrap().bottom() + px(4.));
         let contact = inline.top() - badge.top();
         let scroll = |cx: &mut VisualTestContext, offset: Pixels| {
             view.update(cx, |_, cx| {

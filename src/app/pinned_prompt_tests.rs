@@ -197,7 +197,9 @@ fn pinned_prompt_unfolds_to_the_inline_bubble_in_both_directions(cx: &mut TestAp
     assert_eq!(compact.size.height, px(2. * 21. + 8.));
     let badge = cx.debug_bounds("pinned-badge-1").unwrap();
     let text = cx.debug_bounds("pinned-body-1").unwrap();
-    assert!(badge.is_contained_within(&compact) && badge.right() < text.left());
+    assert_eq!(badge.right() + px(6.), compact.left());
+    assert_eq!(text.left(), compact.left() + px(8.));
+    assert_eq!(badge.top(), text.top());
     tap(cx, "pinned-prompt-1-1");
     draw_measured(&view, cx);
     let handle = view.read_with(cx, |app, _| app.transcript_scroll.clone());
@@ -258,7 +260,9 @@ fn pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line(cx: &mut TestAp
     let badge = cx.debug_bounds("pinned-badge-1000").unwrap();
     let text = cx.debug_bounds("pinned-body-1000").unwrap();
     let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
-    assert_eq!(compact.left(), viewport.left() + px(6.));
+    assert_eq!(badge.left(), viewport.left() + px(6.));
+    assert_eq!(badge.size.width, px(36.));
+    assert_eq!(compact.left(), badge.right() + px(6.));
     assert_eq!(compact.right(), viewport.right() - px(6.));
     tap(cx, "pinned-prompt-1-1000");
     draw_measured(&view, cx);
@@ -454,9 +458,11 @@ fn pinned_prompt_fits_narrow_phone_with_todos(cx: &mut TestAppContext) {
     draw_measured(&view, cx);
     let pin = cx.debug_bounds("pinned-prompt-1-1").unwrap();
     let preview = cx.debug_bounds("prompt-preview-1").unwrap();
-    assert_eq!(preview.left(), pin.left() + px(6.));
+    let badge = cx.debug_bounds("pinned-badge-1").unwrap();
+    assert_eq!(badge.left(), pin.left() + px(6.));
+    assert_eq!(preview.left(), badge.right() + px(6.));
     assert_eq!(preview.right(), pin.right() - px(6.));
-    assert!(cx.debug_bounds("pinned-badge-1").unwrap().is_contained_within(&preview));
+    assert!(badge.is_contained_within(&pin));
     let todos = cx.debug_bounds("pinned-todos").unwrap();
     let composer = cx.debug_bounds("chat-composer").unwrap();
     let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
