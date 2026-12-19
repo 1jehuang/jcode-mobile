@@ -327,6 +327,12 @@ impl SessionImage {
     }
 }
 
+fn push_image_once(photos: &mut Vec<SessionImage>, image: SessionImage) {
+    if !photos.iter().any(|p| p.id == image.id) {
+        photos.push(image);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranscriptEntry {
     pub id: u64,
@@ -523,6 +529,7 @@ impl SyncedSnapshot {
         state.synced_todo_replay = Some(self.todo_replay);
         state.transcript = self.entries;
         state.images = self.images;
+        state.tool_images.clear();
         self.pages
     }
 }
@@ -700,8 +707,11 @@ pub struct SessionState {
     /// Human prompts before this projection, not an image offset. A filtered
     /// preview or clipped window with no verified prefix has no absolute base.
     pub hidden_user_prompts: Option<usize>,
-    /// Photos attached to user prompts, keyed by transcript entry id.
+    /// Inline media keyed by the current transcript entry id.
     pub images: HashMap<u64, Vec<SessionImage>>,
+    /// A history refresh assigns fresh entry ids and can regroup tool cards.
+    /// Keep the exact call anchors for visible tools. Image bytes are Arc-shared.
+    tool_images: HashMap<String, Vec<SessionImage>>,
     /// Explicit Cloud destination before the first attach has supplied an ID.
     pub requested_workspace: crate::Workspace,
     /// An explicit Home launch must bypass both the saved directory and recent
@@ -774,6 +784,7 @@ impl Default for SessionState {
             transcript: vec![],
             hidden_user_prompts: Some(0),
             images: HashMap::new(),
+            tool_images: HashMap::new(),
             requested_workspace: crate::Workspace::Discover,
             requested_home: false,
             connection_epoch: 0,
@@ -958,12 +969,11 @@ impl SessionState {
             LocalIntent::ClearedConversation => {
                 self.context_window = ContextWindow::default();
                 self.turn_finished_at_ms = None;
-                self.transcript.clear();
+                self.clear_transcript();
                 self.hidden_user_prompts = Some(0);
                 self.pending_interrupts.clear();
                 self.interrupt_receipts.clear();
                 self.synced_todo_replay = None;
-                self.images.clear();
                 self.local_turn = LocalTurn::default();
                 self.is_processing = false;
                 self.is_reasoning = false;
@@ -1100,7 +1110,15 @@ impl SessionState {
         self.finish_streaming();
     }
 
-    fn forget_session_route(&mut self) {
+    fn clear_transcript(&mut self) {
+        self.transcript.clear();
+        self.history_len = 0;
+        self.images.clear();
+        self.tool_images.clear();
+    }
+
+    fn forget_session(&mut self) {
+        self.clear_transcript();
         self.context_window = ContextWindow::default();
         self.provider_name = None;
         self.model_name = None;
@@ -1176,7 +1194,7 @@ impl SessionState {
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     if self.session_id.is_some() {
-                        self.forget_session_route();
+                        self.forget_session();
                         self.apply_intent(LocalIntent::CancelledQueuedInterrupts);
                     }
                     self.hidden_user_prompts = Some(0);
@@ -1215,7 +1233,11 @@ impl SessionState {
                 }
             }
             History { session_id, messages, images } => self.apply_history(session_id, messages, images),
-            SidePaneImages { images, .. } => self.apply_rendered_images(images),
+            SidePaneImages { session_id, images }
+                if self.session_id.as_ref().is_none_or(|id| id == &session_id) => {
+                self.session_id.get_or_insert(session_id);
+                self.apply_rendered_images(images);
+            }
             TextDelta { text, .. } => {
                 self.is_processing = true;
                 self.with_streaming_assistant(AssistantPhase::Text, |e| e.text.push_str(&text))
@@ -1424,6 +1446,7 @@ impl SessionState {
         use jcode_sdk::api::RenderedImageAnchor;
         for image in images {
             let Some(decoded) = SessionImage::from_wire(&image.media_type, &image.data) else { continue };
+            if decoded.bytes.is_empty() { continue; }
             let target = match &image.anchor {
                 Some(RenderedImageAnchor::UserPrompt { ordinal }) => self.transcript.iter()
                     .filter(|e| e.role == Role::User).nth(*ordinal).map(|e| e.id),
@@ -1431,6 +1454,9 @@ impl SessionState {
                     .find(|e| e.tool_calls.iter().any(|t| &t.id == id)).map(|e| e.id),
                 None => None,
             };
+            if target.is_some() && let Some(RenderedImageAnchor::ToolCall { id }) = image.anchor {
+                push_image_once(self.tool_images.entry(id).or_default(), decoded.clone());
+            }
             let target = target.or_else(|| self.transcript.iter().rev()
                 .find(|e| e.role == Role::Assistant && self.images_for(e.id).iter().any(|p| p.id == decoded.id))
                 .map(|e| e.id));
@@ -1440,10 +1466,7 @@ impl SessionState {
                 self.transcript.push(entry);
                 id
             });
-            let photos = self.images.entry(id).or_default();
-            if !photos.iter().any(|p| p.id == decoded.id) {
-                photos.push(decoded);
-            }
+            push_image_once(self.images.entry(id).or_default(), decoded);
         }
     }
 
@@ -1460,7 +1483,7 @@ impl SessionState {
         };
         let same_session = self.session_id.as_ref().is_none_or(|id| id == &session_id);
         if !same_session {
-            self.forget_session_route();
+            self.forget_session();
             self.local_turn = LocalTurn::default();
             self.turn_finished_at_ms = None;
             self.apply_intent(LocalIntent::CancelledQueuedInterrupts);
@@ -1491,6 +1514,7 @@ impl SessionState {
             .count();
         let tail: Vec<_> = self.transcript.split_off(self.transcript.len() - tail_len);
         let mut local_images = std::mem::take(&mut self.images);
+        let mut local_tool_images = std::mem::take(&mut self.tool_images);
         let image_entries: HashSet<u64> = local_images.keys().copied().collect();
         // The server anchors a prompt's photos to its 0-based prompt ordinal.
         let mut anchored: HashMap<usize, Vec<SessionImage>> = HashMap::new();
@@ -1508,8 +1532,12 @@ impl SessionState {
         let tail: Vec<_> = tail
             .into_iter()
             .filter_map(|mut e| {
-                e.tool_calls.retain(|t| !history_tools.contains(t.id.as_str()));
-                (e.role == Role::User || !e.tool_calls.is_empty() || !e.text.is_empty() || !e.reasoning.is_empty() || e.is_streaming || image_entries.contains(&e.id))
+                if !e.tool_calls.is_empty() {
+                    e.tool_calls.retain(|t| !history_tools.contains(t.id.as_str()));
+                    // Photos follow their calls below, never an empty streaming stub.
+                    return (!e.tool_calls.is_empty()).then_some(e);
+                }
+                (e.role == Role::User || !e.text.is_empty() || !e.reasoning.is_empty() || e.is_streaming || image_entries.contains(&e.id))
                     .then_some(e)
             })
             .filter(|e| match e.role {
@@ -1594,24 +1622,23 @@ impl SessionState {
                 continue;
             }
             let Some(decoded) = SessionImage::from_wire(&image.media_type, &image.data) else { continue };
-            let target = match &image.anchor {
-                Some(jcode_sdk::api::RenderedImageAnchor::ToolCall { id }) => transcript.iter()
-                    .find(|e| e.tool_calls.iter().any(|t| &t.id == id)).map(|e| e.id),
-                _ => None,
-            };
-            let id = target.unwrap_or_else(|| {
-                let entry = self.entry(Role::Assistant, "");
-                let id = entry.id;
-                let boundary = image.history_message_index
-                    .and_then(|i| boundaries.get(i).copied())
-                    .map(|i| i.min(transcript.len()))
-                    .unwrap_or(transcript.len());
-                transcript.insert(boundary, entry);
-                for position in &mut boundaries {
-                    if *position >= boundary { *position += 1; }
-                }
-                id
-            });
+            if decoded.bytes.is_empty() { continue; }
+            if let Some(jcode_sdk::api::RenderedImageAnchor::ToolCall { id }) = image.anchor
+                && transcript.iter().chain(&tail).any(|e| e.tool_calls.iter().any(|t| t.id == id))
+            {
+                push_image_once(self.tool_images.entry(id).or_default(), decoded);
+                continue;
+            }
+            let entry = self.entry(Role::Assistant, "");
+            let id = entry.id;
+            let boundary = image.history_message_index
+                .and_then(|i| boundaries.get(i).copied())
+                .map(|i| i.min(transcript.len()))
+                .unwrap_or(transcript.len());
+            transcript.insert(boundary, entry);
+            for position in &mut boundaries {
+                if *position >= boundary { *position += 1; }
+            }
             self.images.entry(id).or_default().push(decoded);
         }
         for (text, photos) in confirmed {
@@ -1625,12 +1652,28 @@ impl SessionState {
         }
         self.history_len = transcript.len();
         for e in tail.iter().chain(&queued) {
-            if let Some(photos) = local_images.remove(&e.id) {
+            if e.tool_calls.is_empty() && let Some(photos) = local_images.remove(&e.id) {
                 self.images.insert(e.id, photos);
             }
         }
         transcript.extend(tail);
         transcript.extend(queued);
+        // Prefer a snapshot's bytes for each call. If it omits them, keep the
+        // prior images only while the same call is still in this session.
+        if !local_tool_images.is_empty() || !self.tool_images.is_empty() {
+            for entry in &transcript {
+                for call in &entry.tool_calls {
+                    if let Some(photos) = local_tool_images.remove(&call.id) {
+                        self.tool_images.entry(call.id.clone()).or_insert(photos);
+                    }
+                    if let Some(photos) = self.tool_images.get(&call.id) {
+                        for photo in photos {
+                            push_image_once(self.images.entry(entry.id).or_default(), photo.clone());
+                        }
+                    }
+                }
+            }
+        }
         self.transcript = transcript;
     }
 
@@ -2828,6 +2871,105 @@ mod tests {
         }
         assert_eq!(s.images_for(id), [photo(7)]);
         assert_eq!(s.transcript.len(), 1);
+    }
+
+    fn read_image(id: &str, tag: u8) -> jcode_sdk::api::RenderedImage {
+        let (media_type, data) = photo(tag).wire();
+        serde_json::from_value(serde_json::json!({
+            "media_type": media_type, "data": data, "label": "example.jpg",
+            "source": {"kind": "tool_result", "tool_name": "read"},
+            "anchor": {"kind": "tool_call", "id": id},
+        })).unwrap()
+    }
+
+    fn live_read(s: &mut SessionState, id: &str, tag: u8) {
+        ev(s, E::ToolStart { session_id: sid(), call_id: id.into(), name: "read".into() });
+        ev(s, E::SidePaneImages { session_id: sid(), images: vec![read_image(id, tag)] });
+    }
+
+    fn read_row(id: &str) -> HistoryMessage {
+        HistoryMessage {
+            tool: Some(jcode_sdk::HistoryTool {
+                id: id.into(), name: "read".into(), input: serde_json::json!({"file_path":"example.jpg"}),
+            }),
+            ..hm("tool", "Image sent to model")
+        }
+    }
+
+    #[test]
+    fn live_read_image_follows_history_card_after_turn_and_replay() {
+        let mut s = SessionState::default();
+        attach_running(&mut s);
+        live_read(&mut s, "r", 7);
+        let history = |images| E::History { session_id: sid(), messages: vec![read_row("r")], images };
+        ev(&mut s, history(vec![]));
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+        assert_eq!(s.transcript.len(), 1);
+        assert_eq!(s.images_for(s.transcript[0].id), [photo(7)]);
+        for images in [vec![], vec![read_image("r", 7), read_image("r", 7)], vec![]] {
+            ev(&mut s, history(images));
+            assert_eq!(s.images_for(s.transcript[0].id), [photo(7)]);
+            ev(&mut s, E::SidePaneImages { session_id: sid(), images: vec![read_image("r", 7)] });
+            assert_eq!(s.images_for(s.transcript[0].id), [photo(7)]);
+            assert_eq!(s.images.len(), 1);
+        }
+    }
+
+    #[test]
+    fn live_read_images_follow_individual_calls_when_history_splits_a_group() {
+        let mut s = SessionState::default();
+        attach_running(&mut s);
+        live_read(&mut s, "a", 1);
+        live_read(&mut s, "b", 2);
+        assert_eq!(s.images_for(s.transcript[0].id), [photo(1), photo(2)]);
+        ev(&mut s, E::History { session_id: sid(), messages: vec![read_row("a")], images: vec![] });
+        assert_eq!(s.transcript.len(), 2);
+        assert_eq!(s.images_for(s.transcript[0].id), [photo(1)]);
+        assert_eq!(s.images_for(s.transcript[1].id), [photo(2)]);
+        ev(&mut s, E::History { session_id: sid(),
+            messages: vec![read_row("a"), hm("assistant", "next"), read_row("b")],
+            images: vec![read_image("b", 2)] });
+        assert_eq!(s.transcript.len(), 3);
+        assert_eq!(s.images_for(s.transcript[0].id), [photo(1)]);
+        assert_eq!(s.images_for(s.transcript[2].id), [photo(2)]);
+    }
+
+    #[test]
+    fn live_read_images_yield_to_valid_history_bytes_and_expire_with_the_call() {
+        let mut s = SessionState::default();
+        attach_running(&mut s);
+        live_read(&mut s, "r", 1);
+        ev(&mut s, E::SidePaneImages { session_id: sid(), images: vec![read_image("r", 2)] });
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+        let mut empty = read_image("r", 3);
+        empty.data.clear();
+        s.apply_history(sid(), vec![read_row("r")], vec![empty]);
+        assert_eq!(s.images_for(s.transcript[0].id), [photo(1), photo(2)]);
+        s.apply_history(sid(), vec![read_row("r")], vec![read_image("r", 3)]);
+        assert_eq!(s.images_for(s.transcript[0].id), [photo(3)]);
+        s.apply_history(sid(), vec![read_row("other")], vec![]);
+        assert!(s.images.is_empty());
+        s.apply_history(sid(), vec![read_row("r")], vec![]);
+        assert!(s.images.is_empty());
+    }
+
+    #[test]
+    fn live_read_images_never_follow_reused_call_ids_to_another_session() {
+        for attach_first in [false, true] {
+            let mut s = SessionState::default();
+            attach_running(&mut s);
+            live_read(&mut s, "r", 7);
+            if attach_first {
+                let session = serde_json::from_value(serde_json::json!({
+                    "session_id": "other", "status": "processing"
+                })).unwrap();
+                ev(&mut s, E::Attached { session });
+            }
+            ev(&mut s, E::History { session_id: "other".into(), messages: vec![read_row("r")], images: vec![] });
+            ev(&mut s, E::SidePaneImages { session_id: sid(), images: vec![read_image("r", 7)] });
+            assert!(s.images.is_empty());
+            assert_eq!(s.transcript.len(), 1);
+        }
     }
 
     #[test]
