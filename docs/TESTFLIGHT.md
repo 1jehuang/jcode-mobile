@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797671550, lower ink animation CPU, December 19, 2026 (UTC)
+
+- **Internal only.** Upload `COMPLETE`. At 09:19:57 UTC Apple confirmed `a3e80633-be20-43ad-8a4b-d272b71dd4e9` was `VALID`, unexpired and `IN_BETA_TESTING`, with one internal group and zero external groups. No external review or App Store submission. The managed receipt and Discord message `1583775950909472889` matched the staged summary and internal-only label, with no join link.
+- The sign-in logo and busy indicators repaint their own views, pause when inactive and respect Reduce Motion. Elapsed time still updates once a second at the visible end of a busy chat. Idle logo rotation reuses alpha masks at 20 Hz. Direct dragging and flinging do not use the idle frame cache.
+- Signed Mobile `343cfe4d0705a5195e762943e5f826b3271a692b` preserves tab focus from `2b4aab3` and adds `c3a9ebc` with Jcode `4ca644b5d42a63a1d6bd422cef65d35d8c6da71b`. Main changes: `3926073`, `dc2ba8f`, `6a67ae2` and `b360ead`. The earlier CPU-only candidate was not uploaded. Managed build `20261219-091454897-15`. IPA SHA-256 `be766535a53e2345eae8484fd9ced3a35c7a864dfd29875f59a218ab2f4a35dc`. Verified four executable signatures, 37 resource seals, three profiles, `20261219-0911+343cfe4d` and matching arm64 symbols.
+- Locked workspace suites: 1,016 passed on the signed source and 1,034 on `b360ead`, each with 0 failures and 20 ignored. Renderer checks covered 48 pixel-identical raster frames, drag orientation, suspension, reactivation and reduced motion.
+- **Linux measurements, not iPhone results.** Eight matched headless UI tests used 60.417 → 3.455 CPU-seconds. In a separate warmed Xvfb busy-chat preview, main-thread CPU fell from 4.36% to 1.91% of one core and whole-process CPU from 106.18% to 93.09%. The unfocused sign-in preview used 0.4% of one core. No physical-device battery or CPU measurement.
+
 ## Build 1797671239, compact tab focus, December 19, 2026 (UTC)
 
 - **Internal only.** Upload `COMPLETE`. At 09:16:18 UTC Apple reported build `bb16ffc5-d5b4-414e-b7bb-4f3626fd1167` as `VALID`, unexpired and `IN_BETA_TESTING` with one internal group and zero external groups. No external review or App Store submission.
