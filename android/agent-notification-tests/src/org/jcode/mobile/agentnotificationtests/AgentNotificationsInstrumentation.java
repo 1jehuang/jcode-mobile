@@ -83,6 +83,7 @@ public final class AgentNotificationsInstrumentation extends Instrumentation {
         check(publicVersion != null && publicVersion.contentIntent == null && (publicVersion.actions == null || publicVersion.actions.length == 0), "Public fallback carries private interaction");
         check("jcode agents".contentEquals(publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE)), "Public fallback title not generic");
         check("Open Jcode to view agent activity".contentEquals(publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT)), "Public fallback text not generic");
+        check(publicVersion.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) == null, "Private expanded row in public fallback");
         check(n.contentIntent != null && TEST.equals(n.contentIntent.getCreatorPackage()), "Content intent escaped isolated test UID");
         pendingIntents.add(n.contentIntent);
         if (Build.VERSION.SDK_INT >= 31) check(n.contentIntent.isImmutable(), "Mutable content PendingIntent");
@@ -107,7 +108,9 @@ public final class AgentNotificationsInstrumentation extends Instrumentation {
         check(manager.areNotificationsEnabled(), "Granted phase requires externally granted isolated TEST permission");
         NotificationChannel original = manager.getNotificationChannel("jcode-agents");
         check(original == null, "Refusing pre-existing test channel");
-        JSONObject aa = item("Aa", "running").put("plan", "PRIVATE Fixture plan"), bb = item("BB", "waiting");
+        JSONObject position = new JSONObject().put("output", 1).put("workspace", 2).put("column", 3).put("row", 2);
+        JSONObject aa = item("Aa", "running").put("plan", "PRIVATE Fixture plan").put("position", position);
+        JSONObject bb = item("BB", "waiting").put("origin", " cLoUd ").put("position", position);
         check(apply(state(1, 1, aa, bb)), "Initial production call failed");
         await(() -> ownedRecords().size() == 3, "Initial summary/two children not delivered");
         Map<String, Notification> first = ownedRecords();
@@ -115,9 +118,14 @@ public final class AgentNotificationsInstrumentation extends Instrumentation {
         checkPrivate(first.get("agents"), true); checkPrivate(firstAa, false); checkPrivate(firstBb, false);
         check("Aa".hashCode() == "BB".hashCode() && !firstAa.contentIntent.equals(firstBb.contentIntent), "Java hash-collision sessions share OS PendingIntent");
         check(firstAa.contentIntent.equals(expectedSession("Aa")) && firstBb.contentIntent.equals(expectedSession("BB")), "OS intent identity is not exact encoded session route");
-        check("PRIVATE Fixture plan".contentEquals(firstAa.extras.getCharSequence(Notification.EXTRA_TITLE)), "Plan name not shown");
-        check(firstAa.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("2/5 todos (1 active)"), "Per-session todo state missing");
-        check(firstAa.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER), "OS state timer missing");
+        check("PRIVATE Fixture Aa".contentEquals(firstAa.extras.getCharSequence(Notification.EXTRA_TITLE)), "Plan replaced session title");
+        check(firstAa.extras.getCharSequence(Notification.EXTRA_TEXT).toString().startsWith("Running · 2/5 todos (1 active) · W2 D1 · □□■□ C3 R2"),
+                "Compact state, progress or position missing");
+        check(("Running · 2/5 todos (1 active)\nW2 D1 · □□■□ C3 R2 · PRIVATE Fixture origin\nPlan: PRIVATE Fixture plan\nPRIVATE Fixture detail")
+                .contentEquals(firstAa.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)), "Expanded session hierarchy missing");
+        check("Needs input · 2/5 todos (1 active)\ncLoUd\nPRIVATE Fixture detail".contentEquals(firstBb.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)),
+                "Waiting state missing or Cloud position displayed");
+        check(firstAa.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && firstAa.when == aa.getLong("since") * 1000, "OS state timer missing");
         dispatchSession(firstAa, "Aa");
         dispatchSession(firstBb, "BB");
         manager.notify(SENTINEL, SENTINEL_ID, new Notification.Builder(activity, "jcode-agents")
@@ -125,11 +133,13 @@ public final class AgentNotificationsInstrumentation extends Instrumentation {
         await(this::hasSentinel, "Unrelated test sentinel not delivered");
         sentinelPosted = true;
         SystemClock.sleep(1500);
-        aa.put("plan", "PRIVATE Fixture updated");
+        aa.put("title", " ").put("plan", "PRIVATE Fixture updated").put("position", new JSONObject(position.toString()).put("row", "2"));
         check(apply(state(1, 1, bb, aa)), "Reorder/update failed");
         await(() -> { Notification n = ownedRecords().get(tag("Aa")); return n != null && "PRIVATE Fixture updated".contentEquals(n.extras.getCharSequence(Notification.EXTRA_TITLE)); }, "Updated content not delivered");
         Notification updated = ownedRecords().get(tag("Aa"));
         check(updated.contentIntent.equals(firstAa.contentIntent) && "01".equals(updated.getSortKey()), "Stable session identity/rank lost");
+        check("Running · 2/5 todos (1 active)\nPRIVATE Fixture origin\nPRIVATE Fixture detail".contentEquals(updated.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)),
+                "Malformed coordinate shown, stale location retained or fallback plan duplicated");
         check(!apply("not-json"), "Malformed payload falsely acknowledged");
         char[] huge = new char[128 * 1024 + 1]; java.util.Arrays.fill(huge, 'x');
         check(!apply(new String(huge)), "Unbounded payload falsely acknowledged");

@@ -510,6 +510,7 @@ public final class AndroidServices {
     // Account-wide local agent notifications. Keep syncLive below for legacy callers.
     private static final String AGENT_CHILD_PREFIX = "agents.session.", AGENT_GROUP = "jcode.agents";
     private static final int MAX_AGENTS = 6, MAX_AGENT_JSON = 128 * 1024;
+    private static final String[] AGENT_COLUMN_RULERS = {"■□□□", "□■□□", "□□■□", "□□□■"};
     private final Set<String> agentNotificationTags = new HashSet<>();
     private static long agentCount(JSONObject object, String key) throws JSONException {
         long value = object.getLong(key);
@@ -517,8 +518,36 @@ public final class AndroidServices {
         return value;
     }
     private static String agentText(JSONObject object, String key, int limit) {
-        String value = object.optString(key, "").trim();
+        Object raw = object.opt(key);
+        if (!(raw instanceof String)) return "";
+        String value = ((String)raw).trim();
         return value.substring(0, Math.min(value.length(), limit));
+    }
+    private static int agentOrdinal(JSONObject position, String key) {
+        // optInt would coerce strings and truncate fractions or oversized longs.
+        Object raw = position.opt(key);
+        if (!(raw instanceof Integer || raw instanceof Long)) return 0;
+        long value = ((Number)raw).longValue();
+        return value > 0 && value <= 65535 ? (int)value : 0;
+    }
+    private static String agentLocation(JSONObject item) {
+        String origin = agentText(item, "origin", 128);
+        JSONObject position = item.optJSONObject("position");
+        if (position == null || "Cloud".equalsIgnoreCase(origin)) return origin;
+        int display = agentOrdinal(position, "output"), workspace = agentOrdinal(position, "workspace");
+        int column = agentOrdinal(position, "column"), row = agentOrdinal(position, "row");
+        if (display == 0 || workspace == 0 || column == 0 || row == 0) return origin;
+        String ruler = column <= AGENT_COLUMN_RULERS.length ? AGENT_COLUMN_RULERS[column - 1] + " " : "";
+        return "W" + workspace + " D" + display + " · " + ruler + "C" + column + " R" + row
+                + (origin.isEmpty() ? "" : " · " + origin);
+    }
+    private static String agentStatus(JSONObject item, String status) {
+        String label = "waiting".equals(status) ? "Needs input" : "error".equals(status) ? "Failed" : "Running";
+        long total = Math.max(0, Math.min(0xffffffffL, item.optLong("total", 0)));
+        if (total == 0) return label;
+        long done = Math.max(0, Math.min(total, item.optLong("done", 0)));
+        long active = Math.max(0, Math.min(total - done, item.optLong("active", 0)));
+        return label + " · " + done + "/" + total + " todos" + (active > 0 ? " (" + active + " active)" : "");
     }
     private static String agentHeadline(long running, long waiting, long errored) {
         ArrayList<String> parts = new ArrayList<>();
@@ -591,24 +620,22 @@ public final class AndroidServices {
             for (Map.Entry<String, JSONObject> entry : selected.entrySet()) {
                 JSONObject item = entry.getValue();
                 String id = item.getString("id"), status = item.getString("state");
-                String title = agentText(item, "plan", 256);
-                if (title.isEmpty()) title = agentText(item, "title", 256);
-                if (title.isEmpty()) title = "jcode";
-                String detail = "waiting".equals(status) ? "Needs input" : "error".equals(status) ? "Failed" : "Running";
-                String activityDetail = agentText(item, "detail", 512), origin = agentText(item, "origin", 128);
-                if (!activityDetail.isEmpty()) detail += " · " + activityDetail;
-                if (!origin.isEmpty()) detail += " · " + origin;
-                long total = Math.max(0, Math.min(0xffffffffL, item.optLong("total", 0)));
-                long done = Math.max(0, Math.min(total, item.optLong("done", 0)));
-                long active = Math.max(0, Math.min(total - done, item.optLong("active", 0)));
-                if (total > 0) detail += " · " + done + "/" + total + " todos" + (active > 0 ? " (" + active + " active)" : "");
+                String title = agentText(item, "title", 256), plan = agentText(item, "plan", 256);
+                if (title.isEmpty()) title = plan.isEmpty() ? "jcode" : plan;
+                String location = agentLocation(item), detail = agentText(item, "detail", 512);
+                ArrayList<String> lines = new ArrayList<>();
+                lines.add(agentStatus(item, status));
+                if (!location.isEmpty()) lines.add(location);
+                if (!plan.isEmpty() && !plan.equals(title)) lines.add("Plan: " + plan);
+                if (!detail.isEmpty() && !detail.equals(title) && !detail.equals(plan)) lines.add(detail);
                 Intent open = new Intent(activity, activity.getClass()).setAction(Intent.ACTION_VIEW)
                         .setData(Uri.parse("jcode://session/" + Uri.encode(id)))
                         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 // Full URI identity distinguishes sessions, including Java hash collisions.
                 PendingIntent pending = PendingIntent.getActivity(activity, 4304, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                Notification.Builder builder = agentNotification(publicVersion, false).setContentTitle(title).setContentText(detail)
-                        .setStyle(new Notification.BigTextStyle().bigText(detail)).setContentIntent(pending)
+                Notification.Builder builder = agentNotification(publicVersion, false).setContentTitle(title)
+                        .setContentText(String.join(" · ", lines))
+                        .setStyle(new Notification.BigTextStyle().bigText(String.join("\n", lines))).setContentIntent(pending)
                         .setSortKey(String.format(Locale.ROOT, "%02d", rank++));
                 long since = item.optLong("since", 0), now = System.currentTimeMillis();
                 if (since > 0 && since <= now / 1000) builder.setWhen(since * 1000).setShowWhen(true).setUsesChronometer(true);

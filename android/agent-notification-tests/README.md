@@ -2,7 +2,9 @@
 
 ## Scope and limitations
 
-Production consumes the same serialized `AgentsState` as the iOS ActivityKit bridge. Android publishes a native group summary and at most six individually tappable session children. Titles prefer plan names, with state, detail, origin, bounded todo counts and optional elapsed timers. Each child uses the existing `jcode://session/<URI-encoded-id>` route, with no prompt or automatic submission. The shared resolver and signed-out behavior are unchanged.
+Production consumes the same serialized `AgentsState` as the iOS ActivityKit bridge. Android publishes a native group summary and at most six individually tappable session children. Each child's title is the session title, then the plan if the title is blank, then `jcode`. The body leads with state and bounded todo progress. Expanding it separates location, a distinct plan and activity detail onto their own lines. A valid `since` enables the system elapsed timer. Each child uses the existing `jcode://session/<URI-encoded-id>` route, with no prompt or automatic submission. The shared resolver and signed-out behavior are unchanged.
+
+Private session rows show `W2 D1 · □□■□ C3 R2` for `position: {"output":1,"workspace":2,"column":3,"row":2}`. Columns above four keep the exact numbers without a ruler. Missing or malformed positions, including fields that are not integers in `1...65535`, and the `Cloud` origin (case-insensitive, trimmed) omit the entire position without hiding the session or its origin. Coordinates never go in the public fallback, summary or session route.
 
 This is a local Android platform equivalent for agent discoverability and individual session entry, not identical ActivityKit/Dynamic Island layout, custom clickable RemoteViews rows, voice assistant integration, or suspended/background push delivery. No FCM token, service, subscription, or network action is invented.
 
@@ -17,7 +19,7 @@ python3 scripts/android-agent-notifications-test.py
 bash scripts/android-agent-notifications-test.sh
 ```
 
-The Python suite executes actual production Java method/helper source with fake OS APIs from `AgentContract.java`. It covers bounds, Java hash collisions (`Aa`/`BB`), rank-independent identity, content updates, plans/todos/timers, URI encoding, private generic public versions, malformed/oversized inputs, denied/blocked/partial failures, owned-only cleanup and rapid teardown before notification enumeration sees an attempted post. This is synthetic algorithm evidence, not actual Android delivery.
+The Python suite executes actual production Java method/helper source with fake OS APIs from `AgentContract.java`. It covers compact and expanded titles and progress, every ruler slot, position bounds and fallback, Java hash collisions (`Aa`/`BB`), rank-independent identity, content updates, plans/todos/timers, URI encoding, private generic public versions, malformed/oversized inputs, denied/blocked/partial failures, owned-only cleanup and rapid teardown before notification enumeration sees an attempted post. This is synthetic algorithm evidence, not actual Android delivery.
 
 The shell command builds/signs a separate instrumentation APK using SDK tools, without Gradle, adb or device access by default. SDK success is explicitly **BUILT ONLY**, not runtime PASS. No existing shared test manifest is modified.
 
