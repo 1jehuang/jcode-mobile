@@ -46,8 +46,11 @@ def coverage(items, slugs):
 
 def plan(build, pins):
     root = previews.INTERNAL_SCENES
+    if not re.fullmatch(r'build-[0-9]+', build):
+        raise ValueError('Expected a numeric TestFlight build in the coverage file name')
     print(f'Checking {build} item by item:')
-    scenes = render.recipes(sorted((root / build).glob('*.json')), pins, internal=True)
+    paths = sorted((root / build).glob('*.json'))
+    scenes = render.recipes(paths, pins, internal=True) if paths else []
     by_slug = {path.stem: (path, scene) for path, scene in scenes}
     notes, order = coverage(json.loads((root / f'{build}.json').read_bytes()), by_slug)
     return notes, [by_slug[slug] for slug in order]
@@ -132,8 +135,10 @@ def main(argv=None):
     if not args.validate and not (args.build and args.captures and args.review):
         parser.error('Specify --build, --captures and --review')
     try:
-        pins = previews.internal_sources()
         root = previews.INTERNAL_SCENES
+        # A build with only text_only explanations needs no binaries or pins.
+        # Even one scene still requires both signed revisions in the ledger.
+        pins = previews.internal_sources() if (root / 'sources.json').is_file() else {}
         builds = [f'build-{args.build}'] if args.build else sorted({p.stem for p in root.glob('build-*')})
         if not builds:
             raise ValueError('No internal announcement plans found')
@@ -141,6 +146,8 @@ def main(argv=None):
             notes, scenes = plan(build, pins)
             if args.validate:
                 continue
+            if not scenes:
+                raise ValueError('Text-only build. Use --discord-notes-file, not a visual bundle.')
             folders = [checked_pair(args.captures, path, scene, pins) for path, scene in scenes]
             cards = compose(args.website, folders)
             package(build, pins[build]['ipa_sha256'], notes, cards, args.review, args.output)

@@ -1,7 +1,8 @@
 """Matched synthetic synced chats for the private Linux phone renderer.
 
 Only the app paints the UI. This fixture supplies the same read-only loopback
-inventory, transcript bytes and gestures to both unmodified builds.
+inventory, transcript bytes and gestures to both unmodified builds. Two map
+scenes also hold one exact synthetic start request open without fulfilling it.
 """
 from __future__ import annotations
 

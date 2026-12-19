@@ -37,6 +37,11 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    ]
    ```
 
+   If **every** item is text-only, omit the source pins and recipes, run
+   `python3 -S scripts/discord_visuals.py --validate --build NUMBER` and use
+   `--discord-notes-file` with the same words. Do not create a placeholder
+   picture. Keep internal plans and source pins out of public exports.
+
 3. For each scene use `changelog/discord-visuals/build-<number>/<slug>.json`
    with a named internal fixture, empty draft, matched crop, caption and both
    alt texts. Omit `published_at`. `internal.py` supplies synthetic inputs,
@@ -47,7 +52,7 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
 4. Render both sides twice and replay them. Use a fresh private directory:
 
    ```sh
-   n=1797705560  # replace with the exact signed build
+   n=${BUILD:?Set BUILD to the exact signed build number}
    work=$(mktemp -d)
    set -- changelog/discord-visuals/build-"$n"/*.json
    python3 -S scripts/discord_visuals.py --validate --build "$n"

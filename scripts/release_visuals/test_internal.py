@@ -1,9 +1,10 @@
 """Check signed preview evidence and fixture isolation without a GUI or network."""
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if __package__:
     from . import internal, phone, previews, render
@@ -16,14 +17,21 @@ else:
 
 class InternalTests(unittest.TestCase):
     def setUp(self):
-        self.pins = previews.internal_sources()
-        self.scenes = render.recipes(sorted(previews.INTERNAL_SCENES.glob('*/*.json')), self.pins, internal=True)
+        # The public checkout contains the tooling, not private release pins.
+        # Exercise every named interaction even when there are no local recipes.
+        self.pins = {version: {key: digit * size for key, size in previews.PIN_LENGTHS.items()}
+                     | {'staged': False, 'ipa_sha256': digit * 64}
+                     for version, digit in [('build-1', 'a'), (previews.PHOTO_SOURCE, 'b')]}
+        self.scene = dict(before='build-1', after=previews.PHOTO_SOURCE, appearance='light',
+                          draft='', crop=[0, 0, 500, 300], fixture='reply-image')
 
     def test_private_inputs_never_validate_as_public_and_vice_versa(self):
         self.assertFalse(set(phone.INTERNAL_DEVICES) & set(phone.DEVICES))
         with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
-            for path, scene in self.scenes:
-                with self.subTest(path=path):
+            for fixture in phone.INTERNAL_DEVICES:
+                scene = self.scene | dict(fixture=fixture)
+                with self.subTest(fixture=fixture):
+                    render.validate(scene, self.pins, internal=True)
                     with self.assertRaisesRegex(ValueError, 'public release time'):
                         render.validate(scene, self.pins)
                     for changes in ({'published_at': '2026-12-19T01:00:00Z'}, {'draft': 'changed'},
@@ -41,7 +49,7 @@ class InternalTests(unittest.TestCase):
             internal.start('refresh-photo', self.fail)
 
     def test_signed_after_requires_exact_sources_and_confirmed_baseline(self):
-        scene = self.scenes[0][1]
+        scene = self.scene
         old, new = scene['before'], scene['after']
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / 'docs').mkdir()
@@ -80,6 +88,29 @@ class InternalTests(unittest.TestCase):
         self.assertTrue(before['images'][0]['data'])
         self.assertEqual(after['images'], [])
         self.assertEqual(after['messages'][-1]['role'], 'assistant')
+
+    def test_only_the_requested_gap_can_be_held_and_no_command_succeeds(self):
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal.threading, 'Thread'))
+        self.enterContext(patch.object(internal.threading, 'Event'))
+        started = self.enterContext(patch.object(internal, 'STARTING'))
+        server = self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
+        request = {'kind': 'local_repo', 'session_id': 'trail-0'}
+        for action, data, hold in [('sidebar', request, False), ('map-draft', request, True),
+                                   ('map-typing', request, True), ('map-typing', request | {'kind': 'send'}, False),
+                                   ('map-draft', request | {'session_id': 'trail-1'}, False)]:
+            with self.subTest(action=action, body=data):
+                started.reset_mock()
+                internal.start(action, Mock())
+                address, handler = server.call_args.args
+                self.assertEqual(address, ('127.0.0.1', 0))
+                body = json.dumps(data).encode()
+                req = Mock(path='/mobile/commands', headers={'Content-Length': str(len(body))}, rfile=io.BytesIO(body))
+                handler.do_POST(req)
+                self.assertEqual(started.set.called, hold)
+                req.send_error.assert_called_once_with(405)
+                req.send_response.assert_not_called()
 
     def test_canned_history_changes_only_a_new_example_in_the_disposable_source(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

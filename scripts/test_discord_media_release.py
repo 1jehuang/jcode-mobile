@@ -58,6 +58,49 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unassigned'):
             visuals.coverage(items, {'pan', 'zoom', 'extra'})
 
+    def test_wholly_text_only_build_must_explain_every_item_and_cannot_package(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(visuals.previews, 'INTERNAL_SCENES', root))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        plan = root / f'{BUILD_ID}.json'
+        plan.write_text(json.dumps([dict(text='Faster sync.', text_only='A still cannot show elapsed time.')]))
+        visuals.main(['--validate'])
+        with self.assertRaises(SystemExit):
+            visuals.main(['--build', BUILD, '--review', str(root / 'cards'), '--captures', str(root)])
+        self.assertFalse((root / 'cards').exists())
+        for invalid in (dict(text='No reason.'), dict(text='Missing comparison.', scenes=['menu'])):
+            plan.write_text(json.dumps([invalid]))
+            with self.assertRaises(SystemExit):
+                visuals.main(['--validate'])
+
+    def test_checked_pair_requires_exact_unpublished_build_and_unchanged_recipe_and_images(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        recipe = root / BUILD_ID / 'menu.json'
+        recipe.parent.mkdir()
+        scene = dict(before='build-100', after=BUILD_ID, title='Menu', caption='Use the new menu.',
+                     alt_before='Old menu', alt_after='New menu', crop=[0, 0, 120, 80])
+        recipe.write_text(json.dumps(scene))
+        pins = {scene[s]: {key: digit * 40 for key in ('revision', 'gpui_revision', 'jcode_revision')}
+                for s, digit in [('before', 'a'), ('after', 'b')]}
+
+        def capture(data, side):
+            color = 'blue' if side == 'before' else 'red'
+            return Image.new('RGB', (120, 80), color), dict(pins[data[side]], sha256=hashlib.sha256(color.encode()).hexdigest())
+
+        folder = visuals.common.render(recipe, root, 'mobile', capture)
+        self.assertEqual(visuals.checked_pair(root, recipe, scene, pins), folder)
+        for path in (recipe, folder / 'before.webp', folder / 'after.webp'):
+            original = path.read_bytes()
+            path.write_bytes(original + b' ')
+            with self.assertRaises(ValueError):
+                visuals.checked_pair(root, recipe, scene, pins)
+            path.write_bytes(original)
+        proof = folder / 'comparison.json'
+        data = json.loads(proof.read_bytes())
+        proof.write_text(json.dumps(dict(data, published_at='2026-12-19T01:00:00Z')))
+        with self.assertRaises(ValueError):
+            visuals.checked_pair(root, recipe, scene, pins)
+
     def test_review_required_and_changed_card_or_copy_stops_packaging(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         record = bundle()

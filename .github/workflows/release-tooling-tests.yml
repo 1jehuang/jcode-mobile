@@ -55,6 +55,7 @@ jobs:
       - name: Validate public Mobile visual recipes without third-party packages
         run: python3 -S scripts/release_visuals/render.py --validate
       - name: Check every internal Mobile announcement item has comparisons or an explanation
+        if: hashFiles('changelog/discord-visuals/**') != ''
         run: python3 -S scripts/discord_visuals.py --validate
       - name: Install offline test dependencies
         run: python3 -m pip install cryptography Pillow
