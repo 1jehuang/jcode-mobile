@@ -21,8 +21,8 @@ const ROW_MIN: f32 = 44.;
 /// Drag-to-close travel (share of drawer width) that commits the close.
 const CLOSE_SHARE: f32 = 0.3;
 /// Share of the screen, from the left edge, where a rightward pan pulls the
-/// drawer open. Pans starting in the remaining 70% page between tabs.
-pub(super) const PULL_ZONE_SHARE: f32 = 0.3;
+/// drawer open. Pans starting in the remaining 90% page between tabs.
+pub(super) const PULL_ZONE_SHARE: f32 = 0.1;
 /// Pull-to-open travel (share of drawer width) that commits the open.
 const OPEN_SHARE: f32 = 0.25;
 
@@ -110,6 +110,7 @@ impl MobileApp {
     /// Abandon a pull without opening. The drawer eases back from where it was.
     pub(super) fn cancel_drawer_pull(&mut self, cx: &mut Context<Self>) {
         let Some(pull) = self.drawer_pull.take() else { return };
+        self.swipe.touch_phase(gpui::TouchPhase::Cancelled);
         self.drawer_pull_last = None;
         self.pan_origin = None;
         self.drawer_t = (self.drawer_t + pull / self.drawer_width()).clamp(0., 1.);
@@ -130,6 +131,8 @@ impl MobileApp {
     }
 
     pub(super) fn close_drawer(&mut self, cx: &mut Context<Self>) {
+        // An explicit dismissal wins over a pull's eventual lift or idle end.
+        self.cancel_drawer_pull(cx);
         // Silent: callers often already confirmed a tab or settings action.
         self.drawer_open = false;
         self.drawer_drag = 0.;
@@ -210,13 +213,6 @@ impl MobileApp {
             .absolute()
             .inset_0()
             .bg(gpui::black().opacity(0.45 * p))
-            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
-                cx.stop_propagation();
-                // The pull that revealed this scrim keeps following the finger.
-                if this.drawer_pull.is_some() {
-                    this.panel_wheel(ev, cx);
-                }
-            }))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -240,6 +236,15 @@ impl MobileApp {
             .pt(px(self.drawer_insets.0))
             .pb(px(self.drawer_insets.1))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_drawer_search(t))
+            .child(self.render_session_list(t, cx))
+            .child(self.render_account_footer(t, cx));
+        // GPUI hit-tests every pan event at the original contact. The panel
+        // slides out from under that point, so keep movement and release on
+        // the stationary overlay shared by the panel and its scrim.
+        let overlay = div()
+            .absolute()
+            .inset_0()
             .on_scroll_wheel(cx.listener(move |this, ev: &gpui::ScrollWheelEvent, _window, cx| {
                 // The list has already handled vertical scrolling during bubbling.
                 // Consume every remaining wheel event, including at list edges and
@@ -249,6 +254,9 @@ impl MobileApp {
                 // belongs to that pull, not to drag-to-close.
                 if this.drawer_pull.is_some() {
                     this.panel_wheel(ev, cx);
+                    return;
+                }
+                if !this.drawer_open {
                     return;
                 }
                 match ev.touch_phase {
@@ -271,7 +279,6 @@ impl MobileApp {
                         this.drawer_t = (this.drawer_t + this.drawer_drag / width).clamp(0., 1.);
                         this.drawer_drag = 0.;
                         this.drawer_last = std::time::Instant::now();
-                        cx.stop_propagation();
                         cx.notify();
                     }
                     return;
@@ -284,17 +291,13 @@ impl MobileApp {
                     this.drawer_drag = (this.drawer_drag + dx).min(0.);
                     this.drawer_drag_last = Some(std::time::Instant::now());
                     // request_animation_frame panics outside render; notify suffices.
-                    cx.stop_propagation();
                     cx.notify();
                 }
                 if ev.touch_phase == gpui::TouchPhase::Ended && this.drawer_drag_last.is_some() {
                     this.end_drawer_drag(width, cx);
                 }
-            }))
-            .child(self.render_drawer_search(t))
-            .child(self.render_session_list(t, cx))
-            .child(self.render_account_footer(t, cx));
-        Some(div().absolute().inset_0().child(scrim).child(panel).into_any_element())
+            }));
+        Some(overlay.child(scrim).child(panel).into_any_element())
     }
 
     /// Release of a drag-to-close: past the threshold closes, else springs back.

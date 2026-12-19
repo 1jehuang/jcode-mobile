@@ -2451,7 +2451,7 @@ impl MobileApp {
                 self.open_camera(cx);
                 return;
             }
-            // Left 30% of the screen pulls the session drawer open. The rest
+            // Left 10% of the screen pulls the session drawer open. The rest
             // keeps paging between tabs.
             if !was_active && self.swipe.dx > 0. && self.pull_opens_drawer(ev.position) {
                 let travel = self.swipe.dx;

@@ -202,7 +202,7 @@ fn swipe_cancellation_vertical_lock_and_rapid_reversals_scope_the_read(cx: &mut 
     let requests = with_windows(cx, |view, cx| {
         let input = cx.debug_bounds("composer-input").unwrap().center();
         view.update(cx, |app, cx| {
-            for position in [point(px(40.), px(300.)), input] {
+            for position in [point(px(20.), px(300.)), input] {
                 let mut start = pan(Started, 0., 0.);
                 start.position = position;
                 app.panel_wheel(&start, cx);
