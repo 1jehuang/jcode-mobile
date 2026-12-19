@@ -23,25 +23,24 @@ impl Reads {
 }
 
 impl MobileApp {
-    fn swipe_neighbor(&self) -> Option<u64> {
+    pub(super) fn swipe_target(&self) -> Option<(u64, f32)> {
         if !self.swipe.dragging() || self.map.open() || self.screen != Screen::Chat {
             return None;
         }
         let (prev, next) = self.tab_neighbors();
-        match self.swipe.preview(prev.is_some(), next.is_some())? {
-            (-1, _) => prev,
-            _ => next,
-        }
+        let (direction, progress) = self.swipe.preview(prev.is_some(), next.is_some())?;
+        let id = if direction < 0 { prev? } else { next? };
+        Some((id, progress))
     }
 
     /// Recheck at dispatch and on arrival. The map can take over an already
     /// requested window, but a canceled, reversed or landed drag cannot.
     pub(super) fn history_preview_visible(&self, tab: u64) -> bool {
-        self.map.open() || self.swipe_neighbor() == Some(tab)
+        self.map.open() || self.swipe_target().is_some_and(|(id, _)| id == tab)
     }
 
     pub(super) fn prepare_swipe_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.swipe_neighbor() else {
+        let Some((tab, _)) = self.swipe_target() else {
             self.swipe_reads.end_drag();
             return;
         };

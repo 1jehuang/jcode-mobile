@@ -1275,6 +1275,12 @@ impl MobileApp {
             self.keep_current_tab();
             haptics::play(Haptic::Rigid);
         }
+        let sibling = if id == self.active_tab {
+            let (prev, next) = self.tab_neighbors();
+            next.or(prev)
+        } else {
+            None
+        };
         self.forget_tab_focus(id, manual);
         self.tab_order.remove(pos);
         self.cancel_media_for_tab(id);
@@ -1286,7 +1292,7 @@ impl MobileApp {
             if let Some(c) = self.connection.take() {
                 c.stop();
             }
-            let next = self.tab_order[pos.min(self.tab_order.len() - 1)];
+            let next = sibling.unwrap_or_else(|| self.tab_order[pos.min(self.tab_order.len() - 1)]);
             let i = self.parked.iter().position(|p| p.id == next).unwrap();
             let p = self.parked.swap_remove(i);
             self.attach.menu = false;
@@ -2341,17 +2347,23 @@ impl MobileApp {
             )
     }
 
-    /// Tab ids left and right of the active one.
+    /// Ignore interleaved slots from other map rows. In particular, a manually
+    /// opened Cloud tab can sit between two windows on the same computer.
+    fn workspace_tabs(&self, origin: u64) -> impl Iterator<Item = u64> + '_ {
+        let workspace = self.tab_workspace(origin);
+        self.tab_order.iter().copied().filter(move |&id| self.tab_workspace(id) == workspace)
+    }
+
     fn tab_neighbors(&self) -> (Option<u64>, Option<u64>) {
-        let i = self
-            .tab_order
-            .iter()
-            .position(|id| *id == self.active_tab)
-            .unwrap_or(0);
-        let prev = i
-            .checked_sub(1)
-            .and_then(|p| self.tab_order.get(p).copied());
-        (prev, self.tab_order.get(i + 1).copied())
+        let mut tabs = self.workspace_tabs(self.active_tab);
+        let mut previous = None;
+        while let Some(id) = tabs.next() {
+            if id == self.active_tab {
+                return (previous, tabs.next());
+            }
+            previous = Some(id);
+        }
+        (None, None)
     }
 
     fn end_swipe(&mut self, cx: &mut Context<Self>) {
@@ -2532,10 +2544,8 @@ impl MobileApp {
             window.request_animation_frame();
         }
         let inner = self.render_chat_inner(t, window, cx);
-        let new_session_progress = self
-            .account
-            .as_ref()
-            .and_then(|_| self.swipe.new_session_preview(next.is_some()));
+        let new_session_progress = self.can_overscroll_to_new_session()
+            .then(|| self.swipe.new_session_preview(next.is_some())).flatten();
         let panels = div()
             .id("chat-swipe")
             .relative()
