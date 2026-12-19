@@ -92,6 +92,64 @@ const CACHE_ADMISSION_INTERVAL: usize = 16;
 
 thread_local! {
     static HEADLINES: RefCell<HeadlineCache> = RefCell::new(HeadlineCache::default());
+    // Search accepts provider-specific fields which have no meaning on other tools.
+    static SEARCHES: RefCell<HeadlineCache> = RefCell::new(HeadlineCache::default());
+}
+
+/// One interpretation for the transcript, active-tool status and Latest pill.
+pub(crate) fn call_headline(call: &jcode_mobile_core::ToolCall) -> Option<String> {
+    if !["web_search", "websearch", "web_search_call", "web.run"].iter()
+        .any(|name| call.name.eq_ignore_ascii_case(name))
+    {
+        return cached_headline(&call.input);
+    }
+    let input = &call.input;
+    SEARCHES.with(|cache| cache.borrow_mut().get_or_insert_with(input, || search_input(input)))
+        .or_else(|| {
+            // Older relays can deliver just the result. Never promote a
+            // snippet, arbitrary tool output or error text into the headline.
+            let line = call.output.lines().next()?;
+            ["Searched: ", "Opened page: ", "Searched page: "].iter()
+                .find_map(|prefix| line.strip_prefix(prefix))
+                .map(clean).filter(|s| !s.is_empty())
+        })
+}
+
+fn search_input(input: &str) -> Option<String> {
+    let nonempty = |text: &str| (!text.trim().is_empty()).then(|| clean(text));
+    let field = |value: &Value, key: &str| value.get(key)?.as_str().and_then(nonempty);
+    let mut intent = None;
+    let mut subject = None;
+    // An older hosted search emitted {"query":""} at start and then a
+    // second complete JSON value after execution. Both arrived as deltas.
+    let mut values = serde_json::Deserializer::from_str(input).into_iter::<Value>();
+    while let Some(item) = values.next() {
+        let Ok(item) = item else {
+            let tail = &input[values.byte_offset()..];
+            intent = intent_from(tail, None).or(intent);
+            subject = ["query", "q", "pattern", "url"].iter()
+                .find_map(|key| partial(tail, key).filter(|s| !s.is_empty()))
+                .or(subject);
+            break;
+        };
+        let action = item.get("action").filter(|v| v.is_object()).unwrap_or(&item);
+        intent = field(&item, "intent").or_else(|| field(action, "intent")).or(intent);
+        let queries = || {
+            let list = action.get("queries").or_else(|| action.get("search_query"))?.as_array()?;
+            let joined = list.iter().filter_map(|q| q.as_str().or_else(|| q.get("q")?.as_str()))
+                .filter_map(nonempty).take(3).collect::<Vec<_>>().join(", ");
+            nonempty(&joined)
+        };
+        subject = field(action, "query").or_else(|| field(action, "q"))
+            .or_else(queries).or_else(|| field(action, "pattern"))
+            .or_else(|| field(action, "url")).or_else(|| item.as_str().and_then(nonempty))
+            .or(subject);
+    }
+    intent.or(subject).or_else(|| {
+        let text = input.trim();
+        (!text.starts_with(['{', '[', '"']) && !matches!(text, "null" | "true" | "false"))
+            .then(|| nonempty(text)).flatten()
+    })
 }
 
 /// Reuse unchanged tool inputs across UI frames. Each thread retains at most
@@ -609,6 +667,38 @@ mod tests {
             }
         }
         (!input.starts_with('{')).then(|| old_clean(input))
+    }
+
+    #[test]
+    fn web_search_uses_intent_then_authoritative_query_even_after_an_empty_start() {
+        use jcode_mobile_core::{ToolCall, ToolStatus};
+        let mut call = ToolCall { id: "search".into(), name: "web_search".into(), input: String::new(),
+            output: String::new(), status: ToolStatus::Running };
+        for (input, expected) in [
+            (r#"{"query":""}"#, None),
+            (r#"{"query":""}{"query":"find 📙"}"#, Some("find 📙")),
+            (r#"{"query":"early"}{"query":"new","intent":"Read the docs"}"#, Some("Read the docs")),
+            (r#"{"query":""}{"query":"open do"#, Some("open do")),
+            (r#"{"query":"\n", "action":{"queries":[" first  one ", "two",null]}}"#, Some("first one, two")),
+            (r#"{"action":{"type":"find_in_page","url":"https://example.org","pattern":"hello"}}"#, Some("hello")),
+            (r#"{"action":{"type":"open_page","url":"https://example.org"}}"#, Some("https://example.org")),
+            (r#"{"search_query":[{"q":"native query"}]}"#, Some("native query")),
+            (r#"{"sources":[{"intent":"wrong", "url":"https://example.org"}]}"#, None),
+            ("null", None), ("plain text", Some("plain text")),
+        ] {
+            call.input = input.into();
+            assert_eq!(call_headline(&call).as_deref(), expected, "{input:?}");
+        }
+        call.input.clear();
+        call.status = ToolStatus::Succeeded;
+        call.output = "Searched: release dates\n\nSearch result text".into();
+        assert_eq!(call_headline(&call).as_deref(), Some("release dates"));
+        call.output = "Opened page: https://example.org".into();
+        assert_eq!(call_headline(&call).as_deref(), Some("https://example.org"));
+        call.name = "bash".into();
+        assert_eq!(call_headline(&call), None);
+        call.input = r#"{"action":{"query":"nested"}}"#.into();
+        assert_eq!(call_headline(&call), None);
     }
 
     #[test]

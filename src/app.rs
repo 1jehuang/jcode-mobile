@@ -3160,7 +3160,7 @@ impl MobileApp {
                     })
                 });
                 match call {
-                    Some(call) => match crate::tool_summary::cached_headline(&call.input) {
+                    Some(call) => match crate::tool_summary::call_headline(call) {
                         Some(description) => format!("{} · {description}", call.name),
                         None => call.name.clone(),
                     },
@@ -3456,7 +3456,7 @@ impl MobileApp {
             ToolStatus::Succeeded => ("✓", t.ok),
             ToolStatus::Failed(_) => ("✗", t.error),
         };
-        let headline = crate::tool_summary::cached_headline(&call.input);
+        let headline = crate::tool_summary::call_headline(call);
         div()
             .debug_selector({
                 let id = call.id.clone();
@@ -3478,7 +3478,10 @@ impl MobileApp {
             )
             .child(
                 div().flex_1().min_w_0().truncate().text_color(t.text_secondary)
-                    .when_some(headline, |d, text| d.child(format!("· {text}"))),
+                    .when_some(headline, |d, text| d.debug_selector({
+                        let id = call.id.clone();
+                        move || format!("tool-headline-{id}")
+                    }).child(format!("· {text}"))),
             )
             .children(tool_changes::metrics(call, t, self.content_width()))
             .into_any_element()

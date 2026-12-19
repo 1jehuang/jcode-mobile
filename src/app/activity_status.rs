@@ -222,7 +222,7 @@ impl Line {
                 "running"
             };
             if call.input.len() <= 128 * 1024
-                && let Some(detail) = crate::tool_summary::cached_headline(&call.input)
+                && let Some(detail) = crate::tool_summary::call_headline(call)
             {
                 fields.push(one_line(&detail));
             }

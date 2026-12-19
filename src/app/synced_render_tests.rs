@@ -106,6 +106,40 @@ fn synced_structured_tool_tap_keeps_follow_and_shows_token_count(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn synced_web_search_shows_the_real_query_or_stated_intent_beside_tokens(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::draw;
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(lifecycle_coverage::fixture_app);
+    let mut history = snapshot();
+    history.messages = serde_json::from_value(serde_json::json!([
+        {"seq":1,"role":"assistant","text":"", "tool_calls":[
+            {"id":"search1","name":"web_search","input":{"query":""}},
+            {"id":"search2","name":"websearch","input":{"query":"rust","intent":"Check release dates"}}
+        ]},
+        {"seq":2,"role":"tool","text":"", "tool_results":[
+            {"tool_use_id":"search1","content":"Searched: rust 1.99\n\nSome result"},
+            {"tool_use_id":"search2","content":"Searched: rust"}
+        ]}
+    ])).unwrap();
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 740.));
+        app.open_local_chat(history.session.clone(), None, cx);
+        app.apply_local_poll(app.active_tab, Ok(history), None);
+        let calls = &app.session.transcript[0].tool_calls;
+        assert_eq!(crate::tool_summary::call_headline(&calls[0]).as_deref(), Some("rust 1.99"));
+        assert_eq!(crate::tool_summary::call_headline(&calls[1]).as_deref(), Some("Check release dates"));
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(320.), px(740.)));
+    draw(cx);
+    for (detail, tokens) in [("tool-headline-search1", "tool-tokens-search1"), ("tool-headline-search2", "tool-tokens-search2")] {
+        let headline = cx.debug_bounds(detail).unwrap();
+        let badge = cx.debug_bounds(tokens).unwrap();
+        assert!(headline.size.width > px(80.) && headline.right() < badge.left());
+    }
+}
+
+#[gpui::test]
 fn synced_late_failure_updates_badge_without_changing_tool_geometry(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::{draw, tap};
     cx.update(init);
