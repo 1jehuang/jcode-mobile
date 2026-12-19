@@ -346,6 +346,10 @@ fn pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line(cx: &mut TestAp
             assert_eq!(cx.debug_bounds("pinned-body-1000").unwrap(), text);
             let hit = cx.debug_bounds("pinned-prompt-1-1000").unwrap();
             assert!(hit.size.height >= px(44.) && hit.size.height < handle.bounds().size.height * 0.5);
+            if past == 30. {
+                assert!((face.bottom() - hit.bottom()).abs() <= px(1.),
+                    "the joined paper must end at its feather, not at the bottom of the paste");
+            }
         }
     }
 }
