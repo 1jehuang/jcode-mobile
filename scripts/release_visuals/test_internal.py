@@ -21,8 +21,8 @@ class InternalTests(unittest.TestCase):
         # Exercise every named interaction even when there are no local recipes.
         self.pins = {version: {key: digit * size for key, size in previews.PIN_LENGTHS.items()}
                      | {'staged': False, 'ipa_sha256': digit * 64}
-                     for version, digit in [('build-1', 'a'), (previews.PHOTO_SOURCE, 'b')]}
-        self.scene = dict(before='build-1', after=previews.PHOTO_SOURCE, appearance='light',
+                     for version, digit in [('build-1', 'a'), ('build-2', 'b')]}
+        self.scene = dict(before='build-1', after='build-2', appearance='light',
                           draft='', crop=[0, 0, 500, 300], fixture='reply-image')
 
     def test_private_inputs_never_validate_as_public_and_vice_versa(self):

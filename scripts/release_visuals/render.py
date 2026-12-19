@@ -38,8 +38,6 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Unknown phone fixture')
     if fixture == 'connected-draft' and previews.FIXTURE_SOURCE not in pins:
         raise ValueError('Missing simulator source pin')
-    if fixture == 'refresh-photo' and previews.PHOTO_SOURCE not in pins:
-        raise ValueError('Missing photo simulator source pin')
     if scene.get('appearance') not in ('light', 'dark'):
         raise ValueError('Specify one light or dark appearance for both builds')
     draft = scene.get('draft')
@@ -120,8 +118,8 @@ def main(argv=None):
         versions = {scene[side] for _, scene in scenes for side in common.SIDES}
         if any(scene['fixture'] == 'connected-draft' for _, scene in scenes):
             versions.add(previews.FIXTURE_SOURCE)
-        if any(scene['fixture'] == 'refresh-photo' for _, scene in scenes):
-            versions.add(previews.PHOTO_ARTIFACT)
+        versions.update(previews.PHOTO_PREFIX + scene['after'] for _, scene in scenes
+                        if scene['fixture'] == 'refresh-photo')
         if args.prepare:
             previews.prepare(args.artifacts, args.jcode, versions, pins)
             return
@@ -135,8 +133,9 @@ def main(argv=None):
                 ref = previews.FIXTURE_SOURCE
                 fixture, _ = previews.verified(args.artifacts, ref, pins[ref], previews.FIXTURE)
             elif scene['fixture'] == 'refresh-photo':
-                fixture, _ = previews.verified(args.artifacts, previews.PHOTO_ARTIFACT,
-                                               pins[previews.PHOTO_SOURCE], previews.PHOTO_FIXTURE)
+                ref = scene['after']
+                fixture, _ = previews.verified(args.artifacts, previews.PHOTO_PREFIX + ref,
+                                               pins[ref], previews.PHOTO_FIXTURE)
             return phone.capture(scene, binary, fixture), proof
 
         for path, _ in scenes:

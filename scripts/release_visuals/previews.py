@@ -21,9 +21,8 @@ INTERNAL_SCENES = ROOT / 'changelog/discord-visuals'
 FIXTURE_SOURCE = 'build-1794827452'
 FIXTURE = 'mobile_latency_fixture'
 # The synced HTTP transcript is not the native History event. For the refresh
-# regression only, reuse the signed revision's stock loopback simulator with a
+# regression only, reuse the after revision's stock loopback simulator with a
 # canned reply. Both *applications* are built from untouched Git archives.
-PHOTO_SOURCE = 'build-1797705560'
 PHOTO_FIXTURE = 'mobile_photo_fixture'
 PHOTO_REPLY = '''
                     let mut reply: Value = serde_json::from_slice(
@@ -32,7 +31,7 @@ PHOTO_REPLY = '''
                     self.state.stage(if reply["images"] == json!([]) { "photo_refresh" } else { "photo_initial" });
                     reply
 '''
-PHOTO_ARTIFACT = PHOTO_FIXTURE + '-' + hashlib.sha256(PHOTO_REPLY.encode()).hexdigest()[:16]
+PHOTO_PREFIX = PHOTO_FIXTURE + '-' + hashlib.sha256(PHOTO_REPLY.encode()).hexdigest()[:16] + '-'
 APP = 'jcode-mobile'
 PIN_LENGTHS = {'revision': 40, 'jcode_revision': 40, 'gpui_revision': 40, 'lock_sha256': 64}
 
@@ -119,8 +118,8 @@ def prepare(artifacts, jcode, versions, pins):
     artifacts.mkdir(parents=True, exist_ok=True)
     for version in sorted(versions):
         target = artifacts / version
-        photo = version == PHOTO_ARTIFACT
-        pin = _linux_pin(pins[PHOTO_SOURCE if photo else version])
+        photo = version.startswith(PHOTO_PREFIX)
+        pin = _linux_pin(pins[version.removeprefix(PHOTO_PREFIX)])
         if target.exists():
             verified(artifacts, version, pin, PHOTO_FIXTURE if photo else APP)
             if version == FIXTURE_SOURCE:
