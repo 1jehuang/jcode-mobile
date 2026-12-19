@@ -561,7 +561,7 @@ fn model_picker_unavailable_route_is_inert_and_available_route_selects(cx: &mut 
 }
 
 #[gpui::test]
-fn crowded_header_shows_and_switches_neighbor_tabs(cx: &mut TestAppContext) {
+fn crowded_header_fits_and_switches_all_tabs(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         for id in 1..=11 {
@@ -584,51 +584,39 @@ pub(super) fn check_crowded_header(
             app.device = Some((width, 720.));
             cx.notify();
         });
-        for (focus, neighbor) in [
-            ((1, "tab-1", "tab-title-1"), (2, "tab-2", "tab-title-2")),
-            ((6, "tab-6", "tab-title-6"), (7, "tab-7", "tab-title-7")),
-            ((11, "tab-11", "tab-title-11"), (10, "tab-10", "tab-title-10")),
-        ] {
-            view.update(cx, |app, cx| app.focus_tab(focus.0, cx));
+        const TABS: [&str; 11] = ["tab-1", "tab-2", "tab-3", "tab-4", "tab-5", "tab-6",
+            "tab-7", "tab-8", "tab-9", "tab-10", "tab-11"];
+        const FACES: [&str; 11] = ["tab-title-1", "tab-title-2", "tab-title-3", "tab-title-4",
+            "tab-title-5", "tab-title-6", "tab-title-7", "tab-title-8", "tab-title-9",
+            "tab-title-10", "tab-title-11"];
+        for (focus, neighbor) in [(1, 2), (6, 7), (11, 10)] {
+            view.update(cx, |app, cx| app.focus_tab(focus, cx));
+            draw(cx);
+            cx.executor().advance_clock(crate::swipe::SETTLE);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
             draw(cx);
             let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
-            let mut tab = |(id, selector, title)| {
-                let bounds = cx.debug_bounds(selector).unwrap();
+            let menu = cx.debug_bounds("menu").unwrap();
+            let add = cx.debug_bounds("new-session").unwrap();
+            assert!(menu.right() < viewport.left() && viewport.right() < add.left());
+            let mut edge = viewport.left();
+            for id in 1..=11 {
+                let bounds = cx.debug_bounds(TABS[id as usize - 1]).unwrap();
                 assert_eq!(bounds.intersect(&viewport), bounds, "clipped tab {id} at {width}");
-                assert!(bounds.size.width >= px(76.) && bounds.size.height >= px(44.));
-                let line = cx.debug_bounds(title).unwrap();
+                assert!(bounds.left() >= edge && bounds.size.height >= px(44.));
+                assert!(bounds.size.width >= px(if focus == id { 76. } else { 6. }));
+                if id > 1 {
+                    assert_eq!(bounds.left() > edge, positioned, "group break at {id}");
+                }
+                edge = bounds.right();
+                let line = cx.debug_bounds(FACES[id as usize - 1]).unwrap();
                 assert_eq!(line.size.height, px(crate::tabs::TAB_HEIGHT));
                 assert_eq!(line.intersect(&bounds), line);
-                bounds
-            };
-            assert!(!tab(focus).intersects(&tab(neighbor)));
-            if positioned {
-                for legacy in ["tab-workspace-1", "tab-workspace-6", "tab-workspace-11"] {
-                    assert!(cx.debug_bounds(legacy).is_none());
-                }
             }
-            tap(cx, neighbor.1);
-            view.read_with(cx, |app, _| assert_eq!(app.active_tab, neighbor.0));
+            tap(cx, TABS[neighbor as usize - 1]);
+            view.read_with(cx, |app, _| assert_eq!(app.active_tab, neighbor));
+            assert_eq!(cx.debug_bounds("menu"), Some(menu));
+            assert_eq!(cx.debug_bounds("new-session"), Some(add));
         }
-
-        // Scrolling away from the selection survives a normal redraw.
-        view.update(cx, |app, cx| app.focus_tab(1, cx));
-        draw(cx);
-        let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
-        let menu = cx.debug_bounds("menu").unwrap();
-        let add = cx.debug_bounds("new-session").unwrap();
-        assert!(menu.right() < viewport.left() && viewport.right() < add.left());
-        cx.simulate_event(gpui::ScrollWheelEvent {
-            position: viewport.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-150.), px(0.))),
-            touch_phase: gpui::TouchPhase::Moved,
-            modifiers: Modifiers::default(),
-        });
-        view.update(cx, |_, cx| cx.notify());
-        draw(cx);
-        assert!(cx.debug_bounds("tab-2").unwrap().left() < viewport.left());
-        assert_eq!(cx.debug_bounds("menu"), Some(menu));
-        assert_eq!(cx.debug_bounds("new-session"), Some(add));
-        view.read_with(cx, |app, _| assert_eq!(app.active_tab, 1));
     }
 }

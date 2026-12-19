@@ -1306,16 +1306,17 @@
         {
           "kind": "hit_tested",
           "tests": [
-            "src/app/navigation_coverage.rs::crowded_header_shows_and_switches_neighbor_tabs",
-            "src/app/niri_layout_tests.rs::crowded_header_keeps_workspace_captions_and_neighbors_visible"
+            "src/app/navigation_coverage.rs::crowded_header_fits_and_switches_all_tabs",
+            "src/app/niri_layout_tests.rs::crowded_header_keeps_all_workspaces_visible"
           ],
-          "note": "Crowded headers keep the selected tab and a full neighbor hittable on small phones with or without desktop layout."
+          "note": "Every tab fits on a single line with full-height touch bounds. The selected title gets priority and the gaps follow the map workspace order. Small marks are not a substitute for the larger drawer and map targets."
         },
         {
           "kind": "hit_tested",
           "note": "A positioned tab shows one title line without a workspace badge and retains its location in the accessibility label.",
           "tests": [
-            "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits"
+            "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
+            "src/app/niri_layout_tests.rs::paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs"
           ]
         },
         {
@@ -1337,8 +1338,8 @@
           "kind": "hit_tested",
           "note": "Measure actual GPUI tab bounds under synthetic panel swipe, tap, momentum, interruption and reversal. Titles keep a single row; physical display frame pacing is not measured.",
           "tests": [
-            "src/app/tab_motion.rs::tests::manual_pan_and_momentum_interrupt_a_tap_reveal_without_recentring",
-            "src/app/tab_motion.rs::tests::panel_drag_moves_the_strip_continuously_through_commit_and_fling",
+            "src/app/tab_motion.rs::tests::tap_retargets_from_last_paint_and_header_cannot_fling_out_of_view",
+            "src/app/tab_motion.rs::tests::drag_exchanges_only_the_neighbor_width_and_lands_without_a_jump",
             "src/app/tab_motion.rs::tests::raw_touch_reversal_returns_to_the_same_pixel_on_panel_and_header"
           ]
         }

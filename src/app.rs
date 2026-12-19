@@ -193,10 +193,8 @@ pub struct MobileApp {
     startup_cloud_seeded: bool,
     /// Tab ids in display order (includes `active_tab`).
     tab_order: Vec<u64>,
-    /// Stable tab slots share a single reveal and emphasis animation.
-    tab_motion: std::collections::HashMap<u64, crate::tabs::Highlight>,
-    tab_strip_scroll: ScrollHandle,
-    tab_strip_anchor: Option<crate::tabs::Anchor>,
+    /// Selection motion on the live header only, never on projected panels.
+    tab_motion: crate::tabs::Motion,
     transcript_scroll: ScrollHandle,
     todos_expanded: bool,
     todo_scroll: ScrollHandle,
@@ -471,8 +469,6 @@ impl MobileApp {
             startup_cloud_seeded: false,
             tab_order: vec![0],
             tab_motion: Default::default(),
-            tab_strip_scroll: ScrollHandle::new(),
-            tab_strip_anchor: None,
             transcript_scroll: ScrollHandle::new(),
             todos_expanded: false,
             todo_scroll: ScrollHandle::new(),
@@ -1285,7 +1281,6 @@ impl MobileApp {
         self.tab_order.remove(pos);
         self.cancel_media_for_tab(id);
         self.forget_local_chat(id);
-        self.tab_motion.remove(&id);
         if id == self.active_tab {
             self.open_started = None;
             self.cancel_voice(cx);
@@ -2147,7 +2142,7 @@ impl MobileApp {
             .into_any_element()
     }
 
-    /// Fixed menu and add controls flank a horizontally scrollable session strip.
+    /// Fixed controls flank a fitted, workspace-grouped overview of every tab.
     fn render_header(
         &mut self,
         tab: u64,
@@ -2159,35 +2154,19 @@ impl MobileApp {
         // Phone width minus side buttons and padding.
         let width = self.content_width();
         let viewport = (width - 2. * 10. - 2. * 44. - 2. * 6.).max(40.);
-        let count = self.tab_order.len();
-        let slots = tabs::Strip::new(viewport, count);
-        let selected = self.tab_order.iter().position(|id| *id == tab).unwrap_or(0);
         let live = tab == self.active_tab;
-        // A parked map panel shows its settled header. It must not move the
-        // user's tab strip or advance the live selection animation.
-        let (frame, scroll) = if live {
-            (self.tab_strip_frame(slots, selected, window, cx), self.tab_strip_scroll.clone())
-        } else {
-            let frame = slots.frame(&mut None, selected, None, 0., cx.background_executor().now(), true);
-            let scroll = ScrollHandle::new();
-            scroll.set_offset(gpui::point(px(-frame.offset), px(0.)));
-            (frame, scroll)
-        };
+        let slots = self.tab_strip_slots(tab, viewport, window, cx);
         let mut strip = div()
             .id("session-tabs")
             .role(gpui::Role::TabList)
             .relative()
             .flex_none()
-            .w(px(slots.track))
+            .w(px(viewport))
             .h(px(44.));
-        for (pos, &id) in self.tab_order.iter().enumerate() {
-            if !live && (slots.left(pos) + slots.width <= frame.offset || slots.left(pos) >= frame.offset + viewport) {
-                continue;
-            }
-            let focused = pos == selected;
-            let weight = if live {
-                frame.emphasis(pos, self.tab_motion.entry(id).or_default())
-            } else if focused { 1. } else { 0. };
+        for slot in slots {
+            let id = slot.id;
+            let focused = id == tab;
+            let weight = slot.focus;
             let tile = self.laptop_tile(id);
             let s = self.tab_session(id);
             let title: SharedString = s
@@ -2210,23 +2189,31 @@ impl MobileApp {
                 t.background.blend(t.raised.opacity(weight))
             };
             let color = t.text_secondary.blend(t.text_strong.opacity(weight));
-            // Workspace information stays in the accessibility description.
-            // Positioned sessions share the same single title row and bounds.
-            let content = div()
+            // Keep even the narrowest marks individually tappable and named
+            // for assistive technology. A busy mark is taller and brighter.
+            let compact = slot.width < 42.;
+            let mut content = div()
                 .debug_selector(move || format!("tab-title-{id}"))
                 .absolute()
                 .left_0()
                 .right_0()
                 .top(px((44. - tabs::TAB_HEIGHT) / 2.))
                 .h(px(tabs::TAB_HEIGHT))
-                .px(px(6.))
                 .flex()
                 .justify_center()
                 .items_center()
-                .gap(px(6.))
-                .overflow_hidden()
-                .when(busy, |d| d.child(crate::ink_border::ink_spinner(13., t.text)))
-                .child(label(title.clone(), color, 12.).min_w_0().truncate());
+                .overflow_hidden();
+            if compact {
+                let height = if busy || held { 22. } else if slot.same_row { 16. } else { 11. };
+                let ink = if held { t.accent } else if busy { t.ok }
+                    else if slot.same_row { t.text_secondary } else { t.text_muted };
+                let width = (slot.width * 0.46).min(if busy || held { 5. } else { 3. });
+                content = content.child(div().flex_none().w(px(width)).h(px(height)).rounded_full().bg(ink));
+            } else {
+                content = content.px(px(9.)).gap(px(5.))
+                    .when(busy, |d| d.child(crate::ink_border::ink_spinner(13., t.text)))
+                    .child(label(title.clone(), color, 12.).min_w_0().truncate());
+            }
             strip = strip.child(
                 div()
                     .id(("tab", id))
@@ -2238,18 +2225,16 @@ impl MobileApp {
                     })
                     .aria_selected(focused)
                     .absolute()
-                    .left(px(slots.left(pos)))
+                    .left(px(slot.left))
                     .bottom_0()
-                    .w(px(slots.width))
+                    .w(px(slot.width))
                     .h(px(44.))
                     .cursor_pointer()
-                    // Preserve the compact pill while making the full row a
-                    // forgiving touch target, including its long-press area.
-                    .child(
+                    .when(!compact, |d| d.child(
                         div()
                             .absolute()
-                            .left_0()
-                            .right_0()
+                            .left(px(3.))
+                            .right(px(3.))
                             .top(px((44. - tabs::TAB_HEIGHT) / 2.))
                             .h(px(tabs::TAB_HEIGHT))
                             .rounded_full()
@@ -2264,7 +2249,7 @@ impl MobileApp {
                                         if held { t.text } else { t.text_muted },
                                     )),
                             ),
-                    )
+                    ))
                     .child(content)
                     .when(live, |d| d.child(self.feel_tab_hit(id)))
                     // The root recognizer owns hold-to-scrub; quick taps switch.
@@ -2312,8 +2297,7 @@ impl MobileApp {
                     .on_click(cx.listener(|this, _, window, cx| this.open_drawer(window, cx))),
             )
             .child(div().id("session-tab-viewport").debug_selector(|| "session-tab-viewport".into())
-                .w(px(viewport)).h(px(44.)).flex_none().overflow_x_scroll()
-                .track_scroll(&scroll).child(strip))
+                .w(px(viewport)).h(px(44.)).flex_none().overflow_hidden().child(strip))
             .child(
                 div()
                     .id("new-session")

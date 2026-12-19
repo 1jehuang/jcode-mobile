@@ -74,7 +74,7 @@ fn ids(app: &MobileApp) -> Vec<&str> {
 }
 
 #[gpui::test]
-fn crowded_header_keeps_workspace_captions_and_neighbors_visible(cx: &mut TestAppContext) {
+fn crowded_header_keeps_all_workspaces_visible(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         begin(app, cx);

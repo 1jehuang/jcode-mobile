@@ -4,6 +4,8 @@
 
 use std::time::{Duration, Instant};
 
+/// Travel before a mostly horizontal movement claims the gesture.
+pub const LOCK: f32 = 24.;
 /// Distance (px) of finger travel that counts as a committed swipe.
 pub const COMMIT: f32 = 120.0;
 /// Creating a session requires continuing beyond an ordinary tab swipe.
@@ -198,7 +200,7 @@ impl Swipe {
         if !self.active {
             self.dx += dx;
             self.dy += dy;
-            if self.dx.abs() > 24.0 && self.dx.abs() > self.dy.abs() * 2.0 {
+            if self.dx.abs() > LOCK && self.dx.abs() > self.dy.abs() * 2.0 {
                 self.active = true;
                 self.settle = None;
                 self.switch_settle = None;
