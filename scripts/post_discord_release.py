@@ -122,15 +122,32 @@ def webhook_url(webhook):
                                    urllib.parse.urlencode(query + [('wait', 'true')]), ''))
 
 
-def post_to_discord(webhook, content):
-    request = urllib.request.Request(webhook_url(webhook), data=json.dumps({
+def _discord_request(url, method, content):
+    request = urllib.request.Request(url, method=method, data=json.dumps({
         'content': content, 'allowed_mentions': {'parse': []},
     }).encode(), headers={'Content-Type': 'application/json', 'User-Agent': 'jcode-mobile-release-bot'})
     with urllib.request.urlopen(request, timeout=30) as response:
         message = json.load(response)
-    if not message.get('id'):
+    if not isinstance(message, dict) or not message.get('id'):
         raise ValueError('Discord did not acknowledge the announcement. Inspect channel before retrying')
     return message['id']
+
+
+def post_to_discord(webhook, content):
+    return _discord_request(webhook_url(webhook), 'POST', content)
+
+
+def edit_discord_message(webhook, message_id, content):
+    """Update the original announcement and verify Discord acknowledged that message."""
+    message_id = str(message_id)
+    if not re.fullmatch(r'[0-9]+', message_id):
+        raise ValueError('Expected a numeric Discord message ID')
+    parts = urllib.parse.urlsplit(webhook_url(webhook))
+    query = [(key, value) for key, value in urllib.parse.parse_qsl(parts.query) if key == 'thread_id']
+    url = parts._replace(path=f'{parts.path}/messages/{message_id}', query=urllib.parse.urlencode(query))
+    if _discord_request(url.geturl(), 'PATCH', content) != message_id:
+        raise ValueError('Discord acknowledged a different message. Inspect channel before retrying')
+    return message_id
 
 
 def announce(repository, tag, token, webhook=None, execute=False):
