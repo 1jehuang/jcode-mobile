@@ -1,5 +1,6 @@
 //! Safe, autonomous interaction preview. No capture or networking is initialized.
 use crate::{
+    ink_border::InkBorder,
     theme::{self, Theme},
     voice_gesture::{State, VoiceGesture},
     voice_visual::{self, Phase},
@@ -138,7 +139,7 @@ impl Render for VoiceDemo {
         let deep_pull = self.cycle % 2 == 1;
         div().size_full().flex().flex_col().bg(t.background)
             .font_family(theme::FONT).text_color(t.text)
-            .child(div().pt(px(52.)).px(px(24.)).pb(px(22.)).border_b_1().border_color(t.border)
+            .child(div().pt(px(52.)).px(px(24.)).pb(px(23.)).ink_bottom(t.border)
                 .child(div().text_size(px(19.)).child("jcode / voice"))
                 .child(div().mt(px(9.)).text_size(px(10.)).text_color(t.ok)
                     .child("Interaction preview • simulated audio")))
@@ -157,7 +158,7 @@ impl Render for VoiceDemo {
                     .child(format!("SIMULATED / {}", self.phase.label()))))
             .child(voice_visual::render(self.gesture.pull, self.phase, elapsed as f32, reduce_motion, &t))
             .child(div().px(px(22.)).pt(px(14.)).pb(px(34.)).bg(t.raised)
-                .child(div().p(px(13.)).rounded_lg().border_1().border_color(t.input_border)
+                .child(div().p(px(14.)).rounded(px(8.)).ink_border(8., t.input_border)
                     .text_size(px(11.)).text_color(t.text_muted).child("Preview only · composer controls live in chat")))
     }
 }

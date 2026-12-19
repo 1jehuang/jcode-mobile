@@ -5,6 +5,7 @@
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 use super::MobileApp;
+use crate::ink_border::InkBorder;
 use crate::system;
 use crate::theme::Theme;
 
@@ -83,8 +84,8 @@ impl MobileApp {
             .flex()
             .flex_col()
             .bg(t.background)
-            .border_r_1()
-            .border_color(t.border)
+            .pr(px(1.))
+            .ink_right(t.input_border)
             .child(self.render_quick_actions(t, cx))
             .child(self.render_drawer_search(t))
             .child(self.render_session_list(t, cx))

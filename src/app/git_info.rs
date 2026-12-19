@@ -1,5 +1,5 @@
 //! Git above the editor. Computer presence is display-only, never an SSH target.
-use crate::ink_border::InkBorder;
+use crate::ink_border::{InkBorder, ink_divider, ink_icon};
 use super::*;
 use gpui::{Animation, AnimationExt as _, Pixels, Transformation, percentage, svg};
 use jcode_mobile_core::git_info::{self, GitSnapshot};
@@ -750,7 +750,7 @@ impl MobileApp {
                 .cursor_pointer()
                 .active(|s| s.opacity(0.65))
                 .a11y_button(format!("Git status: {}", git_detail(git)))
-                .child(svg().path("icons/git-branch.svg").size(px(icon)).flex_none().text_color(ref_color()))
+                .child(ink_icon("icons/git-branch.svg", icon, icon, ref_color()))
                 .child(label(git.branch.clone(), ref_color(), SUMMARY_FONT).flex_1().min_w_0().truncate())
                 .child(stat(labels.status, status_color))
                 .when_some(labels.sync, |row, sync| row.child(stat(sync, local_color())))
@@ -825,17 +825,13 @@ impl MobileApp {
                 .cursor_pointer()
                 .active(move |s| s.bg(pressed))
         };
-        let refresh_icon =
+        let refresh_color = if state.loading { t.text_muted } else { t.text_secondary };
+        let refresh_icon = if state.loading && !calm {
+            // Rotation requires GPUI's transformable SVG element.
             svg()
                 .path("icons/refresh.svg")
                 .size(px(17.))
-                .text_color(if state.loading {
-                    t.text_muted
-                } else {
-                    t.text_secondary
-                });
-        let refresh_icon = if state.loading && !calm {
-            refresh_icon
+                .text_color(refresh_color)
                 .with_animation(
                     "git-refresh-spin",
                     Animation::new(std::time::Duration::from_millis(900)).repeat(),
@@ -843,7 +839,7 @@ impl MobileApp {
                 )
                 .into_any_element()
         } else {
-            refresh_icon.into_any_element()
+            ink_icon("icons/refresh.svg", 17., 17., refresh_color).into_any_element()
         };
         let header = div()
             .flex_none()
@@ -860,13 +856,7 @@ impl MobileApp {
                     .flex_none(),
             )
             .when_some(summary, |d, git| {
-                d.child(
-                    svg()
-                        .path("icons/git-branch.svg")
-                        .size(px(13.))
-                        .flex_none()
-                        .text_color(ref_color()),
-                )
+                d.child(ink_icon("icons/git-branch.svg", 13., 13., ref_color()))
                 .child(
                     label(git.branch.clone(), ref_color(), 11.)
                         .min_w_0()
@@ -945,12 +935,10 @@ impl MobileApp {
         } else if let (Some(snapshot), Some(git)) = (snapshot, cloud.as_ref()) {
             body.child(self.render_git_commits(git, Some(snapshot), t, cx))
                 .child(
-                    div()
+                    ink_divider(t.border)
                         .mx(px(14.))
                         .my(px(4.))
-                        .h(px(1.))
-                        .flex_none()
-                        .bg(t.border),
+                        .flex_none(),
                 )
                 .child(self.render_git_changes(snapshot, t, cx))
         } else if state.loading {

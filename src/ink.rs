@@ -494,43 +494,49 @@ pub fn draw_shape(shape: Shape, orient: Quat, w: usize, h: usize) -> Vec<f32> {
     style(&g, w, h)
 }
 
-/// The same pen on a flat card: a lit, camera-facing rounded rectangle in
-/// the G-buffer, so the style pass draws only its trembling contour and
-/// hairlines (a fully lit face takes no wash or hatching). `inset` leaves
-/// room for the tremor, which wanders a few pixels off the true edge.
-pub fn outline(w: usize, h: usize, radius: f32, inset: f32) -> Vec<f32> {
-    // Calm single pen stroke for common chrome: one line along the rounded
-    // rect with a gentle, low-frequency wobble and soft pressure. The full
-    // `style` pass (multiple sketch lines) is reserved for the donut.
+/// Calm, single-stroke pen for UI chrome. The noise follows the mark, not
+/// the screen or clock, so scrolling doesn't make a line shimmer.
+fn line_ink(distance: f32, wobble: f32, pressure: f32, emphasis: f32) -> f32 {
+    let d = distance + (wobble - 0.5) * 0.9;
+    let coverage = (1.25 + emphasis * 0.5 - d.abs()).clamp(0., 1.);
+    (coverage * (0.8 + 0.2 * pressure)).min(0.9)
+}
+
+/// Rounded card outline. A focused map card adds one logical pixel of ink
+/// about the same centre line, rather than drawing a second contour.
+pub fn outline(w: usize, h: usize, radius: f32, inset: f32, emphasis: f32) -> Vec<f32> {
     let (hw, hh) = (w as f32 / 2. - inset, h as f32 / 2. - inset);
     let r = radius.min(hw).min(hh).max(0.);
     let mut out = vec![0f32; w * h];
     for y in 0..h {
         for x in 0..w {
             let sc = [x as f32 + 0.5, y as f32 + 0.5];
-            let wob = (vnoise([sc[0] * 0.035, sc[1] * 0.035]) - 0.5) * 0.9;
             let px = (sc[0] - w as f32 / 2.).abs() - (hw - r);
             let py = (sc[1] - h as f32 / 2.).abs() - (hh - r);
-            let d = px.max(0.).hypot(py.max(0.)) + px.max(py).min(0.) - r + wob;
-            let pressure = 0.8 + 0.2 * vnoise([sc[0] * 0.05 + 5.7, sc[1] * 0.05 + 31.4]);
-            let ink = (1.25 - d.abs()).clamp(0., 1.) * pressure;
-            out[x + y * w] = ink.min(0.9);
+            let d = px.max(0.).hypot(py.max(0.)) + px.max(py).min(0.) - r;
+            if d.abs() > 1.7 + emphasis * 0.5 {
+                continue; // Beyond the reach of the pen including its wobble.
+            }
+            let wobble = vnoise([sc[0] * 0.035, sc[1] * 0.035]);
+            let pressure = vnoise([sc[0] * 0.05 + 5.7, sc[1] * 0.05 + 31.4]);
+            out[x + y * w] = line_ink(d, wobble, pressure, emphasis);
         }
     }
     out
 }
 
-/// A calm horizontal pen line across the middle of a `w`x`h` strip.
-pub fn rule(w: usize, h: usize) -> Vec<f32> {
+/// One pen run down the middle of the strip, transposed for side rules.
+pub fn rule(w: usize, h: usize, vertical: bool) -> Vec<f32> {
+    let (length, width) = if vertical { (h, w) } else { (w, h) };
     let mut out = vec![0f32; w * h];
-    let mid = h as f32 / 2.;
-    for y in 0..h {
-        for x in 0..w {
-            let sc = [x as f32 + 0.5, y as f32 + 0.5];
-            let wob = (vnoise([sc[0] * 0.035, 3.1]) - 0.5) * 0.9;
-            let d = sc[1] - mid + wob;
-            let pressure = 0.8 + 0.2 * vnoise([sc[0] * 0.05 + 5.7, 31.4]);
-            out[x + y * w] = ((1.25 - d.abs()).clamp(0., 1.) * pressure).min(0.9);
+    for i in 0..length {
+        let along = i as f32 + 0.5;
+        let wobble = vnoise([along * 0.035, 3.1]);
+        let pressure = vnoise([along * 0.05 + 5.7, 31.4]);
+        for j in 0..width {
+            let d = j as f32 + 0.5 - width as f32 / 2.;
+            let idx = if vertical { j + i * w } else { i + j * w };
+            out[idx] = line_ink(d, wobble, pressure, 0.);
         }
     }
     out

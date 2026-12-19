@@ -83,16 +83,11 @@ pub fn render_live(pull: f32, phase: Phase, _elapsed: f32, reduce_motion: bool, 
         Phase::Recording => t.ok,
         _ => t.accent,
     };
-    // A drawn microphone rather than a font glyph keeps the icon consistent on iOS/Linux.
+    // Only the static icon uses the pen; the bars are measured amplitudes.
     let microphone = div()
         .debug_selector(|| "voice-overscroll-mic".into())
-        .relative().w(px(20.)).h(px(26.)).flex_none()
-        .child(div().absolute().left(px(6.)).top_0().w(px(8.)).h(px(15.))
-            .rounded_full().bg(ink))
-        .child(div().absolute().left(px(2.)).top(px(8.)).w(px(16.)).h(px(13.))
-            .border_2().border_t_0().border_color(ink).rounded_b(px(8.)))
-        .child(div().absolute().left(px(9.)).top(px(20.)).w(px(2.)).h(px(5.)).bg(ink))
-        .child(div().absolute().left(px(5.)).bottom_0().w(px(10.)).h(px(2.)).rounded_full().bg(ink));
+        .w(px(20.)).h(px(26.)).flex_none()
+        .child(crate::ink_border::ink_icon("icons/microphone.svg", 20., 26., ink));
     let amplitudes = waveform_amplitudes(levels);
     let side = |start: usize| {
         div().relative().w(px(SIDE_WIDTH)).h(px(26.)).flex_none()

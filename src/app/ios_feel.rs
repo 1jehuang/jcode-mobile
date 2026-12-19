@@ -20,6 +20,7 @@ use jcode_mobile_core::{ConnectionPhase, Request};
 use super::{MobileApp, Screen, SessionShortcut, a11y::A11yExt as _, label};
 use crate::gestures::{Action, Gestures, Scene, Target};
 use crate::haptics::{self, Haptic};
+use crate::ink_border::InkBorder;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::Theme;
 
@@ -1118,12 +1119,11 @@ impl MobileApp {
                         .justify_center()
                         .child(
                             div()
-                                .px(px(12.))
-                                .py(px(7.))
+                                .px(px(13.))
+                                .py(px(8.))
                                 .rounded_full()
                                 .bg(t.surface_elevated)
-                                .border_1()
-                                .border_color(t.accent)
+                                .ink_border(999., t.accent)
                                 .child(label(
                                     if self.feel.g.tab_options_ready() {
                                         "Slide to browse · release for options"
@@ -1163,12 +1163,11 @@ impl MobileApp {
                             div()
                                 .min_w_0()
                                 .max_w_full()
-                                .px(px(14.))
-                                .py(px(7.))
+                                .px(px(15.))
+                                .py(px(8.))
                                 .rounded(px(16.))
                                 .bg(t.surface_elevated)
-                                .border_1()
-                                .border_color(t.border)
+                                .ink_border(16., t.text_muted)
                                 .child(label(msg, t.text_strong, 12.)),
                         ),
                 )
@@ -1245,8 +1244,9 @@ impl MobileApp {
         let mw = f(crate::system::fs(268.)).max(268.).min((f(screen.size.width) - 24.).max(1.));
         let can_close = self.tab_order.len() > 1;
         const ROW_HEIGHT: f32 = 44.;
+        const INSET: f32 = 5.;
         let rows = if can_close { 6. } else { 5. };
-        let mh = (rows * ROW_HEIGHT + 10.).min((f(screen.size.height) - 20.).max(1.));
+        let mh = (rows * ROW_HEIGHT + 2. * INSET).min((f(screen.size.height) - 20.).max(1.));
         let sx = f(m.at.x - screen.origin.x);
         let sy = f(m.at.y - screen.origin.y);
         let left = (sx - mw / 2.).clamp(12., (f(screen.size.width) - mw - 12.).max(12.));
@@ -1289,6 +1289,19 @@ impl MobileApp {
                 }))
             })
         };
+        // Scroll the actions, not the menu frame.
+        let menu = div()
+            .occlude()
+            .absolute()
+            .left(px(left))
+            .top(px(top + (1. - a) * if below { -8. } else { 8. }))
+            .w(px(mw))
+            .opacity(a)
+            .p(px(INSET))
+            .rounded(px(13.))
+            .bg(t.surface_elevated)
+            .ink_border(13., t.text_muted)
+            .shadow_lg();
         div()
             .occlude()
             .absolute()
@@ -1302,25 +1315,13 @@ impl MobileApp {
                     .bg(gpui::black().opacity(0.25 * a))
                     .on_click(cx.listener(|this, _, _, cx| this.close_menu(cx))),
             )
-            .child(
+            .child(menu.child(
                 div()
-                    .occlude()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top + (1. - a) * if below { -8. } else { 8. }))
-                    .w(px(mw))
                     .id(("msg-actions", source_tab))
-                    .max_h(px(mh))
+                    .max_h(px((mh - 2. * INSET).max(0.)))
                     .overflow_y_scroll()
-                    .opacity(a)
-                    .p(px(4.))
                     .flex()
                     .flex_col()
-                    .rounded(px(13.))
-                    .bg(t.surface_elevated)
-                    .border_1()
-                    .border_color(t.border)
-                    .shadow_lg()
                     .child(
                         row("msg-select", if compact { "Select and copy" } else { "Select and copy passage" }, "↔", true, false).on_click(
                             cx.listener(move |this, _, window, cx| {
@@ -1378,7 +1379,7 @@ impl MobileApp {
                             }),
                         ))
                     }),
-            )
+            ))
             .into_any_element()
     }
 
@@ -1583,14 +1584,13 @@ impl MobileApp {
                     .max_w_full()
                     .flex_none()
                     .my_auto()
-                    .p(px(16.))
+                    .p(px(17.))
                     .flex()
                     .flex_col()
                     .gap(px(12.))
                     .rounded(px(16.))
                     .bg(t.surface_elevated)
-                    .border_1()
-                    .border_color(t.border)
+                    .ink_border(16., t.text_muted)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(label("Rename session", t.text_strong, 15.))
                     .child(input.clone())

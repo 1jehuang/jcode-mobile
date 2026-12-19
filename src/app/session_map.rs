@@ -4,6 +4,7 @@ use super::{ConnectionPhase, MobileApp, Screen, label};
 use super::a11y::A11yExt as _;
 use super::niri_layout::Tile;
 use crate::haptics::{self, Haptic};
+use crate::ink_border::map_frame;
 use crate::platform::PanInput;
 use crate::theme::Theme;
 use gpui::{
@@ -653,15 +654,15 @@ impl MobileApp {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
                 this.map.pan.finish_mouse();
             }));
-        // These bounds change every frame. Native strokes avoid rasterizing
-        // and caching a separate full-screen ink texture at every zoom level.
+        // Bounds and opacity change every frame. Stretch only the straight
+        // parts of the ink, and fade the element rather than its texture.
         for (row, track) in l.tracks.iter().enumerate() {
             let (x, y) = motion.at(PAD - 8., track.top - 8.);
             let h = (track.height + 16.) * motion.scale;
             if y + h < 0. || y - 18. > map_height { continue; }
             layer = layer.child(div().absolute().left(px(x)).top(px(y))
                 .w(px((l.size.0 - 2. * PAD + 16.) * motion.scale)).h(px(h))
-                .rounded(px(14.)).border_1().border_color(t.text_muted.opacity(chrome * 0.45)));
+                .opacity(chrome * 0.45).child(map_frame(14., t.text_muted, false)));
             let heading = match &track.title {
                 Some(title) if WORKSPACE_GAP * motion.scale >= 19. => label(title.clone(), t.text_secondary, 11.)
                     .debug_selector(move || format!("map-workspace-{row}"))
@@ -705,15 +706,16 @@ impl MobileApp {
                 ConnectionPhase::Sleeping => "Paused",
                 _ => "Connecting",
             };
-            let stroke = if id == cursor { t.accent } else { t.text_muted.opacity(0.55) };
+            let selected = id == cursor;
+            let stroke = if selected { t.accent } else { t.text_muted.opacity(0.55) };
             layer = layer.child(div()
                 .id(("map-card", id))
                 .debug_selector(move || format!("map-card-{id}"))
                 .a11y_button(format!("Open {title}, {location}, {state}"))
                 .aria_selected(focused)
                 .absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h))
-                .rounded(px((5. * p).min(w / 5.)))
-                .border(px(if id == cursor { 2. } else { 1. })).border_color(stroke.opacity(chrome))
+                .opacity(chrome)
+                .child(map_frame((5. * p).min(w / 5.), stroke, selected))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.open_map_session(id, cx))));
         }
@@ -721,13 +723,14 @@ impl MobileApp {
             let (x, y) = motion.at(x, y);
             let (w, h) = (ADD_W * motion.scale, l.panel.1 * motion.scale);
             if x + w <= 0. || x >= screen.0 || y + h <= 0. || y >= map_height { continue; }
+            let radius = (w * 0.2).min(10.);
             layer = layer.child(div()
                 .id(("map-add", row))
                 .debug_selector(move || format!("map-add-{row}"))
                 .a11y_button(format!("New session on strip {}", row + 1))
                 .absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
-                .opacity(chrome).overflow_hidden().rounded(px((w * 0.2).min(10.)))
-                .border_1().border_color(t.text_muted)
+                .opacity(chrome).overflow_hidden().rounded(px(radius))
+                .child(map_frame(radius, t.text_muted, false))
                 .flex().items_center().justify_center().cursor_pointer()
                 .child(label("+", t.text_muted, 20.))
                 .on_click(cx.listener(move |this, _, _, cx| this.add_on_strip(row, cx))));

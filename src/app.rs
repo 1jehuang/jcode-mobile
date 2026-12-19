@@ -1,7 +1,7 @@
 //! Root view: owns the Jcode account, the live Cloud connection, and session
 //! state, and switches between the sign-in, chat and settings screens.
 
-use crate::ink_border::InkBorder;
+use crate::ink_border::{InkBorder, ink_divider};
 use jcode_mobile_core::mobile_sync::SessionShortcut;
 use std::time::Duration;
 
@@ -2056,9 +2056,9 @@ impl MobileApp {
                                 .flex()
                                 .items_center()
                                 .gap(px(10.))
-                                .child(div().flex_1().h(px(1.)).bg(t.border))
+                                .child(ink_divider(t.border).flex_1())
                                 .child(label("or use email", t.text_muted, 12.))
-                                .child(div().flex_1().h(px(1.)).bg(t.border)),
+                                .child(ink_divider(t.border).flex_1()),
                         )
                     })
                     .child(
@@ -3405,9 +3405,8 @@ impl MobileApp {
                 d.child(
                     div()
                         .debug_selector(move || detail_id.clone())
-                        .pl(px(12.))
-                        .border_l_1()
-                        .border_color(t.border_focus)
+                        .pl(px(13.))
+                        .ink_left(t.border_focus)
                         .child(crate::markdown::render(notice.detail, t)),
                 )
             })
@@ -4057,10 +4056,10 @@ impl MobileApp {
                                         .child(v.unwrap_or_else(|| "—".into())),
                                 )
                         })))
-                        .child(div().h(px(1.)).bg(t.border))
+                        .child(ink_divider(t.border))
                         .child(default_dir)
                         .child(self.render_opening_tab(t, cx))
-                        .child(div().h(px(1.)).bg(t.border))
+                        .child(ink_divider(t.border))
                         .child(outline_button("new", "New session", true, t).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.new_tab(cx);

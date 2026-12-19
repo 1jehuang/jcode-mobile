@@ -1,10 +1,9 @@
 // The home stats card is hidden for now; keep the model and its tests.
 #![allow(dead_code)]
 //! Read-only cloud inventory. No credential contents enter the UI or transcript.
-use crate::ink_border::InkBorder;
+use crate::ink_border::{InkBorder, ink_icon};
 use super::*;
 use crate::haptics::{self, Haptic};
-use gpui::svg;
 use jcode_mobile_core::cloud_machine::{self, MachineSnapshot};
 use jcode_mobile_core::cloud_login::{self, LoginStatus};
 
@@ -208,12 +207,7 @@ impl MobileApp {
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .child(
-                        svg()
-                            .path("icons/cloud.svg")
-                            .size(px(13.))
-                            .text_color(t.text_muted),
-                    )
+                    .child(ink_icon("icons/cloud.svg", 13., 13., t.text_muted))
                     .child(
                         label(
                             computer_title(

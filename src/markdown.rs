@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+use crate::ink_border::InkBorder;
 use crate::theme::Theme;
 
 /// Render already-decoded reasoning with muted ink, without decoding synthetic wrappers.
@@ -346,7 +347,7 @@ fn render_parsed(
                 col = col.child(inline(text, t, fade));
             }
             Block::Code(code) => {
-                col = col.child(code_block(code, t, index));
+                col = col.child(code_frame(code_block(code, t, index), t));
             }
             Block::Heading(h) => {
                 col = col.child(
@@ -371,9 +372,8 @@ fn render_parsed(
                         .w_full()
                         .min_w_0()
                         .max_w_full()
-                        .border_l_2()
-                        .border_color(t.border)
-                        .pl(px(10.))
+                        .ink_left(t.text_muted)
+                        .pl(px(12.))
                         .child(inline(text, t, fade)),
                 );
             }
@@ -421,6 +421,20 @@ fn list_row(
         .child(inline(item, t, fade))
 }
 
+/// The frame belongs to the viewport, not the horizontally scrolling content.
+/// Leave four pixels outside the scroller for the pen even at the far end.
+fn code_frame(pane: impl IntoElement, t: &Theme) -> gpui::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .max_w_full()
+        .p(px(4.))
+        .rounded(px(8.))
+        .bg(t.code_bg)
+        .ink_border(8., t.input_border)
+        .child(pane)
+}
+
 /// Literal code must remain reachable rather than clipped. GPUI repeats leading
 /// indentation on soft wraps, which can consume the whole content width at large
 /// text sizes. Bound horizontal scrolling to the code pane, not the transcript.
@@ -441,11 +455,7 @@ fn code_block(code: &SharedString, t: &Theme, index: usize) -> gpui::Stateful<gp
                 cx.stop_propagation();
             }
         })
-        .p(px(10.))
-        .rounded(px(8.))
-        .bg(t.code_bg)
-        .border_1()
-        .border_color(t.border)
+        .p(px(7.))
         .font_family(crate::theme::FONT)
         .text_size(crate::system::fs(12.))
         .line_height(crate::system::fs(18.))

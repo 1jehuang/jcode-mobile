@@ -78,6 +78,9 @@ impl gpui::AssetSource for Assets {
             "icons/refresh.svg" => {
                 Some(Cow::Borrowed(include_bytes!("../assets/icons/refresh.svg")))
             }
+            "icons/microphone.svg" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/microphone.svg"
+            ))),
             "icons/menu.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/menu.svg"))),
             "icons/search.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/search.svg"))),
             "icons/settings.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/settings.svg"))),
@@ -89,6 +92,7 @@ impl gpui::AssetSource for Assets {
         Ok(vec![
             "icons/plus.svg".into(),
             "icons/menu.svg".into(),
+            "icons/microphone.svg".into(),
             "icons/search.svg".into(),
             "icons/settings.svg".into(),
             "icons/arrow-up.svg".into(),
