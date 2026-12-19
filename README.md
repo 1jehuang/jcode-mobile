@@ -6,6 +6,8 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 
 **Try it:** join the public TestFlight beta at https://testflight.apple.com/join/ZHSYwcyf (needs a Jcode account).
 
+[Compare Mobile updates](https://jcode.sh/releases#visual-mobile) in the native Linux phone preview built from public beta source revisions.
+
 **Release notes:** [TestFlight and GitHub announcements on Discord](docs/RELEASE_NOTES.md). The watcher automatically announces internal TestFlight builds without a join link. It updates the same message when it verifies public availability.
 
 > **Status:** Active development. Platform tooling, account setup, and iOS signing are not yet a one-command onboarding experience.

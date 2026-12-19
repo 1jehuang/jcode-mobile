@@ -1,0 +1,15 @@
+{
+  "before": "build-1794827452",
+  "after": "build-1796452647",
+  "published_at": "2026-12-05T06:44:07Z",
+  "entry": "Check the Git branch and working tree status next to the repository name.",
+  "title": "Branch and working tree at a glance",
+  "caption": "The composer now shows main · clean beside the directory, even after the Git panel closes.",
+  "alt_before": "A cloud icon and directory shorthand appear below the draft, with no Git status.",
+  "alt_after": "The same directory is followed by main · clean, identifying the branch and working tree state.",
+  "fixture": "git-clean",
+  "draft": "Review the changes",
+  "appearance": "light",
+  "crop": [0, 1440, 780, 182],
+  "focus": [585, 122, 160, 43]
+}

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Review, prepare or render native Mobile release comparisons. Never publish."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+
+if __package__:
+    from . import common, phone, previews
+else:
+    import common
+    import phone
+    import previews
+
+
+def validate(scene, pins):
+    fields = {*common.SIDES, *common.COPY, 'crop', 'focus', 'entry', 'published_at',
+              'fixture', 'appearance', 'draft'}
+    if scene.keys() - fields:
+        raise ValueError('Only named phone fixtures and shared inputs are allowed')
+    if not scene.get('published_at'):
+        raise ValueError('Include the verified public release time in published_at')
+    if any(scene[side] not in pins for side in common.SIDES):
+        raise ValueError('Both public builds must be in changelog/visuals/sources.json')
+    if pins[scene['before']]['revision'] == pins[scene['after']]['revision']:
+        raise ValueError('A visual change needs two different mobile source revisions')
+    fixture = scene.get('fixture')
+    if not isinstance(fixture, str) or fixture not in phone.DEVICES:
+        raise ValueError('Unknown phone fixture')
+    if fixture == 'connected-draft' and previews.FIXTURE_SOURCE not in pins:
+        raise ValueError('Missing simulator source pin')
+    if scene.get('appearance') not in ('light', 'dark'):
+        raise ValueError('Specify one light or dark appearance for both builds')
+    draft = scene.get('draft')
+    if not isinstance(draft, str) or len(draft) > 80 or common.PRIVATE.search(draft):
+        raise ValueError('Use a short, synthetic draft')
+    if (fixture == 'six-tabs') != (not draft.strip()):
+        raise ValueError('Use an empty draft for blank tabs, a nonempty draft for composer fixtures')
+    x, y, w, h = scene['crop']
+    width, height = phone.DEVICES[fixture]
+    if x + w > width * 2 or y + h > height * 2:
+        raise ValueError('Crop extends beyond native phone pixels')
+
+
+def recipes(paths, pins):
+    if not paths:
+        raise ValueError('No Mobile visual recipes found')
+    dates = {}
+    seen = set()
+    result = []
+    for path in paths:
+        scene = common.load(path, 'mobile')
+        validate(scene, pins)
+        key = (scene['after'], path.stem)
+        if key in seen:
+            raise ValueError(f'Duplicate comparison: {path.name}')
+        seen.add(key)
+        if dates.setdefault(scene['after'], scene['published_at']) != scene['published_at']:
+            raise ValueError('Scenes for one release must agree on its publication time')
+        result.append((path, scene))
+    return result
+
+
+def release_plan(number):
+    """Purely local plan for testflight_release.py. No Pillow, simulator, ASC or Discord."""
+    if not re.fullmatch('[0-9]+', number):
+        raise ValueError('Expected a numeric public build number')
+    paths = sorted((previews.SCENES / f'build-{number}').glob('*.json'))
+    if not paths:
+        raise ValueError(f'No reviewed recipes for build {number}. See docs/RELEASE_VISUALS.md')
+    scenes = recipes(paths, previews.sources())
+    print(f'Offline Mobile review for build {number}: Linux GPUI phone previews, not iOS captures.')
+    for path, scene in scenes:
+        print(f"  {scene['before']} → {scene['after']}/{path.stem}: {scene['title']}")
+        if 'entry' in scene:
+            print('    ' + scene['entry'])
+    print(f'Render and verify changelog/visuals/build-{number}/*.json as in docs/RELEASE_VISUALS.md')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--validate', action='store_true', help='Offline preflight only, no binaries required')
+    mode.add_argument('--prepare', action='store_true', help='Build pinned archives with hosted JustRust')
+    mode.add_argument('--check', action='store_true', help='Replay and compare with --output without writing')
+    parser.add_argument('--jcode', type=Path, help='Local Jcode source repository for --prepare')
+    parser.add_argument('--artifacts', type=Path, help='Private directory for trusted hosted build receipts and binaries')
+    parser.add_argument('--output', type=Path, help='Reviewed comparison folder root')
+    parser.add_argument('scenes', type=Path, nargs='*', help='Default: all changelog/visuals/*/*.json')
+    args = parser.parse_args(argv)
+    if not args.validate and args.artifacts is None:
+        parser.error('Specify --artifacts for preparation or capture')
+    if args.prepare and not args.jcode:
+        parser.error('--prepare requires --jcode')
+    if not (args.prepare or args.validate or args.output):
+        parser.error('Rendering and --check require --output')
+    try:
+        pins = previews.sources()
+        scenes = recipes(args.scenes or sorted(previews.SCENES.glob('*/*.json')), pins)
+        if args.validate:
+            print(f'Validated {len(scenes)} Mobile comparison recipes offline')
+            return
+        versions = {scene[side] for _, scene in scenes for side in common.SIDES}
+        if any(scene['fixture'] == 'connected-draft' for _, scene in scenes):
+            versions.add(previews.FIXTURE_SOURCE)
+        if args.prepare:
+            previews.prepare(args.artifacts, args.jcode, versions, pins)
+            return
+
+        def capture(scene, side):
+            validate(scene, pins)
+            version = scene[side]
+            binary, proof = previews.verified(args.artifacts, version, pins[version])
+            fixture = None
+            if scene['fixture'] == 'connected-draft':
+                ref = previews.FIXTURE_SOURCE
+                fixture, _ = previews.verified(args.artifacts, ref, pins[ref], previews.FIXTURE)
+            return phone.capture(scene, binary, fixture), proof
+
+        for path, _ in scenes:
+            print(common.render(path, args.output, 'mobile', capture, check=args.check), flush=True)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
+
+
+if __name__ == '__main__':
+    main()

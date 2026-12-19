@@ -1,5 +1,10 @@
 # Mobile release notes and Discord announcements
 
+For visible UI changes in a confirmed public build, also follow the
+[changelog visual review](RELEASE_VISUALS.md). In the source checkout,
+`python3 scripts/testflight_release.py --visuals BUILD_NUMBER` checks that
+build's comparisons offline. It never queues, distributes or announces a build.
+
 Use **one Discord message per TestFlight build** in Jcode **#release-notes**.
 The `jcode-mobile-releases` webhook can announce internal availability without
 making the build public. If the build later qualifies for Public Beta, the
