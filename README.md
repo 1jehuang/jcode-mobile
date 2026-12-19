@@ -14,12 +14,14 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 
 ## What's here
 
-- Chat transcripts with Markdown rendering and tool-call summaries.
-- Open **☰** for a single list sorted by recent activity, with live conversations first. Search by title, computer, or `/repo`. A blank tab doesn't create a history entry. An open tab with an unsent draft stays reachable.
+- Chat transcripts with Markdown and tool-call summaries. Confirmed edits and patches show green additions and red deletions before the output token count. Swarm activity stays compact and doesn't expand.
+- Queued prompts use the same card as delivered prompts, with colored text and a separate rounded badge showing queue position (**Q1**, **Q2**, …), as on Desktop.
+- [Pull to talk](docs/VOICE_GESTURES.md) from the input line, even while reading earlier messages. Speak while holding, then lift to send.
+- Swipe right from the **leftmost 10%** of the chat to open the sessions drawer. Search by title, computer, or `/repo`. Live conversations appear first, then recent history. Blank tabs stay out of history, but tabs with unsent drafts remain reachable.
 - Completed plans appear under the final reply. Tap the summary to see individual tasks. Filled dots mean completed tasks, hollow dots mean canceled ones.
-- **Accounts & limits** appears above suggestions in an empty chat. From a conversation, open **☰ → Accounts & limits**. Bars show usage, percentages show what remains, and the clock shows time until reset.
+- **Accounts & limits** appears above suggestions in an empty chat and in the sessions drawer. Bars show usage, percentages show what remains, and the clock shows time until reset.
 - Pinch a photo in chat or tap **2×** to zoom, then drag to pan. **Fit** restores the original view. Tap **Add** on a sent photo or **Add to draft** on a generated image to reuse it without sending a message.
-- Photos and videos from **+ → Photos & Videos**. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
+- To attach media, tap **+ → Photos & Videos** beside the input line. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.
@@ -34,23 +36,33 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-Each mark at the top is a tab. The tallest, underlined mark is the current tab. Gaps separate workspaces. Tap a mark to switch sessions, or open **☰** to see their names.
+Tabs fill the header. The tallest, underlined mark is the current tab. Gaps separate workspaces. Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer completely, swipe it left or tap the dimmed chat.
 
-Pinch two fingers together in chat, away from a photo, to zoom out. Lift to keep that zoom. Pinch again to see more sessions, or spread to zoom back in. To see all sessions at once, hold a tab or chat message and choose **Show map**.
+- **New phone tab:** Pull left past the last tab in a phone row. Release when the **+** at the right edge fills in. A linked computer's row stops at its last window.
+- **New session on the same laptop:** Long-press a tab or chat message from a supported live laptop session. Choose a new session in that repo or in the laptop's home directory, or fork the session. If the menu offers a Cloud alternative instead, it asks for confirmation before using Cloud.
+- **Settings:** Open the sessions drawer and tap the account row with the gear at the bottom.
 
-Each window shows its own chat, tools and draft. Windows follow the computer, display and workspace layout when available. Drag anywhere below the toolbar with one finger to move the map in any direction, even starting on a card. Lift to keep your place. Use the arrows to bring another session into view without switching to it. Tap a card or the toolbar title to open it. **Done** returns to the original chat.
+### Exploring the session map
 
-The single line below the editor shows the `/repo`, the machine running tools, the reported inference runtime, the model and the provider account as space allows. Tap Git status (`±` and a file count, or `✓` for clean) to see the branch and changes.
+Pinch in chat, away from a photo, to zoom out. Move both fingers together to pan as you pinch. The map follows their midpoint from the first pinch. Lift one finger and keep dragging with the other, or lift both to keep your position and zoom. Spread to zoom back in. To see all sessions at once, long-press a tab or chat message and choose **Show map**.
+
+Each card shows its own chat, tools and draft. Cards follow the computer, display and workspace layout when available. Drag anywhere below the toolbar, even on a card, to pan. Use the arrows to bring another session into view without switching to it. Tap a card or the toolbar title to open it. **Done** returns to the original chat.
+
+Tap a small **+** between cards to insert a tab there. The card on the left (or above in a stack) supplies the repo. Cloud uses your home directory if the repo is unknown. On a supported live laptop, the session starts on that laptop, not in Cloud. Inserting a tab in the phone map doesn't move or create desktop windows.
+
+### Reading session details
+
+Below the editor, the left side shows the inference runtime and the machine running tools. A purple ink cloud means **Serverless**. With the keyboard closed, the right side shows the model and authentication method (such as OAuth or API key) as space allows, not an email address. Tap Git status next to the `/repo` (`±` and a file count, or `✓` for clean) to see the branch and changes.
 
 **Synced** means the conversation is saved but that session isn't accepting messages on the computer. Other sessions on the same computer can still be live. **Sends to Cloud** tells you where the next message will go, even while the keyboard is open. Opening a conversation never transfers it.
 
 **Settings → Opening tab** defaults to **Latest focus**. When you open or return to the app, it keeps your last available phone tab unless you focused a Jcode window more recently on a linked Niri desktop. Switching away and back to the same window counts. New messages, window moves and routine sync updates do not. Choose **Last on phone** to ignore laptop focus changes. A draft, recording, pending send or tab you select while the list loads takes priority.
 
-When your computer confirms a session has closed, the phone removes its tab without deleting the conversation. Sleep, an expired heartbeat and connection loss do not count as closes. **Close tab** on the phone dismisses the tab here, not on the computer. Reopen it from **☰** or focus it again on the computer to bring it back.
+When your computer confirms a session has closed, the phone removes its tab without deleting the conversation. Sleep, an expired heartbeat and connection loss do not count as closes. **Close tab** on the phone dismisses the tab here, not on the computer. Reopen it from the sessions drawer or focus it again on the computer to bring it back.
 
 Startup checks the signed-in account's fresh session lists, not cached sidebar entries. A remembered computer conversation can still open as synced history. Select **Cloud** to load cloud chats on demand. When no saved choice or live layout is available, startup resumes the newest eligible cloud chat or opens a fresh chat. Local computers must have mobile sync enabled and report live presence to supply window positions. To include live sessions older than the sync service's normal 500-row history window, the `subscription-api` Worker must support `include_live=1` (backend commit `daa63e1`). Older Workers still return the normal list.
 
-Provider accounts are grouped by Cloud workspace or live computer, not by your Jcode sign-in. The phone shows masked identities, login problems and available resets when reported. A configured provider may not report limits. Missing data never means 0% left. Computer limits require a compatible live desktop (`f73ccaa87` or later) and sync service (`082e98a` or later). Opening the card refreshes the list without waking another workspace.
+**Accounts & limits** groups provider accounts by Cloud workspace or live computer, not by your Jcode sign-in. This card shows masked identities, login problems and available resets when reported. A configured provider may not report limits. Missing data never means 0% left. Computer limits require a compatible live desktop (`f73ccaa87` or later) and sync service (`082e98a` or later). Opening the card refreshes the list without waking another workspace.
 
 ## Development
 
@@ -90,7 +102,7 @@ For the native Wayland touch-preview workflow using pinned dependencies:
 GPUI_LOCAL=0 ./scripts/touch-preview.sh
 ```
 
-The helper defaults to a local `~/gpui` checkout when `GPUI_LOCAL=0` is omitted. See [Touch preview](docs/TOUCH_PREVIEW.md) for configuration and input limitations.
+The helper uses pinned dependencies by default. Set `GPUI_LOCAL=1` to use a local `~/gpui` checkout. See [Touch preview](docs/TOUCH_PREVIEW.md) for configuration and input limitations.
 
 ### Checks and tests
 

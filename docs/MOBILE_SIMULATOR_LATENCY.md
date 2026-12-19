@@ -15,10 +15,10 @@ tests are in `scripts/mobile_simulator_latency_test.py`.
 Each scenario measures three real app paths:
 
 1. **Cold:** new process with a fresh isolated account, data and cache directory.
-2. **Warm tab:** an actual pointer click on the app's + button, reusing the
-   authenticated process-local SSH master. The preceding screenshot/OCR check
-   gives background spare-channel preparation time to complete. This is not an
-   immediate zero-idle-time tab-switch benchmark.
+2. **Warm tab:** the driver drags left past the last phone tab and releases to
+   create a session, reusing the authenticated process-local SSH master. The
+   preceding screenshot/OCR check gives background spare-channel preparation
+   time to complete. This is not an immediate zero-idle-time tab-switch benchmark.
 3. **Relaunch:** stop the app and launch a new process with only that scenario's
    own persisted state. Device-key enrollment is handled over the actual SSH
    inspection channel, validated and simulated in memory by the fixture.

@@ -5,7 +5,9 @@ of the cloud machine's home directory.
 
 ## Setting it
 
-Settings → **New sessions start in**:
+On a phone, swipe right from the leftmost 10% of the chat to open the sessions
+drawer. Tap the account row at the bottom, then find **New sessions start in**
+in Settings:
 
 - Type an absolute path (`/home/you/project`) and tap **Save** or the
   keyboard's Done key.
@@ -19,11 +21,15 @@ uses the path literally and does not expand `~`.
 
 ## What it applies to
 
-The default is used only when a session is created without an explicit
-directory: the header **+**, the Settings **New session** button, swipe to a
-new tab, the session map, deep links and voice. It never overrides:
+The default applies to new Cloud sessions without an explicit directory. For
+example, pull left past the last tab in a phone row and release when the **+**
+fills in, or choose **Settings → New session**. The same default applies to
+new Cloud sessions started by deep links or voice. It never overrides:
 
 - a directory picked in the composer's directory sheet or the drawer,
+- an explicit repo or home directory, including a long-press shortcut or a
+  [session map insertion](../README.md#exploring-the-session-map),
+- the destination of a session started on a linked computer,
 - a resumed session (it keeps its original directory),
 - a forked session (it inherits the source session's directory).
 
