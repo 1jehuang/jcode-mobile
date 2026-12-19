@@ -2210,7 +2210,7 @@ impl MobileApp {
                 let ink = if held { t.accent } else if busy { t.ok }
                     else if slot.same_row { t.text_secondary } else { t.text_muted };
                 let width = (slot.width * 0.46).min(if busy || held { 5. } else { 3. });
-                content = content.child(div().flex_none().w(px(width)).h(px(height)).rounded_full().bg(ink));
+                content = content.child(crate::ink_border::tab_mark(width, height, ink));
             } else {
                 content = content.px(px(9.)).gap(px(5.))
                     .when(busy, |d| d.child(crate::ink_border::ink_spinner(13., t.text)))

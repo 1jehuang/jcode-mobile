@@ -4166,6 +4166,23 @@
       ]
     },
     {
+      "owner": "src/ink_border.rs::tab_mark",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/ink_border.rs::tests::collapsed_tab_marks_stay_filled_at_phone_widths"
+          ],
+          "note": "CPU masks stay filled and deterministic even for narrow tab strips, with pressure changes along full-size indicators. Does not assert native display compositing."
+        }
+      ]
+    },
+    {
       "owner": "src/ink_border.rs::map_frame",
       "renderer": true,
       "handler": false,
@@ -4324,6 +4341,6 @@
   "snapshot": {
     "control_site_count": 336,
     "event_site_count": 193,
-    "owner_count": 170
+    "owner_count": 171
   }
 }
