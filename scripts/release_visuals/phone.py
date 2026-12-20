@@ -18,7 +18,7 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset', 'voice-signal',
     'draft-video', 'chat-video',
-    'attachment-menu', 'draft-file', 'chat-file',
+    'attachment-menu', 'attachment-preview', 'draft-file', 'chat-file',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass',
     'draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit', 'control-receipt',
     'reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',

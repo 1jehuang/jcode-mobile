@@ -348,11 +348,13 @@ def start(action, profile):
         path = Path('/tmp/sample.mp4')
         path.write_bytes(_video())
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
-    elif action in (*DRAFT_PHOTOS, 'queued-photo'):
-        # Only the desktop picker sees this file, inside the private tmpfs.
+    elif action in (*DRAFT_PHOTOS, 'queued-photo', 'attachment-preview'):
+        # The desktop picker and optional static preview share the private tmpfs.
         path = Path('/tmp/lake.png')
         path.write_bytes(_poster_png(portrait=action == 'draft-portrait'))
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
+        if action == 'attachment-preview':
+            os.environ['JCODE_MOBILE_INLINE_CAMERA'] = '1'
     if action == 'refresh-photo':
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=False)))
         ready.set()  # phone.py waits separately for the native simulator.
@@ -485,7 +487,7 @@ def interact(action, touch):
         if not RECEIPT.wait(timeout=3):
             raise RuntimeError('Preview did not reach the synthetic control receipt')
         touch('mousemove', 500, 800, 'click', 1)
-    elif action == 'attachment-menu':
+    elif action in ('attachment-menu', 'attachment-preview'):
         touch('mousemove', 68, 1524, 'click', 1)
     elif action == 'draft-file':
         # Rightmost action on both versions: media-only on the previous preview.

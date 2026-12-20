@@ -84,6 +84,33 @@ class InternalTests(unittest.TestCase):
                                       'mousemove', 630, 1380, 'click', 1)
         internal.interact('chat-file', self.fail)
 
+    def test_attachment_preview_only_adds_the_private_lake_camera_input(self):
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.start('attachment-preview', self.fail)
+        self.assertEqual(internal.inventory('attachment-preview'), internal.inventory('attachment-menu'))
+        self.assertEqual(internal.messages('attachment-preview'), internal.messages('attachment-menu'))
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
+        self.enterContext(patch.object(internal.threading, 'Thread'))
+        for action in ('attachment-menu', 'attachment-preview'):
+            with (self.subTest(action=action), patch.dict(internal.os.environ, {}, clear=True),
+                  patch.object(Path, 'write_bytes', autospec=True) as write):
+                self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+                internal.start(action, Mock())
+                touch = Mock()
+                internal.interact(action, touch)
+                touch.assert_called_once_with('mousemove', 68, 1524, 'click', 1)
+                if action == 'attachment-menu':
+                    write.assert_not_called()
+                    self.assertEqual(dict(internal.os.environ), {})
+                else:
+                    poster = base64.b64decode(internal.illustration()['data'])
+                    write.assert_called_once_with(Path('/tmp/lake.png'), poster)
+                    self.assertEqual(dict(internal.os.environ), {
+                        'JCODE_MOBILE_ATTACH': '/tmp/lake.png', 'JCODE_MOBILE_INLINE_CAMERA': '1',
+                    })
+
     @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg required')
     def test_video_tiles_use_the_same_private_clip_on_both_builds(self):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
