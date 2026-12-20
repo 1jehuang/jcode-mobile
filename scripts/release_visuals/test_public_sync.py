@@ -19,7 +19,7 @@ class PublicSyncTests(unittest.TestCase):
     def test_fixed_inputs_and_only_image_fixture_mounts_the_icon(self):
         pins = previews.sources()
         scenes = render.recipes(sorted(previews.SCENES.glob('*/*.json')), pins)
-        linked = {s['fixture']: s for _, s in scenes if s['fixture'] in phone.PUBLIC_SYNC}
+        linked = {s['fixture']: s for _, s in scenes if s.get('fixture') in phone.PUBLIC_SYNC}
         self.assertEqual(linked.keys(), phone.PUBLIC_SYNC.keys())
         for action, scene in linked.items():
             with self.subTest(action=action), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):

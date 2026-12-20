@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 
 import discord_media
-from release_visuals import common, gestures, previews, render, video
+from release_visuals import common, gestures, performance, performance_spec, previews, render, video
 
 
 def coverage(items, slugs):
@@ -53,11 +55,25 @@ def plan(build, pins):
     scenes = render.recipes(paths, pins, internal=True) if paths else []
     by_slug = {path.stem: (path, scene) for path, scene in scenes}
     notes, order = coverage(json.loads((root / f'{build}.json').read_bytes()), by_slug)
-    return notes, [by_slug[slug] for slug in order]
+    selected = [by_slug[slug] for slug in order]
+    metrics = [performance_spec.summary(s) for _, s in selected if 'performance' in s]
+    if metrics:
+        # Keep the human changes in order. Each shared benchmark appears once,
+        # in first-reference order, even if the image or clip is unavailable.
+        changes = [re.sub(r'^[-*+•]\s+', '', line) for line in notes.splitlines()]
+        section = '**Performance**\n' + '\n'.join(metrics)
+        notes = '**What changed**\n- ' + '\n- '.join(changes) + '\n\n' + section
+        if len(notes.encode('utf-16-le')) > 2 * 1900:
+            raise ValueError('Shorten the announcement so Discord will not truncate the measurements')
+        print(section)
+    return notes, selected
 
 
 def checked_pair(directory, recipe, scene, pins):
     """Match both preview sides to the reviewed recipe and frozen build evidence."""
+    if 'performance' in scene:
+        performance_spec.validate(scene, recipe.stem, internal=True)
+        return performance.render(recipe, scene, pins, directory, check=True)
     folder = directory / scene['after'] / recipe.stem
     files = video.FILES if 'video' in scene else {'before.webp', 'after.webp', 'comparison.json'}
     if (folder.is_symlink() or folder.parent.is_symlink()
@@ -89,32 +105,46 @@ def checked_pair(directory, recipe, scene, pins):
     return folder
 
 
-def compose(website, folders, pins):
+def _compositor(website):
     # Source checkout only. The installed sender never imports the site, the
     # compositor, or Pillow, and never receives arbitrary scripts or raw frames.
     path = website / 'tools/changelog/discord_cards.py'
     spec = importlib.util.spec_from_file_location('discord_cards', path)
     compositor = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(compositor)
-    # Video is already a labeled, synchronized pair. Reserve its own native
-    # attachment, grouping only stills into the remaining slots.
-    stills, clips = [], []
+    return compositor
+
+
+def compose(website, folders, pins):
+    # Chart PNGs and MP4s already contain both sides. Group only application
+    # stills into the remaining slots. Chart-only releases need no website.
+    pairs = [(folder, json.loads((folder / 'comparison.json').read_bytes())) for folder in folders]
+    if any('performance' not in data for _, data in pairs):
+        compositor = _compositor(website)
+    stills, singles = [], []
     releases = {}
-    for folder in folders:
-        data = json.loads((folder / 'comparison.json').read_bytes())
-        if 'video' in data:
+    for folder, data in pairs:
+        if 'performance' in data:
+            meta = dict(slug=folder.name, title=data['title'], description=data['caption'])
+            if 'video' in data:
+                meta.update(sha256=data['video']['sha256'], description=f"{data['title']}: {data['caption']}")
+                singles.append((meta, (folder / video.MOVIE).read_bytes()))
+            else:
+                meta.update(sha256=data['source']['png_sha256'])
+                singles.append((meta, (folder / performance.POSTER).read_bytes()))
+        elif 'video' in data:
             (meta, _), = compositor.sheets([folder])
-            clips.append((dict(meta, sha256=data['video']['sha256']), (folder / video.MOVIE).read_bytes()))
+            singles.append((dict(meta, sha256=data['video']['sha256']), (folder / video.MOVIE).read_bytes()))
         else:
             stills.append(folder)
             for side in common.SIDES:
                 build = data[side]
                 releases[build] = previews.display_info(pins[build])
-    if len(clips) + bool(stills) > 10:
-        raise ValueError('Too many video comparisons. Allow one attachment per clip and one for any stills.')
-    cards = compositor.cards(stills, releases=releases, limit=10-len(clips))
+    if len(singles) + bool(stills) > 10:
+        raise ValueError('Too many video or performance comparisons. Reserve one slot for any app stills.')
+    cards = compositor.cards(stills, releases=releases, limit=10-len(singles)) if stills else []
     order = {folder.name: i for i, folder in enumerate(folders)}
-    return sorted(cards + clips, key=lambda item: order[item[0]['slug']])
+    return sorted(cards + singles, key=lambda item: order[item[0]['slug']])
 
 
 def package(build, ipa_sha256, notes, cards, review, output):
@@ -151,7 +181,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--validate', action='store_true', help='Check plans without captures, website or Pillow')
     parser.add_argument('--build', help='Exact internal CFBundleVersion')
-    parser.add_argument('--captures', type=Path, help='Root of checked --internal render output')
+    parser.add_argument('--captures', type=Path, help='Root of checked --internal render output (optional for charts only)')
     parser.add_argument('--website', type=Path, default=previews.ROOT.parent / 'jcode-website',
                         help='Trusted Jcode website checkout containing the card compositor')
     parser.add_argument('--review', type=Path, help='New folder for previews, or reviewed folder for --reviewed')
@@ -164,8 +194,8 @@ def main(argv=None):
         parser.error('Creating a bundle requires both --reviewed and --output')
     if args.validate and (args.review or args.captures or args.output):
         parser.error('--validate only checks coverage')
-    if not args.validate and not (args.build and args.captures and args.review):
-        parser.error('Specify --build, --captures and --review')
+    if not args.validate and not (args.build and args.review):
+        parser.error('Specify --build and --review')
     try:
         root = previews.INTERNAL_SCENES
         # A build with only text_only explanations needs no binaries or pins.
@@ -180,10 +210,17 @@ def main(argv=None):
                 continue
             if not scenes:
                 raise ValueError('Text-only build. Use --discord-notes-file, not a visual bundle.')
-            folders = [checked_pair(args.captures, path, scene, pins) for path, scene in scenes]
-            cards = compose(args.website, folders, pins)
+            if args.captures:
+                folders = [checked_pair(args.captures, path, scene, pins) for path, scene in scenes]
+                cards = compose(args.website, folders, pins)
+            else:
+                if not all('performance' in scene for _, scene in scenes):
+                    raise ValueError('Specify --captures for app comparisons')
+                with tempfile.TemporaryDirectory() as tmp:
+                    folders = [performance.render(path, scene, pins, Path(tmp)) for path, scene in scenes]
+                    cards = compose(args.website, folders, pins)
             package(build, pins[build]['ipa_sha256'], notes, cards, args.review, args.output)
-    except (ImportError, OSError, ValueError, KeyError, TypeError) as error:
+    except (ImportError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.error(str(error))
 
 

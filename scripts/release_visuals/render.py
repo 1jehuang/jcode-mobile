@@ -3,18 +3,32 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
 
 if __package__:
-    from . import common, gestures, phone, previews, video
+    from . import common, gestures, performance, performance_spec, phone, previews, video
 else:
     import common
     import gestures
+    import performance
+    import performance_spec
     import phone
     import previews
     import video
+
+
+def _check_sources(scene, pins, internal):
+    if any(scene[side] not in pins for side in common.SIDES):
+        if internal:
+            raise ValueError('Both internal builds must be in changelog/discord-visuals/sources.json')
+        raise ValueError('Both public builds must be in changelog/visuals/sources.json')
+    if internal and pins[scene['before']].get('staged') is not False:
+        raise ValueError('Only the after build may be staged. Use a confirmed internal baseline')
+    if pins[scene['before']]['revision'] == pins[scene['after']]['revision']:
+        raise ValueError('A visual change needs two different mobile source revisions')
 
 
 def validate(scene, pins, *, internal=False):
@@ -26,14 +40,7 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Internal-only previews cannot claim a publication date')
     if not internal and not scene.get('published_at'):
         raise ValueError('Include the verified public release time in published_at')
-    if any(scene[side] not in pins for side in common.SIDES):
-        if internal:
-            raise ValueError('Both internal builds must be in changelog/discord-visuals/sources.json')
-        raise ValueError('Both public builds must be in changelog/visuals/sources.json')
-    if internal and pins[scene['before']].get('staged') is not False:
-        raise ValueError('Only the after build may be staged. Use a confirmed internal baseline')
-    if pins[scene['before']]['revision'] == pins[scene['after']]['revision']:
-        raise ValueError('A visual change needs two different mobile source revisions')
+    _check_sources(scene, pins, internal)
     fixture = scene.get('fixture')
     devices = phone.INTERNAL_DEVICES if internal else phone.DEVICES
     if not isinstance(fixture, str) or fixture not in devices:
@@ -67,8 +74,15 @@ def recipes(paths, pins, *, internal=False):
     seen = set()
     result = []
     for path in paths:
-        scene = common.load(path, 'mobile')
-        validate(scene, pins, internal=internal)
+        if path.stem.startswith('perf-'):
+            scene = json.loads(path.read_bytes())
+            performance_spec.validate(scene, path.stem, internal=internal)
+            if path.parent.name != scene['after']:
+                raise ValueError('The performance directory must match the after build')
+            _check_sources(scene, pins, internal)
+        else:
+            scene = common.load(path, 'mobile')
+            validate(scene, pins, internal=internal)
         key = (scene['after'], path.stem)
         if key in seen:
             raise ValueError(f'Duplicate comparison: {path.name}')
@@ -90,9 +104,14 @@ def release_plan(number):
     print(f'Offline Mobile review for build {number}:')
     for path, scene in scenes:
         kind = 'video: ' + scene['video'] if 'video' in scene else 'still'
+        if 'performance' in scene:
+            kind = 'performance: ' + scene['performance']['graphic']
         print(f"  {scene['before']} → {scene['after']}/{path.stem}: {scene['title']} ({kind})")
         if 'entry' in scene:
             print('    ' + scene['entry'])
+    metrics = [performance_spec.summary(s) for _, s in scenes if 'performance' in s]
+    if metrics:
+        print('**Performance**', *metrics, sep='\n')
     print(f'Render and verify changelog/visuals/build-{number}/*.json as in docs/RELEASE_VISUALS.md')
 
 
@@ -109,10 +128,6 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, help='Reviewed comparison folder root')
     parser.add_argument('scenes', type=Path, nargs='*', help='Default: all recipes in the selected ledger')
     args = parser.parse_args(argv)
-    if not args.validate and args.artifacts is None:
-        parser.error('Specify --artifacts for preparation or capture')
-    if args.prepare and not args.jcode:
-        parser.error('--prepare requires --jcode')
     if not (args.prepare or args.validate or args.output):
         parser.error('Rendering and --check require --output')
     try:
@@ -123,12 +138,20 @@ def main(argv=None):
             scope = 'internal-only ' if args.internal else ''
             print(f'Validated {len(scenes)} {scope}Mobile comparison recipes offline')
             return
-        versions = {scene[side] for _, scene in scenes for side in common.SIDES}
-        if any(scene['fixture'] == 'connected-draft' for _, scene in scenes):
-            versions.add(previews.FIXTURE_SOURCE)
-        versions.update(previews.PHOTO_PREFIX + scene['after'] for _, scene in scenes
-                        if scene['fixture'] == 'refresh-photo')
+        phones = [scene for _, scene in scenes if 'fixture' in scene]
+        if phones and args.artifacts is None:
+            parser.error('Specify --artifacts for preparation or capture')
         if args.prepare:
+            if not phones:
+                print('Performance graphics require no app builds.')
+                return
+            if not args.jcode:
+                parser.error('--prepare requires --jcode')
+            versions = {scene[side] for scene in phones for side in common.SIDES}
+            if any(scene['fixture'] == 'connected-draft' for scene in phones):
+                versions.add(previews.FIXTURE_SOURCE)
+            versions.update(previews.PHOTO_PREFIX + scene['after'] for scene in phones
+                            if scene['fixture'] == 'refresh-photo')
             previews.prepare(args.artifacts, args.jcode, versions, pins)
             return
 
@@ -149,7 +172,9 @@ def main(argv=None):
             return phone.capture(scene, binary, fixture, frames=frames), proof
 
         for path, scene in scenes:
-            if 'video' in scene:
+            if 'performance' in scene:
+                dest = performance.render(path, scene, pins, args.output, check=args.check)
+            elif 'video' in scene:
                 dest = video.render(path, args.output, capture, pins, check=args.check)
             else:
                 dest = common.render(path, args.output, 'mobile', capture, check=args.check)

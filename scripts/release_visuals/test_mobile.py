@@ -33,7 +33,7 @@ class MobileTests(unittest.TestCase):
         with patch('subprocess.run', side_effect=AssertionError('not offline')):
             pairs = render.recipes(paths, self.pins)
         self.assertTrue({'connected-draft', 'git-clean', 'six-tabs', 'edit-menu'}
-                        <= {s['fixture'] for _, s in pairs})
+                        <= {s['fixture'] for _, s in pairs if 'fixture' in s})
         self.assertEqual(self.pins[self.scene['after']]['revision'], 'c10e4d4d8c3a770156cd0e6b788bd6c78c3731ee')
         self.assertEqual(self.scene['published_at'], '2026-12-09T11:06:32Z')
         with self.assertRaisesRegex(ValueError, 'Duplicate'):
@@ -80,6 +80,8 @@ class MobileTests(unittest.TestCase):
         scenes = render.recipes(sorted(previews.SCENES.glob('*/*.json')), self.pins)
         with patch.dict(os.environ, host), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
             for _, scene in scenes:
+                if 'performance' in scene:
+                    continue  # No executable or sandbox for measured graphics.
                 args, env = phone.sandbox(scene, '/app', '/server')
                 self.assertEqual(args[0], 'bwrap')
                 for flag in ('--unshare-all', '--die-with-parent', '--tmpfs', '--new-session'):
