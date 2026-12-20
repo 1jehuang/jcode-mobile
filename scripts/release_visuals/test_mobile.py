@@ -152,7 +152,8 @@ class MobileTests(unittest.TestCase):
         self.assertIn('draft-menu', result.stdout)
         self.assertIn('git-status', result.stdout)
         self.assertNotIn('session-tabs', result.stdout)
-        self.assertIn('Linux GPUI phone previews', result.stdout)
+        self.assertIn('Offline Mobile review for build 1796452647', result.stdout)
+        self.assertNotIn('Linux GPUI', result.stdout)
         for args in (('1796452647', '--execute'), ('1796452647', '--pending'),
                      ('1796452647', '--state-dir', ''), ('1',), ('../',)):
             with self.subTest(args=args):

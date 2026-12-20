@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 import json
 from pathlib import Path
 import plistlib
@@ -90,7 +91,33 @@ def internal_sources():
             if not marker or section.count('JcodeTestFlightOrdinal') != 1:
                 raise ValueError(f'Expected one signed JcodeTestFlightOrdinal for {version}')
             pins[version]['testflight_ordinal'] = marker[1]
+        elif marker := re.search(r'\bsigned ordinal was `([1-9][0-9]{0,8})`', section):
+            # Some confirmation records give the signed value in prose. This
+            # is for captions only, not permission to change the plist fixture.
+            pins[version]['display_ordinal'] = marker[1]
     return pins
+
+
+@lru_cache(maxsize=128)
+def _app_version(revision):
+    # Read the version that the pinned source actually bundles, not today's
+    # checkout. A receipt-only checkout may have no Git history for this build.
+    script = subprocess.run(['git', '-C', ROOT, 'show', f'{revision}:scripts/ios-bundle.sh'],
+                            capture_output=True, text=True, timeout=10)
+    match = re.search(r'<key>CFBundleShortVersionString</key>\s*<string>([0-9]+(?:\.[0-9]+){1,2})</string>',
+                      script.stdout)
+    return match[1] if match else None
+
+
+def display_info(pin):
+    result = {}
+    if version := _app_version(pin['revision']):
+        result['version'] = version
+    if ordinal := pin.get('testflight_ordinal', pin.get('display_ordinal')):
+        if not isinstance(ordinal, str) or not re.fullmatch('[1-9][0-9]{0,8}', ordinal):
+            raise ValueError('Expected a signed TestFlight ordinal for the label')
+        result['testflight_ordinal'] = ordinal
+    return result
 
 
 def installed_plist(scene, side, pins):

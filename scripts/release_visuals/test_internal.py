@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import plistlib
+import shutil
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -67,6 +68,26 @@ class InternalTests(unittest.TestCase):
         self.assertTrue(caption['text'])
         self.assertEqual(rows, internal.messages('reply-image'))
         internal.interact('image-label', self.fail)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg required')
+    def test_video_tiles_use_the_same_private_clip_on_both_builds(self):
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.start('draft-video', self.fail)
+        self.assertFalse(any('images' in row for row in internal.messages('draft-video')))
+        prompt, call, result, _ = internal.messages('chat-video')
+        self.assertEqual(prompt['images'], result['images'])
+        self.assertEqual(result['tool_results'][0]['tool_use_id'], call['tool_calls'][0]['id'])
+        clip, = prompt['images']
+        self.assertEqual(clip['media_type'], 'video/mp4')
+        video = base64.b64decode(clip['data'], validate=True)
+        self.assertEqual(video[4:8], b'ftyp')
+        self.assertLess(len(video), 1024 * 1024)
+        self.assertEqual(video, internal._video())
+        touch = Mock()
+        internal.interact('draft-video', touch)
+        touch.assert_called_once_with('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+                                      'mousemove', 570, 1380, 'click', 1)
+        internal.interact('chat-video', self.fail)
 
     def test_control_receipt_requires_the_private_preview_and_no_existing_echo(self):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):

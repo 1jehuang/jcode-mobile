@@ -58,7 +58,11 @@ jobs:
         if: hashFiles('changelog/discord-visuals/**') != ''
         run: python3 -S scripts/discord_visuals.py --validate
       - name: Install offline test dependencies
-        run: python3 -m pip install cryptography Pillow
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffprobe -version
+          python3 -m pip install cryptography Pillow
       - name: Test Mobile visual provenance and capture safeguards offline
         run: python3 -m unittest discover -s scripts/release_visuals -p 'test_*.py' -v
       - name: Test cloud runtime rollout compatibility gate offline

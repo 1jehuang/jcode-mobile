@@ -1,0 +1,104 @@
+"""Reviewed touch timelines shared by the private phone and video compositor.
+
+Each sample is a pressed position in native 2x pixels or None for finger up.
+Interpolate *input*, never screenshots. No scene-supplied events or commands.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+import sys
+import time
+
+FPS = 24
+STALLED = 75
+
+
+def rest(count):
+    return (None,) * count
+
+
+def hold(count, x, y):
+    return ((x, y),) * count
+
+
+def drag(count, start, end):
+    points = []
+    for i in range(count):
+        t = i / (count - 1)
+        t = t * t * (3 - 2 * t)
+        points.append(tuple(round(a + t * (b - a)) for a, b in zip(start, end)))
+    return tuple(points)
+
+
+@dataclass(frozen=True)
+class Timeline:
+    fixtures: tuple[str, ...]
+    samples: tuple[tuple[int, int] | None, ...]
+    # The two clean stills come from the same instant, which can be mid-gesture.
+    poster: int
+
+
+OPEN_DRAWER = drag(16, (24, 670), (630, 670)) + rest(15)
+TIMELINES = {
+    'observe': Timeline((), rest(72), 36),
+    'tap-image': Timeline(('image-viewer',), rest(12) + hold(3, 250, 540) + rest(45), 44),
+    'inspect-image': Timeline(('image-viewer',), rest(12) + hold(3, 250, 540) + rest(21)
+                             + hold(3, 375, 1170) + rest(18) + drag(18, (520, 640), (230, 510))
+                             + rest(32), 89),
+    'hold-draft': Timeline(('edit-menu',), rest(12) + hold(24, 510, 1494) + rest(36), 49),
+    'swipe-tabs': Timeline(('six-tabs',), rest(12) + drag(14, (275, 550), (635, 550)) + rest(34), 44),
+    'swipe-to-close': Timeline(('sidebar-closed', 'swipe-tab'), rest(12) + OPEN_DRAWER
+                              + drag(15, (468, 482), (205, 482)) + hold(15, 205, 482) + rest(35), 65),
+    'drawer-edge': Timeline(('drawer',), rest(12) + drag(16, (156, 670), (630, 670)) + rest(38), 50),
+    'tap-pan-fit': Timeline(('reply-image', 'pan-image', 'fit-image'), rest(12) + hold(3, 290, 600)
+                           + rest(17) + drag(16, (510, 600), (300, 600)) + rest(24)
+                           + hold(3, 290, 600) + rest(33), 60),
+    'hold-chat': Timeline(('chat-hold',), rest(12) + hold(24, 255, 360) + rest(36), 49),
+    'tap-tab': Timeline(('tab-focus',), rest(12) + hold(3, 493, 142) + rest(45), 44),
+    'attach-video': Timeline(('draft-video',), rest(12) + hold(3, 68, 1524) + rest(21)
+                             + hold(3, 570, 1380) + rest(45), 65),
+}
+
+
+def timeline(name, action, crop):
+    plan = TIMELINES.get(name) if isinstance(name, str) else None
+    if not plan or (plan.fixtures and action not in plan.fixtures):
+        raise ValueError('Expected a reviewed video gesture for this fixture')
+    x, y, w, h = crop
+    if w < 320 or h < 100:
+        raise ValueError('Use a larger crop for a legible video')
+    if any(p and not (x <= p[0] < x+w and y <= p[1] < y+h) for p in plan.samples):
+        raise ValueError('The video crop must include the entire gesture')
+    return plan
+
+
+def record(plan, crop, app, touch):
+    """Run only on phone.py's private display. Stream unmarked crops, not full screens."""
+    from PIL import ImageGrab
+
+    x, y, w, h = crop
+    previous = None
+    start = time.monotonic()
+    for i, point in enumerate(plan.samples):
+        deadline = start + i / FPS
+        time.sleep(max(0, deadline - time.monotonic()))
+        if point != previous:
+            if point is None:
+                touch('mouseup', 1)
+            elif previous is None:
+                touch('mousemove', *point, 'mousedown', 1)
+            else:
+                touch('mousemove', *point)
+        previous = point
+        # Give GPUI time to paint after delivering this sample. Do not silently
+        # time-stretch a stalled preview, or pass a blank display off as motion.
+        time.sleep(max(0, deadline + .5 / FPS - time.monotonic()))
+        frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+        low, high = frame.convert('L').getextrema()
+        if app.poll() is not None or high - low < 50:
+            raise RuntimeError('Preview exited or did not paint while recording')
+        if time.monotonic() - deadline > 3 / FPS:
+            print(f'Phone preview stalled at frame {i}. Retry on an idle host.', file=sys.stderr)
+            raise SystemExit(STALLED)
+        sys.stdout.buffer.write(frame.crop((x, y, x+w, y+h)).convert('RGB').tobytes())

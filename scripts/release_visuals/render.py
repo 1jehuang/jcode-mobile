@@ -8,16 +8,18 @@ import re
 import subprocess
 
 if __package__:
-    from . import common, phone, previews
+    from . import common, gestures, phone, previews, video
 else:
     import common
+    import gestures
     import phone
     import previews
+    import video
 
 
 def validate(scene, pins, *, internal=False):
     fields = {*common.SIDES, *common.COPY, 'crop', 'focus', 'entry', 'published_at',
-              'fixture', 'appearance', 'draft'}
+              'fixture', 'appearance', 'draft', 'video'}
     if scene.keys() - fields:
         raise ValueError('Only named phone fixtures and shared inputs are allowed')
     if internal and 'published_at' in scene:
@@ -54,6 +56,8 @@ def validate(scene, pins, *, internal=False):
     width, height = devices[fixture]
     if x + w > width * 2 or y + h > height * 2:
         raise ValueError('Crop extends beyond native phone pixels')
+    if 'video' in scene:
+        gestures.timeline(scene['video'], fixture, scene['crop'])
 
 
 def recipes(paths, pins, *, internal=False):
@@ -83,9 +87,10 @@ def release_plan(number):
     if not paths:
         raise ValueError(f'No reviewed recipes for build {number}. See docs/RELEASE_VISUALS.md')
     scenes = recipes(paths, previews.sources())
-    print(f'Offline Mobile review for build {number}: Linux GPUI phone previews, not iOS captures.')
+    print(f'Offline Mobile review for build {number}:')
     for path, scene in scenes:
-        print(f"  {scene['before']} → {scene['after']}/{path.stem}: {scene['title']}")
+        kind = 'video: ' + scene['video'] if 'video' in scene else 'still'
+        print(f"  {scene['before']} → {scene['after']}/{path.stem}: {scene['title']} ({kind})")
         if 'entry' in scene:
             print('    ' + scene['entry'])
     print(f'Render and verify changelog/visuals/build-{number}/*.json as in docs/RELEASE_VISUALS.md')
@@ -127,7 +132,7 @@ def main(argv=None):
             previews.prepare(args.artifacts, args.jcode, versions, pins)
             return
 
-        def capture(scene, side):
+        def capture(scene, side, *, frames=None):
             validate(scene, pins, internal=args.internal)
             version = scene[side]
             binary, proof = previews.verified(args.artifacts, version, pins[version])
@@ -141,10 +146,14 @@ def main(argv=None):
                 ref = scene['after']
                 fixture, _ = previews.verified(args.artifacts, previews.PHOTO_PREFIX + ref,
                                                pins[ref], previews.PHOTO_FIXTURE)
-            return phone.capture(scene, binary, fixture), proof
+            return phone.capture(scene, binary, fixture, frames=frames), proof
 
-        for path, _ in scenes:
-            print(common.render(path, args.output, 'mobile', capture, check=args.check), flush=True)
+        for path, scene in scenes:
+            if 'video' in scene:
+                dest = video.render(path, args.output, capture, pins, check=args.check)
+            else:
+                dest = common.render(path, args.output, 'mobile', capture, check=args.check)
+            print(dest, flush=True)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         parser.error(str(error))
 

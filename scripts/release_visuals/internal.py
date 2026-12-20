@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import threading
 import time
 
@@ -79,6 +80,15 @@ def illustration(*, banner=False, sheet=False):
     return {'media_type': 'image/png', 'data': base64.b64encode(png).decode('ascii')}
 
 
+def _video():
+    """One second of silent, synthetic H.264, never a real file or recording."""
+    return subprocess.check_output([
+        'ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24',
+        '-frames:v', '24', '-an', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p',
+        '-bsf:v', 'filter_units=remove_types=6', '-fflags', '+bitexact', '-f', 'mp4',
+        '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'], timeout=10)
+
+
 def messages(action):
     if action == 'version-label':
         return []  # Let the app render its own empty-chat panel after history loads.
@@ -95,6 +105,11 @@ def messages(action):
     if action == 'control-receipt':
         add('user', 'Plan a morning at Pine Point.')
         add('system', 'Account quota exhausted.')
+    elif action == 'chat-video':
+        clip = dict(media_type='video/mp4', data=base64.b64encode(_video()).decode('ascii'))
+        add('user', 'Can you show the clip again?', images=[clip])
+        tool('read', {'file_path': 'sample.mp4'}, 'Video: sample.mp4 (video/mp4)', images=[clip])
+        add('assistant', 'Here it is.')
     elif action == 'md-outline':
         add('user', 'Plan a morning at Pine Point.')
         add('assistant', '# Pine Point loop\n\n'
@@ -286,7 +301,12 @@ def start(action, profile):
     if __file__ != '/internal.py' or not Path('/preview').is_file():
         raise RuntimeError('Synthetic sessions require the phone capture namespace')
     ready = threading.Event()
-    if action in DRAFT_PHOTOS:
+    if action == 'draft-video':
+        # The private tmpfs and the whole picker input disappear at exit.
+        path = Path('/tmp/sample.mp4')
+        path.write_bytes(_video())
+        os.environ['JCODE_MOBILE_ATTACH'] = str(path)
+    elif action in DRAFT_PHOTOS:
         # Only the desktop picker sees this file, inside the private tmpfs.
         path = Path('/tmp/lake.png')
         path.write_bytes(_poster_png(portrait=action == 'draft-portrait'))
@@ -379,6 +399,9 @@ def interact(action, touch):
         if not RECEIPT.wait(timeout=3):
             raise RuntimeError('Preview did not reach the synthetic control receipt')
         touch('mousemove', 500, 800, 'click', 1)
+    elif action == 'draft-video':
+        touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+              'mousemove', 570, 1380, 'click', 1)
     elif action in DRAFT_PHOTOS:
         from PIL import ImageGrab
         # Add > Photos & Videos, then tap the thumbnail, not its remove button.

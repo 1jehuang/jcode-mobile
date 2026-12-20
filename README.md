@@ -6,7 +6,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 
 **Try it:** join the public TestFlight beta at https://testflight.apple.com/join/ZHSYwcyf (needs a Jcode account).
 
-[Compare Mobile updates](https://jcode.sh/releases#visual-mobile) in the native Linux phone preview built from public beta source revisions.
+[Compare Mobile updates](https://jcode.sh/releases#visual-mobile) with side-by-side stills and playable gesture demos from public beta versions.
 
 **Release notes:** [TestFlight and GitHub announcements on Discord](docs/RELEASE_NOTES.md). The watcher automatically announces internal TestFlight builds without a join link. It updates the same message when it verifies public availability.
 
@@ -22,6 +22,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - **Accounts & limits** appears below common repos in an empty chat and in the sessions drawer. Bars show usage, percentages show what remains, and the clock shows time until reset.
 - Images in replies fit the chat column. Tap a photo to zoom in place, drag to pan, or pinch to adjust the zoom. Tap again to fit the whole image.
 - To attach media, tap **+ → Photos & Videos** beside the input line. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
+- Tap the **play** button on a draft, sent video or attached reply to watch it without leaving Jcode. Playback uses the phone's codecs, not the model. H.264 MP4 is the most portable option. A `[Video]` label without a play button means the chat didn't deliver the clip itself. Finish voice capture before playing a video.
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.

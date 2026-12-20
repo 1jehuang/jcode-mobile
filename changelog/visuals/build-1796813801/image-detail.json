@@ -1,0 +1,16 @@
+{
+  "before": "build-1796452647",
+  "after": "build-1796813801",
+  "published_at": "2026-12-09T11:06:32Z",
+  "entry": "Images open fitted to the screen. Pinch or use the zoom buttons to see details.",
+  "title": "Zoom in and drag to see details",
+  "caption": "Tap the image, choose View detail, then drag to explore the enlarged icon.",
+  "alt_before": "The black and white icon stays inline in the reply after the taps and drag.",
+  "alt_after": "The enlarged icon moves with the drag. A close-up of the ink lines fills the viewer above the Fit to screen button.",
+  "fixture": "image-viewer",
+  "video": "inspect-image",
+  "draft": "",
+  "appearance": "light",
+  "crop": [0, 134, 750, 1200],
+  "focus": [242, 1010, 265, 52]
+}

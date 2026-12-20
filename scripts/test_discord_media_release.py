@@ -160,6 +160,55 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 media.check_png(data)
 
+    def test_mixed_review_binds_original_mp4_and_video_copy(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        record = dict(bundle(), schema=2, cards=[clip(), card()])
+        pairs = []
+        for c in record['cards']:
+            meta = c.copy()
+            pairs.append((meta, base64.b64decode(meta.pop('mp4' if 'mp4' in c else 'png'))))
+        review = root / 'review'
+        args = (BUILD_ID, record['ipa_sha256'], record['notes'], pairs, review)
+        visuals.package(*args, None)
+        movie, = review.glob('*.mp4')
+        self.assertEqual(movie.read_bytes(), mp4())
+        self.assertEqual(json.loads((review / 'videos.json').read_text()), media.unpack(record, BUILD)['videos'])
+        for path in (movie, review / 'videos.json'):
+            saved = path.read_bytes()
+            path.write_bytes(saved + b' ')
+            with self.assertRaisesRegex(ValueError, 'Review files changed'):
+                visuals.package(*args, root / 'bad')
+            path.write_bytes(saved)
+        output = root / 'bundle.json'
+        visuals.package(*args, output)
+        self.assertEqual(record, json.loads(output.read_bytes()))
+
+    def test_native_clip_reserves_a_slot_and_never_enters_png_composition(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        pins = {'build-100': {'revision': 'a'*40}, BUILD_ID: {'revision': 'b'*40}}
+        still = root / 'still'
+        still.mkdir()
+        (still / 'comparison.json').write_text(json.dumps(dict(before='build-100', after=BUILD_ID)))
+        movies = []
+        for i in range(11):
+            movie = root / f'video-{i}'
+            movie.mkdir()
+            (movie / 'comparison.json').write_text(json.dumps(dict(video={'sha256': '1'*64})))
+            (movie / 'comparison.mp4').write_bytes(b'original')
+            movies.append(movie)
+        with patch.object(visuals.importlib.util, 'module_from_spec') as module, \
+                patch.object(visuals.importlib.util, 'spec_from_file_location'), \
+                patch.object(visuals.previews, '_app_version', return_value='1.0'):
+            compositor = module.return_value
+            compositor.sheets.side_effect = lambda folders: [({'slug': folders[0].name}, [])]
+            compositor.cards.return_value = [({'slug': 'still'}, b'png')]
+            pairs = visuals.compose(root, [movies[0], still, movies[1]], pins)
+            self.assertEqual([data for meta, data in pairs], [b'original', b'png', b'original'])
+            compositor.cards.assert_called_once_with([still], releases={k: {'version': '1.0'} for k in pins}, limit=8)
+            for folders in [movies, movies[:10] + [still]]:
+                with self.assertRaisesRegex(ValueError, 'Too many video'):
+                    visuals.compose(root, folders, pins)
+
     def test_only_faststart_silent_24fps_h264_without_metadata(self):
         self.assertEqual(media.check_mp4(mp4()), (96, 64, 24))
         self.assertEqual(media.check_mp4(mp4(frames=144, size='2304x32')), (2304, 32, 144))

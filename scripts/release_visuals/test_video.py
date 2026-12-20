@@ -1,0 +1,161 @@
+"""Synthetic, offline proof of the gesture, raw-capture and encoded-MP4 contracts."""
+from contextlib import redirect_stderr
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+
+if __package__:
+    from . import common, gestures, phone, previews, render, video
+else:
+    import common
+    import gestures
+    import phone
+    import previews
+    import render
+    import video
+
+
+class GestureTests(unittest.TestCase):
+    def test_only_named_matching_gestures_inside_the_crop(self):
+        scene = common.load(previews.SCENES / 'build-1796813801/image-detail.json', 'mobile')
+        pins = previews.sources()
+        render.validate(scene, pins)
+        for value in [None, 'tap-tab', 'open-file', [], {'timeline': []}]:
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+                render.validate(scene | dict(video=value), pins)
+        for crop in ([0, 0, 750, 900], [0, 0, 318, 1100]):
+            with self.assertRaisesRegex(ValueError, 'crop'):
+                gestures.timeline(scene['video'], scene['fixture'], crop)
+        for name, plan in gestures.TIMELINES.items():
+            self.assertTrue(24 <= len(plan.samples) <= 144)
+            self.assertIn(plan.poster, range(len(plan.samples)))
+            self.assertIsNone(plan.samples[-1])
+            if name != 'observe':
+                self.assertTrue(any(plan.samples))
+            for action in plan.fixtures:
+                w, h = phone.SIZES[action]
+                self.assertIs(gestures.timeline(name, action, [0, 0, w*2, h*2]), plan)
+        with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+            args, env = phone.sandbox(scene, '/app', None)
+        self.assertEqual(env['JCODE_MOBILE_REDUCE_MOTION'], '0')
+        self.assertEqual(args[-5:], [scene['video'], *map(str, scene['crop'])])
+        self.assertIn('/fixtures/gestures.py', args)
+        self.assertNotIn('DISPLAY', env)
+
+    def test_only_stalls_retry_once_and_discard_partial_frames(self):
+        scene = dict(video='observe', fixture='six-tabs')
+        for statuses in [[gestures.STALLED, 0], [gestures.STALLED, gestures.STALLED], [1]]:
+            frames = io.BytesIO()
+            pending = iter(statuses)
+
+            def run(*args, stdout, **kw):
+                self.assertEqual(stdout.getvalue(), b'')
+                status = next(pending)
+                stdout.write(b'incomplete frame' if status else b'new')
+                return subprocess.CompletedProcess(args, status, stderr=b'stopped')
+
+            with patch.object(phone, 'sandbox', return_value=([], {})), redirect_stderr(io.StringIO()), \
+                    patch.object(subprocess, 'run', side_effect=run) as launch:
+                if statuses[-1]:
+                    with self.assertRaisesRegex(RuntimeError, 'stopped'):
+                        phone.capture(scene, '/app', frames=frames)
+                else:
+                    phone.capture(scene, '/app', frames=frames)
+                    self.assertEqual(frames.getvalue(), b'new')
+                self.assertEqual(launch.call_count, len(statuses))
+
+    def test_replay_tolerates_boundary_jitter_but_not_lost_motion(self):
+        black, white = [Image.new('RGB', video.SAMPLE, c) for c in ('black', 'white')]
+        first = [black]*10 + [white]*8 + [black]*6
+        video._replay(first, [black]*12 + [white]*8 + [black]*4, 'test')
+        for changed in [[black]*24, [white]*24, first[:-1], first[:12] + [black] + first[13:]]:
+            with self.assertRaises(ValueError):
+                video._replay(first, changed, 'test')
+
+    def test_labels_require_evidence_and_preserve_revision(self):
+        pin = dict(revision='1234abcd' + '0'*32)
+        with patch.object(previews, '_app_version', return_value='1.0'):
+            self.assertEqual(video._label('build-99', pin), 'v1.0 Build 99 · 1234abcd')
+            for key in ['display_ordinal', 'testflight_ordinal']:
+                self.assertEqual(video._label('build-99', pin | {key: '8'}), 'v1.0 #8 · 1234abcd')
+                with self.assertRaisesRegex(ValueError, 'ordinal'):
+                    video._label('build-99', pin | {key: '08'})
+        with patch.object(previews, '_app_version', return_value=None):
+            self.assertEqual(video._label('build-99', pin), 'Build 99 · 1234abcd')
+
+
+class RecordingTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.root / 'build-2/timed.json'
+        self.path.parent.mkdir()
+        self.scene = dict(before='build-1', after='build-2', fixture='reply-image', video='observe',
+                          appearance='light', draft='', crop=[40, 50, 321, 111], title='Motion',
+                          caption='Watch the block move.', alt_before='Still block', alt_after='Moving block')
+        self.path.write_text(json.dumps(self.scene))
+        self.pins = {f'build-{i}': dict(revision=str(i)*40) for i in (1, 2)}
+        self.enterContext(patch.object(previews, '_app_version', return_value='1.0'))
+        self.calls = []
+        self.moving = True
+
+    def frame(self, side, i):
+        image = Image.new('RGB', (321, 111), 'white')
+        x = 20 if side == 'before' else 100 + (i if self.moving else 0)
+        ImageDraw.Draw(image).rectangle((x, 30, x+40, 70), fill='black')
+        return image
+
+    def capture(self, scene, side, *, frames):
+        self.calls.append(side)
+        self.assertEqual(scene, self.scene)
+        for i in range(len(gestures.TIMELINES['observe'].samples)):
+            frames.write(self.frame(side, i).tobytes())
+        return None, dict(self.pins[scene[side]], sha256=side[0]*64, log='never-export')
+
+    def test_missing_frames_and_motion_fail_without_publishing_a_pair(self):
+        with self.assertRaisesRegex(ValueError, 'Incomplete before'):
+            video.render(self.path, self.root, lambda *a, **k: (None, {}), self.pins)
+        self.moving = False
+        with self.assertRaisesRegex(ValueError, 'No visible app motion'):
+            video.render(self.path, self.root, self.capture, self.pins)
+        self.assertFalse(self.path.with_suffix('').exists())
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
+    def test_real_encode_replay_and_unmarked_posters_are_bound_to_metadata(self):
+        folder = video.render(self.path, self.root, self.capture, self.pins)
+        self.assertEqual(self.calls, ['before', 'before', 'after', 'after'])
+        self.assertEqual({f.name for f in folder.iterdir()}, video.FILES)
+        data = json.loads((folder / 'comparison.json').read_bytes())
+        self.assertEqual(data['source']['renderer'], 'gpui-phone-preview-linux')
+        self.assertEqual(data['source']['size'], [780, 1688])
+        self.assertNotIn('never-export', str(data))
+        clip = data['video']
+        self.assertEqual((clip['fps'], clip['frames'], clip['poster']), (24, 72, 36))
+        self.assertEqual((clip['width'] % 2, clip['height'] % 2), (0, 0))
+        for side in common.SIDES:
+            with Image.open(folder / f'{side}.webp') as poster:
+                self.assertEqual(poster.tobytes(), self.frame(side, clip['poster']).tobytes())
+        movie = folder / video.MOVIE
+        before = {f: f.stat().st_mtime_ns for f in folder.iterdir()}
+        self.assertEqual(video.render(self.path, self.root, self.capture, self.pins, check=True), folder)
+        self.assertEqual(before, {f: f.stat().st_mtime_ns for f in folder.iterdir()})
+        movie.write_bytes(movie.read_bytes() + b'changed')
+        with self.assertRaisesRegex(ValueError, 'Out of date'):
+            video.render(self.path, self.root, self.capture, self.pins, check=True)
+        self.assertTrue(movie.read_bytes().endswith(b'changed'))
+
+    def test_colored_outlines_only_surround_the_reviewed_instant(self):
+        plan = gestures.TIMELINES['observe']
+        streams = {s: io.BytesIO(b''.join(self.frame(s, i).tobytes() for i in range(len(plan.samples))))
+                   for s in common.SIDES}
+        positions = video._layout((321, 111))[1]
+        for i, card in enumerate(video._compose(self.scene, self.pins, plan, streams, [[6, 6, 50, 20]])):
+            for (x, y), ink in zip(positions, ['#d43c4b', '#09885a']):
+                color = ink if abs(i - plan.poster) <= 6 else 'white'
+                self.assertEqual(card.getpixel((x+6, y+6)), Image.new('RGB', (1, 1), color).getpixel((0, 0)))

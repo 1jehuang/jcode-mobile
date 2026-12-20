@@ -2,8 +2,12 @@
 
 Illustrate **each** change that a real before/after pair can show. Use the
 [internal comparison workflow](RELEASE_VISUALS.md#internal-testflight-announcements)
-to create a reviewed file with notes and inline PNGs for the signed IPA. New
+to create a reviewed file with notes, PNGs and playable MP4s for the signed IPA. New
 visuals can also be added to an already announced build **without reposting**.
+For gestures or animations, review the actual clip as well as its stills. The
+sender uploads MP4s as native Discord attachments and verifies their filenames
+and descriptions on readback. A video-only notice has no image embeds. Before
+staging mixed bundles, update both installed release-tool snapshots together.
 
 For visible UI changes in a confirmed public build, also follow the
 [changelog visual review](RELEASE_VISUALS.md). In the source checkout,

@@ -17,6 +17,7 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset',
+    'draft-video', 'chat-video',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass',
     'draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit', 'control-receipt',
     'reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
@@ -41,7 +42,7 @@ def sandbox(scene, binary, fixture):
         'XDG_RUNTIME_DIR': '/tmp/runtime', 'XDG_DATA_HOME': '/tmp/data',
         'VK_DRIVER_FILES': str(icds[0]), 'LIBGL_ALWAYS_SOFTWARE': '1', 'LP_NUM_THREADS': '4',
         'GPUI_X11_SCALE_FACTOR': '2', 'JCODE_MOBILE_SIZE': f'{w}x{h}',
-        'JCODE_MOBILE_FRAMELESS': '1', 'JCODE_MOBILE_REDUCE_MOTION': '1',
+        'JCODE_MOBILE_FRAMELESS': '1', 'JCODE_MOBILE_REDUCE_MOTION': '0' if 'video' in scene else '1',
         'JCODE_MOBILE_APPEARANCE': scene['appearance'], 'JCODE_MOBILE_DRAFT': scene['draft'],
     }
     args = ['bwrap', '--unshare-all', '--die-with-parent', '--new-session',
@@ -76,10 +77,14 @@ def sandbox(scene, binary, fixture):
         env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
     elif action in ('git-clean', 'edit-menu'):
         env['JCODE_MOBILE_DEMO'] = 'git-clean' if action == 'git-clean' else 'todos'
-    return [*args, '/usr/bin/python3', '-I', '/phone.py', action], env
+    command = ['/usr/bin/python3', '-I', '/phone.py', action]
+    if 'video' in scene:
+        args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('gestures.py')), '/fixtures/gestures.py'])
+        command.extend([scene['video'], *map(str, scene['crop'])])
+    return [*args, *command], env
 
 
-def capture(scene, binary, fixture=None):
+def capture(scene, binary, fixture=None, *, frames=None):
     from PIL import Image
 
     args, env = sandbox(scene, binary, fixture)
@@ -88,9 +93,25 @@ def capture(scene, binary, fixture=None):
         if not isinstance(fixture, bytes):
             raise ValueError('Missing installed plist for version label')
         stdin = {'input': fixture}
-    result = subprocess.run(args, env=env, **stdin, capture_output=True, timeout=35)
+    if ('video' in scene) != (frames is not None):
+        raise ValueError('Video capture requires a private frame file')
+    if frames is not None:
+        if __package__:
+            from .gestures import STALLED
+        else:
+            from gestures import STALLED
+    for attempt in range(2):
+        result = subprocess.run(args, env=env, **stdin, stdout=frames or subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=40)
+        if frames is None or result.returncode != STALLED or attempt:
+            break
+        print('Discarding stalled recording and retrying from a fresh launch', file=sys.stderr)
+        frames.seek(0)
+        frames.truncate()
     if result.returncode:
         raise RuntimeError('Private phone preview failed: ' + result.stderr.decode(errors='replace')[-1000:])
+    if frames is not None:
+        return
     with Image.open(io.BytesIO(result.stdout), formats=['PNG']) as frame:
         if frame.size != tuple(v * 2 for v in SIZES[scene['fixture']]):
             raise ValueError('Unexpected native phone dimensions')
@@ -116,7 +137,7 @@ def _wait_stage(fixture, stage):
         time.sleep(.05)
 
 
-def _inside(action):
+def _inside(action, video=None, *coordinates):
     from PIL import ImageGrab
 
     os.umask(0o077)
@@ -165,9 +186,15 @@ def _inside(action):
         _wait_stage(fixture, 'api_history')
     elif action == 'refresh-photo':
         _wait_stage(fixture, 'photo_initial')
-    # Let software rendering settle. The caller independently replays the entire
-    # action in a second new namespace and rejects even a single changed pixel.
+    # Let software rendering settle before starting the matched interaction.
     time.sleep(1.4)
+    if video is not None:
+        sys.path.insert(0, '/fixtures')
+        import gestures
+        crop = tuple(map(int, coordinates))
+        plan = gestures.timeline(video, action, crop)
+        gestures.record(plan, crop, app, _xdotool)
+        return
     if action in INTERNAL_DEVICES:
         internal['interact'](action, _xdotool)
         if action == 'refresh-photo':
@@ -190,4 +217,4 @@ def _inside(action):
 if __name__ == '__main__':
     if __file__ != '/phone.py' or not Path('/preview').is_file():
         raise SystemExit('Use render.py to create a private capture namespace')
-    _inside(sys.argv[1])
+    _inside(*sys.argv[1:])

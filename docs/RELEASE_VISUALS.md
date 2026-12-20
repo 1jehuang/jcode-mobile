@@ -2,8 +2,9 @@
 
 Use a **Linux GPUI phone preview** for every demonstrable change in Mobile
 release notes. These are real frames of the shared Rust app, not iPhone screenshots,
-Apple Simulator evidence or a test of a physical gesture. Keep that label with
-the pictures. Public comparisons are a **post-release editorial step**, independent of
+Apple Simulator evidence or a test of a physical gesture. Preserve that provenance
+in `comparison.json`, not a repeated caption on the pictures or video. Public
+comparisons are a **post-release editorial step**, independent of
 [distribution and announcements](RELEASE_NOTES.md). It requires no Apple or
 Discord access and cannot upload or announce anything.
 
@@ -27,13 +28,14 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    notes. The `text` fields **are** the Discord summary. For an existing post
    keep its exact words. Assign every demonstrable change one or more scenes.
    Include all distinct states (for example zoom, pan and fit). A scene shared
-   across items appears once. A `text_only` explanation is for things a matched
-   still cannot prove, not a way to choose only the highlights. For example:
+   across items appears once. Use [a video](#gesture-and-animation-recipes) when the
+   transition matters. Reserve `text_only` for things neither a matched still nor
+   a recording can establish. For example:
 
    ```json
    [
      {"text": "Tap an image to zoom in place.", "scenes": ["tap-to-zoom"]},
-     {"text": "Faster startup.", "text_only": "A still cannot demonstrate elapsed time."}
+     {"text": "Earlier microphone capture.", "text_only": "The first retained audio sample is not visible in the waveform."}
    ]
    ```
 
@@ -66,10 +68,11 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    python3 scripts/discord_visuals.py "$@"
    ```
 
-5. Check every source pair and every PNG at native size, plus `notes.txt` and
-   `embeds.json`. The trusted website checkout provides just the compositor
-   and fonts. It groups neighboring scenes into at most ten cards without
-   discarding any. Reject mismatched states, clipped copy or private content.
+5. Check every source pair and every PNG at native size, watch every MP4, and
+   check `notes.txt`, `embeds.json` and (for video) `videos.json`. The trusted website
+   checkout provides the still compositor and fonts. Each video gets one native
+   attachment. Group stills into the remaining slots, up to ten attachments in
+   total, 10 MiB per file and 20 MiB combined. Reject clipped or private content.
    Then create a bundle. This rechecks all reviewed bytes and refuses edits:
 
    ```sh
@@ -79,8 +82,8 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
 
 6. Follow [the uploader or late-edit instructions](RELEASE_NOTES.md#upload-an-ios-build).
    A preview is not an upload. Confirm delivery using the existing Discord ID,
-   unchanged copy and actual image count. Do not commit the bundle, binaries,
-   setup output or internal PNGs. This tooling is not a reason to ship an IPA.
+   unchanged copy and actual PNG and MP4 counts. Do not commit the bundle,
+   binaries, setup output or internal captures. This tooling is not a reason to ship an IPA.
 
 ## Choose a comparison
 
@@ -117,7 +120,7 @@ python3 -S scripts/release_visuals/render.py --validate
 python3 -m unittest discover -s scripts/release_visuals -p 'test_*.py'
 ```
 
-The last command needs Pillow. The existing release-tooling CI runs these
+The last command needs Pillow and uses FFmpeg for the codec tests. Release-tooling CI runs these
 checks offline without running the app, a hosted build or a publication job.
 
 ## Capture and check
@@ -169,8 +172,7 @@ private namespace, [public_sync.py](../scripts/release_visuals/public_sync.py)
 serves only the two read-only lookup and transcript GETs on loopback. Both
 versions receive the same synthetic messages and empty-key profile. The image
 is the unmodified `AppIcon.png` from both December pins, checked by SHA-256.
-No real account, linked computer or host clipboard is involved. Keep directional
-swipe behavior text-only: a still cannot show how scrolling responds to a swipe.
+No real account, linked computer or host clipboard is involved.
 
 Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
 named fixture, not arbitrary shell commands or side-dependent scene options.
@@ -179,8 +181,44 @@ same format relative to that crop and only limits the change outlines. Do not
 redraw, recolor, mask or independently align the two screens. A temporary
 full-frame crop, outside the website checkout, can help choose the final crop.
 The tool makes two fresh captures per side, rejects unstable crops, mismatched
-receipts, identical binaries and missing visual differences, then emits only
-`before.webp`, `after.webp` and `comparison.json` per scene.
+receipts, identical binaries and missing visual differences. A still scene emits
+`before.webp`, `after.webp` and `comparison.json`. A video adds `comparison.mp4`.
+
+## Gesture and animation recipes
+
+Add one `video` key to the usual recipe. Use the same prepare, render and
+`--check` commands. For example, run those commands with
+[`image-detail.json`](../changelog/visuals/build-1796813801/image-detail.json)
+to replay the two taps and drag in the public image viewer. Install `ffmpeg`
+with libx264 and `ffprobe`. Allow several GiB for uncompressed temporary frames.
+
+| `video` | Matching fixture and action |
+| --- | --- |
+| `observe` | Record an animation without injecting input. A static crop is rejected. |
+| `tap-image`, `inspect-image` | `image-viewer`: open, or open then zoom and drag. |
+| `hold-draft`, `swipe-tabs` | `edit-menu`: hold the draft. `six-tabs`: swipe across chat. |
+| `swipe-to-close`, `drawer-edge` | Internal: open the sidebar and swipe a row, or compare the drawer edge. |
+| `tap-pan-fit`, `hold-chat`, `tap-tab` | Internal: inspect a reply image, hold a message, or switch tabs. |
+| `attach-video` | Internal `draft-video`: Add, then choose a generated MP4. `chat-video` shows the controls on a sent message and its reply. Neither simulates the native player. |
+
+[`gestures.py`](../scripts/release_visuals/gestures.py) defines allowed fixtures,
+contact coordinates in 2× screen pixels, timing and the shared poster frame.
+The crop must include the entire gesture. Do not put event scripts, commands,
+files or URLs in a recipe. Both revisions receive the same timed input with
+motion enabled. Contacts and trails come from that timeline, not from guessed
+UI movement. The silent 24 fps H.264 comparison labels each side with its
+version, verified TestFlight ordinal (otherwise build number) and short commit.
+The red **Before** and green **After** outlines appear around the poster instant.
+The corresponding unmarked WebPs remain available without playback.
+
+Use a quiet host. A stalled capture is discarded and retried once from a fresh
+launch. Every side must replay independently with the same executable. Short
+paint jitter is tolerated within two frames, not a missing or changed animation.
+`--check` verifies the recording hash, stream, frame count and decoded frames
+against new captures without modifying the review. Watch the whole clip and
+check the action, both revisions, release labels, poster, crop and contrast.
+The website imports only public comparisons. Internal bundles containing a
+clip use schema 2, while all-still bundles stay on schema 1.
 
 ## Review and hand off
 
