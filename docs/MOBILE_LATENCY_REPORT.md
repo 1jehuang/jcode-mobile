@@ -211,3 +211,68 @@ Validation: nine offline synthetic tests pass, covering ranking and nearest
 rank percentiles, lifetime separation, malformed/unknown/private labels,
 nonfinite values, overlapping batches, independent runs, plain-text parsing,
 empty inputs and privacy-safe CLI errors.
+
+## Common repos and forks, December 20, 2026 UTC
+
+Separate **when typing can start** from **when the computer is ready**.
+`ui_computer_start_to_tab` measures draft setup, not the first displayed
+frame. `ui_computer_start_to_submit`, `ui_computer_start_to_ack` and
+`ui_computer_start_to_ready` are cumulative times to POST response, child
+identity and verified binding. Never add them. `ui_computer_repo_to_history`,
+`ui_computer_home_to_history` and `ui_computer_fork_to_history` record an
+active editor that received history with the binding, including a verified
+empty history. Legacy metadata-only replies and parked editors may not
+produce that last sample. Use `ui_local_open_to_history` for the separate
+history read, not as a substitute for tap-to-history.
+
+### Paced GPUI replay, not iPhone timings
+
+Run each sample in a fresh process. The first case taps the first Common
+repos item from a new tab. Later cases share the process's warm caches.
+The loopback service advances independently of polling and checks that the
+client submits only one command. The editor measurement ends when the GPUI
+touch handler returns to a usable draft. Ready includes the verified child,
+history and a draw. Neither endpoint measures physical screen presentation.
+
+```sh
+cargo test --locked -p jcode-mobile --lib benchmark_computer_shortcuts -- --ignored --nocapture --test-threads=1
+```
+
+Medians of three runs per version (baseline `b2bbcd6`, optimized `4b16ef1`).
+Both sides use the same 500 ms creation delay, 400 ms repo or 2,700 ms fork
+publication delay, 180 ms HTTP responses and 450 ms final fork history read.
+Pickup times are replay inputs, not measured post-deployment claims.
+
+| Case | Pickup | Editor, before → after | Ready, before → after | Requests |
+| --- | ---: | ---: | ---: | ---: |
+| First repo | 330 ms | 97.02 → 12.05 ms | 1,837 → 1,443 ms | 7 → 6 |
+| Fork | 4,486 ms | 9.28 → 9.20 ms | 9,025 → 8,622 ms | 14 → 14 |
+| Warm repo | 200 ms | 11.90 → 11.95 ms | 1,566 → 1,316 ms | 6 → 6 |
+| Fork | 200 ms | 9.26 → 9.30 ms | 4,643 → 3,960 ms | 10 → 10 |
+
+One cold trace spent 85 ms computing the 240 × 240 loading mask. The build
+now generates this mask and the 176 × 176 empty-editor mask with the same
+renderer. A byte comparison covers both. Other poses, scales and opacities
+still use the live renderer. The signed integration `739fe5c` independently
+replayed at 12.16 ms for the first editor and 1,444 ms for its history.
+
+### Live API and isolated component checks
+
+Worker 257 refused an additional authenticated wake listener with HTTP 429.
+After Worker 258 propagated, five simultaneous read-only upgrades all returned
+101. In an isolated workerd test, five receivers saw a hint but only the one
+reporting the source could claim the command. A subscription alone does not
+measure how quickly the owner will claim a real action.
+
+For the same live computer session and newest 64 rows, median elapsed time
+for metadata plus history was 440.5 ms over eight reads before rollout and
+289.5 ms over eight reads after propagation, using one combined request
+instead of two. These are workstation HTTP timings. No live sessions were
+created for this comparison. Network conditions were not controlled.
+
+In separate loopback tests, a 672-message phone fork needed two serial
+uploads instead of four (465.1 → 263.5 ms with 100 ms per acknowledgment).
+Direct Cloud fork history took 594 → 494 ms with simulated 80 ms round trips.
+Neither result should be added to the GPUI or live API measurements. Check
+the owning daemon's running version and collect new on-device samples before
+attributing an end-to-end improvement to either path.
