@@ -186,6 +186,59 @@ fn review_reserves_edge_drawer_and_input_camera(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn visiting_a_blank_editor_does_not_add_it_to_review(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    tap(cx, "tab-mark-3");
+    draw(cx);
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 3));
+    for (dy, to) in [(180., 0), (-180., 2), (180., 0)] {
+        vertical(cx, Started, 0.);
+        vertical(cx, Moved, dy);
+        vertical(cx, Ended, dy);
+        assert_reader(&view, cx, to);
+    }
+}
+
+#[gpui::test]
+fn closing_an_overlay_does_not_adopt_its_pan_or_momentum(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    view.update(cx, |app, _| {
+        app.drawer_open = true;
+        app.drawer_t = 1.;
+    });
+    draw(cx);
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, 32.);
+    view.update(cx, |app, _| {
+        app.drawer_open = false;
+        app.drawer_t = 0.;
+    });
+    draw(cx);
+    vertical(cx, Moved, 190.);
+    view.read_with(cx, |app, _| assert!(!app.swipe_engaged()));
+    vertical(cx, Ended, 190.);
+    wheel(cx, Moved, 360., 190.);
+    wheel(cx, Ended, 360., 0.);
+    assert_reader(&view, cx, 0);
+}
+
+#[gpui::test]
+fn preview_cannot_steal_the_camera_or_voice_input_line(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, 75.);
+    let preview = cx.debug_bounds("preview-composer-input").unwrap().center();
+    let active = cx.debug_bounds("composer-input").unwrap().center();
+    view.read_with(cx, |app, _| {
+        let composer = app.feel.rec.borrow().composer.unwrap();
+        assert!(!composer.contains(&preview));
+        assert!(composer.contains(&active));
+    });
+    vertical(cx, Cancelled, 75.);
+    assert_reader(&view, cx, 0);
+}
+
+#[gpui::test]
 fn attention_before_ready_then_busy_across_workspaces(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -288,7 +341,13 @@ fn stale_review_cannot_switch_another_tab_or_survive_an_account_change(cx: &mut 
     let (view, cx) = readers(cx);
     vertical(cx, Started, 0.);
     vertical(cx, Moved, 180.);
-    view.update(cx, |app, cx| app.focus_tab(2, cx));
+    view.update(cx, |app, cx| {
+        app.focus_tab(2, cx);
+        assert!(
+            app.swipe_target().is_none(),
+            "the old pan cannot request a new preview"
+        );
+    });
     vertical(cx, Ended, 180.);
     assert_reader(&view, cx, 2);
     cx.update(|window, cx| {

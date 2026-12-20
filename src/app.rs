@@ -3833,7 +3833,7 @@ impl MobileApp {
                     .relative()
                     .rounded(px(editor_height / 2.))
                     .bg(with_alpha(t.background, 0.28))
-                    .child(self.composer_recorder())
+                    .when(!preview, |d| d.child(self.composer_recorder()))
                     .child(crate::ink_border::ink_frame(
                         editor_height / 2.,
                         if focused { t.text } else { t.text_muted },

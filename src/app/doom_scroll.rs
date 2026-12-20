@@ -2,6 +2,7 @@
 //! still deals in logical horizontal deltas: down is negative (next), up is
 //! positive (previous). Only input and placement rotate, not the chat itself.
 use super::*;
+use crate::app::ParkedTab;
 use crate::platform::PanInput;
 use jcode_mobile_core::agents::AgentState;
 use std::collections::HashMap;
@@ -29,6 +30,9 @@ struct Pan {
 
 impl Review {
     fn neighbors(&self, tab: u64) -> (Option<u64>, Option<u64>) {
+        if self.pan.as_ref().is_some_and(|pan| pan.source != tab) {
+            return (None, None);
+        }
         let n = self.tabs.len();
         let Some(i) = self.tabs.iter().position(|&id| id == tab).filter(|_| n > 1) else {
             return (None, None);
@@ -42,7 +46,14 @@ impl Review {
     /// Start beside the current tab, including other workspaces. Keep existing
     /// places, drop closed tabs and append newly discovered chats between pans.
     fn refresh(&mut self, app: &MobileApp) {
-        let mut added: HashMap<_, _> = app.parked.iter().map(|p| (p.id, p)).collect();
+        // A manually focused empty editor is an anchor for leaving it, never
+        // a destination after it has been parked again.
+        let mut added: HashMap<_, _> = app
+            .parked
+            .iter()
+            .filter(|p| app.reviewable(p))
+            .map(|p| (p.id, p))
+            .collect();
         self.tabs
             .retain(|&id| id == app.active_tab || added.remove(&id).is_some());
         if !self.tabs.contains(&app.active_tab) {
@@ -68,16 +79,25 @@ impl Review {
             let Some(tab) = added.get(&id) else { continue };
             let session = &tab.session;
             let computer = app.computer_session(id);
-            // A restored tab need not have loaded its rows yet. Don't wake
-            // the placeholder for Cloud or an empty editor just to check.
-            let has_history = !session.transcript.is_empty()
-                || match computer {
-                    Some(row) => row.has_history(),
-                    None => tab.lazy_startup && session.session_id.is_some(),
-                };
-            if !has_history && !session.is_processing && session.error_banner.is_none() {
-                continue;
-            }
+            // Parked delivery flags deliberately keep their seed values. For
+            // unopened tabs prefer the latest live row on this same computer.
+            let busy = match computer {
+                Some(seed) if tab.lazy_startup => {
+                    app.synced
+                        .sessions
+                        .iter()
+                        .filter(|s| {
+                            s.session_id == seed.session_id
+                                && s.host == seed.host
+                                && s.can_message()
+                                && s.updated_at_ms >= seed.updated_at_ms
+                        })
+                        .max_by_key(|s| s.updated_at_ms)
+                        .unwrap_or(seed)
+                        .busy
+                }
+                _ => session.is_processing || computer.is_some_and(|s| s.can_message() && s.busy),
+            };
             let state = agents
                 .and_then(|a| {
                     a.items.iter().find(|item| {
@@ -96,10 +116,7 @@ impl Review {
                 Some(AgentState::Waiting) => Priority::Waiting,
                 Some(AgentState::Error) => Priority::Error,
                 _ if session.error_banner.is_some() => Priority::Error,
-                _ if session.is_processing
-                    || computer.is_some_and(|s| s.can_message() && s.busy)
-                    || (tab.lazy_startup && state == Some(AgentState::Running)) =>
-                {
+                _ if busy || (tab.lazy_startup && state == Some(AgentState::Running)) => {
                     Priority::Running
                 }
                 _ => Priority::Ready,
@@ -112,11 +129,24 @@ impl Review {
 }
 
 impl MobileApp {
+    fn reviewable(&self, tab: &ParkedTab) -> bool {
+        let session = &tab.session;
+        // A restored tab need not have loaded its rows yet. Don't wake
+        // the placeholder for Cloud or an empty editor just to check.
+        !session.transcript.is_empty()
+            || session.is_processing
+            || session.error_banner.is_some()
+            || match self.computer_session(tab.id) {
+                Some(row) => row.has_history(),
+                None => tab.lazy_startup && session.session_id.is_some(),
+            }
+    }
+
     pub(in crate::app) fn doom_scrolling(&self) -> bool {
         self.feel.doom_scroll.is_some()
     }
 
-    pub(super) fn set_doom_scroll(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    pub(in crate::app) fn set_doom_scroll(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.keep_current_tab();
         self.feel.g.cancel();
         self.swipe_reads.end_drag();
@@ -166,7 +196,8 @@ impl MobileApp {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hint = if self.swipe_neighbors().1.is_some() {
+        // A tab can open, close or gain its first message between pans.
+        let hint = if self.parked.iter().any(|tab| self.reviewable(tab)) {
             "↓ Next    ↑ Previous"
         } else {
             "No other chats to review"
@@ -274,16 +305,15 @@ impl MobileApp {
             if !self.review_hit(origin) {
                 return false;
             }
-            if !start && self.swipe.coasting() {
-                // Only precise deltas can be the fling following a lift. A
-                // physical wheel may follow a touch on the Linux preview.
+            if !start && !self.swipe.finger_down() {
+                // Never adopt momentum or a contact that began on a now
+                // dismissed overlay. Only a bare wheel can lack a start.
                 if e.delta.precise() || e.touch_phase != TouchPhase::Moved {
                     return true;
                 }
-                self.swipe = Default::default();
-            }
-            if !start && !self.swipe.finger_down() && e.touch_phase != TouchPhase::Moved {
-                return true;
+                if self.swipe.coasting() {
+                    self.swipe = Default::default();
+                }
             }
             let Some(mut review) = self.feel.doom_scroll.take() else {
                 return false;
