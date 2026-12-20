@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797794884, faster Common repos and forks, December 20, 2026 (UTC)
+
+- **Internal only.** At 19:34:45 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `698327e5-c1be-497c-9c3c-84501fd8aec7`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and zero external groups. External state `READY_FOR_BETA_SUBMISSION`. No public submission.
+- At 19:35:11 UTC the managed watcher posted Discord message `1584293105362804777`. Readback matched the reviewed internal-only wording with no mentions, join link or attachments. Zero visual comparisons: the artwork is unchanged and a scripted preview cannot establish phone or network latency.
+- Signed Mobile `739fe5c016a56472462206ba0e58a3a10d6284ee` on `36e93bd`, development `d969725`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `101`. Managed build `20261220-192837525-16`, stamp `20261220-1925+739fe5c0`. IPA SHA-256 `f9209cc25cd92a72c7398f3da6ef7e954e47f37f563d56ed8788e2ff5043a387`.
+- The first editor uses the existing ink renderer's precomputed opening pose. A verified computer history window can arrive with the readiness check. Direct Cloud forks can fetch history during child runtime validation, without showing it before validation succeeds.
+- Verified both archives, four signatures, 40 resource seals, three distribution profiles and matching arm64 symbols. Hosted app and core library tests: 1,208 passed on signed source, 1,243 on development and 1,247 with concurrent working changes. The 11 offline report tests passed.
+- Worker 258 was verified live. The separate larger first-upload daemon build `574b380b8` was staged and checked on an isolated socket, not activated over running sessions. See [latency measurements](MOBILE_LATENCY_REPORT.md#common-repos-and-forks-december-20-2026-utc) for live reads and paced replay results. No physical iPhone timing was inferred.
+
 ## Build 1797793948, workspace tab groups, December 20, 2026 (UTC)
 
 - **Internal only.** At 19:26:36 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `def67ac4-b73c-4321-98b4-e293d555feb5`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `101`. No public submission.
