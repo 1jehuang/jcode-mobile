@@ -3,10 +3,13 @@ import base64
 import contextlib
 from email.parser import BytesParser
 from email.policy import default
+from functools import lru_cache
 import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,6 +27,24 @@ from test_testflight_release import BUILD, BUILD_ID, FakeASC, MEMBERS, PUBLIC_LI
 from test_testflight_watch_release import feed
 
 
+FFMPEG = shutil.which('ffmpeg')
+
+
+@lru_cache(maxsize=16)
+def mp4(*, frames=24, rate=24, size='96x64', audio=False, options=()):
+    if not FFMPEG:
+        raise unittest.SkipTest('Local ffmpeg needed for synthetic MP4 fixtures')
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / 'clip.mp4'
+        sound = ['-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac'] if audio else ['-an']
+        subprocess.run([FFMPEG, '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
+                        f'testsrc2=size={size}:rate={rate}', *sound, '-frames:v', str(frames),
+                        '-map_metadata', '-1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+                        '-bsf:v', 'filter_units=remove_types=6', '-fflags', '+bitexact',
+                        '-movflags', '+faststart', *options, output], check=True, timeout=30)
+        return output.read_bytes()
+
+
 def png(color='red'):
     data = io.BytesIO()
     Image.new('RGB', (6, 4), color).save(data, 'PNG')
@@ -33,6 +54,12 @@ def png(color='red'):
 def card(slug='header', color='red'):
     data = png(color)
     return dict(CARD, slug=slug, sha256=hashlib.sha256(data).hexdigest(), png=base64.b64encode(data).decode())
+
+
+def clip(data=None):
+    data = mp4() if data is None else data
+    return dict(CARD, slug='motion', title='Tab animation', description='The tab slides into view.',
+                sha256=hashlib.sha256(data).hexdigest(), mp4=base64.b64encode(data).decode())
 
 
 def bundle():
@@ -132,6 +159,42 @@ class ReviewTests(unittest.TestCase):
         for data in (b'not an image', png() + b'extra', png()[:-1], png()[:34] + b'X' + png()[35:]):
             with self.assertRaises(ValueError):
                 media.check_png(data)
+
+    def test_only_faststart_silent_24fps_h264_without_metadata(self):
+        self.assertEqual(media.check_mp4(mp4()), (96, 64, 24))
+        self.assertEqual(media.check_mp4(mp4(frames=144, size='2304x32')), (2304, 32, 144))
+        for args in (dict(frames=23), dict(frames=145), dict(rate=30), dict(size='2306x32'), dict(audio=True),
+                     dict(options=('-metadata', 'title=Private')), dict(options=('-bsf:v', 'null')),
+                     dict(options=('-movflags', '-faststart')), dict(options=('-pix_fmt', 'yuv444p'))):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                media.check_mp4(mp4(**args))
+
+    def test_mp4_rejects_malformed_tables_external_references_and_extra_bytes(self):
+        data = mp4()
+        for bad in (png(), data[:-1], data + b'extra', data + bytes(media.MAX_FILE),
+                    data.replace(b'vide', b'soun'), data.replace(b'avcC', b'hvcC'),
+                    data.replace(b'url \0\0\0\x01', b'url \0\0\0\0'),
+                    data.replace(b'VideoHandler', b'Private Name'),
+                    data.replace(b'stco' + bytes(4), b'stco' + bytes(3) + b'\x01'),
+                    data.replace(b'stts' + bytes(4), b'stts' + b'\xff' * 4)):
+            with self.subTest(length=len(bad)), self.assertRaises(ValueError):
+                media.check_mp4(bad)
+
+    def test_video_schema_requires_exactly_one_checked_file_per_unique_card(self):
+        video = clip()
+        staged = dict(bundle(), schema=2, cards=[video, card()])
+        actual = media.unpack(staged, BUILD)
+        name = f"mobile-{BUILD}-motion-{video['sha256'][:16]}.mp4"
+        self.assertEqual(actual['videos'], [{'filename': name, 'description': video['description']}])
+        self.assertEqual(actual['files'][0], (name, mp4()))
+        self.assertEqual(len(actual['embeds']), 1)
+        self.assertNotIn('videos', media.unpack(bundle(), BUILD))
+        for bad in (dict(schema=1), dict(schema=3), dict(cards=[card()]), dict(cards=[clip(png())]),
+                    dict(cards=[dict(video, png=card()['png'])]), dict(cards=[dict(video, mp4='!')]),
+                    dict(cards=[dict(video, sha256='0' * 64)]), dict(cards=[dict(video, title='@everyone')]),
+                    dict(cards=[video, card('motion')]), dict(cards=[dict(video, url='https://example.org')])):
+            with self.subTest(fields=bad.keys()), self.assertRaises(ValueError):
+                media.unpack({**staged, **bad}, BUILD)
 
     def test_no_uploads_or_reads_of_arbitrary_files_from_staging_payload(self):
         stdin = io.StringIO(json.dumps(dict(bundle(), path='/home/other/photo.png')))

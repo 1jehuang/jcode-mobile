@@ -1,4 +1,4 @@
-"""Transport only reviewed, public-safe PNG cards to the single TestFlight sender.
+"""Transport only reviewed, public-safe PNG cards and MP4 clips to the TestFlight sender.
 
 No Pillow, renderer, filesystem paths, or externally supplied URLs on that host.
 """
@@ -13,7 +13,8 @@ import zlib
 from discord_gallery import release_embeds, validate_cards
 
 
-MAX_BUNDLE = 28 * 1024 * 1024  # JSON with up to 20 MiB of base64-encoded images
+MAX_FILE = 10 * 1024 * 1024
+MAX_BUNDLE = 28 * 1024 * 1024  # JSON with up to 20 MiB of base64-encoded media
 
 
 def public_media(number):
@@ -56,7 +57,7 @@ def preview(media):
 
 def check_png(data):
     """Accept only the compositor's RGB PNG, with no comments, profiles or trailing bytes."""
-    if (not 45 <= len(data) <= 10 * 1024 * 1024
+    if (not 45 <= len(data) <= MAX_FILE
             or not data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR')):
         raise ValueError('Expected a PNG card under 10 MiB')
     width, height = struct.unpack_from('>II', data, 16)
@@ -76,31 +77,165 @@ def check_png(data):
     raise ValueError('Invalid PNG or unexpected image metadata')
 
 
+def _boxes(data, required, optional=b''):
+    """Fixed-depth ISO BMFF allowlist. No duplicate, extended or open-ended boxes."""
+    required, optional = required.split(), optional.split()
+    boxes = {}
+    while data:
+        size, kind = struct.unpack_from('>I4s', data)
+        if not 8 <= size <= len(data) or kind in boxes or kind not in required + optional:
+            raise ValueError('Invalid MP4 box, extra track or unexpected metadata')
+        boxes[kind], data = data[8:size], data[size:]
+    if [k for k in boxes if k not in optional] != required:
+        raise ValueError('Missing or out-of-order MP4 boxes')
+    return boxes
+
+
+def _check_avc(stsd, tkhd):
+    # Exactly one AVC sample description, referring to the single local data source.
+    avc = _boxes(stsd[8:], b'avc1')[b'avc1']
+    width, height = struct.unpack_from('>HH', avc, 24)
+    if (stsd[:8] != struct.pack('>II', 0, 1) or avc[:8] != struct.pack('>Q', 1)
+            or any(not 0 < n <= 2304 or n % 2 for n in (width, height))
+            or tkhd[-8:] != struct.pack('>HHHH', width, 0, height, 0)
+            or avc[42:74] != b'\x0cLavc libx264'.ljust(32, b'\0')):
+        raise ValueError('Expected an even-sized libx264 comparison up to 2304x2304')
+    codec = _boxes(avc[78:], b'avcC', b'pasp btrt')
+    config = codec[b'avcC']
+    # Four-byte NAL lengths, one SPS and one PPS. High profile's extension
+    # declares 8-bit 4:2:0 with no further parameter sets.
+    pps = 8 + struct.unpack_from('>H', config, 6)[0]
+    count, size = struct.unpack_from('>BH', config, pps)
+    extra = b'\xfd\xf8\xf8\x00' if config[1] == 100 else b''
+    if (config[0] != 1 or config[1] not in (66, 77, 100) or config[4:6] != b'\xff\xe1'
+            or not 12 <= pps <= 136 or config[8] != 0x67 or config[9:12] != config[1:4]
+            or count != 1 or not 4 <= size <= 32 or config[pps + 3] != 0x68
+            or len(config) != pps + 3 + size + len(extra) or config[pps + 3 + size:] != extra
+            or (b'pasp' in codec and codec[b'pasp'] != struct.pack('>II', 1, 1))
+            or (b'btrt' in codec and len(codec[b'btrt']) != 12)):
+        raise ValueError('Invalid MP4 AVC configuration')
+    return width, height
+
+
+def _check_samples(table, mdat, offset, frames):
+    # A silent, non-fragmented ffmpeg clip is one contiguous chunk. Account
+    # for every byte and require one video slice per sample (no SEI/user data).
+    sizes = table[b'stsz']
+    flags, fixed, count = struct.unpack_from('>III', sizes)
+    if (flags or count != frames or (fixed and len(sizes) != 12)
+            or table[b'stsc'] != struct.pack('>5I', 0, 1, 1, frames, 1)
+            or table[b'stco'] != struct.pack('>3I', 0, 1, offset)):
+        raise ValueError('Invalid MP4 sample table')
+    sizes = [fixed] * frames if fixed else struct.unpack(f'>{frames}I', sizes[12:])
+    keyframes = []
+    for i, size in enumerate(sizes, 1):
+        length, header = struct.unpack_from('>IB', mdat)
+        if not 6 <= size <= len(mdat) or length != size - 4 or header not in (0x65, 0x41, 0x01):
+            raise ValueError('Invalid H.264 frame or unexpected metadata')
+        if header == 0x65:
+            keyframes.append(i)
+        mdat = mdat[size:]
+    if mdat or not keyframes or keyframes[0] != 1:
+        raise ValueError('Missing MP4 keyframe or trailing bytes')
+    if len(keyframes) != frames or b'stss' in table:
+        if table.get(b'stss') != struct.pack(f'>{len(keyframes) + 2}I', 0, len(keyframes), *keyframes):
+            raise ValueError('Invalid MP4 keyframe index')
+
+
+def check_mp4(data):
+    """Return width, height and frame count. Check container and framing, not decoded pixels."""
+    if not isinstance(data, bytes) or not 0 < len(data) <= MAX_FILE:
+        raise ValueError('Expected an MP4 clip up to 10 MiB')
+    try:
+        root = _boxes(memoryview(data), b'ftyp moov free mdat')
+        if root[b'ftyp'] != b'isom\0\0\x02\0isomiso2avc1mp41' or root[b'free']:
+            raise ValueError('Expected a faststart MP4 without padding')
+        movie = _boxes(root[b'moov'], b'mvhd trak', b'udta')
+        # -fflags +bitexact can still leave an empty iTunes metadata wrapper.
+        if b'udta' in movie:
+            meta = _boxes(movie[b'udta'], b'meta')[b'meta']
+            tags = _boxes(meta[4:], b'hdlr ilst')
+            if meta[:4] != bytes(4) or tags[b'hdlr'] != bytes(8) + b'mdirappl' + bytes(9) or tags[b'ilst']:
+                raise ValueError('Unexpected MP4 metadata')
+        track = _boxes(movie[b'trak'], b'tkhd edts mdia')
+        media = _boxes(track[b'mdia'], b'mdhd hdlr minf')
+        info = _boxes(media[b'minf'], b'vmhd dinf stbl')
+        dref = _boxes(info[b'dinf'], b'dref')[b'dref']
+        if (media[b'hdlr'] != bytes(8) + b'vide' + bytes(12) + b'VideoHandler\0'
+                or info[b'vmhd'] != struct.pack('>3I', 1, 0, 0)
+                or dref != struct.pack('>III4sI', 0, 1, 12, b'url ', 1)):
+            raise ValueError('Expected a single self-contained video track')
+        table = _boxes(info[b'stbl'], b'stsd stts stsc stsz stco', b'stss ctts')
+        flags, entries, frames, tick = struct.unpack('>4I', table[b'stts'])
+        ms = (frames * 1000 + 23) // 24
+        mvhd, tkhd = movie[b'mvhd'], track[b'tkhd']
+        edit = _boxes(track[b'edts'], b'elst')[b'elst']
+        version, edits, duration, delay, rate = struct.unpack('>5I', edit)
+        if (flags or entries != 1 or not 24 <= frames <= 6 * 24 or not tick
+                or media[b'mdhd'] != struct.pack('>5IHH', 0, 0, 0, 24 * tick, frames * tick, 0x55c4, 0)
+                or len(mvhd) != 100 or mvhd[:20] != struct.pack('>5I', 0, 0, 0, 1000, ms)
+                or len(tkhd) != 84 or tkhd[:24] != struct.pack('>6I', 3, 0, 0, 1, 0, ms)
+                or version or edits != 1 or duration != ms or delay not in (0, tick, 2 * tick) or rate != 65536):
+            raise ValueError('Expected a 24 fps MP4 of one to six seconds')
+        # B-frames can be stored out of presentation order, but the edit must
+        # still expose exactly the same 24 fps timeline, without gaps or repeats.
+        if delay or b'ctts' in table:
+            offsets = table[b'ctts']
+            flags, entries = struct.unpack_from('>II', offsets)
+            if flags or entries > frames or len(offsets) != 8 + entries * 8:
+                raise ValueError('Invalid MP4 frame offsets')
+            times = []
+            for count, offset in struct.iter_unpack('>II', offsets[8:]):
+                if not 1 <= count <= frames - len(times):
+                    raise ValueError('Invalid MP4 frame count')
+                for _ in range(count):
+                    times.append(len(times) * tick + offset - delay)
+            if sorted(times) != [i * tick for i in range(frames)]:
+                raise ValueError('Invalid MP4 frame timing')
+        width, height = _check_avc(table[b'stsd'], tkhd)
+        _check_samples(table, root[b'mdat'], len(data) - len(root[b'mdat']), frames)
+        return width, height, frames
+    except (IndexError, KeyError, struct.error):
+        raise ValueError('Malformed MP4 comparison') from None
+
+
 def unpack(bundle, number):
     """Revalidate on the client, at the SSH boundary, and when using staged notes."""
     if (not isinstance(bundle, dict) or set(bundle) != {'schema', 'build_number', 'ipa_sha256', 'notes', 'cards', 'reviewed'}
-            or bundle['schema'] != 1 or bundle['reviewed'] is not True or bundle['build_number'] != number
+            or type(bundle['schema']) is not int or bundle['reviewed'] is not True or bundle['build_number'] != number
             or not isinstance(bundle['ipa_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', bundle['ipa_sha256'])
             or not re.fullmatch('[0-9]+', number) or not isinstance(bundle['notes'], str)
             or not 1 <= len(bundle['notes']) <= 4000 or not bundle['notes'].strip()):
         raise ValueError('Expected a reviewed visual bundle for this exact TestFlight build')
     cards = bundle['cards']
-    if not isinstance(cards, list) or not all(isinstance(c, dict) and isinstance(c.get('png'), str) for c in cards):
+    if not isinstance(cards, list) or not 1 <= len(cards) <= 10 or not all(isinstance(c, dict) for c in cards):
         raise ValueError('Missing comparison files')
-    validate_cards([{k: v for k, v in card.items() if k != 'png'} for card in cards])
-    embeds, files = [], []
+    formats = ['mp4' if 'mp4' in c else 'png' for c in cards]
+    if bundle['schema'] != (2 if 'mp4' in formats else 1):
+        raise ValueError('Comparison files do not match the reviewed bundle schema')
+    validate_cards([{k: v for k, v in c.items() if k != fmt} for c, fmt in zip(cards, formats)])
+    embeds, files, videos = [], [], []
     total = 0
-    for card in cards:
-        data = base64.b64decode(card['png'], validate=True)
+    for card, fmt in zip(cards, formats):
+        if not isinstance(card.get(fmt), str) or len(card[fmt]) > 4 * ((MAX_FILE + 2) // 3):
+            raise ValueError('Missing or oversized comparison file')
+        data = base64.b64decode(card[fmt], validate=True)
         total += len(data)
         if total > 20 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != card['sha256']:
             raise ValueError('Oversized or altered comparison files')
-        check_png(data)
-        name = f"mobile-{number}-{card['slug']}-{card['sha256'][:16]}.png"
+        name = f"mobile-{number}-{card['slug']}-{card['sha256'][:16]}.{fmt}"
         files.append((name, data))
-        embeds.append({'title': card['title'], 'description': card['description'],
-                       'image': {'url': f'attachment://{name}'}})
-    return {'files': files, 'embeds': embeds}
+        if fmt == 'mp4':
+            check_mp4(data)
+            videos.append({'filename': name, 'description': card['description']})
+        else:
+            check_png(data)
+            embeds.append({'title': card['title'], 'description': card['description'],
+                           'image': {'url': f'attachment://{name}'}})
+    media = {'files': files, 'embeds': embeds}
+    if videos:
+        media['videos'] = videos
+    return media
 
 
 def read_bundle(stream):
