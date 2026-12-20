@@ -1,0 +1,10 @@
+[
+  {
+    "text": "Swipe right on a photo in chat to reply to just that image, even when a message has several. Swipe another photo to switch, or tap × to cancel.",
+    "scenes": ["reply-photos"]
+  },
+  {
+    "text": "Your draft stays intact. The photo goes with your message when you tap Send.",
+    "scenes": ["reply-draft"]
+  }
+]

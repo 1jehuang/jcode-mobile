@@ -1,0 +1,14 @@
+{
+  "before": "build-1797798602",
+  "after": "build-1797799506",
+  "title": "Swipe right on one photo",
+  "caption": "Swipe the wide crop, switch to the full poster, then cancel with ×.",
+  "alt_before": "A rightward swipe leaves the composer empty below the two sunset pictures.",
+  "alt_after": "The wide crop alone appears above the composer. The next swipe swaps in the full poster and tapping × removes it.",
+  "fixture": "md-multi",
+  "video": "reply-photos",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 192, 780, 1384],
+  "focus": [12, 1126, 510, 116]
+}
