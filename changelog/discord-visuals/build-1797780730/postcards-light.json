@@ -1,0 +1,13 @@
+{
+  "before": "build-1797779565",
+  "after": "build-1797780730",
+  "title": "A softer photo in light mode",
+  "caption": "The trees and reflections come into focus farther below the light prompt.",
+  "alt_before": "Sharp tree tips and gold lines in two lake postcards meet the bottom of a pale two-line question.",
+  "alt_after": "The light prompt stays sharp above soft tree silhouettes and reflections that gradually become clear.",
+  "fixture": "prompt-glass",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 330, 780, 212],
+  "focus": [45, 106, 690, 62]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797779565",
+  "after": "build-1797780730",
+  "title": "Photos behind a two-line prompt",
+  "caption": "Watch the golden reflections just below the last line of the question.",
+  "alt_before": "Fine lines on the lake appear just below the dark two-line prompt about postcards.",
+  "alt_after": "The reflections stay soft below the card and sharpen near the lower edge of each postcard.",
+  "fixture": "prompt-glass",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 330, 780, 212],
+  "focus": [45, 106, 690, 62]
+}

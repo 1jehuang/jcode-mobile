@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797780730, pinned prompt blur, December 20, 2026 (UTC)
+
+- **Internal only.** At 15:41:20 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `45669934-6a7b-4c58-b22a-5d7e83c460bc`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `96`. No public submission.
+- At 15:45:11 UTC the managed watcher posted Discord message `1584235224995332189`. Readback confirmed the internal-only copy with no join link or mentions. The four embedded PNGs matched the reviewed bytes: text and photos in dark and light modes.
+- Signed Mobile `b7a5f75c6dbfc78543addb179816548630952f15` on `22523f0`, development `42d53cf`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `95`. Managed build `20261220-153312876-15`, stamp `20261220-1531+b7a5f75c`. IPA SHA-256 `e5899eb393d1871b3f2eed1b1cbdc57996772b114e40670095f31dbc2b4327b5`.
+- The backdrop stays fully blurred for eight points below the pinned prompt, then fades over sixteen points. The blur stops before an incoming prompt or the inline continuation. The tap area and composer are unchanged.
+- Verified both archives, four signatures, 36 sealed resources, three profiles and matching arm64 symbols. All four comparisons against #94 passed duplicate capture and replay. Narrow screens and 1.3× text were checked separately. These were Linux GPUI phone previews, not a physical iPhone.
+- Locked workspace: 1,182 tests passed on the signed source, 1,204 on clean development and 1,217 with concurrent work integrated (21 ignored each). The signed suite passed serially after a transient SSH disconnect assertion in parallel. The original renderer failed the new check three points below the card.
+
 ## Build 1797779565, full-screen draft photos, December 20, 2026 (UTC)
 
 - **Internal only.** At 15:31:56 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `2cf1fec6-e71b-492f-863e-3be01eeb246a`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. No public submission.

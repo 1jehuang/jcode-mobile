@@ -1,0 +1,13 @@
+{
+  "before": "build-1797779565",
+  "after": "build-1797780730",
+  "title": "More space around the prompt",
+  "caption": "The line touching the card softens while the next line stays clear.",
+  "alt_before": "The words about lunch and herons are visible right against the bottom of the dark weekend prompt.",
+  "alt_after": "A blurred line separates the pinned weekend prompt from the sharp words edge of the lake below it.",
+  "fixture": "glass-reply",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 330, 780, 163],
+  "focus": [20, 65, 655, 60]
+}

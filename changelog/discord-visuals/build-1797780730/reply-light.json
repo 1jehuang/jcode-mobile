@@ -1,0 +1,13 @@
+{
+  "before": "build-1797779565",
+  "after": "build-1797780730",
+  "title": "A softer edge in light mode",
+  "caption": "The blur extends below the question and clears before the next paragraph.",
+  "alt_before": "The words plenty of water touch the bottom of the light gray weekend prompt.",
+  "alt_after": "The last words under the prompt blur into the white background. The paragraph about the walk remains sharp.",
+  "fixture": "reply-edge",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 190, 780, 254],
+  "focus": [16, 55, 290, 46]
+}
