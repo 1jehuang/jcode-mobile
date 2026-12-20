@@ -61,6 +61,7 @@ struct LiveDictation {
     base: String,
     shown: Option<String>,
     transcript: String,
+    heard_words: bool,
     levels: Vec<f32>,
 }
 
@@ -156,6 +157,7 @@ impl VoiceState {
             base: String::new(),
             shown: Some(String::new()),
             transcript: text.into(),
+            heard_words: !text.is_empty(),
             levels: Vec::new(),
         };
     }
@@ -256,6 +258,12 @@ impl MobileApp {
             self.composer
                 .update(cx, |input, cx| input.set_text(text.clone(), cx));
             self.voice.live.shown = Some(text);
+            if !self.voice.live.heard_words && !self.voice.live.transcript.trim().is_empty() {
+                self.voice.live.heard_words = true;
+                if let Some(started) = self.voice.began {
+                    crate::perf::record("voice.start_to_words", started.elapsed());
+                }
+            }
         }
         cx.notify();
     }
@@ -302,6 +310,8 @@ impl MobileApp {
     }
 
     fn start_live_voice(&mut self, cx: &mut Context<Self>) {
+        let Some(recording) = self.voice.recording.as_ref() else { return };
+        let changed = recording.changes();
         let generation = self.voice.generation;
         let tab = self.active_tab;
         cx.spawn(async move |this, cx| {
@@ -315,9 +325,10 @@ impl MobileApp {
                     break;
                 }
                 let interval = if poll < 4 { 16 } else { 50 };
-                cx.background_executor()
-                    .timer(Duration::from_millis(interval))
-                    .await;
+                // Keep the meter cadence even during silence, but don't leave
+                // words or a terminal error waiting behind the next tick.
+                let meter = cx.background_executor().timer(Duration::from_millis(interval));
+                futures::future::select(std::pin::pin!(changed.notified()), meter).await;
             }
         })
         .detach();
@@ -484,6 +495,7 @@ impl MobileApp {
     /// Hand a finished pulled message to the background and free the gesture,
     /// so the same held finger can immediately record the next one.
     fn queue_voice_segment(&mut self, mut recording: Recording, cx: &mut Context<Self>) {
+        let release = crate::perf::span("voice.release_to_result");
         self.feel_voice_motion_changed();
         let owned = self.restore_voice_draft(cx);
         let live = std::mem::take(&mut self.voice.live);
@@ -518,6 +530,7 @@ impl MobileApp {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            drop(release);
             let _ = this.update(cx, |this, cx| this.voice_segment_done(id, result, cx));
         })
         .detach();
@@ -657,6 +670,9 @@ impl MobileApp {
         let Some(recording) = self.voice.recording.take() else {
             return;
         };
+        // Stop iOS capture in this turn, before draft restoration, layout or
+        // waiting for a background task. Only a successful join commits audio.
+        recording.request_stop();
         if self.voice.auto_send {
             self.queue_voice_segment(recording, cx);
             return;
@@ -668,9 +684,11 @@ impl MobileApp {
         self.voice.stop_requested = false;
         let generation = self.voice.generation;
         let tab = self.active_tab;
+        let release = crate::perf::span("voice.release_to_result");
         let task = cx.background_spawn(async move { recording.stop() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            drop(release);
             let _ = this.update(cx, |this, cx| {
                 this.finish_dictation(generation, tab, result, cx)
             });

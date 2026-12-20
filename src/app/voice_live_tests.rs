@@ -104,6 +104,38 @@ fn voice_ready_polls_now_and_again_on_the_first_frame(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn revisions_wake_a_parked_editor_without_a_meter_tick(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        seed(app, "Draft", cx);
+        let recording = Recording::test_delayed(Duration::ZERO, Ok("final".into()));
+        app.voice_started(app.voice.generation, app.active_tab, Ok(recording), cx);
+    });
+    cx.run_until_parked();
+    // Let the faster startup polls finish. No time advances after publication.
+    for _ in 0..4 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    for (revision, expected) in [("first", "Draft first"), ("fixed", "Draft fixed"), ("", "Draft")] {
+        view.read_with(cx, |app, _| {
+            let recording = app.voice.recording.as_ref().unwrap();
+            recording.test_publish("superseded");
+            recording.test_publish(revision);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |app, cx| assert_eq!(app.composer.read(cx).text(), expected));
+    }
+    view.update(cx, |app, cx| {
+        app.voice.recording.as_ref().unwrap().test_publish("late");
+        app.cancel_voice(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, cx| assert_eq!(app.composer.read(cx).text(), "Draft"));
+}
+
+#[gpui::test]
 fn voice_cancel_reaches_pending_start_before_the_ready_callback(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
@@ -412,6 +444,49 @@ fn pending_voice_photo_parks_with_its_own_tab_and_ignores_late_completion(cx: &m
         assert_eq!(app.debug_share_probe.submitted_count, 0);
         assert!(app.session.transcript.is_empty());
     });
+}
+
+#[gpui::test]
+fn device_preview_is_live_but_never_the_auto_sent_message(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    for accepted in [false, true] {
+        view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.session_id = Some("voice-preview-fixture".into());
+            seed(app, "Draft", cx);
+            app.prepare_voice_draft(true, cx);
+            let result = if accepted { Ok("confirmed".into()) } else { Err("offline".into()) };
+            let recording = Recording::test_delayed(Duration::ZERO, result);
+            app.voice_started(app.voice.generation, app.active_tab, Ok(recording), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |app, _| {
+            let recording = app.voice.recording.as_ref().unwrap();
+            recording.test_device("fast words");
+            recording.test_publish("older");
+        });
+        cx.run_until_parked();
+        view.update(cx, |app, cx| {
+            assert_eq!(app.composer.read(cx).text(), "Draft fast words");
+            assert!(app.session.transcript.is_empty());
+            let recording = app.voice.recording.take().unwrap();
+            app.queue_voice_segment(recording, cx);
+            assert_eq!(app.composer.read(cx).text(), "Draft");
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |app, cx| {
+            assert!(app.voice.segments.is_empty());
+            if accepted {
+                assert_eq!(app.composer.read(cx).text(), "Draft");
+                assert_eq!(app.session.transcript.len(), 1);
+                assert_eq!(app.session.transcript[0].text, "confirmed");
+            } else {
+                assert_eq!(app.composer.read(cx).text(), "Draft fast words");
+                assert!(app.session.transcript.is_empty());
+            }
+        });
+    }
 }
 
 #[gpui::test]

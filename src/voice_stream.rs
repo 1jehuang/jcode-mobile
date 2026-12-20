@@ -7,10 +7,29 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
+#[cfg(any(target_os = "ios", test))]
+mod preview;
+
 #[derive(Default)]
 struct Events {
     transcript: Option<String>,
     finished: Option<Result<String, String>>,
+    // One permit, even if many corrections arrive before the next UI turn.
+    changed: Arc<tokio::sync::Notify>,
+    #[cfg(any(target_os = "ios", test))]
+    source: preview::Source,
+}
+
+impl Events {
+    fn publish(&mut self, text: String) {
+        self.transcript = Some(text);
+        self.changed.notify_one();
+    }
+
+    fn finish(&mut self, result: Result<String, String>) {
+        self.finished = Some(result);
+        self.changed.notify_one();
+    }
 }
 
 // Relay sessions accept 60 seconds of audio / 120 seconds wall time. Rotate
@@ -41,6 +60,7 @@ impl SegmentRevisions {
 async fn transcribe_segments<Connect, Session, Fut>(
     mut pcm: tokio::sync::mpsc::Receiver<Vec<i16>>,
     cancel: Arc<AtomicBool>,
+    mut preview: impl FnMut(&[i16]),
     mut connect: impl FnMut() -> Connect,
     transcribe: impl FnOnce(usize, Session, tokio::sync::mpsc::Receiver<Vec<i16>>) -> Fut
     + Clone
@@ -97,6 +117,9 @@ where
                 if chunk.is_empty() || chunk.len() > jcode_voice::NARI_PCM_CHUNK_SAMPLES {
                     return Err("Microphone returned invalid PCM audio".into());
                 }
+                // Fan out validated input once, before the handshake or any
+                // relay boundary. Preview cannot consume or change this audio.
+                preview(&chunk);
                 let mut offset = 0;
                 while offset < chunk.len() {
                     if sender.is_none() {
@@ -142,6 +165,9 @@ where
         }
     }
     sender.take();
+    // Retire device recognition as soon as capture ends, not when a slow
+    // final reply finally arrives. It has no say in the return value.
+    drop(preview);
     while !workers.is_empty() {
         let result = tokio::select! {
             biased;
@@ -221,21 +247,37 @@ impl Recording {
                             let key = account.api_key.clone();
                             let cancel = thread_cancel.clone();
                             async move {
+                                let _span = crate::perf::span("voice.relay_configure");
                                 jcode_voice::NariSession::connect_relay(&relay, &key, cancel)
                                     .await
                                     .map_err(cloud_voice_error)
                             }
                         };
+                        let started = crate::perf::start();
+                        #[cfg(target_os = "ios")]
+                        let tap = preview::tap(thread_events.clone());
+                        #[cfg(not(target_os = "ios"))]
+                        let tap = |_: &[i16]| {};
                         transcribe_segments(
                             rx,
                             thread_cancel.clone(),
+                            tap,
                             connect,
                             move |index, session, audio| async move {
-                                let publish = |text| {
+                                let mut first = if index == 0 { started } else { None };
+                                let mut publish = |text: String| {
+                                    if !text.trim().is_empty() {
+                                        if let Some(start) = first.take() {
+                                            crate::perf::record("voice.relay_first_words", start.elapsed());
+                                        }
+                                    }
                                     if let Ok(mut revisions) = revisions.lock() {
                                         let aggregate = revisions.replace(index, text);
                                         if let Ok(mut events) = thread_events.lock() {
-                                            events.transcript = Some(aggregate);
+                                            #[cfg(any(target_os = "ios", test))]
+                                            events.cloud_revision(aggregate, std::time::Instant::now());
+                                            #[cfg(not(any(target_os = "ios", test)))]
+                                            events.publish(aggregate);
                                         }
                                     }
                                 };
@@ -255,7 +297,7 @@ impl Recording {
                     })
                 })();
                 if let Ok(mut events) = final_events.lock() {
-                    events.finished = Some(result.clone());
+                    events.finish(result.clone());
                 }
                 result
             })
@@ -287,6 +329,9 @@ impl Recording {
     pub fn cancel_handle(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
     }
+    pub fn changes(&self) -> Arc<tokio::sync::Notify> {
+        self.events.lock().unwrap_or_else(|e| e.into_inner()).changed.clone()
+    }
     pub fn poll_transcript(&self) -> Option<String> {
         self.events.lock().ok()?.transcript.take()
     }
@@ -296,6 +341,15 @@ impl Recording {
         }
         self.events.lock().ok()?.finished.take()
     }
+    /// Tell the native worker to stop at release, even if the executor that
+    /// will join it and validate its final samples is still busy. Never drop
+    /// the commit guard from the gesture or the native callback.
+    pub fn request_stop(&self) {
+        if let Some(capture) = self.capture.as_ref() {
+            capture.request_stop();
+        }
+    }
+
     /// Stop the microphone only, so a following segment can reserve it while
     /// this one is still finalizing over the network. Idempotent.
     pub fn release_microphone(&mut self) -> Result<(), String> {
@@ -311,6 +365,7 @@ impl Recording {
     /// Capture must finish successfully before its sender EOF commits Nari audio.
     pub fn stop(mut self) -> Result<String, String> {
         self.release_microphone()?;
+        let _span = crate::perf::span("voice.eof_to_final");
         self.commit_guard.take();
         self.worker
             .take()
@@ -421,7 +476,11 @@ impl Drop for Recording {
 #[cfg(test)]
 impl Recording {
     pub(crate) fn test_publish(&self, text: &str) {
-        self.events.lock().unwrap().transcript = Some(text.into());
+        self.events.lock().unwrap().cloud_revision(text.into(), std::time::Instant::now());
+    }
+
+    pub(crate) fn test_device(&self, text: &str) {
+        self.events.lock().unwrap().device_revision(text, std::time::Instant::now());
     }
 
     /// A recording with no microphone or network whose final transcript is
@@ -474,6 +533,7 @@ mod tests {
             let stream = transcribe_segments(
                 rx,
                 Arc::new(AtomicBool::new(false)),
+                |_| {},
                 || connect.take().expect("duplicate handshake"),
                 |index, session, mut audio| async move {
                     assert_eq!((index, session), (0, 42));
@@ -515,6 +575,7 @@ mod tests {
             let stream = transcribe_segments(
                 rx,
                 Arc::new(AtomicBool::new(false)),
+                |_| {},
                 || async move {
                     if pending {
                         std::future::pending().await
@@ -537,6 +598,7 @@ mod tests {
         let stream = transcribe_segments(
             rx,
             Arc::new(AtomicBool::new(false)),
+            |_| {},
             || {
                 connections.set(connections.get() + 1);
                 std::future::ready(Ok(connections.get()))
@@ -567,6 +629,7 @@ mod tests {
             let stream = transcribe_segments(
                 rx,
                 cancel.clone(),
+                |_| {},
                 || {
                     assert!(!already_cancelled, "cancelled startup opened a relay");
                     std::future::pending()
@@ -589,6 +652,7 @@ mod tests {
         let stream = transcribe_segments(
             rx,
             Arc::new(AtomicBool::new(false)),
+            |_| {},
             || async { Err("relay rejected".into()) },
             never_run,
         );
@@ -601,6 +665,7 @@ mod tests {
             let result = transcribe_segments(
                 rx,
                 Arc::new(AtomicBool::new(false)),
+                |_| {},
                 || async { Ok(()) },
                 never_run,
             )
@@ -615,6 +680,7 @@ mod tests {
         let result = transcribe_segments(
             synthetic_pcm(SEGMENT_SAMPLES),
             Arc::new(AtomicBool::new(false)),
+            |_| {},
             || {
                 connections += 1;
                 async { Ok(()) }
@@ -637,6 +703,7 @@ mod tests {
             transcribe_segments(
                 synthetic_pcm(SEGMENT_SAMPLES + 800),
                 Arc::new(AtomicBool::new(false)),
+                |_| {},
                 || async { Ok(()) },
                 move |index, (), mut audio| {
                     let next_started = next_started.clone();
@@ -678,6 +745,7 @@ mod tests {
         let result = transcribe_segments(
             rx,
             Arc::new(AtomicBool::new(false)),
+            |_| {},
             || async { Ok(()) },
             move |index, (), mut audio| {
                 let captured = captured.clone();
@@ -731,6 +799,7 @@ mod tests {
         let task = tokio::spawn(transcribe_segments(
             rx,
             Arc::new(AtomicBool::new(false)),
+            |_| {},
             || async { Ok(()) },
             move |index, (), mut audio| {
                 let committed = committed.clone();
@@ -756,6 +825,7 @@ mod tests {
         let result = transcribe_segments(
             synthetic_pcm(SEGMENT_SAMPLES + 800),
             Arc::new(AtomicBool::new(false)),
+            |_| {},
             || async { Ok(()) },
             |index, (), mut audio| async move {
                 while audio.recv().await.is_some() {}
@@ -779,6 +849,7 @@ mod tests {
         let task = tokio::spawn(transcribe_segments(
             rx,
             cancel.clone(),
+            |_| {},
             || async { Ok(()) },
             |_, (), mut audio| async move {
                 while audio.recv().await.is_some() {}
@@ -898,6 +969,9 @@ mod tests {
     #[test]
     fn releasing_the_microphone_keeps_the_network_session_open() {
         let (mut recording, mut rx) = fake();
+        recording.request_stop();
+        recording.request_stop();
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
         recording.release_microphone().unwrap();
         recording.release_microphone().unwrap();
         assert!(matches!(
@@ -960,10 +1034,13 @@ mod tests {
         let (recording, _) = fake();
         {
             let mut state = recording.events.lock().unwrap();
-            state.transcript = Some("first hypothesis".into());
-            state.transcript = Some("corrected hypothesis".into());
-            state.finished = Some(Err("Nari credits exhausted".into()));
+            state.publish("first hypothesis".into());
+            state.publish("corrected hypothesis".into());
+            state.finish(Err("Nari credits exhausted".into()));
         }
+        let changed = recording.changes();
+        assert!(changed.notified().now_or_never().is_some());
+        assert!(changed.notified().now_or_never().is_none(), "one wake per burst");
         assert_eq!(
             recording.poll_transcript().as_deref(),
             Some("corrected hypothesis")

@@ -4,7 +4,7 @@
 
 Mobile and the desktop simulator use the transport-only `jcode-voice` crate, the same `NariSession` protocol implementation used by Jcode Desktop. Native microphone capture supplies bounded mono 16 kHz signed PCM16 frames through the signed-in account's authenticated Jcode cloud realtime relay. The cloud connects only to Nari. There are no batch previews, overlap merging, full-recording transcription uploads, or Groq fallback.
 
-Nari sends full aggregate transcript revisions, including corrections and retractions. These replace the provisional speech in the actual input editor after the original typed draft. Stopping capture flushes the final PCM tail and finalizes the existing stream. Network setup and finalization run off the UI thread. Response latency still depends on the network and recognition service.
+Nari sends full aggregate transcript revisions, including corrections and retractions. Live previews replace provisional speech after the original typed draft. Stopping capture flushes the final PCM tail and finalizes the existing stream. Network setup and finalization run off the UI thread. Response latency still depends on the network and recognition service.
 
 Mobile uses the account's Jcode bearer credential only against that account's HTTPS cloud API, upgraded to `wss` at `/voice/realtime`. The server owns `NARI_API_KEY`, authenticates and authorizes requests, and relays the bounded Nari protocol. No provider key is loaded or embedded on the phone, and there is no direct-provider fallback. Desktop's independent direct Nari configuration remains unchanged. Cloud rollout and a server-owned Nari credential are prerequisites, source changes alone do not activate the deployed endpoint.
 
@@ -12,23 +12,34 @@ The cloud relay limits each session to 60 seconds of audio and 120 seconds of wa
 
 Live text aggregates per-session revisions in capture order. Corrections replace only that session's text. Stop waits for every session's authoritative final text, ordered even when finalizations complete out of order. Any session failure fails the recording rather than returning a successful prefix, and the existing unsent-review-draft behavior preserves available provisional text. Cancellation interrupts active sessions and pending finalization. No backend policy change or deployment is required. This does not bypass account rate limits or claim physical-device boundary recognition acceptance.
 
-## Swipe-to-talk startup
+## From the swipe to the first words
 
-On iOS the first eligible upward movement on the input line starts a worker. It can create a temporary file and, if permission already exists, initialize an inactive recorder. Lifting below START discards that work. Only crossing START (32 visible points, 40 raw points from rest) can request permission, activate the audio session or start recording. There is no hold timer. Cancellation during setup invalidates the pending start.
+An eligible upward pull on the input line prepares an iOS worker, interruption observers and the inactive session. Only crossing START (32 visible points, 40 raw points from rest) can request permission, activate audio or record. A shallow pull doesn't use the microphone or either recognizer. START dispatches before copying the draft. If a previous segment still owns the mic, the next start waits in the background.
 
-At START the gesture sends the request directly to the recording worker, before copying the draft. Only a still-closing previous segment needs a background wait. Setup uses user-initiated scheduling, prepares metering on the inactive recorder and avoids resetting an already-correct audio category. The green mic requires both successful native start and `isRecording`. That signal wakes the UI directly. The relay worker can launch in parallel, but cannot connect until recording succeeds.
+For streaming, iOS requests 10 ms mono PCM16 input buffers from Audio Queue. A bounded callback handoff replaces polling a growing WAV file. The worker posts the first level, then assembles 50 ms frames for the relay. A successful start and either a running queue or actual input are required before the ready signal. Unsupported setup can use AVAudioRecorder and the WAV tail reader instead, but never switch mid-recording. Overflow stops capture rather than dropping speech.
 
-As soon as capture starts, the first relay handshake runs alongside the first 50 ms audio frame. No audio session is committed to the relay without valid samples. iOS checks the meter after 16 ms without delaying the first full audio read. The composer checks for updates immediately at readiness, then at 16 ms intervals for four frames before returning to 50 ms intervals. These are scheduling targets, not measurements of device latency.
+The relay connects on native success. On iOS 26 or later, the first valid frame can also start an on-device English preview. It uses only a compatible installed model and the same samples, with no second microphone, download or additional service. At most 32 frames (1.6 seconds) can wait for the device analyzer. If unavailable, busy or behind, the app keeps streaming normally to the relay.
 
-For an iPhone check, compare first-use permission and already-authorized starts separately. Try a shallow pull, a quick pull through START, a second segment without lifting, and cancellation. Check the start of the first spoken word as well as the waveform. A fast transcript alone cannot establish when the microphone started.
+The first source to produce words drives the editor. A local preview can be corrected or retracted. A fresh cloud revision after 1.5 seconds without a device update, or a device failure, hands the preview to the cloud for the rest of the recording. Hypotheses are never spliced together. Revisions wake the UI directly, independently of the meter timer (16 ms for four startup ticks, then 50 ms).
 
-With local `JCODE_MOBILE_PERF=1`, compare `voice.ios.activate` and `voice.ios.record` with `voice.ios.request_to_record` (worker request through native success) and `voice.start_to_ui` (committed start through the accepted callback, including any previous-segment wait). These aggregate durations do not include screen presentation or prove the first audible sample. They contain no speech, audio, draft or account data.
+Release requests native stop immediately. Only a successful stop, including the last partial PCM frame, opens the relay commit gate. The device analyzer is discarded at PCM EOF without waiting for its result. Only the ordered relay final can auto-send. If that fails, the displayed preview can still be kept as an unsent review draft.
+
+### Checking latency
+
+With local `JCODE_MOBILE_PERF=1`, compare fixed-label durations. No speech, audio, draft or account data is recorded:
+
+- `voice.ios.request_to_record` and `voice.ios.first_pcm`: native START to readiness and to the first queued audio processed by the worker. Compare `voice.ios.activate`, `voice.ios.queue_start` and the recorder fallback's `voice.ios.record`.
+- `voice.start_to_ui` and `voice.start_to_words`: committed gesture to accepted ready callback and first nonempty editor update, including any previous-mic wait. These are not screen presentation measurements.
+- `voice.relay_configure` and `voice.relay_first_words`: connection setup and the first cloud words measured from network startup. Neither is a device preview time.
+- `voice.release_to_result` includes scheduling and shutdown. Compare `voice.ios.queue_stop`, `voice.ios.deactivate` and `voice.eof_to_final` (commit gate to relay worker return). This excludes chat or laptop delivery.
+
+On an iPhone, compare first permission with already-authorized starts, with and without an installed model. Try a shallow pull, a quick start, a second segment, cancellation and an interruption. Check for clipped first or last words, corrections and final-only sending. Timing targets and synthetic fixtures are not physical iPhone measurements.
 
 ## Waveform and gestures
 
 Voice works from the input line at any scroll position. Starting a pull there doesn't jump to the latest message or turn on automatic scrolling. A swipe that starts in the transcript scrolls the conversation instead.
 
-The microphone appears below the input line, flanked by 24 bars. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Linux measures PCM in 50 ms windows. iOS uses AVAudioRecorder metering on its recording worker. Native objects remain off the UI thread.
+The microphone appears below the input line, flanked by 24 bars. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Linux and direct iOS capture measure PCM in 50 ms windows. The iOS recorder fallback uses native metering. Native objects remain off the UI thread.
 
 Pull upward to begin recording, speak while holding, then move back down in the same gesture to finish. Passing the deep threshold does not lock while held. Only releasing while still deeply pulled locks recording. Cancel immediately discards capture and provisional speech.
 
