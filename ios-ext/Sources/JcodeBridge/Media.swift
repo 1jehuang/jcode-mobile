@@ -1,8 +1,8 @@
-// Composer attachments. Hand Rust scaled JPEGs or unchanged video files.
+// Composer attachments. Hand Rust scaled JPEGs or unchanged videos and documents.
 //
 // The library uses PHPickerViewController, which runs out of process and needs
-// no photo-library permission. The camera needs NSCameraUsageDescription
-// (set in scripts/ios-bundle.sh).
+// no photo-library permission. Camera capture uses the camera and microphone
+// purpose strings set in scripts/ios-bundle.sh.
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -18,6 +18,8 @@ import ObjectiveC.runtime
 /// status 3: unavailable (no camera, permission denied, nothing readable).
 /// status 4/5: one video was too large / unreadable. Not terminal.
 /// status 6: one photo could not be prepared. Not terminal.
+/// status 8: one document (bytes, possibly zero length, display name). Not terminal.
+/// status 9/10: one document was too large / unreadable. Not terminal.
 /// The first argument is the originating Rust request, never a current tab.
 public typealias MediaCallback = @convention(c) (UInt64, Int32, UnsafePointer<UInt8>?, Int, UnsafePointer<CChar>?) -> Void
 
@@ -29,32 +31,74 @@ private let jpegQuality: CGFloat = 0.78
 // Four photos plus base64 and command metadata fit in the sync store's row.
 private let maxPhotoBytes = 240 * 1024
 private let maxVideoBytes = 16 * 1024 * 1024
+private let maxDocumentBytes = 64 * 1024
 
 private enum PickedMedia {
     case file(Data, String)
-    case tooLarge, invalidVideo, invalidPhoto
+    case document(Data, String)
+    case videoTooLarge, invalidVideo, invalidPhoto
+    case documentTooLarge, invalidDocument
 }
 
-/// Read only while the item provider's temporary URL or Files grant is valid.
-private func readVideo(_ url: URL?) -> PickedMedia {
-    guard let url else { return .invalidVideo }
-    let mime: String
-    switch url.pathExtension.lowercased() {
-    case "mp4", "m4v": mime = "video/mp4"
-    case "mov": mime = "video/quicktime"
-    case "webm": mime = "video/webm"
-    default: return .invalidVideo
+/// Read at most one byte past the limit. Nil means oversized, not empty or unreadable.
+private func readBounded(_ url: URL, limit: Int) throws -> Data? {
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    var data = Data()
+    while let chunk = try file.read(upToCount: min(64 * 1024, limit + 1 - data.count)), !chunk.isEmpty {
+        guard data.count + chunk.count <= limit else { return nil }
+        data.append(chunk)
     }
+    return data
+}
+
+private func videoMIME(_ url: URL) -> String? {
+    switch url.pathExtension.lowercased() {
+    case "mp4", "m4v": return "video/mp4"
+    case "mov": return "video/quicktime"
+    case "webm": return "video/webm"
+    default: return nil
+    }
+}
+
+/// Read only while the camera, item provider or Files grant is valid.
+private func readVideo(_ url: URL?, mime: String? = nil) -> PickedMedia {
+    guard let url, let mime = mime ?? videoMIME(url) else { return .invalidVideo }
     do {
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        var data = Data()
-        while let chunk = try file.read(upToCount: min(64 * 1024, maxVideoBytes + 1 - data.count)), !chunk.isEmpty {
-            guard data.count + chunk.count <= maxVideoBytes else { return .tooLarge }
-            data.append(chunk)
-        }
+        guard let data = try readBounded(url, limit: maxVideoBytes) else { return .videoTooLarge }
         return data.isEmpty ? .invalidVideo : .file(data, mime)
     } catch { return .invalidVideo }
+}
+
+private func readDocument(_ url: URL) -> PickedMedia {
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+    func coordinated(_ failure: PickedMedia, read: (URL) -> PickedMedia) -> PickedMedia {
+        var result = failure
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: nil) { file in
+            result = read(file)
+        }
+        return result
+    }
+
+    // A provider's coordinated URL may differ from the name the user picked.
+    if let mime = videoMIME(url) {
+        return coordinated(.invalidVideo) { readVideo($0, mime: mime) }
+    }
+    let ext = url.pathExtension.lowercased()
+    if !ext.isEmpty, ext != "svg", ext != "svgz",
+       UTType(filenameExtension: ext)?.conforms(to: .image) == true {
+        return coordinated(.invalidPhoto) { file in
+            encode(fileURL: file).map { .file($0, "image/jpeg") } ?? .invalidPhoto
+        }
+    }
+    return coordinated(.invalidDocument) { file in
+        do {
+            guard let data = try readBounded(file, limit: maxDocumentBytes) else { return .documentTooLarge }
+            return .document(data, url.lastPathComponent)
+        } catch { return .invalidDocument }
+    }
 }
 
 private func topController() -> UIViewController? {
@@ -250,16 +294,21 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
 
     private func deliver(_ item: PickedMedia) {
         guard !finished else { return }
-        switch item {
-        case let .file(data, mime):
+        func send(_ status: Int32, _ data: Data, _ label: String) {
             data.withUnsafeBytes { raw in
-                mime.withCString { type in
-                    callback(request, 0, raw.bindMemory(to: UInt8.self).baseAddress, data.count, type)
+                label.withCString { value in
+                    callback(request, status, raw.bindMemory(to: UInt8.self).baseAddress, data.count, value)
                 }
             }
-        case .tooLarge: callback(request, 4, nil, 0, nil)
+        }
+        switch item {
+        case let .file(data, mime): send(0, data, mime)
+        case .videoTooLarge: callback(request, 4, nil, 0, nil)
         case .invalidVideo: callback(request, 5, nil, 0, nil)
         case .invalidPhoto: callback(request, 6, nil, 0, nil)
+        case let .document(data, name): send(8, data, name)
+        case .documentTooLarge: callback(request, 9, nil, 0, nil)
+        case .invalidDocument: callback(request, 10, nil, 0, nil)
         }
     }
 
@@ -278,13 +327,23 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
                                didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         guard !finished, !processing else { return }
         processing = true
-        let url = info[.imageURL] as? URL
+        let movieURL = info[.mediaURL] as? URL
+        let isMovie = movieURL != nil || info[.mediaType] as? String == UTType.movie.identifier
+        let imageURL = info[.imageURL] as? URL
         let image = info[.originalImage] as? UIImage
-        picker.dismiss(animated: true)
+        // Keep the picker alive while reading its temporary movie URL.
+        if !isMovie { picker.dismiss(animated: true) }
         DispatchQueue.global(qos: .userInitiated).async {
-            let data = url.flatMap(encode(fileURL:)) ?? image.flatMap(encode)
+            let item: PickedMedia
+            if isMovie {
+                item = readVideo(movieURL)
+            } else {
+                let data = imageURL.flatMap(encode(fileURL:)) ?? image.flatMap(encode)
+                item = data.map { .file($0, "image/jpeg") } ?? .invalidPhoto
+            }
             DispatchQueue.main.async {
-                self.deliver(data.map { .file($0, "image/jpeg") } ?? .invalidPhoto)
+                if isMovie && !self.finished { picker.dismiss(animated: true) }
+                self.deliver(item)
                 self.finish(1)
             }
         }
@@ -342,19 +401,14 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         }
     }
 
-    // Files also exposes clips (notably WebM) that Photos cannot import.
+    // Files: one user-selected photo, video or document.
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard !finished, !processing else { return }
         processing = true
         guard let url = urls.first else { finish(2); return }
         DispatchQueue.global(qos: .userInitiated).async {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            var result = PickedMedia.invalidVideo
-            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: nil) { file in
-                result = readVideo(file)
-            }
-            DispatchQueue.main.async { [result] in
+            let result = readDocument(url)
+            DispatchQueue.main.async {
                 self.deliver(result)
                 self.finish(1)
             }
@@ -376,14 +430,15 @@ private func present(_ source: Int32, _ limit: Int, _ session: MediaSession) {
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else { session.finish(3); return }
         let picker = UIImagePickerController()
         picker.sourceType = .camera
-        picker.mediaTypes = ["public.image"]
+        let available = UIImagePickerController.availableMediaTypes(for: .camera) ?? []
+        let types = [UTType.image.identifier, UTType.movie.identifier].filter(available.contains)
+        guard !types.isEmpty else { session.finish(3); return }
+        picker.mediaTypes = types
         picker.delegate = session
         session.show(picker, on: top)
     } else if source == 2 {
-        var types: [UTType] = [.mpeg4Movie, .quickTimeMovie]
-        if let webm = UTType(filenameExtension: "webm") { types.append(webm) }
-        if let m4v = UTType(filenameExtension: "m4v") { types.append(m4v) }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data])
+        picker.allowsMultipleSelection = false
         picker.delegate = session
         session.show(picker, on: top)
     } else {
@@ -410,8 +465,8 @@ public func jcode_media_camera_available() -> Int32 {
 }
 
 #if canImport(UIKit)
-/// Presents the camera (0), Photos (1, up to `limit` items), or a video file
-/// picker (2). Returns 0 when nothing could be presented, in which case
+/// Presents the camera (0), Photos (1, up to `limit` items), or Files (2,
+/// one file). Returns 0 when nothing could be presented, in which case
 /// the callback is never called. Call on the main thread.
 @_cdecl("jcode_media_pick_v2")
 public func jcode_media_pick_v2(_ request: UInt64, _ source: Int32, _ limit: Int32, _ callback: MediaCallback?) -> Int32 {
