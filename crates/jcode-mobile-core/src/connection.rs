@@ -484,7 +484,7 @@ impl Inbox {
     }
 }
 
-fn open(config: &Config, workspace: &mut Workspace, inbox: &Mutex<Inbox>, emit: &dyn Fn(ConnectionOutput)) -> jcode_sdk::Result<(JcodeClient, Option<Instant>)> {
+fn open(config: &Config, workspace: &mut Workspace, inbox: &Mutex<Inbox>, emit: &dyn Fn(ConnectionOutput)) -> jcode_sdk::Result<(JcodeClient, Option<crate::execution::Lease>)> {
     match &config.endpoint {
         Endpoint::Cloud(account) => {
             let progress =
@@ -500,8 +500,8 @@ fn open(config: &Config, workspace: &mut Workspace, inbox: &Mutex<Inbox>, emit: 
                     *workspace = if gateway.enabled(account)? { Workspace::Execution } else { Workspace::Persistent };
                 }
                 if *workspace == Workspace::Execution {
-                    let (client, renew_at) = gateway.connect(account, &progress, &cancelled)?;
-                    return Ok((client, Some(renew_at)));
+                    let (client, lease) = gateway.connect(account, &progress, &cancelled)?;
+                    return Ok((client, Some(lease)));
                 }
             }
             crate::cloud::connect(account, &progress, &cancelled).map(|client| (client, None))
@@ -624,8 +624,8 @@ fn run(
         let opened = open(&config, &mut workspace, &inbox, &emit);
         // A late preflight must not survive to a retry or lease renewal.
         config.prepared = None;
-        let outcome = opened.map_err(classify).and_then(|(client, renew_at)| {
-            renewal = renew_at;
+        let outcome = opened.map_err(classify).and_then(|(client, lease)| {
+            renewal = lease;
             crate::timing::stage("session connect", started.elapsed());
             // A missing direct Cloud source cannot reappear by reconnecting.
             // Apply this to both halves of a fork, as well as normal resume.
@@ -751,7 +751,10 @@ fn run(
                 }));
                 let busy = session_is_busy(&session.status);
                 emit(ConnectionOutput::Event(ApiEvent::Attached { session }));
-                if renewal.is_some() { phase(ConnectionPhase::Connected); }
+                if let Some(lease) = &renewal {
+                    phase(ConnectionPhase::Connected);
+                    if let Some(output) = lease.take_environments(&sid) { emit(output); }
+                }
                 let emit_live = |output| {
                     if let Some(source) = WindowSource::live(&config.endpoint, &client, &sid, &output, listed_this_link) {
                         *windows.lock().unwrap() = Some(Arc::new(source));
@@ -873,9 +876,10 @@ fn session_loop(
     started: std::time::Instant,
     showed_cached: bool,
     initial: Receiver<ApiEvent>,
-    renewal: Option<Instant>,
+    lease: Option<crate::execution::Lease>,
     recall: &RecallLink,
 ) -> LinkEnd {
+    let renewal = lease.as_ref().map(|link| link.renew_at);
     let (replies, recalls) = mpsc::channel();
     let (changes, changed) = mpsc::channel();
     // Direct Cloud v1 supports only local tickets before HTTP handoff. The
@@ -1060,7 +1064,13 @@ fn session_loop(
                 }
             });
         }
-        match stream.next_timeout(Duration::from_millis(50)) {
+        let next = stream.next_timeout(Duration::from_millis(50));
+        // Even an activity-only progress frame must reach the composer. Drain
+        // the coalesced snapshot before any corresponding terminal SDK event.
+        if let Some(output) = lease.as_ref().and_then(|link| link.take_environments(sid)) {
+            emit(output);
+        }
+        match next {
             Some(event) => {
                 // A create subscribes before it knows the attached id. A late
                 // peek reply after SDK timeout must not reach its reducer/cache.

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use ureq::http::HeaderValue;
 
 mod direct;
+pub(crate) use direct::Lease;
 #[cfg(test)]
 mod tests;
 
@@ -293,7 +294,7 @@ impl Gateway {
         account: &Account,
         progress: &dyn Fn(&str),
         cancel: &dyn Fn() -> bool,
-    ) -> Result<(JcodeClient, Instant)> {
+    ) -> Result<(JcodeClient, Lease)> {
         if !production(account) {
             return Err(fatal("This session belongs to Jcode Cloud."));
         }
@@ -311,6 +312,7 @@ impl Gateway {
         check_cancel(cancel)?;
         let renew_at = grant.renew_at;
         let transport = direct::Direct::new(self, account.api_key.clone(), grant);
+        let lease = transport.lease(renew_at);
         let client = JcodeClient::connect_with(
             Box::new(transport),
             ConnectOptions {
@@ -321,6 +323,6 @@ impl Gateway {
                 ..Default::default()
             },
         )?;
-        Ok((client, renew_at))
+        Ok((client, lease))
     }
 }

@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 
+mod environments;
 mod fork;
 
 const SID: &str = "session_exec-seal_1234567890123_ab";
@@ -43,7 +44,7 @@ fn sdk(port: u16) -> JcodeClient {
             &|| false,
         )
         .unwrap();
-    assert!(renew > Instant::now());
+    assert!(renew.renew_at > Instant::now());
     client
 }
 
@@ -222,7 +223,9 @@ fn prepared_create_still_discovers_and_verifies_runtime_without_a_second_login()
         s.expect("/v1/cloud/execution").ok(json!({"enabled":true}));
         let create = s.rpc("create_session");
         assert_eq!(create.body["working_dir"], "/projects/test");
-        create.event(attached());
+        create.ok(json!({"event":attached(), "execution_environments":[
+            {"kind":"device", "name":"xps14", "state":"busy"}
+        ]}));
         let mut wrong = runtime();
         wrong["provider"] = json!("local");
         s.rpc("get_runtime_info").event(wrong);
@@ -240,7 +243,8 @@ fn prepared_create_still_discovers_and_verifies_runtime_without_a_second_login()
                 assert!(reason.contains("No mobile prompt was sent"));
                 break;
             }
-            ConnectionOutput::Phase(ConnectionPhase::Connected) | ConnectionOutput::Event(E::Attached { .. }) =>
+            ConnectionOutput::Phase(ConnectionPhase::Connected) | ConnectionOutput::Event(E::Attached { .. })
+            | ConnectionOutput::ExecutionEnvironments { .. } =>
                 panic!("unverified runtime was published"),
             _ => {}
         }

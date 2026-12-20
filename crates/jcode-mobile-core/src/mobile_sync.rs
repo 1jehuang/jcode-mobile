@@ -103,6 +103,9 @@ pub struct LiveContext {
     pub session_actions: bool,
     pub runtime: Option<String>,
     pub execution_machine: Option<String>,
+    /// Live, display-only serverless activity. Never infer usage from the host.
+    #[serde(default, deserialize_with = "crate::environments::snapshot")]
+    pub execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
     pub model: Option<String>,
     pub account_masked_email: Option<String>,
     pub auth_method: Option<String>,
@@ -230,6 +233,15 @@ pub struct SyncedSession {
 }
 
 impl SyncedSession {
+    /// A legacy host is a source label, not proof that any tool ran there.
+    pub fn live_environments(&self) -> Option<&[crate::ExecutionEnvironment]> {
+        let context = self.context.as_ref()?;
+        if !self.can_message() || self.session_id.trim().is_empty() || context.runtime.as_deref() != Some("serverless") {
+            return None;
+        }
+        context.execution_environments.as_deref()
+    }
+
     /// Historical sessions, other executors and old agents have no live Git
     /// state. Never substitute cumulative session edits or a Cloud checkout.
     pub fn live_git(&self) -> Option<&GitSummary> {

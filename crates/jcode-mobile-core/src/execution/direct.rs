@@ -19,6 +19,28 @@ pub(super) struct Direct {
     frames: mpsc::Receiver<ServerFrame>,
 }
 
+/// The SDK doesn't know about mobile-only display metadata. Read the latest
+/// snapshot on the existing connection pump without keeping a link alive or
+/// allowing a retiring worker to publish into the next attachment.
+pub(crate) struct Lease {
+    pub(crate) renew_at: Instant,
+    link: std::sync::Weak<Link>,
+}
+
+impl Lease {
+    pub(crate) fn take_environments(&self, sid: &str) -> Option<crate::ConnectionOutput> {
+        let link = self.link.upgrade()?;
+        let mut state = link.state.lock().unwrap();
+        let state = state.as_mut()?;
+        if state.attached.as_deref() != Some(sid) || !std::mem::take(&mut state.environments_changed) {
+            return None;
+        }
+        Some(crate::ConnectionOutput::ExecutionEnvironments {
+            session_id: sid.into(), environments: state.environments.clone()?,
+        })
+    }
+}
+
 struct Link {
     gateway: Gateway,
     // Taken on SDK shutdown. A blocked SSE read never owns credentials, the
@@ -36,8 +58,19 @@ struct State {
     // Present only while opening a new fork, never on a child's reconnect.
     fork_source: Option<String>,
     active: Option<Arc<Turn>>,
+    environments: Option<Vec<crate::ExecutionEnvironment>>,
+    environments_changed: bool,
     // Fence slow History replies against intervening local turns and reattachments.
     generation: u64,
+}
+
+impl State {
+    fn update_environments(&mut self, rows: Vec<crate::ExecutionEnvironment>) {
+        if self.environments.as_ref() != Some(&rows) {
+            self.environments = Some(rows);
+            self.environments_changed = true;
+        }
+    }
 }
 
 struct Turn {
@@ -73,8 +106,13 @@ impl Direct {
         let state = State {
             frames: tx, token, provider: grant.provider, grant, inline_html: false, attached: None,
             fork_source: gateway.fork_source.take(), active: None, generation: 0,
+            environments: None, environments_changed: false,
         };
         Self { link: Arc::new(Link { gateway, state: Mutex::new(Some(state)) }), frames }
+    }
+
+    pub(super) fn lease(&self, renew_at: Instant) -> Lease {
+        Lease { renew_at, link: Arc::downgrade(&self.link) }
     }
 }
 
@@ -319,6 +357,8 @@ impl Link {
             event: ApiEvent,
             provider: Option<Provider>,
             active_turn_id: Option<String>,
+            #[serde(default, deserialize_with = "crate::environments::snapshot")]
+            execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
         }
         let requested = match request {
             A::ListSessions { .. } | A::CreateSession { .. } => None,
@@ -381,6 +421,9 @@ impl Link {
                 let transient = self.state(|s| {
                     s.generation += 1;
                     s.attached = Some(session.session_id.clone());
+                    // Never inherit the transient fork source's environments.
+                    s.environments = reply.execution_environments;
+                    s.environments_changed = s.environments.is_some();
                     s.provider = reply.provider.unwrap_or(s.grant.provider);
                     s.active = active.clone();
                     Ok(s.fork_source.as_ref() == Some(&session.session_id))
@@ -427,7 +470,11 @@ impl Link {
                 self.send(ServerFrame::event(event.clone()))?;
             }
             (A::Clear { session_id }, E::Ok) => {
-                self.state(|s| { s.generation += 1; Ok(()) })?;
+                self.state(|s| {
+                    s.generation += 1;
+                    s.update_environments(Vec::new());
+                    Ok(())
+                })?;
                 self.send(ServerFrame::event(E::History {
                     session_id: session_id.clone(),
                     messages: vec![],

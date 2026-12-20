@@ -21,6 +21,8 @@ struct Progress {
     text: String,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "crate::environments::snapshot")]
+    execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
 }
 
 // Project only display events. Worker routing, account identities and vault
@@ -77,6 +79,8 @@ struct Reply {
     turn_id: Option<String>,
     tenant_id: Option<String>,
     response: String,
+    #[serde(default, deserialize_with = "crate::environments::snapshot")]
+    execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
 }
 
 enum Finish {
@@ -247,6 +251,11 @@ impl Stream<'_> {
     }
 
     fn progress(&mut self, progress: Progress, snapshot: bool) -> Result<()> {
+        // Both fresh SSE progress and recovered 202s carry a complete list,
+        // independent of text, event offsets and token counters.
+        if let Some(rows) = progress.execution_environments {
+            self.current(|s| Ok(s.update_environments(rows)))?;
+        }
         // SSE frames are deltas. A result lookup instead includes every prior
         // event. The parallel text field is for old clients, not extra output.
         if self.display.seen == 0 && progress.events.is_empty() {
@@ -355,6 +364,9 @@ impl Stream<'_> {
         {
             return Err(fatal(INVALID));
         }
+        if let Some(rows) = reply.execution_environments {
+            self.current(|s| Ok(s.update_environments(rows)))?;
+        }
         let session_id = self.turn.session.clone();
         if let Some(tail) = reply.response.strip_prefix(&self.display.segment) {
             self.text(tail.into())?;
@@ -375,6 +387,11 @@ impl Stream<'_> {
         let fetch_video = matches!(result, Ok(Finish::Complete)) && !self.display.video_reads.is_empty();
         let sent = self.current(|s| {
             s.active = None;
+            // Don't let a pending snapshot resurrect busy after TurnDone.
+            // The reducer also settles already-delivered rows on every exit.
+            if let Some(rows) = &mut s.environments {
+                crate::environments::settle(rows);
+            }
             let emit = |event| s.frames.send(ServerFrame::event(event)).map_err(|_| disconnected());
             match result {
                 Ok(Finish::Complete) => {}

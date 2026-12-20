@@ -171,6 +171,8 @@ pub enum ConnectionPhase {
 pub enum ConnectionOutput {
     Phase(ConnectionPhase),
     Event(ApiEvent),
+    /// Direct Cloud display metadata. Not an SDK command or transcript entry.
+    ExecutionEnvironments { session_id: String, environments: Vec<crate::ExecutionEnvironment> },
     /// Repaint after the device worker claims a send or the SDK acknowledges it.
     /// This is not a receipt and has no authority to change transcript state.
     InterruptQueueChanged,
@@ -812,6 +814,8 @@ pub struct SessionState {
     pub connection_epoch: u64,
     pub session_id: Option<String>,
     pub session_title: Option<String>,
+    /// Actual usage in this conversation, independent of the inference route.
+    pub execution_environments: Vec<crate::ExecutionEnvironment>,
     pub all_sessions: Vec<String>,
     pub session_titles: HashMap<String, String>,
     /// Newest-first session list for the sidebar (from `ApiEvent::Sessions`).
@@ -897,6 +901,7 @@ impl Default for SessionState {
             connection_epoch: 0,
             session_id: None,
             session_title: None,
+            execution_environments: vec![],
             all_sessions: vec![],
             session_titles: HashMap::new(),
             session_list: vec![],
@@ -1208,6 +1213,7 @@ impl SessionState {
             }
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
+                self.execution_environments.clear();
                 self.context_window = ContextWindow::default();
                 self.turn_finished_at_ms = None;
                 self.clear_transcript();
@@ -1233,6 +1239,12 @@ impl SessionState {
     pub fn apply(&mut self, output: ConnectionOutput) {
         match output {
             ConnectionOutput::InterruptQueueChanged => return,
+            ConnectionOutput::ExecutionEnvironments { session_id, environments } => {
+                if self.phase == ConnectionPhase::Connected && self.session_id.as_ref() == Some(&session_id) {
+                    self.execution_environments = environments;
+                }
+                return;
+            }
             ConnectionOutput::Phase(p) => self.apply_phase(p),
             ConnectionOutput::Event(e) => self.apply_event(e),
             ConnectionOutput::InterruptRecall { session_id, request_id, client_id, cancelled } => {
@@ -1249,6 +1261,7 @@ impl SessionState {
 
     fn apply_phase(&mut self, phase: ConnectionPhase) {
         if phase != ConnectionPhase::Connected {
+            crate::environments::settle(&mut self.execution_environments);
             self.context_window = ContextWindow::default();
             self.refuse_recall();
             self.supports_interrupt_ids = false;
@@ -1349,6 +1362,7 @@ impl SessionState {
     }
 
     fn turn_over(&mut self) {
+        crate::environments::settle(&mut self.execution_environments);
         // Idle heartbeats and the TurnDone following a stop must not restart the clock.
         if self.is_processing || self.is_reasoning {
             self.turn_finished_at_ms = std::time::SystemTime::now()
@@ -1372,6 +1386,7 @@ impl SessionState {
     }
 
     fn forget_session(&mut self) {
+        self.execution_environments.clear();
         self.clear_transcript();
         self.context_window = ContextWindow::default();
         self.provider_name = None;
