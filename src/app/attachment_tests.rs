@@ -11,6 +11,71 @@ fn video() -> SessionImage {
     SessionImage::new("video/mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec())
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[gpui::test]
+fn video_taps_reach_playback_without_sending_or_disturbing_voice(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let selector = Box::leak(format!("video-{}", video().id).into_boxed_str());
+    let fallback = media::play_video(&video()).unwrap_err();
+    assert!(fallback.contains("iOS or Android"));
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("videos".into());
+        app.attach.pending.push(video());
+        app.composer.update(cx, |t, cx| t.set_text("Watch", cx));
+        cx.notify();
+    });
+    tap(cx, selector);
+    view.update(cx, |app, cx| {
+        assert_eq!(app.test_toast(), Some(fallback));
+        assert_eq!(app.attach.pending, [video()]);
+        assert_eq!(app.composer.read(cx).text(), "Watch");
+        assert!(app.session.transcript.is_empty());
+        app.send_draft(cx);
+        app.voice.starting = true;
+        cx.notify();
+    });
+    tap(cx, selector);
+    view.update(cx, |app, cx| {
+        assert!(app.test_toast().unwrap().contains("voice message"));
+        assert!(app.voice.starting);
+        app.voice.starting = false;
+        cx.notify();
+    });
+    tap(cx, selector);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.test_toast(), Some(fallback));
+        assert_eq!(app.session.transcript.len(), 1);
+        assert_eq!(app.session.images_for(app.session.transcript[0].id), [video()]);
+        assert!(app.attach.thumbs.0.borrow().is_empty());
+    });
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[gpui::test]
+fn a_synced_tool_video_is_playable_on_the_assistant_row(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let (mime, data) = video().wire();
+    view.update(cx, |app, cx| {
+        app.session.apply_synced_messages(serde_json::from_value(serde_json::json!([
+            {"seq":1,"role":"assistant","text":"","tool_calls":[{"id":"clip","name":"read"}]},
+            {"seq":2,"role":"tool","text":"[Video]","display_text":"",
+             "tool_results":[{"tool_use_id":"clip","content":"Video attached"}],
+             "images":[{"media_type":mime,"data":data}]}
+        ])).unwrap());
+        assert_eq!(app.session.images_for(1), [video()]);
+        cx.notify();
+    });
+    let selector = Box::leak(format!("video-{}", video().id).into_boxed_str());
+    tap(cx, selector);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.test_toast(), media::play_video(&video()).err());
+        assert!(app.attach.thumbs.0.borrow().is_empty());
+        assert!(app.attach.pending.is_empty());
+        assert_eq!(app.session.transcript.len(), 1);
+    });
+}
+
 #[gpui::test]
 fn sleeping_send_only_replays_the_unchanged_draft_once(cx: &mut TestAppContext) {
     use jcode_mobile_core::{Config, Connection, jcode_sdk::{Error, ErrorKind}};

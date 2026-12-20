@@ -67,6 +67,7 @@ impl gpui::AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         Ok(match path {
             "icons/plus.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/plus.svg"))),
+            "icons/play.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/play.svg"))),
             "icons/arrow-up.svg" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/arrow-up.svg"
             ))),
@@ -90,6 +91,7 @@ impl gpui::AssetSource for Assets {
     fn list(&self, _path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
         Ok(vec![
             "icons/plus.svg".into(),
+            "icons/play.svg".into(),
             "icons/microphone.svg".into(),
             "icons/search.svg".into(),
             "icons/settings.svg".into(),

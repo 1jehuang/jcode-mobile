@@ -1,4 +1,4 @@
-//! Draft media, photo thumbnails and video badges.
+//! Draft media, photo thumbnails and tap-to-play videos.
 //!
 //! Attachments belong to a tab, like its draft text: they are parked with it
 //! and never follow the user into another conversation. A picker that returns
@@ -507,10 +507,25 @@ impl MobileApp {
         Thumb::Loading
     }
 
+    fn open_video(&mut self, clip: &SessionImage, cx: &mut Context<Self>) {
+        // The native player and the microphone share the device audio session.
+        if self.voice.starting || self.voice.recording.is_some() || self.voice.busy || self.voice.sending() {
+            self.toast("Finish your voice message before playing a video.");
+        } else if self.attach.camera || self.attaching_media() {
+            self.toast("Finish attaching media before playing a video.");
+        } else if let Err(message) = media::play_video(clip) {
+            self.toast(message);
+        } else {
+            haptics::play(Haptic::Light);
+        }
+        cx.notify();
+    }
+
     fn photo(
         &self,
         image: &SessionImage,
         side: f32,
+        preview: bool,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -522,7 +537,9 @@ impl MobileApp {
                 "video/webm" => "WebM",
                 _ => "",
             };
+            let icon = if side == DRAFT_PHOTO { 24. } else { 36. };
             return div()
+                .id(("play-video", id))
                 .debug_selector(move || format!("video-{id}"))
                 .size(px(side))
                 .max_w_full()
@@ -533,10 +550,24 @@ impl MobileApp {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .text_size(crate::system::fs(11.))
-                .text_color(t.text_strong)
-                .child("Video")
-                .child(super::label(format, t.text_muted, 10.))
+                .gap(px(3.))
+                .child(crate::ink_border::ink_icon("icons/play.svg", icon, icon, t.text_strong))
+                .child(super::label(format, t.text_secondary, 10.))
+                .when(!preview && !self.map.visible(), |tile| {
+                    let tab = self.active_tab;
+                    let revision = media::composer_revision();
+                    let clip = image.clone(); // Arc-backed, including in a scrolling transcript.
+                    tile.cursor_pointer()
+                        .a11y_button(format!("Play {format} video"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if this.active_tab == tab && media::composer_revision() == revision
+                                && this.camera_unobstructed()
+                            {
+                                this.open_video(&clip, cx);
+                            }
+                        }))
+                })
                 .into_any_element();
         }
         match self.thumb(image, cx) {
@@ -602,7 +633,7 @@ impl MobileApp {
             }
             .into_any_element();
         }
-        self.photo(image, tile.unwrap_or(PROMPT_PHOTO), t, cx)
+        self.photo(image, tile.unwrap_or(PROMPT_PHOTO), false, t, cx)
     }
 
     /// The photos of a sent prompt, shown above its text.
@@ -668,7 +699,7 @@ impl MobileApp {
                 .map(|(i, image)| {
                     let id = image.id;
                     let thumbnail = if preview {
-                        self.photo(image, DRAFT_PHOTO, t, cx)
+                        self.photo(image, DRAFT_PHOTO, true, t, cx)
                     } else {
                         self.transcript_photo(image, Some(DRAFT_PHOTO), t, cx)
                     };

@@ -80,6 +80,25 @@ pub(crate) fn composer_revision() -> u64 {
 pub(crate) fn invalidate_composer() {
     COMPOSER_REVISION.fetch_add(1, Ordering::Relaxed);
     crate::composer_clipboard::configure_native_menu(false);
+    // The active tab, account or draft is going away. The native close is
+    // idempotent, including when the user has already dismissed the player.
+    imp::close_video();
+}
+
+/// Only hand the player bounded attachment bytes. Never open a chat-supplied
+/// path, URL or external player, even in the desktop preview.
+pub(crate) fn play_video(clip: &SessionImage) -> Result<(), &'static str> {
+    if !clip.is_video() {
+        return Err(jcode_mobile_core::session::INVALID_VIDEO);
+    }
+    clip.validate_attachment()?;
+    if imp::play_video(&clip.bytes, &clip.media_type) {
+        Ok(())
+    } else if cfg!(any(target_os = "ios", target_os = "android")) {
+        Err("Could not open this video. Try again or choose another clip.")
+    } else {
+        Err("Open this video in Jcode on iOS or Android.")
+    }
 }
 
 /// Channel of picker results. Call once from the app.
@@ -195,6 +214,8 @@ mod imp {
     type CameraOpen = unsafe extern "C" fn(u64, Option<Callback>) -> i32;
     type CameraFrame = unsafe extern "C" fn(f64, f64, f64, f64);
     type CameraClose = unsafe extern "C" fn();
+    type PlayVideo = unsafe extern "C" fn(*const u8, usize, *const c_char) -> i32;
+    type CloseVideo = unsafe extern "C" fn();
 
     unsafe extern "C" {
         fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
@@ -212,6 +233,32 @@ mod imp {
             }
             let symbol = dlsym(handle, name.as_ptr());
             (!symbol.is_null()).then_some(symbol)
+        }
+    }
+
+    // Require a matched pair, so an older bridge can never leave a video up
+    // across a sign-out. Resolve once, not on every tab switch.
+    static PLAYER: OnceLock<Option<(PlayVideo, CloseVideo)>> = OnceLock::new();
+
+    pub(super) fn play_video(bytes: &[u8], mime: &str) -> bool {
+        // SAFETY: both functions match JcodeBridge/VideoPlayback.swift and
+        // are called from the GPUI main thread. The bridge copies synchronously.
+        let Some((play, _)) = PLAYER.get_or_init(|| unsafe {
+            Some((
+                std::mem::transmute::<*mut c_void, PlayVideo>(symbol(c"jcode_play_video")?),
+                std::mem::transmute::<*mut c_void, CloseVideo>(symbol(c"jcode_close_video")?),
+            ))
+        }) else {
+            return false;
+        };
+        let Ok(mime) = std::ffi::CString::new(mime) else { return false };
+        unsafe { play(bytes.as_ptr(), bytes.len(), mime.as_ptr()) == 1 }
+    }
+
+    pub(super) fn close_video() {
+        if let Some(Some((_, close))) = PLAYER.get() {
+            // SAFETY: main thread, paired signature as above.
+            unsafe { close() }
         }
     }
 
@@ -324,6 +371,8 @@ mod imp {
 
 #[cfg(target_os = "android")]
 mod imp {
+    pub(super) use crate::android_services::{close_video, play_video};
+
     pub(super) fn pick(request: u64, source: super::Source, limit: usize, local: bool) -> bool {
         crate::android_services::pick(request, source == super::Source::Camera, limit, local)
     }
@@ -340,6 +389,11 @@ mod imp {
 mod imp {
     use super::{Event, Source, emit};
     use jcode_mobile_core::SessionImage;
+
+    pub(super) fn play_video(_: &[u8], _: &str) -> bool {
+        false
+    }
+    pub(super) fn close_video() {}
 
     /// The preview has no camera. `JCODE_MOBILE_INLINE_CAMERA` (and tests)
     /// lay out the viewfinder slot so the composer can be worked on.
@@ -421,6 +475,17 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_rechecks_type_size_and_container_before_native_dispatch() {
+        use jcode_mobile_core::session::{INVALID_VIDEO, MAX_VIDEO_BYTES};
+        for mime in ["video/other", "video/webm", "video/mp4", "video/quicktime", "image/png"] {
+            let item = SessionImage::new(mime, b"file:///not-a-movie".to_vec());
+            assert_eq!(play_video(&item), Err(INVALID_VIDEO));
+        }
+        let over = SessionImage::new("video/mp4", vec![0; MAX_VIDEO_BYTES + 1]);
+        assert_eq!(play_video(&over), Err(VIDEO_TOO_LARGE));
+    }
 
     #[test]
     fn only_decodable_media_types_get_a_thumbnail_format() {

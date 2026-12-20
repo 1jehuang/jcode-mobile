@@ -1259,6 +1259,11 @@ impl MobileApp {
         self.feel.toast = Some((msg.to_string(), Instant::now()));
     }
 
+    #[cfg(test)]
+    pub(super) fn test_toast(&self) -> Option<&str> {
+        self.feel.toast.as_ref().map(|(text, _)| text.as_str())
+    }
+
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         if let Some(m) = &mut self.feel.menu {
             m.closing = true;
