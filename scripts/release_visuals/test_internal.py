@@ -3,6 +3,7 @@ from collections import Counter
 import io
 import json
 from pathlib import Path
+import plistlib
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -28,6 +29,7 @@ class InternalTests(unittest.TestCase):
 
     def test_private_inputs_never_validate_as_public_and_vice_versa(self):
         self.assertFalse(set(phone.INTERNAL_DEVICES) & set(phone.DEVICES))
+        self.pins['build-2']['testflight_ordinal'] = '9'
         with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
             for fixture in phone.INTERNAL_DEVICES:
                 scene = self.scene | dict(fixture=fixture)
@@ -46,15 +48,14 @@ class InternalTests(unittest.TestCase):
                     self.assertNotIn('JCODE_MOBILE_SEND', env)
                     self.assertNotIn('JCODE_MOBILE_USE_CLI_ACCOUNT', env)
                     self.assertEqual('/simulator' in args, scene['fixture'] == 'refresh-photo')
+                    self.assertEqual('/Info.plist' in args, fixture == 'version-label')
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             internal.start('refresh-photo', self.fail)
 
-    def test_signed_after_requires_exact_sources_and_confirmed_baseline(self):
-        scene = self.scene
-        old, new = scene['before'], scene['after']
+    def signed_records(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / 'docs').mkdir()
-        pins = {v: {k: x for k, x in self.pins[v].items() if k != 'staged'} for v in (old, new)}
+        pins = {v: {k: x for k, x in pin.items() if k != 'staged'} for v, pin in self.pins.items()}
         (root / 'sources.json').write_text(json.dumps(pins))
         record = root / 'docs/TESTFLIGHT.md'
         self.enterContext(patch.object(previews, 'ROOT', root))
@@ -62,11 +63,17 @@ class InternalTests(unittest.TestCase):
         staged = '- **Signed for internal testing.**'
         confirmed = '- **Internal only.** `IN_BETA_TESTING`, no external groups.'
 
-        def section(version, status):
+        def section(version, status, extra=''):
             pin = pins[version]
             return (f"## Build {version[6:]}\n{status}\n- Signed Mobile `{pin['revision']}`, "
-                    f"Jcode `{pin['jcode_revision']}`, IPA SHA-256 `{pin['ipa_sha256']}`.\n")
+                    f"Jcode `{pin['jcode_revision']}`, IPA SHA-256 `{pin['ipa_sha256']}`.{extra}\n")
 
+        return record, pins, section, confirmed, staged
+
+    def test_signed_after_requires_exact_sources_and_confirmed_baseline(self):
+        scene = self.scene
+        old, new = scene['before'], scene['after']
+        record, pins, section, confirmed, staged = self.signed_records()
         text = section(old, confirmed) + section(new, staged)
         record.write_text(text)
         self.assertTrue(previews.internal_sources()[new]['staged'])
@@ -79,6 +86,81 @@ class InternalTests(unittest.TestCase):
             record.write_text(invalid)
             with self.assertRaisesRegex(ValueError, 'internal-only'):
                 previews.internal_sources()
+
+    def test_version_label_uses_only_the_signed_ordinal_of_each_build(self):
+        record, _, section, confirmed, staged = self.signed_records()
+        scene = self.scene | {'fixture': 'version-label'}
+        old, new = scene['before'], scene['after']
+        marker = ' JcodeTestFlightOrdinal `128`.'
+        for before in ('', ' JcodeTestFlightOrdinal `127`.'):
+            record.write_text(section(old, confirmed, before) + section(new, staged, marker))
+            pins = previews.internal_sources()
+            render.validate(scene, pins, internal=True)
+            expected = {'CFBundleVersion': '1'}
+            if before:
+                expected['JcodeTestFlightOrdinal'] = '127'
+            self.assertEqual(plistlib.loads(previews.installed_plist(scene, 'before', pins)), expected)
+            after = previews.installed_plist(scene, 'after', pins)
+            self.assertTrue(after.startswith(b'<?xml'))
+            self.assertEqual(plistlib.loads(after), {'CFBundleVersion': '2', 'JcodeTestFlightOrdinal': '128'})
+            with self.assertRaisesRegex(ValueError, 'shared inputs'):
+                render.validate(scene | {'testflight_ordinal': '1'}, pins, internal=True)
+        malformed = ('0', '012', '-2', '１２', '1.0', '1234567890', '42 ', '<string>1</string>')
+        for invalid in ('', '\n' + marker, marker * 2, *(marker.replace('128', x) for x in malformed)):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'JcodeTestFlightOrdinal'):
+                record.write_text(section(old, confirmed, marker) + section(new, staged, invalid))
+                render.validate(scene, previews.internal_sources(), internal=True)
+        for build in ('build-0', 'build-01', 'build-12345678901'):
+            with self.subTest(build=build), self.assertRaisesRegex(ValueError, 'build number'):
+                previews.installed_plist(scene | {'before': build}, 'before', pins)
+        pins[old]['testflight_ordinal'] = 127
+        with self.assertRaisesRegex(ValueError, 'JcodeTestFlightOrdinal'):
+            render.validate(scene, pins, internal=True)
+
+    def test_version_label_mounts_xml_beside_preview_without_touching_artifacts(self):
+        scene = self.scene | {'fixture': 'version-label'}
+        self.assertEqual(internal.messages('version-label'), [])
+        internal.interact('version-label', self.fail)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        binary = root / 'jcode-mobile'
+        binary.write_bytes(b'unchanged')
+        xml = previews.installed_plist(scene, 'before', self.pins)
+        with (patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]),
+              patch.object(phone.subprocess, 'run', side_effect=RuntimeError('no GUI')) as launch):
+            with self.assertRaisesRegex(ValueError, 'plist'):
+                phone.capture(scene, binary)
+            launch.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, 'no GUI'):
+                phone.capture(scene, binary, xml)
+        args = launch.call_args.args[0]
+        index = args.index('/Info.plist')
+        self.assertEqual(args[index - 2:index], ['--ro-bind-data', '0'])
+        index = args.index('/preview')
+        self.assertEqual(args[index - 2:index], ['--ro-bind', str(binary)])
+        self.assertEqual(launch.call_args.kwargs['input'], xml)
+        self.assertEqual(list(root.iterdir()), [binary])
+        self.assertEqual(binary.read_bytes(), b'unchanged')
+
+    def test_fitted_and_offset_maps_use_the_same_six_app_cards_without_a_server(self):
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal, 'ThreadingHTTPServer', side_effect=AssertionError('server')))
+        for action in ('session-map', 'session-map-offset'):
+            with self.subTest(action=action), patch.dict(internal.os.environ, {}, clear=True):
+                self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+                profile, touch = Mock(), Mock()
+                self.assertTrue(internal.start(action, profile).is_set())
+                profile.assert_called_once_with({'api_base': 'http://127.0.0.1:9', 'api_key': '',
+                                                 'name': 'Offline preview'})
+                settings = {'JCODE_MOBILE_MAP': '1', 'JCODE_MOBILE_TABS': '6'}
+                internal.interact(action, touch)
+                if action == 'session-map':
+                    touch.assert_not_called()
+                else:
+                    settings['JCODE_MOBILE_MOUSE'] = '1'
+                    touch.assert_called_once_with('mousemove', 710, 910, 'mousedown', 1, 'sleep', '0.1',
+                                                  'mousemove', 518, 630, 'sleep', '0.2', 'mouseup', 1)
+                self.assertEqual(dict(internal.os.environ), settings)
 
     def test_common_repos_includes_repeat_cloud_use_and_a_live_computer(self):
         catalog = internal.repo_catalog()

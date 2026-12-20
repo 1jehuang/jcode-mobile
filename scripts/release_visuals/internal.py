@@ -56,6 +56,8 @@ def illustration():
 
 
 def messages(action):
+    if action == 'version-label':
+        return []  # Let the app render its own empty-chat panel after history loads.
     rows = []
 
     def add(role, text, **fields):
@@ -183,8 +185,10 @@ def start(action, profile):
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=False)))
         ready.set()  # phone.py waits separately for the native simulator.
         return ready
-    if action == 'session-map':
+    if action in ('session-map', 'session-map-offset'):
         os.environ.update(JCODE_MOBILE_MAP='1', JCODE_MOBILE_TABS='6')
+        if action == 'session-map-offset':
+            os.environ['JCODE_MOBILE_MOUSE'] = '1'  # Native drag, no release momentum.
         profile({'api_base': 'http://127.0.0.1:9', 'api_key': '', 'name': 'Offline preview'})
         ready.set()
         return ready
@@ -241,7 +245,12 @@ def start(action, profile):
 
 
 def interact(action, touch):
-    if action == 'refresh-photo':
+    if action == 'session-map-offset':
+        # Start in the clear right margin. Pan left 96 pt and up 140 pt at Fit,
+        # keeping the pointer well above the bottom controls throughout.
+        touch('mousemove', 710, 910, 'mousedown', 1, 'sleep', '0.1',
+              'mousemove', 518, 630, 'sleep', '0.2', 'mouseup', 1)
+    elif action == 'refresh-photo':
         from PIL import ImageGrab
         # Don't mistake a slow initial decode for an image lost to a refresh.
         frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY']).convert('RGB')

@@ -16,6 +16,7 @@ PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-vi
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
 INTERNAL_DEVICES = dict.fromkeys((
+    'version-label', 'session-map-offset',
     'reply-image', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
     'edits', 'citations', 'footer', 'chat-hold', 'session-map', 'drawer', 'voice', 'refresh-photo',
     'sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search', 'map-hold', 'map-target', 'map-draft',
@@ -49,6 +50,10 @@ def sandbox(scene, binary, fixture):
         args.extend(['--ro-bind-try', system, system])
     if action in INTERNAL_DEVICES:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('internal.py')), '/internal.py'])
+    if action == 'version-label':
+        # Bubblewrap consumes stdin into a read-only file beside /preview.
+        # No file is ever placed in the shared hosted artifact directory.
+        args.extend(['--ro-bind-data', '0', '/Info.plist'])
     if action in ('connected-draft', 'refresh-photo'):
         if fixture is None:
             raise ValueError('Missing verified simulator')
@@ -75,7 +80,12 @@ def capture(scene, binary, fixture=None):
     from PIL import Image
 
     args, env = sandbox(scene, binary, fixture)
-    result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+    stdin = {'stdin': subprocess.DEVNULL}
+    if scene['fixture'] == 'version-label':
+        if not isinstance(fixture, bytes):
+            raise ValueError('Missing installed plist for version label')
+        stdin = {'input': fixture}
+    result = subprocess.run(args, env=env, **stdin, capture_output=True, timeout=35)
     if result.returncode:
         raise RuntimeError('Private phone preview failed: ' + result.stderr.decode(errors='replace')[-1000:])
     with Image.open(io.BytesIO(result.stdout), formats=['PNG']) as frame:

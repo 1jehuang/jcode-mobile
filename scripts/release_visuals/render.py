@@ -36,6 +36,9 @@ def validate(scene, pins, *, internal=False):
     devices = phone.INTERNAL_DEVICES if internal else phone.DEVICES
     if not isinstance(fixture, str) or fixture not in devices:
         raise ValueError('Unknown phone fixture')
+    if fixture == 'version-label':
+        for side in common.SIDES:
+            previews.installed_plist(scene, side, pins)
     if fixture == 'connected-draft' and previews.FIXTURE_SOURCE not in pins:
         raise ValueError('Missing simulator source pin')
     if scene.get('appearance') not in ('light', 'dark'):
@@ -129,7 +132,9 @@ def main(argv=None):
             version = scene[side]
             binary, proof = previews.verified(args.artifacts, version, pins[version])
             fixture = None
-            if scene['fixture'] == 'connected-draft':
+            if scene['fixture'] == 'version-label':
+                fixture = previews.installed_plist(scene, side, pins)
+            elif scene['fixture'] == 'connected-draft':
                 ref = previews.FIXTURE_SOURCE
                 fixture, _ = previews.verified(args.artifacts, ref, pins[ref], previews.FIXTURE)
             elif scene['fixture'] == 'refresh-photo':

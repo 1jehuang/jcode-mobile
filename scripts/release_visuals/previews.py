@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import tarfile
@@ -68,6 +69,7 @@ def internal_sources():
     """Opt-in review of signed internal builds. Never a fallback for sources()."""
     pins = {}
     for version, pin, section in _ledger(INTERNAL_SCENES, PIN_LENGTHS | {'ipa_sha256': 64}):
+        signed = f"Signed Mobile `{pin['revision']}`"
         staged = bool(re.search(r'^- \*\*Signed for internal testing\.\*\*$', section, re.M))
         if staged:
             evidence = not re.search(r'Internal only\.|IN_BETA_TESTING|\bexternal\b', section, re.I)
@@ -75,12 +77,35 @@ def internal_sources():
             evidence = ('**Internal only.**' in section and '`IN_BETA_TESTING`' in section
                         and re.search(r'\b(?:no|zero) external groups\b', section, re.I))
         if not (evidence and not re.search(r'public beta|\bexternal\s+`IN_BETA_TESTING`', section, re.I)
-                and f"Signed Mobile `{pin['revision']}`" in section
+                and signed in section
                 and re.search(rf"\b(?:Jcode(?: iOS dependency)?|iOS dependency) `{pin['jcode_revision']}`", section)
                 and f"IPA SHA-256 `{pin['ipa_sha256']}`" in section):
             raise ValueError(f'No matching internal-only signed Mobile and Jcode sources for {version}')
         pins[version] = pin | {'staged': staged}
+        # Only the signed build's own record can supply an installed ordinal.
+        # Earlier IPAs had CFBundleVersion alone. Never infer an ordinal for them.
+        if 'JcodeTestFlightOrdinal' in section:
+            line = next(line for line in section.splitlines() if signed in line)
+            marker = re.search(r'\bJcodeTestFlightOrdinal `([^`]*)`', line)
+            if not marker or section.count('JcodeTestFlightOrdinal') != 1:
+                raise ValueError(f'Expected one signed JcodeTestFlightOrdinal for {version}')
+            pins[version]['testflight_ordinal'] = marker[1]
     return pins
+
+
+def installed_plist(scene, side, pins):
+    """Only the two installed string values the empty chat actually reads."""
+    version = scene[side]
+    build = re.fullmatch(r'build-([1-9][0-9]{0,9})', version)
+    if not build:
+        raise ValueError('Expected a canonical installed build number')
+    values = {'CFBundleVersion': build[1]}
+    if side == 'after' or 'testflight_ordinal' in pins[version]:
+        ordinal = pins[version].get('testflight_ordinal')
+        if not isinstance(ordinal, str) or not re.fullmatch(r'[1-9][0-9]{0,8}', ordinal):
+            raise ValueError(f'Expected a signed JcodeTestFlightOrdinal for {version}')
+        values['JcodeTestFlightOrdinal'] = ordinal
+    return plistlib.dumps(values, fmt=plistlib.FMT_XML)
 
 
 def _linux_pin(pin):
