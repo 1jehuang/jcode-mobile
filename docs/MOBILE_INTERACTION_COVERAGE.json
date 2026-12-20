@@ -3,6 +3,35 @@
     {
       "renderer": true,
       "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:literal:draft-viewer-close": 1,
+        "id:literal:draft-viewer": 1,
+        "id:literal:draft-viewer-close": 1
+      },
+      "owner": "src/app/attachments.rs::impl:MobileApp::render_draft_viewer",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::draft_tap_opens_a_full_detail_viewer_without_changing_the_draft",
+            "src/app/attachment_tests.rs::inline::draft_preview_uses_the_tapped_portrait_and_closes_on_back_or_tab_change"
+          ],
+          "note": "Real GPUI taps open the selected draft photo at screen fit. Check source resolution, pinch, pan, Done, removal, tab ownership and the preserved caption. Back is invoked through the app handler."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Physical device keyboard animation, screen reader navigation and native picker behavior are not simulated."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
       "events": {},
       "controls": {
         "debug_selector:dynamic:block": 3,
@@ -4899,8 +4928,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 361,
-    "event_site_count": 193,
-    "owner_count": 186
+    "control_site_count": 365,
+    "event_site_count": 195,
+    "owner_count": 187
   }
 }

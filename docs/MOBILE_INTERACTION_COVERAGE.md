@@ -21,6 +21,11 @@ reply. They exercise the desktop fallback and microphone guard, not the native
 decoders. On both phones verify play, pause, seeking, replay, unsupported codecs,
 closing during load and backgrounding. Check audio again after voice capture.
 
+A draft tap opens the selected photo at screen fit outside the chat gesture tree.
+GPUI checks detail resolution, pan, pinch, dismissal, tab changes and an unchanged
+caption. A loopback history test replaces a stale pin and jumps through two pages
+to the original captioned photo without including its bytes in the hint.
+
 `MOBILE_INTERACTION_COVERAGE.json` is the reviewed, machine-readable ledger.
 `src/app/coverage_inventory.rs` uses `syn` to follow the Rust module graph from
 `src/main.rs` and `src/lib.rs` when present. It inventories production functions
@@ -30,8 +35,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **186 owners, 194 static event-call sites, and
-362 control/helper-family sites**. Of those owners, 173 have named regression
+The reviewed snapshot records **187 owners, 195 static event-call sites, and
+365 control/helper-family sites**. Of those owners, 174 have named regression
 evidence and 13 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
