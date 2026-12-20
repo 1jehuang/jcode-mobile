@@ -109,7 +109,32 @@ def messages(action):
     return rows
 
 
+def repo_catalog():
+    """A cached Cloud session list, not a Cloud login or live workspace."""
+    sessions = []
+    for repo, count, active in [('trail-guide', 8, 'Add a route filter'),
+                                ('ferry-times', 4, 'Check the new timetable'),
+                                ('field-notes', 2, None)]:
+        for i in range(count):
+            sessions.append(dict(session_id=f'cloud-{repo}-{i}', working_dir=f'/projects/{repo}',
+                                 title=active if i == 0 else None, status='idle', transcript_bytes=512,
+                                 updated_at_ms=1700000000000 - len(sessions),
+                                 user_connected=bool(active and i == 0)))
+    return dict(ev='sessions', sessions=sessions)
+
+
 def inventory(action):
+    if action == 'common-repos':
+        # One live receiver plus older chats put this computer second by use.
+        rows = [dict(session_id=f'map-{i}', title='Lake map', source='local', host='Laptop',
+                     cwd='/projects/lake-map', message_count=2, live=i == 0,
+                     updated_at_ms=1700000000000 - i) for i in range(6)]
+        rows[0].update(layout=dict(output=1, workspace=1, column=1, row=1, active=True, focused=True),
+                       context=dict(runtime='serverless', execution_machine='Laptop', repo='lake-map',
+                                    session_actions=True, model='gpt-5.1', auth_method='oauth',
+                                    account_usage=[dict(provider='openai', auth_method='oauth',
+                                                        windows=[dict(label='5h', left_pct=76)])]))
+        return rows
     titles = ('Trail guide', 'Lake map', 'Packing list', 'Ferry times')
     if action == 'chat-tabs':
         titles += ('Weather', 'Photos', 'Picnic', 'Campsites')
@@ -153,6 +178,10 @@ def start(action, profile):
         profile({'api_base': 'http://127.0.0.1:9', 'api_key': '', 'name': 'Offline preview'})
         ready.set()
         return ready
+    if action == 'common-repos':
+        cache = Path('/tmp/home/.cache/jcode-mobile/session-list.json')
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(repo_catalog()))
     sessions = inventory(action)
     rows = messages(action)
     history = {'/mobile/sessions/' + s['session_id']: s for s in sessions}
@@ -254,5 +283,5 @@ def interact(action, touch):
                 touch('mouseup', 1)
     elif action == 'read-reply':
         touch('mousemove', 380, 545, 'click', '--repeat', 9, '--delay', 30, 4)
-    elif action == 'start-tab':
-        touch('mousemove', 730, 140, 'click', 1)
+    elif action in ('start-tab', 'common-repos'):
+        touch('mousemove', 830 if action == 'common-repos' else 730, 140, 'click', 1)
