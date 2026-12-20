@@ -1,0 +1,6 @@
+[
+  {
+    "text": "Tap + in chat or on the map to open a tab immediately to the right of your current tab, in the same workspace.",
+    "scenes": ["next-tab", "same-workspace"]
+  }
+]

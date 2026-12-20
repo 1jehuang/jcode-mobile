@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797781236, new tabs beside the active tab, December 20, 2026 (UTC)
+
+- **Internal only.** At 15:50:35 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `081252be-66d5-4bfe-848f-bdaa24799a83`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `97`. No public submission.
+- At 15:55:05 UTC the managed watcher posted Discord message `1584237716441403513`. Readback matched the internal-only notes without a join link or mentions. Both PNGs matched the reviewed bytes: the new tab number and its position on the reopened map.
+- Signed Mobile `5529c0b95f5f6ba6d981bbe88f91950d04a36a3a` on `b7a5f75`, development `486c908`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `96`. Managed build `20261220-154206374-16`, stamp `20261220-1534+5529c0b9`. IPA SHA-256 `f94b42ce8227513150fadfed5b42f2a1f594b66dff3d28541c9093b4b3c802ad`.
+- The top **+** in chat and on the map opens a new tab immediately to the right of the active tab in the same workspace. A phone tab beside a linked window does not create a desktop window. A map preview does not change the insertion point.
+- Verified both archives, four signatures, 36 sealed resources, three profiles and matching arm64 symbols. The locked workspace passed 1,184 tests on the signed source and 1,206 on development. Regression checks covered repeated taps, neighbor order after laptop sync and close, Cloud routing and draft restoration.
+- Both header and reopened map comparisons against #95 matched on duplicate capture and independent replay. Mobile tooling `e4a82f9` with compositor `5f7e825` reproduced both reviewed PNGs. These are Linux GPUI phone previews using synthetic conversations, not physical device screenshots.
+
 ## Build 1797780730, pinned prompt blur, December 20, 2026 (UTC)
 
 - **Internal only.** At 15:41:20 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `45669934-6a7b-4c58-b22a-5d7e83c460bc`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `96`. No public submission.

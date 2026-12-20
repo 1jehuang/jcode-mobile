@@ -1,0 +1,13 @@
+{
+  "before": "build-1797780730",
+  "after": "build-1797781236",
+  "title": "Stay in the same workspace",
+  "caption": "Reopen the map and the new chat is the third card in Workspace 1. The old third card moved one place to the right.",
+  "alt_before": "Workspace 1 has three cards. The new blank chat is down in Other tabs alongside another blank card.",
+  "alt_after": "Workspace 1 has four cards, including a blank chat between the second and last cards. Only one card remains in Other tabs.",
+  "fixture": "tab-plus-map",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 218, 780, 1140],
+  "focus": [385, 66, 361, 295]
+}

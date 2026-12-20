@@ -1,0 +1,13 @@
+{
+  "before": "build-1797780730",
+  "after": "build-1797781236",
+  "title": "Open the next tab",
+  "caption": "Tap + from the tall second bar. The new tab is number 3, right beside it, instead of number 1 in a different group.",
+  "alt_before": "A 1 under the fifth bar marks a new tab in the last group, far from the tall second bar.",
+  "alt_after": "A 3 marks the new tab immediately after the tall second bar, with the previous neighbor to its right.",
+  "fixture": "tab-plus",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 80, 780, 132],
+  "focus": [252, 79, 285, 32]
+}
