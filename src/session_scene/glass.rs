@@ -19,14 +19,14 @@ pub(crate) const BOARD_UNDERPAINT: f32 = 450.;
 const HEAD: f32 = 0.56;
 const FOOT: f32 = 0.68;
 
-// Contrast can gently fall off over a line of text. Defocus belongs *under*
-// the chrome: only the last, weak part of its ramp reaches into the reader.
+// Contrast can gently fall off over a line of text. At the unpinned viewport
+// and composer only the weak end of the blur ramp reaches into the reader.
 const WASH: f32 = 32.;
 const FROST: f32 = 16.;
 const SPILL: f32 = 6.;
-// At the prompt edge the backdrop is still soft, then resolves before
-// the next full line. The unpinned viewport and composer stay sharper.
-const PIN_SPILL: f32 = 12.;
+// Keep the backdrop fully blurred for 8pt past the prompt paper, then
+// feather it out. The available gap still caps the halo during handoff.
+const PIN_SPILL: f32 = 8. + FROST;
 const HALO: f32 = 4.;
 
 pub(crate) fn wash(color: Hsla, from: f32, to: f32) -> Background {
@@ -801,7 +801,7 @@ fn prompt_frost_preserves_photo_coverage_through_the_entire_ramp() {
             sprites(&scene, &mut out, std::slice::from_ref(&region));
             // Composite an interior column of a flat photo on a black page.
             // A change of tap count must not darken even one row of pixels.
-            for dy in -8..=14 {
+            for dy in -8..=26 {
                 let p = point(px(150.), px(seam + dy as f32 + 0.25)).map(|v| v.scale(scale));
                 let mut alpha = 0.;
                 let mut taps = 0;
@@ -812,10 +812,12 @@ fn prompt_frost_preserves_photo_coverage_through_the_entire_ramp() {
                     }
                 }
                 assert!((alpha - opacity).abs() < 1e-5, "{scale}x, {dy}: {alpha}");
-                if dy == 0 {
-                    assert_eq!(taps, TAPS.len(), "strong blur at the paper edge");
-                } else if dy >= 12 {
-                    assert_eq!(taps, 1, "sharp below the pin");
+                if dy <= 12 {
+                    assert_eq!(taps, TAPS.len(), "strong blur past the paper at {dy}pt");
+                } else if (18..=20).contains(&dy) {
+                    assert_eq!(taps, 5, "soft falloff outside the prompt halo");
+                } else if dy >= 24 {
+                    assert_eq!(taps, 1, "sharp outside the halo");
                 }
             }
         }
