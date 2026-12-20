@@ -1920,6 +1920,23 @@
       ]
     },
     {
+      "owner": "src/app/inline_photo.rs::framed_photo",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/inline_photo.rs::outline_follows_the_visible_bitmap_not_the_touch_target"
+          ],
+          "note": "Checks fitted and clipped bitmap bounds for tall and wide images, zoom and pan. The painted corners and ink alignment still need device checks."
+        }
+      ]
+    },
+    {
       "renderer": true,
       "handler": false,
       "events": {
@@ -4510,6 +4527,23 @@
             "src/ink_border.rs::tests::collapsed_tab_marks_stay_filled_at_phone_widths"
           ],
           "note": "CPU masks stay filled and deterministic even for narrow tab strips, with pressure changes along full-size indicators. Does not assert native display compositing."
+        }
+      ]
+    },
+    {
+      "owner": "src/ink_border.rs::voice_mark",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/voice_visual.rs::tests::equal_levels_have_distinct_stable_pen_paths_and_clear_gutters"
+          ],
+          "note": "CPU masks keep clear gutters and visible ink across all 24 slots. Line paths are stable and distinct. No device compositing or live audio is checked."
         }
       ]
     },
