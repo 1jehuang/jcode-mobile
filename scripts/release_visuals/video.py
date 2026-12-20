@@ -155,10 +155,14 @@ def _encode(frames, path):
         for frame in frames:
             rgb.write(frame.tobytes())
         rgb.seek(0)
+        # FFmpeg 8 can add a frame to mdhd when the last B-frames are
+        # reordered. Keep presentation and decode order identical instead of
+        # accepting a duration that disagrees with the recorded frame count.
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'rawvideo', '-pixel_format', 'rgb24',
                         '-video_size', f'{frame.width}x{frame.height}', '-framerate', str(gestures.FPS),
                         '-i', 'pipe:0', '-map_metadata', '-1', '-an', '-c:v', 'libx264', '-threads', '4',
-                        '-pix_fmt', 'yuv420p', '-crf', '17', '-preset', 'fast', '-bsf:v', 'filter_units=remove_types=6',
+                        '-pix_fmt', 'yuv420p', '-crf', '17', '-preset', 'fast', '-bf', '0',
+                        '-bsf:v', 'filter_units=remove_types=6',
                         '-fflags', '+bitexact', '-movflags', '+faststart', path], stdin=rgb, check=True, timeout=90)
 
 

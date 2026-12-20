@@ -140,16 +140,39 @@ def _check_avc(stsd, tkhd):
     return width, height
 
 
+def _check_chunks(table, offset, sizes):
+    # FFmpeg can split a single contiguous mdat into several chunks near
+    # 1 MiB. Derive their sample counts from the *actual* frame boundaries.
+    flags, count = struct.unpack_from('>II', table[b'stco'])
+    if flags or not 1 <= count <= len(sizes):
+        raise ValueError('Invalid MP4 chunk count')
+    starts = struct.unpack(f'>{count}I', table[b'stco'][8:])
+    boundaries = {}
+    for index, size in enumerate(sizes):
+        boundaries[offset] = index
+        offset += size
+    indices = [boundaries.get(pos, -1) for pos in starts] + [len(sizes)]
+    if indices[0] != 0:
+        raise ValueError('Invalid first MP4 chunk')
+    runs = []
+    for chunk, (first, end) in enumerate(zip(indices, indices[1:]), 1):
+        if end <= first:
+            raise ValueError('Unaligned or unordered MP4 chunk')
+        if not runs or end - first != runs[-1][1]:
+            runs.append((chunk, end - first, 1))
+    expected = struct.pack('>II', 0, len(runs)) + b''.join(struct.pack('>3I', *run) for run in runs)
+    if table[b'stsc'] != expected:
+        raise ValueError('Invalid MP4 sample-to-chunk mapping')
+
+
 def _check_samples(table, mdat, offset, frames):
-    # A silent, non-fragmented ffmpeg clip is one contiguous chunk. Account
-    # for every byte and require one video slice per sample (no SEI/user data).
+    # Account for every byte and require one video slice per sample (no SEI/user data).
     sizes = table[b'stsz']
     flags, fixed, count = struct.unpack_from('>III', sizes)
-    if (flags or count != frames or (fixed and len(sizes) != 12)
-            or table[b'stsc'] != struct.pack('>5I', 0, 1, 1, frames, 1)
-            or table[b'stco'] != struct.pack('>3I', 0, 1, offset)):
+    if flags or count != frames or (fixed and len(sizes) != 12):
         raise ValueError('Invalid MP4 sample table')
     sizes = [fixed] * frames if fixed else struct.unpack(f'>{frames}I', sizes[12:])
+    _check_chunks(table, offset, sizes)
     keyframes = []
     for i, size in enumerate(sizes, 1):
         length, header = struct.unpack_from('>IB', mdat)

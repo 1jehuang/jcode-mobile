@@ -142,6 +142,9 @@ class RecordingTests(unittest.TestCase):
             with Image.open(folder / f'{side}.webp') as poster:
                 self.assertEqual(poster.tobytes(), self.frame(side, clip['poster']).tobytes())
         movie = folder / video.MOVIE
+        order = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=has_b_frames',
+                                         '-of', 'csv=p=0', movie], timeout=12)
+        self.assertEqual(order.strip(), b'0')
         before = {f: f.stat().st_mtime_ns for f in folder.iterdir()}
         self.assertEqual(video.render(self.path, self.root, self.capture, self.pins, check=True), folder)
         self.assertEqual(before, {f: f.stat().st_mtime_ns for f in folder.iterdir()})

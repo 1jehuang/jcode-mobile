@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -31,7 +32,7 @@ FFMPEG = shutil.which('ffmpeg')
 
 
 @lru_cache(maxsize=16)
-def mp4(*, frames=24, rate=24, size='96x64', audio=False, options=()):
+def mp4(*, frames=24, rate=24, size='96x64', audio=False, bframes=0, options=()):
     if not FFMPEG:
         raise unittest.SkipTest('Local ffmpeg needed for synthetic MP4 fixtures')
     with tempfile.TemporaryDirectory() as directory:
@@ -39,7 +40,7 @@ def mp4(*, frames=24, rate=24, size='96x64', audio=False, options=()):
         sound = ['-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac'] if audio else ['-an']
         subprocess.run([FFMPEG, '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
                         f'testsrc2=size={size}:rate={rate}', *sound, '-frames:v', str(frames),
-                        '-map_metadata', '-1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+                        '-map_metadata', '-1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-bf', str(bframes),
                         '-bsf:v', 'filter_units=remove_types=6', '-fflags', '+bitexact',
                         '-movflags', '+faststart', *options, output], check=True, timeout=30)
         return output.read_bytes()
@@ -211,6 +212,10 @@ class ReviewTests(unittest.TestCase):
 
     def test_only_faststart_silent_24fps_h264_without_metadata(self):
         self.assertEqual(media.check_mp4(mp4()), (96, 64, 24))
+        # Retain compatibility with reviewed clips from the original renderer.
+        legacy = mp4(bframes=3)
+        self.assertIn(b'ctts', legacy)
+        self.assertEqual(media.check_mp4(legacy), (96, 64, 24))
         self.assertEqual(media.check_mp4(mp4(frames=144, size='2304x32')), (2304, 32, 144))
         for args in (dict(frames=23), dict(frames=145), dict(rate=30), dict(size='2306x32'), dict(audio=True),
                      dict(options=('-metadata', 'title=Private')), dict(options=('-bsf:v', 'null')),
@@ -218,9 +223,41 @@ class ReviewTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 media.check_mp4(mp4(**args))
 
+    def test_large_recording_checks_every_chunk_offset(self):
+        movie = mp4(frames=72, size='1024x768', options=('-threads', '4', '-crf', '12', '-preset', 'fast'))
+        self.assertGreater(len(movie), 1024 * 1024)
+        self.assertEqual(media.check_mp4(movie), (1024, 768, 72))
+        # Muxers vary in when they split the payload. Corrupt the last offset.
+        table = movie.index(b'stco')
+        count = struct.unpack_from('>I', movie, table + 8)[0]
+        last = table + 12 + 4 * count - 1
+        broken = movie[:last] + bytes([movie[last] ^ 1]) + movie[last + 1:]
+        with self.assertRaises(ValueError):
+            media.check_mp4(broken)
+
+    def test_exact_chunk_boundaries_and_runs(self):
+        # Three chunks of 2, 2, 1 samples. The first two use one stsc run.
+        sizes = [100, 150, 125, 200, 90]
+        mapping = struct.pack('>8I', 0, 2, 1, 2, 1, 3, 1, 1)
+
+        def check(starts, runs=mapping):
+            offsets = struct.pack(f'>{2 + len(starts)}I', 0, len(starts), *starts)
+            media._check_chunks({b'stco': offsets, b'stsc': runs}, 50, sizes)
+
+        check([50, 300, 625])
+        for starts in ([49, 300, 625], [50, 301, 625], [50, 300, 300], [50, 625, 300],
+                       [50, 300, 715], [50, 150, 625], [], [50]*6):
+            with self.subTest(starts=starts), self.assertRaises(ValueError):
+                check(starts)
+        with self.assertRaises(ValueError):
+            check([50, 300, 625], mapping[:-1] + b'\x02')
+
     def test_mp4_rejects_malformed_tables_external_references_and_extra_bytes(self):
         data = mp4()
-        for bad in (png(), data[:-1], data + b'extra', data + bytes(media.MAX_FILE),
+        duration = data.index(b'mdhd') + 20
+        tick = struct.unpack_from('>I', data, data.index(b'stts') + 16)[0]
+        too_long = data[:duration] + struct.pack('>I', 25 * tick) + data[duration+4:]
+        for bad in (png(), data[:-1], data + b'extra', data + bytes(media.MAX_FILE), too_long,
                     data.replace(b'vide', b'soun'), data.replace(b'avcC', b'hvcC'),
                     data.replace(b'url \0\0\0\x01', b'url \0\0\0\0'),
                     data.replace(b'VideoHandler', b'Private Name'),
