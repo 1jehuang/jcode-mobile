@@ -1200,6 +1200,7 @@
         "debug_selector:literal:composer-connection-status": 1,
         "debug_selector:literal:voice-status": 1,
         "id:literal:chat-composer": 1,
+        "id:literal:chat-metadata": 1,
         "id:literal:composer-input": 1,
         "outline_button:literal:local-delivery-checked": 1,
         "round_button:literal:attach-photo": 1,
@@ -1257,6 +1258,13 @@
             "src/app/synced_chat_tests.rs::local_composer_hides_cloud_controls_and_stop_button",
             "src/app/synced_chat_more_tests.rs::submission_completion_preserves_new_typing_and_parked_drafts"
           ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/niri_layout_gap_tests.rs::slow_gap_preserves_editor_and_merges_inventory_without_replaying"
+          ],
+          "note": "Draft-only computer editors retain input and photos without a Cloud route while the laptop confirms creation."
         }
       ],
       "coverage_scope": "partial",
@@ -2930,7 +2938,8 @@
           "note": "Fixture sessions from the same repo surround a different repo and workspace. Saved labels filter without pinning. A matching computer row wins over its cloud placeholder and reports the executor, runtime, counts and presence separately.",
           "tests": [
             "src/app/drawer_sessions.rs::tests::drawer_interleaves_repos_and_workspaces_by_activity",
-            "src/app/drawer_sessions.rs::tests::drawer_separates_executor_runtime_and_presence"
+            "src/app/drawer_sessions.rs::tests::drawer_separates_executor_runtime_and_presence",
+            "src/app/drawer_sessions.rs::tests::pending_computer_tab_never_borrows_cloud_metadata"
           ]
         },
         {
@@ -3709,6 +3718,40 @@
       "renderer": true
     },
     {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:macro:format:literal:map-gap-{source}-{next}": 1,
+        "id:macro:format:literal:map-gap-{source}-{next}": 1
+      },
+      "owner": "src/app/session_map_gaps.rs::impl:MobileApp::render_map_gap",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_map_tests.rs::gap_taps_use_the_parked_source_strip_and_never_borrow_a_draft",
+            "src/app/session_map_tests.rs::a_held_gap_pans_pinches_and_continues_to_pan_without_inserting",
+            "src/app/niri_layout_gap_tests.rs::stack_gap_drag_and_click_starts_a_real_computer_neighbor",
+            "src/app/niri_layout_gap_tests.rs::gap_placement_follows_real_windows_but_never_provides_focus",
+            "src/app/niri_layout_gap_tests.rs::unsupported_gaps_do_not_cross_workspaces_or_fall_back_to_cloud"
+          ],
+          "note": "GPUI map taps insert at a selected strip, stack or column gap. Drags and pinches do not insert. Loopback laptop placement never fakes focus or silently creates a Cloud tab."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/niri_layout_gap_tests.rs::slow_gap_preserves_editor_and_merges_inventory_without_replaying",
+            "src/app/niri_layout_gap_tests.rs::failed_or_stale_gap_never_attaches_or_retargets_a_draft"
+          ],
+          "note": "Tap a laptop gap and edit before the loopback receipt. Preserve the same draft and attachments while polling, merging inventory, closing or rejecting a stale result. No automatic message is sent."
+        }
+      ]
+    },
+    {
       "owner": "src/app.rs::impl:MobileApp::empty_panel",
       "renderer": true,
       "handler": false,
@@ -4185,8 +4228,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 323,
-    "event_site_count": 190,
-    "owner_count": 163
+    "control_site_count": 337,
+    "event_site_count": 195,
+    "owner_count": 165
   }
 }
