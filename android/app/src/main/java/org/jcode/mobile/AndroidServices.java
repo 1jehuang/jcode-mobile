@@ -5,6 +5,7 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.*;
 import android.content.res.Configuration;
+import android.content.res.TypedArray;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.database.ContentObserver;
@@ -20,6 +21,7 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.security.KeyStore;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -28,6 +30,8 @@ import javax.crypto.spec.GCMParameterSpec;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -38,11 +42,15 @@ public final class AndroidServices {
     private static final int MAX_BYTES = 12 * 1024 * 1024;
     private static final int SYNC_PHOTO_BYTES = 240 * 1024;
     private static final int MAX_VIDEO_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_FILE_BYTES = 64 * 1024;
+    // Keep in sync with crate::media::Source.
+    private static final int CAMERA = 0, LIBRARY = 1, FILES = 2;
     private volatile boolean picking;
     private volatile long mediaRequest;
     private int mediaResultCode = -1;
     private volatile boolean mediaLocal;
-    private int mediaLimit;
+    private int mediaLimit, mediaSource;
+    private AlertDialog cameraModes;
     private Uri cameraUri;
     private File cameraFile;
     private AudioRecord recorder;
@@ -67,7 +75,7 @@ public final class AndroidServices {
     public boolean supportsInlineHtml(String unused) { return InlineHtml.available(); }
     public boolean inlineHtml(String payload) { return previews.open(payload); }
     private native void nativeInit();
-    private native void nativeMedia(long request, int status, byte[] data, String mediaType);
+    private native void nativeMedia(long request, int status, byte[] data, String mimeOrName);
     private native void nativeResume(String url);
     private native void nativeSettingsChanged();
     private native void nativeReply(String session, String text);
@@ -261,41 +269,76 @@ public final class AndroidServices {
         if (current != null) activity.runOnUiThread(current::close);
     }
 
-    public boolean pick(long request, boolean camera, int limit, boolean local) {
+    public boolean pick(long request, int source, int limit, boolean local) {
         return ui(() -> {
-            if (picking) return false;
-            Intent intent;
-            if (camera) {
-                intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-                if (intent.resolveActivity(activity.getPackageManager()) == null) return false;
-                prepareCameraOutput();
-                intent.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
-                intent.setClipData(ClipData.newRawUri("camera", cameraUri));
-                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } else {
-                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
-                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/mp4", "video/x-m4v", "video/quicktime", "video/mov", "video/webm"});
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1);
-            }
+            if (picking || (source != CAMERA && source != LIBRARY && source != FILES)) return false;
+            mediaSource = source;
             mediaLimit = Math.max(1, Math.min(limit, 4));
             mediaRequest = request;
-            // Reserve an activity-result range distinct from permission codes.
-            mediaResultCode = 0x4000 | (int)(request & 0x3fff);
             mediaLocal = local;
             picking = true;
             try {
-                activity.startActivityForResult(intent, mediaResultCode);
-                if (camera) android.util.Log.i("jcode", "Camera capture launched with private granted output");
+                if (source == CAMERA) {
+                    chooseCapture(request);
+                } else {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+                    if (source == LIBRARY) intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                            new String[]{"image/*", "video/mp4", "video/x-m4v", "video/quicktime", "video/mov", "video/webm"});
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, mediaLimit > 1);
+                    launchPicker(intent);
+                }
                 return true;
-            }
-            catch (RuntimeException e) {
+            } catch (IOException | RuntimeException e) {
                 mediaResultCode = -1; picking = false; cleanupCamera();
-                if (camera) android.util.Log.w("jcode", "Camera launch failed: " + e.getClass().getSimpleName());
+                android.util.Log.w("jcode", "Picker launch failed: " + e.getClass().getSimpleName());
                 return false;
             }
         });
     }
-    private void prepareCameraOutput() throws IOException {
+    private void launchPicker(Intent intent) {
+        // Reserve an activity-result range distinct from permission codes.
+        mediaResultCode = 0x4000 | (int)(mediaRequest & 0x3fff);
+        activity.startActivityForResult(intent, mediaResultCode);
+    }
+    private void chooseCapture(long request) throws IOException {
+        PackageManager pm = activity.getPackageManager();
+        boolean photo = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(pm) != null;
+        boolean video = new Intent(MediaStore.ACTION_VIDEO_CAPTURE).resolveActivity(pm) != null;
+        if (!photo && !video) throw new ActivityNotFoundException();
+        if (!photo || !video) { launchCamera(video); return; }
+
+        // A chooser merging two capture intents can expose both grants. Choose
+        // the mode first, then create and grant exactly one private output.
+        AlertDialog.Builder dialog = new AlertDialog.Builder(activity);
+        LinearLayout modes = new LinearLayout(dialog.getContext());
+        addCaptureMode(modes, request, false);
+        addCaptureMode(modes, request, true);
+        cameraModes = dialog.setView(modes).setOnCancelListener(ignored -> finishMedia(request, 2)).show();
+    }
+    private void addCaptureMode(LinearLayout modes, long request, boolean video) {
+        ImageButton button = new ImageButton(modes.getContext(), null, android.R.attr.borderlessButtonStyle);
+        button.setContentDescription(video ? "Record video" : "Take photo");
+        button.setImageResource(video ? android.R.drawable.presence_video_online : android.R.drawable.ic_menu_camera);
+        TypedArray theme = modes.getContext().obtainStyledAttributes(new int[]{android.R.attr.colorControlNormal});
+        try { button.setImageTintList(theme.getColorStateList(0)); }
+        finally { theme.recycle(); }
+        button.setScaleType(ImageButton.ScaleType.FIT_CENTER);
+        float density = modes.getResources().getDisplayMetrics().density;
+        int pad = Math.round(20 * density);
+        button.setPadding(pad, pad, pad, pad);
+        modes.addView(button, new LinearLayout.LayoutParams(0, Math.round(76 * density), 1));
+        button.setOnClickListener(ignored -> {
+            if (!currentMedia(request) || cameraModes == null) return;
+            cameraModes.dismiss(); cameraModes = null;
+            try { launchCamera(video); }
+            catch (IOException | RuntimeException e) { finishMedia(request, 3); }
+        });
+    }
+    private void launchCamera(boolean video) throws IOException {
+        launchPicker(prepareCameraOutput(video));
+        android.util.Log.i("jcode", "Camera capture launched with private granted output");
+    }
+    private Intent prepareCameraOutput(boolean video) throws IOException {
         // IS_PENDING MediaStore rows are owner-only, even with a URI grant:
         // external camera apps cannot write them. Keep captures private on all
         // API versions and grant only this non-exported provider's exact URI.
@@ -303,10 +346,17 @@ public final class AndroidServices {
         if (cache == null) throw new IOException("Camera cache unavailable");
         File directory = new File(cache, "camera");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Camera cache unavailable");
-        cameraFile = File.createTempFile("camera-", ".jpg", directory);
+        cameraFile = File.createTempFile("camera-", video ? ".mp4" : ".jpg", directory);
         cameraUri = new Uri.Builder().scheme("content").authority(activity.getPackageName() + ".attachments").appendPath(cameraFile.getName()).build();
+        Intent intent = new Intent(video ? MediaStore.ACTION_VIDEO_CAPTURE : MediaStore.ACTION_IMAGE_CAPTURE);
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+        if (video) intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, (long)MAX_VIDEO_BYTES);
+        intent.setClipData(ClipData.newRawUri("camera", cameraUri));
+        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return intent;
     }
     private void cleanupCamera() {
+        if (cameraModes != null) { cameraModes.dismiss(); cameraModes = null; }
         Uri uri = cameraUri; cameraUri = null;
         File file = cameraFile; cameraFile = null;
         if (uri != null) {
@@ -342,6 +392,7 @@ public final class AndroidServices {
         mediaResultCode = -1; // Ignore duplicate replies while decoding.
         final long request = mediaRequest;
         final boolean camera = cameraUri != null;
+        final boolean files = mediaSource == FILES;
         if (camera) android.util.Log.i("jcode", "Camera activity result=" + result + ", outputBytes=" + (cameraFile == null ? 0 : cameraFile.length()));
         if (result != Activity.RESULT_OK) { finishMedia(request, 2); return true; }
         ArrayList<Uri> uris = new ArrayList<>();
@@ -355,27 +406,30 @@ public final class AndroidServices {
             boolean failed = uris.isEmpty();
             for (Uri uri : uris) {
                 if (!currentMedia(request)) return;
-                boolean video = false;
+                int unreadable = files ? 10 : 6;
                 try {
-                    if (!camera) {
-                        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) throw new IOException("Invalid document");
-                        String mime = activity.getContentResolver().getType(uri);
-                        if (mime == null) throw new IOException("Unknown document type");
-                        if (!mime.startsWith("image/")) {
-                            video = true;
-                            deliverVideo(request, uri, mime);
-                            continue;
-                        }
+                    if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) throw new IOException("Invalid document");
+                    String mime = mediaMime(activity.getContentResolver().getType(uri), files);
+                    if ("image/jpeg".equals(mime)) {
+                        unreadable = 6;
+                        byte[] bytes = jpeg(uri);
+                        if (!currentMedia(request)) return;
+                        nativeMedia(request, 0, bytes, mime);
+                        if (camera) android.util.Log.i("jcode", "Camera JPEG delivered to native media, bytes=" + bytes.length);
+                    } else if (mime != null) {
+                        unreadable = 5;
+                        deliverStream(request, uri, mime, false);
+                    } else if (files) {
+                        deliverStream(request, uri, displayName(uri), true);
+                    } else {
+                        unreadable = 5;
+                        throw new IOException("Unsupported media type");
                     }
-                    byte[] bytes = jpeg(uri);
-                    if (!currentMedia(request)) return;
-                    nativeMedia(request, 0, bytes, "image/jpeg");
-                    if (camera) android.util.Log.i("jcode", "Camera JPEG delivered to native media, bytes=" + bytes.length);
                 }
                 catch (Exception | OutOfMemoryError e) {
                     if (!currentMedia(request)) return;
                     failed = true;
-                    nativeMedia(request, video ? 5 : 6, null, null);
+                    nativeMedia(request, unreadable, null, null);
                     android.util.Log.w("jcode", "Cannot read media: " + e.getClass().getSimpleName());
                 }
             }
@@ -388,31 +442,56 @@ public final class AndroidServices {
         }, "jcode-media").start();
         return true;
     }
-    // Never trust a provider's reported length or ask ImageDecoder for a video frame.
-    private void deliverVideo(long request, Uri uri, String mime) throws IOException {
+    // Return the normalized output MIME, or null for a non-media document.
+    // Keep image/* library support without treating e.g. an SVG file as a photo.
+    static String mediaMime(String type, boolean files) {
+        if (type == null) return null;
+        String mime = type.trim().toLowerCase(Locale.ROOT);
         switch (mime) {
-            case "video/x-m4v": mime = "video/mp4"; break;
-            case "video/mov": mime = "video/quicktime"; break;
-            case "video/mp4": case "video/quicktime": case "video/webm": break;
-            default: nativeMedia(request, 5, null, null); return;
+            case "video/x-m4v": return "video/mp4";
+            case "video/mov": return "video/quicktime";
+            case "video/mp4": case "video/quicktime": case "video/webm": return mime;
+            case "image/jpeg": case "image/jpg": case "image/png": case "image/webp":
+            case "image/gif": case "image/heif": case "image/heic": case "image/avif":
+            case "image/bmp": case "image/x-ms-bmp": return "image/jpeg";
+            default: return !files && mime.startsWith("image/") ? "image/jpeg" : null;
         }
-        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException("Unreadable video");
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf, 0, Math.min(buf.length, MAX_VIDEO_BYTES + 1 - out.size()))) != -1) {
-                if (!currentMedia(request)) return;
-                if (out.size() + n > MAX_VIDEO_BYTES) {
-                    nativeMedia(request, 4, null, null);
-                    return;
-                }
-                out.write(buf, 0, n);
+    }
+    private String displayName(Uri uri) {
+        String[] columns = {OpenableColumns.DISPLAY_NAME};
+        try (Cursor cursor = activity.getContentResolver().query(uri, columns, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME));
+                if (name != null && !name.trim().isEmpty()) return name;
             }
-            if (!currentMedia(request)) return;
-            if (out.size() == 0) nativeMedia(request, 5, null, null);
-            else nativeMedia(request, 0, out.toByteArray(), mime);
+        } catch (RuntimeException ignored) { /* Display names are optional. Never use the URI as a name. */ }
+        return "attachment";
+    }
+    private void deliverStream(long request, Uri uri, String mimeOrName, boolean file) throws IOException {
+        if (!currentMedia(request)) return;
+        byte[] bytes;
+        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("Unreadable document");
+            bytes = readBounded(in, file ? MAX_FILE_BYTES : MAX_VIDEO_BYTES, () -> currentMedia(request));
         }
+        if (!currentMedia(request)) return;
+        if (bytes == null) nativeMedia(request, file ? 9 : 4, null, null);
+        else if (!file && bytes.length == 0) nativeMedia(request, 5, null, null);
+        else nativeMedia(request, file ? 8 : 0, bytes, mimeOrName);
+    }
+    // Provider lengths and camera size hints are not authoritative. Probe
+    // exactly one byte past the limit, and never retain an oversized payload.
+    static byte[] readBounded(InputStream in, int limit, BooleanSupplier current) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[64 * 1024];
+        while (current.getAsBoolean()) {
+            int n = in.read(buf, 0, Math.min(buf.length, limit + 1 - out.size()));
+            if (n < 0) return out.toByteArray();
+            if (n == 0) throw new IOException("Stalled document stream");
+            if (out.size() + n > limit) return null;
+            out.write(buf, 0, n);
+        }
+        throw new InterruptedIOException("Picker canceled");
     }
     private byte[] jpeg(Uri uri) throws IOException {
         final boolean local = mediaLocal;
@@ -745,7 +824,7 @@ public final class AndroidServices {
         public boolean onCreate() { return true; }
         private File file(Uri uri) throws FileNotFoundException {
             String name = uri.getLastPathSegment();
-            if (uri.getPathSegments().size() != 1 || name == null || !name.matches("camera-[0-9]+\\.jpg")) throw new FileNotFoundException("Invalid camera URI");
+            if (uri.getPathSegments().size() != 1 || name == null || !name.matches("camera-[0-9]+\\.(jpg|mp4)")) throw new FileNotFoundException("Invalid camera URI");
             File cache = getContext().getCacheDir();
             if (cache == null) throw new FileNotFoundException("Camera cache unavailable");
             File directory = new File(cache, "camera");
@@ -758,11 +837,15 @@ public final class AndroidServices {
         public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
             int flags = "r".equals(mode) ? ParcelFileDescriptor.MODE_READ_ONLY :
                 ("w".equals(mode) || "wt".equals(mode)) ? ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_TRUNCATE :
-                "rw".equals(mode) ? ParcelFileDescriptor.MODE_READ_WRITE : -1;
+                "rw".equals(mode) ? ParcelFileDescriptor.MODE_READ_WRITE :
+                "rwt".equals(mode) ? ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_TRUNCATE : -1;
             if (flags == -1) throw new FileNotFoundException("Unsupported camera access mode");
             return ParcelFileDescriptor.open(file(uri), flags);
         }
-        public String getType(Uri uri) { return "image/jpeg"; }
+        public String getType(Uri uri) {
+            try { return file(uri).getName().endsWith(".mp4") ? "video/mp4" : "image/jpeg"; }
+            catch (FileNotFoundException e) { return null; }
+        }
         public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
             try {
                 File file = file(uri);

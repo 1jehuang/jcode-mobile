@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Partial gallery/camera acceptance for a disposable Android emulator.
+"""Partial gallery/file/camera acceptance for a disposable Android emulator.
 
 Requires adb, magick and tesseract. Installs the explicit debug APK without
 clearing data, selects the shared offline todos demo, and never sends a message
 or uploads media. Does not change orientation or settings. --camera must really
 complete the external camera flow or the run fails. Evidence is not full parity.
+Run --self-test for device-free selector and evidence checks.
 """
 import argparse
 import csv
@@ -15,20 +16,28 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 
 PACKAGE = "org.jcode.mobile"
 FIXTURE = "jcode-emulator-photo.jpg"
+FILE_FIXTURE = "jcode-emulator-file.txt"
+CAMERA, LIBRARY, FILES = "Take photo or video", "Attach photo or video", "Attach file"
 
 
-def bounds_center(bounds):
+def bounds_rect(bounds):
     match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
     if not match:
         raise AssertionError(f"Invalid UI bounds: {bounds!r}")
     left, top, right, bottom = map(int, match.groups())
     if right <= left or bottom <= top:
         raise AssertionError(f"Empty UI bounds: {bounds}")
+    return left, top, right, bottom
+
+
+def bounds_center(bounds):
+    left, top, right, bottom = bounds_rect(bounds)
     return (left + right) // 2, (top + bottom) // 2
 
 
@@ -40,7 +49,28 @@ def find_node(xml, predicate):
     return nodes[0].attrib
 
 
-def fixture_node(xml):
+def app_button(xml, label):
+    return find_node(xml, lambda a: a.get("package") == PACKAGE and a.get("content-desc") == label
+                     and a.get("enabled") == "true" and a.get("clickable") == "true")
+
+
+def icon_buttons(xml, labels):
+    buttons = {label: app_button(xml, label) for label in labels}
+    if any(node.get("text") for node in buttons.values()):
+        raise AssertionError("Expected icon-only actions")
+    if len({bounds_center(node["bounds"]) for node in buttons.values()}) != len(labels):
+        raise AssertionError("Attachment buttons share a tap target")
+    return buttons
+
+
+def thumbnail_box(xml, index):
+    # Sample inside the thumbnail immediately left of its square removal
+    # button, even if a second row or a different density moves the tray.
+    left, top, right, bottom = bounds_rect(app_button(xml, f"Remove photo {index}")["bounds"])
+    return left - (right - left), top, right - left, bottom - top
+
+
+def fixture_node(xml, filename=FIXTURE):
     # The selectable file tile starts with the filename and metadata. Its
     # nested preview action also mentions the filename, but opens a preview
     # instead of selecting it. Require the tile shape, not any matching node.
@@ -49,7 +79,7 @@ def fixture_node(xml):
         and a.get("class") in ("android.widget.LinearLayout", "android.widget.RelativeLayout", "android.widget.FrameLayout")
         and a.get("enabled") == "true" and a.get("focusable") == "true"
         and not a.get("resource-id", "").endswith(":id/preview_icon")
-        and bool(re.match(re.escape(FIXTURE) + r"(?:,|$)", a.get("content-desc", ""))))
+        and bool(re.match(re.escape(filename) + r"(?:,|$)", a.get("content-desc", ""))))
 
 
 def shared_activity_resumed(activities):
@@ -131,32 +161,15 @@ class Acceptance:
         ET.fromstring(xml)
         return xml
 
-    def tap_phrase(self, words, phrase):
-        tokens = phrase.lower().split()
-        matches = []
-        for index in range(len(words) - len(tokens) + 1):
-            rows = words[index:index + len(tokens)]
-            if [re.sub(r"[^a-z]", "", r["text"].lower()) for r in rows] == tokens:
-                matches.append(rows)
-        if len(matches) != 1:
-            raise AssertionError(f"Expected one OCR phrase {phrase!r}, found {len(matches)}")
-        row = matches[0][0]
-        self.tap(int(row["left"]) + int(row["width"]) // 2,
-                 int(row["top"]) + int(row["height"]) // 2)
-
     def crop_rgb(self, path, box):
         x, y, width, height = box
         return self.run_command(["magick", str(path), "-crop", f"{width}x{height}+{x}+{y}",
                                  "+repage", "-depth", "8", "rgb:-"])
 
-    def scaled(self, x, y, width, height):
-        return (round(x * self.width / 1080), round(y * self.height / 1920),
-                round(width * self.width / 1080), round(height * self.height / 1920))
-
     def shared_return(self, name):
         time.sleep(3)
-        path, text, words = self.capture(name)
-        self.xml(name)
+        path, text, _ = self.capture(name)
+        xml = self.xml(name)
         focus = self.text("shell", "dumpsys", "window", "windows")
         (self.out / f"{name}-window.txt").write_text(focus)
         activities = self.text("shell", "dumpsys", "activity", "activities")
@@ -164,7 +177,7 @@ class Acceptance:
         self.check(name + ": shared GPUI returned", shared_activity_resumed(activities)
                    and "Core" in text and "progress" in text)
         self.check(name + ": app alive", bool(self.text("shell", "pidof", PACKAGE)))
-        return path, text, words
+        return path, xml
 
     def dismiss_initial_keyboard(self):
         state = self.text("shell", "dumpsys", "input_method")
@@ -177,11 +190,34 @@ class Acceptance:
             (self.out / "initial-input-method-after-back.txt").write_text(after)
             self.check("Initial keyboard dismissed", not re.search(r"\bmInputShown=true\b", after))
 
-    def open_plus(self, evidence_name):
-        # Known shared Rust debug-todos composer anchor, scaled to the screenshot.
-        self.tap(round(132 * self.width / 1080), round(1707 * self.height / 1920))
+    def choose_source(self, evidence_name, label):
+        self.tap_node(app_button(self.xml(evidence_name + "-before"), "Add attachment"))
         time.sleep(1)
-        return self.capture(evidence_name)
+        self.capture(evidence_name)
+        buttons = icon_buttons(self.xml(evidence_name), (CAMERA, LIBRARY, FILES))
+        self.tap_node(buttons[label])
+
+    def pick_document(self, name, source, filename):
+        self.choose_source(name + "-attachment-menu", source)
+        time.sleep(2)
+        self.capture(name + "-picker")
+        xml = self.xml(name + "-picker")
+        try:
+            node = fixture_node(xml, filename)
+        except AssertionError:
+            # Use real DocumentsUI navigation when Recent does not list the fixture.
+            node = find_node(xml, lambda a: a.get("content-desc", "").lower() in ("show roots", "open navigation drawer"))
+            self.tap_node(node)
+            time.sleep(1)
+            xml = self.xml(name + "-roots")
+            self.capture(name + "-roots")
+            self.tap_node(find_node(xml, lambda a: a.get("text") == "Downloads"))
+            time.sleep(1)
+            xml = self.xml(name + "-downloads")
+            self.capture(name + "-downloads")
+            node = fixture_node(xml, filename)
+        self.tap_node(node)
+        return self.shared_return(name + "-return")
 
     def exercise(self):
         self.check("Explicit serial is an emulator", self.text("shell", "getprop", "ro.kernel.qemu") == "1")
@@ -195,43 +231,28 @@ class Acceptance:
         self.adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.JcodeActivity", "--es", "gpui_demo", "todos")
         time.sleep(3)
         self.dismiss_initial_keyboard()
-        path, _, _ = self.shared_return("shared-demo")
-        self.check("Portrait fixture coordinates apply", self.width < self.height)
+        self.shared_return("shared-demo")
+        self.check("Portrait fixture layout applies", self.width < self.height)
         fixture = self.out / FIXTURE
         self.run_command(["magick", "-size", "96x64", "xc:#6395ec", "-quality", "95", str(fixture)])
-        remote = "/sdcard/Download/" + FIXTURE
-        self.adb("push", str(fixture), remote)
-        self.adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-                 "-d", "file://" + remote)
+        (self.out / FILE_FIXTURE).write_text("Offline attachment fixture.\n")
+        for filename in (FIXTURE, FILE_FIXTURE):
+            remote = "/sdcard/Download/" + filename
+            self.adb("push", str(self.out / filename), remote)
+            self.adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                     "-d", "file://" + remote)
         time.sleep(2)
-        _, _, words = self.open_plus("gallery-attachment-menu")
-        self.tap_phrase(words, "Videos")
-        time.sleep(2)
-        self.capture("documents-picker")
-        xml = self.xml("documents-picker")
-        try:
-            node = fixture_node(xml)
-        except AssertionError:
-            # Use real DocumentsUI navigation when Recent does not list the fixture.
-            node = find_node(xml, lambda a: a.get("content-desc", "").lower() in ("show roots", "open navigation drawer"))
-            self.tap_node(node)
-            time.sleep(1)
-            xml = self.xml("documents-roots")
-            self.capture("documents-roots")
-            self.tap_node(find_node(xml, lambda a: a.get("text") == "Downloads"))
-            time.sleep(1)
-            xml = self.xml("documents-downloads")
-            self.capture("documents-downloads")
-            node = fixture_node(xml)
-        self.tap_node(node)
-        gallery, _, _ = self.shared_return("gallery-return")
-        crop = self.scaled(42, 1454, 145, 97)
-        rgb = self.crop_rgb(gallery, crop)
+        gallery, xml = self.pick_document("gallery", LIBRARY, FIXTURE)
+        rgb = self.crop_rgb(gallery, thumbnail_box(xml, 1))
         self.check("Blue fixture thumbnail exists in shared composer", blue_pixels(rgb) > len(rgb) // 3 * 0.45)
-        before_second = self.crop_rgb(gallery, self.scaled(203, 1454, 145, 97))
         if self.args.camera:
-            _, _, words = self.open_plus("camera-attachment-menu")
-            self.tap_phrase(words, "Take Photo")
+            self.choose_source("camera-attachment-menu", CAMERA)
+            time.sleep(1)
+            xml = self.xml("camera-modes")
+            if any(node.get("package") == PACKAGE for node in ET.fromstring(xml).iter("node")):
+                self.capture("camera-modes")
+                modes = icon_buttons(xml, ("Take photo", "Record video"))
+                self.tap_node(modes["Take photo"])
             time.sleep(3)
             self.capture("camera-open")
             xml = self.xml("camera-open")
@@ -247,11 +268,15 @@ class Acceptance:
                              and (a.get("resource-id", "").endswith(":id/done_button")
                                   or a.get("content-desc", "").lower() == "done" or a.get("text") == "Done"))
             self.tap_node(done)
-            camera, _, _ = self.shared_return("camera-return")
-            self.check("Gallery thumbnail retained after camera", blue_pixels(self.crop_rgb(camera, crop)) > len(rgb) // 3 * 0.45)
-            after_second = self.crop_rgb(camera, self.scaled(203, 1454, 145, 97))
+            camera, xml = self.shared_return("camera-return")
+            self.check("Gallery thumbnail retained after camera", blue_pixels(self.crop_rgb(camera, thumbnail_box(xml, 1))) > len(rgb) // 3 * 0.45)
+            second = thumbnail_box(xml, 2)
+            before_second, after_second = self.crop_rgb(gallery, second), self.crop_rgb(camera, second)
             self.check("Second camera thumbnail changes composer pixels",
                        changed_pixels(before_second, after_second) > len(after_second) // 3 * 0.35)
+        _, xml = self.pick_document("file", FILES, FILE_FIXTURE)
+        self.check("Named file attached alongside gallery photo", bool(app_button(xml, "Remove file " + FILE_FIXTURE))
+                   and bool(app_button(xml, "Remove photo 1")))
         settings = {key: self.text("shell", "settings", "get", "system", key)
                     for key in self.metadata["settings_before"]}
         self.check("Orientation settings preserved", settings == self.metadata["settings_before"])
@@ -280,7 +305,7 @@ class Acceptance:
             result = {**self.metadata, "checks": self.checks, "passed": error is None,
                       "error": error, "full_parity": False, "release_accepted": False,
                       "media_sent_or_uploaded": False,
-                      "remaining": ["physical device media", "permission denial and cancellation", "release parity",
+                      "remaining": ["physical device media", "video capture", "permission denial and cancellation", "release parity",
                                     *([] if self.args.camera else ["camera flow not requested"])]}
             (self.out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         if error:
@@ -309,6 +334,27 @@ def self_test():
             pass
         else:
             raise AssertionError("Invalid bounds accepted")
+    def button(label, x):
+        return (f'<node package="{PACKAGE}" content-desc="{label}" enabled="true" '
+                f'clickable="true" text="" bounds="[{x},10][{x + 44},54]"/>')
+
+    labels = (CAMERA, LIBRARY, FILES)
+    menu = "<hierarchy>" + "".join(button(label, i * 50) for i, label in enumerate(labels)) + "</hierarchy>"
+    assert bounds_center(icon_buttons(menu, labels)[FILES]["bounds"]) == (122, 32)
+    assert thumbnail_box(button("Remove photo 1", 100), 1) == (56, 10, 44, 44)
+    modes = "<hierarchy>" + button("Take photo", 0) + button("Record video", 50) + "</hierarchy>"
+    assert len(icon_buttons(modes, ("Take photo", "Record video"))) == 2
+    for bad in (menu.replace(FILES, "Attach files"), menu.replace(PACKAGE, "other", 1),
+                menu.replace('clickable="true"', 'clickable="false"', 1),
+                menu.replace('text=""', 'text="Camera"', 1),
+                menu.replace(button(FILES, 100), button(FILES, 50)),
+                menu.replace("</hierarchy>", button(LIBRARY, 150) + "</hierarchy>")):
+        try:
+            icon_buttons(bad, labels)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("Incorrect icon-only action accepted")
     node = ('<node package="com.google.android.documentsui" class="android.widget.LinearLayout" '
             'enabled="true" focusable="true" '
             'content-desc="jcode-emulator-photo.jpg, 359 B, 11:20 PM" bounds="[1,2][5,8]"/>')
@@ -318,6 +364,7 @@ def self_test():
                'content-desc="Preview the file jcode-emulator-photo.jpg" bounds="[3,2][5,4]"/>')
     nested = "<hierarchy>" + node.replace("/>", ">" + preview + "</node>") + "</hierarchy>"
     assert fixture_node(nested)["bounds"] == "[1,2][5,8]"
+    assert fixture_node(nested.replace(FIXTURE, FILE_FIXTURE), FILE_FIXTURE)["bounds"] == "[1,2][5,8]"
     try:
         fixture_node("<hierarchy>" + preview + "</hierarchy>")
     except AssertionError:
@@ -363,10 +410,12 @@ def self_test():
         result = json.loads((Path(temporary) / "result.json").read_text())
         assert not result["passed"] and not result["full_parity"]
         assert not result["release_accepted"] and "camera unavailable" in result["error"]
-    print("PASS synthetic bounds, exact selectors, ambiguity, pixels, and camera failure reporting")
+    print("PASS synthetic icon buttons, fixture selectors, ambiguity, pixels, and camera failure reporting")
 
 
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        return self_test()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="Explicit disposable emulator serial")
     parser.add_argument("--apk", required=True, type=Path, help="Shared GPUI debug APK")

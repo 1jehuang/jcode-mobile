@@ -2,7 +2,6 @@ package org.jcode.mobile.nativeservicestests;
 
 import android.app.Activity;
 import android.app.Instrumentation;
-import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -12,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ResultReceiver;
+import android.provider.MediaStore;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -33,6 +33,21 @@ public final class CameraOwnerInstrumentation extends Instrumentation {
     }
     private static Method method(Class<?> type, String name, Class<?>... params) throws Exception {
         Method method = type.getDeclaredMethod(name, params); method.setAccessible(true); return method;
+    }
+    private static Intent prepare(Context context, Object services, boolean video) throws Exception {
+        Class<?> type = services.getClass();
+        Intent intent = (Intent)method(type, "prepareCameraOutput", boolean.class).invoke(services, video);
+        Uri uri = (Uri)field(type, "cameraUri").get(services);
+        File file = (File)field(type, "cameraFile").get(services);
+        check(uri != null && file != null && file.isFile() && file.length() == 0, "Private production output missing");
+        check((TARGET + ".attachments").equals(uri.getAuthority()), "Output not private provider");
+        check(file.getCanonicalFile().getParentFile().equals(new File(context.getCacheDir(), "camera").getCanonicalFile()), "Output escaped cache");
+        check((video ? MediaStore.ACTION_VIDEO_CAPTURE : MediaStore.ACTION_IMAGE_CAPTURE).equals(intent.getAction()), "Wrong capture action");
+        check((video ? "video/mp4" : "image/jpeg").equals(context.getContentResolver().getType(uri)), "Wrong output type");
+        check(intent.getFlags() == GRANTS && uri.equals(intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT))
+                && intent.getClipData().getItemCount() == 1 && uri.equals(intent.getClipData().getItemAt(0).getUri()), "Not an exact URI grant");
+        if (video) check(intent.getLongExtra(MediaStore.EXTRA_SIZE_LIMIT, 0) == 16 * 1024 * 1024, "Missing capture size limit");
+        return intent;
     }
     private static Bundle reply(Consumer<ResultReceiver> send) throws Exception {
         CountDownLatch ready = new CountDownLatch(1);
@@ -67,23 +82,24 @@ public final class CameraOwnerInstrumentation extends Instrumentation {
             final StorageInstrumentation.PrivateActivity[] activity = new StorageInstrumentation.PrivateActivity[1];
             runOnMainSync(() -> activity[0] = new StorageInstrumentation.PrivateActivity(context));
             field(type, "activity").set(services, activity[0]);
-            method(type, "prepareCameraOutput").invoke(services);
+            // Preparing and cancelling a video must not leave output or grant
+            // a second URI to the subsequent external photo recipient.
+            prepare(context, services, true);
+            File clip = (File)field(type, "cameraFile").get(services);
+            method(type, "cleanupCamera").invoke(services);
+            check(!clip.exists() && field(type, "cameraUri").get(services) == null, "Video cleanup left output");
+            Intent capture = prepare(context, services, false);
             Uri uri = (Uri)field(type, "cameraUri").get(services);
             File file = (File)field(type, "cameraFile").get(services);
-            check(uri != null && file != null && file.isFile() && file.length() == 0, "Private production output missing");
-            check((TARGET + ".attachments").equals(uri.getAuthority()), "Output not private provider");
-            check(file.getCanonicalFile().getParentFile().equals(new File(context.getCacheDir(), "camera").getCanonicalFile()), "Output escaped cache");
             Uri malformed = uri.buildUpon().appendPath("..").appendPath("camera-0.jpg").build();
             try (android.os.ParcelFileDescriptor descriptor = context.getContentResolver().openFileDescriptor(malformed, "r")) {
                 throw new AssertionError("Production provider accepted malformed path: " + (descriptor != null));
             } catch (java.io.FileNotFoundException expected) { /* Exercise provider validation under owner UID. */ }
             Bundle checks = new Bundle(); checks.putString("uri", uri.toString()); checks.putString("phase", "granted");
             Bundle granted = reply(receiver -> {
-                Intent capture = new Intent().setClassName(TEST, TEST + ".CameraGrantActivity")
+                capture.setAction(null).setClassName(TEST, TEST + ".CameraGrantActivity")
                         .putExtra("checks", checks).putExtra("reply", receiver)
-                        .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | GRANTS);
-                capture.setClipData(ClipData.newRawUri("camera", uri));
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 context.startActivity(capture);
             });
             control = granted.getParcelable("control");

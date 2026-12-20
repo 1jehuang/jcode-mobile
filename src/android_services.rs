@@ -106,15 +106,15 @@ pub fn haptic(kind: i32) {
             .map(|_| ())
     });
 }
-pub fn pick(request: u64, camera: bool, limit: usize, local: bool) -> bool {
+pub fn pick(request: u64, source: crate::media::Source, limit: usize, local: bool) -> bool {
     with(|env, obj| {
         env.call_method(
             obj,
             "pick",
-            "(JZIZ)Z",
+            "(JIIZ)Z",
             &[
                 JValue::Long(request as i64),
-                JValue::Bool(camera as u8),
+                JValue::Int(source as i32),
                 JValue::Int(limit.clamp(1, 4) as i32),
                 JValue::Bool(local as u8),
             ],
@@ -189,15 +189,31 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeMedia(
     request: i64,
     status: i32,
     bytes: JByteArray,
-    media_type: JString,
+    mime_or_name: JString,
 ) {
     use crate::media::{Event, emit, picker_status};
-    use jcode_mobile_core::SessionImage;
+    use jcode_mobile_core::{SessionImage, session::MAX_FILE_BYTES};
     let request = request as u64;
+    if status == 8 {
+        // Files carry a display name, not a MIME type. Check before copying
+        // across JNI, and preserve valid empty documents.
+        if let Ok(len) = env.get_array_length(&bytes) {
+            if len as usize > MAX_FILE_BYTES {
+                return emit(request, picker_status(9));
+            }
+            if let Ok(name) = env.get_string(&mime_or_name)
+                && let Ok(data) = env.convert_byte_array(&bytes)
+            {
+                let name: String = name.into();
+                return emit(request, Event::Attachment(SessionImage::file(&name, data)));
+            }
+        }
+        return emit(request, picker_status(10));
+    }
     if status != 0 {
         return emit(request, picker_status(status));
     }
-    if let Ok(mime) = env.get_string(&media_type) {
+    if let Ok(mime) = env.get_string(&mime_or_name) {
         let mime: String = mime.into();
         if let Ok(len) = env.get_array_length(&bytes)
             && len > 0

@@ -11,6 +11,7 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <queries>
         <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+        <intent><action android:name="android.media.action.VIDEO_CAPTURE" /></intent>
     </queries>
     <application android:label="Jcode" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar" android:extractNativeLibs="false">
         <service android:name=".TurnKeepAliveService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="shortService" />
