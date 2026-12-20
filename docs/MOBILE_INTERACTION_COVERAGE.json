@@ -700,6 +700,7 @@
       },
       "controls": {
         "debug_selector:literal:attaching-photo-indicator": 1,
+        "debug_selector:literal:image-reply": 1,
         "debug_selector:macro:format:literal:attachment-{i}": 1,
         "id:tuple:literal:cancel-attachment": 1,
         "id:tuple:literal:remove-attachment": 1
@@ -707,6 +708,14 @@
       "owner": "src/app/attachments.rs::impl:MobileApp::render_attachment_tray",
       "coverage_scope": "partial",
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::swipe_replies_to_the_exact_photo_not_the_whole_message",
+            "src/app/attachment_tests.rs::inline::photo_reply_requires_a_real_lift_and_preserves_other_draft_items"
+          ],
+          "note": "Replace and cancel the reply thumbnail without clearing the rest of the draft."
+        },
         {
           "kind": "hit_tested",
           "tests": [
@@ -2115,6 +2124,14 @@
       "coverage": [
         {
           "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::swipe_replies_to_the_exact_photo_not_the_whole_message",
+            "src/app/attachment_tests.rs::inline::photo_reply_requires_a_real_lift_and_preserves_other_draft_items"
+          ],
+          "note": "Right drags belong to the fitted photo. Short, reversed and cancelled pulls never attach anything."
+        },
+        {
+          "kind": "hit_tested",
           "note": "Inline pinch and pan stay on the originating photo. Fitting a zoomed photo releases the next scroll to chat and keeps the draft remove action available.",
           "tests": [
             "src/app/attachment_tests.rs::inline::inline_photo_pinch_anchors_in_place_and_keeps_map_ownership",
@@ -2159,6 +2176,7 @@
       },
       "controls": {
         "debug_selector:dynamic:block": 1,
+        "debug_selector:literal:photo-reply-swipe": 1,
         "debug_selector:macro:format:literal:inline-bitmap-{id}": 1,
         "debug_selector:macro:format:literal:open-photo-{id}": 1,
         "id:tuple:literal:open-photo": 1
@@ -2166,6 +2184,14 @@
       "owner": "src/app/inline_photo.rs::impl:RenderOnce for InlinePhoto::render",
       "coverage_scope": "partial",
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::swipe_replies_to_the_exact_photo_not_the_whole_message",
+            "src/app/attachment_tests.rs::inline::photo_reply_requires_a_real_lift_and_preserves_other_draft_items"
+          ],
+          "note": "Swipe one of several sent photos or the assistant image and check the in-row cue, reply thumbnail and original bytes."
+        },
         {
           "kind": "hit_tested",
           "note": "Inline pinch and pan stay on the originating photo. Fitting a zoomed photo releases the next scroll to chat and keeps the draft remove action available.",
@@ -5181,7 +5207,7 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 370,
+    "control_site_count": 372,
     "event_site_count": 199,
     "owner_count": 197
   }

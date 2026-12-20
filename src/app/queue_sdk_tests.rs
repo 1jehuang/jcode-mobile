@@ -97,7 +97,10 @@ fn sdk_swipe_waits_for_ack_and_restores_once_after_park(cx: &mut TestAppContext)
     peer.reply(&history, json!({"ev":"history","session_id":"busy","messages":[{"role":"user","content":"Running turn"}]}));
     wait(cx, &|app| app.session.is_processing && app.session.transcript.len() == 1);
 
-    let mut queue = |text: &str, images| {
+    let mut reply = SessionImage::new("image/jpeg", vec![1, 2, 3]);
+    reply.is_reply = true;
+    let mut queue = |text: &str, images: Vec<SessionImage>| {
+        let has_reply = images.iter().any(|image| image.is_reply);
         let entry = view.update(cx, |app, cx| {
             app.send_prompt(text.into(), images);
             cx.notify();
@@ -105,6 +108,9 @@ fn sdk_swipe_waits_for_ack_and_restores_once_after_park(cx: &mut TestAppContext)
         });
         let send = peer.request("soft_interrupt");
         assert!(send["content"].as_str().unwrap().starts_with(text));
+        if has_reply {
+            assert_eq!(send["images"], json!([["image/jpeg", "AQID"]]));
+        }
         assert!(send["client_id"].is_string());
         peer.reply(&send, json!({"ev":"ok"}));
         wait(cx, &|app| app.session.can_recall_now(entry, &peer.link));
@@ -113,7 +119,8 @@ fn sdk_swipe_waits_for_ack_and_restores_once_after_park(cx: &mut TestAppContext)
     let text = "Inspect this file with particular care:\nfirst line\nsecond line\n  final line 🦀";
     let file = SessionImage::file("example.rs", b"fn main() {}".to_vec());
     let (first, before) = queue("Keep first", vec![]);
-    let (target, id) = queue(text, vec![file.clone()]);
+    let items = vec![reply, file];
+    let (target, id) = queue(text, items.clone());
     let (last, after) = queue("Keep last", vec![]);
     assert!(id != before && id != after);
     let mut transcript = view.read_with(cx, |app, _| app.session.transcript.clone());
@@ -134,7 +141,7 @@ fn sdk_swipe_waits_for_ack_and_restores_once_after_park(cx: &mut TestAppContext)
         assert!(app.session.recalling_interrupt(target));
         assert_eq!(app.session.transcript, transcript);
         assert_eq!(app.session.pending_interrupts, ["Keep first", text, "Keep last"]);
-        assert_eq!(app.session.images_for(target), std::slice::from_ref(&file));
+        assert_eq!(app.session.images_for(target), items);
         assert!(app.composer.read(cx).text().is_empty() && app.attach.pending.is_empty());
     });
 
@@ -182,7 +189,7 @@ fn sdk_swipe_waits_for_ack_and_restores_once_after_park(cx: &mut TestAppContext)
     transcript.retain(|row| row.id != target);
     view.read_with(cx, |app, cx| {
         assert_eq!(app.composer.read(cx).text(), text);
-        assert_eq!(app.attach.pending, [file]);
+        assert_eq!(app.attach.pending, items);
         assert!(!app.session.has_recalled_prompt() && app.session.images_for(target).is_empty());
         assert_eq!(app.session.transcript, transcript);
         assert_eq!(app.session.pending_interrupts, ["Keep first", "Keep last"]);

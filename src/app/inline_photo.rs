@@ -2,7 +2,9 @@
 //! and the thumbnail cache are independent of the view's current transform.
 use super::{DRAFT_PHOTO, MobileApp, THUMB_PX, Thumb, prompt_tile, thumbnail};
 use crate::app::a11y::A11yExt as _;
+use crate::haptics::{self, Haptic};
 use crate::ink_border::paint_sliced;
+use crate::platform::PanInput;
 use crate::theme::Theme;
 use gpui::{
     App, Bounds, DevicePixels, Entity, ObjectFit, PinchEvent, Pixels, Point, RenderImage,
@@ -14,6 +16,8 @@ const MAX_ZOOM: f32 = 4.;
 const MAX_HEIGHT: f32 = 560.;
 const MAX_DETAIL: u32 = 1680;
 const PHOTO_RADIUS: f32 = 8.;
+const REPLY_DISTANCE: f32 = 56.;
+type Reply = (gpui::WeakEntity<MobileApp>, jcode_mobile_core::SessionImage);
 
 // At least the former zoom resolution, up to a full-height 3x phone image.
 // A small original is never enlarged by the decoder.
@@ -51,6 +55,7 @@ pub(super) enum Frame {
 pub(super) struct InlinePhoto {
     pub(super) tab: u64,
     pub(super) id: u64,
+    pub(super) reply: Option<Reply>,
     pub(super) detail_bytes: Option<Arc<Vec<u8>>>,
     pub(super) bitmap: Arc<RenderImage>,
     pub(super) frame: Frame,
@@ -61,6 +66,7 @@ struct Transform {
     offset: Point<Pixels>,
     pinch: Option<Point<Pixels>>,
     pan_origin: Option<Point<Pixels>>,
+    reply_pull: Option<f32>,
     detail: Option<Thumb>,
 }
 
@@ -85,6 +91,7 @@ impl Transform {
     fn pinch(&mut self, event: &PinchEvent, bounds: Bounds<Pixels>, aspect: f32) {
         match event.phase {
             TouchPhase::Started => {
+                self.reply_pull = None;
                 self.pan_origin = None;
                 self.pinch = Some(event.position);
             }
@@ -214,7 +221,7 @@ fn framed_photo(bitmap: Arc<RenderImage>, zoom: f32, offset: Point<Pixels>) -> i
 /// Claim only our own starts, through the normal hitbox (clipping and overlays
 /// included), before those handlers run. Never claim a raw drag or long press:
 /// those must remain eligible for taps, text selection and a second finger.
-fn gestures(state: Entity<Transform>, aspect: f32) -> impl IntoElement {
+fn gestures(state: Entity<Transform>, aspect: f32, tab: u64, reply: Option<Reply>) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, Default::default()),
         move |bounds, hitbox, window, _| {
@@ -245,7 +252,48 @@ fn gestures(state: Entity<Transform>, aspect: f32) -> impl IntoElement {
                 cx.stop_propagation();
             });
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
-                if !phase.capture() || state.read(cx).zoom <= 1. {
+                if !phase.capture() {
+                    return;
+                }
+                if state.read(cx).zoom == 1. {
+                    let Some((owner, image)) = &reply else { return };
+                    let delta = event.delta.pixel_delta(px(20.));
+                    let previous = if event.touch_phase == TouchPhase::Started {
+                        let Some(app) = owner.upgrade() else { return };
+                        let app = app.read(cx);
+                        if !event.delta.precise() || !hitbox.should_handle_scroll(window)
+                            || !finite(delta) || delta.x <= delta.y.abs() * 1.5
+                            || !app.can_reply_to_photo(tab) || app.pull_opens_drawer(event.position)
+                        {
+                            return;
+                        }
+                        0.
+                    } else if let Some(distance) = state.read(cx).reply_pull {
+                        distance
+                    } else {
+                        return;
+                    };
+                    // Use the real finger on lift, never predicted movement or a fling.
+                    let (phase, distance) = match cx.try_global::<PanInput>().and_then(PanInput::free_pan) {
+                        Some((phase @ (TouchPhase::Moved | TouchPhase::Ended), at)) if finite(at) => {
+                            (phase, f32::from(at.x - event.position.x))
+                        }
+                        Some(_) => (TouchPhase::Cancelled, 0.),
+                        None => (event.touch_phase, previous + f32::from(delta.x)),
+                    };
+                    let held = matches!(phase, TouchPhase::Started | TouchPhase::Moved);
+                    state.update(cx, |s, cx| {
+                        s.reply_pull = held.then_some(distance);
+                        cx.notify();
+                    });
+                    if distance >= REPLY_DISTANCE && previous < REPLY_DISTANCE {
+                        haptics::play(Haptic::Selection);
+                    }
+                    if phase == TouchPhase::Ended && distance >= REPLY_DISTANCE {
+                        let _ = owner.update(cx, |app, cx| app.reply_to_photo(tab, image, window, cx));
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
                     return;
                 }
                 // Mobile scroll events keep the initial finger position, even
@@ -302,11 +350,13 @@ impl RenderOnce for InlinePhoto {
                 offset: Point::default(),
                 pinch: None,
                 pan_origin: None,
+                reply_pull: None,
                 detail: None,
             }
         });
         let zoom = state.read(cx).zoom;
         let offset = state.read(cx).offset;
+        let pull = state.read(cx).reply_pull.unwrap_or(0.).clamp(0., REPLY_DISTANCE + 12.);
         let size = self.bitmap.size(0);
         let detail = self.detail_bytes.filter(|_| {
             size.width.0.max(size.height.0) >= THUMB_PX as i32 && state.read(cx).detail.is_none()
@@ -349,8 +399,18 @@ impl RenderOnce for InlinePhoto {
                 "Fit image"
             } else if matches!(self.frame, Frame::Draft(_)) {
                 "Preview full photo"
+            } else if self.reply.is_some() {
+                "Zoom image in place. Swipe right to reply."
             } else {
                 "Zoom image in place"
+            })
+            .when(pull > 0., |frame| {
+                let t = Theme::get(cx);
+                let color = if pull >= REPLY_DISTANCE { t.text_strong } else { t.text_muted };
+                frame.child(div().absolute().left_0().top_0().bottom_0().w(px(pull))
+                    .overflow_hidden().flex().items_center().justify_center()
+                    .child(crate::app::label("Reply", color, 12.).whitespace_nowrap()
+                        .debug_selector(|| "photo-reply-swipe".into())))
             })
             .child(
                 div()
@@ -367,7 +427,7 @@ impl RenderOnce for InlinePhoto {
                         div()
                             .debug_selector(move || format!("inline-bitmap-{id}"))
                             .relative()
-                            .left(offset.x)
+                            .left(offset.x + px(pull))
                             .top(offset.y)
                             .w(relative(zoom))
                             .h(relative(zoom))
@@ -385,7 +445,7 @@ impl RenderOnce for InlinePhoto {
             .when_some(detail, |d, bytes| {
                 d.child(load_detail(state.clone(), bytes, viewer))
             })
-            .child(gestures(state.clone(), aspect))
+            .child(gestures(state.clone(), aspect, tab, self.reply))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 if let Frame::Draft(owner) = &self.frame

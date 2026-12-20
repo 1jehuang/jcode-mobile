@@ -62,6 +62,37 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result['ignored_samples'], 1)
         self.assertNotIn('private', json.dumps(result))
 
+    def test_mobile_queue_keeps_post_and_receipt_reads_separate(self):
+        data = json.loads(payload([('mobile_sync_message_success', 212.5),
+                                   ('mobile_sync_command_success', 91),
+                                   ('mobile_sync_command_success', 102),
+                                   ('mobile_sync_message_rate_limited', 118),
+                                   ('mobile_sync_message_private', 4096)]))
+        data['batches'] *= 2
+        result = latency.report(json.dumps(data))
+        self.assertEqual([(r['name'], r['count'], r['p95_ms']) for r in result['latency']], [
+            ('mobile_sync_message_success', 1, 212.5),
+            ('mobile_sync_message_rate_limited', 1, 118),
+            ('mobile_sync_command_success', 2, 102),
+        ])
+        self.assertEqual(result['ignored_samples'], 1)
+        self.assertNotIn('private', json.dumps(result))
+
+    def test_mobile_request_log_is_exact_and_private(self):
+        line = ('[CLOUD_TIMING] stage=mobile_sync_request operation=message '
+                'outcome=success duration_ms=12.375')
+        lines = [line, line.replace('message', 'command').replace('success', 'transport_error'),
+                 'startup_trace ' + line, line + ' private', line.replace('success', 'private'),
+                 line.replace('message', 'private'), line.replace('12.375', '-1.000'),
+                 line.replace('12.375', '604800000.001'), line[:-1]]
+        result = latency.report('\r\n'.join(lines), log=True)
+        self.assertEqual([(r['name'], r['count'], r['p50_ms']) for r in result['latency']], [
+            ('mobile_sync_command_transport_error', 1, 12.375),
+            ('mobile_sync_message_success', 1, 12.375),
+        ])
+        self.assertEqual(result['ignored_samples'], 1)
+        self.assertNotIn('private', json.dumps(result))
+
     def test_mic_percentiles_by_source(self):
         lines = [MIC_LINE.replace('50.02', f'{i}.02').replace('134.13', f'{84 + i}.13')
                  for i in range(1, 21)]

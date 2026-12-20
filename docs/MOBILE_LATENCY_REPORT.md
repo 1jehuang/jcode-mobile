@@ -37,9 +37,15 @@ does not discover credentials or implement remote retrieval.
 - JSON retry/overlap samples are deduplicated by run and event sequence when
   both are present. Separate runs remain independent. Local plain-text logs
   lack stable event identities and cannot be deduplicated reliably.
-- `--log` accepts only `conn_timing` lines with an exact numeric millisecond
-  suffix and a fixed instrumentation label. It ignores event details, unrelated
-  log lines and `startup_trace` copies to avoid double counting the same log.
+- `--log` reads fixed `conn_timing` and `mic_start` measurements. It also accepts
+  exact `[CLOUD_TIMING] stage=mobile_sync_request` lines for `message` and
+  `command` with a known outcome and a three-decimal `duration_ms`. Do not mix
+  diagnostics with the same request's stderr output.
+- `mobile_sync_message_success` measures a phone message POST through a parsed
+  response, not delivery to the agent. `mobile_sync_command_success` measures
+  one status GET, including reads for other command kinds. One message can
+  produce several reads. Do not pair them by position or add the percentiles.
+  Failure outcomes, such as `rate_limited`, are separate rows.
 - Unknown names, malformed durations, negative/nonfinite durations, booleans
   and durations over seven days are excluded. `ignored_samples` counts these
   excluded timing samples. Unknown names are never echoed. Updating client

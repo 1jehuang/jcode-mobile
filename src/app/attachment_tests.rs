@@ -821,7 +821,7 @@ fn disconnected_photo_draft_is_preserved_and_busy_send_queues_it(cx: &mut TestAp
 
 mod inline {
     use super::*;
-    use crate::app::navigation_coverage::draw;
+    use crate::app::navigation_coverage::{draw, touch_at};
     use gpui::{Entity, Pixels, Point, TouchPhase, VisualTestContext, point};
 
     fn png(width: u32) -> SessionImage {
@@ -1199,6 +1199,120 @@ mod inline {
         tap(cx, "pinned-prompt-1-1");
         draw(cx);
         assert_eq!(cx.debug_bounds("entry-1").unwrap(), first);
+    }
+
+    fn swipe_photo(cx: &mut VisualTestContext, id: u64, distance: f32, end: TouchPhase) {
+        let at = cx.debug_bounds(selector("open-photo", id)).unwrap().center();
+        let to = at + point(px(distance), px(1.));
+        touch_at(cx, 19, TouchPhase::Started, at);
+        touch_at(cx, 19, TouchPhase::Moved, to);
+        assert!(cx.debug_bounds("photo-reply-swipe").is_some());
+        touch_at(cx, 19, end, to);
+        assert!(cx.debug_bounds("photo-reply-swipe").is_none());
+    }
+
+    #[gpui::test]
+    fn swipe_replies_to_the_exact_photo_not_the_whole_message(cx: &mut TestAppContext) {
+        let (view, cx, generated) = setup(cx, "Two options");
+        let (first, second) = (png(64), png(80));
+        view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.session_id = Some("photos".into());
+            app.session.attach_images_to_last_prompt(vec![first.clone(), second.clone()]);
+            app.composer.update(cx, |input, cx| input.set_text("Crop this one", cx));
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let (_, feedback) = haptics::capture(|| swipe_photo(cx, second.id, 76., TouchPhase::Ended));
+        assert_eq!(feedback, [Haptic::Selection]);
+        assert!(cx.debug_bounds("image-reply").is_some());
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.composer.read(cx).text(), "Crop this one");
+            assert_eq!(app.attach.pending.len(), 1);
+            assert!(app.attach.pending[0].is_reply);
+            assert_eq!(app.attach.pending[0].wire(), second.wire());
+            assert!(!app.swipe_engaged() && !app.drawer_open);
+            assert_eq!(app.debug_share_probe.submitted_count, 0);
+        });
+        swipe_photo(cx, generated.id, 84., TouchPhase::Ended);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.attach.pending.len(), 1);
+            assert_eq!(app.attach.pending[0].wire(), generated.wire());
+        });
+        tap(cx, "attachment-0");
+        draw(cx);
+        assert!(cx.debug_bounds("image-reply").is_none());
+        swipe_photo(cx, second.id, 88., TouchPhase::Ended);
+        tap(cx, "send");
+        view.read_with(cx, |app, _| {
+            let prompt = app.session.transcript.last().unwrap();
+            assert_eq!(prompt.text, "Crop this one");
+            let images = app.session.images_for(prompt.id);
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0].wire(), second.wire());
+            assert!(app.attach.pending.is_empty());
+            assert_eq!(app.debug_share_probe.submitted_count, 1);
+        });
+    }
+
+    #[gpui::test]
+    fn photo_reply_requires_a_real_lift_and_preserves_other_draft_items(cx: &mut TestAppContext) {
+        let (view, cx, image) = setup(cx, "Draw");
+        let file = SessionImage::file("notes.txt", vec![1]);
+        view.update(cx, |app, cx| {
+            app.attach.pending.push(file.clone());
+            cx.notify();
+        });
+        draw(cx);
+        swipe_photo(cx, image.id, 32., TouchPhase::Ended);
+        swipe_photo(cx, image.id, 100., TouchPhase::Cancelled);
+        let at = cx.debug_bounds(selector("open-photo", image.id)).unwrap().center();
+        touch_at(cx, 8, TouchPhase::Started, at);
+        touch_at(cx, 8, TouchPhase::Moved, at + point(px(98.), px(0.)));
+        touch_at(cx, 8, TouchPhase::Ended, at + point(px(12.), px(0.)));
+        view.read_with(cx, |app, _| assert_eq!(app.attach.pending, [file.clone()]));
+        swipe_photo(cx, image.id, 88., TouchPhase::Ended);
+        view.update(cx, |app, cx| {
+            assert_eq!(app.attach.pending[0].wire(), image.wire());
+            assert_eq!(app.attach.pending[1..], [file.clone()]);
+            let tab = app.active_tab;
+            app.new_tab(cx);
+            assert!(app.attach.pending.is_empty());
+            app.focus_tab(tab, cx);
+            assert!(app.attach.pending[0].is_reply);
+            assert_eq!(app.attach.pending[1..], [file]);
+        });
+    }
+
+    #[gpui::test]
+    fn swipe_photo_does_not_discard_a_full_draft_or_an_existing_reply(cx: &mut TestAppContext) {
+        let (view, cx, image) = setup(cx, "Draw");
+        let files = (0..MAX_ATTACHMENTS)
+            .map(|i| SessionImage::file(&format!("{i}.txt"), vec![i as u8]))
+            .collect::<Vec<_>>();
+        view.update(cx, |app, cx| {
+            app.attach.pending = files.clone();
+            cx.notify();
+        });
+        draw(cx);
+        swipe_photo(cx, image.id, 70., TouchPhase::Ended);
+        view.update(cx, |app, cx| {
+            assert_eq!(app.attach.pending, files);
+            app.attach.pending.pop();
+            cx.notify();
+        });
+        draw(cx);
+        swipe_photo(cx, image.id, 70., TouchPhase::Ended);
+        view.update(cx, |app, _| {
+            let mut invalid = SessionImage::new("image/png", vec![]);
+            invalid.is_reply = true;
+            assert!(!app.add_attachment_to_tab(app.active_tab, false, invalid));
+            assert!(app.attach.pending[0].is_reply);
+            assert_eq!(app.attach.pending[0].id, image.id);
+            assert_eq!(app.attach.pending[1..], files[..MAX_ATTACHMENTS - 1]);
+        });
     }
 
     #[gpui::test]

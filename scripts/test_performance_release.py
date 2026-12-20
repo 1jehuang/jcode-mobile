@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageStat
 
 import discord_media
 import discord_visuals as visuals
 import testflight_release
-from release_visuals import performance as art, performance_spec as spec, previews, render, video
+from release_visuals import performance as art, performance_ink as ink, performance_spec as spec, previews, render, video
 
 
 METRIC = dict(before=120, after=30, unit='ms', statistic='median', runs=5,
@@ -34,7 +34,7 @@ class MetricTests(unittest.TestCase):
             with self.subTest(metric=m):
                 spec.validate_metric('Metric', m)
                 self.assertEqual(spec.multiple(m), expected)
-                self.assertEqual(art.winner(m), winner)
+                self.assertEqual(spec.winner(m), winner)
         self.assertEqual(spec.caption(METRIC), '120 ms → 30 ms (4× faster). Offline replay, cold cache · median of 5 runs per side.')
         self.assertTrue(spec.method(dict(METRIC, statistic='single', runs=1)).endswith('1 run per side'))
 
@@ -63,16 +63,32 @@ class MetricTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     spec.validate(draft if internal else draft | PUBLIC, 'perf-time', internal=internal)
 
-    def test_marks_measure_raw_values_but_race_measures_speed(self):
-        chart = art.bars(Image.new('RGB', spec.SIZE, 'white'), METRIC)
-        for y, fraction in zip(art.LANES, (1, .25)):
-            end = art.LEFT + int((art.RIGHT - art.LEFT) * fraction)
-            self.assertLess(chart.getpixel((end-1, y))[0], 200)
-            self.assertGreater(chart.getpixel((end, y))[0], 240)
+    def test_marks_measure_raw_values_even_for_one_pixel_and_ties(self):
+        labels = {s: SCENE[s] for s in spec.SIDES}
+        for metric, fraction in [(METRIC, .25), (dict(METRIC, unit='ops/s'), .25),
+                                 (dict(METRIC, before=1000, after=1), .001), (dict(METRIC, after=120), 1)]:
+            with self.subTest(metric=metric), tempfile.TemporaryDirectory() as tmp:
+                self.assertIsNone(art.draw(dict(SCENE, performance=metric), labels, Path(tmp)))
+                with Image.open(Path(tmp) / art.POSTER) as chart:
+                    self.assertEqual(chart.size, spec.SIZE)
+                    density = {}
+                    for side, y, length in zip(spec.SIDES, ink.LANES, (1, fraction)):
+                        end = ink.LEFT + round((ink.RIGHT - ink.LEFT) * length)
+                        for x in (ink.LEFT, end-1):
+                            self.assertLess(chart.getpixel((x, y))[0], 200)
+                        for x in (ink.LEFT-1, end):
+                            self.assertGreater(chart.getpixel((x, y))[0], 235)
+                        density[side] = ImageStat.Stat(chart.crop((ink.LEFT, y-10, end, y+10))).mean[0]
+                    if fraction == 1:
+                        self.assertAlmostEqual(*density.values(), delta=2)
+                    else:
+                        self.assertEqual(min(density, key=density.get), spec.winner(metric))
+
+    def test_race_measures_speed(self):
         for m, quicker in ((METRIC, 'after'), (dict(METRIC, unit='ops/s'), 'before')):
             slower = 'before' if quicker == 'after' else 'after'
-            self.assertEqual([art.position(m, quicker, f) for f in (0, 6, 12, 18, 24)], [0, .5, 1, .5, 0])
-            self.assertEqual(art.position(m, slower, 12), .25)
+            self.assertEqual([ink.position(m, quicker, f) for f in (0, 6, 12, 18, 24)], [0, .5, 1, .5, 0])
+            self.assertEqual(ink.position(m, slower, 12), .25)
 
 
 class ReleaseTests(unittest.TestCase):
@@ -184,7 +200,8 @@ class ReleaseTests(unittest.TestCase):
         frames = video._decode(folders[1] / video.MOVIE, info)
         self.assertNotEqual(frames[0].tobytes(), frames[6].tobytes())
         with Image.open(folders[1] / 'chart.png') as poster:
-            self.assertLess(video._error(video._sample(poster), frames[-1]), 4)
+            sample = video._sample(poster)
+            self.assertLess(max(video._error(sample, f) for f in frames[-24:]), 4)
         self.assertIn('Throughput: 120 ops/s → 30 ops/s', cards[1][0]['description'])
         review = self.root / 'review'
         visuals.package('build-2', '2'*64, notes, cards, review, None)

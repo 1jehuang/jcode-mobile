@@ -24,10 +24,19 @@ LABELS = set("""app_launched app_fonts_loaded app_first_render app_prewarm
  ui_computer_start_to_tab ui_computer_start_to_submit ui_computer_start_to_ack
  ui_computer_start_to_ready ui_computer_repo_to_history ui_computer_home_to_history
  ui_computer_fork_to_history mobile_sync_session_action_success mobile_sync_live_tail_success
- mobile_sync_command_success mobile_sync_lookup_success mobile_sync_transcript_success
+ mobile_sync_lookup_success mobile_sync_transcript_success
  ui_transcript_render wake_probe_succeeded initial_history initial_models
  initial_sessions initial_other""".split())
 LABELS.update('request_' + name for name in "message cancel soft_interrupt cancel_soft_interrupts ping history set_model set_reasoning_effort compact rename clear list_sessions".split())
+# RequestTiming records one POST per submission, but possibly several status
+# reads per receipt. Report those distributions separately, never as pairs.
+QUEUE_OUTCOMES = ('success', 'transport_error', 'invalid_json', 'http_error',
+                  'unauthorized', 'forbidden', 'session_missing', 'payload_too_large',
+                  'rate_limited', 'server_error', 'unavailable')
+LABELS.update(f'mobile_sync_{op}_{outcome}' for op in ('message', 'command') for outcome in QUEUE_OUTCOMES)
+QUEUE_REQUEST = re.compile(
+    r'\[CLOUD_TIMING\] stage=mobile_sync_request operation=(message|command) outcome=('
+    + '|'.join(QUEUE_OUTCOMES) + r') duration_ms=([0-9]{1,9}\.[0-9]{3})')
 LIFETIMES = {'session_lost_after'}
 MAX_MS = 604800000
 MIC_FIELDS = ('swipe_to_start', 'start_to_request', 'start_to_pcm', 'swipe_to_pcm')
@@ -49,6 +58,11 @@ def percentile(values, fraction):
 def samples(text, log=False):
     if log:
         for line in text.splitlines():
+            queue = QUEUE_REQUEST.fullmatch(line)
+            if queue:
+                operation, outcome, ms = queue.groups()
+                yield f'mobile_sync_{operation}_{outcome}', float(ms)
+                continue
             match = re.search(r'\bconn_timing (.+?) ([0-9]+(?:\.[0-9]+)?)ms\s*$', line)
             if match:
                 yield normalize(match[1]), float(match[2])
@@ -108,7 +122,7 @@ def report(text, log=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', help='local queue, scoped ops response, or log file, read only')
-    parser.add_argument('--log', action='store_true', help='parse fixed conn_timing and mic_start lines')
+    parser.add_argument('--log', action='store_true', help='parse fixed conn_timing, mobile message/receipt and mic_start lines')
     args = parser.parse_args()
     try:
         path = Path(args.input)
