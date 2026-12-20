@@ -26,6 +26,8 @@ const STARTUP_DISCOVERY_LIMIT: std::time::Duration = std::time::Duration::from_s
 #[derive(Default)]
 pub(super) struct State {
     startup_list_pending: bool,
+    // Dropped with the login, including direct account replacement.
+    pub(super) next_cloud: Option<jcode_mobile_core::connection::CloudPreparation>,
     pub(super) layout: super::niri_layout::State,
     refresh_epoch: u64,
     last_request: Option<std::time::Instant>,
@@ -50,6 +52,7 @@ pub(super) struct State {
     error: Option<String>,
     /// Additional pages explicitly requested in the drawer.
     pub(super) visible_pages: usize,
+    pub(super) folder_pages: usize,
     /// Latest time this account actually saw each computer session live.
     last_live: std::collections::HashMap<String, u64>,
     external_open: u64,
@@ -651,6 +654,14 @@ impl MobileApp {
         self.synced.startup_list_pending = true;
         self.prepare_startup_route(cx);
         self.refresh_synced_sessions(cx);
+        self.prepare_next_cloud();
+    }
+
+    pub(super) fn prepare_next_cloud(&mut self) {
+        if self.offline || self.synced.next_cloud.as_ref().is_some_and(|p| p.fresh()) { return; }
+        if let Some(account) = &self.account {
+            self.synced.next_cloud = super::Config::cloud(account.clone()).prepare_cloud();
+        }
     }
 
     pub(super) fn refresh_synced_sessions(&mut self, cx: &mut Context<Self>) {
@@ -686,6 +697,7 @@ impl MobileApp {
 
     pub(super) fn refresh_foreground_layout(&mut self, cx: &mut Context<Self>) {
         self.begin_foreground_route();
+        self.prepare_next_cloud();
         // A request which started before suspension may describe a completely
         // different desktop. Its callbacks must not undo a fresher result.
         self.request_synced_refresh(true, cx);

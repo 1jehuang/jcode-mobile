@@ -2782,6 +2782,8 @@
     },
     {
       "controls": {
+        "debug_selector:literal:common-repos": 1,
+        "debug_selector:literal:more-folders": 1,
         "debug_selector:literal:start-suggestions": 1,
         "debug_selector:macro:format:literal:local-session-{i}": 1,
         "debug_selector:macro:format:literal:recent-dir-{i}": 1,
@@ -2789,14 +2791,18 @@
         "id:dynamic:id": 1,
         "id:literal:start-suggestions": 1,
         "id:tuple:literal:recent-dir": 1,
+        "outline_button:literal:more-folders": 1,
         "row:tuple:literal:local-session": 1,
         "row:tuple:literal:suggested-session": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Rendered directory suggestions navigate offline fixtures. Right-edge new-session creation skips the directory sheet and preserves the previous tab draft.",
+          "note": "New tabs show common repos before live chats, page folders on demand and preserve the editor. A rendered computer repo tap issues a single loopback start and binds the new child, not the source. Real laptop and physical device latency are not measured here.",
           "tests": [
+            "src/app/recent_dirs_tests.rs::new_tab_shows_repos_before_connecting_and_pages_only_on_request",
+            "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
+            "src/app/recent_dirs_tests.rs::refresh_during_touch_does_not_turn_resume_into_cloud_start",
             "src/app/navigation_coverage.rs::directory_recent_row_and_start_suggestions_hit_test",
             "src/app/navigation_coverage.rs::right_edge_new_session_has_no_directory_sheet_and_preserves_draft"
           ]
@@ -2819,7 +2825,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 3
+        "on_click": 4
       },
       "handler": false,
       "owner": "src/app/recent_dirs.rs::impl:MobileApp::render_recent_dirs_for",

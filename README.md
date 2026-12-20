@@ -19,7 +19,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - [Pull to talk](docs/VOICE_GESTURES.md) from the input line, even while reading earlier messages. Speak while holding, then lift to send.
 - Swipe right from the **leftmost 10%** of the chat to open the sessions drawer. Search by title, computer, or `/repo`. Live conversations appear first, then recent history. Blank tabs stay out of history, but tabs with unsent drafts remain reachable.
 - Completed plans appear under the final reply. Tap the summary to see individual tasks. Filled dots mean completed tasks, hollow dots mean canceled ones.
-- **Accounts & limits** appears above suggestions in an empty chat and in the sessions drawer. Bars show usage, percentages show what remains, and the clock shows time until reset.
+- **Accounts & limits** appears below common repos in an empty chat and in the sessions drawer. Bars show usage, percentages show what remains, and the clock shows time until reset.
 - Images in replies fit the chat column. Tap a photo to zoom in place, drag to pan, or pinch to adjust the zoom. Tap again to fit the whole image.
 - To attach media, tap **+ → Photos & Videos** beside the input line. On iOS, **Video File** also opens Files. Choose MP4, MOV or WebM clips up to 16 MiB each and a model that accepts video. Computer-synced chats allow 1 MiB total across up to four attachments and require a compatible live computer and sync service.
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
@@ -36,7 +36,7 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-In an empty chat, scroll through **Common directories**. **Resume** opens the most recent live chat in that folder on the named computer, or its latest synced chat if none is live. **Start** opens a new Cloud session in the listed folder. The directory picker below the editor only changes Cloud folders.
+Tap **+** to see **Common repos**. **Start** keeps your draft and opens a new session in that repo on the named computer or Cloud workspace. **Resume** opens an existing chat when a computer cannot start a new one. Scroll down for more folders. The directory picker below the editor only changes Cloud folders.
 
 The tallest, underlined mark in the header is the current tab. Gaps separate workspaces. Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer, tap the dimmed chat or swipe left outside an open tab.
 
