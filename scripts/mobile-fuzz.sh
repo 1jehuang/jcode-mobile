@@ -7,7 +7,7 @@ usage() {
   cat <<'HELP'
 Usage: scripts/mobile-fuzz.sh [--dry-run] [--matrix] [justrust test options...] [-- test options...]
 
-Runs the whole jcode-mobile binary test suite, headlessly and serialized.
+Runs the shared jcode-mobile widget test suite, headlessly and serialized.
 Cargo dependency resolution is offline. Hosted justrust transport is unaffected.
 --matrix runs dark/light x normal/reduced motion x 1.0/1.6 text scale,
 with one independent test process per configuration. Default: dark/0/1.0.
@@ -69,7 +69,9 @@ if [[ "${GPUI_LOCAL:-1}" != 0 ]]; then
   PATCH+=(--config "patch.crates-io.cgl.path='$G/vendor/cgl'")
 fi
 
-COMMAND=(justrust test --offline --package jcode-mobile --bin jcode-mobile "${PATCH[@]}" "${ARGS[@]}" -- "${TEST_ARGS[@]}" --test-threads=1)
+# Desktop and iOS have a thin executable entry point. All widgets and their
+# tests live in the library shared with Android.
+COMMAND=(justrust test --offline --package jcode-mobile --lib "${PATCH[@]}" "${ARGS[@]}" -- "${TEST_ARGS[@]}" --test-threads=1)
 run_case() {
   local appearance="$1" motion="$2" scale="$3"
   local invocation=(env -u DISPLAY -u WAYLAND_DISPLAY ZED_HEADLESS=1 RUST_TEST_THREADS=1
