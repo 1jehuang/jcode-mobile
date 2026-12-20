@@ -1,0 +1,13 @@
+{
+  "before": "build-1797775002",
+  "after": "build-1797776622",
+  "title": "Keep your place on the map",
+  "caption": "The active tab is second in its workspace. The same number stays at the top of the map.",
+  "alt_before": "An underline marks the last of six red bars above the map.",
+  "alt_after": "The last bar is bright and marked 2. The other five bars are dimmed.",
+  "fixture": "session-map",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 82, 780, 420],
+  "focus": [74, 8, 564, 108]
+}

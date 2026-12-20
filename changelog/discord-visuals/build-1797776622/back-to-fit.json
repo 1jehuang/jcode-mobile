@@ -1,0 +1,13 @@
+{
+  "before": "build-1797775002",
+  "after": "build-1797776622",
+  "title": "Still sharp after zooming out",
+  "caption": "After a tap to zoom and a second tap to fit, the fine lines stay clear. Both views show the same crop.",
+  "alt_before": "A close crop of the fitted image shows blurred edges on the boat and the yellow lines.",
+  "alt_after": "The same crop after returning to fit has crisp sails and distinct lines of light.",
+  "fixture": "fit-image",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [158, 479, 464, 330],
+  "focus": [82, 45, 298, 276]
+}

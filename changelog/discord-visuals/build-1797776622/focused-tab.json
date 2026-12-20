@@ -1,0 +1,13 @@
+{
+  "before": "build-1797775002",
+  "after": "build-1797776622",
+  "title": "See which tab is active",
+  "caption": "The first tab stays bright, with a 1 under the bar and a dot above it while the session works.",
+  "alt_before": "An underline marks the first red bar. The other progress colors are bright too.",
+  "alt_after": "A 1 sits above the underline. Only the first bar is at full brightness.",
+  "fixture": "tab-signals",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 82, 780, 260],
+  "focus": [28, 8, 566, 104]
+}

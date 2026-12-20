@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797776622, sharp inline images and focused workspace tabs, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Visible reply images load display-scale detail without a pinch. Returning to fit keeps that detail. The map and compact tiles do not start large decodes. Generated tool image labels no longer separate the picture from its caption. Real prose and prompt numbers stay intact.
+- The selected tab alone shows its one-based position in its workspace. Other bars and working dots are dimmed. Chat and the map use the same header.
+- Signed Mobile `95a2b82a35fcac01b79d19c154dcf65ec41d7c2a` on `c84ad12`, development `304ce12`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `91`. Managed build `20261220-142906786-15`, stamp `20261220-1427+95a2b82a`. IPA SHA-256 `5b154d25f4d18259f0b467c902598c4a02eedabc75369119992a3a8a837ff5dd`.
+- Verified both source archives, four signatures, 36 resource seals, three profiles and matching arm64 symbols. Locked workspace: 1,155 passed on the signed source and 1,181 on clean development, 21 ignored each. An intermittent SSH-close assertion affected a concurrent crash-hook check on the first run. Both passed in isolation and in the full rerun. Linux GPUI previews used synthetic chats, not a physical iPhone.
+
 ## Build 1797775002, earlier speech previews, December 20, 2026 (UTC)
 
 - **Internal only.** At 14:05:50 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `34d1ca03-4b13-49aa-b711-3d82c95e60c2`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. No public submission. The signed ordinal was `90` and the next advanced to `91`.

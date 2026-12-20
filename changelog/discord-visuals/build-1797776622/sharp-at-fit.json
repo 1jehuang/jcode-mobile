@@ -1,0 +1,13 @@
+{
+  "before": "build-1797775002",
+  "after": "build-1797776622",
+  "title": "Sharp before you zoom",
+  "caption": "Look at the sail edges and the thin reflections on the water. Both pictures are at the original chat size.",
+  "alt_before": "The sailboat and reflection lines look soft against the lake.",
+  "alt_after": "The same picture fills the same space, with distinct sails and sharper reflections.",
+  "fixture": "reply-image",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 340, 780, 488],
+  "focus": [224, 152, 348, 304]
+}

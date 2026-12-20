@@ -1,0 +1,14 @@
+[
+  {
+    "text": "Reply images look sharp without zooming and stay sharp when you zoom back out.",
+    "scenes": ["sharp-at-fit", "back-to-fit"]
+  },
+  {
+    "text": "The automatic “Attached image” line is gone. Captions stay with the image.",
+    "scenes": ["image-caption"]
+  },
+  {
+    "text": "Only the selected tab shows its number within the workspace. Other tabs are dimmed in chat and on the map.",
+    "scenes": ["focused-tab", "workspace-position", "map-position"]
+  }
+]

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797775002",
+  "after": "build-1797776622",
+  "title": "Just the image and its caption",
+  "caption": "The caption follows the picture without a bracketed attachment label in between.",
+  "alt_before": "A bracketed line naming an attached image separates the lake from the caption about the sailboat.",
+  "alt_after": "The caption about the sailboat appears right under the picture, with no generated label.",
+  "fixture": "image-label",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 596, 780, 472],
+  "focus": [14, 230, 752, 228]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797775002",
+  "after": "build-1797776622",
+  "title": "Count within the workspace",
+  "caption": "The seventh bar is the third tab in the second workspace, so its number is 3.",
+  "alt_before": "The seventh bar is underlined, with a gap separating the first four bars from the last four.",
+  "alt_after": "Only the third bar in the second group shows a number. The other bars are dimmed.",
+  "fixture": "tab-focus",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 82, 780, 260],
+  "focus": [326, 8, 268, 104]
+}
