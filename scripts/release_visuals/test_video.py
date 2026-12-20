@@ -82,6 +82,16 @@ class GestureTests(unittest.TestCase):
         self.assertIn('/fixtures/gestures.py', args)
         self.assertNotIn('DISPLAY', env)
 
+    def test_environment_tap_stays_below_input_with_the_explanation_visible_at_poster(self):
+        crop = [0, 92, 780, 1550]
+        plan = gestures.timeline('tap-environment', 'start-tab', crop)
+        self.assertIs(plan, gestures.timeline('tap-environment', 'sandbox-working', crop))
+        self.assertEqual([p for p in plan.samples if p], [(100, 1594)] * 3)
+        self.assertIsNone(plan.samples[plan.poster])
+        self.assertAlmostEqual((plan.poster - 15) / gestures.FPS, .75)
+        with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+            gestures.timeline('tap-environment', 'execution-keyboard', crop)
+
     def test_queue_swipe_holds_110_points_left_of_q2_before_lifting(self):
         crop = [0, 1242, 780, 332]
         plan = gestures.timeline('swipe-queued', 'queued-inputs', crop)

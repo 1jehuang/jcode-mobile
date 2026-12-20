@@ -42,6 +42,9 @@ class Timeline:
 OPEN_DRAWER = drag(16, (24, 670), (630, 670)) + rest(15)
 TIMELINES = {
     'observe': Timeline((), rest(72), 36),
+    # Same footer point on both apps, safely below the editor and Send.
+    'tap-environment': Timeline(('start-tab', 'sandbox-working'),
+                                rest(12) + hold(3, 100, 1594) + rest(57), 33),
     'tap-image': Timeline(('image-viewer',), rest(12) + hold(3, 250, 540) + rest(45), 44),
     'inspect-image': Timeline(('image-viewer',), rest(12) + hold(3, 250, 540) + rest(21)
                              + hold(3, 375, 1170) + rest(18) + drag(18, (520, 640), (230, 510))
