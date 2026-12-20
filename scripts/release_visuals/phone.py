@@ -25,7 +25,8 @@ INTERNAL_DEVICES = dict.fromkeys((
     'edits', 'citations', 'footer', 'chat-hold', 'session-map', 'drawer', 'voice', 'refresh-photo',
     'sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search', 'map-hold', 'map-target', 'map-draft',
     'read-reply', 'reply-edge', 'glass-reply', 'start-tab', 'map-typing', 'tab-signals', 'tab-phases', 'tab-focus',
-    'tab-plus', 'tab-plus-map', 'queued-inputs', 'queued-photo', 'doom-menu', 'doom-scroll',
+    'tab-plus', 'tab-plus-map', 'queued-inputs', 'queued-photo',
+    'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone',
 ), (390, 844))
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
@@ -194,8 +195,8 @@ def _inside(action, video=None, *coordinates):
         import gestures
         crop = tuple(map(int, coordinates))
         plan = gestures.timeline(video, action, crop)
-        if action in ('queued-inputs', 'queued-photo'):
-            # Send both fixed drafts before recording just the swipe.
+        if action in ('queued-inputs', 'queued-photo', 'doom-scroll'):
+            # Complete the identical setup on both builds before recording.
             internal['interact'](action, _xdotool)
         gestures.record(plan, crop, app, _xdotool)
         return

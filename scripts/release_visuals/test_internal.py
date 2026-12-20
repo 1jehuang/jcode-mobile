@@ -174,7 +174,7 @@ class InternalTests(unittest.TestCase):
         internal.interact('tab-focus', touch)
         touch.assert_called_once_with('mousemove', 493, 142, 'click', 1)
 
-    def test_doom_scroll_serves_distinct_idle_chats_and_taps_only_row_five(self):
+    def test_doom_scroll_chats_and_matched_return_to_the_original_tab(self):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
         self.enterContext(patch.object(internal.threading, 'Thread'))
@@ -183,13 +183,16 @@ class InternalTests(unittest.TestCase):
         self.assertEqual(sessions, internal.inventory('doom-scroll'))
         self.assertEqual([s['title'] for s in sessions if s['layout']['focused']], ['Trail guide'])
         self.assertEqual(sessions[1]['title'], 'Lake map')
-        for action, reference in [('doom-menu', 'chat-hold'), ('doom-scroll', 'map-hold')]:
+        for action in internal.DOOM:
             with self.subTest(action=action):
+                rows_expected = sessions[:1] if action == 'doom-alone' else sessions
+                self.assertEqual(internal.inventory(action), rows_expected)
+                self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
                 internal.start(action, Mock())
                 address, handler = server.call_args.args
                 self.assertEqual(address, ('127.0.0.1', 0))
                 examples = ('chat-hold', 'prompts', 'md-outline', 'searches')
-                for session, example in zip(sessions, examples, strict=True):
+                for session, example in zip(rows_expected, examples[:len(rows_expected)], strict=True):
                     self.assertTrue(session['live'] and not session.get('busy'))
                     req = Mock(path='/mobile/sessions/' + session['session_id'] + '?limit=100')
                     handler.do_GET(req)
@@ -198,7 +201,11 @@ class InternalTests(unittest.TestCase):
                     req.reply.assert_called_once_with(dict(session=session, messages=rows, more=False))
                 touch, expected = Mock(), Mock()
                 internal.interact(action, touch)
-                internal.interact(reference, expected)
+                internal.interact('chat-hold' if action == 'doom-menu' else 'map-hold', expected)
+                if action != 'doom-menu':
+                    expected('mousemove', 312 if action == 'doom-alone' else 228, 140, 'click', 1, 'sleep', '0.5')
+                if action == 'doom-exit':
+                    internal.interact('chat-hold', expected)
                 self.assertEqual(touch.call_args_list, expected.call_args_list)
 
     def test_tab_plus_and_map_share_the_middle_laptop_tab_and_header_plus(self):
