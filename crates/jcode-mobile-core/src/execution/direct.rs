@@ -411,6 +411,7 @@ impl Link {
                 self.send(ServerFrame::event(event.clone()))?;
             }
             (A::Clear { session_id }, E::Ok) => {
+                self.state(|s| { s.generation += 1; Ok(()) })?;
                 self.send(ServerFrame::event(E::History {
                     session_id: session_id.clone(),
                     messages: vec![],

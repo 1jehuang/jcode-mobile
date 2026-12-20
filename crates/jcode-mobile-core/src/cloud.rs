@@ -184,6 +184,12 @@ pub const CLIENT_NAME: &str = "jcode-android";
 #[cfg(not(target_os = "android"))]
 pub const CLIENT_NAME: &str = "jcode-ios";
 
+/// Only SDK Hello advertises the attachment capability. The SDK can append
+/// its inline HTML token after ours. Older daemons see the usual mobile prefix.
+pub(crate) fn sdk_client_name() -> String {
+    format!("{CLIENT_NAME}/{}/video_attachments_v1", env!("CARGO_PKG_VERSION"))
+}
+
 /// The cloud email and device auth endpoints require this exact protocol
 /// identifier, even for mobile clients. It is not the app's display identity.
 const CLOUD_CLIENT_NAME: &str = "jcode-cli";
@@ -1467,6 +1473,8 @@ mod tests {
 
     #[test]
     fn cloud_client_uses_compatible_protocol_identity() {
+        assert_eq!(sdk_client_name().split('/').collect::<Vec<_>>(),
+                   [CLIENT_NAME, env!("CARGO_PKG_VERSION"), "video_attachments_v1"]);
         assert_eq!(client().client_name, "jcode-cli");
         assert_eq!(client().api_base, DEFAULT_API_BASE);
         let account = Account {

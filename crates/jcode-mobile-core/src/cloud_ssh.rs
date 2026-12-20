@@ -756,7 +756,7 @@ impl CloudSsh {
                     Box::new(transport),
                     ConnectOptions {
                         socket_path: Some(std::path::PathBuf::new()),
-                        client_name: format!("{}/{}", crate::cloud::CLIENT_NAME, env!("CARGO_PKG_VERSION")),
+                        client_name: crate::cloud::sdk_client_name(),
                         ensure_runtime: false,
                         supports_user_response: false,
                         supports_inline_html: crate::inline_html::available(),

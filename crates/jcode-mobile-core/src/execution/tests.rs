@@ -383,6 +383,57 @@ fn direct_loopback_catalog_create_history_model_and_stream_without_sandbox() {
 }
 
 #[test]
+fn direct_loopback_video_receipt_fetches_only_this_turns_clip_without_replacing_chat() {
+    let clip = crate::SessionImage::new("video/mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec());
+    let (mime, data) = clip.wire();
+    let (port, server) = fixture(move |s| {
+        s.login();
+        s.attach(None);
+        let mut post = s.expect("/v1/mobile/turn");
+        post.stream();
+        post.sse(json!({"type":"progress","events":[
+            {"kind":"tool_start","id":"clip","name":"read"},
+            {"kind":"tool_done","id":"clip","output":"Video: demo.mp4 (video/mp4)"},
+            {"kind":"tool_start","id":"failed","name":"read"},
+            {"kind":"tool_done","id":"failed","output":"Video: bad.mp4 (video/mp4)","is_error":true}
+        ]}));
+        post.end("200 OK", json!({"session_id":SID,"response":"Watch this."}).to_string());
+        let peek = s.rpc("peek_session");
+        assert_eq!(peek.body["session_id"], SID);
+        assert_eq!(peek.body["limit"], 100);
+        let image = |id: &str, kind: &str| json!({
+            "media_type":kind, "data":data, "source":{"kind":"tool_result","tool_name":"read"},
+            "anchor":{"kind":"tool_call","id":id}
+        });
+        let mut snapshot = history(SID, "old unrelated text");
+        snapshot["images"] = json!([image("old", &mime), image("clip", &mime),
+                                   image("clip", "image/png"), image("failed", &mime)]);
+        peek.event(snapshot);
+    });
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    client.attach_session(SID).unwrap();
+    client.send_message(SID, "show clip", vec![], None).unwrap();
+    let mut state = crate::SessionState::default();
+    state.session_id = Some(SID.into());
+    loop {
+        let event = next(&events);
+        let ended = matches!(event, E::TurnDone { .. });
+        state.apply(ConnectionOutput::Event(event));
+        if ended { break; }
+    }
+    let event = next(&events);
+    assert!(matches!(&event, E::SidePaneImages { images, .. } if images.len() == 1));
+    let before = state.transcript.clone();
+    state.apply(ConnectionOutput::Event(event));
+    assert_eq!(state.transcript, before);
+    let row = state.transcript.iter().find(|e| e.tool_calls.iter().any(|t| t.id == "clip")).unwrap();
+    assert_eq!(state.images_for(row.id), [clip]);
+    assert_eq!(state.transcript.last().unwrap().text, "Watch this.");
+    server.join().unwrap();
+}
+
+#[test]
 fn direct_loopback_inline_html_from_hello_through_sse_to_chat() {
     let (port, server) = fixture(|s| {
         s.login();

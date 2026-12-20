@@ -2,7 +2,7 @@
 //! to an active session both continue via the same read-only result endpoint.
 use super::*;
 use jcode_sdk::api::TurnStopReason;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const UNCERTAIN: &str = "Cloud turn outcome unknown. Check the transcript before resending.";
 
@@ -85,7 +85,7 @@ enum Finish {
 }
 
 struct Stream<'a> {
-    link: &'a Link,
+    link: &'a Arc<Link>,
     turn: &'a Arc<Turn>,
     display: Display,
 }
@@ -97,6 +97,7 @@ struct Display {
     event_text_len: usize,
     segment: String,
     tools: HashMap<String, String>,
+    video_reads: HashSet<String>,
     latest: String,
 }
 
@@ -301,13 +302,22 @@ impl Stream<'_> {
             Event::ToolExec { id } => {
                 E::ToolExec { session_id, name: d.tools.get(&id).cloned().unwrap_or_default(), call_id: id }
             }
-            Event::ToolDone { id, output, is_error } => E::ToolDone {
-                session_id,
-                name: d.tools.remove(&id).unwrap_or_default(),
-                call_id: id,
-                output: if is_error { String::new() } else { output },
-                error: is_error.then(|| "Cloud tool failed.".into()),
-            },
+            Event::ToolDone { id, output, is_error } => {
+                let name = d.tools.remove(&id).unwrap_or_default();
+                // SSE carries read's receipt, not its attachment. This is a
+                // hint to peek once after persistence, never a path to open.
+                if !is_error && name.eq_ignore_ascii_case("read") && output.starts_with("Video: ")
+                    && [" (video/mp4)", " (video/quicktime)", " (video/webm)"]
+                        .iter().any(|suffix| output.trim_end().ends_with(suffix))
+                {
+                    d.video_reads.insert(id.clone());
+                }
+                E::ToolDone {
+                    session_id, name, call_id: id,
+                    output: if is_error { String::new() } else { output },
+                    error: is_error.then(|| "Cloud tool failed.".into()),
+                }
+            }
             Event::Todos { payload } => {
                 let Ok(state) = serde_json::from_str(&payload) else { return Ok(()) };
                 E::TodoState { session_id, state }
@@ -362,6 +372,7 @@ impl Stream<'_> {
     fn finish(self, result: Result<Finish>) {
         let session_id = self.turn.session.clone();
         let reconnect = matches!(&result, Err(e) if e.kind == ErrorKind::ConnectFailed);
+        let fetch_video = matches!(result, Ok(Finish::Complete)) && !self.display.video_reads.is_empty();
         let sent = self.current(|s| {
             s.active = None;
             let emit = |event| s.frames.send(ServerFrame::event(event)).map_err(|_| disconnected());
@@ -375,11 +386,36 @@ impl Stream<'_> {
                 })?,
                 Err(error) => emit(error_event(error))?,
             }
-            emit(ApiEvent::TurnDone { session_id, pending_soft_interrupts: None })
+            emit(ApiEvent::TurnDone { session_id, pending_soft_interrupts: None })?;
+            Ok(s.generation)
         });
         if reconnect && sent.is_ok() {
             self.link.close();
+        } else if fetch_video && let Ok(generation) = sent {
+            self.deliver_videos(generation);
         }
+    }
+
+    // Already on the detached turn worker. A read-only snapshot failure does
+    // not fail the completed turn. Ordinary history still works on reopen.
+    fn deliver_videos(&self, generation: u64) {
+        use jcode_sdk::api::RenderedImageAnchor;
+        let request = ApiRequest::PeekSession { session_id: self.turn.session.clone(), limit: Some(100) };
+        let Ok(ApiEvent::History { session_id, mut images, .. }) = self.link.metadata(&request) else { return };
+        images.retain(|image| {
+            matches!(image.media_type.as_str(), "video/mp4" | "video/quicktime" | "video/webm")
+                && matches!(&image.anchor, Some(RenderedImageAnchor::ToolCall { id })
+                    if self.display.video_reads.contains(id))
+        });
+        if images.is_empty() { return; }
+        // Do not apply a late snapshot after Clear, reattach or another turn.
+        let _ = self.link.state(|s| {
+            if s.generation == generation && s.attached.as_ref() == Some(&session_id) {
+                s.frames.send(ServerFrame::event(ApiEvent::SidePaneImages { session_id, images }))
+                    .map_err(|_| disconnected())?;
+            }
+            Ok(())
+        });
     }
 }
 

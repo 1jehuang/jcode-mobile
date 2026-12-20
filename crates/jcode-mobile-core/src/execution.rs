@@ -313,7 +313,7 @@ impl Gateway {
             Box::new(transport),
             ConnectOptions {
                 socket_path: Some(std::path::PathBuf::new()),
-                client_name: format!("{CLIENT_NAME}/{}", env!("CARGO_PKG_VERSION")),
+                client_name: crate::cloud::sdk_client_name(),
                 supports_inline_html: crate::inline_html::available(),
                 ensure_runtime: false,
                 ..Default::default()
