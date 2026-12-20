@@ -26,6 +26,7 @@ DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
 CONTROL = '/model auto-account'
+DOCUMENT = {'name': 'routes.csv', 'text': 'trail,km\nPier,2\nRidge,5\n'}
 
 
 def _poster_png(*, banner=False, sheet=False, portrait=False):
@@ -105,6 +106,10 @@ def messages(action):
     if action == 'control-receipt':
         add('user', 'Plan a morning at Pine Point.')
         add('system', 'Account quota exhausted.')
+    elif action == 'chat-file':
+        add('user', 'Which trail is shorter?\n\n[Attached files (JSON)]\n'
+            + json.dumps([DOCUMENT], separators=(',', ':')))
+        add('assistant', 'The Pier trail is shorter at 2 km.')
     elif action == 'chat-video':
         clip = dict(media_type='video/mp4', data=base64.b64encode(_video()).decode('ascii'))
         add('user', 'Can you show the clip again?', images=[clip])
@@ -328,7 +333,11 @@ def start(action, profile):
                      api_key='offline-sample', name='Offline preview'))
         ready.set()
         return ready
-    if action == 'draft-video':
+    if action == 'draft-file':
+        path = Path('/tmp') / DOCUMENT['name']
+        path.write_text(DOCUMENT['text'])
+        os.environ['JCODE_MOBILE_ATTACH'] = str(path)
+    elif action == 'draft-video':
         # The private tmpfs and the whole picker input disappear at exit.
         path = Path('/tmp/sample.mp4')
         path.write_bytes(_video())
@@ -426,6 +435,12 @@ def interact(action, touch):
         if not RECEIPT.wait(timeout=3):
             raise RuntimeError('Preview did not reach the synthetic control receipt')
         touch('mousemove', 500, 800, 'click', 1)
+    elif action == 'attachment-menu':
+        touch('mousemove', 68, 1524, 'click', 1)
+    elif action == 'draft-file':
+        # Rightmost action on both versions: media-only on the previous preview.
+        touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+              'mousemove', 630, 1380, 'click', 1)
     elif action == 'draft-video':
         touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
               'mousemove', 570, 1380, 'click', 1)

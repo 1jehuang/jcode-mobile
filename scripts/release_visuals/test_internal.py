@@ -69,6 +69,21 @@ class InternalTests(unittest.TestCase):
         self.assertEqual(rows, internal.messages('reply-image'))
         internal.interact('image-label', self.fail)
 
+    def test_attachment_menu_and_file_scenes_have_only_offline_input(self):
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.start('draft-file', self.fail)
+        self.assertEqual(internal.messages('draft-file'), internal.messages('attachment-menu'))
+        prompt = internal.messages('chat-file')[0]
+        self.assertEqual(json.loads(prompt['text'].split('\n\n[Attached files (JSON)]\n')[1]), [internal.DOCUMENT])
+        touch = Mock()
+        internal.interact('attachment-menu', touch)
+        touch.assert_called_once_with('mousemove', 68, 1524, 'click', 1)
+        touch.reset_mock()
+        internal.interact('draft-file', touch)
+        touch.assert_called_once_with('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+                                      'mousemove', 630, 1380, 'click', 1)
+        internal.interact('chat-file', self.fail)
+
     @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg required')
     def test_video_tiles_use_the_same_private_clip_on_both_builds(self):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
