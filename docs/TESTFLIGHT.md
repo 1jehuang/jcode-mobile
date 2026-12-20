@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797775002, earlier speech previews, December 20, 2026 (UTC)
+
+- **Internal only.** At 14:05:50 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `34d1ca03-4b13-49aa-b711-3d82c95e60c2`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. No public submission. The signed ordinal was `90` and the next advanced to `91`.
+- The managed watcher's single Discord message `1584210057460187280` at 14:05:10 UTC matched the staged notes and internal-only label. No join link or attachments. Zero comparisons: first-word, correction and microphone stop timing cannot be demonstrated by stills of the unchanged controls.
+- iOS streams samples from the microphone instead of waiting on file writes when direct input is supported. On iOS 26 or later an installed English dictation model can preview words while the cloud connects. Updates wake the editor directly. Release requests stop immediately. Only the final cloud result can auto-send.
+- Signed Mobile `c84ad12ac05bf73d148a4bcf7d22a199772d383e` on `af3a5e8`, main `fbc8873`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. Managed build `20261220-135852565-15`, stamp `20261220-1354+c84ad12a`. IPA SHA-256 `adef0bf318a54b90369f63ae30898aff0088b79a955460a9de801c6e61c4326f`. Verified both archives, four signatures, 36 resource seals, three profiles, matching arm64 symbols, native queue imports, three preview exports and 39 weak Speech imports.
+- Locked workspace: 1,148 tests passed on signed source, 1,174 on clean main and 1,177 with the working overlay, 21 ignored each. The old editor failed the no-timer-tick test. The new editor passed it, along with callback, cancellation, stop-tail and final-only delivery checks. Swift host tests used synthetic inputs.
+- Two real relay probes used the same 3.87-second generated sentence. First words took 1.96 s with the shared transport and 1.98 s via the revised Linux mobile capture path. The latter matched all five target words and took 167 ms from stop to final. These are not iPhone timings or a cloud speedup. The device preview is designed to avoid waiting for that first cloud response. No physical iPhone test.
+
 ## Build 1797773706, session bars, lighter overlays and plain elapsed time, December 20, 2026 (UTC)
 
 - **Internal only.** At 13:49:35 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `23f0f8a6-babd-49d1-a0f3-dbfe23f45689`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group, no external groups. External status `READY_FOR_BETA_SUBMISSION`. No public submission.
