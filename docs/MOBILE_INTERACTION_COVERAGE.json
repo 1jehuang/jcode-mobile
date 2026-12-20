@@ -2479,6 +2479,22 @@
           ]
         },
         {
+          "kind": "hit_tested",
+          "note": "GPUI touch input on the rendered composer dismisses the mic on a quick return, including a return only reported on lift. A fresh swipe can start and a normal quick lift still requests a send. No microphone or service is opened.",
+          "tests": [
+            "src/app/voice_motion_tests.rs::voice_native_quick_return_dismisses_before_lift_and_next_pan_can_record"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "A quick reversal during startup or active capture clears the reveal, preserves earlier sends and restores only the owned preview. Native recording is simulated.",
+          "tests": [
+            "src/app/voice_controls_tests.rs::quick_voice_reversal_discards_startup_and_recording_even_on_lift",
+            "src/app/voice_controls_tests.rs::quick_voice_reversal_keeps_a_previously_finished_message",
+            "src/app/voice_live_tests.rs::discarded_voice_pull_invalidates_startup_and_restores_only_owned_preview"
+          ]
+        },
+        {
           "kind": "gap",
           "note": "Physical iOS keyboard, safe-area changes and touch/momentum combinations during a held or released microphone reveal require device validation.",
           "tests": []
