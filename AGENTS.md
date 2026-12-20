@@ -10,14 +10,18 @@ without waiting to be asked:
 3. Write short, public-safe notes about **user-visible changes only**. For
    **every** item that can be shown, [review and bundle a comparison](docs/RELEASE_VISUALS.md#internal-testflight-announcements)
    against the prior signed build. Include each distinct state, not just one
-   hero screenshot. Give any text-only item a specific reason. Upload the exact
+   hero screenshot. For performance changes, measure both versions under
+   matched conditions and [add a performance graphic](docs/RELEASE_VISUALS.md#performance)
+   even if the UI looks identical. Let the recipe generate the multiple and
+   **Performance** section. If there is no comparable evidence, give a specific
+   `text_only` reason and do not estimate a speedup. Upload the exact
    IPA you just built (App Store Connect key under `~/.appstoreconnect`):
 
    ```sh
    python3 scripts/asc_upload.py target/ios/JcodeMobile.ipa --discord-visuals-file /path/to/reviewed.json
    ```
 
-   Use `--discord-notes-file /path/to/notes.txt` for a wholly nonvisual update
+   Use `--discord-notes-file /path/to/notes.txt` for a text-only update
    or when review must finish later. In the latter case finish the comparisons
    and use `--prepare-visuals` for that same build and wording. Honor an explicit
    opt-out with `--no-discord` **instead of** either flag. A plain upload still
@@ -37,7 +41,8 @@ For each visible UI change in an externally available Public Beta, follow
 [the visual review guide](docs/RELEASE_VISUALS.md). Compare the frozen public
 sources with the same synthetic inputs, review the real Linux GPUI phone
 previews, then check `python3 scripts/testflight_release.py --visuals BUILD`.
-Do not label these as device screenshots. Keep nonvisual changes text-only.
+Do not label these as device screenshots. For public performance comparisons
+use fresh measurements of both public versions. Keep other nonvisual changes text-only.
 Visual tooling and recipes are not iOS app edits. Never sign, upload, announce
 or distribute a build just to update the gallery. Never put internal-only
 captures or their source pins on the public website.

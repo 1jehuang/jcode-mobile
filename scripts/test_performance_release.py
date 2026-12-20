@@ -58,6 +58,7 @@ class MetricTests(unittest.TestCase):
             draft = json.loads((previews.ROOT / 'docs/examples/performance' / f'{name}.json').read_bytes())
             spec.validate_metric(draft['title'], draft['performance'])
             self.assertIn(result, spec.summary(draft))
+            self.assertIn(spec.summary(draft), (previews.ROOT / 'docs/RELEASE_VISUALS.md').read_text())
             for internal in (True, False):
                 with self.assertRaises(ValueError):
                     spec.validate(draft if internal else draft | PUBLIC, 'perf-time', internal=internal)
@@ -114,6 +115,33 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('**Performance**\n- Time to start typing: 120 ms → 30 ms (4× faster)', self.stdout.getvalue())
         self.assertEqual({p.name for p in (self.capture / 'build-2/perf-time').iterdir()}, {'comparison.json', 'chart.png'})
 
+    def test_ambiguous_values_and_too_many_charts_fail_before_rendering(self):
+        self.path.write_text(json.dumps(SCENE).replace('"before": 120', '"before": 1000, "before": 120'))
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            visuals.plan('build-2', self.pins)
+        slugs = ['perf-time'] + [f'perf-t{i}' for i in range(10)]
+        for slug in slugs:
+            self.path.with_name(slug + '.json').write_text(json.dumps(SCENE))
+        self.plan.write_text(json.dumps([dict(text=PUBLIC['entry'], scenes=slugs)]))
+        with self.assertRaisesRegex(ValueError, 'slot'):
+            visuals.plan('build-2', self.pins)
+
+    def test_chart_and_app_stills_share_the_budget_in_announcement_order(self):
+        chart = art.render(self.path, SCENE, self.pins, self.capture)
+        ui = chart.with_name('sidebar')
+        ui.mkdir()
+        (ui / 'comparison.json').write_text(json.dumps(dict(before='build-1', after='build-2')))
+        with patch.object(visuals, '_compositor') as compositor:
+            compositor.return_value.cards.return_value = [({'slug': 'sidebar'}, b'app')]
+            cards = visuals.compose(self.root, [chart, ui], self.pins)
+            self.assertEqual([meta['slug'] for meta, _ in cards], ['perf-time', 'sidebar'])
+            self.assertEqual(cards[0][1], (chart / 'chart.png').read_bytes())
+            args, kwargs = compositor.return_value.cards.call_args
+            self.assertEqual(args, ([ui],))
+            self.assertEqual(kwargs['limit'], 9)
+            with self.assertRaisesRegex(ValueError, 'slot'):
+                visuals.compose(self.root, [chart] * 10 + [ui], self.pins)
+
     def test_reviewed_chart_only_with_shared_bullet_and_no_website(self):
         self.plan.write_text(json.dumps([dict(text=t, scenes=['perf-time']) for t in ('Open a project.', 'Start typing sooner.')]))
         review, output = self.root / 'review', self.root / 'bundle.json'
@@ -152,6 +180,11 @@ class ReleaseTests(unittest.TestCase):
         cards = visuals.compose(self.root, folders, self.pins)
         self.assertEqual([m['slug'] for m, _ in cards], ['perf-time', 'perf-rate'])
         self.assertEqual(discord_media.check_mp4(cards[1][1]), (*spec.SIZE, spec.FRAMES))
+        info = json.loads((folders[1] / 'comparison.json').read_bytes())['video']
+        frames = video._decode(folders[1] / video.MOVIE, info)
+        self.assertNotEqual(frames[0].tobytes(), frames[6].tobytes())
+        with Image.open(folders[1] / 'chart.png') as poster:
+            self.assertLess(video._error(video._sample(poster), frames[-1]), 4)
         self.assertIn('Throughput: 120 ops/s → 30 ops/s', cards[1][0]['description'])
         review = self.root / 'review'
         visuals.package('build-2', '2'*64, notes, cards, review, None)

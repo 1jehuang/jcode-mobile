@@ -1,12 +1,13 @@
 # Mobile release visuals
 
-Use a **Linux GPUI phone preview** for every demonstrable change in Mobile
-release notes. These are real frames of the shared Rust app, not iPhone screenshots,
+Use [measured graphics](#performance) for performance changes and a **Linux
+GPUI phone preview** for visible UI changes in Mobile release notes.
+Phone previews are real frames of the shared Rust app, not iPhone screenshots,
 Apple Simulator evidence or a test of a physical gesture. Preserve that provenance
 in `comparison.json`, not a repeated caption on the pictures or video. Public
 comparisons are a **post-release editorial step**, independent of
-[distribution and announcements](RELEASE_NOTES.md). It requires no Apple or
-Discord access and cannot upload or announce anything.
+[distribution and announcements](RELEASE_NOTES.md). The tools need no Apple
+or Discord access and cannot upload or announce anything.
 
 ## Internal TestFlight announcements
 
@@ -25,17 +26,18 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    Confirm its actual status separately after upload. Never infer eligibility
    from an upload, local pin or a previous build's receipt.
 2. Write `changelog/discord-visuals/build-<number>.json` as an ordered list of
-   notes. The `text` fields **are** the Discord summary. For an existing post
+   notes. The `text` fields supply the change list. For an existing post
    keep its exact words. Assign every demonstrable change one or more scenes.
    Include all distinct states (for example zoom, pan and fit). A scene shared
    across items appears once. Use [a video](#gesture-and-animation-recipes) when the
-   transition matters. Reserve `text_only` for things neither a matched still nor
-   a recording can establish. For example:
+   transition matters. Use `perf-` scenes for measured changes even if the
+   frames look identical. Reserve `text_only` for changes that cannot be
+   demonstrated or measured reliably. For example:
 
    ```json
    [
      {"text": "Tap an image to zoom in place.", "scenes": ["tap-to-zoom"]},
-     {"text": "Earlier microphone capture.", "text_only": "The first retained audio sample is not visible in the waveform."}
+     {"text": "Earlier microphone capture.", "text_only": "The waveform cannot show the first retained sample and we have no matched audio timings."}
    ]
    ```
 
@@ -44,7 +46,7 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    `--discord-notes-file` with the same words. Do not create a placeholder
    picture. Keep internal plans and source pins out of public exports.
 
-3. For each scene use `changelog/discord-visuals/build-<number>/<slug>.json`
+3. For each **UI** scene use `changelog/discord-visuals/build-<number>/<slug>.json`
    with a named internal fixture, empty draft, matched crop, caption and both
    alt texts. Omit `published_at`. `internal.py` supplies synthetic inputs,
    never UI pixels. For the photo-refresh fixture the disposable simulator
@@ -73,8 +75,8 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
 
 5. Check every source pair and every PNG at native size, watch every MP4, and
    check `notes.txt`, `embeds.json` and (for video) `videos.json`. The trusted website
-   checkout provides the still compositor and fonts. Each video gets one native
-   attachment. Group stills into the remaining slots, up to ten attachments in
+   checkout provides the UI still compositor and fonts. Each video or chart
+   gets one attachment. Group UI stills into the remaining slots, up to ten in
    total, 10 MiB per file and 20 MiB combined. Reject clipped or private content.
    Then create a bundle. This rechecks all reviewed bytes and refuses edits:
 
@@ -87,6 +89,97 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    A preview is not an upload. Confirm delivery using the existing Discord ID,
    unchanged copy and actual PNG and MP4 counts. Do not commit the bundle,
    binaries, setup output or internal captures. This tooling is not a reason to ship an IPA.
+
+## Performance
+
+Measure one user-visible operation at a time. Compare the **same** input,
+device or harness, cache state, statistic and number of runs on both pinned
+versions. Name the endpoint in the title and the conditions in `method`.
+Keep the measurements and reproduction instructions for review. A local replay
+isn't a device result. A single post-change observation, two different workloads
+or a shortened video cannot establish a speedup. If evidence is missing, use a
+specific `text_only` reason rather than estimating a multiple.
+
+For example, the [Common repos measurements](MOBILE_LATENCY_REPORT.md#paced-gpui-replay-not-iphone-timings)
+give **two** results, not an 8× improvement to the whole connection:
+
+**Performance**
+
+- Time to start typing: 97.02 ms → 12.05 ms (8.05× faster). Cold Common repos tap, paced GPUI replay · median of 3 runs per side.
+- Time until history is ready: 1837 ms → 1443 ms (1.27× faster). Cold Common repos tap, paced GPUI replay · median of 3 runs per side.
+
+Render the [editor race](examples/performance/editor.json) and
+[history chart](examples/performance/history.json) locally. These **development**
+comparisons use `b2bbcd6` and `4b16ef1`, not signed builds, and cannot be
+packaged or imported. Charts need Pillow and the bundled fonts. Races also
+need FFmpeg with libx264 and ffprobe.
+
+```sh
+work=$(mktemp -d)
+for metric in editor history; do
+  python3 scripts/release_visuals/performance.py "docs/examples/performance/$metric.json" --output "$work/$metric"
+done
+```
+
+### Add to a release
+
+Use the same audience-specific source pins as UI changes. Add one
+`build-<after>/perf-<slug>.json` per measurement. This is a **synthetic**
+internal example, not a claim about a shipped release:
+
+```json
+{
+  "before": "build-1", "after": "build-2",
+  "title": "Time to open a session",
+  "performance": {
+    "before": 120, "after": 30, "unit": "ms",
+    "method": "Cold cache, local replay", "statistic": "median", "runs": 5,
+    "graphic": "race"
+  }
+}
+```
+
+- Use `bars` for raw values on a common zero-based axis. The better value
+  gets a darker cross-hatch. Use `race` for time or throughput only. This is
+  a scaled illustration, not screen footage: balls move at proportional rates
+  for four seconds, followed by the bar chart for one second.
+- Supply positive numbers in one unit, **never a handwritten multiplier**.
+  Durations (`ns`, `µs`, `ms`, `s`) use before / after for speedups and
+  explicitly label slowdowns. Rates (`fps`, `ops/s`, `requests/s`, `tokens/s`,
+  `MB/s`, `MiB/s`) use after / before. Memory, sizes and counts (`B`, `KB`,
+  `KiB`, `MB`, `MiB`, `GB`, `GiB`, `requests`, `allocations`) show consumption
+  relative to baseline: 100 → 25 MiB is **0.25× baseline**, not “4× faster”.
+- Use `single` for one run per side, otherwise `median`, `mean`, `p95`, `p99`
+  or `peak`. Keep labels short and public-safe. Never include logs or paths.
+  [The shared contract](../scripts/release_visuals/performance_spec.py) checks
+  the inputs and computes the caption. Reviewers verify the experiment itself.
+
+**Internal:** put `perf-open.json` in `changelog/discord-visuals/build-<after>/`
+and reference `"scenes": ["perf-open"]` alongside the normal `text` in the plan.
+UI and performance scenes can share a bullet. The summary adds **Performance**
+once, in first-reference order. With only charts, skip app builds and captures:
+
+```sh
+n=${BUILD:?Set BUILD to the exact signed build number}
+work=$(mktemp -d)
+python3 -S scripts/discord_visuals.py --validate --build "$n"
+python3 scripts/discord_visuals.py --build "$n" --review "$work/cards"
+# Inspect every value, both version labels, method, media and copy first.
+python3 scripts/discord_visuals.py --build "$n" --review "$work/cards" --reviewed --output "$work/reviewed.json"
+```
+
+For mixed releases use the [normal commands](#internal-testflight-announcements).
+Review and package with the same fonts and encoder. A changed chart or clip
+requires a fresh review. Existing announcement copy cannot be changed by a
+visuals-only refresh.
+
+**Public:** measure the verified public pair separately. Use `changelog/visuals/`
+and add the exact public bullet as `entry` and verified UTC `published_at` to
+the recipe. Use the normal `--visuals`, `render.py`, `--check` and website
+import steps. For charts alone omit `--prepare` and `--artifacts`. Each folder
+contains `comparison.json` and `chart.png`, plus `comparison.mp4` for a race.
+The website groups measured bullets under **Performance** and links the same
+PNG from Discord to the figure. Never relabel a development or internal result.
 
 ## Choose a comparison
 
@@ -109,7 +202,9 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
 3. Copy a recipe under `changelog/visuals/build-<after>/<kebab-slug>.json`.
    Use the exact public note for `entry` and its verified publication time for
    `published_at` (`YYYY-MM-DDTHH:MM:SSZ`). Use `build-<digits>` for both IDs.
-   Give the pair a short title and a caption explaining what to look for.
+   For a [performance graphic](#performance), use the measured fields above
+   instead of a UI fixture. For a UI pair, give it a short title and a caption
+   explaining what to look for.
    Describe each actual frame independently in `alt_before` and `alt_after`.
    Use one synthetic `draft`, one `appearance` (`dark` or `light`) and the same
    fixture on both sides. Never put user data into a draft or the public text.
@@ -121,9 +216,10 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
 python3 scripts/testflight_release.py --visuals 1796452647
 python3 -S scripts/release_visuals/render.py --validate
 python3 -m unittest discover -s scripts/release_visuals -p 'test_*.py'
+python3 -m unittest discover -s scripts -p 'test_performance_release.py'
 ```
 
-The last command needs Pillow and uses FFmpeg for the codec tests. Release-tooling CI runs these
+The tests need Pillow and use FFmpeg for the codec checks. Release-tooling CI runs these
 checks offline without running the app, a hosted build or a publication job.
 
 ## Capture and check

@@ -23,6 +23,21 @@ INK, MUTED = '#111', '#555'
 POSTER = 'chart.png'
 
 
+def load(path):
+    # Reject ambiguous measurements rather than silently taking the last
+    # before/after value. The public importer applies the same rule.
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('Duplicate performance recipe field')
+        return obj
+
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        raise ValueError('Expected a regular performance recipe')
+    raw = path.read_bytes()
+    return json.loads(raw, object_pairs_hook=unique), hashlib.sha256(raw).hexdigest()
+
+
 @lru_cache(maxsize=48)
 def _font(size, bold):
     from PIL import ImageFont
@@ -38,6 +53,7 @@ def _text(pen, x, y, text, size, width, *, bold=False, color=INK, right=False):
             raise ValueError('Shorten the performance title, method or labels to keep the chart legible')
         font = _font(size, bold)
     pen.text((x, y), text, fill=color, font=font, anchor='rm' if right else 'lm')
+    return font.getlength(text)
 
 
 def _hatch(w, h, winner):
@@ -62,16 +78,22 @@ def _layout(title, m, labels):
     image = Image.new('RGB', spec.SIZE, 'white')
     pen = ImageDraw.Draw(image)
     width = RIGHT - LEFT
-    _text(pen, LEFT, 79, title, 58, width, bold=True)
-    _text(pen, LEFT, 152, spec.method(m), 36, width, color=MUTED)
+    # Native controls can hide the bottom of a paused clip. Keep the main
+    # result beside the title on every frame, like the website's RAM charts.
+    ratio = _text(pen, RIGHT, 79, spec.multiple(m), 48, 472, bold=True, right=True)
+    _text(pen, LEFT, 79, title, 54, width-ratio-44, bold=True)
+    # Spell out runs per side in the accompanying notes. Keep the small
+    # artwork legible instead of squeezing an entire sentence on one line.
+    sample = '1 run' if m['runs'] == 1 else f"{m['statistic']}, n={m['runs']}"
+    _text(pen, LEFT, 152, f"{m['method']} · {sample}", 38, width, color=MUTED)
     for side, y in zip(spec.SIDES, LANES):
         best = side == winner(m)
         color = INK if best else MUTED
         _text(pen, LEFT, y-79, side.title(), 46, 175, bold=best, color=color)
-        _text(pen, LEFT+205, y-79, labels[side], 34, 530, color=MUTED)
-        _text(pen, RIGHT, y-79, spec.value(m, side), 48, 400, bold=best, color=color, right=True)
+        value = _text(pen, RIGHT, y-79, spec.value(m, side), 48, 460, bold=best, color=color, right=True)
+        _text(pen, LEFT+205, y-79, labels[side], 34, width-value-225, color=MUTED)
     pen.line((LEFT, 592, RIGHT, 592), '#ccc', 2)
-    _text(pen, RIGHT, 649, spec.multiple(m), 46, 540, bold=True, right=True)
+    _text(pen, LEFT, 649, 'jcode Mobile', 35, 500, color=MUTED)
     return image
 
 
@@ -80,7 +102,7 @@ def bars(base, m):
     chart = base.copy()
     pen = ImageDraw.Draw(chart)
     direction = 'Higher' if m['unit'] in spec.RATES else 'Lower'
-    _text(pen, LEFT, 649, f'jcode Mobile · {direction} is better', 34, 600, color=MUTED)
+    _text(pen, RIGHT, 649, f'{direction} is better', 35, 600, color=MUTED, right=True)
     # Both tracks start at zero. Never stretch a small value to a minimum
     # percentage or chart reciprocal speed in place of the measured quantity.
     maximum = max(m[s] for s in spec.SIDES)
@@ -105,7 +127,7 @@ def race(base, m, poster):
     from PIL import Image, ImageDraw
     lanes = base.copy()
     pen = ImageDraw.Draw(lanes)
-    _text(pen, LEFT, 649, 'jcode Mobile · Scaled race', 34, 600, color=MUTED)
+    _text(pen, RIGHT, 649, 'Relative speed · scaled', 35, 600, color=MUTED, right=True)
     dots = {}
     mask = Image.new('L', (64, 64))
     ImageDraw.Draw(mask).ellipse((0, 0, 63, 63), fill=255)
@@ -148,12 +170,12 @@ def draw(scene, labels, folder):
 
 
 def render(path, scene, pins, output, *, check=False):
-    raw = path.read_bytes()
-    if json.loads(raw) != scene:
+    current, digest = load(path)
+    if current != scene:
         raise ValueError('Performance recipe changed during review')
     labels = {s: video._label(scene[s], pins[scene[s]]) for s in spec.SIDES}
     source = {s: {'revision': pins[scene[s]]['revision']} for s in spec.SIDES}
-    source.update(renderer='mobile-performance-v1', scene_sha256=hashlib.sha256(raw).hexdigest())
+    source.update(renderer='mobile-performance-v1', scene_sha256=digest)
     dest = output / scene['after'] / path.stem
     if dest.is_symlink() or dest.parent.is_symlink() or (dest.exists() and not check):
         raise ValueError('Use a fresh performance comparison directory')
@@ -187,7 +209,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
-        scene = json.loads(args.recipe.read_bytes())
+        scene, _ = load(args.recipe)
         if (not isinstance(scene, dict) or set(scene) != {*spec.SIDES, 'title', 'performance'}
                 or any(not isinstance(scene[s], str) or not re.fullmatch('[a-f0-9]{7,12}', scene[s]) for s in spec.SIDES)
                 or scene['before'] == scene['after']):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 import re
 import subprocess
@@ -75,7 +74,7 @@ def recipes(paths, pins, *, internal=False):
     result = []
     for path in paths:
         if path.stem.startswith('perf-'):
-            scene = json.loads(path.read_bytes())
+            scene, _ = performance.load(path)
             performance_spec.validate(scene, path.stem, internal=internal)
             if path.parent.name != scene['after']:
                 raise ValueError('The performance directory must match the after build')

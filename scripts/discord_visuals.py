@@ -58,6 +58,9 @@ def plan(build, pins):
     selected = [by_slug[slug] for slug in order]
     metrics = [performance_spec.summary(s) for _, s in selected if 'performance' in s]
     if metrics:
+        singles = len(metrics) + sum('video' in s for _, s in selected)
+        if singles + (len(selected) > singles) > 10:
+            raise ValueError('Reserve one Discord slot per chart or clip and one for any app stills')
         # Keep the human changes in order. Each shared benchmark appears once,
         # in first-reference order, even if the image or clip is unavailable.
         changes = [re.sub(r'^[-*+•]\s+', '', line) for line in notes.splitlines()]
@@ -65,7 +68,7 @@ def plan(build, pins):
         notes = '**What changed**\n- ' + '\n- '.join(changes) + '\n\n' + section
         if len(notes.encode('utf-16-le')) > 2 * 1900:
             raise ValueError('Shorten the announcement so Discord will not truncate the measurements')
-        print(section)
+        print(notes)
     return notes, selected
 
 

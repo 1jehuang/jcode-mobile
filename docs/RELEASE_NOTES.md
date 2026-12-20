@@ -9,6 +9,13 @@ sender uploads MP4s as native Discord attachments and verifies their filenames
 and descriptions on readback. A video-only notice has no image embeds. Before
 staging mixed bundles, update both installed release-tool snapshots together.
 
+Use [performance recipes](RELEASE_VISUALS.md#performance) for measured changes,
+including those with no UI difference. They generate the **Performance** section
+and a chart or race from the same values. Keep the method, sample count and raw
+values in the copy, not just a multiple. If sending notes before review, use the
+exact summary printed by `discord_visuals.py --validate --build NUMBER`. Never
+add a new section via a visuals-only edit to an existing announcement.
+
 For visible UI changes in a confirmed public build, also follow the
 [changelog visual review](RELEASE_VISUALS.md). In the source checkout,
 `python3 scripts/testflight_release.py --visuals BUILD_NUMBER` checks that
@@ -78,6 +85,13 @@ Only for an approved, tested and processed candidate, attach the public
 ```sh
 python3 scripts/asc_public_beta.py BUILD --notes-file release-notes.md
 ```
+
+Only include performance numbers approved for that public release in Apple's
+notes. The public sender reads Apple's wording, not the internal summary.
+Once both builds are externally available, the independent public
+`testflight_release.py --visuals BUILD` preflight prints the comparison copy
+for review. Public charts link to the measured website section. Never reuse
+the internal performance bundle.
 
 The installed equivalent is `jcode-mobile-public-beta`. Unlike the watcher,
 this **writes to Apple**: it sets en-US notes, adds the build to Public Beta
