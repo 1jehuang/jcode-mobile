@@ -3982,10 +3982,10 @@
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/app.rs::mobile_version_fits_one_line_with_the_complete_build_number",
+            "src/app.rs::mobile_version_fits_one_line_with_the_testflight_ordinal",
             "src/app.rs::monkey_tests::primary_touch_targets_fit_small_phones_and_offline_send_preserves_draft"
           ],
-          "note": "The single-line version and installed build number fit across text scales. Rendered bounds stay within the empty phone panel at three widths."
+          "note": "The single-line version and TestFlight ordinal fit across text scales. Rendered bounds stay within the empty phone panel at three widths."
         }
       ]
     },
