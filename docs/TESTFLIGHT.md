@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797799506, reply to one photo, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `c01610a84ef2aab476271d512612ea4263827f73` on `0472e9e`, development `7a2ffa8`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `105`. Managed build `20261220-204614035-15`, stamp `20261220-2044+c01610a8`. IPA SHA-256 `1008dd34c2303e62f03fe2c287b0f54599f5db1a17ab230b3ab449c1773292ac`.
+- Swipe right on a fitted photo in a prompt or reply. The draft shows that exact image. Another swipe replaces the reply and × cancels it. The original photo goes with the message only when sent.
+- Hosted locked workspace: 1,249 passed on the signed revision and 1,277 on development, 22 ignored on each. Real GPUI contacts cover selection, a reversed drag, cancellation and tabs. Loopback SDK queue recall and synced HTTP verify original media with no reply-specific wire format.
+
 ## Build 1797798602, inline camera in the attachment picker, December 20, 2026 (UTC)
 
 - **Internal only.** At 20:43:00 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `06f95756-750e-4f7d-be45-83d251755be0`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `105`. No public submission.

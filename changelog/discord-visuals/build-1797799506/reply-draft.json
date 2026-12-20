@@ -1,0 +1,13 @@
+{
+  "before": "build-1797798602",
+  "after": "build-1797799506",
+  "title": "Keep your draft",
+  "caption": "Swiping a photo you sent adds its thumbnail above the words you already typed.",
+  "alt_before": "Crop this for a postcard stays in the composer without a photo.",
+  "alt_after": "The lake thumbnail, Replying to image and a cancel button appear above the same unsent text.",
+  "fixture": "reply-prompt",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1296, 780, 280],
+  "focus": [12, 16, 510, 110]
+}
