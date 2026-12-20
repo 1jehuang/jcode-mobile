@@ -178,7 +178,7 @@ def main(argv=None):
     action.add_argument('--enable', action='store_true', help='Start watching future uploads on this host')
     action.add_argument('--poll', action='store_true', help='Drain the public queue and check for new builds')
     action.add_argument('--prepare', metavar='BUILD', help='Stage public-safe internal summary from stdin')
-    action.add_argument('--prepare-visuals', metavar='BUILD', help='Stage reviewed notes and PNG cards from stdin')
+    action.add_argument('--prepare-visuals', metavar='BUILD', help='Stage reviewed notes, PNGs and MP4 clips from stdin')
     action.add_argument('--skip', metavar='BUILD', help='Suppress this build before upload')
     parser.add_argument('--include-current', metavar='BUILD', help='Also include this exact latest build at setup')
     parser.add_argument('--state-dir')

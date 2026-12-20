@@ -222,8 +222,9 @@ def parse_request(request):
     params = json.loads(parts[0].get_payload(decode=True))
     files = []
     for i, part in enumerate(parts[1:]):
+        mime = 'video/mp4' if part.get_filename().endswith('.mp4') else 'image/png'
         if (part.get_param('name', header='content-disposition') != f'files[{i}]'
-                or part.get_content_type() != 'image/png'):
+                or part.get_content_type() != mime):
             raise ValueError('Incorrect Discord file part')
         files.append((part.get_filename(), part.get_payload(decode=True)))
     return params, files
@@ -289,7 +290,113 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(data, base64.b64decode(staged['cards'][i]['png']))
         self.assertNotIn('png', self.receipt.read_text())
         self.assertEqual(json.loads(self.receipt.read_text())['visual_count'], 2)
+        legacy = hashlib.sha256(json.dumps(payload['embeds'], sort_keys=True).encode()).hexdigest()
+        self.assertEqual(json.loads(self.receipt.read_text())['visuals_sha256'], legacy)
         self.catalog.assert_not_called()
+
+    def test_reviewed_mixed_post_uses_native_video_then_clears_it_on_promotion(self):
+        staged = dict(bundle(), schema=2, cards=[card(), clip(), card('menu', 'blue')])
+        expected = media.unpack(staged, BUILD)
+        with contextlib.redirect_stdout(io.StringIO()) as preview:
+            watch.prepare(self.root, BUILD, bundle=staged)
+        self.assertIn(expected['videos'][0]['filename'], preview.getvalue())
+        self.assertIn(clip()['description'], preview.getvalue())
+        self.transport.assert_not_called()
+        with patch('sys.stdin', io.StringIO(json.dumps(staged))):
+            self.assertEqual(watch.main(['--prepare-visuals', BUILD, '--state-dir', str(self.root), '--execute']), 0)
+        self.poll()
+        self.poll()
+        method, payload, files = self.calls[0]
+        self.assertEqual(method, 'POST')
+        self.assertEqual(files, expected['files'])
+        self.assertEqual(files[1][1], mp4())
+        self.assertEqual(payload['embeds'], expected['embeds'])
+        self.assertNotIn('.mp4', json.dumps(payload['embeds']))
+        self.assertEqual(payload['attachments'], [
+            {'id': i, 'filename': name, 'description': staged['cards'][i]['description']}
+            for i, (name, _) in enumerate(files)])
+        self.assertEqual(json.loads(self.receipt.read_text())['visual_count'], 3)
+        self.assertNotIn('mp4', self.receipt.read_text())
+        self.public()
+        self.publish_cards()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(self.message['attachments'], [])
+        self.assertEqual(self.calls[-1][2], [])
+        self.assertNotIn('.mp4', json.dumps(self.message))
+        self.assertIn(PUBLIC_LINK, self.message['content'])
+        self.assertEqual(json.loads(self.receipt.read_text())['visual_count'], 2)
+
+    def test_video_only_must_be_acknowledged_and_ambiguous_post_is_not_retried(self):
+        staged = dict(bundle(), schema=2, cards=[clip()])
+        videos = media.unpack(staged, BUILD)['videos']
+        for attachments in ([], videos * 2, [dict(videos[0], filename='other.mp4')],
+                            [dict(videos[0], description='Wrong')], [dict(videos[0], content_type='audio/mpeg')]):
+            self.assertFalse(media.matches({'embeds': [], 'attachments': attachments}, [], videos))
+        watch.prepare(self.root, BUILD, bundle=staged, execute=True)
+        self.transport.return_value = io.BytesIO(b'{"id":"1234", "embeds":[], "attachments":[]}')
+        self.transport.side_effect = None
+        self.poll(1)
+        self.poll(1)
+        self.transport.assert_called_once()
+        self.assertEqual(json.loads(self.receipt.read_text())['state'], 'posting_uncertain')
+
+    def test_public_promotion_must_confirm_clip_removal_before_saving_receipt(self):
+        watch.prepare(self.root, BUILD, bundle=dict(bundle(), schema=2, cards=[clip()]), execute=True)
+        self.poll()
+        original = self.receipt.read_bytes()
+        self.public()
+        for extra in ({}, {'attachments': self.message['attachments']}):
+            response = json.dumps({'id': '1234', 'embeds': [], **extra}).encode()
+            with patch.object(discord.urllib.request, 'urlopen', return_value=io.BytesIO(response)) as edit:
+                self.poll(1)
+                self.assertEqual(edit.call_args.args[0].get_method(), 'PATCH')
+                self.assertEqual(self.receipt.read_bytes(), original)
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(self.message['attachments'], [])
+        self.assertNotIn('visual_count', json.loads(self.receipt.read_text()))
+
+    def test_staged_clip_is_rechecked_even_with_updated_hash(self):
+        staged = dict(bundle(), schema=2, cards=[clip()])
+        watch.prepare(self.root, BUILD, bundle=staged, execute=True)
+        staged['cards'] = [clip(mp4() + b'extra')]
+        (self.root / f'{BUILD_ID}.notes').write_text(json.dumps(staged))
+        self.poll(1)
+        self.transport.assert_not_called()
+        self.assertFalse(self.receipt.exists())
+
+    def test_late_clip_reconciles_lost_receipt_and_replaces_changed_file_or_description(self):
+        watch.prepare(self.root, BUILD, bundle()['notes'], execute=True)
+        self.poll()
+        self.message['embeds'] = []  # A text-only message also has zero embeds.
+        staged = dict(bundle(), schema=2, cards=[clip()])
+        watch.prepare(self.root, BUILD, bundle=staged, execute=True)
+        with patch.object(tf, 'save_state', side_effect=OSError('interrupted after PATCH')):
+            self.poll(1)
+        self.message['attachments'][0].update(content_type='video/mp4', id='2345')
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(json.loads(self.receipt.read_text())['visual_count'], 1)
+        for video in (clip(mp4(frames=25)), dict(clip(mp4(frames=25)), description='Revised caption.')):
+            watch.prepare(self.root, BUILD, bundle=dict(staged, cards=[video]), execute=True)
+            self.poll()
+            self.poll()
+            self.assertNotIn('content', self.calls[-1][1])
+            self.assertEqual(self.message['embeds'], [])
+            self.assertEqual(self.message['attachments'][0]['description'], video['description'])
+            self.assertEqual(self.calls[-1][2][0][1], mp4(frames=25))
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH', 'PATCH', 'PATCH'])
+
+    def test_still_only_refresh_removes_clip_even_when_png_embeds_unchanged(self):
+        staged = dict(bundle(), schema=2, cards=[*bundle()['cards'], clip()])
+        watch.prepare(self.root, BUILD, bundle=staged, execute=True)
+        self.poll()
+        watch.prepare(self.root, BUILD, bundle=bundle(), execute=True)
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(self.calls[0][1]['embeds'], self.calls[1][1]['embeds'])
+        self.assertEqual(self.calls[1][2], media.unpack(bundle(), BUILD)['files'])
 
     def test_staging_after_post_changes_images_once_without_rewriting_copy(self):
         watch.prepare(self.root, BUILD, 'More room for tabs. New menu.', execute=True)

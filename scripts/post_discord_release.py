@@ -130,15 +130,16 @@ def _multipart(payload, files):
     chunks = [f'--{boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
               'Content-Type: application/json\r\n\r\n'.encode(), json.dumps(payload).encode()]
     for index, (name, data) in enumerate(files):
-        if not re.fullmatch(r'[a-z0-9-]+\.png', name):
+        if not re.fullmatch(r'[a-z0-9-]+\.(?:png|mp4)', name):
             raise ValueError('Invalid comparison file name')
+        mime = 'video/mp4' if name.endswith('.mp4') else 'image/png'
         chunks.extend([f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="files[{index}]"; '
-                       f'filename="{name}"\r\nContent-Type: image/png\r\n\r\n'.encode(), data])
+                       f'filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode(), data])
     chunks.append(f'\r\n--{boundary}--\r\n'.encode())
     return b''.join(chunks), f'multipart/form-data; boundary={boundary}'
 
 
-def _discord_request(url, method, content, *, embeds=None, files=None):
+def _discord_request(url, method, content, *, embeds=None, files=None, videos=None):
     payload = {'allowed_mentions': {'parse': []}}
     if content is not None:
         payload['content'] = content
@@ -146,8 +147,15 @@ def _discord_request(url, method, content, *, embeds=None, files=None):
         payload['embeds'] = embeds
     # Passing [] explicitly removes the old files during a public promotion.
     # PATCH with files but without this list would append duplicates on retry.
-    if files is not None:
-        payload['attachments'] = [{'id': i, 'filename': name, 'description': embeds[i]['description']}
+    if files is not None or videos:
+        # File order follows the review, not the PNG-only embed order.
+        descriptions = {e['image']['url'].removeprefix('attachment://'): e['description']
+                        for e in embeds or [] if e['image']['url'].startswith('attachment://')}
+        descriptions.update({v['filename']: v['description'] for v in videos or []})
+        if (files is None or len(files) != len(descriptions)
+                or descriptions.keys() != {name for name, _ in files}):
+            raise ValueError('Comparison files and descriptions do not match')
+        payload['attachments'] = [{'id': i, 'filename': name, 'description': descriptions[name]}
                                   for i, (name, _) in enumerate(files)]
     data, mime = _multipart(payload, files) if files else (json.dumps(payload).encode(), 'application/json')
     request = urllib.request.Request(url, method=method, data=data,
@@ -156,9 +164,9 @@ def _discord_request(url, method, content, *, embeds=None, files=None):
         message = json.load(response)
     if not isinstance(message, dict) or not message.get('id'):
         raise ValueError('Discord did not acknowledge the announcement. Inspect channel before retrying')
-    if embeds is not None and not discord_media.matches(message, embeds):
+    if (embeds is not None or videos) and not discord_media.matches(message, embeds or [], videos):
         raise ValueError('Discord did not acknowledge the reviewed comparisons')
-    if files == [] and message.get('attachments'):
+    if files == [] and message.get('attachments') != []:
         raise ValueError('Discord did not remove the internal files')
     return message['id']
 

@@ -45,7 +45,7 @@ def delegate(state_dir, action, number, *, notes=None):
         raise ValueError('A local webhook override cannot redirect the managed watcher')
     tool = 'testflight-watch' if action in staging else 'release-notes'
     # Remote command arguments must be fixed strings or strictly numeric. Only
-    # reviewed notes and their optional PNGs go over stdin, never credentials or the IPA.
+    # reviewed notes and their optional media go over stdin, never credentials or the IPA.
     subprocess.run(['ssh', '-F', str(Path.home() / '.jcode/cloud/ssh_config'), '-o', 'BatchMode=yes',
                     'jcode-cloud', f'.local/bin/jcode-mobile-{tool}', action, number, '--execute'],
                    input=notes or '', text=True, timeout=90, check=True)
@@ -249,6 +249,8 @@ def deliver(release, content, webhook, state_dir, queued=False, *, media=None, v
         raise ValueError('Discord delivery is managed on jcode-cloud')
     if media is None:
         media = discord_media.public_media(build_number) if release.get('public_link') else {}
+    if release.get('public_link') and (media.get('files') or media.get('videos')):
+        raise ValueError('Public announcements cannot reuse internal attachments')
     # Serialize edits as well as posts. A late internal comparison must not race
     # a queue worker promoting that very message to a public announcement.
     receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -272,7 +274,8 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
             raise ValueError('Queued announcement cancelled or webhook configuration changed')
     record = {**release, 'webhook_sha256': webhook_hash(webhook), 'state': 'posting_uncertain'}
     if media:
-        record.update(visuals_sha256=discord_media.fingerprint(media), visual_count=len(media['embeds']))
+        record.update(visuals_sha256=discord_media.fingerprint(media),
+                      visual_count=len(media['embeds']) + len(media.get('videos', [])))
     if visuals_only:
         # Never create a receipt or fall through to POST from a refresh.
         saved = json.loads(receipt.read_text())
@@ -289,9 +292,9 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
         # A previous PATCH may have reached Discord but lost its reply. Reconcile
         # that delivery without re-uploading the same files or rewriting copy.
         message_id = saved['message_id']
-        if not discord_media.matches(message, media['embeds']):
+        if not discord_media.matches(message, media['embeds'], media.get('videos')):
             if media.get('files') and any(not re.fullmatch(
-                    rf'mobile-{re.escape(build_number)}-[a-z0-9-]+-[a-f0-9]{{16}}\.png', f.get('filename', ''))
+                    rf'mobile-{re.escape(build_number)}-[a-z0-9-]+-[a-f0-9]{{16}}\.(?:png|mp4)', f.get('filename', ''))
                     for f in message.get('attachments', [])):
                 raise ValueError('Unexpected attachment on the internal announcement')
             message_id = edit_discord_message(webhook, message_id, None, **media)

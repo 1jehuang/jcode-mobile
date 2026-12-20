@@ -23,12 +23,16 @@ def public_media(number):
 
 
 def fingerprint(media):
-    # Internal attachment names and gallery URLs include the PNG content hash.
-    return hashlib.sha256(json.dumps(media['embeds'], sort_keys=True).encode()).hexdigest()
+    # Attachment names and gallery URLs already include content hashes. Keep
+    # still-only fingerprints byte-identical to avoid editing existing notices.
+    visible = media['embeds']
+    if media.get('videos'):
+        visible = {'embeds': visible, 'videos': media['videos']}
+    return hashlib.sha256(json.dumps(visible, sort_keys=True).encode()).hexdigest()
 
 
-def matches(message, embeds):
-    """Discord replaces attachment:// references with signed CDN image URLs."""
+def matches(message, embeds, videos=None):
+    """Match signed image URLs and the actual native video attachments."""
     received = message.get('embeds')
     if not isinstance(received, list) or len(received) != len(embeds):
         return False
@@ -47,12 +51,31 @@ def matches(message, embeds):
         if (parts.scheme != 'https' or parts.netloc not in ('cdn.discordapp.com', 'media.discordapp.net')
                 or parts.path.rsplit('/', 1)[-1] != wanted.removeprefix('attachment://')):
             return False
-    return True
+    # An embedded PNG may not appear separately in attachments. A clip must,
+    # even when there are zero embeds. Also detect a stale clip on a PNG refresh.
+    attachments = message.get('attachments', [])
+    if not isinstance(attachments, list):
+        return False
+    images = {e['image']['url'] for e in embeds}
+    clips = []
+    for item in attachments:
+        if not isinstance(item, dict) or not isinstance(item.get('filename'), str):
+            return False
+        name = item['filename']
+        if name.endswith('.mp4'):
+            if item.get('content_type', 'video/mp4') != 'video/mp4':
+                return False
+            clips.append({'filename': name, 'description': item.get('description')})
+        elif videos and f'attachment://{name}' not in images:
+            return False
+    return clips == (videos or [])
 
 
 def preview(media):
     for embed in media.get('embeds', []):
         print(f"  Comparison: {embed['title']} ({embed['image']['url']})")
+    for video in media.get('videos', []):
+        print(f"  Video: {video['description']} ({video['filename']})")
 
 
 def check_png(data):
