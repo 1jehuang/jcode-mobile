@@ -6,7 +6,6 @@ use gpui::{
     App, Bounds, Entity, PinchEvent, Pixels, Point, RenderImage, RenderOnce, ScrollWheelEvent,
     TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
-use jcode_mobile_core::SessionImage;
 use std::sync::Arc;
 
 const MAX_ZOOM: f32 = 4.;
@@ -40,7 +39,8 @@ fn finite(p: Point<Pixels>) -> bool {
 #[derive(IntoElement)]
 pub(super) struct InlinePhoto {
     pub(super) tab: u64,
-    pub(super) image: SessionImage,
+    pub(super) id: u64,
+    pub(super) detail_bytes: Option<Arc<Vec<u8>>>,
     pub(super) bitmap: Arc<RenderImage>,
     pub(super) tile: Option<f32>,
 }
@@ -203,7 +203,7 @@ fn gestures(state: Entity<Transform>, aspect: f32) -> impl IntoElement {
 
 impl RenderOnce for InlinePhoto {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let id = self.image.id;
+        let id = self.id;
         // GPUI scopes the key to the enclosing transcript row. The same bytes
         // in a second message or in the draft get an independent transform.
         let key = gpui::SharedString::from(format!("inline-photo-{}-{id}", self.tab));
@@ -226,9 +226,9 @@ impl RenderOnce for InlinePhoto {
         let offset = state.read(cx).offset;
         let size = self.bitmap.size(0);
         let aspect = size.width.0 as f32 / size.height.0 as f32;
-        let needs_detail = self.tile.is_none()
-            && size.width.0.max(size.height.0) >= THUMB_PX as i32
-            && state.read(cx).detail.is_none();
+        let detail = self.detail_bytes.filter(|_| {
+            size.width.0.max(size.height.0) >= THUMB_PX as i32 && state.read(cx).detail.is_none()
+        });
         let bitmap = match &state.read(cx).detail {
             Some(Thumb::Ready(data)) => data.clone(),
             _ => self.bitmap,
@@ -281,9 +281,7 @@ impl RenderOnce for InlinePhoto {
                             .object_fit(gpui::ObjectFit::Contain),
                     ),
             )
-            .when(needs_detail, |d| {
-                d.child(load_detail(state.clone(), self.image.bytes))
-            })
+            .when_some(detail, |d, bytes| d.child(load_detail(state.clone(), bytes)))
             .child(gestures(state.clone(), aspect))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();

@@ -561,7 +561,10 @@ impl MobileApp {
         {
             return inline_photo::InlinePhoto {
                 tab: self.active_tab,
-                image: image.clone(),
+                id: image.id,
+                // The map lays out every miniature at chat size before scaling.
+                // Its visible cards must not each start a full-size decode.
+                detail_bytes: (tile.is_none() && !self.map.visible()).then(|| image.bytes.clone()),
                 bitmap,
                 tile,
             }

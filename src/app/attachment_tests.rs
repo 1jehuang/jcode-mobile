@@ -644,6 +644,34 @@ mod inline {
     }
 
     #[gpui::test]
+    fn map_keeps_thumbnails_until_the_chat_is_opened(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        let image = png(480);
+        let (media_type, data) = image.wire();
+        view.update(cx, |app, cx| {
+            app.session.apply_synced_messages(serde_json::from_value(serde_json::json!([
+                {"seq":1,"role":"assistant","text":"","images":[{"media_type":media_type,"data":data}]}
+            ])).unwrap());
+            app.new_tab(cx);
+            app.show_session_map(cx);
+        });
+        let small = Box::leak(format!("photo-source-{}-384x192", image.id).into_boxed_str());
+        let sharp = Box::leak(format!("photo-source-{}-480x240", image.id).into_boxed_str());
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds(small).is_some());
+        assert!(cx.debug_bounds(sharp).is_none());
+        tap(cx, "map-tab-0");
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds(sharp).is_some());
+    }
+
+    #[gpui::test]
     fn inline_photo_pinch_anchors_in_place_and_keeps_map_ownership(cx: &mut TestAppContext) {
         let (view, cx, image) = setup(cx, "Draw a preview");
         let bitmap = selector("inline-bitmap", image.id);
