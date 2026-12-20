@@ -1,0 +1,12 @@
+{
+  "before": "build-1797794884",
+  "after": "build-1797795346",
+  "title": "Hand-drawn voice strokes",
+  "caption": "The same sound draws peaks with different curves, widths and tips.",
+  "alt_before": "The dark peaks beside the microphone repeat the same vertical shape at different heights.",
+  "alt_after": "Individual ink strokes bend and taper differently on both sides of the microphone.",
+  "fixture": "voice-signal",
+  "appearance": "light",
+  "draft": "",
+  "crop": [210, 1480, 360, 144]
+}

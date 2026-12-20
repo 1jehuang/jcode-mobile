@@ -1,0 +1,12 @@
+{
+  "before": "build-1797794884",
+  "after": "build-1797795346",
+  "title": "Quiet marks",
+  "caption": "Before recording, short bars give way to rounded ink dots.",
+  "alt_before": "Small gray marks with flat edges line up beside the microphone.",
+  "alt_after": "Rounded gray dots of slightly different sizes sit beside the same microphone.",
+  "fixture": "voice",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [210, 1554, 360, 84]
+}

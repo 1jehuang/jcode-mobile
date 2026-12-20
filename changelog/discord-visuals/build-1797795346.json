@@ -1,0 +1,25 @@
+[
+  {
+    "scenes": [
+      "queue-swipe",
+      "queue-photo"
+    ],
+    "text": "Swipe left on a message marked Q to take it back for editing. Its attachments come with it, and the other messages stay in order."
+  },
+  {
+    "scenes": [
+      "prompt-photo",
+      "reply-photos",
+      "photo-zoom"
+    ],
+    "text": "Photos in messages and replies now have rounded ink outlines that stay in place as you zoom and pan."
+  },
+  {
+    "scenes": [
+      "voice-light",
+      "voice-dark",
+      "voice-quiet"
+    ],
+    "text": "The voice waveform now uses hand-drawn strokes that bend, lean and taper differently."
+  }
+]

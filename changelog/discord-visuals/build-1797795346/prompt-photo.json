@@ -1,0 +1,12 @@
+{
+  "before": "build-1797794884",
+  "after": "build-1797795346",
+  "title": "Photos in your messages",
+  "caption": "The outline follows the photo, not the width of the message.",
+  "alt_before": "A sunset thumbnail with square corners sits above a question about the trail.",
+  "alt_after": "A dark ink line rounds all four corners of the same thumbnail above the question.",
+  "fixture": "md-prompt",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 200, 780, 220]
+}

@@ -1,5 +1,15 @@
 # TestFlight release record
 
+## Build 1797795346, queued messages and ink, December 20, 2026 (UTC)
+
+- **Internal only.** At 20:02:57 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `7c52ad83-0e5e-4931-8f5a-cc57435e5373`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `103`. No public submission.
+- At 20:05:13 UTC the managed watcher posted Discord message `1584300665973252149`. Readback matched the reviewed internal-only text with no mentions or join link. All five PNGs matched byte for byte. Discord padded only the empty metadata in each of the three MP4s. The H.264 payloads, all 268 decoded frames and their timestamps matched.
+- Signed Mobile `69d1251cdbe8bb141ac7f62063c0ced3bf9985c0` on `739fe5c`, development `470169e`, `6aac7f3`, `c614cc4`, `7c160f4` and `a2335c0`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `102`. Managed build `20261220-193620366-16`, stamp `20261220-1932+69d1251c`. IPA SHA-256 `67c1e22090c3419f8a28a76680d47ad38f8f49c44dcfb4a6dfbba4382d131553`.
+- Swipe left on a waiting Q row and lift to take just that message and its attachments back to the editor. An existing draft is never overwritten. Computer and Direct Cloud messages must still be waiting on the phone. An acknowledged SDK follow-up requires a matching withdrawal receipt. No delay was added to sending.
+- Ink frames track the visible photo, including when zoomed or panned. Waveform strokes have different curves, leans and tapers. The minimap remains directly below the grouped tabs.
+- Verified both archives, four signatures, 40 resource seals, three distribution profiles and matching arm64 symbols. Locked hosted workspace: 1,231 passed on the signed source, 1,253 on development and 1,260 with concurrent outbox and voice edits. Each had 22 ignored. The signed suite also passed serially without retries. Loopback and GPUI tests do not verify physical device haptics or live network timing.
+- Eight paired Linux GPUI phone previews against #101 passed duplicate capture and replay. Five stills compare prompt and reply photos, light and dark voice strokes with identical audio, and the quiet microphone. The two 80-frame clips show a swipe with and without a photo. The 108-frame clip shows zoom, pan and return to fit. These are synthetic previews, not device captures.
+
 ## Build 1797794884, faster Common repos and forks, December 20, 2026 (UTC)
 
 - **Internal only.** At 19:34:45 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `698327e5-c1be-497c-9c3c-84501fd8aec7`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and zero external groups. External state `READY_FOR_BETA_SUBMISSION`. No public submission.

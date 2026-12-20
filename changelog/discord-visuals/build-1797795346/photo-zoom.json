@@ -1,0 +1,13 @@
+{
+  "before": "build-1797794884",
+  "after": "build-1797795346",
+  "title": "Zoom, pan and fit",
+  "caption": "The ink stays at the edge of the photo as you zoom in, drag and tap to fit.",
+  "alt_before": "The sailboat image fills a rectangle with sharp corners as the view zooms, pans and resets.",
+  "alt_after": "A rounded ink frame stays in place as the sailboat moves inside it and returns to fit.",
+  "fixture": "reply-image",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 288, 780, 576],
+  "video": "tap-pan-fit"
+}

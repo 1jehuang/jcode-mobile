@@ -1,0 +1,14 @@
+{
+  "before": "build-1797794884",
+  "after": "build-1797795346",
+  "title": "Take back one follow-up",
+  "caption": "Swipe left on Q2 and lift. Only the picnic request returns to the editor.",
+  "alt_before": "The view shifts slightly. The picnic request stays in Q2 above an empty editor.",
+  "alt_after": "Sliding the picnic request left reveals Take back. On release its text appears in the editor and the ferry request comes into view above it.",
+  "fixture": "queued-inputs",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1326, 780, 248],
+  "focus": [0, 0, 640, 248],
+  "video": "swipe-queued"
+}

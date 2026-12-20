@@ -1,0 +1,12 @@
+{
+  "before": "build-1797794884",
+  "after": "build-1797795346",
+  "title": "Photos in a reply",
+  "caption": "The full poster and its wide crop each have their own frame.",
+  "alt_before": "Two lake illustrations with square edges and captions appear on a black background.",
+  "alt_after": "A light ink line traces each illustration, leaving the captions outside the rounded corners.",
+  "fixture": "md-multi",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 284, 780, 812]
+}

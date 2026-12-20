@@ -1,0 +1,14 @@
+{
+  "before": "build-1797794884",
+  "after": "build-1797795346",
+  "title": "Take the photo back too",
+  "caption": "The picture and its caption return to the editor together.",
+  "alt_before": "The lake picture and the picnic request stay in Q2 above an empty editor.",
+  "alt_after": "The ferry request is still first. The editor now holds the picnic request and a removable lake thumbnail.",
+  "fixture": "queued-photo",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1204, 780, 370],
+  "focus": [0, 0, 760, 370],
+  "video": "swipe-queued"
+}

@@ -1,0 +1,12 @@
+{
+  "before": "build-1797794884",
+  "after": "build-1797795346",
+  "title": "Voice strokes in dark mode",
+  "caption": "Each green stroke has its own lean and shape.",
+  "alt_before": "The green peaks repeat the same straight pen mark against black.",
+  "alt_after": "Some green peaks lean left and others bow right, with narrow tips and thicker middles.",
+  "fixture": "voice-signal",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [210, 1480, 360, 144]
+}
