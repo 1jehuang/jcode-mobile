@@ -26,6 +26,8 @@ TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 TAB_PLUS = ('tab-plus', 'tab-plus-map')
 QUEUED = ('queued-inputs', 'queued-photo')
 CAMERA_PREVIEWS = ('attachment-preview', 'attachment-snapshot', 'attachment-keyboard')
+EXECUTION = ('execution-mixed', 'execution-device', 'execution-idle', 'execution-empty',
+             'execution-parked', 'execution-keyboard', 'execution-large')
 DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
@@ -109,7 +111,10 @@ def messages(action):
         add('assistant', '', tool_calls=[dict(id=key, name=name, input=inputs)])
         add('tool', '', tool_results=[dict(tool_use_id=key, content=result)], **fields)
 
-    if action == 'control-receipt':
+    if action in EXECUTION:
+        add('user', 'Check the trail map before we publish it.')
+        add('assistant', 'The trail names match the guide. The route checks passed.')
+    elif action == 'control-receipt':
         add('user', 'Plan a morning at Pine Point.')
         add('system', 'Account quota exhausted.')
     elif action == 'chat-file':
@@ -262,6 +267,8 @@ def inventory(action):
     titles = ('Trail guide', 'Lake map', 'Packing list', 'Ferry times')
     if action in ('chat-tabs', *TAB_SIGNALS):
         titles += ('Weather', 'Photos', 'Picnic', 'Campsites')
+    elif action == 'execution-parked':
+        titles = titles[:2]
     elif action == 'doom-alone' or action not in ('drawer', *SIDEBAR, *MAP, *TAB_PLUS, *DOOM):
         titles = titles[:1]
     sessions = [dict(session_id=f'trail-{i}', title=title, source='local', host='Laptop', live=True,
@@ -275,6 +282,21 @@ def inventory(action):
             session['message_count'] = len(_scroll_messages(session))
     if action in QUEUED:
         sessions[0]['busy'] = True
+    if action in EXECUTION:
+        # The same live context reaches both apps. An older build ignores
+        # the optional snapshot, leaving only its single executor label.
+        rows = [dict(kind='sandbox', name='Sandbox 1', state='busy'),
+                dict(kind='sandbox', name='Sandbox 2', state='idle'),
+                dict(kind='device', name='xps14', state='offline')]
+        if action == 'execution-empty':
+            rows = []
+        elif action in ('execution-device', 'execution-idle'):
+            rows = [rows[0] | dict(state='idle'), rows[-1] | dict(state='busy' if action == 'execution-device' else 'idle')]
+        elif action == 'execution-parked':
+            sessions[1]['context']['execution_environments'] = [rows[-1], rows[1] | dict(name='Sandbox 1')]
+            rows = rows[:2]
+        sessions[0]['busy'] = any(row['state'] == 'busy' for row in rows)
+        sessions[0]['context']['execution_environments'] = rows
     if action in ('glass-reply', 'prompt-glass'):
         sessions[0]['todos'] = [dict(id='route', content='Plan the route', priority='high', status='completed'),
                                 dict(id='ferry', content='Check ferry times', priority='high', status='in_progress')]
@@ -473,7 +495,13 @@ def _attach_photo(touch):
 
 
 def interact(action, touch):
-    if action in QUEUED:
+    if action == 'execution-keyboard':
+        touch('mousemove', 260, 992, 'click', 1)
+    elif action == 'execution-parked':
+        # Hold at the split. The right half previews the other tab's activity.
+        touch('mousemove', 670, 880, 'mousedown', 1, 'sleep', '0.15',
+              'mousemove', 610, 880, 'sleep', '0.1', 'mousemove', 560, 880)
+    elif action in QUEUED:
         if __file__ != '/internal.py' or not Path('/preview').is_file():
             raise RuntimeError('Synthetic queue inputs require the phone capture namespace')
         from PIL import ImageGrab

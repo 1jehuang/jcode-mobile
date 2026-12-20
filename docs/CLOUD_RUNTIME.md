@@ -50,6 +50,35 @@ validation. Each connection owns its grant. Only the HTTP pool is shared.
   attachment uses the read-only `/v1/sessions/{session}/turns/{turn}/result`
   lookup. An unknown outcome is shown as such, not retried as a new prompt.
 
+### Tool locations below the composer
+
+`execution_environments` is an optional, ordered **display snapshot for one
+chat**, not a capability, routing instruction, list of available machines or
+request to start one. For example:
+
+```json
+{"execution_environments":[
+  {"kind":"sandbox","name":"Sandbox 1","state":"idle"},
+  {"kind":"device","name":"xps14","state":"busy"}
+]}
+```
+
+Direct Cloud reads it beside the create/attach event on a verified link, on
+SSE progress (including activity-only frames), on recovered `202` progress and
+in a successful turn result. Only the read-only result GET opts in with
+`X-Jcode-Execution-Environments: 1`. A later snapshot replaces the earlier one,
+including `[]` for no usage. Omitted or wholly invalid metadata leaves the
+previous snapshot alone. Mobile checks the first 32 entries, keeps the first
+valid occurrence of each kind and name, and never extracts locations from
+model text, tool results or history. Completion, interruption and disconnection
+settle busy indicators. Clearing or replacing the chat retires its locations.
+
+For computer sync the same array is optional inside **live serverless**
+`context`. Reports expire after 45 seconds without another typed snapshot.
+Neither a swipe-only history read nor another computer can renew them. Legacy
+VM and computer labels continue to work without the extension. See the
+[private comparison fixtures](RELEASE_VISUALS.md#execution-environment-previews).
+
 ## Persistent workspace connections
 
 ```mermaid

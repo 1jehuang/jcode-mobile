@@ -27,7 +27,9 @@ INTERNAL_DEVICES = dict.fromkeys((
     'read-reply', 'reply-edge', 'glass-reply', 'start-tab', 'map-typing', 'tab-signals', 'tab-phases', 'tab-focus',
     'tab-plus', 'tab-plus-map', 'queued-inputs', 'queued-photo',
     'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone',
+    'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
 ), (390, 844))
+INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'execution-large'), (320, 568)))
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
 SIZES = DEVICES | INTERNAL_DEVICES
@@ -66,8 +68,10 @@ def sandbox(scene, binary, fixture):
         args.extend(['--ro-bind', str(fixture), '/fixture'])
     if action in REPOS:
         env['JCODE_MOBILE_TEXT_SCALE'] = '0.8'
+    if action == 'execution-large':
+        env['JCODE_MOBILE_TEXT_SCALE'] = '1.8'
     if action in INTERNAL_DEVICES or action == 'connected-draft':
-        env['JCODE_MOBILE_KEYBOARD'] = '1' if action == 'attachment-keyboard' else '0'
+        env['JCODE_MOBILE_KEYBOARD'] = '1' if action in ('attachment-keyboard', 'execution-keyboard') else '0'
     elif action in PUBLIC_SYNC:
         script = Path(__file__).resolve()
         args.extend(['--ro-bind', str(script.with_name('public_sync.py')), '/fixtures/public_sync.py'])

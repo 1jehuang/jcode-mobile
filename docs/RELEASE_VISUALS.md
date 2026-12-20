@@ -90,6 +90,78 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    unchanged copy and actual PNG and MP4 counts. Do not commit the bundle,
    binaries, setup output or internal captures. This tooling is not a reason to ship an IPA.
 
+### Execution environment previews
+
+[Seven unpinned internal scene templates](examples/execution-environments.json)
+cover a busy sandbox with an idle sandbox and offline computer, a busy
+computer, all idle, explicitly empty, a held swipe between chats, the small
+keyboard and larger text. The private loopback server provides the same
+synthetic transcript to both apps. Only the live serverless context supplies
+`execution_environments`. The source computer alone is not evidence of use.
+An empty list removes the activity line. An omitted list does not clear a
+fresh report for the same live chat, host and runtime or extend its lifetime.
+
+For a **local development preview** use a Linux checkout with cached Rust
+dependencies and the [capture prerequisites](#capture-and-check). Run from
+the Mobile root. Use distinct Cargo targets if also building an archived
+baseline, since Cargo may otherwise reuse a different revision’s mobile-core.
+This example needs neither signed builds nor a hosted build:
+
+```sh
+export RUSTC="$(rustup which rustc)" RUSTDOC="$(rustup which rustdoc)"
+CARGO_TARGET_DIR="$PWD/target" CARGO_PROFILE_DEV_DEBUG=0 "$(rustup which cargo)" build --offline --locked --bin jcode-mobile
+python3 -B -m unittest discover -s scripts/release_visuals -p 'test_*.py'
+python3 -B - <<'PY'
+from pathlib import Path
+import json, tempfile
+from scripts.release_visuals import phone
+out = Path(tempfile.mkdtemp(prefix='execution-', dir='target'))
+for template in json.loads(Path('docs/examples/execution-environments.json').read_bytes()):
+    for theme in ('dark', 'light'):
+        scene = template | {'appearance': theme}
+        frame = phone.capture(scene, Path('target/debug/jcode-mobile').resolve())
+        frame.save(out / f"{scene['fixture']}-{theme}.png")
+print(out)
+PY
+```
+
+Inspect the full frames at 2×. Check that the two visible halves of
+`execution-parked` show different locations, that the compact symbols are
+distinct above the keyboard and that the page count, input and model fit at
+larger text sizes. GPUI tests hit-test paging and the compact state explanation.
+These are Linux previews, not verification of VoiceOver, the native keyboard,
+real tools or a device. Do not use these captures as release evidence.
+
+For **signed internal review** first verify the actual last relevant baseline
+and candidate in the private ledger as above. Set `BEFORE` and `AFTER` to
+their numeric **build numbers**, not the display ordinals, and `BINS` to
+trusted prepared artifacts for those pins. Generate fresh private recipes and
+replay both apps. This does not stage or publish anything:
+
+```sh
+work=$(mktemp -d)
+python3 -B - "$work" "${BEFORE:?}" "${AFTER:?}" <<'PY'
+from pathlib import Path
+import json, sys
+out, before, after = sys.argv[1:]
+if not (before.isdecimal() and after.isdecimal() and int(before) < int(after)):
+    raise SystemExit('Expected two increasing build numbers')
+folder = Path(out) / f'build-{after}'
+folder.mkdir()
+for scene in json.loads(Path('docs/examples/execution-environments.json').read_bytes()):
+    scene.update(before=f'build-{before}', after=folder.name)
+    (folder / f"{scene['fixture']}.json").write_text(json.dumps(scene, indent=2) + '\n')
+PY
+set -- "$work/build-$AFTER"/*.json
+python3 -S scripts/release_visuals/render.py --internal --validate "$@"
+python3 scripts/release_visuals/render.py --internal --artifacts "${BINS:?}" --output "$work/pairs" "$@"
+python3 scripts/release_visuals/render.py --internal --check --artifacts "$BINS" --output "$work/pairs" "$@"
+```
+
+Check each pair, caption and alt text against the new pins, especially after
+changes to swipe motion or the editor. Adjust the shared interaction or crop
+if needed, never the individual sides. Keep reviewed recipes internal.
+
 ## Performance
 
 Measure one user-visible operation at a time. Compare the **same** input,

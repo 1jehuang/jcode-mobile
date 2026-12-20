@@ -56,6 +56,54 @@ class InternalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             internal.start('refresh-photo', self.fail)
 
+    def test_execution_previews_vary_live_context_not_transcript_or_real_accounts(self):
+        for action in internal.EXECUTION:
+            with self.subTest(fixture=action):
+                self.assertIn(action, phone.INTERNAL_DEVICES)
+                self.assertEqual(internal.messages(action), internal.messages('execution-empty'))
+                sessions = internal.inventory(action)
+                self.assertEqual(len(sessions), 2 if action == 'execution-parked' else 1)
+                for session in sessions:
+                    self.assertTrue(session['live'])
+                    self.assertEqual(session['context']['runtime'], 'serverless')
+                    rows = session['context']['execution_environments']
+                    self.assertEqual(rows == [], action == 'execution-empty')
+                    self.assertEqual(session.get('busy', False), any(row['state'] == 'busy' for row in rows))
+                    self.assertTrue(all(set(row) == {'kind', 'name', 'state'} for row in rows))
+        rows = internal.inventory('execution-mixed')[0]['context']['execution_environments']
+        self.assertEqual([(row['name'], row['state']) for row in rows],
+                         [('Sandbox 1', 'busy'), ('Sandbox 2', 'idle'), ('xps14', 'offline')])
+
+    def test_execution_review_recipes_need_real_build_pins_and_private_fixtures(self):
+        templates = json.loads((previews.ROOT / 'docs/examples/execution-environments.json').read_bytes())
+        self.assertEqual(tuple(item['fixture'] for item in templates), internal.EXECUTION)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+            folder = Path(tmp) / self.scene['after']
+            folder.mkdir()
+            paths = []
+            for item in templates:
+                self.assertFalse({'before', 'after', 'published_at'} & item.keys())
+                action = item['fixture']
+                scene = item | {side: self.scene[side] for side in ('before', 'after')}
+                path = folder / f'{action}.json'
+                path.write_text(json.dumps(scene))
+                paths.append(path)
+                _, env = phone.sandbox(scene, '/app', None)
+                self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '1' if action == 'execution-keyboard' else '0')
+                self.assertEqual(env.get('JCODE_MOBILE_TEXT_SCALE'), '1.8' if action == 'execution-large' else None)
+                touch = Mock()
+                internal.interact(action, touch)
+                if action == 'execution-parked':
+                    self.assertIn('mousedown', touch.call_args.args)
+                    self.assertNotIn('mouseup', touch.call_args.args)
+                elif action == 'execution-keyboard':
+                    touch.assert_called_once_with('mousemove', 260, 992, 'click', 1)
+                else:
+                    touch.assert_not_called()
+            self.assertEqual(len(render.recipes(paths, self.pins, internal=True)), len(templates))
+            with self.assertRaisesRegex(ValueError, 'Both internal builds'):
+                render.recipes(paths, {}, internal=True)
+
     def test_image_label_only_adds_the_attachment_note_to_the_tool_row(self):
         self.assertEqual(phone.INTERNAL_DEVICES['image-label'], phone.INTERNAL_DEVICES['reply-image'])
         rows = internal.messages('image-label')
