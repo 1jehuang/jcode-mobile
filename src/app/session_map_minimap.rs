@@ -18,9 +18,16 @@ fn inset_size(layout: &Layout, screen: (f32, f32)) -> (f32, f32) {
     )
 }
 
-/// Fit below the inset. Panning and pinching still use the full area below the tabs.
+/// Only shrink Fit if the inset would cover the centered layout. Workspace
+/// titles span the screen even when the cards fit beside the inset.
 pub(super) fn fit(layout: &Layout, screen: (f32, f32)) -> View {
-    let (_, height) = inset_size(layout, screen);
+    let (width, height) = inset_size(layout, screen);
+    let centered = View::fit(layout.size, screen);
+    if -centered.offset.1 >= EDGE + height
+        || (-centered.offset.0 >= EDGE + width && layout.tracks.iter().all(|t| t.title.is_none()))
+    {
+        return centered;
+    }
     let reserve = (EDGE + height).min(screen.1 * 0.32);
     let mut view = View::fit(layout.size, (screen.0, screen.1 - reserve));
     view.offset.1 -= reserve;
@@ -119,15 +126,27 @@ mod tests {
 
     #[test]
     fn fit_ignores_letterboxing_on_either_axis() {
-        for (screen, count) in [((390., 760.), 1), ((320., 480.), 128), ((740., 240.), 3)] {
+        for (screen, count) in [
+            ((390., 760.), 1),
+            ((390., 760.), 4),
+            ((320., 480.), 128),
+            ((740., 240.), 3),
+        ] {
             let l = layout(&(0..count).collect::<Vec<_>>(), |_| 0, screen);
-            let motion = l.transform(0, screen, fit(&l, screen), 1.);
+            let view = fit(&l, screen);
+            if count == 1 || count == 128 {
+                assert_eq!(view, View::fit(l.size, screen), "use the existing margin");
+            }
+            let motion = l.transform(0, screen, view, 1.);
             let v = viewport(&l, &motion, screen);
             assert!(v.left().abs() < 0.001 && v.top().abs() < 0.001);
             assert!((v.right() - l.size.0).abs() < 0.001);
             assert!((v.bottom() - l.size.1).abs() < 0.001);
             let (width, height) = inset_size(&l, screen);
-            assert!(motion.at(0., 0.).1 >= TOOLBAR + EDGE + height - 0.001);
+            assert!(
+                motion.at(l.size.0, 0.).0 <= screen.0 - EDGE - width + 0.001
+                    || motion.at(0., 0.).1 >= TOOLBAR + EDGE + height - 0.001
+            );
             assert!(motion.at(l.size.0, l.size.1).1 <= TOOLBAR + screen.1 + 0.001);
             assert!(width > 0. && width <= screen.0 * 0.29);
             assert!(height > 0. && height <= screen.1 * 0.22);

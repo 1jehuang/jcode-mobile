@@ -313,7 +313,7 @@ impl Pan {
         let room = (old_scale - fit.scale).min(fit.scale * 0.25);
         if motion.scale < old_scale && motion.scale < fit.scale + room {
             let t = (motion.scale - fit.scale).max(0.) / room;
-            // Fit sits below the minimap, not at the screen center.
+            // Fit can shift down to clear the minimap.
             // Use its actual transform so a pinch and Show map land identically.
             let cx = (screen.0 / 2. + fit.offset.0) / fit.scale;
             let cy = (screen.1 / 2. + fit.offset.1) / fit.scale;
