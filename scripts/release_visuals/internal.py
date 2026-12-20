@@ -275,6 +275,8 @@ def inventory(action):
         titles += ('Weather', 'Photos', 'Picnic', 'Campsites')
     elif action == 'execution-parked':
         titles = titles[:2]
+    elif action == 'environment-sidebar':
+        titles = titles[:3]
     elif action == 'doom-alone' or action not in ('drawer', *SIDEBAR, *MAP, *TAB_PLUS, *DOOM):
         titles = titles[:1]
     sessions = [dict(session_id=f'trail-{i}', title=title, source='local', host='Laptop', live=True,
@@ -307,6 +309,17 @@ def inventory(action):
         # The laptop publishes this session, but tools run in the sandbox.
         sessions[0]['context']['execution_machine'] = 'sandbox'
         sessions[0].update(busy=True, message_count=len(messages(action)))
+    if action in ('sandbox-availability', 'environment-sidebar'):
+        # The publisher is the same on both apps. Only the verified report
+        # distinguishes the empty chat, a connected guest and a named device.
+        idle = dict(kind='sandbox', name='Sandbox 1', state='idle')
+        if action == 'sandbox-availability':
+            sessions[0]['context']['execution_environments'] = [idle, idle | dict(name='Sandbox 2', state='offline')]
+        else:
+            device = dict(kind='device', name='buildbox', state='idle')
+            for session, rows in zip(sessions, ([], [idle], [device]), strict=True):
+                session['context']['execution_environments'] = rows
+                session['message_count'] = len(messages(action))
     if action in ('glass-reply', 'prompt-glass'):
         sessions[0]['todos'] = [dict(id='route', content='Plan the route', priority='high', status='completed'),
                                 dict(id='ferry', content='Check ferry times', priority='high', status='in_progress')]
@@ -622,7 +635,7 @@ def interact(action, touch):
               'mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.06', 'mousemove', 372, 1495,
               'sleep', '0.08', 'mousemove', 372, 1448)
 
-    elif action == 'sandbox-sidebar':
+    elif action in ('sandbox-sidebar', 'environment-sidebar'):
         interact('sidebar', touch)
     elif action in SIDEBAR:
         # Open from inside the leftmost tenth on both revisions.

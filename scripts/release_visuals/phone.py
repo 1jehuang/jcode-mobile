@@ -18,6 +18,7 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset', 'voice-signal',
     'sandbox-working', 'sandbox-sidebar', 'pull-refresh',
+    'sandbox-availability', 'environment-sidebar',
     'draft-video', 'chat-video',
     'attachment-menu', 'attachment-preview', 'attachment-snapshot', 'attachment-keyboard', 'draft-file', 'chat-file',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass',
@@ -200,9 +201,12 @@ def _inside(action, video=None, *coordinates):
         import gestures
         crop = tuple(map(int, coordinates))
         plan = gestures.timeline(video, action, crop)
-        if action in ('queued-inputs', 'queued-photo', 'doom-scroll'):
+        if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'start-tab', 'pull-refresh'):
             # Complete the identical setup on both builds before recording.
             internal['interact'](action, _xdotool)
+        if action in ('start-tab', 'pull-refresh'):
+            # Observe the spinner after the tab transition or held pull settles.
+            time.sleep(0.5)
         if action == 'doom-scroll':
             # Row five opened the map on older builds. Let the return to
             # chat finish painting before frame zero, just as for stills.

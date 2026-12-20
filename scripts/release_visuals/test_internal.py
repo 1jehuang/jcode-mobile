@@ -596,6 +596,24 @@ class InternalTests(unittest.TestCase):
             self.assertEqual('type' in gestures, action == 'repo-start')
             self.assertEqual(gestures[-1], 5 if action == 'more-folders' else 1)
 
+    def test_environment_sidebar_and_idle_guests_are_not_inferred_from_the_publisher(self):
+        for name in ('sandbox-availability', 'environment-sidebar'):
+            self.assertEqual(phone.INTERNAL_DEVICES[name], (390, 844))
+        sessions = internal.inventory('environment-sidebar')
+        self.assertEqual([s['host'] for s in sessions], ['Laptop'] * 3)
+        empty, guest, device = [s['context']['execution_environments'] for s in sessions]
+        self.assertEqual(empty, [])
+        self.assertEqual(guest, [dict(kind='sandbox', name='Sandbox 1', state='idle')])
+        self.assertEqual(device, [dict(kind='device', name='buildbox', state='idle')])
+        session, = internal.inventory('sandbox-availability')
+        self.assertEqual(session['context']['execution_environments'],
+                         [*guest, dict(kind='sandbox', name='Sandbox 2', state='offline')])
+        self.assertEqual(internal.messages('environment-sidebar'), internal.messages('sandbox-availability'))
+        original, activity = Mock(), Mock()
+        internal.interact('sidebar', original)
+        internal.interact('environment-sidebar', activity)
+        self.assertEqual(original.call_args_list, activity.call_args_list)
+
     def test_sandbox_composer_and_sidebar_share_one_live_turn_before_the_reply(self):
         for action in ('sandbox-working', 'sandbox-sidebar'):
             self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
