@@ -696,6 +696,9 @@ pub struct SessionState {
     /// An explicit Home launch must bypass both the saved directory and recent
     /// session restore, even when the first connection needs a retry.
     pub requested_home: bool,
+    /// Unbound computer editor. This host is for display and layout only,
+    /// never a session ID or authority to attach, send or fall back to Cloud.
+    pub computer_draft: Option<String>,
     /// Events from a stopped transport can outlive a same-tab replacement.
     pub connection_epoch: u64,
     pub session_id: Option<String>,
@@ -767,6 +770,7 @@ impl Default for SessionState {
             images: HashMap::new(),
             requested_workspace: crate::Workspace::Discover,
             requested_home: false,
+            computer_draft: None,
             connection_epoch: 0,
             session_id: None,
             session_title: None,

@@ -86,7 +86,7 @@ impl<'a> Source<'a> {
                 s.save_label.as_deref().is_some_and(contains)
                     || s.working_dir.as_deref().is_some_and(contains)
             }
-            Self::Tab(_, s) => s.working_dir.as_deref().is_some_and(contains),
+            Self::Tab(_, s) => s.computer_draft.as_deref().or(s.working_dir.as_deref()).is_some_and(contains),
         }
     }
 
@@ -103,13 +103,16 @@ impl<'a> Source<'a> {
                 ),
                 s.edit_stats.map(|e| (e.added, e.removed)),
             ),
-            Self::Tab(_, s) => (
-                Location::cloud(
-                    s.cloud_workspace(),
-                    s.repo_root.as_deref().or(s.working_dir.as_deref()),
-                ),
-                None,
-            ),
+            Self::Tab(_, s) => {
+                let location = match s.computer_draft.as_deref() {
+                    Some(machine) => Location { repo: None, machine, runtime: None },
+                    None => Location::cloud(
+                        s.cloud_workspace(),
+                        s.repo_root.as_deref().or(s.working_dir.as_deref()),
+                    ),
+                };
+                (location, None)
+            }
         };
         Details {
             repo: location.repo.unwrap_or_else(|| "No folder".into()),
@@ -546,6 +549,24 @@ mod tests {
     use super::Runtime;
     use crate::app::navigation_coverage::mount;
     use serde_json::json;
+
+    #[gpui::test]
+    fn pending_computer_tab_never_borrows_cloud_metadata(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.computer_draft = Some("Laptop".into());
+            app.session.working_dir = Some("/old".into());
+            assert!(app.drawer_rows("laptop", cx).is_empty(), "keep blank tabs out of history");
+            app.composer.update(cx, |i, cx| i.set_text("draft", cx));
+            assert!(app.drawer_rows("old", cx).is_empty());
+            let rows = app.drawer_rows("laptop", cx);
+            assert_eq!(rows.len(), 1);
+            let details = rows[0].source.details();
+            assert_eq!(details.machine, "Laptop");
+            assert_eq!(details.repo, "No folder");
+            assert_eq!(details.runtime, None);
+        });
+    }
 
     #[gpui::test]
     fn drawer_interleaves_repos_and_workspaces_by_activity(cx: &mut gpui::TestAppContext) {

@@ -1275,6 +1275,12 @@ impl MobileApp {
             self.keep_current_tab();
             haptics::play(Haptic::Rigid);
         }
+        let sibling = if id == self.active_tab {
+            let (prev, next) = self.tab_neighbors();
+            next.or(prev)
+        } else {
+            None
+        };
         self.forget_tab_focus(id, manual);
         self.tab_order.remove(pos);
         self.cancel_media_for_tab(id);
@@ -1286,7 +1292,7 @@ impl MobileApp {
             if let Some(c) = self.connection.take() {
                 c.stop();
             }
-            let next = self.tab_order[pos.min(self.tab_order.len() - 1)];
+            let next = sibling.unwrap_or_else(|| self.tab_order[pos.min(self.tab_order.len() - 1)]);
             let i = self.parked.iter().position(|p| p.id == next).unwrap();
             let p = self.parked.swap_remove(i);
             self.attach.menu = false;
@@ -1309,18 +1315,18 @@ impl MobileApp {
         let session_id = s.and_then(|s| s.session_id.clone());
         let many = self.tab_order.len() > 1;
         let local = s.is_some_and(|s| self.session_is_local_chat(s));
-        let row = |key: &'static str, text: &'static str, color: Hsla, enabled: bool| {
+        let row = |key: &'static str, text: &str, color: Hsla, enabled: bool| {
             div()
                 .id(key)
                 .debug_selector(move || key.into())
-                .when(enabled, |d| d.a11y_button(text))
+                .when(enabled, |d| d.a11y_button(text.to_owned()))
                 .flex_none()
                 .min_h(px(44.))
                 .px(px(12.))
                 .py(px(12.))
                 .rounded(px(10.))
                 .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(t.surface)))
-                .child(label(text, if enabled { color } else { t.text_muted }, 14.))
+                .child(label(text.to_owned(), if enabled { color } else { t.text_muted }, 14.))
         };
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.tab_menu = None;
@@ -1369,7 +1375,7 @@ impl MobileApp {
         ] {
             let shortcut = self.tab_shortcut(id, action);
             let enabled = shortcut.available();
-            list = list.child(row(key, shortcut.label(false), t.text, enabled).when(enabled, |d| {
+            list = list.child(row(key, &shortcut.label(false), t.text, enabled).when(enabled, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {
                     if this.tab_menu == Some(id) {
                         close(this, cx);
@@ -2341,17 +2347,23 @@ impl MobileApp {
             )
     }
 
-    /// Tab ids left and right of the active one.
+    /// Ignore interleaved slots from other map rows. In particular, a manually
+    /// opened Cloud tab can sit between two windows on the same computer.
+    fn workspace_tabs(&self, origin: u64) -> impl Iterator<Item = u64> + '_ {
+        let workspace = self.tab_workspace(origin);
+        self.tab_order.iter().copied().filter(move |&id| self.tab_workspace(id) == workspace)
+    }
+
     fn tab_neighbors(&self) -> (Option<u64>, Option<u64>) {
-        let i = self
-            .tab_order
-            .iter()
-            .position(|id| *id == self.active_tab)
-            .unwrap_or(0);
-        let prev = i
-            .checked_sub(1)
-            .and_then(|p| self.tab_order.get(p).copied());
-        (prev, self.tab_order.get(i + 1).copied())
+        let mut tabs = self.workspace_tabs(self.active_tab);
+        let mut previous = None;
+        while let Some(id) = tabs.next() {
+            if id == self.active_tab {
+                return (previous, tabs.next());
+            }
+            previous = Some(id);
+        }
+        (None, None)
     }
 
     fn end_swipe(&mut self, cx: &mut Context<Self>) {
@@ -2532,10 +2544,8 @@ impl MobileApp {
             window.request_animation_frame();
         }
         let inner = self.render_chat_inner(t, window, cx);
-        let new_session_progress = self
-            .account
-            .as_ref()
-            .and_then(|_| self.swipe.new_session_preview(next.is_some()));
+        let new_session_progress = self.can_overscroll_to_new_session()
+            .then(|| self.swipe.new_session_preview(next.is_some())).flatten();
         let panels = div()
             .id("chat-swipe")
             .relative()
@@ -3585,7 +3595,7 @@ impl MobileApp {
     ) -> impl IntoElement {
         let preview = preview_tab.is_some();
         let computer = self.computer_session(preview_tab.unwrap_or(self.active_tab));
-        let local = computer.is_some();
+        let local = session.computer_draft.is_some() || computer.is_some();
         let moving_to_cloud = local
             && session
                 .session_id
@@ -3646,8 +3656,14 @@ impl MobileApp {
                 cx.notify();
             });
         }
-        let (repository, metadata) =
-            self.render_composer_context(session, computer, preview, cloud_failover, t, cx);
+        let (repository, metadata) = if let Some(host) = &session.computer_draft {
+            // The computer has not returned a route yet. No Cloud defaults
+            // or clickable folder/model controls belong to this editor.
+            let machine = label(host.clone(), t.text_muted, 10.5).truncate();
+            (div(), div().id("chat-metadata").child(machine))
+        } else {
+            self.render_composer_context(session, computer, preview, cloud_failover, t, cx)
+        };
         div()
             .id("chat-composer")
             .children(self.render_attachment_tray(pending, preview, t, cx))
@@ -3699,6 +3715,8 @@ impl MobileApp {
                             "Preparing attachment…"
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
+                        } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
+                            "Starting session… You can keep typing."
                         } else if local && compact {
                             "Waiting for your computer"
                         } else if local {

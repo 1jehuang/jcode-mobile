@@ -1,6 +1,6 @@
 //! Pinch the live chat into the session map. Releasing keeps that scale;
 //! the Show map menu still fits every session in one step.
-use super::{ConnectionPhase, MobileApp, Screen, label};
+use super::{ConnectionPhase, MobileApp, Screen, SessionShortcut, label};
 use super::a11y::A11yExt as _;
 use super::niri_layout::Tile;
 use crate::haptics::{self, Haptic};
@@ -13,14 +13,25 @@ use gpui::{
 use jcode_mobile_core::session::{Role, SessionState};
 use std::time::Instant;
 
+#[path = "session_map_gaps.rs"]
+mod gaps;
+
 /// Ignore two-finger jitter near full-size chat. Beyond this point the
 /// toolbar is visible and releasing keeps the exact position, not a preset.
 const MAP_START: f32 = 0.08;
 /// Strips, as on desktop.
 pub(super) const STRIPS: usize = 4;
+/// The same rows the map presents, flattened top to bottom. A phone strip is
+/// never part of a computer workspace, even if their numbers match.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TabWorkspace<'a> {
+    Computer((&'a str, u16, u16)),
+    Phone(usize),
+}
 /// Mini panel size relative to the screen.
 const SCALE: f32 = 0.2;
-const GAP: f32 = 8.;
+const GAP: f32 = 18.;
+const ADD_GAP: f32 = 8.;
 const ROW_GAP: f32 = 22.;
 /// Canvas margin; also room for each strip's label.
 const PAD: f32 = 24.;
@@ -113,6 +124,7 @@ struct Track {
     top: f32,
     height: f32,
     title: Option<String>,
+    panels: std::ops::Range<usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -129,6 +141,20 @@ pub(super) struct Layout {
 impl Layout {
     fn index(&self, id: u64) -> Option<usize> {
         self.panels.iter().position(|p| p.0 == id)
+    }
+
+    fn phone_strip(&mut self, row: usize, top: f32, title: Option<String>, ids: impl Iterator<Item = u64>) {
+        let start = self.panels.len();
+        let mut x = PAD;
+        for id in ids {
+            if x > PAD { x += GAP; }
+            self.panels.push((id, x, top, self.panel.1));
+            x += self.panel.0;
+        }
+        if x > PAD { x += ADD_GAP; }
+        self.tracks.push(Track { top, height: self.panel.1, title, panels: start..self.panels.len() });
+        self.adds.push((row, x, top));
+        self.size.0 = self.size.0.max(x + ADD_W + PAD);
     }
 
     /// Anchor the selected window while zoomed in. At Fit the entire layout
@@ -258,17 +284,17 @@ pub(super) fn layout(order: &[u64], row_of: impl Fn(u64) -> usize, screen: (f32,
     let mut l = Layout { panels: vec![], tracks: vec![], adds: vec![], panel, size: (0., 0.) };
     for row in 0..STRIPS {
         let top = PAD + row as f32 * (panel.1 + ROW_GAP);
-        l.tracks.push(Track { top, height: panel.1, title: None });
-        let mut x = PAD;
-        for &id in order.iter().filter(|id| row_of(**id).min(STRIPS - 1) == row) {
-            l.panels.push((id, x, top, panel.1));
-            x += panel.0 + GAP;
-        }
-        l.adds.push((row, x, top));
-        l.size.0 = l.size.0.max(x + ADD_W + PAD);
+        let ids = order.iter().copied().filter(|&id| row_of(id).min(STRIPS - 1) == row);
+        l.phone_strip(row, top, None, ids);
     }
     l.size.1 = PAD * 2. + STRIPS as f32 * panel.1 + (STRIPS as f32 - 1.) * ROW_GAP;
     l
+}
+
+struct WorkspaceCard<'a> {
+    id: u64,
+    anchor: &'a Tile,
+    has_window: bool,
 }
 
 /// Navigation already orders positioned tabs by host, output, workspace,
@@ -276,7 +302,7 @@ pub(super) fn layout(order: &[u64], row_of: impl Fn(u64) -> usize, screen: (f32,
 /// allocating up to 65,535 empty rows or columns. A stack shares a column's
 /// full height, growing the workspace when needed to keep cards tappable.
 fn workspace_layout(
-    positioned: &[(u64, &Tile)],
+    positioned: &[WorkspaceCard<'_>],
     other: &[u64],
     row_of: impl Fn(u64) -> usize,
     screen: (f32, f32),
@@ -286,39 +312,40 @@ fn workspace_layout(
     let panel = (ph * aspect, ph);
     let mut l = Layout { panels: vec![], tracks: vec![], adds: vec![], panel, size: (screen.0, 0.) };
     let mut top = PAD + 16.;
-    for space in positioned.chunk_by(|a, b| a.1.workspace() == b.1.workspace()) {
-        let columns = space.chunk_by(|a, b| a.1.position.column == b.1.position.column);
+    for space in positioned.chunk_by(|a, b| a.anchor.workspace() == b.anchor.workspace()) {
+        let start = l.panels.len();
+        // Insertions between real stack members stay in the stack. Those
+        // following its bottom member each occupy a new column in the gap.
+        let columns = space.chunk_by(|a, b| a.anchor.position.column == b.anchor.position.column)
+            .flat_map(|column| {
+                let end = column.iter().rposition(|card| card.has_window).map_or(0, |i| i + 1);
+                let (stack, extra) = column.split_at(end);
+                std::iter::once(stack).filter(|s| !s.is_empty()).chain(extra.chunks(1))
+            });
         let rows = columns.clone().map(|column| column.len()).max().unwrap_or(1);
         let height = panel.1.max(rows as f32 * (MIN_STACK_HEIGHT + GAP) - GAP);
-        let title = space[0].1.workspace_title();
-        l.tracks.push(Track { top, height, title: Some(title) });
+        let title = space[0].anchor.workspace_title();
         // A stacked window is narrower, never squashed. Its header, text and
         // composer keep exactly the same proportions as a focused chat.
         let mut x = PAD;
         for column in columns {
             let h = (height + GAP) / column.len() as f32 - GAP;
-            for (j, &(id, _)) in column.iter().enumerate() {
-                l.panels.push((id, x, top + j as f32 * (h + GAP), h));
+            for (j, card) in column.iter().enumerate() {
+                l.panels.push((card.id, x, top + j as f32 * (h + GAP), h));
             }
             x += h * aspect;
             l.size.0 = l.size.0.max(x + PAD);
             x += GAP;
         }
+        l.tracks.push(Track { top, height, title: Some(title), panels: start..l.panels.len() });
         top += height + WORKSPACE_GAP;
     }
-    // A phone-created session is not a window on the computer. Keep the +
-    // controls on phone strips rather than advertising remote window creation.
+    // The trailing add tiles always create phone tabs, never desktop windows.
     for row in 0..STRIPS {
-        let mut x = PAD;
-        for &id in other.iter().filter(|&&id| row_of(id) == row) {
-            l.panels.push((id, x, top, panel.1));
-            x += panel.0 + GAP;
-        }
-        if x == PAD && (!other.is_empty() || row != 0) { continue; }
+        let mut ids = other.iter().copied().filter(|&id| row_of(id) == row).peekable();
+        if ids.peek().is_none() && (!other.is_empty() || row != 0) { continue; }
         let title = if row == 0 { "Other tabs".into() } else { format!("Other tabs · Strip {}", row + 1) };
-        l.tracks.push(Track { top, height: panel.1, title: Some(title) });
-        l.adds.push((row, x, top));
-        l.size.0 = l.size.0.max(x + ADD_W + PAD);
+        l.phone_strip(row, top, Some(title), ids);
         top += panel.1 + WORKSPACE_GAP;
     }
     l.size.1 = top - WORKSPACE_GAP + PAD;
@@ -532,12 +559,19 @@ impl MobileApp {
         cx.notify();
     }
 
+    pub(super) fn tab_workspace(&self, id: u64) -> TabWorkspace<'_> {
+        match self.workspace_anchor(id) {
+            Some((_, tile)) => TabWorkspace::Computer(tile.workspace()),
+            None => TabWorkspace::Phone(self.map.row(id)),
+        }
+    }
+
     fn map_layout(&self, screen: (f32, f32)) -> Layout {
         let mut positioned = Vec::new();
         let mut other = Vec::new();
         for &id in &self.tab_order {
-            match self.laptop_tile(id) {
-                Some(tile) => positioned.push((id, tile)),
+            match self.workspace_anchor(id) {
+                Some((source, anchor)) => positioned.push(WorkspaceCard { id, anchor, has_window: source == id }),
                 None => other.push(id),
             }
         }
@@ -694,8 +728,11 @@ impl MobileApp {
 
             let Some(session) = self.tab_session(id) else { continue };
             let title = session.session_title.as_deref().unwrap_or("New session");
-            let location = self.laptop_tile(id).map(Tile::description)
-                .unwrap_or_else(|| format!("strip {}", self.map.row(id) + 1));
+            let location = match self.workspace_anchor(id) {
+                Some((source, tile)) if source == id => tile.description(),
+                Some((_, tile)) => format!("phone tab in {}", tile.workspace_title()),
+                None => format!("strip {}", self.map.row(id) + 1),
+            };
             let state = match &session.phase {
                 ConnectionPhase::Connected if self.computer_session(id).is_some_and(|row| !row.can_message()) => "Synced",
                 ConnectionPhase::Connected if session.is_processing => "Working",
@@ -716,6 +753,9 @@ impl MobileApp {
                 .border(px(if id == cursor { 2. } else { 1. })).border_color(stroke.opacity(chrome))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.open_map_session(id, cx))));
+        }
+        for gap in l.gaps(&motion, screen) {
+            layer = layer.child(self.render_map_gap(gap, chrome, t, cx));
         }
         for &(row, x, y) in &l.adds {
             let (x, y) = motion.at(x, y);
@@ -743,9 +783,13 @@ impl MobileApp {
         let title = self.tab_session(id).and_then(|s| s.session_title.as_deref()).unwrap_or("New session");
         let mut caption = format!("{} of {n}", index + 1);
         let mut action = format!("Open {title}, session {caption}");
-        if let Some(tile) = self.laptop_tile(id) {
+        if let Some((source, tile)) = self.workspace_anchor(id) {
             caption.push_str(&format!(" · {}", tile.caption()));
-            action.push_str(&format!(", {}", tile.description()));
+            if source == id {
+                action.push_str(&format!(", {}", tile.description()));
+            } else {
+                action.push_str(&format!(", phone tab in {}", tile.workspace_title()));
+            }
         }
         let arrow = |key: &'static str, name, glyph, target| {
             div().id(key).debug_selector(move || key.to_string()).a11y_button(name)

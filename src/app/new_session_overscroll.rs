@@ -7,12 +7,18 @@ use super::{MobileApp, a11y::A11yExt as _};
 use crate::theme::Theme;
 
 impl MobileApp {
+    pub(super) fn can_overscroll_to_new_session(&self) -> bool {
+        // A new tab belongs to a phone strip. Never leave a computer
+        // workspace by pulling past its last window or inserted phone tab.
+        self.account.is_some() && self.workspace_anchor(self.active_tab).is_none()
+    }
+
     pub(super) fn new_session_overscroll_ready(&self, allow_new: bool, can_next: bool) -> bool {
         // Ended has already cleared finger_down by the time release is handled.
         // The drag-only preview intentionally hides during coasting, so it must
         // not also be the release predicate. allow_new rejects momentum endings.
         allow_new
-            && self.account.is_some()
+            && self.can_overscroll_to_new_session()
             && !can_next
             && self.swipe.active
             && self.swipe.dx <= -crate::swipe::NEW_SESSION_COMMIT

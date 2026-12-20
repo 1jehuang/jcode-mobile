@@ -33,7 +33,7 @@ mod voice_motion_tests;
 
 #[cfg(test)]
 #[path = "overlay_coverage.rs"]
-mod overlay_coverage;
+pub(super) mod overlay_coverage;
 
 #[cfg(test)]
 #[path = "android_navigation_tests.rs"]
@@ -1180,11 +1180,11 @@ impl MobileApp {
         let Some((origin, dx)) = self.feel.g.tab_scrub() else {
             return;
         };
-        let Some(index) = self.tab_order.iter().position(|id| *id == origin) else {
+        let tabs: Vec<_> = self.workspace_tabs(origin).collect();
+        let Some(index) = tabs.iter().position(|id| *id == origin) else {
             return;
         };
-        let index = crate::tabs::scrub_index(index, self.tab_order.len(), dx);
-        let id = self.tab_order[index];
+        let id = tabs[crate::tabs::scrub_index(index, tabs.len(), dx)];
         if id != self.active_tab {
             self.focus_tab(id, cx);
         }
@@ -1254,7 +1254,7 @@ impl MobileApp {
         let below = sy + 14. <= bottom;
         let top = if below { sy + 14. } else { sy - 14. - mh }.clamp(8., bottom);
         let compact = mw < f(crate::system::fs(256.));
-        let row = |id: &'static str, text: &'static str, glyph: &'static str, enabled: bool, destructive: bool| {
+        let row = |id: &'static str, text: &str, glyph: &'static str, enabled: bool, destructive: bool| {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
@@ -1266,9 +1266,9 @@ impl MobileApp {
                 .justify_between()
                 .gap(px(8.))
                 .rounded(px(9.))
-                .when(enabled, |d| d.a11y_button(text).cursor_pointer().hover(|d| d.bg(t.surface)))
+                .when(enabled, |d| d.a11y_button(text.to_owned()).cursor_pointer().hover(|d| d.bg(t.surface)))
                 .child(label(
-                    text,
+                    text.to_owned(),
                     if !enabled { t.text_muted } else if destructive { t.error } else { t.text_strong },
                     14.,
                 ).min_w_0().truncate())
@@ -1277,7 +1277,7 @@ impl MobileApp {
         let shortcut_row = |key, action, glyph, cx: &mut Context<Self>| {
             let shortcut = self.tab_shortcut(source_tab, action);
             let enabled = !m.closing && shortcut.available();
-            row(key, shortcut.label(compact), glyph, enabled, false).when(enabled, |d| {
+            row(key, &shortcut.label(compact), glyph, enabled, false).when(enabled, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {
                     if owns_menu(this) {
                         // Don't leave the fading menu intercepting touches on
@@ -1351,6 +1351,8 @@ impl MobileApp {
                             }),
                         ),
                     )
+                    .child(shortcut_row("msg-new-repo", SessionShortcut::Repo, "+", cx))
+                    .child(shortcut_row("msg-new-home", SessionShortcut::Home, "⌂", cx))
                     .child(shortcut_row("msg-fork", SessionShortcut::Fork, "⑂", cx))
                     .child(
                         row("msg-map", "Show map", "⊞", !m.closing, false).on_click(
@@ -1365,8 +1367,6 @@ impl MobileApp {
                             }),
                         ),
                     )
-                    .child(shortcut_row("msg-new-repo", SessionShortcut::Repo, "+", cx))
-                    .child(shortcut_row("msg-new-home", SessionShortcut::Home, "⌂", cx))
                     .when(can_close, |list| {
                         list.child(row("msg-close", "Close tab", "×", !m.closing, true).on_click(
                             cx.listener(move |this, _, _, cx| {

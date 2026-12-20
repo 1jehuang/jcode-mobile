@@ -9,7 +9,7 @@ impl MobileApp {
         let parked = self.parked.iter().find(|p| p.id == id)?;
         let session = &parked.session;
         let mut todos = self.todos_for(Some(parked), t, window, cx);
-        let local = self.computer_session(id).is_some();
+        let local = session.computer_draft.is_some() || self.computer_session(id).is_some();
         // The preview has its own history, but must never mark a parked
         // transport connected just to hide a transient opening indicator.
         let loaded = self.has_local_history(id) || !session.transcript.is_empty();

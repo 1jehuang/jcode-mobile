@@ -2,6 +2,8 @@
 //! sidebar list. The one connected test uses only a loopback computer fixture.
 #[path = "tab_handoff_tests.rs"]
 mod handoff;
+#[path = "niri_layout_gap_tests.rs"]
+mod gaps;
 use super::*;
 use crate::app::navigation_coverage::{draw, mount, tap};
 use gpui::TestAppContext;
@@ -173,6 +175,89 @@ fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut 
 }
 
 #[gpui::test]
+fn paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase::*, point};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        catalog(app, desktop(), false, cx);
+        app.new_tab(cx);
+        assert_eq!(app.tab_order, [5, 8, 3, 4, 6, 2, 1, 7, 0]);
+        assert_eq!(app.tab_neighbors(), (None, Some(7)));
+        app.focus_tab(5, cx);
+        assert_eq!(app.tab_neighbors(), (None, Some(3)));
+    });
+    draw(cx);
+    for (from, dx, destination) in [
+        (5, -146., Some(3)), (3, -146., Some(4)), (4, -320., None),
+        (4, 156., Some(3)), (3, 151., Some(5)), (5, 230., None),
+    ] {
+        let event = |touch_phase, x| ScrollWheelEvent {
+            position: point(px(244.), px(300.)),
+            touch_phase,
+            delta: ScrollDelta::Pixels(point(px(x), px(0.))),
+            modifiers: Default::default(),
+        };
+        cx.simulate_event(event(Started, 0.));
+        cx.simulate_event(event(Moved, dx));
+        draw(cx);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.active_tab, from);
+            assert_eq!(app.swipe_target().map(|p| p.0), destination);
+            for &id in &app.tab_order {
+                assert_eq!(app.history_preview_visible(id), Some(id) == destination);
+            }
+        });
+        assert!(cx.debug_bounds("new-session-overscroll").is_none());
+        assert!(cx.debug_bounds("panel-preview-6").is_none());
+        cx.simulate_event(event(Ended, 0.));
+        draw(cx);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.active_tab, destination.unwrap_or(from));
+            assert_eq!(app.tab_order.len(), 9);
+        });
+    }
+    view.update(cx, |app, cx| {
+        app.map.show_for_test();
+        cx.notify();
+    });
+    draw(cx);
+    tap(cx, "map-card-6");
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, 6);
+        for id in [6, 2, 1] {
+            app.focus_tab(id, cx);
+            assert_eq!(app.tab_neighbors(), (None, None), "crossed host, display or workspace");
+        }
+        app.focus_tab(4, cx);
+        app.close_tab(4, cx);
+        assert_eq!(app.active_tab, 3, "close should stay on the same row when possible");
+    });
+}
+
+#[gpui::test]
+fn phone_strips_keep_their_own_order_and_add_on_the_same_row(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        for row in [2, 0, 2, 1] {
+            app.new_tab(cx);
+            app.map.set_row(app.active_tab, row);
+        }
+        assert_eq!(app.tab_neighbors(), (None, None));
+        app.focus_tab(0, cx);
+        assert_eq!(app.tab_neighbors(), (None, Some(2)));
+        app.focus_tab(3, cx);
+        assert_eq!(app.tab_neighbors(), (Some(1), None));
+        app.swipe.touch_phase(gpui::TouchPhase::Started);
+        assert!(app.swipe.feed(-280., 0., std::time::Instant::now()));
+        app.finish_panel_lift(cx);
+        assert_eq!(app.active_tab, 5);
+        assert_eq!(app.map.row(5), 2);
+        assert_eq!(app.tab_neighbors(), (Some(3), None));
+    });
+}
+
+#[gpui::test]
 fn dragging_workspace_background_reveals_other_tabs_at_the_same_zoom(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::touch_at;
     use gpui::{TouchPhase::*, point};
@@ -285,8 +370,8 @@ fn active_fallback_foreground_and_late_catalog_respect_user_ownership(cx: &mut T
         assert_eq!(ids(app), ["a", "new-client", "-"]);
         assert_eq!(
             app.tab_neighbors().1,
-            Some(3),
-            "Cloud should not interrupt a laptop swipe"
+            None,
+            "a new client on workspace 2 must not extend workspace 1"
         );
         assert_eq!(app.session.session_id.as_deref(), Some("a"));
         app.new_tab(cx);

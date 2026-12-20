@@ -90,6 +90,101 @@ fn dragging_add_tile_at_fit_never_creates_a_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn gap_taps_use_the_parked_source_strip_and_never_borrow_a_draft(cx: &mut TestAppContext) {
+    use TouchPhase::*;
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.map.set_row(0, 2);
+        app.composer.update(cx, |i, cx| i.set_text("repo draft", cx));
+        for row in [0, 2, 2] {
+            app.new_tab(cx);
+            app.map.set_row(app.active_tab, row);
+        }
+        app.focus_tab(1, cx);
+        app.composer.update(cx, |i, cx| i.set_text("elsewhere", cx));
+        app.show_session_map(cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("map-gap-1-0").is_none());
+    let left = cx.debug_bounds("map-card-0").unwrap();
+    let right = cx.debug_bounds("map-card-2").unwrap();
+    let gap = cx.debug_bounds("map-gap-0-2").unwrap();
+    assert!(left.right() < gap.center().x && gap.center().x < right.left());
+    assert_eq!(gap.size, size(px(44.), px(44.)));
+    // Just inside the card's edge is still in the enlarged + hitbox. The
+    // card underneath must not be selected before (or instead of) insertion.
+    let at = point(left.right() - px(3.), gap.center().y);
+    touch_at(cx, 1, Started, at);
+    touch_at(cx, 1, Ended, at);
+    view.update(cx, |app, cx| {
+        assert_eq!(app.tab_order, [0, 4, 1, 2, 3]);
+        assert_eq!(app.active_tab, 4);
+        assert_eq!(app.map.row(4), 2);
+        assert_eq!(app.tab_neighbors(), (Some(0), Some(2)));
+        assert_eq!(app.session.working_dir.as_deref(), Some("/repo"));
+        assert!(app.composer.read(cx).text().is_empty());
+        app.focus_tab(0, cx);
+        assert_eq!(app.composer.read(cx).text(), "repo draft");
+        app.focus_tab(1, cx);
+        assert_eq!(app.composer.read(cx).text(), "elsewhere");
+        app.show_session_map(cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("map-gap-0-2").is_none());
+    assert!(cx.debug_bounds("map-gap-0-4").is_some());
+    assert!(cx.debug_bounds("map-gap-4-2").is_some());
+    assert!(cx.debug_bounds("map-add-2").is_some());
+    tap(cx, "map-gap-2-3");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.tab_order, [0, 4, 1, 2, 5, 3]);
+        assert_eq!(app.active_tab, 5);
+        assert_eq!(app.tab_neighbors(), (Some(2), Some(3)));
+        assert!(app.session.requested_home && app.session.working_dir.is_none());
+        assert!(app.synced.shortcut_sheet.is_none());
+        assert!(app.composer.read(cx).text().is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_held_gap_pans_pinches_and_continues_to_pan_without_inserting(cx: &mut TestAppContext) {
+    use TouchPhase::*;
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.map.set_row(0, 1);
+        app.new_tab(cx);
+        app.show_session_map(cx);
+    });
+    draw(cx);
+    let gap = |cx: &mut VisualTestContext| cx.debug_bounds("map-gap-0-1").unwrap().center();
+    let toolbar = cx.debug_bounds("map-next");
+    let start = gap(cx);
+    let held = start + point(px(-27.), px(31.));
+    touch_at(cx, 1, Started, start);
+    touch_at(cx, 1, Moved, held);
+    assert_eq!(gap(cx), held);
+    let second = held + point(px(85.), px(0.));
+    let spread = second + point(px(30.), px(0.));
+    touch_at(cx, 2, Started, second);
+    touch_at(cx, 2, Moved, spread);
+    let pinched = gap(cx);
+    assert!((pinched - held).magnitude() <= 1.5);
+    touch_at(cx, 2, Ended, spread);
+    let delta = point(px(37.), px(-49.));
+    touch_at(cx, 1, Moved, held + delta);
+    assert_eq!(gap(cx), pinched + delta);
+    touch_at(cx, 1, Ended, held + delta);
+    assert_eq!(cx.debug_bounds("map-next"), toolbar);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.tab_order, [0, 1]);
+        assert!(app.map.interactive() && !app.swipe_engaged());
+    });
+    tap(cx, "map-next");
+    view.read_with(cx, |app, _| assert_eq!(app.map.cursor, Some(0)));
+}
+
+#[gpui::test]
 fn wheel_pan_stops_at_canvas_edges_and_reverses_immediately(cx: &mut TestAppContext) {
     let _settings = settings_fixture(1., true, false);
     let (view, cx) = mount(cx);

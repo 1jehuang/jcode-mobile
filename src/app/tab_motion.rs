@@ -14,10 +14,9 @@ impl MobileApp {
         cx: &Context<Self>,
     ) -> Frame {
         let preview = self
-            .swipe
-            .preview(selected > 0, selected + 1 < self.tab_order.len())
-            .map(|(direction, progress)| {
-                (selected.saturating_add_signed(direction as isize), progress)
+            .swipe_target()
+            .and_then(|(target, progress)| {
+                Some((self.tab_order.iter().position(|&id| id == target)?, progress))
             })
             // Crossing zero during a reversal is not a release. Keep the
             // original scroll anchor until the finger actually lifts.
