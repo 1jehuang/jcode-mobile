@@ -145,19 +145,17 @@ fn load_detail(state: Entity<Transform>, bytes: Arc<Vec<u8>>, viewer: bool) -> i
     .inset_0()
 }
 
-// Match the centered, translated image element below. Only the photo viewport
-// crops the outline. Scrolling the row offscreen should clip the ink with it.
-fn outline_bounds(
-    viewport: Bounds<Pixels>,
+// The layout box already includes the zoom and pan. Undo that transform to
+// find the photo's viewport, not the scroller's (possibly much smaller) clip.
+fn photo_regions(
+    image: Bounds<Pixels>,
     bitmap: Size<DevicePixels>,
     zoom: f32,
     offset: Point<Pixels>,
-) -> Bounds<Pixels> {
-    let size = viewport.size.map(|side| side * zoom);
-    let image = Bounds::centered_at(viewport.center() + offset, size);
-    ObjectFit::Contain
-        .get_bounds(image, bitmap)
-        .intersect(&viewport)
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let viewport = Bounds::centered_at(image.center() - offset, image.size.map(|side| side / zoom));
+    let fitted = ObjectFit::Contain.get_bounds(image, bitmap);
+    (fitted, fitted.intersect(&viewport))
 }
 
 #[test]
@@ -167,7 +165,7 @@ fn outline_follows_the_visible_bitmap_not_the_touch_target() {
     let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
     let tall = size(DevicePixels(96), DevicePixels(384));
     let wide = size(DevicePixels(384), DevicePixels(96));
-    let fit = |viewport, bitmap| outline_bounds(viewport, bitmap, 1., Point::default());
+    let fit = |viewport, bitmap| photo_regions(viewport, bitmap, 1., Point::default()).1;
     let reply = rect(10., 24., 360., MAX_HEIGHT);
     assert_eq!(fit(reply, tall), rect(120., 24., 140., 560.));
     assert_eq!(
@@ -180,26 +178,36 @@ fn outline_follows_the_visible_bitmap_not_the_touch_target() {
     );
 
     // Zoom can fill just one axis, or both. Clip after fitting and panning.
-    let zoomed = |zoom, dx, dy| outline_bounds(reply, tall, zoom, point(px(dx), px(dy)));
+    let zoomed = |zoom: f32, dx, dy| {
+        let offset = point(px(dx), px(dy));
+        let image = Bounds::centered_at(reply.center() + offset, reply.size.map(|side| side * zoom));
+        let (fitted, visible) = photo_regions(image, tall, zoom, offset);
+        assert_eq!(fitted.size, size(px(140. * zoom), px(560. * zoom)));
+        visible
+    };
     assert_eq!(zoomed(1.5, 0., 90.), rect(85., 24., 210., 560.));
     assert_eq!(zoomed(3., 30., -60.), reply);
     // A detail decode can be slightly narrower than the thumbnail used to clamp pan.
     assert_eq!(zoomed(3., 32., -60.), rect(12., 24., 358., 560.));
 }
 
-fn photo_outline(bitmap: Size<DevicePixels>, zoom: f32, offset: Point<Pixels>) -> impl IntoElement {
+fn framed_photo(bitmap: Arc<RenderImage>, zoom: f32, offset: Point<Pixels>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |viewport, _, window, cx| {
-            let bounds = outline_bounds(viewport, bitmap, zoom, offset);
-            if bounds.intersects(&window.content_mask().bounds) {
-                let ink = Theme::get(cx).text_secondary;
-                paint_sliced(bounds, PHOTO_RADIUS, false, ink, window);
+        move |image, _, window, cx| {
+            let (fitted, visible) = photo_regions(image, bitmap.size(0), zoom, offset);
+            if !visible.intersects(&window.content_mask().bounds) {
+                return;
             }
+            // Parent overflow clips to a rectangle. Round the sprite itself at
+            // the same visible edge as the ink, even halfway through a pan.
+            let radius = PHOTO_RADIUS.min(f32::from(visible.size.width.min(visible.size.height)) / 2.);
+            let _ = window.paint_image(visible, fitted, px(radius).into(), bitmap, 0, false);
+            // Move the pen one point out from its usual inset on controls.
+            paint_sliced(visible.dilate(px(1.)), radius + 1., true, Theme::get(cx).text_secondary, window);
         },
     )
-    .absolute()
-    .inset_0()
+    .size_full()
 }
 
 /// GPUI's pan bubbles as scroll, but chat also recognizes pulls in capture.
@@ -356,7 +364,7 @@ impl RenderOnce for InlinePhoto {
                     .items_center()
                     .justify_center()
                     .child(
-                        gpui::img(gpui::ImageSource::Render(bitmap))
+                        div()
                             .debug_selector(move || format!("inline-bitmap-{id}"))
                             .relative()
                             .left(offset.x)
@@ -364,12 +372,16 @@ impl RenderOnce for InlinePhoto {
                             .w(relative(zoom))
                             .h(relative(zoom))
                             .flex_none()
-                            .object_fit(ObjectFit::Contain),
+                            .child(if matches!(self.frame, Frame::Prompt | Frame::Reply) {
+                                framed_photo(bitmap, zoom, offset).into_any_element()
+                            } else {
+                                gpui::img(gpui::ImageSource::Render(bitmap))
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element()
+                            }),
                     ),
             )
-            .when(matches!(self.frame, Frame::Prompt | Frame::Reply), |d| {
-                d.child(photo_outline(bitmap_size, zoom, offset))
-            })
             .when_some(detail, |d, bytes| {
                 d.child(load_detail(state.clone(), bytes, viewer))
             })
