@@ -174,6 +174,33 @@ class InternalTests(unittest.TestCase):
         internal.interact('tab-focus', touch)
         touch.assert_called_once_with('mousemove', 493, 142, 'click', 1)
 
+    def test_doom_scroll_serves_distinct_idle_chats_and_taps_only_row_five(self):
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal.threading, 'Thread'))
+        server = self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
+        sessions = internal.inventory('doom-menu')
+        self.assertEqual(sessions, internal.inventory('doom-scroll'))
+        self.assertEqual([s['title'] for s in sessions if s['layout']['focused']], ['Trail guide'])
+        self.assertEqual(sessions[1]['title'], 'Lake map')
+        for action, reference in [('doom-menu', 'chat-hold'), ('doom-scroll', 'map-hold')]:
+            with self.subTest(action=action):
+                internal.start(action, Mock())
+                address, handler = server.call_args.args
+                self.assertEqual(address, ('127.0.0.1', 0))
+                examples = ('chat-hold', 'prompts', 'md-outline', 'searches')
+                for session, example in zip(sessions, examples, strict=True):
+                    self.assertTrue(session['live'] and not session.get('busy'))
+                    req = Mock(path='/mobile/sessions/' + session['session_id'] + '?limit=100')
+                    handler.do_GET(req)
+                    rows = internal.messages(example)
+                    self.assertEqual(session['message_count'], len(rows))
+                    req.reply.assert_called_once_with(dict(session=session, messages=rows, more=False))
+                touch, expected = Mock(), Mock()
+                internal.interact(action, touch)
+                internal.interact(reference, expected)
+                self.assertEqual(touch.call_args_list, expected.call_args_list)
+
     def test_tab_plus_and_map_share_the_middle_laptop_tab_and_header_plus(self):
         sessions = internal.inventory('tab-plus')
         self.assertEqual(sessions, internal.inventory('tab-plus-map'))
@@ -586,6 +613,7 @@ class InternalTests(unittest.TestCase):
         server = self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
         request = {'kind': 'local_repo', 'session_id': 'trail-0'}
         for action, data, hold in [('sidebar', request, False), ('map-draft', request, True),
+                                   ('doom-menu', request, False), ('doom-scroll', request, False),
                                    ('tab-plus', request | {'session_id': 'trail-1'}, False),
                                    ('tab-plus-map', request | {'session_id': 'trail-1'}, False),
                                    ('map-typing', request, True), ('map-typing', request | {'kind': 'send'}, False),
