@@ -1,4 +1,4 @@
-"""Measured Mobile comparisons v1. Keep identical in Mobile and the website.
+"""Measured release comparisons. Keep identical in Mobile and the website.
 
 Offline validation and copy only. No image libraries, binaries or source checkout.
 """
@@ -10,8 +10,8 @@ import re
 SIZE = (1280, 720)
 FRAMES = 120
 TIMES = ('ns', 'µs', 'ms', 's')
-RATES = ('fps', 'ops/s', 'requests/s', 'tokens/s', 'MB/s', 'MiB/s')
-COSTS = ('B', 'KB', 'KiB', 'MB', 'MiB', 'GB', 'GiB', 'requests', 'allocations')
+RATES = ('fps', 'ops/s', 'requests/s', 'tokens/s', 'MB/s', 'MiB/s', 'builds/s')
+COSTS = ('B', 'KB', 'KiB', 'MB', 'MiB', 'GB', 'GiB', 'requests', 'allocations', 'instructions', 'cycles', 'syscalls')
 SIDES = ('before', 'after')
 
 
@@ -23,21 +23,27 @@ def _plain(text, limit):
             and not re.search(r'\b(?:sk-|Bearer |www\.)|\w+\.[a-z]{2,}\b|\w{40,}|\d\s*x\b', text, re.I))
 
 
-def validate(scene, slug, *, internal):
+def validate_fields(scene, slug, *, internal):
+    """Validate the copy and values. The caller must pin both release IDs."""
     fields = {*SIDES, 'title', 'performance'}
     if not internal:
         fields.update(('published_at', 'entry'))
     if (not isinstance(scene, dict) or set(scene) != fields
             or not re.fullmatch('perf-[a-z0-9]+(?:-[a-z0-9]+)*', slug) or len(slug) > 64):
         raise ValueError('Expected a perf- recipe with a short plain title and the correct audience')
-    if (not all(isinstance(scene[s], str) and re.fullmatch('build-[0-9]{1,12}', scene[s]) for s in SIDES)
-            or int(scene['before'][6:]) >= int(scene['after'][6:])):
-        raise ValueError('Compare two builds in increasing order')
     if not internal:
         if not _plain(scene['entry'], 280) or not isinstance(scene['published_at'], str):
             raise ValueError('Include the exact public change and publication date')
         datetime.strptime(scene['published_at'], '%Y-%m-%dT%H:%M:%SZ')
     validate_metric(scene['title'], scene['performance'])
+
+
+def validate(scene, slug, *, internal):
+    """Mobile recipes are never interchangeable with other projects' notes."""
+    validate_fields(scene, slug, internal=internal)
+    if (not all(isinstance(scene[s], str) and re.fullmatch('build-[0-9]{1,12}', scene[s]) for s in SIDES)
+            or int(scene['before'][6:]) >= int(scene['after'][6:])):
+        raise ValueError('Compare two builds in increasing order')
 
 
 def validate_metric(title, m):
@@ -69,6 +75,17 @@ def _number(value):
 
 def value(m, side):
     return f"{_number(m[side])} {m['unit']}"
+
+
+def winner(m):
+    if m['before'] == m['after']:
+        return None
+    return (max if m['unit'] in RATES else min)(SIDES, key=m.get)
+
+
+def fraction(m, side):
+    """Both bars measure the reported quantity from zero, never its inverse."""
+    return m[side] / max(m[s] for s in SIDES)
 
 
 def method(m):
