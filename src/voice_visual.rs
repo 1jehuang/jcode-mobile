@@ -1,5 +1,6 @@
 //! Bare microphone revealed beyond the transcript and composer by overscrolling.
 //! Capture state remains available to accessibility without extra visual chrome.
+use crate::ink_border::{ink_icon, tab_mark};
 use crate::theme::Theme;
 use gpui::{AnyElement, div, prelude::*, px};
 
@@ -74,6 +75,12 @@ fn bar_geometry(index: usize, amplitude: f32, reveal: f32) -> (f32, f32, f32) {
     ((index % SIDE_BARS) as f32 * BAR_PITCH, (reveal - height) / 2., height)
 }
 
+/// Let silence recede without losing the baseline. Normal speech reaches full
+/// ink well before the peak, so quiet syllables still read on both themes.
+fn ink_pressure(amplitude: f32) -> f32 {
+    (0.65 + amplitude.sqrt()).min(1.)
+}
+
 pub fn render(pull: f32, phase: Phase, elapsed: f32, reduce_motion: bool, t: &Theme) -> AnyElement {
     render_live(pull, phase, elapsed, reduce_motion, t, &[])
 }
@@ -87,19 +94,21 @@ pub fn render_live(pull: f32, phase: Phase, _elapsed: f32, reduce_motion: bool, 
         Phase::Recording => t.ok,
         _ => t.accent,
     };
-    // Only the static icon uses the pen; the bars are measured amplitudes.
     let microphone = div()
         .debug_selector(|| "voice-overscroll-mic".into())
         .w(px(20.)).h(px(26.)).flex_none()
-        .child(crate::ink_border::ink_icon("icons/microphone.svg", 20., 26., ink));
+        .child(ink_icon("icons/microphone.svg", 20., 26., ink));
     let amplitudes = waveform_amplitudes(levels);
     let side = |start: usize| {
         div().relative().w(px(SIDE_WIDTH)).h(px(height)).flex_none()
             .children((0..SIDE_BARS).map(|index| {
-                let (left, top, height) = bar_geometry(index, amplitudes[start + index], height);
-                div().absolute().left(px(left)).top(px(top))
+                let amplitude = amplitudes[start + index];
+                let (left, top, height) = bar_geometry(index, amplitude, height);
+                // Apply pressure to the element, not the cached pen texture.
+                tab_mark(BAR_WIDTH, height, ink)
                     .debug_selector(move || format!("voice-bar-{}", start + index))
-                    .w(px(BAR_WIDTH)).h(px(height)).rounded_full().bg(ink)
+                    .absolute().left(px(left)).top(px(top))
+                    .opacity(ink_pressure(amplitude))
             }))
     };
     // Reduced motion only removes the decorative reveal easing. Live signal
@@ -135,6 +144,15 @@ mod tests {
     fn waveform_sanitizes_nonfinite_and_out_of_range_levels() {
         let levels = waveform_amplitudes(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1., 2., 0.5]);
         assert_eq!(&levels[18..], &[0., 0., 0., 0., 1., 0.5]);
+    }
+    #[test]
+    fn waveform_ink_tracks_signal_and_keeps_silence_visible() {
+        let levels = waveform_amplitudes(&[f32::NAN, 0., 0.01, 0.04, 0.25, 1.]);
+        let strokes = levels.map(ink_pressure);
+        assert!((0.6..1.).contains(&strokes[0]));
+        assert!(strokes[..20].iter().all(|&a| a == strokes[0]));
+        assert!(strokes[19..=22].windows(2).all(|p| p[0] < p[1]));
+        assert_eq!(&strokes[22..], &[1., 1.]);
     }
     #[test]
     fn waveform_peaks_use_the_reveal_without_clipping_or_inventing_sound() {

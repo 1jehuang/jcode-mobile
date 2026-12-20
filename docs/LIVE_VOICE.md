@@ -46,7 +46,7 @@ On an iPhone, compare first permission with already-authorized starts, with and 
 
 Voice works from the input line at any scroll position. Starting a pull there doesn't jump to the latest message or turn on automatic scrolling. A swipe that starts in the transcript scrolls the conversation instead.
 
-The microphone appears below the input line, flanked by 24 bars. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Linux and direct iOS capture measure PCM in 50 ms windows. The iOS recorder fallback uses native metering. Native objects remain off the UI thread.
+The microphone appears below the input line, flanked by 24 ink marks. Faint dots show silence. As you speak, the strokes grow taller and darker on light backgrounds or brighter on dark backgrounds. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Linux and direct iOS capture measure PCM in 50 ms windows. The iOS recorder fallback uses native metering. Native objects remain off the UI thread.
 
 Pull up from the input line and speak while holding. Lift to send at any depth. To discard a longer recording and its provisional speech, tap cancel.
 

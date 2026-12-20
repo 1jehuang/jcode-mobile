@@ -3867,11 +3867,12 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Checks taller waveform peaks, silence, invalid levels, phase-independent geometry and same-frame travel. Pulls from a scrolled composer do not resize the editor. No live microphone or device GPU measurement.",
+          "note": "Checks sample-driven ink pressure, waveform peaks, silence, invalid levels, phase-independent geometry and same-frame travel. Pulls from a scrolled composer do not resize the editor. No live microphone or device GPU measurement.",
           "tests": [
             "src/voice_visual.rs::tests::preparing_never_claims_recording",
             "src/voice_visual.rs::tests::waveform_uses_only_recent_actual_samples_and_pads_silence",
             "src/voice_visual.rs::tests::waveform_sanitizes_nonfinite_and_out_of_range_levels",
+            "src/voice_visual.rs::tests::waveform_ink_tracks_signal_and_keeps_silence_visible",
             "src/voice_visual.rs::tests::waveform_peaks_use_the_reveal_without_clipping_or_inventing_sound",
             "src/voice_visual.rs::tests::recording_explains_release_to_send",
             "src/voice_visual.rs::tests::mic_reveal_tracks_pull_and_is_bounded",
