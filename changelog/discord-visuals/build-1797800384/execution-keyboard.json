@@ -1,0 +1,13 @@
+{
+  "before": "build-1797799506",
+  "after": "build-1797800384",
+  "title": "While typing",
+  "caption": "On a small screen, tap the compact symbols for the names and states in words.",
+  "alt_before": "Laptop and a cloud icon sit on one line above the keyboard.",
+  "alt_after": "Above the keyboard a filled circle marks Sandbox 1 busy, an open circle marks Sandbox 2 idle and a cross marks xps14 offline.",
+  "fixture": "execution-keyboard",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 280, 640, 386],
+  "focus": [0, 138, 640, 54]
+}

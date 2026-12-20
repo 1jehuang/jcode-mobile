@@ -1,0 +1,13 @@
+{
+  "before": "build-1797799506",
+  "after": "build-1797800384",
+  "title": "Activity stays with its chat",
+  "caption": "A swipe between tabs reveals the other chat’s own tool locations.",
+  "alt_before": "Halfway through a swipe, the left footer ends with the model and the right footer begins with Laptop.",
+  "alt_after": "The two partially visible message boxes show Sandbox 2 Idle on the left and xps14 Offline on the right.",
+  "fixture": "execution-parked",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1378, 780, 256],
+  "focus": [0, 154, 780, 102]
+}

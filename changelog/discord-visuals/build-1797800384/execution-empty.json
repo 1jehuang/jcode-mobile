@@ -1,0 +1,13 @@
+{
+  "before": "build-1797799506",
+  "after": "build-1797800384",
+  "title": "No tool locations",
+  "caption": "A chat with no reported tool locations keeps the space for messages.",
+  "alt_before": "Laptop appears alongside the cloud icon even when the chat reports no tool locations.",
+  "alt_after": "The footer shows the Serverless runtime and model details without a computer or sandbox label.",
+  "fixture": "execution-empty",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1378, 780, 254],
+  "focus": [0, 146, 780, 108]
+}

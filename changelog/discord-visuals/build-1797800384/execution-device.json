@@ -1,0 +1,13 @@
+{
+  "before": "build-1797799506",
+  "after": "build-1797800384",
+  "title": "Working on a computer",
+  "caption": "See when the computer is busy while the sandbox is idle.",
+  "alt_before": "The message box has a single Laptop label with no activity status.",
+  "alt_after": "A box marks Sandbox 1 Idle and a green laptop marks xps14 Busy. The model remains visible.",
+  "fixture": "execution-device",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1378, 780, 254],
+  "focus": [0, 146, 780, 108]
+}

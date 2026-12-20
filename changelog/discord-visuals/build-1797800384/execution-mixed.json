@@ -1,0 +1,13 @@
+{
+  "before": "build-1797799506",
+  "after": "build-1797800384",
+  "title": "Where tools ran",
+  "caption": "Check each sandbox and computer used by this chat just below the message box.",
+  "alt_before": "A cloud icon and Laptop appear below the message box, opposite GPT-5.1 and OAuth.",
+  "alt_after": "Sandbox 1 is busy, Sandbox 2 is idle and xps14 is offline. A separate row shows Serverless, GPT-5.1 and OAuth.",
+  "fixture": "execution-mixed",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1378, 780, 254],
+  "focus": [0, 146, 780, 108]
+}

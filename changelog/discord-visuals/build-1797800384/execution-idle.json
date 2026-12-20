@@ -1,0 +1,13 @@
+{
+  "before": "build-1797799506",
+  "after": "build-1797800384",
+  "title": "Between tasks",
+  "caption": "Locations used earlier in the chat remain visible when there is no work in progress.",
+  "alt_before": "A Laptop label appears under the empty message box.",
+  "alt_after": "Sandbox 1 and xps14 each show Idle below the empty message box.",
+  "fixture": "execution-idle",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1378, 780, 254],
+  "focus": [0, 146, 780, 108]
+}

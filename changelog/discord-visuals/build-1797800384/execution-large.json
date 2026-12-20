@@ -1,0 +1,13 @@
+{
+  "before": "build-1797799506",
+  "after": "build-1797800384",
+  "title": "Larger text",
+  "caption": "Tap the row to page through locations when they won’t fit together.",
+  "alt_before": "The message box sits above cloud and laptop icons with GPT-5.1 and OAuth at the right.",
+  "alt_after": "Sandbox 1 Busy appears under the message box with a 1/3 page count and arrow. The model remains below.",
+  "fixture": "execution-large",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 876, 640, 260],
+  "focus": [0, 124, 640, 136]
+}

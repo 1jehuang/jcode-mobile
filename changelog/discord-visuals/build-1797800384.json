@@ -1,0 +1,24 @@
+[
+  {
+    "text": "See which sandboxes and computers a chat has used just below the message box. Each shows whether it’s busy, idle or offline.",
+    "scenes": [
+      "execution-mixed",
+      "execution-device",
+      "execution-idle"
+    ]
+  },
+  {
+    "text": "Each tab shows its own locations. If the chat hasn’t used any, the row stays hidden.",
+    "scenes": [
+      "execution-empty",
+      "execution-parked"
+    ]
+  },
+  {
+    "text": "When space is tight, tap the row to read the status symbols or page through more locations.",
+    "scenes": [
+      "execution-keyboard",
+      "execution-large"
+    ]
+  }
+]

@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797800384, per-chat tool locations, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `e1ab0d0bd8c158f0cd80598ada7081c8f8fdeae9` on `c01610a`, development `2822487`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `106`. IPA SHA-256 `5960daf0708d9baafcee1f5bd5913fd20204f83cbe9622b5ebc85d359c24490a`.
+- A row beneath the message box shows the sandboxes and computers this chat has used. Labels, icons and distinct colors identify busy, idle and offline locations. Tap for details or page through more locations when space is tight.
+- Locked workspace: 1,260 tests passed, 22 ignored. Verified four arm64 signatures, three distribution profiles, 41 SHA-256 resource seals and the matching symbol archive. Native keyboard and VoiceOver behavior still need an iPhone check.
+- Reviewed seven internal comparison pairs and their seven PNG cards against #105: mixed activity, busy computer, all idle, empty, a held swipe, compact keyboard and large text. Both sides were rendered twice and replayed from the pinned sources in the Linux GPUI phone preview. Full frames retain the folder label even where it moves above the larger-text crop. These are synthetic previews, not device screenshots.
+- Requires a compatible gateway for direct Cloud snapshots and a matching computer and backend for live sync. The location row does not grant access or switch workspaces.
+
 ## Build 1797799506, reply to one photo, December 20, 2026 (UTC)
 
 - **Internal only.** The upload reached `COMPLETE` at 20:56:21 UTC. At 20:56:52 UTC Apple reported iOS 1.0 build `755978c6-8786-49db-8ad9-13751b9eacbb` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `106`. No public submission.
