@@ -1,0 +1,18 @@
+[
+  {
+    "text": "Zoom out and your chat tabs and + stay at the top. Tap a tab to open it, or use the arrows below to preview another chat.",
+    "scenes": ["session-map"]
+  },
+  {
+    "text": "The new bottom-right minimap shows where you are as you pan and zoom, including chats offscreen.",
+    "scenes": ["session-map", "session-map-offset"]
+  },
+  {
+    "text": "Blank chats now show a short TestFlight count, like dev (#88), instead of a timestamp.",
+    "scenes": ["version-label"]
+  },
+  {
+    "text": "Swipe-to-talk skips a wait before recording. The mic turns green when iOS confirms it’s listening.",
+    "text_only": "A still cannot show the time from crossing the swipe threshold to iOS starting microphone capture."
+  }
+]

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797771830",
+  "after": "build-1797773356",
+  "title": "Find your place after a pan",
+  "caption": "The bottom-right outline marks the visible area. The minimap still shows the chats above it.",
+  "alt_before": "After moving across the map, the top row is partly hidden and there is no overview of the offscreen cards.",
+  "alt_after": "The map is shifted up and left. Tabs stay fixed and the minimap shows the first two chats above the viewport outline.",
+  "fixture": "session-map-offset",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 72, 780, 1550],
+  "focus": [648, 1298, 118, 236]
+}

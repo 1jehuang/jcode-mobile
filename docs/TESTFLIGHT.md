@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797773356, session map, voice readiness and dev count, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `400a044b1491b8512863cb7d61d100f4efbf1169` on `e27d008`. Jcode iOS dependency `432e47be38b645ffeebda89d66b9e3cbd2d7f017`. JcodeTestFlightOrdinal `88`. Managed build `20261220-133038776-16`, stamp `20261220-1326+400a044b`. IPA SHA-256 `887a69864c6ca9eb9a98ac54d6b908ba4e311668aece98221d41253be5fea574`.
+- Confirmed 87 valid iOS builds before signing. Verified the installed ordinal and full Apple build ID, both source archives, four signatures, 36 resource seals, three distribution profiles and matching arm64 symbols. Locked workspace tests: 1,126 passed on the signed source and 1,152 on clean main `16a6e2d`, 21 ignored on each.
+- Tabs stay at the top of the session map. Preview controls and Done sit beside a live minimap that follows pan and zoom. Blank chats show `dev (#88)`. At the swipe threshold, a free iOS recorder now gets its start request directly and signals readiness only after recording begins. No physical iPhone timing measurement.
+
 ## Build 1797771830, faster new sessions and common repos, December 20, 2026 (UTC)
 
 - **Internal only.** At 13:15:46 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `c25765a6-210c-4f50-9878-e715a03bbe22`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group, no external groups. No public submission.

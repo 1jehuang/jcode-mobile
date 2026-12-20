@@ -1,0 +1,13 @@
+{
+  "before": "build-1797771830",
+  "after": "build-1797773356",
+  "title": "A shorter dev number",
+  "caption": "Open a blank chat to see which TestFlight build you’re running. The count goes up by one with each build.",
+  "alt_before": "The blank chat's version line ends in dev (#1797771830).",
+  "alt_after": "The same version line now ends in dev (#88).",
+  "fixture": "version-label",
+  "appearance": "light",
+  "draft": "",
+  "crop": [54, 376, 672, 96],
+  "focus": [30, 20, 612, 54]
+}

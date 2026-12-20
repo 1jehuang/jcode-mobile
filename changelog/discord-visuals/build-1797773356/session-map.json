@@ -1,0 +1,13 @@
+{
+  "before": "build-1797771830",
+  "after": "build-1797773356",
+  "title": "Keep your tabs when you zoom out",
+  "caption": "The same six chats fit above the preview controls. The active tab stays underlined at the top.",
+  "alt_before": "Arrows, Refactor theme, 6 of 6 and Done replace the tabs above three rows of chat cards.",
+  "alt_after": "Six tabs and a plus stay at the top. The arrows and Done sit below the cards, next to a minimap showing the full layout.",
+  "fixture": "session-map",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 72, 780, 1550],
+  "focus": [20, 26, 740, 98]
+}
