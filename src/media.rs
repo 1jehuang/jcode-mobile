@@ -1,16 +1,16 @@
-//! Photo and video attachments from the camera, photo library or files.
+//! Attachments from the camera, photo library or files.
 //!
-//! UIKit owns both pickers, so `JcodeBridge.framework` (ios-ext/, Media.swift)
-//! presents them and hands back upright scaled JPEGs or original video bytes.
+//! UIKit owns the pickers, so `JcodeBridge.framework` (ios-ext/, Media.swift)
+//! presents them and hands back upright JPEGs, videos or named file bytes.
 //! The bridge is loaded with `dlopen`, so an older bundle without
 //! the media symbols degrades to "unavailable" instead of failing to launch.
 //!
 //! Android uses the system document picker and external camera, delivering
-//! bounded JPEGs and videos through the JNI service bridge. Temporary camera
+//! bounded attachments through the JNI service bridge. Temporary camera
 //! output is removed after delivery or cancellation.
 //!
-//! The desktop preview has no picker. `JCODE_MOBILE_ATTACH=<media file>` makes
-//! either source deliver that file, for working on the composer from Linux.
+//! The desktop preview has no picker. `JCODE_MOBILE_ATTACH=<file>` supplies
+//! a synthetic picker result, for working on the composer from Linux.
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use jcode_mobile_core::SessionImage;
@@ -54,6 +54,9 @@ pub(crate) fn picker_status(status: i32) -> Event {
         5 => Event::Rejected(jcode_mobile_core::session::INVALID_VIDEO),
         6 => Event::Rejected(PHOTO_UNREADABLE),
         7 => Event::Rejected("Some items did not fit. Attach up to 4 per message."),
+        // 8 carries a named file rather than an error or terminal status.
+        9 => Event::Rejected(jcode_mobile_core::session::FILE_TOO_LARGE),
+        10 => Event::Rejected("Could not read this file. Try downloading it first."),
         _ => Event::Unavailable,
     }
 }
@@ -328,6 +331,23 @@ mod imp {
         len: usize,
         media_type: *const c_char,
     ) {
+        if status == 8 {
+            // A document carries its display name instead of a MIME type.
+            if len > jcode_mobile_core::session::MAX_FILE_BYTES {
+                return emit(request, super::picker_status(9));
+            }
+            if media_type.is_null() || (len != 0 && bytes.is_null()) {
+                return emit(request, super::picker_status(10));
+            }
+            // SAFETY: both buffers are borrowed for the duration of this call.
+            let name = unsafe { CStr::from_ptr(media_type) }.to_string_lossy();
+            let data = if len == 0 {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec()
+            };
+            return emit(request, Event::Attachment(SessionImage::file(&name, data)));
+        }
         if status != 0 {
             return emit(request, super::picker_status(status));
         }
@@ -398,8 +418,9 @@ mod imp {
     pub(super) fn camera_frame(_: [f32; 4]) {}
     pub(super) fn camera_close() {}
 
-    pub(super) fn read_file(path: &std::path::Path) -> Event {
+    pub(super) fn read_file(path: &std::path::Path, source: Source) -> Event {
         use std::io::Read;
+        use jcode_mobile_core::session::{MAX_FILE_BYTES, FILE_TOO_LARGE};
         let media_type = match path
             .extension()
             .and_then(|e| e.to_str())
@@ -413,6 +434,16 @@ mod imp {
             Some("webp") => "image/webp",
             Some("gif") => "image/gif",
             Some("jpg" | "jpeg") => "image/jpeg",
+            _ if source == Source::Files => {
+                let Ok(file) = std::fs::File::open(path) else { return Event::Unavailable };
+                let mut bytes = Vec::new();
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return match file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes) {
+                    Ok(n) if n > MAX_FILE_BYTES => Event::Rejected(FILE_TOO_LARGE),
+                    Ok(_) => Event::Attachment(SessionImage::file(&name, bytes)),
+                    Err(_) => Event::Unavailable,
+                };
+            }
             _ => return Event::Rejected("Choose a photo or an MP4, MOV or WebM video."),
         };
         let limit = SessionImage::byte_limit(media_type);
@@ -429,9 +460,9 @@ mod imp {
         }
     }
 
-    pub(super) fn prepare_file(path: &std::path::Path, local: bool) -> Event {
-        match read_file(path) {
-            Event::Attachment(photo) if !photo.is_video() => {
+    pub(super) fn prepare_file(path: &std::path::Path, source: Source, local: bool) -> Event {
+        match read_file(path, source) {
+            Event::Attachment(photo) if photo.is_photo() => {
                 if local {
                     return crate::composer_clipboard::bounded_photo(&photo.bytes)
                         .map(Event::Attachment)
@@ -450,13 +481,13 @@ mod imp {
         }
     }
 
-    pub(super) fn pick(request: u64, _: Source, _: usize, local: bool) -> bool {
+    pub(super) fn pick(request: u64, source: Source, _: usize, local: bool) -> bool {
         let Some(path) = std::env::var_os("JCODE_MOBILE_ATTACH") else {
             return false;
         };
         let path = std::path::PathBuf::from(path);
         std::thread::spawn(move || {
-            let result = prepare_file(&path, local);
+            let result = prepare_file(&path, source, local);
             let done = !matches!(result, Event::Unavailable);
             emit(request, result);
             if done {
@@ -502,10 +533,10 @@ mod tests {
             .write_to(&mut encoded, image::ImageFormat::Png)
             .unwrap();
         file.write_all(encoded.get_ref()).unwrap();
-        let cloud = imp::prepare_file(&path, false);
-        let local = imp::prepare_file(&path, true);
+        let cloud = imp::prepare_file(&path, Source::Library, false);
+        let local = imp::prepare_file(&path, Source::Library, true);
         file.set_len(4).unwrap();
-        let corrupt = imp::prepare_file(&path, false);
+        let corrupt = imp::prepare_file(&path, Source::Library, false);
         std::fs::remove_file(path).unwrap();
         assert_eq!(
             cloud,
@@ -521,16 +552,39 @@ mod tests {
 
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     #[test]
+    fn only_the_files_picker_accepts_arbitrary_data_and_bounds_the_read() {
+        use std::io::Write;
+        use jcode_mobile_core::session::MAX_FILE_BYTES;
+        let name = format!("jcode-picker-{}.dat", std::process::id());
+        let path = std::env::temp_dir().join(&name);
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(&[255, 0, 123]).unwrap();
+        for source in [Source::Camera, Source::Library] {
+            assert!(matches!(imp::prepare_file(&path, source, false), Event::Rejected(_)));
+        }
+        for local in [true, false] {
+            assert_eq!(imp::prepare_file(&path, Source::Files, local),
+                Event::Attachment(SessionImage::file(&name, vec![255, 0, 123])));
+        }
+        file.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
+        let oversized = imp::prepare_file(&path, Source::Files, false);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(oversized, picker_status(9));
+        assert!(matches!(picker_status(10), Event::Rejected(_)));
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
     fn preview_picker_returns_original_video_and_rejects_oversize_files() {
         use std::io::Write;
         let path = std::env::temp_dir().join(format!("jcode-video-{}.MOV", std::process::id()));
         let mut file = std::fs::File::create_new(&path).unwrap();
         let bytes = b"\0\0\0\x18ftypqt  \0\0\0\0qt  qt  ";
         file.write_all(bytes).unwrap();
-        let result = imp::read_file(&path);
+        let result = imp::read_file(&path, Source::Camera);
         file.set_len(jcode_mobile_core::session::MAX_VIDEO_BYTES as u64 + 1)
             .unwrap();
-        let oversized = imp::read_file(&path);
+        let oversized = imp::read_file(&path, Source::Files);
         std::fs::remove_file(path).unwrap();
         assert_eq!(
             result,

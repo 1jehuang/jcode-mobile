@@ -1,4 +1,4 @@
-//! Draft media, photo thumbnails and tap-to-play videos.
+//! Draft attachments, file tiles, photo thumbnails and tap-to-play videos.
 //!
 //! Attachments belong to a tab, like its draft text: they are parked with it
 //! and never follow the user into another conversation. A picker that returns
@@ -26,7 +26,7 @@ use crate::theme::Theme;
 mod inline_photo;
 use inline_photo::Frame;
 
-/// Photos and videos share the four attachment slots.
+/// Photos, videos and files share the four attachment slots.
 pub(super) const MAX_ATTACHMENTS: usize = 4;
 const THUMB_PX: u32 = 384;
 const MAX_THUMBS: usize = 64;
@@ -90,7 +90,7 @@ impl State {
         let mut row = size(px(0.), px(0.));
         for image in images {
             let tile = match thumbs.get(&image.id) {
-                Some(Thumb::Ready(bitmap)) if !image.is_video() => prompt_tile(bitmap),
+                Some(Thumb::Ready(bitmap)) if image.is_photo() => prompt_tile(bitmap),
                 _ => size(px(PROMPT_PHOTO), px(PROMPT_PHOTO)),
             };
             if row.width > px(0.) && row.width + gap + tile.width > width {
@@ -123,6 +123,14 @@ pub(super) fn thumbnail(bytes: &[u8], max: u32) -> Option<RenderImage> {
 /// The server drops empty prompts from history, including their attachments.
 pub(super) fn caption(items: &[SessionImage]) -> String {
     let count = items.len();
+    let files = items.iter().filter(|item| item.file_name().is_some()).count();
+    if files > 0 {
+        return match (files, count) {
+            (1, 1) => "File attached.".into(),
+            _ if files == count => format!("{count} files attached."),
+            _ => format!("{count} attachments."),
+        };
+    }
     match items.iter().filter(|item| item.is_video()).count() {
         0 if count == 1 => "Photo attached.".into(),
         0 => format!("{count} photos attached."),
@@ -206,6 +214,8 @@ impl MobileApp {
                 if event == Event::Unavailable {
                     let message = if pick.source == Source::Camera {
                         "Camera unavailable. Check camera access in Settings."
+                    } else if pick.source == Source::Files {
+                        "Could not open this file. Try downloading it first."
                     } else {
                         "Could not open this media. Try another file or download it first."
                     };
@@ -247,9 +257,12 @@ impl MobileApp {
             self.attachment_error(tab, "Up to 4 attachments per message");
         } else {
             pending.push(item);
-            if local
-                && let Err(error) = jcode_mobile_core::mobile_sync::validate_message_images(pending)
-            {
+            let result = if local {
+                jcode_mobile_core::mobile_sync::validate_message_images(pending)
+            } else {
+                jcode_mobile_core::session::validate_file_budget(pending).map_err(String::from)
+            };
+            if let Err(error) = result {
                 pending.pop();
                 self.attachment_error(tab, &error);
             }
@@ -532,6 +545,26 @@ impl MobileApp {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(name) = image.file_name() {
+            let id = image.id;
+            return div()
+                .debug_selector(move || format!("file-{id}"))
+                .w(px(if side == DRAFT_PHOTO { 116. } else { side }))
+                .h(px(side))
+                .max_w_full()
+                .flex_none()
+                .rounded(px(8.))
+                .ink_border(8., t.text_muted)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(3.))
+                .px(px(6.))
+                .child(crate::ink_border::ink_icon("icons/file.svg", 24., 24., t.text_strong))
+                .child(super::label(name.to_owned(), t.text_secondary, 11.).max_w_full().truncate())
+                .into_any_element();
+        }
         if image.is_video() {
             let id = image.id;
             let format = match image.media_type.as_str() {
@@ -625,7 +658,7 @@ impl MobileApp {
                 .attach
                 .pending
                 .iter()
-                .any(|image| image.id == id && !image.is_video())
+                .any(|image| image.id == id && image.is_photo())
         {
             return;
         }
@@ -706,7 +739,7 @@ impl MobileApp {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !image.is_video()
+        if image.is_photo()
             && let Thumb::Ready(bitmap) = self.thumb(image, cx)
         {
             return inline_photo::InlinePhoto {
@@ -809,11 +842,11 @@ impl MobileApp {
                                     .text_color(t.text_strong)
                                     .child("×")
                                     .cursor_pointer()
-                                    .a11y_button(format!(
-                                        "Remove {} {}",
-                                        if image.is_video() { "video" } else { "photo" },
-                                        i + 1
-                                    ))
+                                    .a11y_button(match image.file_name() {
+                                        Some(name) => format!("Remove file {name}"),
+                                        None if image.is_video() => format!("Remove video {}", i + 1),
+                                        None => format!("Remove photo {}", i + 1),
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_attachment(tab, id, cx)
                                     })),

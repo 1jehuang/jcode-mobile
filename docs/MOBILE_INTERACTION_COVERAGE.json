@@ -546,7 +546,7 @@
   "renderer": true,
   "handler": false,
   "events": {"on_click": 1},
-  "controls": {"debug_selector:dynamic:block": 1, "debug_selector:macro:format:literal:video-{id}": 1, "id:tuple:literal:play-video": 1},
+  "controls": {"debug_selector:dynamic:block": 1, "debug_selector:macro:format:literal:file-{id}": 1, "debug_selector:macro:format:literal:video-{id}": 1, "id:tuple:literal:play-video": 1},
   "owner": "src/app/attachments.rs::impl:MobileApp::photo",
   "coverage_scope": "partial",
   "coverage": [
@@ -571,16 +571,15 @@
       "renderer": true,
       "handler": false,
       "events": {
-        "on_click": 5
+        "on_click": 3
       },
       "controls": {
+        "debug_selector:dynamic:id": 1,
         "debug_selector:literal:attaching-photo-indicator": 1,
         "debug_selector:macro:format:literal:attachment-{i}": 1,
+        "id:dynamic:id": 1,
         "id:tuple:literal:cancel-attachment": 1,
-        "id:tuple:literal:remove-attachment": 1,
-        "outline_button:literal:attach-camera": 1,
-        "outline_button:literal:attach-library": 1,
-        "outline_button:literal:attach-video-file": 1
+        "id:tuple:literal:remove-attachment": 1
       },
       "owner": "src/app/attachments.rs::impl:MobileApp::render_attachment_tray",
       "coverage_scope": "partial",
@@ -589,9 +588,11 @@
           "kind": "hit_tested",
           "tests": [
             "src/app/attachment_tests.rs::attachment_menu_and_remove_work_through_controls",
+            "src/app/attachment_tests.rs::plus_shows_three_nonoverlapping_attachment_controls",
+            "src/app/attachment_tests.rs::document_tiles_can_be_removed_and_sent_without_photo_decoding",
             "src/app/attachment_tests.rs::mixed_video_draft_supports_removal_and_busy_send"
           ],
-          "note": "The attach button opens the menu. Photo and video removal controls are hit-tested. Native Photos, Files and Android picker choices require device acceptance."
+          "note": "Tap + and each of the camera, library and file icons. Check non-overlapping targets across three phone widths, dismissal, file-only send and removal of photos, videos and documents. Native pickers require device acceptance."
         },
         {
           "kind": "platform_device_required",

@@ -10,6 +10,9 @@ use std::time::Instant;
 
 mod citations;
 pub use citations::assistant_display_text;
+mod files;
+pub use files::{FILE_TOO_LARGE, MAX_FILE_BYTES, validate_file_budget};
+pub(crate) use files::prepare_attachments;
 
 const UNCONFIRMED_FOLLOW_UP: &str = "Follow-up delivery wasn't confirmed. Check the transcript before resending.";
 
@@ -246,13 +249,14 @@ enum AssistantPhase {
     Tools,
 }
 
-/// An image or video attachment. The SDK calls both `images` on the wire.
+/// A draft or transcript attachment. Only photos and videos use SDK `images`.
 /// `id` is a content hash, stable across clones, for UI decode caches.
 #[derive(Clone, PartialEq)]
 pub struct SessionImage {
     pub id: u64,
     pub media_type: String,
     pub bytes: std::sync::Arc<Vec<u8>>,
+    file_name: Option<String>,
 }
 
 impl std::fmt::Debug for SessionImage {
@@ -273,7 +277,7 @@ impl SessionImage {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hash);
-        Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes) }
+        Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes), file_name: None }
     }
 
     pub fn is_video(&self) -> bool {
@@ -291,6 +295,9 @@ impl SessionImage {
     /// Match the server's container checks without transcoding the original clip.
     pub fn validate_attachment(&self) -> Result<(), &'static str> {
         let bytes = self.bytes.as_slice();
+        if self.file_name.is_some() {
+            return validate_file_budget(std::slice::from_ref(self));
+        }
         if self.is_video() && bytes.len() > MAX_VIDEO_BYTES {
             return Err(VIDEO_TOO_LARGE);
         }
@@ -447,11 +454,15 @@ fn decode_synced(messages: Vec<crate::mobile_sync::SyncedMessage>) -> Vec<Decode
             if transcript::is_human(&message.role) && !synced_user_prompt(&message) {
                 message.role = "system".into();
             }
-            let images: Vec<_> = std::mem::take(&mut message.images)
+            let mut images: Vec<_> = std::mem::take(&mut message.images)
                 .into_iter()
                 .filter_map(|image| SessionImage::from_wire(&image.media_type, &image.data))
                 .filter(|image| image.validate_attachment().is_ok())
                 .collect();
+            if transcript::is_human(&message.role) {
+                let text = message.display_text.as_mut().unwrap_or(&mut message.content);
+                files::restore(text, &mut images);
+            }
             // A photo-only turn still occupies its wire ordinal if every
             // attachment failed to decode. Do not silently move that number
             // onto another prompt, or expose a path or payload as a fallback.
@@ -1596,7 +1607,7 @@ impl SessionState {
         }
     }
 
-    fn apply_history(&mut self, session_id: String, messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
+    fn apply_history(&mut self, session_id: String, mut messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
         self.synced_todo_replay = None;
         self.hidden_user_prompts = if messages.first().is_some_and(|row| {
             row.role == "system"
@@ -1650,6 +1661,19 @@ impl SessionState {
                 && let Some(decoded) = SessionImage::from_wire(&image.media_type, &image.data)
             {
                 anchored.entry(ordinal).or_default().push(decoded);
+            }
+        }
+        // Strip the file envelope before comparing optimistic sends with history.
+        let mut files_by_row = HashMap::new();
+        for (index, row) in messages.iter_mut().enumerate() {
+            if row.content.ends_with(']')
+                && transcript::is_human(transcript::history_role(&row.role, &row.content))
+            {
+                let mut files = Vec::new();
+                files::restore(&mut row.content, &mut files);
+                if !files.is_empty() {
+                    files_by_row.insert(index, files);
+                }
             }
         }
         // Optimistic prompts the snapshot now contains. Their photos carry over
@@ -1732,7 +1756,11 @@ impl SessionState {
                 if history_prompt == Some(index) {
                     self.local_turn.prompt_id = Some(entry.id);
                 }
-                if let Some(photos) = anchored.remove(&prompt_ordinal) {
+                let mut photos = anchored.remove(&prompt_ordinal).unwrap_or_default();
+                if let Some(files) = files_by_row.remove(&index) {
+                    photos.extend(files);
+                }
+                if !photos.is_empty() {
                     self.images.insert(entry.id, photos);
                 }
                 prompt_ordinal += 1;
@@ -1770,7 +1798,13 @@ impl SessionState {
             if let Some(e) = transcript
                 .iter()
                 .rev()
-                .find(|e| e.role == Role::User && e.text == text && !self.images.contains_key(&e.id))
+                .find(|e| {
+                    if e.role != Role::User || e.text != text { return false; }
+                    // A text echo may already contain our files but omit SDK media.
+                    let echoed = self.images_for(e.id);
+                    echoed.is_empty() || (echoed.len() < photos.len()
+                        && photos.iter().filter(|p| p.file_name().is_some()).eq(echoed))
+                })
             {
                 self.images.insert(e.id, photos);
             }
@@ -3131,6 +3165,56 @@ mod tests {
 
     fn photo(tag: u8) -> SessionImage {
         SessionImage::new("image/jpeg", vec![0xff, 0xd8, tag])
+    }
+
+    #[test]
+    fn named_files_round_trip_in_synced_and_direct_history_without_repeating_the_prompt() {
+        let files = vec![
+            SessionImage::file("/private/path/notes.txt", "Café\n".as_bytes().to_vec()),
+            SessionImage::file("data.bin", vec![0, 0xff, 42]),
+            SessionImage::file("empty", vec![]),
+        ];
+        let mut text = "Read these".to_string();
+        assert!(prepare_attachments(&mut text, &files).unwrap().is_empty());
+        assert!(text.contains("notes.txt") && text.contains("Café") && text.contains("AP8q"));
+        assert!(!text.contains("private/path"));
+        let mut state = SessionState::default();
+        state.apply_intent(LocalIntent::UserSentMessage("Read these".into()));
+        let mut mixed = files.clone();
+        mixed.push(photo(7));
+        state.attach_images_to_last_prompt(mixed.clone());
+        state.apply_history(sid(), vec![hm("user", &text), hm("assistant", &text)], vec![]);
+        assert_eq!(state.transcript.len(), 2);
+        assert_eq!(state.transcript[0].text, "Read these");
+        assert_eq!(state.transcript[1].text, text, "never interpret assistant content as files");
+        assert_eq!(state.images_for(state.transcript[0].id), mixed);
+        state.apply_synced_messages(serde_json::from_value(serde_json::json!([
+            {"seq":3,"role":"user","text":"legacy","display_text":text},
+            {"seq":4,"role":"user","text":text}
+        ])).unwrap());
+        for row in &state.transcript {
+            assert_eq!(row.text, "Read these");
+            assert_eq!(state.images_for(row.id), files);
+        }
+        assert_eq!(state.transcript.len(), 2);
+    }
+
+    #[test]
+    fn file_budget_is_shared_and_oversize_data_does_not_partially_send() {
+        let mut text = "Compare".to_string();
+        let full = SessionImage::file("first", vec![0; MAX_FILE_BYTES]);
+        let small = SessionImage::file("second", vec![1]);
+        assert_ne!(full.id, SessionImage::file("other", vec![0; MAX_FILE_BYTES]).id);
+        let items = [full, small];
+        assert_eq!(prepare_attachments(&mut text, &items), Err(FILE_TOO_LARGE));
+        assert_eq!(text, "Compare");
+        assert!(crate::mobile_sync::validate_message_images(&items).is_err());
+        prepare_attachments(&mut text, &items[..1]).unwrap();
+        assert!(text.len() < 100_000);
+        let mut restored = Vec::new();
+        files::restore(&mut text, &mut restored);
+        assert_eq!(restored, items[..1]);
+        assert_eq!(text, "Compare");
     }
 
     #[test]

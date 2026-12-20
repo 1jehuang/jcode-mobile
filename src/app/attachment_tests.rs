@@ -317,6 +317,10 @@ fn plus_shows_three_nonoverlapping_attachment_controls(cx: &mut TestAppContext) 
     let (view, cx) = mount(cx);
     let choices = ["attach-camera", "attach-library", "attach-file"];
     for (width, choice) in [320., 390., 430.].into_iter().zip(choices) {
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 844.));
+            cx.notify();
+        });
         cx.simulate_resize(size(px(width), px(844.)));
         tap(cx, "attach-photo");
         draw(cx);
@@ -325,7 +329,7 @@ fn plus_shows_three_nonoverlapping_attachment_controls(cx: &mut TestAppContext) 
         for button in buttons {
             assert!(button.size.width >= px(44.) && button.size.height >= px(44.));
             assert_eq!(button.center().y, buttons[0].center().y);
-            assert!(button.left() >= right && button.right() <= px(width));
+            assert!(button.left() >= right && button.right() <= px(width), "{width}: {buttons:?}");
             right = button.right();
         }
         assert!(cx.debug_bounds("attach-video-file").is_none());
@@ -334,6 +338,46 @@ fn plus_shows_three_nonoverlapping_attachment_controls(cx: &mut TestAppContext) 
         assert!(choices.iter().all(|id| cx.debug_bounds(id).is_none()));
         view.read_with(cx, |app, _| assert!(!app.attach.menu));
     }
+}
+
+#[gpui::test]
+fn document_tiles_can_be_removed_and_sent_without_photo_decoding(cx: &mut TestAppContext) {
+    use jcode_mobile_core::session::{FILE_TOO_LARGE, MAX_FILE_BYTES};
+    let (view, cx) = mount(cx);
+    let file = SessionImage::file("routes.csv", b"lake,5\n".to_vec());
+    let selector = Box::leak(format!("file-{}", file.id).into_boxed_str());
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("documents".into());
+        let request = app.begin_pick(Source::Files).unwrap().request;
+        app.on_media(request, Event::Attachment(file.clone()), cx);
+        app.on_media(request, Event::Done, cx);
+        let request = app.begin_pick(Source::Files).unwrap().request;
+        let too_much = SessionImage::file("more.bin", vec![0; MAX_FILE_BYTES]);
+        app.on_media(request, Event::Attachment(too_much), cx);
+        app.on_media(request, Event::Done, cx);
+        assert_eq!(app.test_toast(), Some(FILE_TOO_LARGE));
+        assert_eq!(app.attach.pending, [file.clone()]);
+    });
+    crate::app::navigation_coverage::draw(cx);
+    assert!(cx.debug_bounds(selector).is_some());
+    tap(cx, "attachment-0");
+    view.update(cx, |app, cx| {
+        assert!(app.attach.pending.is_empty());
+        let request = app.begin_pick(Source::Files).unwrap().request;
+        app.on_media(request, Event::Attachment(file.clone()), cx);
+        app.on_media(request, Event::Done, cx);
+    });
+    tap(cx, "send");
+    crate::app::navigation_coverage::draw(cx);
+    assert!(cx.debug_bounds(selector).is_some());
+    view.read_with(cx, |app, _| {
+        let row = app.session.transcript.last().unwrap();
+        assert_eq!(row.text, "File attached.");
+        assert_eq!(app.session.images_for(row.id), [file]);
+        assert!(app.attach.pending.is_empty());
+        assert!(app.attach.thumbs.0.borrow().is_empty());
+    });
 }
 
 #[gpui::test]

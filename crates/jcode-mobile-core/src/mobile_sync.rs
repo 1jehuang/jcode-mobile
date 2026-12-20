@@ -753,8 +753,9 @@ pub fn message(account: &Account, session: &SyncedSession, text: &str) -> Result
 /// Keep base64 command data below the synced store's per-row budget.
 pub fn validate_message_images(images: &[crate::SessionImage]) -> Result<(), String> {
     if images.len() > 4 {
-        return Err("Attach up to four photos or videos per message".into());
+        return Err("Attach up to four items per message".into());
     }
+    crate::session::validate_file_budget(images)?;
     let mut total = 0usize;
     for image in images {
         image.validate_attachment()?;
@@ -800,17 +801,22 @@ pub fn submit_message(
     if text.trim().is_empty() && images.is_empty() {
         return Err(Rejected("Enter a message".into()));
     }
+    let mut text = text.trim().to_owned();
+    let media = crate::session::prepare_attachments(&mut text, images)
+        .map_err(|e| Rejected(e.into()))?;
+    if text.encode_utf16().count() > 100_000 {
+        return Err(Rejected("Message too long. Shorten it or attach a smaller file.".into()));
+    }
     let mut body = serde_json::json!({
-        "kind": "message", "session_id": session.session_id, "text": text.trim()
+        "kind": "message", "session_id": session.session_id, "text": text
     });
     if crate::inline_html::available() {
         body["supports_inline_html"] = true.into();
     }
-    if !images.is_empty() {
-        body["images"] = images
-            .iter()
-            .map(|image| {
-                let (media_type, data) = image.wire();
+    if !media.is_empty() {
+        body["images"] = media
+            .into_iter()
+            .map(|(media_type, data)| {
                 serde_json::json!({"media_type":media_type,"data":data})
             })
             .collect::<Vec<_>>()
@@ -1059,6 +1065,25 @@ mod tests {
             validate_message_images(&[SessionImage::new("video/mp4", b"not video".to_vec())])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn file_only_message_reaches_computer_without_unsupported_media() {
+        let session: SyncedSession = serde_json::from_value(serde_json::json!({
+            "session_id":"local-file", "source":"local", "live":true
+        })).unwrap();
+        let (account, server) = mock_response(202, serde_json::json!({"command":{
+            "command_id":"12345678-1234-1234-1234-123456789abc",
+            "kind":"message", "session_id":"local-file", "status":"queued"
+        }}));
+        let file = crate::SessionImage::file("example.dat", vec![0, 255, 42]);
+        message_with_images(&account, &session, "File attached.", &[file]).unwrap();
+        let sent = server.join().unwrap();
+        let body: serde_json::Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(body.get("images").is_none());
+        assert_eq!(body["session_id"], "local-file");
+        let text = body["text"].as_str().unwrap();
+        assert!(text.contains(r#"{"name":"example.dat","base64":"AP8q"}"#));
     }
 
     #[test]

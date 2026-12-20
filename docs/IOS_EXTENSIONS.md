@@ -19,20 +19,29 @@ The Swift sources are a SwiftPM package in `ios-ext/`, built by
 `NO_IOS_EXT=1` skips it. Bundle IDs and provisioning profiles for the
 extensions come from `scripts/asc_extensions.py`.
 
-## Composer photos and videos
+## Composer attachments
 
-The composer `+` opens **Take Photo**, **Photos & Videos** and **Video File**.
-Attach or remove up to four photos and videos and send with or without text.
-Camera permission is requested only when taking a photo. The library uses
+The composer `+` shows three icons: camera, gallery and file. Only VoiceOver
+announces their labels. The camera offers photo and movie capture when supported.
+Attach or remove up to four items and send with or without text.
+Camera access is requested on opening the camera. The library uses
 PHPicker, so it does not request access to the user's whole photo library.
 The Swift bridge in `Sources/JcodeBridge/Media.swift` normalizes orientation,
 scales the longest side to at most 1440 pixels and starts JPEG encoding at quality
 0.78, reducing quality or dimensions as needed to stay under 240 KiB per photo.
 Four photos fit within the computer-sync command payload budget.
-Videos are never converted to JPEG. Choose an MP4 or MOV in Photos, or select a
+Videos are never converted to JPEG. Record a movie, choose an MP4 or MOV in Photos, or select a
 clip in Files, including WebM. Clips must be at most 16 MiB each. Rust copies
 the original bytes and sends the MIME type and standard base64 through the SDK
-`images` field. The composer displays the video format, not a playable preview.
+`images` field. Tap the play button to preview a clip.
+
+Files opens a single-selection document picker for any data type. The bridge
+reads the chosen URL under its temporary grant. Recognized photos and videos use
+the same media paths as above. Other files share a **64 KiB** per-message limit.
+The SDK and sync API accept only media in `images`, so the app sends small files
+in the prompt as named JSON records with UTF-8 text or standard base64. Other
+clients can see those records. Mobile restores file tiles on history refresh.
+This does not upload files into a workspace or grant access to a local path.
 
 Draft attachments stay with their tab. Computer-synced chats send the same media
 through account-scoped mobile commands to the existing live computer session.
@@ -40,9 +49,9 @@ Computer sync enforces **1 MiB decoded total** across all four slots. Video
 requires a compatible sync service, computer daemon and model.
 `JCODE_MOBILE_ATTACH=/path/to/clip.mp4` supplies a desktop preview picker result.
 
-Device acceptance still required: allow/deny camera, capture/retake/cancel,
-library multi-select and swipe dismissal, background/foreground while picking,
-and send a photo and video to a compatible model. The simulator has no camera.
+Device acceptance still required: allow/deny camera and microphone, capture or
+retake a photo and movie, multi-select from Photos, select a document in Files,
+cancel or background while picking, and send to a compatible model.
 
 ## Deep links: `jcode://`
 

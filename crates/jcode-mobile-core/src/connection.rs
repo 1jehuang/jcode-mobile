@@ -1070,22 +1070,23 @@ impl Request {
 
 /// Run one request. Returns an event for the reducer: the reply worth
 /// showing, or an `Error` when the request failed.
-fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent> {
+fn execute(client: &JcodeClient, sid: &str, mut request: Request) -> Option<ApiEvent> {
     use jcode_sdk::ApiRequest as A;
     let s = || sid.to_string();
-    // Core callers can bypass the picker. Reject invalid clips before base64 allocation.
-    if let Request::MessageWithImages { images, .. }
-    | Request::SoftInterruptWithImages { images, .. } = &request
-        && let Err(message) = images
-            .iter()
-            .filter(|i| i.is_video())
-            .try_for_each(SessionImage::validate_attachment)
-    {
-        return Some(ApiEvent::Error {
-            code: jcode_sdk::api::ErrorCode::InvalidRequest,
-            message: message.into(),
-        });
-    }
+    // Core callers can bypass the picker. Reject invalid attachments before sending.
+    let wire = match &mut request {
+        Request::MessageWithImages { content, images, .. }
+        | Request::SoftInterruptWithImages { content, images, .. } => {
+            match crate::session::prepare_attachments(content, images) {
+                Ok(media) => media,
+                Err(message) => return Some(ApiEvent::Error {
+                    code: jcode_sdk::api::ErrorCode::InvalidRequest,
+                    message: message.into(),
+                }),
+            }
+        }
+        _ => Vec::new(),
+    };
     // User-authored input must never vanish silently when the link drops.
     let user_input = matches!(
         request,
@@ -1095,17 +1096,13 @@ fn execute(client: &JcodeClient, sid: &str, request: Request) -> Option<ApiEvent
             | Request::SoftInterruptWithImages { .. }
     );
     let usage_request = matches!(request, Request::AccountUsage { .. });
-    let wire = |images: Vec<SessionImage>| images.iter().map(SessionImage::wire).collect::<Vec<_>>();
     let result = match request {
-        Request::Message { content, .. } => client.send_message(sid, &content, vec![], None).map(|_| None),
-        Request::MessageWithImages { content, images, .. } => {
-            client.send_message(sid, &content, wire(images), None).map(|_| None)
+        Request::Message { content, .. } | Request::MessageWithImages { content, .. } => {
+            client.send_message(sid, &content, wire, None).map(|_| None)
         }
-        Request::SoftInterruptWithImages { id, content, images, urgent } => client
-            .soft_interrupt_with_id(sid, &content, wire(images), urgent, Some(&interrupt_client_id(id)))
-            .map(|_| None),
-        Request::SoftInterrupt { id, content, urgent } => client
-            .soft_interrupt_with_id(sid, &content, vec![], urgent, Some(&interrupt_client_id(id)))
+        Request::SoftInterruptWithImages { id, content, urgent, .. }
+        | Request::SoftInterrupt { id, content, urgent } => client
+            .soft_interrupt_with_id(sid, &content, wire, urgent, Some(&interrupt_client_id(id)))
             .map(|_| None),
         Request::Cancel { .. } => client.cancel(sid).map(|_| None),
         Request::CancelSoftInterrupts { .. } => client.cancel_soft_interrupts(sid).map(|_| None),
@@ -1351,6 +1348,9 @@ mod tests {
                     continue;
                 }
                 assert_eq!(req["session_id"], "chat");
+                let content = req["content"].as_str().unwrap();
+                assert!(content.starts_with(if expected == "send_message" { "watch" } else { "compare" }));
+                assert!(content.contains(r#"{"name":"source.rs","text":"fn main() {}"}"#));
                 assert_eq!(
                     req["images"],
                     json!([
@@ -1378,6 +1378,7 @@ mod tests {
         .unwrap();
         let images = vec![
             SessionImage::new("video/mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec()),
+            SessionImage::file("source.rs", b"fn main() {}".to_vec()),
             SessionImage::new("image/png", vec![1, 2, 3]),
         ];
         assert!(matches!(
