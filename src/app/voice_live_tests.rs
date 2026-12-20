@@ -78,6 +78,53 @@ fn microphone_and_connection_status_stay_above_the_input(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn voice_ready_polls_now_and_again_on_the_first_frame(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        seed(app, "Draft", cx);
+        app.voice.busy = true;
+        app.voice.starting = true;
+        let recording = Recording::test_delayed(Duration::ZERO, Ok("final".into()));
+        recording.test_publish("ready");
+        app.voice_started(app.voice.generation, app.active_tab, Ok(recording), cx);
+    });
+    cx.run_until_parked(); // No simulated time has elapsed.
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "Draft ready");
+        app.voice.recording.as_ref().unwrap().test_publish("updated");
+    });
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "Draft updated");
+        app.cancel_voice(cx);
+        assert_eq!(app.composer.read(cx).text(), "Draft");
+    });
+}
+
+#[gpui::test]
+fn voice_cancel_reaches_pending_start_before_the_ready_callback(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        seed(app, "Original draft", cx);
+        app.account.as_mut().unwrap().api_key.clear(); // Never open a real mic or relay.
+        app.voice.preparation = Some(crate::voice_capture::Preparation::default());
+        app.begin_voice(true, cx);
+        let token = app.voice.cancel.clone().expect("startup is cancellable");
+        assert!(app.voice.starting && app.voice.preparation.is_none());
+        app.cancel_voice(cx);
+        assert!(token.load(std::sync::atomic::Ordering::Acquire));
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, cx| {
+        assert!(app.voice.status().is_none() && app.voice.recording.is_none());
+        assert_eq!(app.composer.read(cx).text(), "Original draft");
+    });
+}
+
+#[gpui::test]
 fn cancelling_pending_finalization_signals_the_network_worker(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);

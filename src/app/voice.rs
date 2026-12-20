@@ -46,6 +46,7 @@ struct LiveDictation {
 
 #[derive(Default)]
 pub(super) struct VoiceState {
+    pub(super) preparation: Option<crate::voice_capture::Preparation>,
     pub recording: Option<Recording>,
     pub busy: bool,
     pub starting: bool,
@@ -284,16 +285,19 @@ impl MobileApp {
         let generation = self.voice.generation;
         let tab = self.active_tab;
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
+            // Consume an already available level immediately. Don't lose the
+            // first meter update to two out-of-phase 50 ms timers.
+            for poll in 0.. {
                 if !this
                     .update(cx, |this, cx| this.poll_live_voice(generation, tab, cx))
                     .unwrap_or(false)
                 {
                     break;
                 }
+                let interval = if poll < 4 { 16 } else { 50 };
+                cx.background_executor()
+                    .timer(Duration::from_millis(interval))
+                    .await;
             }
         })
         .detach();
@@ -557,6 +561,7 @@ impl MobileApp {
     }
 
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
+        self.voice.preparation = None;
         if let Some(cancel) = self.voice.cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -678,6 +683,7 @@ impl MobileApp {
                 }
             }
             Err(error) => {
+                self.voice.cancel = None;
                 self.voice.error = Some(error);
                 self.voice.live = LiveDictation::default();
                 self.voice.locked = false;
@@ -734,12 +740,17 @@ impl MobileApp {
         let generation = self.voice.generation;
         let tab = self.active_tab;
         let gate = self.voice.mic_gate.clone();
+        let preparation = self.voice.preparation.take().unwrap_or_default();
+        // Cancellation must reach the worker even while waiting for the
+        // previous segment or a first-use permission prompt.
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.voice.cancel = Some(cancel.clone());
         let task = cx.background_spawn(async move {
             // A just-finished pulled message may still be releasing the mic.
             if let Some(gate) = gate {
                 gate.wait(Duration::from_secs(3));
             }
-            Recording::start(account)
+            Recording::start(account, preparation, cancel)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

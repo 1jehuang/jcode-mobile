@@ -279,6 +279,42 @@ fn current_wav(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     None
 }
 
+/// An upward composer pan can prepare an inactive iOS recorder. Dropping it
+/// closes the start channel, without requesting permission or touching the mic.
+/// Other platforms keep their original lazy start.
+#[derive(Default)]
+pub(crate) struct Preparation {
+    #[cfg(target_os = "ios")]
+    pending: Option<imp::Pending>,
+}
+
+impl Preparation {
+    pub(crate) fn for_pull() -> Self {
+        Self {
+            #[cfg(target_os = "ios")]
+            pending: imp::prepare().ok(),
+        }
+    }
+
+    pub(crate) fn start_stream(
+        self,
+        pcm: tokio::sync::mpsc::Sender<Vec<i16>>,
+        cancel: std::sync::Arc<AtomicBool>,
+    ) -> Result<Recording, String> {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Microphone recording was cancelled".into());
+        }
+        #[cfg(target_os = "ios")]
+        {
+            Ok(Recording {
+                worker: Some(imp::start_prepared(self.pending, Some(pcm), cancel)?),
+            })
+        }
+        #[cfg(not(target_os = "ios"))]
+        Recording::start_stream(pcm)
+    }
+}
+
 pub struct Recording {
     #[cfg(any(target_os = "ios", target_os = "linux", target_os = "android"))]
     worker: Option<imp::Worker>,
@@ -706,15 +742,20 @@ mod imp {
         }
     }
 
-    pub(super) fn start(
+    struct Start {
+        _reservation: Reservation,
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
-    ) -> Result<Worker, String> {
-        RESERVED
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| {
-                "Another microphone recording is starting, recording, or cleaning up".to_owned()
-            })?;
-        let reservation = Reservation;
+        cancel: Arc<AtomicBool>,
+    }
+
+    pub(super) struct Pending {
+        start: mpsc::Sender<Start>,
+        ready: mpsc::Receiver<Result<(), String>>,
+        worker: Worker,
+    }
+
+    pub(super) fn prepare() -> Result<Pending, String> {
+        let (start, requested) = mpsc::channel::<Start>();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let live = Arc::new(super::Live::default());
         let worker_live = live.clone();
@@ -723,8 +764,6 @@ mod imp {
         let join = thread::Builder::new()
             .name("voice-capture".into())
             .spawn(move || {
-                let _reservation = reservation;
-                let mut stream = super::PcmStream::new(pcm);
                 let result = objc2::rc::autoreleasepool(|_| {
                     let mut tail = super::WavPcmTail::default();
                     let interrupted = Arc::new(AtomicBool::new(false));
@@ -732,15 +771,21 @@ mod imp {
                         Ok(observers) => observers,
                         Err(error) => { let _ = ready_tx.send(Err(error)); return Ok(Vec::new()); }
                     };
-                    let capture = unsafe { Capture::start(&interrupted) };
-                    let mut capture = match capture {
+                    // All AVFoundation objects stay here. Until START we hold
+                    // neither the exclusive reservation nor an audio session.
+                    let prepared = unsafe { Capture::prepare() };
+                    let Ok(Start { _reservation, pcm, cancel }) = requested.recv() else {
+                        return Ok(Vec::new()); // abandoned pull
+                    };
+                    let mut stream = super::PcmStream::new(pcm);
+                    let mut capture = match prepared.and_then(|c| unsafe { c.start(&interrupted, &cancel) }) {
                         Ok(capture) => capture,
                         Err(error) => {
                             let _ = ready_tx.send(Err(error));
                             return Ok(Vec::new());
                         }
                     };
-                    if interrupted.load(Ordering::Acquire) {
+                    if interrupted.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
                         let _ = ready_tx.send(Err("Recording interrupted during setup".into()));
                         return Ok(Vec::new());
                     }
@@ -749,8 +794,12 @@ mod imp {
                     }
                     // Native recordForDuration also enforces this limit independently.
                     let started = std::time::Instant::now();
+                    // An extra meter tick at 16 ms should not push the first
+                    // 50 ms PCM read out to 66 ms, or probe an unfinished header.
+                    let mut early_meter = true;
+                    let mut interval = Duration::from_millis(16);
                     let keep = loop {
-                        match commands.recv_timeout(Duration::from_millis(50)) {
+                        match commands.recv_timeout(interval) {
                             Ok(keep) => break keep,
                             Err(mpsc::RecvTimeoutError::Disconnected) => break false,
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -763,6 +812,12 @@ mod imp {
                                 worker_live.level(10.0f32.powf(db / 20.0));
                             }
                         }
+                        if early_meter {
+                            early_meter = false;
+                            interval = Duration::from_millis(50).saturating_sub(started.elapsed());
+                            continue;
+                        }
+                        interval = Duration::from_millis(50);
                         tail.poll(&capture.path.0, &mut stream)?;
                         if worker_live.requested.swap(false, Ordering::AcqRel) {
                             let snapshot = File::open(&capture.path.0).ok().and_then(|file| {
@@ -803,18 +858,44 @@ mod imp {
                 result
             })
             .map_err(|e| format!("Cannot start recording worker: {e}"))?;
-        match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Worker {
-                live,
-                command,
-                join,
-            }),
+        Ok(Pending {
+            start,
+            ready: ready_rx,
+            worker: Worker { live, command, join },
+        })
+    }
+
+    pub(super) fn start(
+        pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
+    ) -> Result<Worker, String> {
+        start_prepared(None, pcm, Arc::new(AtomicBool::new(false)))
+    }
+
+    pub(super) fn start_prepared(
+        pending: Option<Pending>,
+        pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Worker, String> {
+        let Pending { start, ready, worker } = match pending {
+            Some(pending) => pending,
+            None => prepare()?,
+        };
+        RESERVED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| {
+                "Another microphone recording is starting, recording, or cleaning up".to_owned()
+            })?;
+        // On early worker failure the rejected Start drops its reservation.
+        // Read the worker's actual setup error from ready in either case.
+        let _ = start.send(Start { _reservation: Reservation, pcm, cancel });
+        match ready.recv() {
+            Ok(Ok(())) => Ok(worker),
             Ok(Err(error)) => {
-                let _ = join.join();
+                let _ = worker.join.join();
                 Err(error)
             }
             Err(_) => {
-                let _ = join.join();
+                let _ = worker.join.join();
                 Err("Audio recording worker stopped during startup".into())
             }
         }
@@ -881,7 +962,7 @@ mod imp {
     }
     impl Capture {
         // SAFETY: called only on the recording worker inside an autorelease pool.
-        unsafe fn start(interrupted: &AtomicBool) -> Result<Self, String> {
+        unsafe fn prepare() -> Result<Self, String> {
             unsafe {
                 let session_cls = class(c"AVAudioSession")?;
                 let session: Retained<AnyObject> = msg_send![session_cls, sharedInstance];
@@ -893,20 +974,6 @@ mod imp {
                         "iOS requires NSMicrophoneUsageDescription in Info.plist to record audio"
                             .into(),
                     );
-                }
-                let (tx, rx) = mpsc::sync_channel(1);
-                let permission = block2::RcBlock::new(move |allowed: Bool| {
-                    let _ = tx.send(allowed.as_bool());
-                });
-                let _: () = msg_send![&*session, requestRecordPermission: &*permission];
-                if !rx
-                    .recv_timeout(Duration::from_secs(120))
-                    .map_err(|_| "Microphone permission request timed out".to_owned())?
-                {
-                    return Err("Microphone access denied. Enable it in iOS Settings > Privacy & Security > Microphone.".into());
-                }
-                if interrupted.load(Ordering::Acquire) {
-                    return Err("Recording canceled while waiting for microphone permission".into());
                 }
                 let uuid: *mut AnyObject = msg_send![class(c"NSUUID")?, UUID];
                 let uuid: Retained<NSString> = msg_send![uuid, UUIDString];
@@ -927,20 +994,24 @@ mod imp {
                     active: false,
                     path,
                 };
-                let mut error: *mut AnyObject = std::ptr::null_mut();
-                let category = NSString::from_str("AVAudioSessionCategoryRecord");
-                let ok: Bool =
-                    msg_send![&*capture.session, setCategory: &*category, error: &mut error];
-                if !ok.as_bool() {
-                    return Err(native_error("Cannot configure microphone session", error));
+                // Build an inert recorder, not prepareToRecord (which can use
+                // audio hardware). If the route needs an active session for
+                // init, retry after activation, just as for first-use permission.
+                if capture.permitted() {
+                    capture.recorder = capture.new_recorder().ok();
                 }
-                error = std::ptr::null_mut();
-                let ok: Bool =
-                    msg_send![&*capture.session, setActive: Bool::YES, error: &mut error];
-                if !ok.as_bool() {
-                    return Err(native_error("Cannot activate microphone session", error));
-                }
-                capture.active = true;
+                Ok(capture)
+            }
+        }
+
+        fn permitted(&self) -> bool {
+            // AVAudioSessionRecordPermissionGranted is an NSUInteger FourCC.
+            let status: usize = unsafe { msg_send![&*self.session, recordPermission] };
+            status == u32::from_be_bytes(*b"grnt") as usize
+        }
+
+        unsafe fn new_recorder(&self) -> Result<Retained<AnyObject>, String> {
+            unsafe {
                 let settings: Retained<AnyObject> = msg_send![class(c"NSMutableDictionary")?, new];
                 for (key, value) in [
                     ("AVFormatIDKey", 0x6c70636du32),
@@ -965,7 +1036,7 @@ mod imp {
                     let _: () =
                         msg_send![&*settings, setObject: no, forKey: &*NSString::from_str(key)];
                 }
-                let path = capture
+                let path = self
                     .path
                     .0
                     .to_str()
@@ -973,14 +1044,54 @@ mod imp {
                 let url: *mut AnyObject =
                     msg_send![class(c"NSURL")?, fileURLWithPath: &*NSString::from_str(path)];
                 let allocated: Allocated<AnyObject> = msg_send![class(c"AVAudioRecorder")?, alloc];
-                error = std::ptr::null_mut();
-                capture.recorder =
+                let mut error: *mut AnyObject = std::ptr::null_mut();
+                let recorder: Option<Retained<AnyObject>> =
                     msg_send![allocated, initWithURL: url, settings: &*settings, error: &mut error];
-                let recorder = capture
-                    .recorder
-                    .as_ref()
-                    .ok_or_else(|| native_error("Cannot create audio recorder", error))?;
-                if interrupted.load(Ordering::Acquire) {
+                recorder.ok_or_else(|| native_error("Cannot create audio recorder", error))
+            }
+        }
+
+        unsafe fn start(mut self, interrupted: &AtomicBool, cancel: &AtomicBool) -> Result<Self, String> {
+            let cancelled = || interrupted.load(Ordering::Acquire) || cancel.load(Ordering::Acquire);
+            unsafe {
+                if cancelled() {
+                    return Err("Recording interrupted during setup".into());
+                }
+                if !self.permitted() {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    let permission = block2::RcBlock::new(move |allowed: Bool| {
+                        let _ = tx.send(allowed.as_bool());
+                    });
+                    let _: () = msg_send![&*self.session, requestRecordPermission: &*permission];
+                    if !rx.recv_timeout(Duration::from_secs(120))
+                        .map_err(|_| "Microphone permission request timed out".to_owned())?
+                    {
+                        return Err("Microphone access denied. Enable it in iOS Settings > Privacy & Security > Microphone.".into());
+                    }
+                    if cancelled() {
+                        return Err("Recording canceled while waiting for microphone permission".into());
+                    }
+                }
+                let mut error: *mut AnyObject = std::ptr::null_mut();
+                let category = NSString::from_str("AVAudioSessionCategoryRecord");
+                let ok: Bool = msg_send![&*self.session, setCategory: &*category, error: &mut error];
+                if !ok.as_bool() {
+                    return Err(native_error("Cannot configure microphone session", error));
+                }
+                if cancelled() {
+                    return Err("Recording interrupted during setup".into());
+                }
+                error = std::ptr::null_mut();
+                let ok: Bool = msg_send![&*self.session, setActive: Bool::YES, error: &mut error];
+                if !ok.as_bool() {
+                    return Err(native_error("Cannot activate microphone session", error));
+                }
+                self.active = true;
+                if self.recorder.is_none() {
+                    self.recorder = Some(self.new_recorder()?);
+                }
+                let recorder = self.recorder.as_ref().expect("recorder initialized");
+                if cancelled() {
                     return Err("Recording interrupted during setup".into());
                 }
                 let _: () = msg_send![&**recorder, setMeteringEnabled: Bool::YES];
@@ -988,7 +1099,7 @@ mod imp {
                 if !ok.as_bool() {
                     return Err("iOS could not start microphone recording".into());
                 }
-                Ok(capture)
+                Ok(self)
             }
         }
         fn stop(&mut self) {
