@@ -1,0 +1,13 @@
+{
+  "before": "build-1797773356",
+  "after": "build-1797773706",
+  "title": "See the chat behind the input",
+  "caption": "The reply stays blurred as it passes behind the message field, but the lines are easier to follow.",
+  "alt_before": "The reply fades almost to black behind the empty message field below Latest.",
+  "alt_after": "Faint rows of blurred text show through the field. The placeholder, plus and send arrow stay sharp.",
+  "fixture": "read-reply",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1256, 780, 374],
+  "focus": [18, 104, 730, 201]
+}

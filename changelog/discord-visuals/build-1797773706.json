@@ -1,0 +1,18 @@
+[
+  {
+    "text": "Taller tabs mean longer chats. Wider tabs belong to your current workspace, and a dot marks a working session.",
+    "scenes": ["session-bars", "map-bars"]
+  },
+  {
+    "text": "Tabs and the pinned plan share a color: red for no progress or no todos, amber halfway through, green when done.",
+    "scenes": ["session-bars", "phase-progress"]
+  },
+  {
+    "text": "A little more blurred text shows through the message field and pinned todos as you scroll.",
+    "scenes": ["message-glass", "todo-glass"]
+  },
+  {
+    "text": "The activity timer now shows just the elapsed time, even when you open a chat mid-task.",
+    "scenes": ["activity-time"]
+  }
+]

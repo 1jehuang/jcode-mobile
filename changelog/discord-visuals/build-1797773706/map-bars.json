@@ -1,0 +1,13 @@
+{
+  "before": "build-1797773356",
+  "after": "build-1797773706",
+  "title": "Spot your workspace on the map",
+  "caption": "The same tab widths carry over to the session map. The two wider bars belong to the selected workspace.",
+  "alt_before": "Six gray and white tabs above the map. The selected sixth tab is tallest.",
+  "alt_after": "All six chats have no todos. The last two red marks are wider, with an underline below the sixth.",
+  "fixture": "session-map",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 82, 780, 420],
+  "focus": [74, 8, 564, 108]
+}

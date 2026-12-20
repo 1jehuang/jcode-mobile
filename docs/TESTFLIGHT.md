@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797773706, session bars, lighter overlays and plain elapsed time, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Tab height reflects total transcript size, not remaining context. Wider bars mark the current workspace. Progress runs from red through amber to green and matches the pinned phase bar. The underline marks selection and a separate dot shows activity.
+- Scrolling text shows through the pinned plan and message field a little more. The status line shows elapsed time without a prefix. It prefers the turn start and otherwise counts time observed on the phone.
+- Signed Mobile `af3a5e861197c9284160f8cef5f049d6026a2e63` on `400a044`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `89`. Managed build `20261220-134058956-15`, stamp `20261220-1334+af3a5e86`. IPA SHA-256 `d52f0eaaa121bc75da8abdef7dc56a0867a513ed8298d9f7931c45d8753ce926`.
+- Verified both archives, four signatures, 36 resource seals, three distribution profiles and matching arm64 symbols. Locked workspace tests: 1,134 passed on signed source and 1,160 on clean main `45a8986`, 21 ignored on each. Another 48 focused tests passed in the working checkout. Dark and light Linux GPUI previews used synthetic chats, not a physical iPhone.
+
 ## Build 1797773356, session map, voice readiness and dev count, December 20, 2026 (UTC)
 
 - **Internal only.** At 13:40:26 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `8c217196-8383-4009-bdf8-cddf1084bb2e`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group, no external groups. No public submission.

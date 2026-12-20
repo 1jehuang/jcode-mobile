@@ -1,0 +1,13 @@
+{
+  "before": "build-1797773356",
+  "after": "build-1797773706",
+  "title": "Match the plan to its tab",
+  "caption": "Two of four tasks are complete. The tab and phase bar are both amber, and each segment still shows its own progress.",
+  "alt_before": "The selected tab is dark, Phase 2/3 is blue, and the three segments use green and gray.",
+  "alt_after": "The selected tab, Phase 2/3, segments and 2/4 count share an amber color. The first segment is full and the second is half full.",
+  "fixture": "tab-phases",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 82, 780, 260],
+  "focus": [36, 124, 678, 68]
+}

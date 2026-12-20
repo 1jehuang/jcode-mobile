@@ -1,0 +1,13 @@
+{
+  "before": "build-1797773356",
+  "after": "build-1797773706",
+  "title": "Read the session tabs",
+  "caption": "Taller bars mean longer chats. Wider bars show your workspace. A dot marks a working chat and the underline marks your selection.",
+  "alt_before": "The active tab is tall and green while the others are gray. The Research plan shows 0/4.",
+  "alt_after": "Two sets of four bars rise from short to tall. The first four are wider. A dot sits above the selected red bar, which matches the 0/4 plan.",
+  "fixture": "tab-signals",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 82, 780, 260],
+  "focus": [28, 8, 566, 104]
+}

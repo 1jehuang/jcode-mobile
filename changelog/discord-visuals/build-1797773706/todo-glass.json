@@ -1,0 +1,13 @@
+{
+  "before": "build-1797773356",
+  "after": "build-1797773706",
+  "title": "Scroll behind pinned todos",
+  "caption": "A lighter tint lets the blurred reply show through without moving the pinned plan.",
+  "alt_before": "Dim text sits behind Check ferry times, a green progress bar and a gray 1/2 count.",
+  "alt_after": "Lines of the reply show a little more clearly through the card behind Check ferry times and the amber progress bar.",
+  "fixture": "glass-reply",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 186, 780, 261],
+  "focus": [32, 25, 692, 96]
+}

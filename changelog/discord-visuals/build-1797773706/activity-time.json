@@ -1,0 +1,13 @@
+{
+  "before": "build-1797773356",
+  "after": "build-1797773706",
+  "title": "A simpler activity timer",
+  "caption": "When you join work in progress, the timer uses the same format as a chat you started.",
+  "alt_before": "The working status shows ≥2s before the task name Draft.",
+  "alt_after": "The same status shows 2s followed by Draft, with no prefix.",
+  "fixture": "tab-phases",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 542, 440, 88],
+  "focus": [195, 12, 202, 62]
+}
