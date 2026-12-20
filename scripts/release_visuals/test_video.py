@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
@@ -23,6 +23,39 @@ else:
 
 
 class GestureTests(unittest.TestCase):
+    def test_video_reader_stays_in_the_private_display_and_preserves_rgb(self):
+        crop = (11, 21, 3, 2)
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            gestures._reader(crop)
+        self.enterContext(patch.object(gestures, '__file__', '/fixtures/gestures.py'))
+        self.enterContext(patch.object(gestures.os.path, 'isfile', return_value=True))
+        self.enterContext(patch.dict(gestures.os.environ, {'DISPLAY': ':27'}))
+        with patch.dict('sys.modules', {'gi': None}), patch('PIL.ImageGrab.grab') as fallback:
+            gestures._reader(crop)()
+            fallback.assert_called_once_with(xdisplay=':27', bbox=(11, 21, 14, 23))
+
+        gdk = Mock()
+        self.enterContext(patch.dict('sys.modules', {'gi': Mock(), 'gi.repository': Mock(Gdk=gdk)}))
+        root = gdk.get_default_root_window.return_value
+        root.get_display.return_value.get_name.return_value = ':28'
+        root.get_scale_factor.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, 'private X11'):
+            gestures._reader(crop)
+        root.get_display.return_value.get_name.return_value = ':27'
+        buf = gdk.pixbuf_get_from_window.return_value
+        buf.get_width.return_value = 3
+        buf.get_height.return_value = 2
+        buf.get_n_channels.return_value = 3
+        buf.get_bits_per_sample.return_value = 8
+        buf.get_rowstride.return_value = 12
+        buf.get_pixels.return_value = bytes(range(9)) + b'pad' + bytes(range(9, 18))
+        grab = gestures._reader(crop)
+        self.assertEqual(grab().tobytes(), bytes(range(18)))
+        gdk.pixbuf_get_from_window.assert_called_once_with(root, *crop)
+        buf.get_n_channels.return_value = 4
+        with self.assertRaisesRegex(RuntimeError, 'RGB crop'):
+            grab()
+
     def test_only_named_matching_gestures_inside_the_crop(self):
         scene = common.load(previews.SCENES / 'build-1796813801/image-detail.json', 'mobile')
         pins = previews.sources()

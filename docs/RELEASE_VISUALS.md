@@ -130,7 +130,10 @@ checks offline without running the app, a hosted build or a publication job.
 
 Use a Linux machine with Python 3.12+, Git, hosted JustRust, Bubblewrap with
 user namespaces, Xvfb, xdotool, Mesa lavapipe and system Pillow with XCB and
-WebP. `/usr/bin/python3 -I` must be able to import Pillow. Both repositories
+WebP. `/usr/bin/python3 -I` must be able to import Pillow. For video, system
+PyGObject with GDK 3 lets the recorder read only the crop from the private
+Xvfb. Without it, Pillow reads the phone screen and crops the same native
+pixels. Both paths enforce the same frame deadlines and replay checks. Both repositories
 must contain the pinned commits. Keep the artifact directory private and
 outside the checkout. Only `--prepare` needs hosted builds. It extracts the
 pinned Git archives, runs `justrust build --remote` and saves the resulting

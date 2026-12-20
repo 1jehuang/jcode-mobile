@@ -79,11 +79,41 @@ def timeline(name, action, crop):
     return plan
 
 
+def _reader(crop):
+    """Read only the reviewed rectangle from phone.py's private Xvfb."""
+    from PIL import Image, ImageGrab
+
+    if __file__ != '/fixtures/gestures.py' or not os.path.isfile('/preview'):
+        raise RuntimeError('Video requires the private phone capture namespace')
+    display = os.environ['DISPLAY']
+    x, y, w, h = crop
+    # Pillow opens a new X connection and transfers the entire phone even
+    # with a bbox. On busy hosts that can take longer than one frame.
+    try:
+        import gi
+        gi.require_version('Gdk', '3.0')
+        from gi.repository import Gdk
+    except (ImportError, ValueError):
+        return lambda: ImageGrab.grab(xdisplay=display, bbox=(x, y, x+w, y+h))
+
+    root = Gdk.get_default_root_window()
+    if root is None or root.get_scale_factor() != 1 or root.get_display().get_name() != display:
+        raise RuntimeError('Expected the native private X11 display')
+
+    def grab():
+        buf = Gdk.pixbuf_get_from_window(root, x, y, w, h)
+        if not buf or (buf.get_width(), buf.get_height(), buf.get_n_channels(), buf.get_bits_per_sample()) != (w, h, 3, 8):
+            raise RuntimeError('Expected an unscaled RGB crop from Xvfb')
+        return Image.frombytes('RGB', (w, h), buf.get_pixels(), 'raw', 'RGB', buf.get_rowstride(), 1)
+
+    return grab
+
+
 def record(plan, crop, app, touch):
     """Run only on phone.py's private display. Stream unmarked crops, not full screens."""
     from PIL import ImageGrab
 
-    x, y, w, h = crop
+    grab = _reader(crop)
     previous = None
     start = time.monotonic()
     for i, point in enumerate(plan.samples):
@@ -100,11 +130,13 @@ def record(plan, crop, app, touch):
         # Give GPUI time to paint after delivering this sample. Do not silently
         # time-stretch a stalled preview, or pass a blank display off as motion.
         time.sleep(max(0, deadline + .5 / FPS - time.monotonic()))
-        frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+        frame = grab()
         low, high = frame.convert('L').getextrema()
+        if high - low < 50:  # A valid crop can be empty during a transition.
+            low, high = ImageGrab.grab(xdisplay=os.environ['DISPLAY']).convert('L').getextrema()
         if app.poll() is not None or high - low < 50:
             raise RuntimeError('Preview exited or did not paint while recording')
         if time.monotonic() - deadline > 3 / FPS:
             print(f'Phone preview stalled at frame {i}. Retry on an idle host.', file=sys.stderr)
             raise SystemExit(STALLED)
-        sys.stdout.buffer.write(frame.crop((x, y, x+w, y+h)).convert('RGB').tobytes())
+        sys.stdout.buffer.write(frame.tobytes())
