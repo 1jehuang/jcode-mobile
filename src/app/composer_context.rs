@@ -1,14 +1,15 @@
 //! Session facts around the editor. The runtime doing inference and the machine
 //! executing tools are independent. Never use the phone's sign-in as a route.
-use super::session_facts::{Ink, Location, Runtime, clean};
+use super::session_facts::{Ink, Location, Machine, Runtime, clean};
 use super::*;
+use crate::ink_border::Icon;
 use crate::labels::pretty_model;
 use jcode_mobile_core::mobile_sync::SyncedSession;
 
 #[derive(Debug, PartialEq)]
-struct Labels {
+struct Labels<'a> {
     runtime: Option<Runtime>,
-    machine: String,
+    machine: Machine<'a>,
     repo: String,
     model: String,
     method: &'static str,
@@ -22,8 +23,8 @@ fn method_label(method: Option<&str>) -> &'static str {
     }
 }
 
-impl Labels {
-    fn for_session(session: &SessionState, computer: Option<&SyncedSession>) -> Self {
+impl<'a> Labels<'a> {
+    fn for_session(session: &SessionState, computer: Option<&'a SyncedSession>) -> Self {
         if let Some(row) = computer {
             let live = row.context.as_ref().filter(|_| row.can_message());
             let place = Location::computer(row);
@@ -31,7 +32,7 @@ impl Labels {
                 .or_else(|| clean(row.model.as_deref()));
             return Self {
                 runtime: place.runtime,
-                machine: place.machine.into(),
+                machine: place.machine,
                 repo: place.repo.unwrap_or_else(|| "No folder".into()),
                 model: model.map_or_else(|| "Model".into(), |name| pretty_model(Some(name))),
                 method: method_label(live.and_then(|c| c.auth_method.as_deref())),
@@ -43,10 +44,11 @@ impl Labels {
                 .repo_root
                 .as_deref()
                 .or(session.working_dir.as_deref()),
+            session.sandbox_active(),
         );
         Self {
             runtime: place.runtime,
-            machine: place.machine.into(),
+            machine: place.machine,
             repo: place.repo.unwrap_or_else(|| "Choose folder".into()),
             model: pretty_model(clean(session.model_name.as_deref())),
             method: method_label(session.auth_method.as_deref()),
@@ -98,7 +100,7 @@ struct Line<'a> {
 
 impl<'a> Line<'a> {
     fn fit(
-        facts: &'a Labels,
+        facts: &'a Labels<'_>,
         failover: bool,
         show_route: bool,
         effort: Option<&'a str>,
@@ -113,7 +115,10 @@ impl<'a> Line<'a> {
                     _ => RuntimeMark::Text(rt.label()),
                 })
             },
-            machine: &facts.machine,
+            machine: match facts.machine {
+                Machine::Empty | Machine::Sandbox => "",
+                machine => machine.label(),
+            },
             model: if show_route { &facts.model } else { "" },
             // Saved history has no current serving account. Don't display a
             // generic account control in place of the actual destination.
@@ -160,10 +165,9 @@ impl<'a> Line<'a> {
             });
         }
         if crowded(&line) {
-            line.machine = match line.machine {
-                "Sandbox" => "Sandbox",
-                "Cloud VM" => "VM",
-                "Jcode Cloud" => "Cloud",
+            line.machine = match facts.machine {
+                Machine::CloudVm => "VM",
+                Machine::Named("Jcode Cloud") => "Cloud",
                 _ => "",
             };
         }
@@ -187,14 +191,17 @@ impl MobileApp {
         computer: Option<&SyncedSession>,
         preview: bool,
         failover: bool,
-        has_environments: bool,
+        environments: Option<&[jcode_mobile_core::ExecutionEnvironment]>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, gpui::Stateful<gpui::Div>) {
         let mut facts = Labels::for_session(session, computer);
-        // A real snapshot supersedes the legacy single executor. In particular
-        // the computer a session came from need not have run any tools.
-        if has_environments { facts.machine.clear(); }
+        // Even an explicit [] supersedes both the old executor and publisher
+        // name. Only a nonempty activity strip takes the frame's place.
+        if environments.is_some() {
+            facts.machine = Machine::Empty;
+        }
+        let has_environments = environments.is_some_and(|rows| !rows.is_empty());
         let ink = Ink::new(t, facts.runtime);
         let cloud = computer.is_none();
         // JetBrains Mono advances by 0.6em. Use the chat column, not the
@@ -272,16 +279,19 @@ impl MobileApp {
                     full: &str,
                     text: &str,
                     min_width: f32,
-                    icon: Option<&'static str>| {
+                    icon: Option<Icon>| {
             let destination = id == "pill-runtime" && failover;
             let detail = if destination {
                 CLOUD_DETAIL.to_owned()
+            } else if id == "pill-machine" && facts.machine == Machine::Empty {
+                full.to_owned()
             } else {
                 format!("{kind}: {full}")
             };
             let color = match id {
                 "pill-runtime" if destination => t.warning,
                 "pill-runtime" => ink.runtime,
+                "pill-machine" if facts.machine == Machine::Empty => t.text_secondary,
                 "pill-machine" => ink.machine,
                 "location" => ink.repo,
                 "pill-model" => ink.model,
@@ -301,9 +311,13 @@ impl MobileApp {
                 .when(id == "pill-runtime", |d| d.flex_none())
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .when_some(icon, |d, path| {
+                .when_some(icon, |d, icon| {
+                    if let Icon::Kernel { .. } = icon {
+                        let side = cloud_width.min(line_height() - 2.).min(share);
+                        return d.child(crate::ink_border::ink_icon(icon, side, side, color));
+                    }
                     let w = if id == "pill-runtime" { cloud_width } else { em * 1.3 };
-                    d.child(crate::ink_border::ink_icon(path, w, w / 1.5, color))
+                    d.child(crate::ink_border::ink_icon(icon, w, w / 1.5, color))
                 })
                 .when(!text.is_empty(), |d| {
                     d.child(
@@ -360,11 +374,7 @@ impl MobileApp {
                 .when(git.is_none(), |d| d.flex_1()),
             )
             .children(git);
-        let machine_icon = if cloud || facts.machine == "Jcode Cloud" {
-            "icons/cloud.svg"
-        } else {
-            "icons/laptop.svg"
-        };
+        let machine_icon = facts.machine.icon();
         let metadata = div()
             .id("chat-metadata")
             .debug_selector(|| selector("chat-metadata"))
@@ -379,7 +389,7 @@ impl MobileApp {
             .overflow_hidden()
             .when_some(line.runtime, |d, mark| {
                 let (full, text, icon) = match mark {
-                    RuntimeMark::Cloud => (Runtime::Serverless.label(), runtime_caption, Some("icons/cloud.svg")),
+                    RuntimeMark::Cloud => (Runtime::Serverless.label(), runtime_caption, Some(Icon::Svg("icons/cloud.svg"))),
                     RuntimeMark::Text(name) => (name, name, None),
                 };
                 d.child(pill("pill-runtime", "Runtime", full, text, 0., icon))
@@ -392,12 +402,12 @@ impl MobileApp {
                     } else {
                         "Execution machine"
                     },
-                    &facts.machine,
+                    facts.machine.label(),
                     line.machine,
                     24.,
                     // Don't paint two clouds next to one another when the
                     // execution machine's name is already visible.
-                    (machine_icon != "icons/cloud.svg" || line.machine.is_empty()
+                    (machine_icon != Icon::Svg("icons/cloud.svg") || line.machine.is_empty()
                         || line.runtime != Some(RuntimeMark::Cloud)).then_some(machine_icon),
                 ))
             })
@@ -459,12 +469,11 @@ mod tests {
         session.account_label = Some("unrelated".into());
         session.account_masked_email = Some("x***y@other.example".into());
         let mut computer = row();
-        let facts = |r: &SyncedSession| Labels::for_session(&session, Some(r));
         assert_eq!(
-            facts(&computer),
+            Labels::for_session(&session, Some(&computer)),
             Labels {
                 runtime: Some(Runtime::Serverless),
-                machine: "buildbox".into(),
+                machine: Machine::Named("buildbox"),
                 repo: "/widgets".into(),
                 model: "Opus 5.5".into(),
                 method: "OAuth"
@@ -474,20 +483,23 @@ mod tests {
         context.runtime = Some("local".into());
         context.execution_machine = None;
         context.auth_method = Some("api_key".into());
-        assert_eq!(facts(&computer).machine, "XPS14");
-        assert_eq!(facts(&computer).runtime, Some(Runtime::Local));
-        assert_eq!(facts(&computer).method, "API key");
+        let facts = Labels::for_session(&session, Some(&computer));
+        assert_eq!(facts.machine, Machine::Named("XPS14"));
+        assert_eq!(facts.runtime, Some(Runtime::Local));
+        assert_eq!(facts.method, "API key");
         computer.live = false;
-        assert_eq!(facts(&computer).runtime, Some(Runtime::Synced));
-        assert_eq!(facts(&computer).method, "Account");
+        let facts = Labels::for_session(&session, Some(&computer));
+        assert_eq!(facts.runtime, Some(Runtime::Synced));
+        assert_eq!(facts.method, "Account");
         let old: SyncedSession =
             serde_json::from_value(json!({"session_id":"old", "source":"local", "live":true,
             "model":"gpt-5.1", "cwd":"/src/other/", "context":{"runtime":5}}))
             .unwrap();
-        assert_eq!(facts(&old).runtime, None);
-        assert_eq!(facts(&old).repo, "/other");
-        assert_eq!(facts(&old).model, "GPT-5.1");
-        assert_eq!(facts(&old).method, "Account");
+        let facts = Labels::for_session(&session, Some(&old));
+        assert_eq!(facts.runtime, None);
+        assert_eq!(facts.repo, "/other");
+        assert_eq!(facts.model, "GPT-5.1");
+        assert_eq!(facts.method, "Account");
     }
 
     #[test]
@@ -506,7 +518,8 @@ mod tests {
 
     #[test]
     fn footer_keeps_auth_method_without_an_address_or_abbreviating_the_destination() {
-        let facts = Labels::for_session(&SessionState::default(), Some(&row()));
+        let computer = row();
+        let facts = Labels::for_session(&SessionState::default(), Some(&computer));
         let full = Line::fit(&facts, false, true, None, 90);
         assert_eq!(full.method, "OAuth");
         assert_eq!(full.machine, "buildbox");
@@ -583,6 +596,42 @@ mod tests {
     }
 
     const COMPUTER: &[&str] = &["pill-runtime", "pill-machine", "pill-model", "pill-account"];
+
+    #[gpui::test]
+    fn sandbox_changes_only_the_machine_mark_and_tap_description(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        resize(&view, cx, 320.);
+        let target = cx.debug_bounds("pill-machine").unwrap();
+        for active in [false, true, false] {
+            if active {
+                view.update(cx, |app, cx| {
+                    app.session = session_facts::sandbox_session("session_exec-chat");
+                    cx.notify();
+                });
+            }
+            draw(cx);
+            assert_line(cx, COMPUTER);
+            assert_eq!(cx.debug_bounds("pill-machine").unwrap().size, target.size);
+            tap(cx, "pill-machine");
+            view.read_with(cx, |app, _| {
+                let facts = Labels::for_session(&app.session, None);
+                let line = Line::fit(&facts, false, true, None, 100);
+                assert_eq!(line.runtime, Some(RuntimeMark::Cloud));
+                assert_eq!(line.machine, "");
+                assert_eq!(facts.machine.icon(), Icon::Kernel { active });
+                let detail = if active { "Execution machine: Sandbox" } else { "No active execution environment" };
+                assert_eq!(app.test_toast(), Some(detail));
+                assert!(!app.dir_picker && !app.model_picker);
+            });
+            if active {
+                view.update(cx, |app, cx| {
+                    app.session.apply(ConnectionOutput::Phase(ConnectionPhase::Disconnected));
+                    cx.notify();
+                });
+            }
+        }
+    }
 
     #[gpui::test]
     fn standalone_repo_stays_above_editor_and_footer_stays_compact(cx: &mut TestAppContext) {

@@ -88,7 +88,7 @@ pub enum Shape {
     Donut,
     /// justrust: the spoked gear.
     Gear,
-    /// rust-kernel: a core cube inside a box frame.
+    /// FrameKernel: a core cube inside a box frame.
     Kernel,
     /// form lang: the proof tower of stacked slabs.
     Form,
@@ -601,6 +601,41 @@ pub fn draw(orient: Quat, w: usize, h: usize, backing_scale: f32) -> Vec<f32> {
 pub fn draw_shape(shape: Shape, orient: Quat, w: usize, h: usize) -> Vec<f32> {
     let g = gbuffer_shape(shape, &q_to_mat3(orient), w, h);
     style(&g, w, h, shape.canvas_width() * 2.)
+}
+
+pub const KERNEL_SIDE: usize = 66;
+
+/// One still of FrameKernel for both states. At footer size the foreground
+/// beams would obscure the core. Knock out a one-point gutter around its
+/// isometric silhouette and give the occupied faces a stronger wash.
+#[allow(dead_code)] // Called by build.rs and by the mask regression test.
+pub fn kernel_icons() -> (Vec<u8>, Vec<u8>) {
+    const N: usize = 72;
+    let pose = q_mul(
+        q_axis_angle(1., 0., 0., (1. / 3_f32.sqrt()).asin()),
+        q_axis_angle(0., 1., 0., -std::f32::consts::FRAC_PI_4),
+    );
+    let shape = Shape::Kernel;
+    let g = gbuffer_shape(shape, &q_to_mat3(pose), N, N);
+    let ink = style(&g, N, N, shape.canvas_width() * 2.);
+    let mut frame = Vec::with_capacity(KERNEL_SIDE * KERNEL_SIDE);
+    let mut kernel = Vec::with_capacity(KERNEL_SIDE * KERNEL_SIDE);
+    // The perspective camera places the centre of the outline three samples
+    // below the projected origin. Keep equal margins around the outer beams.
+    for y in 6..N {
+        for x in 3..N - 3 {
+            let dx = (x as f32 + 0.5 - N as f32 / 2.).abs();
+            let dy = (y as f32 + 0.5 - N as f32 / 2.).abs();
+            let radius = dx.max(0.5 * dx + 0.5 * 3_f32.sqrt() * dy);
+            let a = ink[y * N + x];
+            let hit = g[(N - 1 - y) * N + x][3] > 0.; // bottom-up depth
+            let rim = if radius < 15. { 0. } else { (a * 2.15).max(if hit { 0.3 } else { 0. }) };
+            let filled = if radius < 11.5 { 0.65 + 0.5 * a } else { rim };
+            frame.push((rim * 255.).round() as u8);
+            kernel.push((filled * 255.).round() as u8);
+        }
+    }
+    (frame, kernel)
 }
 
 /// Calm, single-stroke pen for UI chrome. The noise follows the mark, not

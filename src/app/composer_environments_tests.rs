@@ -84,7 +84,8 @@ fn one_optional_line_preserves_all_controls_and_safe_area(cx: &mut TestAppContex
     resize(&view, cx, 390., 844.);
     let before = cx.debug_bounds("chat-composer").unwrap();
     assert!(cx.debug_bounds("chat-environments").is_none());
-    assert!(cx.debug_bounds("pill-machine").is_none());
+    tap(cx, "pill-machine");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("No active execution environment")));
     assert!(cx.debug_bounds("pill-model").is_some());
     view.update(cx, |app, _| cloud(&mut app.session, mixed()));
     resize(&view, cx, 390., 844.);
@@ -219,7 +220,9 @@ fn live_computer_context_is_not_the_active_cloud_tab_or_a_legacy_machine(cx: &mu
     empty.context.as_mut().unwrap().execution_environments = Some(vec![]);
     view.update(cx, |app, _| poll(app, &empty));
     resize(&view, cx, 390., 844.);
-    assert!(cx.debug_bounds("chat-environments").is_none() && cx.debug_bounds("pill-machine").is_none());
+    assert!(cx.debug_bounds("chat-environments").is_none());
+    tap(cx, "pill-machine");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("No active execution environment")));
     view.update(cx, |app, _| {
         poll(app, &computer);
         app.apply_local_poll(app.active_tab, Err("offline".into()), None);

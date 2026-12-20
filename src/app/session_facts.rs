@@ -1,8 +1,8 @@
 //! Shared facts for session rows and composer previews. The computer that
 //! published a transcript is not necessarily the one doing inference or tools.
-use crate::theme::Theme;
+use crate::{ink_border::Icon, theme::Theme};
 use gpui::{Hsla, rgb};
-use jcode_mobile_core::{Workspace, mobile_sync::SyncedSession};
+use jcode_mobile_core::{EnvironmentKind, EnvironmentState, ExecutionEnvironment, Workspace, mobile_sync::SyncedSession};
 
 pub(super) fn clean(text: Option<&str>) -> Option<&str> {
     text.map(str::trim)
@@ -35,9 +35,55 @@ impl Runtime {
     }
 }
 
+/// A machine is independent of the inference runtime. An empty frame means
+/// there is no live execution report, not that a Cloud VM is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Machine<'a> {
+    Empty,
+    Sandbox,
+    CloudVm,
+    Named(&'a str),
+}
+
+impl<'a> Machine<'a> {
+    /// The drawer has room for one target. Prefer busy over idle in report
+    /// order. Offline history isn't evidence of a current attachment.
+    pub(super) fn summary(rows: &'a [ExecutionEnvironment]) -> Self {
+        let target = rows.iter().min_by_key(|row| match row.state {
+            EnvironmentState::Busy => 0,
+            EnvironmentState::Idle => 1,
+            EnvironmentState::Offline => 2,
+        });
+        match target {
+            None => Self::Empty,
+            Some(row) if row.state == EnvironmentState::Offline => Self::Empty,
+            Some(row) if row.kind == EnvironmentKind::Sandbox => Self::Sandbox,
+            Some(row) => Self::Named(&row.name),
+        }
+    }
+
+    pub(super) fn label(self) -> &'a str {
+        match self {
+            Self::Empty => "No active execution environment",
+            Self::Sandbox => "Sandbox",
+            Self::CloudVm => "Cloud VM",
+            Self::Named(name) => name,
+        }
+    }
+
+    pub(super) fn icon(self) -> Icon {
+        match self {
+            Self::Empty => Icon::Kernel { active: false },
+            Self::Sandbox => Icon::Kernel { active: true },
+            Self::CloudVm | Self::Named("Jcode Cloud") => Icon::Svg("icons/cloud.svg"),
+            Self::Named(_) => Icon::Svg("icons/laptop.svg"),
+        }
+    }
+}
+
 pub(super) struct Location<'a> {
     pub(super) repo: Option<String>,
-    pub(super) machine: &'a str,
+    pub(super) machine: Machine<'a>,
     pub(super) runtime: Option<Runtime>,
 }
 
@@ -52,22 +98,28 @@ impl<'a> Location<'a> {
             _ if !row.live => Some(Runtime::Synced),
             _ => None,
         };
+        let executor = clean(live.and_then(|c| c.execution_machine.as_deref()));
+        let host = clean(row.host.as_deref());
+        // A computer named "sandbox" is still a computer. A serverless
+        // publisher can fall back to its own host in the execution field.
+        let machine = match (runtime, executor) {
+            (Some(Runtime::Serverless), Some("sandbox")) if host != executor => Machine::Sandbox,
+            _ => Machine::Named(executor.or(host).unwrap_or("Computer")),
+        };
         Self {
             repo: repo(live.and_then(|c| c.repo.as_deref())).or_else(|| repo(row.cwd.as_deref())),
-            machine: clean(live.and_then(|c| c.execution_machine.as_deref()))
-                .or_else(|| clean(row.host.as_deref()))
-                .unwrap_or("Computer"),
+            machine,
             runtime,
         }
     }
 
-    pub(super) fn cloud(workspace: Workspace, path: Option<&str>) -> Self {
+    pub(super) fn cloud(workspace: Workspace, path: Option<&str>, sandbox_active: bool) -> Self {
         Self {
             repo: repo(path),
             machine: match workspace {
-                Workspace::Execution => "Cloud",
-                Workspace::Persistent => "Cloud VM",
-                Workspace::Discover => "Jcode Cloud",
+                Workspace::Execution if sandbox_active => Machine::Sandbox,
+                Workspace::Execution | Workspace::Discover => Machine::Empty,
+                Workspace::Persistent => Machine::CloudVm,
             },
             // Both mobile Cloud workspaces validate serverless inference on attach.
             runtime: Some(Runtime::Serverless),
@@ -101,8 +153,48 @@ impl Ink {
 }
 
 #[cfg(test)]
+pub(super) fn sandbox_session(id: &str) -> jcode_mobile_core::SessionState {
+    use jcode_mobile_core::{ApiEvent, ConnectionOutput, ConnectionPhase, SessionState, jcode_sdk};
+    use serde_json::json;
+    let mut session = SessionState::default();
+    session.apply(ConnectionOutput::Event(ApiEvent::HelloOk {
+        version: 1,
+        server: "direct".into(),
+        capabilities: vec!["mobile.cloud.v1".into()],
+    }));
+    session.apply(ConnectionOutput::Event(ApiEvent::Attached {
+        session: serde_json::from_value(json!({"session_id": id, "status": "running"})).unwrap(),
+    }));
+    session.apply(ConnectionOutput::Phase(ConnectionPhase::Connected));
+    session.apply(ConnectionOutput::Event(ApiEvent::RuntimeCommandResult {
+        session_id: id.into(),
+        command: jcode_sdk::RuntimeCommand::Info,
+        message: String::new(),
+        data: json!({"mobile_sandbox_active": true}),
+    }));
+    session
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_explicit_live_serverless_executor_is_a_sandbox() {
+        let mut row: SyncedSession = serde_json::from_value(serde_json::json!({
+            "session_id": "desk", "source": "local", "host": "Laptop", "live": true,
+            "context": {"runtime": "serverless", "execution_machine": "sandbox"}
+        })).unwrap();
+        assert_eq!(Location::computer(&row).machine, Machine::Sandbox);
+        row.live = false;
+        assert_eq!(Location::computer(&row).machine, Machine::Named("Laptop"));
+        row.live = true;
+        row.host = Some("sandbox".into());
+        assert_eq!(Location::computer(&row).machine, Machine::Named("sandbox"));
+        row.context.as_mut().unwrap().execution_machine = None;
+        assert_eq!(Location::computer(&row).machine.icon(), Icon::Svg("icons/laptop.svg"));
+        assert_eq!(Location::cloud(Workspace::Persistent, None, false).machine, Machine::CloudVm);
+    }
 
     #[test]
     fn repository_ink_is_neutral_in_every_theme() {

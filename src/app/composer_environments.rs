@@ -2,6 +2,7 @@
 //! response can route a request or cause the phone to contact a device.
 use super::composer_context::{FONT_SIZE, line_height};
 use super::*;
+use crate::ink_border::Icon;
 use jcode_mobile_core::{EnvironmentKind, EnvironmentState, ExecutionEnvironment, mobile_sync::SyncedSession};
 use std::ops::Range;
 
@@ -215,9 +216,9 @@ impl MobileApp {
         for index in range {
             let row = &rows[index];
             let ink = color(row.state, t);
-            let (path, h) = match row.kind {
-                EnvironmentKind::Sandbox => ("icons/sandbox.svg", layout.icon),
-                EnvironmentKind::Device => ("icons/laptop.svg", layout.icon * 0.75),
+            let (icon, h) = match row.kind {
+                EnvironmentKind::Sandbox => (Icon::Kernel { active: row.state != EnvironmentState::Offline }, layout.icon),
+                EnvironmentKind::Device => (Icon::Svg("icons/laptop.svg"), layout.icon * 0.75),
             };
             let word = status(row.state, true);
             let chip = div()
@@ -228,7 +229,7 @@ impl MobileApp {
                 .items_center()
                 .gap(px(INNER))
                 .overflow_hidden()
-                .child(crate::ink_border::ink_icon(path, layout.icon, h, ink))
+                .child(crate::ink_border::ink_icon(icon, layout.icon, h, ink))
                 .child(label(layout.name(row), t.text, FONT_SIZE).min_w_0().truncate())
                 .child(
                     label(status(row.state, layout.words), ink, FONT_SIZE)

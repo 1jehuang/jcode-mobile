@@ -579,6 +579,7 @@ impl SyncedSnapshot {
     }
 
     pub fn install(self, state: &mut SessionState) -> SyncedPages {
+        state.local_turn.sandbox = None;
         state.hidden_user_prompts = if self.pages.first_seq().is_none() {
             Some(0)
         } else {
@@ -760,6 +761,8 @@ struct LocalTurn {
     started: Option<Instant>,
     /// Unlike Settings, the activity line must not reuse the previous turn's usage.
     has_usage: bool,
+    /// Display only. Public session/epoch fields can change before the next attachment.
+    sandbox: Option<(String, u64)>,
     prompt_id: Option<u64>,
     /// The wire reports TurnStopped before the terminal Error on failure.
     stopped: Option<AlertTurn>,
@@ -1155,6 +1158,27 @@ impl SessionState {
         self.local_turn.has_usage.then_some((self.token_input, self.token_output))
     }
 
+    fn live_direct_turn(&self) -> bool {
+        self.phase == ConnectionPhase::Connected
+            && self.is_processing
+            // HelloOk enables this only for mobile.cloud.v1, even with no queued rows.
+            && self.direct_unconfirmed.is_some()
+            && self.session_id.as_deref().is_some_and(crate::execution::is_execution_session)
+    }
+
+    /// A connected sandbox in the current chat. Even an empty typed list
+    /// supersedes the turn-only selection sent by older gateways.
+    pub fn sandbox_active(&self) -> bool {
+        if let Some(rows) = &self.execution_environments {
+            return self.phase == ConnectionPhase::Connected && rows.iter().any(|row| {
+                row.kind == crate::EnvironmentKind::Sandbox && row.state != crate::EnvironmentState::Offline
+            });
+        }
+        self.local_turn.sandbox.as_ref().is_some_and(|(session, epoch)| {
+            self.connection_epoch == *epoch && self.session_id.as_ref() == Some(session) && self.live_direct_turn()
+        })
+    }
+
     fn fresh_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -1246,6 +1270,7 @@ impl SessionState {
                 if self.phase == ConnectionPhase::Connected && !session_id.is_empty()
                     && self.session_id.as_ref() == Some(&session_id)
                 {
+                    self.local_turn.sandbox = None;
                     self.execution_environments = Some(environments);
                 }
                 return;
@@ -1266,6 +1291,7 @@ impl SessionState {
 
     fn apply_phase(&mut self, phase: ConnectionPhase) {
         if phase != ConnectionPhase::Connected {
+            self.local_turn.sandbox = None;
             crate::environments::settle(&mut self.execution_environments);
             self.context_window = ContextWindow::default();
             self.refuse_recall();
@@ -1441,6 +1467,7 @@ impl SessionState {
         use ApiEvent::*;
         match event {
             HelloOk { server, capabilities, .. } => {
+                self.local_turn.sandbox = None;
                 self.refuse_recall();
                 self.server_version = Some(server);
                 self.supports_interrupt_ids = capabilities.iter().any(|s| s == "soft_interrupt_ids");
@@ -1465,6 +1492,8 @@ impl SessionState {
                 }
             }
             Attached { session } => {
+                // Even a busy reattach to the same session needs a fresh live report.
+                self.local_turn.sandbox = None;
                 // An optional one-shot request on this attachment. It neither
                 // wakes a parked workspace nor delays history or message sends.
                 self.account_usage_wanted = true;
@@ -1647,7 +1676,10 @@ impl SessionState {
                 "idle" | "cancelled" => self.turn_over(),
                 _ => {}
             },
-            MessageAccepted { .. } => self.is_processing = true,
+            MessageAccepted { .. } => {
+                self.local_turn.sandbox = None;
+                self.is_processing = true;
+            }
             SoftInterruptInjected { session_id, client_ids, display_role, .. } => {
                 if self.session_id.as_deref().is_some_and(|id| id != session_id)
                     || (self.direct_unconfirmed.is_some() && (client_ids.is_empty() || display_role.is_none()))
@@ -1698,6 +1730,14 @@ impl SessionState {
                 self.alert(format!("Error: {message}"), turn);
                 self.want_usage_for(&message);
                 self.error_banner = Some(message);
+            }
+            RuntimeCommandResult { command: jcode_sdk::RuntimeCommand::Info, data, session_id, .. }
+                if self.session_id.as_ref() == Some(&session_id) && self.live_direct_turn()
+                    && self.execution_environments.is_none() =>
+            {
+                if let Some(active) = data.get(crate::execution::SANDBOX_ACTIVE).and_then(|v| v.as_bool()) {
+                    self.local_turn.sandbox = active.then_some((session_id, self.connection_epoch));
+                }
             }
             RuntimeCommandResult { command: jcode_sdk::RuntimeCommand::Usage, data, session_id, .. }
                 if self.session_id.as_deref() == Some(session_id.as_str()) =>
@@ -2150,6 +2190,9 @@ fn fill_name(t: &mut ToolCall, name: String) {
 #[cfg(test)]
 #[path = "context_window_tests.rs"]
 mod context_window_tests;
+
+#[cfg(test)]
+mod sandbox_tests;
 
 #[cfg(test)]
 mod tests {

@@ -21,8 +21,17 @@ struct Progress {
     text: String,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
+    seq: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "crate::environments::snapshot")]
     execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
+    #[serde(default, rename = "execution_machine", deserialize_with = "sandbox_update")]
+    sandbox_active: Option<bool>,
+}
+
+// Missing means unchanged. A present value other than the exact sentinel
+// clears the indicator, even if malformed. Never forward the machine name.
+fn sandbox_update<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<bool>, D::Error> {
+    Ok(Some(serde_json::Value::deserialize(d)?.as_str() == Some("sandbox")))
 }
 
 // Project only display events. Worker routing, account identities and vault
@@ -97,6 +106,8 @@ struct Stream<'a> {
 #[derive(Default)]
 struct Display {
     seen: usize,
+    seq: Option<u64>,
+    sandbox_active: bool,
     legacy: String,
     event_text_len: usize,
     segment: String,
@@ -253,12 +264,35 @@ impl Stream<'_> {
         self.push(ApiEvent::TextDelta { session_id: self.turn.session.clone(), message_id: None, text })
     }
 
-    fn progress(&mut self, progress: Progress, snapshot: bool) -> Result<()> {
-        // Both fresh SSE progress and recovered 202s carry a complete list,
-        // independent of text, event offsets and token counters.
-        if let Some(rows) = progress.execution_environments {
-            self.current(|s| Ok(s.update_environments(rows)))?;
+    fn update_environments(&mut self, progress: &mut Progress) -> Result<()> {
+        // A stale or invalid sequence must not rewind replaceable display
+        // state, but cannot discard this frame's independent events or usage.
+        if let Some(value) = &progress.seq {
+            let Some(seq) = value.as_u64() else { return Ok(()) };
+            if self.display.seq.is_some_and(|last| seq <= last) { return Ok(()); }
+            self.display.seq = Some(seq);
         }
+        // The whole list (even []) supersedes a legacy selection. Old servers
+        // still emit only execution_machine, and only during an active turn.
+        if let Some(rows) = progress.execution_environments.take() {
+            return self.current(|s| Ok(s.update_environments(rows)));
+        }
+        if let Some(active) = progress.sandbox_active && active != self.display.sandbox_active
+            && self.current(|s| Ok(s.environments.is_none()))?
+        {
+            self.display.sandbox_active = active;
+            self.push(ApiEvent::RuntimeCommandResult {
+                session_id: self.turn.session.clone(),
+                command: RuntimeCommand::Info,
+                message: Default::default(),
+                data: serde_json::json!({(SANDBOX_ACTIVE): active}),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn progress(&mut self, mut progress: Progress, snapshot: bool) -> Result<()> {
+        self.update_environments(&mut progress)?;
         // SSE frames are deltas. A result lookup instead includes every prior
         // event. The parallel text field is for old clients, not extra output.
         if self.display.seen == 0 && progress.events.is_empty() {

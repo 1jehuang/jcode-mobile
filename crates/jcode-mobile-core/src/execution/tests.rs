@@ -207,6 +207,15 @@ fn done(events: &EventStream) {
     assert!(matches!(next(events), E::TurnDone { session_id, .. } if session_id == SID));
 }
 
+fn sandbox_event(active: bool) -> E {
+    E::RuntimeCommandResult {
+        session_id: SID.into(),
+        command: jcode_sdk::RuntimeCommand::Info,
+        message: Default::default(),
+        data: json!({"mobile_sandbox_active": active}),
+    }
+}
+
 fn prepared(port: u16) -> CloudPreparation {
     let (slot, worker) = CloudPreparation::start(&config(port), &account()).unwrap();
     worker.join().unwrap();
@@ -391,6 +400,73 @@ fn direct_loopback_catalog_create_history_model_and_stream_without_sandbox() {
 }
 
 #[test]
+fn direct_loopback_sandbox_only_projects_fresh_machine_changes_without_losing_content() {
+    let (port, server) = fixture(|s| {
+        s.login();
+        s.attach(None);
+        let mut post = s.expect("/v1/mobile/turn");
+        post.stream();
+        post.sse(json!({"type":"progress", "seq":1, "events":[
+            {"kind":"tool_start","id":"a","name":"sandbox"},
+            {"kind":"tool_done","id":"a","output":"sandbox"}
+        ]}));
+        post.sse(json!({"type":"progress", "seq":2, "execution_machine":"sandbox"}));
+        post.sse(json!({"type":"progress", "seq":5, "events":[{"kind":"retrying","attempt":1,"max":2}]}));
+        // Missing, stale and duplicate metadata must not undo the selection.
+        post.sse(json!({"type":"progress", "seq":4, "execution_machine":"", "input_tokens":9,"output_tokens":3}));
+        post.sse(json!({"type":"progress", "seq":5, "execution_machine":PRIVATE, "events":[{"kind":"text","text":"a"}]}));
+        post.sse(json!({"type":"progress", "seq":6, "execution_machine":PRIVATE}));
+        post.sse(json!({"type":"progress", "seq":7, "execution_machine":"SANDBOX"}));
+        post.sse(json!({"type":"progress", "seq":8, "execution_machine":"sandbox "}));
+        post.sse(json!({"type":"progress", "seq":9, "execution_machine":"sandbox"}));
+        post.sse(json!({"type":"progress", "seq":10, "execution_machine":{"name":PRIVATE},
+            "events":[{"kind":"text","text":"b"}]}));
+        post.sse(json!({"type":"progress", "seq":"invalid", "execution_machine":"sandbox",
+            "events":[{"kind":"text","text":"c"}]}));
+        post.sse(json!({"type":"progress", "seq":11, "execution_machine":"sandbox"}));
+        post.sse(json!({"type":"progress", "seq":12, "execution_machine":"sandbox"}));
+        post.sse(json!({"type":"progress", "seq":13, "execution_machine":""}));
+        post.end("200 OK", json!({"session_id":SID,"response":"abc"}).to_string());
+        // A new turn starts its own sequence. Older unnumbered frames still
+        // carry display updates in stream order, not via transcript text.
+        let mut second = s.expect("/v1/mobile/turn");
+        second.stream();
+        second.sse(json!({"type":"progress", "seq":1, "execution_machine":"sandbox"}));
+        second.sse(json!({"type":"progress", "execution_machine":null, "text":"sandbox"}));
+        second.end("200 OK", json!({"session_id":SID,"response":"sandbox"}).to_string());
+    });
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    client.attach_session(SID).unwrap();
+    client.send_message(SID, "sandbox", vec![], None).unwrap();
+    assert!(matches!(next(&events), E::MessageAccepted { .. }));
+    assert!(matches!(next(&events), E::ToolStart { .. }));
+    assert!(matches!(next(&events), E::ToolDone { .. }));
+    assert_eq!(next(&events), sandbox_event(true));
+    assert!(matches!(next(&events), E::ConnectionPhase { phase, .. } if phase == "retrying (1/2)"));
+    assert!(matches!(next(&events), E::TokenUsage { input: 9, output: 3, .. }));
+    assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "a"));
+    assert_eq!(next(&events), sandbox_event(false));
+    assert_eq!(next(&events), sandbox_event(true));
+    assert_eq!(next(&events), sandbox_event(false));
+    for part in ["b", "c"] {
+        assert!(matches!(next(&events), E::TextDelta { text, .. } if text == part));
+    }
+    assert_eq!(next(&events), sandbox_event(true));
+    assert_eq!(next(&events), sandbox_event(false));
+    assert!(matches!(next(&events), E::TextDone { .. }));
+    done(&events);
+    client.send_message(SID, "next", vec![], None).unwrap();
+    assert!(matches!(next(&events), E::MessageAccepted { .. }));
+    assert_eq!(next(&events), sandbox_event(true));
+    assert_eq!(next(&events), sandbox_event(false));
+    assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "sandbox"));
+    assert!(matches!(next(&events), E::TextDone { .. }));
+    done(&events);
+    server.join().unwrap();
+}
+
+#[test]
 fn direct_loopback_video_receipt_fetches_only_this_turns_clip_without_replacing_chat() {
     let clip = crate::SessionImage::new("video/mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec());
     let (mime, data) = clip.wire();
@@ -489,12 +565,16 @@ fn direct_loopback_dropped_stream_recovers_only_the_same_result_once() {
         let mut post = s.expect("/v1/mobile/turn");
         let tid = post.headers["x-jcode-turn-id"].clone();
         post.stream();
-        post.sse(json!({"type":"progress", "events":[{"kind":"text","text":"a"}]}));
+        post.sse(json!({"type":"progress", "seq":3, "execution_machine":"sandbox",
+            "events":[{"kind":"text","text":"a"}]}));
         write!(post.socket, "data: {{\"type\":").unwrap();
         drop(post);
         let lookup = format!("/v1/sessions/{SID}/turns/{tid}/result");
-        s.expect(&lookup)
-            .respond(202, json!({"seq":2,"events":[{"kind":"text","text":"a"},{"kind":"text","text":"b"}]}));
+        // The older snapshot has new text. The newer one has only a machine change.
+        for seq in [2, 4] {
+            s.expect(&lookup).respond(202, json!({"seq":seq,"execution_machine":"",
+                "events":[{"kind":"text","text":"a"},{"kind":"text","text":"b"}]}));
+        }
         s.expect(&lookup).ok(json!({"session_id":SID, "turn_id":tid,"response":"abc"}));
     });
     let client = sdk(port);
@@ -502,9 +582,12 @@ fn direct_loopback_dropped_stream_recovers_only_the_same_result_once() {
     client.attach_session(SID).unwrap();
     client.send_message(SID, "do once", vec![], None).unwrap();
     assert!(matches!(next(&events), E::MessageAccepted { .. }));
-    for part in ["a", "b", "c"] {
+    assert_eq!(next(&events), sandbox_event(true));
+    for part in ["a", "b"] {
         assert!(matches!(next(&events), E::TextDelta { text, .. } if text == part));
     }
+    assert_eq!(next(&events), sandbox_event(false));
+    assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "c"));
     assert!(matches!(next(&events), E::TextDone { .. }));
     done(&events);
     server.join().unwrap();
@@ -523,7 +606,7 @@ fn direct_loopback_drop_and_reattach_active_turn_with_stop() {
         s.login();
         s.attach(Some(&tid));
         let prefix = format!("/v1/sessions/{SID}/turns/{tid}");
-        s.expect(&format!("{prefix}/result")).respond(202, json!({"seq":1,"text":"partial"}));
+        s.expect(&format!("{prefix}/result")).respond(202, json!({"seq":1,"execution_machine":"sandbox","text":"partial"}));
         s.expect(&format!("{prefix}/cancel")).respond(202, json!({"cancelled":true}));
         s.expect(&format!("{prefix}/result")).respond(404, json!({"error":PRIVATE}));
         drop(post);
@@ -539,6 +622,7 @@ fn direct_loopback_drop_and_reattach_active_turn_with_stop() {
     let second = sdk(port);
     let events = second.events(Some(SID));
     assert_eq!(second.attach_session(SID).unwrap().status, "running");
+    assert_eq!(next(&events), sandbox_event(true));
     assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "partial"));
     second.cancel(SID).unwrap();
     assert!(matches!(next(&events), E::TurnStopped { reason: TurnStopReason::Interrupted, .. }));
@@ -665,6 +749,7 @@ fn direct_loopback_mobile_connection_renders_a_turn() {
         assert_eq!(turn.headers["x-jcode-tenant-grant"], "grant-openai");
         assert_eq!(turn.body["content"], "hi from the phone");
         turn.stream();
+        turn.sse(json!({"type":"progress", "seq":1, "execution_machine":"sandbox"}));
         turn.sse(json!({"type":"progress", "events":[{"kind":"text","text":"live response"}]}));
         turn.end("200 OK", json!({"session_id":SID,"response":"live response"}).to_string());
     });
@@ -674,8 +759,11 @@ fn direct_loopback_mobile_connection_renders_a_turn() {
     let mut connected = false;
     let mut attached = false;
     let mut live = false;
+    let mut state = crate::SessionState::default();
     loop {
-        match rx.recv_timeout(WAIT).unwrap() {
+        let output = rx.recv_timeout(WAIT).unwrap();
+        state.apply(output.clone());
+        match output {
             ConnectionOutput::Event(E::RuntimeInfo { provider, .. }) => {
                 verified = provider.as_deref() == Some("serverless")
             }
@@ -692,6 +780,7 @@ fn direct_loopback_mobile_connection_renders_a_turn() {
             ConnectionOutput::Event(E::Sessions { .. } | E::Models { .. }) => initial += 1,
             ConnectionOutput::Event(E::TextDelta { text, .. }) => {
                 assert!(!live);
+                assert!(state.sandbox_active());
                 live = text == "live response";
             }
             ConnectionOutput::Event(E::TurnDone { .. }) => break,
@@ -709,6 +798,7 @@ fn direct_loopback_mobile_connection_renders_a_turn() {
         }
     }
     assert!(live);
+    assert!(!state.sandbox_active());
     connection.stop();
     server.join().unwrap();
 }

@@ -313,6 +313,16 @@ mod tests {
     use gpui::TestAppContext;
     use serde_json::json;
 
+    #[test]
+    fn generic_work_turns_the_donut_not_the_sandbox_mark() {
+        use crate::ink::Shape;
+        for activity in ["working", "responding", "unknown"] {
+            assert_eq!(activity_shape(activity), Shape::Donut);
+        }
+        assert_eq!(activity_shape("thinking"), Shape::Form);
+        assert_eq!(activity_shape("running tools"), Shape::Gear);
+    }
+
     fn event(value: serde_json::Value) -> ConnectionOutput {
         ConnectionOutput::Event(serde_json::from_value(value).unwrap())
     }
