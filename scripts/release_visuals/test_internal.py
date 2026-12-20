@@ -93,14 +93,19 @@ class InternalTests(unittest.TestCase):
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
         self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
         self.enterContext(patch.object(internal.threading, 'Thread'))
-        for action in ('attachment-menu', 'attachment-preview'):
+        for action in ('attachment-menu', 'attachment-preview', 'attachment-snapshot'):
             with (self.subTest(action=action), patch.dict(internal.os.environ, {}, clear=True),
                   patch.object(Path, 'write_bytes', autospec=True) as write):
                 self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
                 internal.start(action, Mock())
                 touch = Mock()
                 internal.interact(action, touch)
-                touch.assert_called_once_with('mousemove', 68, 1524, 'click', 1)
+                if action == 'attachment-snapshot':
+                    self.assertEqual(touch.call_count, 2)
+                    self.assertEqual(touch.call_args_list[0].args, ('mousemove', 68, 1524, 'click', 1))
+                    touch.assert_called_with('sleep', '0.8', 'mousemove', 692, 1143, 'click', 1, 'sleep', '0.7')
+                else:
+                    touch.assert_called_once_with('mousemove', 68, 1524, 'click', 1)
                 if action == 'attachment-menu':
                     write.assert_not_called()
                     self.assertEqual(dict(internal.os.environ), {})

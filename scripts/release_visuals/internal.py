@@ -359,12 +359,12 @@ def start(action, profile):
         path = Path('/tmp/sample.mp4')
         path.write_bytes(_video())
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
-    elif action in (*DRAFT_PHOTOS, 'queued-photo', 'attachment-preview'):
+    elif action in (*DRAFT_PHOTOS, 'queued-photo', 'attachment-preview', 'attachment-snapshot'):
         # The desktop picker and optional static preview share the private tmpfs.
         path = Path('/tmp/lake.png')
         path.write_bytes(_poster_png(portrait=action == 'draft-portrait'))
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
-        if action == 'attachment-preview':
+        if action in ('attachment-preview', 'attachment-snapshot'):
             os.environ['JCODE_MOBILE_INLINE_CAMERA'] = '1'
     if action == 'refresh-photo':
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=False)))
@@ -500,8 +500,12 @@ def interact(action, touch):
         if not RECEIPT.wait(timeout=3):
             raise RuntimeError('Preview did not reach the synthetic control receipt')
         touch('mousemove', 500, 800, 'click', 1)
-    elif action in ('attachment-menu', 'attachment-preview'):
+    elif action in ('attachment-menu', 'attachment-preview', 'attachment-snapshot'):
         touch('mousemove', 68, 1524, 'click', 1)
+        if action == 'attachment-snapshot':
+            # Same point on both builds: empty chat on the baseline and the
+            # live tray's shutter on the new build. Never hit the send button.
+            touch('sleep', '0.8', 'mousemove', 692, 1143, 'click', 1, 'sleep', '0.7')
     elif action == 'draft-file':
         # Rightmost action on both versions: media-only on the previous preview.
         touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
