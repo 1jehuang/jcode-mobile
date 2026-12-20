@@ -1180,6 +1180,12 @@ impl MobileApp {
         let Some((origin, dx)) = self.feel.g.tab_scrub() else {
             return;
         };
+        // An options hold on an inactive tab must not switch workspaces just
+        // because the finger drifted. Once scrubbing starts, allow a return
+        // to the original tab even if the finger moves back within the slop.
+        if self.feel.g.tab_options_ready() {
+            return;
+        }
         let tabs: Vec<_> = self.workspace_tabs(origin).collect();
         let Some(index) = tabs.iter().position(|id| *id == origin) else {
             return;
