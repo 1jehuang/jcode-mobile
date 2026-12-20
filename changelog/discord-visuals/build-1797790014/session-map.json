@@ -1,0 +1,13 @@
+{
+  "before": "build-1797781439",
+  "after": "build-1797790014",
+  "title": "More room for your chats",
+  "caption": "The minimap fits beside the first row. The arrows, preview and Done button no longer take up the bottom of the screen.",
+  "alt_before": "Six small chat cards above the Refactor theme preview bar and a minimap in the lower right.",
+  "alt_after": "Six larger chat cards with the minimap below the tabs on the right. No controls cover the bottom of the map.",
+  "fixture": "session-map",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 72, 780, 1550],
+  "focus": [646, 132, 120, 238]
+}

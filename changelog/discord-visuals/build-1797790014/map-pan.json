@@ -1,0 +1,13 @@
+{
+  "before": "build-1797781439",
+  "after": "build-1797790014",
+  "title": "Pan without moving the minimap",
+  "caption": "The white outline still marks the visible area as you move across the map. Tap the underlined tab to return to the original chat.",
+  "alt_before": "After panning, the minimap and the navigation bar remain along the bottom.",
+  "alt_after": "After the same pan, the minimap stays below the tabs. Its outline shows part of the first row above the visible area.",
+  "fixture": "session-map-offset",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 72, 780, 1550],
+  "focus": [12, 1416, 756, 120]
+}

@@ -1,0 +1,12 @@
+{
+  "before": "build-1797781439",
+  "after": "build-1797790014",
+  "title": "Voice in light mode",
+  "caption": "The same peaks now use the textured ink of the microphone and tabs.",
+  "alt_before": "Solid black bars flank a microphone on a white background.",
+  "alt_after": "Textured black strokes show the same peaks, with lighter marks between them.",
+  "fixture": "voice-signal",
+  "appearance": "light",
+  "draft": "",
+  "crop": [210, 1480, 360, 144]
+}

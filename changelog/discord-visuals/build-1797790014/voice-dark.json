@@ -1,0 +1,12 @@
+{
+  "before": "build-1797781439",
+  "after": "build-1797790014",
+  "title": "Voice in dark mode",
+  "caption": "The same sound now draws brighter peaks and softer marks for quiet moments.",
+  "alt_before": "All the green bars beside the microphone have the same solid fill.",
+  "alt_after": "The taller strokes are brighter green and the shorter strokes are more muted. The microphone stays centered.",
+  "fixture": "voice-signal",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [210, 1480, 360, 144]
+}

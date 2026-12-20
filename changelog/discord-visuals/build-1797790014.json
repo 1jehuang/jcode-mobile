@@ -1,0 +1,10 @@
+[
+  {
+    "text": "The minimap now sits just below the tabs on the right. The bottom bar is gone. Tap the underlined tab to return to your chat.",
+    "scenes": ["session-map", "map-pan"]
+  },
+  {
+    "text": "The voice waveform now uses the same ink strokes as the tabs. Quiet dots give way to stronger strokes as you speak.",
+    "scenes": ["voice-quiet", "voice-dark", "voice-light"]
+  }
+]

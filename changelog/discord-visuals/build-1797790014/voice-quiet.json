@@ -1,0 +1,12 @@
+{
+  "before": "build-1797781439",
+  "after": "build-1797790014",
+  "title": "A quieter start",
+  "caption": "Before recording starts, the dots are softer than the microphone.",
+  "alt_before": "Bright dots on both sides of the microphone against a black background.",
+  "alt_after": "Subdued ink dots beside the same microphone.",
+  "fixture": "voice",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [210, 1554, 360, 84]
+}

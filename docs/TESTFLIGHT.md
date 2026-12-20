@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797790014, session map and voice ink, December 20, 2026 (UTC)
+
+- **Internal only.** At 18:19:50 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `078e9b70-a54f-46da-9443-95dc39785871`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `99`. No public submission.
+- At 18:20:11 UTC the managed watcher posted Discord message `1584274234845167749`. Readback matched the internal-only copy without a join link or mentions. All five PNGs matched the reviewed bytes.
+- Signed Mobile `1d4b26a83a1d4ae7fb5890369320cb1954974c50` on `5bbef16`, development `d2732f8`, `9643193` and `dc4b47f`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `98`. Managed build `20261220-180847976-15`, stamp `20261220-1806+1d4b26a8`. IPA SHA-256 `21eb63f5989fe1a30a5551101195c959eb771a7375b96b58cc37fa82f0e96c58`.
+- The minimap sits below the tab strip on the right. The lower preview bar is gone. Tap the underlined tab to return to the original chat. The microphone waveform uses the same ink as the tabs, with lighter dots for silence.
+- Verified both source archives, four signatures, 37 sealed resources, three profiles and matching arm64 symbols. Locked workspace: 1,189 passed on the signed source and 1,218 on development, 21 ignored in each.
+- Paired Linux GPUI phone previews against #97 covered the fitted and panned map, quiet microphone and the same synthetic PCM signal in light and dark themes. Duplicate capture and replay passed. These previews do not use a physical microphone or test transcription.
+
 ## Build 1797781439, video playback in drafts and conversations, December 20, 2026 (UTC)
 
 - **Internal only.** At 16:00:31 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `5d18123c-dfd7-44e4-b8b9-06ec0e67d3a8`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `98`. No public submission.
