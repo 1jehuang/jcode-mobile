@@ -1,0 +1,13 @@
+{
+  "before": "build-1797795346",
+  "after": "build-1797797346",
+  "title": "Swipe directions below the tabs",
+  "caption": "The bar shows which way to swipe and keeps Done within reach.",
+  "alt_before": "The sunset conversation sits directly under the row of tabs.",
+  "alt_after": "A bar above the same conversation shows Doom Scroll Mode, down for Next, up for Previous and Done.",
+  "fixture": "doom-scroll",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 94, 780, 422],
+  "focus": [12, 96, 756, 94]
+}

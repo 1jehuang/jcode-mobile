@@ -1,0 +1,13 @@
+{
+  "before": "build-1797795346",
+  "after": "build-1797797346",
+  "title": "Doom Scroll Mode in the message menu",
+  "caption": "Hold a message to find Doom Scroll Mode between Fork and Show map.",
+  "alt_before": "The message menu goes straight from Fork on Laptop to Show map.",
+  "alt_after": "The message menu lists Doom Scroll Mode below Fork on Laptop and above Show map.",
+  "fixture": "doom-menu",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 770],
+  "focus": [38, 465, 502, 86]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797795346",
+  "after": "build-1797797346",
+  "title": "When there is only one conversation",
+  "caption": "Blank tabs do not count. Done is still available when there is no other chat.",
+  "alt_before": "A single sunset conversation appears below the tabs without a review message.",
+  "alt_after": "Doom Scroll Mode shows No other chats to review and a Done button above the sunset conversation.",
+  "fixture": "doom-alone",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 94, 780, 422],
+  "focus": [12, 96, 756, 94]
+}

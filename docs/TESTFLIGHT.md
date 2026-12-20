@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797797346, Doom Scroll Mode, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `0c6287281295bdd7c30cdd629286fa823ec09b6e` on `69d1251`, development `7a8833e`, `8cc5be3` and `c8c9cb3`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `103`. Managed build `20261220-201110647-15`, stamp `20261220-2007+0c628728`. IPA SHA-256 `c37c3a0bc51fadf8e3506dd9e12c9bd19e400a374b0a2fc093b19d1846459c39`.
+- Hold a message and choose **Doom Scroll Mode**. Swipe down for the next open conversation and up for the previous one. The order spans workspaces, skips blank editors and stays stable while browsing. Tap **Done** or hold a message again to exit.
+- Locked workspace tests: 1,242 passed on the signed source, 1,263 on the integrated development rerun and 1,270 with pending outbox and voice work. Each had 22 ignored. A time-sensitive SSH refill assertion on development passed separately and on the full rerun. All 31 review, queue and preview checks and the 66 signed-source raw-touch checks passed in each of eight appearance, text size and Reduce Motion settings.
+- Verified both source archives, four signatures, three distribution profiles, 40 SHA-256 resource seals and matching arm64 symbols.
+
 ## Build 1797795346, queued messages and ink, December 20, 2026 (UTC)
 
 - **Internal only.** At 20:02:57 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `7c52ad83-0e5e-4931-8f5a-cc57435e5373`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `103`. No public submission.

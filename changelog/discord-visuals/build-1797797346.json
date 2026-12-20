@@ -1,0 +1,10 @@
+[
+  {
+    "scenes": ["doom-menu", "doom-scroll", "doom-swipes"],
+    "text": "Hold a message and choose Doom Scroll Mode. Swipe down for the next conversation or up for the previous one, even across workspaces. Blank tabs are skipped."
+  },
+  {
+    "scenes": ["doom-exit", "doom-alone"],
+    "text": "Tap Done or choose Exit Doom Scroll Mode from the same menu to bring back chat scrolling and sideways swipes."
+  }
+]

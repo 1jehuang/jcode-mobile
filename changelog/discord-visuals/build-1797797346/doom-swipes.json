@@ -1,0 +1,14 @@
+{
+  "before": "build-1797795346",
+  "after": "build-1797797346",
+  "title": "Swipe down and up between chats",
+  "caption": "Swipe down to the lakeside walk, up to the sunset conversation, then tap Done.",
+  "alt_before": "Pulling down shows the reconnect prompt. Both swipes stay in the sunset conversation.",
+  "alt_after": "A downward swipe opens the lakeside walk conversation. An upward swipe returns to the sunset reply. Tapping Done hides the mode bar.",
+  "fixture": "doom-scroll",
+  "video": "swipe-sessions",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 94, 780, 1526],
+  "focus": [12, 211, 710, 96]
+}
