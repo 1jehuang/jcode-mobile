@@ -92,6 +92,14 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
 
 ### Execution environment previews
 
+For the FrameKernel comparison, `start-tab` and `sandbox-working` support
+the private `tap-environment` timeline. Keep both the footer and the transient
+explanation in the crop. `pull-refresh` with `observe` records the held
+reconnect indicator without releasing the pull. `environment-sidebar` shows
+three chats from the same publisher, `sandbox-sidebar` uses a legacy report
+and `sandbox-availability` compares idle with offline. These inputs are for
+private Linux GPUI comparisons only. They neither run tools nor start a guest.
+
 [Seven unpinned internal scene templates](examples/execution-environments.json)
 cover a busy sandbox with an idle sandbox and offline computer, a busy
 computer, all idle, explicitly empty, a held swipe between chats, the small
