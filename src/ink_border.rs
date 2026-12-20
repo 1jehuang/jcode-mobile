@@ -100,7 +100,7 @@ fn bands(start: Pixels, length: Pixels, cap: f32) -> [(Pixels, Pixels, Pixels, P
     })
 }
 
-fn paint_sliced(bounds: Bounds<Pixels>, radius: f32, focused: bool, ink: Hsla, window: &mut Window) {
+pub(crate) fn paint_sliced(bounds: Bounds<Pixels>, radius: f32, focused: bool, ink: Hsla, window: &mut Window) {
     let scale = window.scale_factor().clamp(1., 2.);
     let radius = ((radius - STROKE_INSET).max(0.) * scale).round() as u32;
     let n = (TILE * scale).round() as u32;

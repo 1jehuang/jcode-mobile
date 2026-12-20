@@ -2,15 +2,18 @@
 //! and the thumbnail cache are independent of the view's current transform.
 use super::{DRAFT_PHOTO, MobileApp, THUMB_PX, Thumb, prompt_tile, thumbnail};
 use crate::app::a11y::A11yExt as _;
+use crate::ink_border::paint_sliced;
+use crate::theme::Theme;
 use gpui::{
-    App, Bounds, Entity, PinchEvent, Pixels, Point, RenderImage, RenderOnce, ScrollWheelEvent,
-    TouchPhase, Window, canvas, div, prelude::*, px, relative,
+    App, Bounds, DevicePixels, Entity, ObjectFit, PinchEvent, Pixels, Point, RenderImage,
+    RenderOnce, ScrollWheelEvent, Size, TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
 use std::sync::Arc;
 
 const MAX_ZOOM: f32 = 4.;
 const MAX_HEIGHT: f32 = 560.;
 const MAX_DETAIL: u32 = 1680;
+const PHOTO_RADIUS: f32 = 8.;
 
 // At least the former zoom resolution, up to a full-height 3x phone image.
 // A small original is never enlarged by the decoder.
@@ -142,6 +145,63 @@ fn load_detail(state: Entity<Transform>, bytes: Arc<Vec<u8>>, viewer: bool) -> i
     .inset_0()
 }
 
+// Match the centered, translated image element below. Only the photo viewport
+// crops the outline. Scrolling the row offscreen should clip the ink with it.
+fn outline_bounds(
+    viewport: Bounds<Pixels>,
+    bitmap: Size<DevicePixels>,
+    zoom: f32,
+    offset: Point<Pixels>,
+) -> Bounds<Pixels> {
+    let size = viewport.size.map(|side| side * zoom);
+    let image = Bounds::centered_at(viewport.center() + offset, size);
+    ObjectFit::Contain
+        .get_bounds(image, bitmap)
+        .intersect(&viewport)
+}
+
+#[test]
+fn outline_follows_the_visible_bitmap_not_the_touch_target() {
+    use gpui::{point, size};
+
+    let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    let tall = size(DevicePixels(96), DevicePixels(384));
+    let wide = size(DevicePixels(384), DevicePixels(96));
+    let fit = |viewport, bitmap| outline_bounds(viewport, bitmap, 1., Point::default());
+    let reply = rect(10., 24., 360., MAX_HEIGHT);
+    assert_eq!(fit(reply, tall), rect(120., 24., 140., 560.));
+    assert_eq!(
+        fit(rect(10., 24., 44., 96.), tall),
+        rect(20., 24., 24., 96.)
+    );
+    assert_eq!(
+        fit(rect(10., 24., 96., 44.), wide),
+        rect(10., 34., 96., 24.)
+    );
+
+    // Zoom can fill just one axis, or both. Clip after fitting and panning.
+    let zoomed = |zoom, dx, dy| outline_bounds(reply, tall, zoom, point(px(dx), px(dy)));
+    assert_eq!(zoomed(1.5, 0., 90.), rect(85., 24., 210., 560.));
+    assert_eq!(zoomed(3., 30., -60.), reply);
+    // A detail decode can be slightly narrower than the thumbnail used to clamp pan.
+    assert_eq!(zoomed(3., 32., -60.), rect(12., 24., 358., 560.));
+}
+
+fn photo_outline(bitmap: Size<DevicePixels>, zoom: f32, offset: Point<Pixels>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |viewport, _, window, cx| {
+            let bounds = outline_bounds(viewport, bitmap, zoom, offset);
+            if bounds.intersects(&window.content_mask().bounds) {
+                let ink = Theme::get(cx).text_secondary;
+                paint_sliced(bounds, PHOTO_RADIUS, false, ink, window);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// GPUI's pan bubbles as scroll, but chat also recognizes pulls in capture.
 /// Claim only our own starts, through the normal hitbox (clipping and overlays
 /// included), before those handlers run. Never claim a raw drag or long press:
@@ -249,7 +309,8 @@ impl RenderOnce for InlinePhoto {
         };
         // Use the true aspect for a full-screen shot, but never let a delayed
         // detail decode resize a measured transcript row.
-        let dimensions = if viewer { bitmap.size(0) } else { size };
+        let bitmap_size = bitmap.size(0);
+        let dimensions = if viewer { bitmap_size } else { size };
         let aspect = dimensions.width.0 as f32 / dimensions.height.0 as f32;
         let frame = div()
             .id(("open-photo", id))
@@ -258,7 +319,7 @@ impl RenderOnce for InlinePhoto {
             .max_w_full()
             .flex_none()
             .overflow_hidden()
-            .when(!viewer, |frame| frame.rounded(px(8.)));
+            .when(!viewer, |frame| frame.rounded(px(PHOTO_RADIUS)));
         let frame = match &self.frame {
             Frame::Draft(_) => frame.size(px(DRAFT_PHOTO)),
             Frame::Prompt => {
@@ -286,7 +347,7 @@ impl RenderOnce for InlinePhoto {
             .child(
                 div()
                     .debug_selector({
-                        let size = bitmap.size(0);
+                        let size = bitmap_size;
                         move || format!("photo-source-{id}-{}x{}", size.width.0, size.height.0)
                     })
                     .absolute()
@@ -303,9 +364,12 @@ impl RenderOnce for InlinePhoto {
                             .w(relative(zoom))
                             .h(relative(zoom))
                             .flex_none()
-                            .object_fit(gpui::ObjectFit::Contain),
+                            .object_fit(ObjectFit::Contain),
                     ),
             )
+            .when(matches!(self.frame, Frame::Prompt | Frame::Reply), |d| {
+                d.child(photo_outline(bitmap_size, zoom, offset))
+            })
             .when_some(detail, |d, bytes| {
                 d.child(load_detail(state.clone(), bytes, viewer))
             })
