@@ -1,5 +1,11 @@
 # TestFlight release record
 
+## Build 1797791127, camera, gallery and file icons, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `963d125d51ec462a2488b536e1f6fe0acd528709` on `1d4b26a`, development `d23f67f`, `31ee398` and `6c5d7cb`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `99`. Managed build `20261220-182532745-15`, stamp `20261220-1823+963d125d`. IPA SHA-256 `52a7d98feb93318a6d8d113de6e867ada58800cf61047eba047aac0277633bff`.
+- The composer + opens three unlabeled icons for camera capture, media selection and Files. Capture supports photos and movies. Other files share a 64 KiB message budget and travel as named text or base64 in the prompt. Physical camera and document-provider tests remain outstanding.
+
 ## Build 1797790014, session map and voice ink, December 20, 2026 (UTC)
 
 - **Internal only.** At 18:19:50 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `078e9b70-a54f-46da-9443-95dc39785871`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `99`. No public submission.

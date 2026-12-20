@@ -1,0 +1,14 @@
+[
+  {
+    "text": "Tap + beside your message for three icons: camera, gallery and file.",
+    "scenes": ["attachment-menu"]
+  },
+  {
+    "text": "Record a video or take a photo from the camera.",
+    "text_only": "The iOS camera and its capture modes are native controls that the Linux phone preview cannot open."
+  },
+  {
+    "text": "Attach small files of any type and see their names in drafts and chats. Non-media files share a 64 KiB limit per message and are sent inline.",
+    "scenes": ["draft-file", "chat-file"]
+  }
+]

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797790014",
+  "after": "build-1797791127",
+  "title": "Three icons under +",
+  "caption": "From left to right, open the camera, choose photos or videos, or browse files.",
+  "alt_before": "The attachment tray in the preview has text buttons for Take Photo and Photos & Videos.",
+  "alt_after": "A camera, landscape and document fill three evenly spaced buttons with no visible labels.",
+  "fixture": "attachment-menu",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1280, 780, 356],
+  "focus": [22, 45, 736, 110]
+}

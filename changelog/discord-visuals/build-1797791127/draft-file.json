@@ -1,0 +1,13 @@
+{
+  "before": "build-1797790014",
+  "after": "build-1797791127",
+  "title": "Check the file before sending",
+  "caption": "The selected CSV appears above the message field. Tap the cross to remove it.",
+  "alt_before": "The draft is empty after choosing a CSV file in the media-only preview.",
+  "alt_after": "The draft has a document tile labeled routes.csv, a remove button and an active send arrow.",
+  "fixture": "draft-file",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1260, 780, 376],
+  "focus": [22, 42, 310, 132]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797790014",
+  "after": "build-1797791127",
+  "title": "Recognize files in chat history",
+  "caption": "A named tile keeps the question easy to read when you return to the conversation.",
+  "alt_before": "The question and the contents of routes.csv appear together as text in the message.",
+  "alt_after": "A routes.csv tile sits above the question, followed by the same reply about the shorter trail.",
+  "fixture": "chat-file",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 190, 780, 416],
+  "focus": [54, 12, 676, 278]
+}
