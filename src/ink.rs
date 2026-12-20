@@ -651,9 +651,53 @@ pub fn rule(w: usize, h: usize, vertical: bool) -> Vec<f32> {
     out
 }
 
+/// A nib moving down one four-point sample slot. Leave paper on both sides:
+/// a solid mask right up to its edges cuts off the pen's tremor and hairline.
+/// Seed the curve and grain by slot, not by level or time.
+pub fn voice_stroke(w: usize, h: usize, slot: u8) -> Vec<f32> {
+    let scale = w as f32 / 4.;
+    let seed = slot as f32 + 1.;
+    let variation = |n| hash21([seed, n]) * 2. - 1.;
+    let lean = variation(1.) * 0.66;
+    let bend = variation(2.) * 0.46;
+    let weight = variation(3.);
+    let down = variation(4.) > 0.;
+    let dot = h < w;
+    let mut mask = vec![0.; w * h];
+    for (y, row) in mask.chunks_exact_mut(w).enumerate() {
+        let along = (y as f32 + 0.5) / h as f32;
+        let t = 2. * along - 1.;
+        let pressure = vnoise([seed * 3.7, along * 3.2 + 5.7]);
+        let (center, radius) = if dot {
+            (lean * 0.25, 0.98 + weight * 0.1)
+        } else {
+            let taper = smoothstep(0.55, 1., if down { along } else { 1. - along });
+            let center = (lean * t + bend * (1. - 2. * t * t)).clamp(-0.86, 0.86);
+            let nib = (0.92 + weight * 0.19) * (0.78 + 0.46 * pressure) * (1. - taper * 0.55);
+            (center, nib.clamp(0.36, 1.38 - center.abs()))
+        };
+        let r = radius * scale;
+        let cap = (r - (y.min(h - 1 - y) as f32 + 0.5)).max(0.);
+        for (x, alpha) in row.iter_mut().enumerate() {
+            let dx = x as f32 + 0.5 - (2. + center) * scale;
+            *alpha = (r + 0.5 - dx.hypot(cap)).clamp(0., 1.);
+        }
+    }
+    let mut stamp = pen_at(&mask, w, h, 0.24 * scale, seed * 17.);
+    for row in stamp.chunks_exact_mut(w) {
+        row[0] = 0.;
+        row[w - 1] = 0.;
+    }
+    stamp
+}
+
 /// The pen applied to a coverage mask (icons): the style pass's tremor and
 /// pressure, scaled to icon size, plus its faint offset hairline and grain.
 pub fn pen(mask: &[f32], w: usize, h: usize, wobble: f32) -> Vec<f32> {
+    pen_at(mask, w, h, wobble, 0.)
+}
+
+fn pen_at(mask: &[f32], w: usize, h: usize, wobble: f32, origin: f32) -> Vec<f32> {
     let sample = |x: f32, y: f32| -> f32 {
         let x = (x - 0.5).clamp(0., w as f32 - 1.);
         let y = (y - 0.5).clamp(0., h as f32 - 1.);
@@ -667,7 +711,7 @@ pub fn pen(mask: &[f32], w: usize, h: usize, wobble: f32) -> Vec<f32> {
     for y in 0..h {
         for x in 0..w {
             let sc = [x as f32 + 0.5, y as f32 + 0.5];
-            let s = |k: f32, ox: f32, oy: f32| [sc[0] * k + ox, sc[1] * k + oy];
+            let s = |k: f32, ox: f32, oy: f32| [(sc[0] + origin) * k + ox, sc[1] * k + oy];
             let t1 = [vnoise(s(0.11, 0., 0.)) - 0.5, vnoise(s(0.11, 17.3, 9.1)) - 0.5];
             let t2 = [vnoise(s(0.34, 41.2, 3.7)) - 0.5, vnoise(s(0.34, 7.9, 53.1)) - 0.5];
             let tremor = [
@@ -675,7 +719,7 @@ pub fn pen(mask: &[f32], w: usize, h: usize, wobble: f32) -> Vec<f32> {
                 (t1[1] * 2.5 + t2[1] * 1.1) * wobble,
             ];
             let pressure = 0.42 + 1.15 * vnoise(s(0.096, 5.7, 31.4));
-            let grain = hash21([(sc[0] * 0.75).floor(), (sc[1] * 0.75).floor()]);
+            let grain = hash21([((sc[0] + origin) * 0.75).floor(), (sc[1] * 0.75).floor()]);
             let line = sample(sc[0] + tremor[0], sc[1] + tremor[1]);
             let hair = sample(sc[0] - tremor[1] + 0.7 * wobble, sc[1] + tremor[0] - 0.6 * wobble) * 0.45;
             let ink = (line * (0.82 + 0.18 * pressure)).max(hair) * (0.86 + 0.28 * grain);

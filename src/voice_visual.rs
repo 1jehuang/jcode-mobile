@@ -1,6 +1,6 @@
 //! Bare microphone revealed beyond the transcript and composer by overscrolling.
 //! Capture state remains available to accessibility without extra visual chrome.
-use crate::ink_border::{ink_icon, tab_mark};
+use crate::ink_border::{ink_icon, voice_mark};
 use crate::theme::Theme;
 use gpui::{AnyElement, div, prelude::*, px};
 
@@ -105,7 +105,7 @@ pub fn render_live(pull: f32, phase: Phase, _elapsed: f32, reduce_motion: bool, 
                 let amplitude = amplitudes[start + index];
                 let (left, top, height) = bar_geometry(index, amplitude, height);
                 // Apply pressure to the element, not the cached pen texture.
-                tab_mark(BAR_WIDTH, height, ink)
+                voice_mark((start + index) as u8, BAR_WIDTH, height, ink)
                     .debug_selector(move || format!("voice-bar-{}", start + index))
                     .absolute().left(px(left)).top(px(top))
                     .opacity(ink_pressure(amplitude))
@@ -153,6 +153,25 @@ mod tests {
         assert!(strokes[..20].iter().all(|&a| a == strokes[0]));
         assert!(strokes[19..=22].windows(2).all(|p| p[0] < p[1]));
         assert_eq!(&strokes[22..], &[1., 1.]);
+    }
+    #[test]
+    fn equal_levels_have_distinct_stable_pen_paths_and_clear_gutters() {
+        let mut paths = std::collections::HashSet::new();
+        for slot in 0..HISTORY_LEN as u8 {
+            let line = crate::ink::voice_stroke(12, 48, slot);
+            assert_eq!(line, crate::ink::voice_stroke(12, 48, slot));
+            let dot = crate::ink::voice_stroke(12, 6, slot);
+            for row in line.chunks_exact(12).chain(dot.chunks_exact(12)) {
+                assert_eq!((row[0], row[11]), (0., 0.));
+                assert!(row.iter().any(|a| *a > 0.2));
+            }
+            // Compare silhouettes, not the grain or opacity of the ink.
+            let path: Vec<_> = line.chunks_exact(12).map(|row| {
+                (row.iter().position(|a| *a > 0.4), row.iter().rposition(|a| *a > 0.4))
+            }).collect();
+            assert!(path.windows(2).any(|pair| pair[0] != pair[1]));
+            assert!(paths.insert(path));
+        }
     }
     #[test]
     fn waveform_peaks_use_the_reveal_without_clipping_or_inventing_sound() {

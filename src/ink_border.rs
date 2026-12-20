@@ -25,6 +25,7 @@ enum Stroke {
     Horizontal,
     Vertical,
     TabMark,
+    Voice(u8),
 }
 
 type Key = (u32, u32, Stroke, [u8; 4], u32);
@@ -54,6 +55,7 @@ fn image(w: u32, h: u32, stroke: Stroke, ink: Hsla, window: &mut Window) -> Arc<
                 if focused { scale } else { 0. },
             ),
             Stroke::TabMark => tab_mask(w as usize, h as usize, scale),
+            Stroke::Voice(slot) => crate::ink::voice_stroke(w as usize, h as usize, slot),
             Stroke::Horizontal | Stroke::Vertical => {
                 crate::ink::rule(w as usize, h as usize, stroke == Stroke::Vertical)
             }
@@ -180,6 +182,21 @@ pub fn tab_mark(width: f32, height: f32, ink: Hsla) -> gpui::Div {
     div().flex_none().w(px(width)).h(px(height)).child(
         canvas(|_, _, _| {}, move |bounds, _, window, _| {
             paint(bounds, Stroke::TabMark, ink, window)
+        }).size_full(),
+    )
+}
+
+/// Stretch just the length of the same stroke as the signal changes. Two
+/// stamps per slot (dot and line) keep the frame cache independent of RMS.
+pub fn voice_mark(slot: u8, width: f32, height: f32, ink: Hsla) -> gpui::Div {
+    div().flex_none().w(px(width)).h(px(height)).child(
+        canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            if bounds.size.height <= px(0.) { return; }
+            // A tiny sound is a slightly elongated dot, not a squashed curve.
+            let h = if bounds.size.height <= px(4.) { 6 } else { 48 };
+            let stamp = image(12, h, Stroke::Voice(slot), ink, window);
+            let area = Bounds::centered_at(bounds.center(), size(px(4.), bounds.size.height));
+            let _ = window.paint_image(area, area, Default::default(), stamp, 0, false);
         }).size_full(),
     )
 }
