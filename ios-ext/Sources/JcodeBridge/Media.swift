@@ -474,17 +474,19 @@ public func jcode_media_pick_v2(_ request: UInt64, _ source: Int32, _ limit: Int
     let session = MediaSession(request, callback)
     MediaSession.current = session
     if source == 0 {
+        // present() rechecks session identity after a cancellation or tab close.
+        let show = { afterInlineCameraStops { present(source, 1, session) } }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .denied, .restricted:
             session.finish(3)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { granted in
                 DispatchQueue.main.async {
-                    if granted { present(source, 1, session) } else { session.finish(3) }
+                    if granted { show() } else { session.finish(3) }
                 }
             }
         default:
-            present(source, 1, session)
+            show()
         }
     } else {
         present(source, Int(limit), session)

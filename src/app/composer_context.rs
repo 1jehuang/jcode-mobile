@@ -220,13 +220,19 @@ impl MobileApp {
         let text_width = |s: &str| (s.chars().take(24).count() as f32 * cell).ceil();
         // Git owns only the space after the path. Leave it most of the row
         // even for long paths, and give the folder the whole row without Git.
+        // The metadata row below the input still gets the full width.
+        let repo_room = if !preview && self.attach.menu {
+            (available - attachments::ACTIONS_WIDTH - attachments::ACTION_GAP).max(0.)
+        } else {
+            available
+        };
         let repo_width = (text_width(&facts.repo) + 18.)
             .max(64.)
-            .min((available * 0.4).floor());
+            .min((repo_room * 0.4).floor());
         let git = if preview {
             None
         } else {
-            self.render_git_summary(available - repo_width - gap, t, cx)
+            self.render_git_summary(repo_room - repo_width - gap, t, cx)
         };
         let selector = |id: &str| {
             if preview {

@@ -33,6 +33,9 @@ const MAX_THUMBS: usize = 64;
 const PROMPT_PHOTO: f32 = 96.;
 const PHOTO_GAP: f32 = 4.;
 const DRAFT_PHOTO: f32 = 56.;
+const ACTION_SIDE: f32 = 44.;
+pub(super) const ACTION_GAP: f32 = 4.;
+pub(super) const ACTIONS_WIDTH: f32 = 3. * ACTION_SIDE + 2. * ACTION_GAP;
 
 /// Trim the letterbox, not the photo. Very narrow images still need a touch
 /// target. InlinePhoto contains the complete bitmap within these bounds.
@@ -84,16 +87,13 @@ enum Thumb {
 struct Thumbs(Rc<RefCell<HashMap<u64, Thumb>>>);
 
 impl State {
-    pub(super) fn menu_height(&self, keyboard: bool) -> f32 {
-        if !self.menu {
-            0.
-        } else if self.tray_camera.is_none() {
-            44.
-        } else if keyboard {
-            60.
-        } else {
-            84.
+    /// Only the live view needs an extra row. Leave space for the chat, a
+    /// line of editable text and any chips as the keyboard moves in and out.
+    pub(super) fn viewfinder_height(&self, width: f32, available: f32, spare: f32) -> f32 {
+        if self.tray_camera.is_none() || !self.menu {
+            return 0.;
         }
+        (width * 0.66).min(available * 0.35).min(spare - 64.).floor().clamp(60., 280.)
     }
 
     fn stop_tray_camera(&mut self) {
@@ -895,18 +895,18 @@ impl MobileApp {
         }).collect()
     }
 
-    fn tray_viewfinder(&self, request: u64, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn tray_viewfinder(&self, height: f32, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let request = self.attach.tray_camera.filter(|_| height > 0.)?;
         let tile = div()
             .id(("attach-preview", request))
             .debug_selector(|| "attach-preview".into())
             .relative()
-            .flex_1()
-            .min_w_0()
-            .max_w(px(224.))
-            .h_full()
+            .w_full()
+            .flex_none()
+            .h(px(height))
             .rounded(px(14.))
             .overflow_hidden()
-            .bg(t.surface)
+            .bg(gpui::black())
             .flex()
             .items_center()
             .justify_center()
@@ -920,14 +920,14 @@ impl MobileApp {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let tile = tile.when_some(std::env::var_os("JCODE_MOBILE_ATTACH"), |tile, path| {
             tile.child(gpui::img(std::path::PathBuf::from(path)).absolute().inset_0()
-                .size_full().rounded(px(14.)).object_fit(gpui::ObjectFit::Cover))
-                .child(div().absolute().right(px(8.)).size(px(26.)).rounded_full()
+                .size_full().rounded(px(14.)).object_fit(gpui::ObjectFit::Contain))
+                .child(div().absolute().right(px(12.)).size(px(40.)).rounded_full()
                     .bg(gpui::white()).border_3().border_color(gpui::black().opacity(0.35)))
         });
-        tile
+        Some(tile.into_any_element())
     }
 
-    /// Rows above the composer field: the source choice and the draft's photos.
+    /// Only pending attachments live here. The actions share the repo line.
     pub(super) fn render_attachment_tray(
         &self,
         pending: &[SessionImage],
@@ -935,126 +935,115 @@ impl MobileApp {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
-        let menu = self.attach.menu && !preview;
         let tab = self.active_tab;
         let attaching = self
             .attach
             .target
             .filter(|pick| !preview && pick.tab == tab);
-        if !menu && attaching.is_none() && pending.is_empty() {
+        if attaching.is_none() && pending.is_empty() {
             return None;
         }
-        let mut tray = div().flex().flex_col().gap(px(8.)).px(px(4.));
-        if !pending.is_empty() || attaching.is_some() {
-            let mut chips = pending
-                .iter()
-                .enumerate()
-                .map(|(i, image)| {
-                    let id = image.id;
-                    let thumbnail = if preview {
-                        self.photo(image, DRAFT_PHOTO, true, t, cx)
-                    } else {
-                        self.transcript_photo(image, Frame::Draft(cx.entity().downgrade()), t, cx)
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .child(thumbnail)
-                        .when(!preview, |d| {
-                            d.child(
-                                div()
-                                    .id(("remove-attachment", id))
-                                    .debug_selector(move || format!("attachment-{i}"))
-                                    .size(px(44.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(t.text_strong)
-                                    .child("×")
-                                    .cursor_pointer()
-                                    .a11y_button(match image.file_name() {
-                                        Some(name) => format!("Remove file {name}"),
-                                        None if image.is_video() => format!("Remove video {}", i + 1),
-                                        None => format!("Remove photo {}", i + 1),
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_attachment(tab, id, cx)
-                                    })),
-                            )
-                        })
-                        .into_any_element()
-                })
-                .collect::<Vec<_>>();
-            if let Some(pick) = attaching {
-                chips.push(
-                    div()
-                        .id(("cancel-attachment", pick.request))
-                        .debug_selector(|| "attaching-photo-indicator".into())
-                        .h(px(DRAFT_PHOTO))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.))
-                        .ink_border(8., t.text_muted)
-                        .text_size(crate::system::fs(11.))
-                        .text_color(t.text_muted)
-                        .cursor_pointer()
-                        .a11y_button("Cancel pending attachments")
-                        .child("Attaching…  ×")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.active_tab == tab
-                                && this
-                                    .attach
-                                    .target
-                                    .is_some_and(|p| p.request == pick.request)
-                            {
-                                this.cancel_media_for_tab(tab);
-                                this.flush_pending_send(cx);
-                                cx.notify();
-                            }
-                        }))
-                        .into_any_element(),
-                );
-            }
-            tray = tray.child(div().flex().flex_wrap().gap(px(8.)).children(chips));
-        }
-        if menu {
-            let choices = [
-                (Source::Camera, "attach-camera", "icons/camera.svg", "Take photo or video"),
-                (Source::Library, "attach-library", "icons/gallery.svg", "Attach photo or video"),
-                (Source::Files, "attach-file", "icons/file.svg", "Attach file"),
-            ];
-            let buttons = choices.into_iter().map(|(source, id, icon, label)| {
+        let mut chips = pending
+            .iter()
+            .enumerate()
+            .map(|(i, image)| {
+                let id = image.id;
+                let thumbnail = if preview {
+                    self.photo(image, DRAFT_PHOTO, true, t, cx)
+                } else {
+                    self.transcript_photo(image, Frame::Draft(cx.entity().downgrade()), t, cx)
+                };
                 div()
-                    .id(id)
-                    .debug_selector(move || id.into())
-                    .size(px(44.))
+                    .flex()
+                    .items_center()
                     .flex_none()
+                    .child(thumbnail)
+                    .when(!preview, |d| {
+                        d.child(
+                            div()
+                                .id(("remove-attachment", id))
+                                .debug_selector(move || format!("attachment-{i}"))
+                                .size(px(44.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(t.text_strong)
+                                .child("×")
+                                .cursor_pointer()
+                                .a11y_button(match image.file_name() {
+                                    Some(name) => format!("Remove file {name}"),
+                                    None if image.is_video() => format!("Remove video {}", i + 1),
+                                    None => format!("Remove photo {}", i + 1),
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_attachment(tab, id, cx)
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        if let Some(pick) = attaching {
+            chips.push(
+                div()
+                    .id(("cancel-attachment", pick.request))
+                    .debug_selector(|| "attaching-photo-indicator".into())
+                    .h(px(DRAFT_PHOTO))
+                    .px(px(10.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
+                    .rounded(px(8.))
+                    .ink_border(8., t.text_muted)
+                    .text_size(crate::system::fs(11.))
+                    .text_color(t.text_muted)
                     .cursor_pointer()
-                    .active(|s| s.bg(t.surface))
-                    .a11y_button(label)
-                    .child(div().size(px(38.)).rounded_full().ink_border(19., t.border_focus)
-                        .flex().items_center().justify_center()
-                        .child(crate::ink_border::ink_icon(icon, 19., 19., t.text_strong)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_media(source, cx)))
-            }).collect::<Vec<_>>();
-            let row = div()
-                .debug_selector(|| "attachment-menu".into())
-                .h(px(self.attach.menu_height(self.keyboard_up)))
-                .flex().items_center().justify_between().gap(px(12.))
-                .child(div().flex_none().flex().gap(px(6.)).children(buttons))
-                .when_some(self.attach.tray_camera, |row, request| {
-                    row.child(self.tray_viewfinder(request, t, cx))
-                });
-            tray = tray.child(row);
+                    .a11y_button("Cancel pending attachments")
+                    .child("Attaching…  ×")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.active_tab == tab
+                            && this
+                                .attach
+                                .target
+                                .is_some_and(|p| p.request == pick.request)
+                        {
+                            this.cancel_media_for_tab(tab);
+                            this.flush_pending_send(cx);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+            );
         }
-        Some(tray)
+        Some(div().flex().flex_wrap().gap(px(8.)).px(px(4.)).children(chips))
+    }
+
+    pub(super) fn attachment_actions(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let choices = [
+            (Source::Camera, "attach-camera", "icons/camera.svg", "Take photo or video"),
+            (Source::Library, "attach-library", "icons/gallery.svg", "Attach photo or video"),
+            (Source::Files, "attach-file", "icons/file.svg", "Attach file"),
+        ];
+        let buttons = choices.into_iter().map(|(source, id, icon, label)| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .size(px(ACTION_SIDE))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .active(|s| s.bg(t.surface))
+                .a11y_button(label)
+                .child(div().size(px(36.)).rounded_full().ink_border(18., t.border_focus)
+                    .flex().items_center().justify_center()
+                    .child(crate::ink_border::ink_icon(icon, 19., 19., t.text_strong)))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_media(source, cx)))
+        });
+        div().debug_selector(|| "attachment-menu".into())
+            .flex_none().flex().gap(px(ACTION_GAP)).children(buttons)
     }
 }
 

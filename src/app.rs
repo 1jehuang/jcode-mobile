@@ -3681,11 +3681,10 @@ impl MobileApp {
         let line_height = f32::from(crate::system::fs(20.));
         // Reserve composer chrome and metadata before budgeting visible rows.
         let tray = if pending.is_empty() { 0. } else { 64. };
-        let menu = if !preview && self.attach.menu {
-            self.attach.menu_height(self.keyboard_up) + 8.
-        } else {
-            0.
-        };
+        let choosing = !preview && self.attach.menu;
+        // The attachment icons share the repository row. Only reserve the
+        // extra height for their touch targets, not a separate toolbar.
+        let menu = if choosing { (44. - git_info::summary_height()).max(0.) } else { 0. };
         // The repository and metadata rows include their touch padding.
         // Adding Git beside the folder never takes a line from the editor.
         let gap = if compact { 1. } else { 2. };
@@ -3697,7 +3696,7 @@ impl MobileApp {
             + if !ready { line_height + gap } else { 0. } + tray + menu;
         // In a very short landscape keyboard viewport, keep the editable
         // line, send button and routing warning ahead of the repository.
-        let show_repository = !compact || available >= reserve;
+        let show_repository = choosing || !compact || available >= reserve;
         let plan_space = if self.keyboard_up && session.todo_state.as_ref().is_some_and(|s| !s.todos.is_empty()) {
             48.
         } else { 0. };
@@ -3705,6 +3704,12 @@ impl MobileApp {
         // An absent reading or a compact keyboard costs no extra gap or row.
         let usage_height = composer_usage::height() + gap;
         let spare = available - reserve - plan_space;
+        let camera_height = if choosing {
+            self.attach.viewfinder_height(self.content_width() - 24., available, spare)
+        } else {
+            0.
+        };
+        let spare = spare - camera_height;
         let draft_space = line_height * if self.keyboard_up { 6. } else { 1. };
         let usage = if !compact && spare >= usage_height + draft_space {
             self.render_composer_usage(session, preview_tab, t, window, cx)
@@ -3726,6 +3731,13 @@ impl MobileApp {
             (div(), div().id("chat-metadata").child(machine))
         } else {
             self.render_composer_context(session, computer, preview, cloud_failover, t, cx)
+        };
+        let repository = if choosing {
+            div().flex_none().w_full().flex().items_center().gap(px(attachments::ACTION_GAP))
+                .child(div().flex_1().min_w_0().child(repository))
+                .child(self.attachment_actions(t, cx))
+        } else {
+            repository
         };
         div()
             .id("chat-composer")
@@ -3823,6 +3835,7 @@ impl MobileApp {
                         cx.listener(|this, _, _, cx| this.review_local_voice(cx)),
                     )))
             })
+            .children(self.tray_viewfinder(camera_height, t, cx))
             .when(show_repository, |d| d.child(repository))
             .child(
                 div()
@@ -3839,8 +3852,8 @@ impl MobileApp {
                         if focused { t.text } else { t.text_muted },
                     ))
                     .child(
-                        round_button("attach-photo", "+", t.text_secondary, !preview, t)
-                            .a11y_button("Add attachment")
+                        round_button("attach-photo", if choosing { "×" } else { "+" }, t.text_secondary, !preview, t)
+                            .a11y_button(if choosing { "Close attachments" } else { "Add attachment" })
                             .when(!preview, |d| {
                                 d.on_click(
                                     cx.listener(|this, _, _, cx| this.toggle_attach_menu(cx)),

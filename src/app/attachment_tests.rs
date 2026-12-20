@@ -325,19 +325,22 @@ fn plus_shows_three_nonoverlapping_attachment_controls(cx: &mut TestAppContext) 
         tap(cx, "attach-photo");
         draw(cx);
         let buttons = choices.map(|id| cx.debug_bounds(id).unwrap());
-        let mut right = px(0.);
+        let repo = cx.debug_bounds("location").unwrap();
+        let mut right = repo.right();
         for button in buttons {
             assert_eq!(button.size, size(px(44.), px(44.)));
-            assert_eq!(button.center().y, buttons[0].center().y);
+            assert_eq!(button.center().y, repo.center().y);
             assert!(button.left() >= right && button.right() <= px(width), "{width}: {buttons:?}");
             right = button.right();
         }
         let preview = cx.debug_bounds("attach-preview").expect("+ opens the viewfinder");
-        assert!(preview.left() >= right + px(10.) && preview.right() <= px(width));
-        assert!(preview.size.width >= px(120.) && preview.size.height == px(84.));
-        assert_eq!(preview.center().y, buttons[0].center().y);
+        assert_eq!(preview.left(), repo.left());
+        assert_eq!(preview.right(), right);
+        assert!(preview.size.width >= px(width - 28.), "{preview:?}");
+        assert!(preview.size.height >= px(160.) && preview.size.height <= px(height * 0.35));
         assert!(preview.top() >= px(height * 0.4));
-        assert!(preview.bottom() <= cx.debug_bounds("composer-input").unwrap().top());
+        assert!(preview.bottom() <= buttons[0].top());
+        assert!(buttons[0].bottom() <= cx.debug_bounds("composer-input").unwrap().top());
         assert!(cx.debug_bounds("camera-pane").is_none());
         assert!(cx.debug_bounds("attaching-photo-indicator").is_none());
         view.read_with(cx, |app, _| assert!(!app.attaching_media() && !app.media_owns_tab(app.active_tab)));
@@ -346,6 +349,7 @@ fn plus_shows_three_nonoverlapping_attachment_controls(cx: &mut TestAppContext) 
         draw(cx);
         assert!(choices.iter().all(|id| cx.debug_bounds(id).is_none()));
         assert!(cx.debug_bounds("attach-preview").is_none());
+        assert_eq!(cx.debug_bounds("location").unwrap().right(), right, "return the full row to the repo");
         view.read_with(cx, |app, _| assert!(!app.attach.menu && app.attach.tray_camera.is_none()));
     }
 }
@@ -421,7 +425,9 @@ fn unavailable_preview_keeps_all_sources_and_no_hidden_camera(cx: &mut TestAppCo
     draw(cx);
     assert!(cx.debug_bounds("attach-preview").is_none());
     for id in ["attach-camera", "attach-library", "attach-file"] {
-        assert_eq!(cx.debug_bounds(id).unwrap().size, size(px(44.), px(44.)));
+        let button = cx.debug_bounds(id).unwrap();
+        assert_eq!(button.size, size(px(44.), px(44.)));
+        assert_eq!(button.center().y, cx.debug_bounds("location").unwrap().center().y);
     }
     tap(cx, "attach-library");
     tap(cx, "attach-photo");

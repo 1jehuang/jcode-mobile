@@ -634,16 +634,73 @@
   ]
 },
     {
+      "owner": "src/app/attachments.rs::impl:MobileApp::attachment_actions",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click": 1},
+      "controls": {
+        "debug_selector:dynamic:id": 1,
+        "debug_selector:literal:attachment-menu": 1,
+        "id:dynamic:id": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::plus_shows_three_nonoverlapping_attachment_controls",
+            "src/app/attachment_tests.rs::unavailable_preview_keeps_all_sources_and_no_hidden_camera",
+            "src/app/git_info_tests.rs::plus_fits_the_repo_and_git_beside_actions_with_the_keyboard_up"
+          ],
+          "note": "Tap the three 44-point choices beside the repository across three phone widths. Check Git, keyboard, denied camera, Back and restoration of the closed row. System pickers need native acceptance."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/attachments.rs::impl:MobileApp::camera_slot",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Verify AVFoundation alignment and session shutdown when the keyboard, system picker or another sheet replaces the GPUI viewfinder slot. Linux bounds do not prove native framing."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/attachments.rs::impl:MobileApp::tray_viewfinder",
+      "renderer": false,
+      "handler": false,
+      "events": {"on_click": 1},
+      "controls": {
+        "debug_selector:literal:attach-preview": 1,
+        "id:tuple:literal:attach-preview": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::tray_camera_is_passive_until_a_live_tile_tap_and_never_sends",
+            "src/app/attachment_tests.rs::cancelled_tray_shutter_and_tab_switch_reject_late_photos"
+          ],
+          "note": "Tap the preview in the GPUI composer, inject the callback, cancel or switch tabs. Passive previews never claim a draft or block a send. Native permission, camera feed and captured bytes require an iPhone."
+        }
+      ]
+    },
+    {
       "renderer": true,
       "handler": false,
       "events": {
-        "on_click": 3
+        "on_click": 2
       },
       "controls": {
-        "debug_selector:dynamic:id": 1,
         "debug_selector:literal:attaching-photo-indicator": 1,
         "debug_selector:macro:format:literal:attachment-{i}": 1,
-        "id:dynamic:id": 1,
         "id:tuple:literal:cancel-attachment": 1,
         "id:tuple:literal:remove-attachment": 1
       },
@@ -654,11 +711,10 @@
           "kind": "hit_tested",
           "tests": [
             "src/app/attachment_tests.rs::attachment_menu_and_remove_work_through_controls",
-            "src/app/attachment_tests.rs::plus_shows_three_nonoverlapping_attachment_controls",
             "src/app/attachment_tests.rs::document_tiles_can_be_removed_and_sent_without_photo_decoding",
             "src/app/attachment_tests.rs::mixed_video_draft_supports_removal_and_busy_send"
           ],
-          "note": "Tap + and each of the camera, library and file icons. Check non-overlapping targets across three phone widths, dismissal, file-only send and removal of photos, videos and documents. Native pickers require device acceptance."
+          "note": "Check file-only send and removal of photos, videos and documents, including removing an item while the chooser is open."
         },
         {
           "kind": "platform_device_required",

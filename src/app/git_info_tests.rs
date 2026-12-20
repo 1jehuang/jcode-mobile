@@ -55,6 +55,49 @@ fn composer_git_row_above_editor_opens_only_git(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn plus_fits_the_repo_and_git_beside_actions_with_the_keyboard_up(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, tap};
+    let _settings = crate::system::settings_fixture(1.4, true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("compact".into());
+        app.session.working_dir = Some("/projects/very-long-repo-name-that-does-not-fit".into());
+        app.git_info.snapshot = Some(GitSnapshot {
+            branch: "feature/another-long-name".into(),
+            status: " M file.rs".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    tap(cx, "attach-photo");
+    draw(cx);
+    let initial = cx.debug_bounds("attach-preview").unwrap();
+    tap(cx, "composer-input");
+    draw(cx);
+    let camera = cx.debug_bounds("attach-preview").unwrap();
+    let repo = cx.debug_bounds("location").unwrap();
+    let git = cx.debug_bounds("composer-git-status").unwrap();
+    let actions = cx.debug_bounds("attachment-menu").unwrap();
+    let editor = cx.debug_bounds("composer-input").unwrap();
+    assert!(camera.top() >= px(20.) && camera.bottom() <= actions.top(), "{camera:?}");
+    assert!(camera.size.height < initial.size.height && camera.size.height >= px(60.));
+    assert!(repo.right() < git.left() && git.right() < actions.left());
+    assert_eq!(repo.center().y, actions.center().y);
+    assert_eq!(git.center().y, actions.center().y);
+    assert!(actions.bottom() <= editor.top());
+    assert!(editor.bottom() <= px(568. - crate::sim_keyboard::height_for_viewport(320., 568.)));
+    tap(cx, "composer-git-status");
+    draw(cx);
+    view.read_with(cx, |app, _| {
+        assert!(app.git_info.open && !app.dir_picker);
+        assert!(!app.attach.menu);
+    });
+}
+
+#[gpui::test]
 fn computer_git_tracks_live_session_and_never_inspects_cloud(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::{draw, mount, tap};
     use jcode_mobile_core::mobile_sync::SyncedTranscript;

@@ -73,7 +73,7 @@ cat > "$APP/Info.plist" <<PLIST
   </dict>
   <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Record sound for videos you attach, or record a voice message and transcribe it into your draft using your Jcode account.</string>
-  <key>NSCameraUsageDescription</key><string>Take a photo or record a video to attach to a message you send to Jcode.</string>
+  <key>NSCameraUsageDescription</key><string>Show a live preview when you tap + and let you take photos or videos to attach to a message.</string>
   <key>DTPlatformName</key><string>iphoneos</string>
   <key>DTPlatformVersion</key><string>27.1</string>
   <key>DTPlatformBuild</key><string>24A94232</string>

@@ -23,7 +23,7 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     private let output = AVCapturePhotoOutput()
     // Stop the previous session before configuring a replacement, even on a
     // quick close/reopen or a swipe from the tray to the large viewfinder.
-    private static let queue = DispatchQueue(label: "sh.jcode.mobile.inline-camera")
+    static let queue = DispatchQueue(label: "sh.jcode.mobile.inline-camera")
     private let view = PreviewView()
     private let shutter = UIButton(type: .custom)
     private let close = UIButton(type: .system)
@@ -38,7 +38,7 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         self.callback = callback
         self.compact = compact
         super.init()
-        NotificationCenter.default.addObserver(self, selector: #selector(cancel),
+        NotificationCenter.default.addObserver(self, selector: #selector(cancel(_:)),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
 
@@ -86,7 +86,9 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     private func show() {
         guard let window = keyWindow() else { finish(3); return }
         view.previewLayer.session = session
-        view.previewLayer.videoGravity = .resizeAspectFill
+        // A portrait photo is taller than the landscape slot. Show its full
+        // field of view, including what the JPEG would otherwise reveal later.
+        view.previewLayer.videoGravity = compact ? .resizeAspect : .resizeAspectFill
         view.backgroundColor = .black
         view.clipsToBounds = true
         view.layer.cornerRadius = 14
@@ -125,7 +127,7 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         close.backgroundColor = UIColor(white: 0, alpha: 0.4)
         close.layer.cornerRadius = 22
         close.accessibilityLabel = "Close camera"
-        close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
+        close.addTarget(self, action: #selector(cancel(_:)), for: .touchUpInside)
         view.addSubview(close)
     }
 
@@ -138,8 +140,8 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         view.frame = rect
-        let side: CGFloat = compact ? 26 : 58
-        let x = compact ? rect.width - side - 8 : (rect.width - side) / 2
+        let side: CGFloat = compact ? 40 : 58
+        let x = compact ? rect.width - side - 12 : (rect.width - side) / 2
         let y = compact ? (rect.height - side) / 2 : rect.height - side - 12
         shutter.frame = CGRect(x: x, y: y, width: side, height: side)
         shutter.layer.cornerRadius = side / 2
@@ -171,7 +173,7 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         }
     }
 
-    @objc private func cancel() { finish(2) }
+    @objc private func cancel(_ sender: Any?) { finish(2) }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let data = error == nil ? photo.fileDataRepresentation().flatMap(encodePhoto) : nil
@@ -206,6 +208,12 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     }
 }
 
+/// The system photo/video picker must not contend with the preview that +
+/// just closed. Queue its main-thread presentation behind stopRunning().
+func afterInlineCameraStops(_ present: @escaping () -> Void) {
+    InlineCamera.queue.async { DispatchQueue.main.async(execute: present) }
+}
+
 /// Starts the inline camera. Returns 0 when nothing could be started, in which
 /// case the callback is never called. Otherwise the callback reports one image
 /// then status 1, or status 2 (closed) or 3 (unavailable). Call on the main thread.
@@ -226,12 +234,14 @@ public func jcode_camera_snapshot(_ request: UInt64) -> Int32 {
 }
 
 private func openCamera(_ request: UInt64, _ callback: MediaCallback?, compact: Bool) -> Int32 {
-    guard let callback, InlineCamera.current == nil,
+    guard let callback, InlineCamera.current == nil, UIApplication.shared.applicationState != .background,
           UIImagePickerController.isSourceTypeAvailable(.camera)
     else { return 0 }
+    let authorization = AVCaptureDevice.authorizationStatus(for: .video)
+    if compact && (authorization == .denied || authorization == .restricted) { return 0 }
     let camera = InlineCamera(request, callback, compact: compact)
     InlineCamera.current = camera
-    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    switch authorization {
     case .denied, .restricted:
         // Report asynchronously, like every other terminal status.
         DispatchQueue.main.async { camera.finish(3) }
