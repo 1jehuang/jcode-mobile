@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797770610, swipe-to-talk startup, December 20, 2026 (UTC)
+
+- **Internal only.** At 12:49:44 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `e10ef6e2-1bcb-4871-ab11-4cc4656d4178`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group, no external groups. No public submission.
+- An upward pull on the input line prepares an inactive iOS recorder. Permission and capture still wait for the same swipe distance. The first relay connection now overlaps audio collection, and the waveform checks for sound earlier. The managed watcher's internal Discord message `1584191183784251523` matched the staged copy at 12:50:11 UTC, without a join link or attachments. Zero comparisons: a still cannot show timing.
+- Signed Mobile `f36ce2de9aaa28a68694fb4c4f2db125ae019b99` on `b47a1e6`. Jcode iOS dependency `432e47be38b645ffeebda89d66b9e3cbd2d7f017`. Managed build `20261220-124356386-16`, stamp `20261220-1243+f36ce2de`. IPA SHA-256 `8cc3ee9ab7f657ec8945f3f6bdbe8320c1e144223c6e95494adb3afe79a559aa`. Verified both source archives, all four signatures, 36 resource seals, three distribution profiles and matching arm64 symbols.
+- Locked workspace tests: 1,104 passed on signed source and 1,117 on main `5d31187`, with 20 ignored in each. The working checkout passed 132 voice tests. Simulated tests covered the swipe threshold, cancellation, immediate and 16 ms feedback checks, handshake ordering and sample integrity. No physical iPhone timing measurement.
+
 ## Build 1797709440, interactive diagrams, December 19, 2026 (UTC)
 
 - **Internal only.** Apple confirmed one completed upload, iOS 1.0 build `7b1757d0-ff13-4515-af4b-1b403b5f7e26`, `VALID`, unexpired and `IN_BETA_TESTING` at 19:59:09 UTC. One internal group, no external groups. No public submission.
