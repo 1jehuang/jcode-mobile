@@ -50,6 +50,8 @@ TIMELINES = {
     'swipe-tabs': Timeline(('six-tabs',), rest(12) + drag(14, (275, 550), (635, 550)) + rest(34), 44),
     'swipe-to-close': Timeline(('sidebar-closed', 'swipe-tab'), rest(12) + OPEN_DRAWER
                               + drag(15, (468, 482), (205, 482)) + hold(15, 205, 482) + rest(35), 65),
+    'swipe-queued': Timeline(('queued-inputs',), rest(12) + drag(16, (319, 1371), (99, 1371))
+                            + hold(16, 99, 1371) + rest(36), 64),
     'drawer-edge': Timeline(('drawer',), rest(12) + drag(16, (156, 670), (630, 670)) + rest(38), 50),
     'tap-pan-fit': Timeline(('reply-image', 'pan-image', 'fit-image'), rest(12) + hold(3, 290, 600)
                            + rest(17) + drag(16, (510, 600), (300, 600)) + rest(24)

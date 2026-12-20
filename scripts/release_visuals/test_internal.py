@@ -481,6 +481,69 @@ class InternalTests(unittest.TestCase):
         self.assertEqual(after['images'], [])
         self.assertEqual(after['messages'][-1]['role'], 'assistant')
 
+    def test_queue_holds_only_the_first_fixed_input_without_echoing_a_message(self):
+        action = 'queued-inputs'
+        session, = internal.inventory(action)
+        self.assertTrue(session['busy'] and session['live'])
+        self.assertEqual(internal.messages(action), internal.messages('read-reply'))
+        for text in internal.QUEUE_INPUTS:
+            self.assertNotIn(text, str(internal.messages(action)))
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal.threading, 'Thread'))
+        pending = self.enterContext(patch.object(internal, 'PENDING_INPUT', internal.threading.Event()))
+        event = self.enterContext(patch.object(internal.threading, 'Event'))
+        server = self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
+        internal.start(action, Mock())
+        address, handler = server.call_args.args
+        self.assertEqual(address, ('127.0.0.1', 0))
+        first = dict(kind='message', session_id=session['session_id'], text=internal.QUEUE_INPUTS[0])
+
+        def post(data):
+            body = json.dumps(data).encode()
+            req = Mock(path='/mobile/commands', headers={'Content-Length': str(len(body))}, rfile=io.BytesIO(body))
+            handler.do_POST(req)
+            req.send_error.assert_called_once_with(405)
+            req.reply.assert_not_called()
+
+        for change in ({'session_id': 'trail-1'}, {'kind': 'send'}, {'text': internal.QUEUE_INPUTS[1]}, {'extra': 1}):
+            post(first | change)
+        self.assertFalse(pending.is_set())
+        event.return_value.wait.assert_not_called()
+        for data in (first, first | {'supports_inline_html': True}):
+            pending.clear()
+            event.reset_mock()
+            post(data)
+            self.assertTrue(pending.is_set())
+            post(data)
+            event.return_value.wait.assert_called_once_with(15)
+
+    def test_queue_setup_requires_a_pending_post_and_the_painted_second_input(self):
+        action = 'queued-inputs'
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.interact(action, self.fail)
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.dict(internal.os.environ, {'DISPLAY': ':1'}))
+        pending = self.enterContext(patch.object(internal, 'PENDING_INPUT'))
+        grab = self.enterContext(patch('PIL.ImageGrab.grab', return_value=Image.new('RGB', (92, 30))))
+        touch = Mock()
+        pending.wait.return_value = False
+        with self.assertRaisesRegex(RuntimeError, 'first input'):
+            internal.interact(action, touch)
+        self.assertEqual(touch.call_count, 2)
+        grab.assert_not_called()
+        pending.wait.return_value = True
+        with self.assertRaisesRegex(RuntimeError, 'second queued input'):
+            internal.interact(action, Mock())
+        grab.return_value.putpixel((0, 0), (255, 255, 255))
+        touch.reset_mock()
+        internal.interact(action, touch)
+        grab.assert_called_with(bbox=(460, 1356, 552, 1386), xdisplay=':1')
+        steps = [call.args for call in touch.call_args_list]
+        self.assertEqual([step[-1] for step in steps if 'type' in step], list(internal.QUEUE_INPUTS))
+        self.assertEqual(steps[1::2], [('sleep', '0.35', 'mousemove', 710, 1524, 'click', 1)] * 2)
+
     def test_only_the_requested_gap_can_be_held_and_no_command_succeeds(self):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))

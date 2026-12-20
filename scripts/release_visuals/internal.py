@@ -4,6 +4,7 @@ Only the app paints the UI. This fixture supplies the same read-only loopback
 inventory, transcript bytes and gestures to both unmodified builds. The map
 and repo start scenes hold a synthetic start request open without fulfilling it.
 The receipt scene returns a canned response to one fixed input, without a daemon.
+The queue scene holds the first typed input open so the app queues the second.
 """
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ TAB_PLUS = ('tab-plus', 'tab-plus-map')
 DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
+PENDING_INPUT = threading.Event()
+QUEUE_INPUTS = ('Check the ferry times', 'Add a picnic stop by the lake')
 CONTROL = '/model auto-account'
 DOCUMENT = {'name': 'routes.csv', 'text': 'trail,km\nPier,2\nRidge,5\n'}
 
@@ -189,7 +192,7 @@ def messages(action):
         add('user', 'What causes the red glow at sunset?')
         add('assistant', 'Sunlight travels through more air at sunset. \ue200cite\ue202turn0view0\ue201 '
             'Shorter blue wavelengths scatter away, leaving warm reds and oranges.')
-    elif action in ('voice', 'read-reply', 'reply-edge', 'glass-reply'):
+    elif action in ('voice', 'read-reply', 'reply-edge', 'glass-reply', 'queued-inputs'):
         add('user', 'Plan a weekend by the lake.')
         add('assistant', '**Stop 1: Pine Ridge**\n\nFollow the marked trail beyond the old lookout. '
             'Bring a map, a windbreaker and plenty of water.\n\nAllow an hour for the walk and another '
@@ -257,6 +260,8 @@ def inventory(action):
                                   account_masked_email='a***z@example.invalid' if action == 'footer' else None),
                      layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
                 for i, title in enumerate(titles)]
+    if action == 'queued-inputs':
+        sessions[0]['busy'] = True
     if action in ('glass-reply', 'prompt-glass'):
         sessions[0]['todos'] = [dict(id='route', content='Plan the route', priority='high', status='completed'),
                                 dict(id='ferry', content='Check ferry times', priority='high', status='in_progress')]
@@ -372,6 +377,13 @@ def start(action, profile):
 
         def do_POST(self):
             size = int(self.headers.get('Content-Length', 0))
+            if (action == 'queued-inputs' and self.path == '/mobile/commands'
+                    and not PENDING_INPUT.is_set() and 0 < size < 192):
+                expected = dict(kind='message', session_id='trail-0', text=QUEUE_INPUTS[0])
+                if json.loads(self.rfile.read(size)) in (expected, expected | {'supports_inline_html': True}):
+                    # Never acknowledge or echo the input. Q2 stays local behind Q1.
+                    PENDING_INPUT.set()
+                    threading.Event().wait(15)
             if (action == 'control-receipt' and self.path == '/mobile/commands'
                     and not RECEIPT.is_set() and 0 < size < 192):
                 # Only an isolated preview can reach this loopback fixture.
@@ -427,7 +439,23 @@ def start(action, profile):
 
 
 def interact(action, touch):
-    if action == 'control-receipt':
+    if action == 'queued-inputs':
+        if __file__ != '/internal.py' or not Path('/preview').is_file():
+            raise RuntimeError('Synthetic queue inputs require the phone capture namespace')
+        from PIL import ImageGrab
+
+        for text in QUEUE_INPUTS:
+            touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', text)
+            touch('sleep', '0.35', 'mousemove', 710, 1524, 'click', 1)
+            if text == QUEUE_INPUTS[0] and not PENDING_INPUT.wait(timeout=3):
+                raise RuntimeError('The first input did not reach the private queue')
+        touch('sleep', '0.5', 'mousemove', 500, 800, 'click', 1, 'sleep', '0.5')
+        # Only Q2 extends this far. Do not start a swipe on an empty or shifted row.
+        tail = ImageGrab.grab(bbox=(460, 1356, 552, 1386), xdisplay=os.environ['DISPLAY'])
+        low, high = tail.convert('L').getextrema()
+        if high - low < 50:
+            raise RuntimeError('The second queued input did not paint at the swipe target')
+    elif action == 'control-receipt':
         if __file__ != '/internal.py' or not Path('/preview').is_file():
             raise RuntimeError('Synthetic receipts require the phone capture namespace')
         touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', CONTROL)

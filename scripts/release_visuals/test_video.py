@@ -49,6 +49,23 @@ class GestureTests(unittest.TestCase):
         self.assertIn('/fixtures/gestures.py', args)
         self.assertNotIn('DISPLAY', env)
 
+    def test_queue_swipe_holds_110_points_left_of_q2_before_lifting(self):
+        crop = [0, 1242, 780, 332]
+        plan = gestures.timeline('swipe-queued', 'queued-inputs', crop)
+        self.assertEqual(phone.INTERNAL_DEVICES['queued-inputs'], (390, 844))
+        self.assertEqual(plan.samples[:12], gestures.rest(12))
+        drag = plan.samples[12:28]
+        self.assertEqual(drag[0], (319, 1371))
+        self.assertEqual(drag[-1], (319 - 110 * 2, 1371))
+        self.assertTrue(all(x0 > x1 and y0 == y1 for (x0, y0), (x1, y1) in zip(drag, drag[1:])))
+        self.assertEqual(plan.samples[28:44], gestures.hold(16, *drag[-1]))
+        self.assertEqual(plan.samples[44:], gestures.rest(36))
+        self.assertGreater(plan.poster, 44)
+        with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+            gestures.timeline('swipe-queued', 'read-reply', crop)
+        with self.assertRaisesRegex(ValueError, 'entire gesture'):
+            gestures.timeline('swipe-queued', 'queued-inputs', [100, 1242, 680, 332])
+
     def test_only_stalls_retry_once_and_discard_partial_frames(self):
         scene = dict(video='observe', fixture='six-tabs')
         for statuses in [[gestures.STALLED, 0], [gestures.STALLED, gestures.STALLED], [1]]:
