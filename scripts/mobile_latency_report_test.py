@@ -61,7 +61,7 @@ class ReportTests(unittest.TestCase):
     def test_precise_startup_labels_are_fixed_and_private(self):
         names = ['cold_connect_lock_wait', 'control_plane_request',
                  'wake_direct_ssh_probe', 'control_plane_poll_delay', 'ssh_public_key_auth',
-                 'execution_discovery', 'execution_admission', 'execution_grant',
+                 'execution_discovery', 'execution_health', 'execution_admission', 'execution_grant',
                  'startup_sessions', 'session_runtime_validation',
                  'ui_local_open_to_history', 'ui_local_open_to_transcript_render']
         result = latency.report(payload([(name, 1) for name in names]

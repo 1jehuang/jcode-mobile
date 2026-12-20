@@ -202,6 +202,99 @@ fn done(events: &EventStream) {
     assert!(matches!(next(events), E::TurnDone { session_id, .. } if session_id == SID));
 }
 
+fn prepared(port: u16) -> CloudPreparation {
+    let (slot, worker) = CloudPreparation::start(&config(port), &account()).unwrap();
+    worker.join().unwrap();
+    assert!(slot.ready.lock().unwrap().is_some());
+    slot
+}
+
+#[test]
+fn prepared_create_still_discovers_and_verifies_runtime_without_a_second_login() {
+    let (gate, go) = std::sync::mpsc::channel();
+    let (port, server) = fixture(move |s| {
+        s.expect("/v1/cloud/execution").ok(json!({"enabled":true}));
+        s.login();
+        // No speculative session. The next request must be live discovery.
+        go.recv_timeout(WAIT).unwrap();
+        s.expect("/v1/cloud/execution").ok(json!({"enabled":true}));
+        let create = s.rpc("create_session");
+        assert_eq!(create.body["working_dir"], "/projects/test");
+        create.event(attached());
+        let mut wrong = runtime();
+        wrong["provider"] = json!("local");
+        s.rpc("get_runtime_info").event(wrong);
+    });
+    let mut cfg = config(port);
+    let slot = prepared(port);
+    cfg.prepared = Some(slot.clone());
+    cfg.working_dir = Some("/projects/test".into());
+    gate.send(()).unwrap();
+    let (connection, rx) = Connection::start_with_channel(cfg, None);
+    connection.send(|id| Request::Message { id, content: "must stay local".into() });
+    loop {
+        match rx.recv_timeout(WAIT).unwrap() {
+            ConnectionOutput::Phase(ConnectionPhase::Failed { reason }) => {
+                assert!(reason.contains("No mobile prompt was sent"));
+                break;
+            }
+            ConnectionOutput::Phase(ConnectionPhase::Connected) | ConnectionOutput::Event(E::Attached { .. }) =>
+                panic!("unverified runtime was published"),
+            _ => {}
+        }
+    }
+    assert!(slot.take(&account()).is_none(), "one grant cannot attach two tabs");
+    server.join().unwrap();
+}
+
+#[test]
+fn preflight_is_bound_to_a_single_account_origin_and_short_lifetime() {
+    let custom = Account { api_base: "https://custom.invalid".into(), ..account() };
+    assert!(Config::cloud(custom.clone()).prepare_cloud().is_none());
+    let mut persistent = Config::cloud(account());
+    persistent.workspace = crate::Workspace::Persistent;
+    assert!(persistent.prepare_cloud().is_none());
+    let (port, server) = fixture(|s| {
+        for _ in 0..4 {
+            s.expect("/v1/cloud/execution").ok(json!({"enabled":true}));
+            s.login();
+        }
+    });
+    assert!(prepared(port).take(&custom).is_none());
+    assert!(prepared(port).take(&Account { api_key: "different".into(), ..account() }).is_none());
+    let mut stale = prepared(port);
+    stale.started -= Duration::from_secs(91);
+    assert!(stale.take(&account()).is_none());
+    let slot = prepared(port);
+    assert!(!format!("{slot:?}").contains(TOKEN));
+    assert!(slot.clone().take(&account()).is_some());
+    assert!(slot.take(&account()).is_none());
+    server.join().unwrap();
+}
+
+#[test]
+fn dropping_the_login_during_preflight_prevents_exchange() {
+    let (reached, pending) = std::sync::mpsc::channel();
+    let (release, hold) = std::sync::mpsc::channel();
+    let (port, server) = fixture(move |s| {
+        s.expect("/v1/cloud/execution").ok(json!({"enabled":true}));
+        let health = s.expect("/health");
+        reached.send(()).unwrap();
+        hold.recv_timeout(WAIT).unwrap();
+        health.ok(json!({"ok":true, "capabilities":REQUIRED}));
+        // The next request belongs to an independent foreground probe.
+        s.expect("/health").ok(json!({"ok":true, "capabilities":REQUIRED}));
+    });
+    let (slot, worker) = CloudPreparation::start(&config(port), &account()).unwrap();
+    pending.recv_timeout(WAIT).unwrap();
+    assert!(slot.take(&account()).is_none(), "miss must not wait for health");
+    drop(slot);
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    local(port).health().unwrap();
+    server.join().unwrap();
+}
+
 #[test]
 fn direct_loopback_catalog_create_history_model_and_stream_without_sandbox() {
     let (port, server) = fixture(|s| {
