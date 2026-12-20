@@ -1,8 +1,8 @@
-//! Both hold menus operate on the held tab, including a parked tab. Capture the
-//! destination as well: loss of a computer heartbeat must never turn a queued
-//! tap into a Cloud request (or vice versa).
+//! Hold menus and map gaps insert beside the source. Repo suggestions reuse
+//! the current empty editor. Loss of a computer heartbeat must never turn a
+//! queued tap into a Cloud request (or vice versa).
 use super::*;
-use crate::app::{SessionShortcut, Workspace, label, recent_dirs};
+use crate::app::{SessionShortcut, Workspace, label, recent_dirs, session_facts::clean};
 use crate::text_input::{TextInput, TextInputEvent};
 use gpui::{AnyElement, Entity, Window};
 use jcode_mobile_core::{ConnectionPhase, prefs::normalize_dir, timing};
@@ -43,7 +43,7 @@ impl Shortcut {
     pub(in crate::app) fn label(&self, compact: bool) -> String {
         use SessionShortcut::*;
         if let Target::Computer(host) = &self.target {
-            let machine = crate::app::session_facts::clean(host.as_deref()).unwrap_or("computer");
+            let machine = clean(host.as_deref()).unwrap_or("computer");
             return match self.action {
                 Repo if compact => format!("New on {machine}"),
                 Home if compact => format!("Home on {machine}"),
@@ -79,7 +79,7 @@ const CHANGED: &str = "Session changed. Check your computer before retrying.";
 /// heartbeat. Retry reads only, and never sleep when switching to metadata.
 async fn confirm_computer_start(
     action: SessionShortcut,
-    source: SyncedSession,
+    source: &SyncedSession,
     account: &Account,
     started: Instant,
     current: impl Fn() -> bool,
@@ -88,13 +88,12 @@ async fn confirm_computer_start(
     if !current() {
         return Err(CHANGED.into());
     }
-    let id = source.session_id.clone();
-    let host = source.host.clone();
+    let parent = source.clone();
     let owner = account.clone();
     let command = cx
-        .background_spawn(async move { action.start_on_computer(&owner, &source) })
+        .background_spawn(async move { action.start_on_computer(&owner, &parent) })
         .await?;
-    let mut child = action.destination(&id, &command)?;
+    let mut child = action.destination(&source.session_id, &command)?;
     let mut attempt = 0usize;
     for _ in 0..60 {
         if started.elapsed() >= Duration::from_secs(75) {
@@ -112,10 +111,10 @@ async fn confirm_computer_start(
                 .background_spawn(async move { mobile_sync::lookup(&owner, &child) })
                 .await
             {
-                if !session.can_transfer() || (session.host.is_some() && session.host != host) {
+                if !session.can_transfer() || (session.host.is_some() && session.host != source.host) {
                     return Err("Session returned by another machine".into());
                 }
-                if session.can_message() && session.host == host {
+                if session.can_message() && session.host == source.host {
                     return Ok(session);
                 }
             }
@@ -125,7 +124,7 @@ async fn confirm_computer_start(
                 .background_spawn(async move { mobile_sync::command(&owner, &receipt) })
                 .await
             {
-                child = action.destination(&id, &next)?;
+                child = action.destination(&source.session_id, &next)?;
                 if child.is_some() {
                     attempt = 0;
                     continue;
@@ -198,7 +197,11 @@ impl MobileApp {
         }
         match &shortcut.target {
             Target::Unavailable => return,
-            Target::Computer(_) => self.start_computer_session(shortcut.clone(), cx),
+            Target::Computer(_) => {
+                if let Some(source) = self.computer_session(tab).cloned() {
+                    self.start_computer_session(source, Some(shortcut.clone()), cx);
+                }
+            }
             Target::CloudFork => self.fork_tab(tab, cx),
             Target::Fresh(workspace, dir) => self.fresh_session(tab, *workspace, dir.clone(), cx),
             Target::ChooseRepo(_) | Target::OfferCloud => {
@@ -253,14 +256,71 @@ impl MobileApp {
         }
     }
 
-    fn start_computer_session(&mut self, shortcut: Shortcut, cx: &mut Context<Self>) {
-        let started = Instant::now();
-        let tab = shortcut.tab;
-        let action = shortcut.action;
-        let Some(account) = self.account.clone() else {
+    /// A suggestion can come from the inventory or an open chat. If both
+    /// report the source, never guess between conflicting destinations.
+    pub(in crate::app) fn computer_repo_current(&self, source: &SyncedSession) -> bool {
+        if !source.supports_session_actions()
+            || source.session_id.trim().is_empty()
+            || clean(source.host.as_deref()).is_none()
+            || clean(source.cwd.as_deref()).is_none()
+        {
+            return false;
+        }
+        let inventory = self.synced.sessions.iter().map(|row| (None, row));
+        let open = self.tab_order.iter().filter_map(|&tab| {
+            Some((Some(tab), self.computer_session(tab)?))
+        });
+        let mut found = false;
+        for (tab, row) in inventory.chain(open) {
+            if row.session_id != source.session_id {
+                continue;
+            }
+            if !row.supports_session_actions()
+                || row.host != source.host
+                || row.cwd != source.cwd
+                || tab.is_some_and(|tab| {
+                    self.tab_session(tab).and_then(|s| s.session_id.as_ref()) != Some(&row.session_id)
+                })
+            {
+                return false;
+            }
+            found = true;
+        }
+        found
+    }
+
+    pub(in crate::app) fn start_in_computer_repo(
+        &mut self,
+        source: &SyncedSession,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_local_chat()
+            || !self.session.transcript.is_empty()
+            || self.session.is_processing
+            || !self.tab_order.contains(&self.active_tab)
+        {
             return;
-        };
-        let Some(source) = self.computer_session(tab).cloned() else {
+        }
+        if self.computer_repo_current(source) {
+            self.start_computer_session(source.clone(), None, cx);
+        } else {
+            self.toast("Session changed. Choose a repo again.");
+        }
+        cx.notify();
+    }
+
+    /// Hold and map actions insert a neighbor. An empty-editor repo choice
+    /// already owns its destination tab, composer and pending attachments.
+    fn start_computer_session(
+        &mut self,
+        source: SyncedSession,
+        after: Option<Shortcut>,
+        cx: &mut Context<Self>,
+    ) {
+        let started = Instant::now();
+        let generation = self.auth_generation;
+        let action = after.as_ref().map_or(SessionShortcut::Repo, |s| s.action);
+        let Some(account) = self.account.clone() else {
             return;
         };
         if self.offline {
@@ -272,48 +332,75 @@ impl MobileApp {
             self.toast("Still waiting for the computer…");
             return;
         }
-        // Focus the new editor on the tap, while the map is closing. It has
-        // no ID, connection, LocalChat or send authority until confirmation.
-        if !self.insert_empty_tab_after(tab, cx) {
-            self.synced.starting_sessions.remove(&id);
-            return;
+        let mut existing = Vec::new();
+        if let Some(shortcut) = &after {
+            if !self.insert_empty_tab_after(shortcut.tab, cx) {
+                self.synced.starting_sessions.remove(&id);
+                return;
+            }
+        } else {
+            // The reused editor may predate a lazy tab. Only allow a receipt
+            // to merge a newly discovered child, never a known session.
+            existing.extend(self.synced.sessions.iter().map(|s| s.session_id.clone()));
+            existing.extend(self.session.session_id.clone());
+            existing.extend(self.parked.iter().filter_map(|p| p.session.session_id.clone()));
+            haptics::play(Haptic::Selection);
+            self.claim_cloud_tab();
+            self.cancel_voice(cx);
+            if let Some(connection) = self.connection.take() {
+                connection.stop();
+            }
+            // Reset the Cloud pump epoch too: a stopped socket can still
+            // deliver Attached/History or flush a pending external prompt.
+            self.session = Default::default();
+            self.open_started = None;
+            self.waking_draft = None;
+            self.auto_send = None;
+            self.follow = true;
         }
         let draft = self.active_tab;
-        let host = source.host.clone();
-        let uploaded = source.updated_at_ms;
-        let machine = crate::app::session_facts::clean(host.as_deref())
-            .unwrap_or("Computer")
-            .to_owned();
+        let machine = clean(source.host.as_deref()).unwrap_or("Computer").to_owned();
         self.session.computer_draft = Some(machine.clone());
         self.session.session_title = Some(format!("Starting on {machine}…"));
         self.session.phase = ConnectionPhase::Provisioning {
             message: format!("Starting session on {machine}…"),
         };
         self.stream_motion.reset();
-        self.place_computer_tab_after(tab, draft);
+        if let Some(shortcut) = &after {
+            self.place_computer_tab_after(shortcut.tab, draft);
+        }
         timing::stage("ui_computer_start_to_tab", started.elapsed());
 
         cx.spawn(async move |this, cx| {
             let waiting = |app: &MobileApp| {
                 app.tab_order.contains(&draft)
                     && app.tab_session(draft).is_some_and(|s| {
-                        s.computer_draft.as_ref() == Some(&machine) && s.session_id.is_none()
+                        s.computer_draft.as_ref() == Some(&machine)
+                            && matches!(s.phase, ConnectionPhase::Provisioning { .. })
+                            && s.session_id.is_none()
+                            && s.connection_epoch == 0
+                            && s.transcript.is_empty()
                     })
                     && app.computer_session(draft).is_none()
             };
             let current = |app: &MobileApp| {
-                !app.offline && app.synced_request_current(&account, shortcut.generation)
-                    && app.tab_order.contains(&tab) && app.tab_shortcut(tab, action) == shortcut
-                    && waiting(app)
-                    // A parked chat may have no transcript poll. A newer
-                    // inventory can still withdraw its receiver or capability.
+                if app.offline || !app.synced_request_current(&account, generation) || !waiting(app) {
+                    return false;
+                }
+                let Some(shortcut) = &after else {
+                    return app.computer_repo_current(&source);
+                };
+                // A parked chat may have no transcript poll. A newer
+                // inventory can still withdraw its receiver or capability.
+                app.tab_order.contains(&shortcut.tab)
+                    && app.tab_shortcut(shortcut.tab, action) == *shortcut
                     && app.synced.sessions.iter().all(|s| s.session_id != id
-                        || s.updated_at_ms < uploaded
-                        || (s.host == host && s.supports_session_actions()))
+                        || s.updated_at_ms < source.updated_at_ms
+                        || (s.host == source.host && s.supports_session_actions()))
             };
             let result = confirm_computer_start(
                 action,
-                source,
+                &source,
                 &account,
                 started,
                 || this.read_with(&*cx, |app, _| current(app)).unwrap_or(false),
@@ -321,14 +408,19 @@ impl MobileApp {
             )
             .await;
             let _ = this.update(cx, |app, cx| {
-                if !app.synced_request_current(&account, shortcut.generation)
+                if !app.synced_request_current(&account, generation)
                     || !app.synced.starting_sessions.remove(&id)
                     || !waiting(app)
                 {
                     return;
                 }
                 let result = if current(app) {
-                    result.and_then(|session| app.bind_computer_draft(draft, session, cx))
+                    result.and_then(|session| {
+                        if existing.contains(&session.session_id) {
+                            return Err("Computer did not return a new session".into());
+                        }
+                        app.bind_computer_draft(draft, session, cx)
+                    })
                 } else {
                     Err(CHANGED.to_owned())
                 };
