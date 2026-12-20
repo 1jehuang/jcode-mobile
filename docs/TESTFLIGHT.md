@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797798602, inline camera in the attachment picker, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `0472e9e71b788dbccabff124474803b286c3c9a2` on `0c62872`, development `196b451` and `3363cf8`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `104`. Managed build `20261220-203046415-15`, stamp `20261220-2027+0472e9e7`. IPA SHA-256 `6d45a1f12439eceb56edc05e06836018c6093947e882501533574bab640b0799`.
+- Tap **+** to show the iOS camera above three small buttons on the repo row. Tapping the preview adds a still to the draft, not the conversation. **×** closes the chooser. Camera, gallery and file remain available without a preview. The camera button still offers photo and video capture.
+- Locked hosted workspace: 1,246 passed on the signed source and 1,268 on development, 22 ignored on each. All 55 focused camera, attachment, media and keyboard checks passed in each of eight appearance, motion and text size settings.
+- Verified both source archives, four signatures, three distribution profiles, 40 SHA-256 resource seals, the arm64 symbol UUID and all seven camera and media bridge exports used by Rust. All 60 visual tooling tests and 166 offline release checks passed.
+
 ## Build 1797797346, Doom Scroll Mode, December 20, 2026 (UTC)
 
 - **Internal only.** At 20:29:02 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `18f758c3-fcf4-4eaf-b5bb-6b38293edbdc`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `104`. No public submission.

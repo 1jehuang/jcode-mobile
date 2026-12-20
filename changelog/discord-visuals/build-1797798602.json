@@ -1,0 +1,14 @@
+[
+  {
+    "text": "Tap + to frame a photo without leaving the chat. The live preview fits above your message, even with the keyboard open.",
+    "scenes": ["attachment-preview", "attachment-keyboard"]
+  },
+  {
+    "text": "Tap the preview to add one photo to your draft without sending it.",
+    "scenes": ["attachment-snapshot"]
+  },
+  {
+    "text": "The camera, gallery and file buttons now sit beside the repo. Tap × to close the picker.",
+    "scenes": ["attachment-menu"]
+  }
+]

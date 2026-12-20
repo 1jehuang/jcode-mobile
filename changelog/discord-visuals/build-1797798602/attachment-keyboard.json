@@ -1,0 +1,13 @@
+{
+  "before": "build-1797797346",
+  "after": "build-1797798602",
+  "title": "Room for the keyboard",
+  "caption": "The preview gets shorter with the keyboard open. You can still see the conversation and type a caption.",
+  "alt_before": "The attachment buttons take a separate row below the reply and above the message field and keyboard.",
+  "alt_after": "The portrait frame fits between the reply and the repo row, with the message field and keyboard below.",
+  "fixture": "attachment-keyboard",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 196, 780, 1018],
+  "focus": [20, 286, 740, 386]
+}

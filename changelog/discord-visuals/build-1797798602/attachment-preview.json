@@ -1,0 +1,13 @@
+{
+  "before": "build-1797797346",
+  "after": "build-1797798602",
+  "title": "Frame a photo in chat",
+  "caption": "Tap + to see the camera above the repo and message field. Opening the preview takes no photo.",
+  "alt_before": "Three wide buttons appear above the repo name, with no viewfinder.",
+  "alt_after": "A lake scene and shutter appear above three compact buttons beside the repo. The message field stays below them.",
+  "fixture": "attachment-preview",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 882, 780, 748],
+  "focus": [20, 24, 740, 566]
+}

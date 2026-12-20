@@ -1,0 +1,13 @@
+{
+  "before": "build-1797797346",
+  "after": "build-1797798602",
+  "title": "Three buttons beside the repo",
+  "caption": "Camera, gallery and file stay in one row even without a preview. Tap × to close it.",
+  "alt_before": "The camera, gallery and file buttons span a separate row above the repo name.",
+  "alt_after": "The same three icons sit to the right of the repo name. A close button takes the place of +.",
+  "fixture": "attachment-menu",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1296, 780, 334],
+  "focus": [28, 34, 724, 178]
+}

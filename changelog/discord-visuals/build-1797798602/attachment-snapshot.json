@@ -1,0 +1,13 @@
+{
+  "before": "build-1797797346",
+  "after": "build-1797798602",
+  "title": "A photo in your draft",
+  "caption": "Tap the preview once to attach a photo. Review it, remove it or add a caption before sending.",
+  "alt_before": "Tapping the same spot above the old picker leaves the draft empty and the send arrow dimmed.",
+  "alt_after": "The picker closes. A lake thumbnail and remove button appear above the message field, and Send is available.",
+  "fixture": "attachment-snapshot",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1286, 780, 344],
+  "focus": [22, 30, 238, 108]
+}
