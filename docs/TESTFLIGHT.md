@@ -1,5 +1,11 @@
 # TestFlight release record
 
+## Build 1797771830, faster new sessions and common repos, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `e27d008a112c0e1ae88e31c9a67b8af4f9e35cb6` on `f36ce2d`. Jcode iOS dependency `432e47be38b645ffeebda89d66b9e3cbd2d7f017`. Managed build `20261220-130717126-15`, stamp `20261220-1303+e27d008a`. IPA SHA-256 `cbd04e36c7a249e7fb73310193afd875e72b8baac575d5f2bb7d80e553bfc086`.
+- The signed source passed 1,114 serialized workspace tests, with 21 ignored. In Linux probes the first GPUI draw with 500 folders took 4.16 ms instead of 93.38 ms. One prepared Cloud session was send-ready in 302 ms after 1.4 s of background preparation versus 1,205 ms without it. No physical iPhone timing measurement.
+
 ## Build 1797770610, swipe-to-talk startup, December 20, 2026 (UTC)
 
 - **Internal only.** At 12:49:44 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `e10ef6e2-1bcb-4871-ab11-4cc4656d4178`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group, no external groups. No public submission.

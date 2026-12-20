@@ -1,0 +1,13 @@
+{
+  "before": "build-1797770610",
+  "after": "build-1797771830",
+  "title": "Browse more folders",
+  "caption": "Long lists now show folders in batches. Tap Show more folders for the next batch.",
+  "alt_before": "The long list ends with the kayak, star-map and bird-guide folders.",
+  "alt_after": "Camp-kitchen and tide-chart are followed by a Show more folders button.",
+  "fixture": "more-folders",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1190, 880, 344],
+  "focus": [20, 238, 840, 102]
+}

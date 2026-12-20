@@ -1,0 +1,24 @@
+[
+  {
+    "text": "Tap + to see your most-used repos above account limits and active chats.",
+    "scenes": [
+      "common-repos"
+    ]
+  },
+  {
+    "text": "Tap Start to open a fresh chat on a supported linked computer and keep your draft.",
+    "scenes": [
+      "repo-start"
+    ]
+  },
+  {
+    "text": "Tap Show more folders to browse the rest of a long list.",
+    "scenes": [
+      "more-folders"
+    ]
+  },
+  {
+    "text": "New Cloud sessions can be ready to send sooner, and the app picks up computer confirmations faster.",
+    "text_only": "A still cannot compare time to send or the wait for a computer to confirm a new chat."
+  }
+]

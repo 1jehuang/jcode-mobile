@@ -1,0 +1,13 @@
+{
+  "before": "build-1797770610",
+  "after": "build-1797771830",
+  "title": "Keep your draft on Laptop",
+  "caption": "Choosing the same repo starts a new chat instead of switching to an existing conversation.",
+  "alt_before": "The existing lake-map chat on Laptop opens with its empty message field.",
+  "alt_after": "The new Laptop chat is starting with Add a boat launch still in the editor.",
+  "fixture": "repo-start",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1634, 880, 218],
+  "focus": [15, 30, 850, 155]
+}

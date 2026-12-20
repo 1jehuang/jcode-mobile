@@ -1,0 +1,13 @@
+{
+  "before": "build-1797770610",
+  "after": "build-1797771830",
+  "title": "Common repos come first",
+  "caption": "Pick a frequent Cloud or computer repo without scrolling past limits and active chats.",
+  "alt_before": "Account limits and two Cloud chats precede Common directories. Lake-map on Laptop offers Resume.",
+  "alt_after": "Four Common repos appear above account limits and active chats. Lake-map on Laptop now offers Start.",
+  "fixture": "common-repos",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 442, 880, 1090],
+  "focus": [16, 0, 848, 542]
+}
