@@ -18,6 +18,7 @@ MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
+TAB_PLUS = ('tab-plus', 'tab-plus-map')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 
 
@@ -212,7 +213,7 @@ def inventory(action):
     titles = ('Trail guide', 'Lake map', 'Packing list', 'Ferry times')
     if action in ('chat-tabs', *TAB_SIGNALS):
         titles += ('Weather', 'Photos', 'Picnic', 'Campsites')
-    elif action not in ('drawer', *SIDEBAR, *MAP):
+    elif action not in ('drawer', *SIDEBAR, *MAP, *TAB_PLUS):
         titles = titles[:1]
     sessions = [dict(session_id=f'trail-{i}', title=title, source='local', host='Laptop', live=True,
                      context=dict(runtime='serverless', execution_machine='Laptop', repo='trails',
@@ -223,6 +224,11 @@ def inventory(action):
     if action in ('glass-reply', 'prompt-glass'):
         sessions[0]['todos'] = [dict(id='route', content='Plan the route', priority='high', status='completed'),
                                 dict(id='ferry', content='Check ferry times', priority='high', status='in_progress')]
+    if action in TAB_PLUS:
+        # Lake map is the tall middle mark. Keep Ferry times in a separate workspace.
+        sessions[-1]['layout'].update(workspace=2, column=1)
+        for session, size in zip(sessions, (16, 4096, 256, 1), strict=True):
+            session.update(transcript_bytes=size * 1024, message_count=2)
     if action in TAB_SIGNALS:
         # Repeat the same history sizes in each workspace, but reverse the
         # progress gradient so completion and transcript length vary independently.
@@ -387,6 +393,14 @@ def interact(action, touch):
     elif action == 'tab-focus':
         # Tap Picnic, the third tab in the second laptop workspace.
         touch('mousemove', 493, 142, 'click', 1)
+    elif action in TAB_PLUS:
+        # Select Lake map, then use the header +, never a laptop gap.
+        touch('mousemove', 246, 142, 'click', 1, 'sleep', '0.5')
+        interact('start-tab', touch)
+        if action == 'tab-plus-map':
+            # Trail guide stays first on both builds. Open Show map from its reply.
+            touch('sleep', '0.5', 'mousemove', 114, 142, 'click', 1, 'sleep', '0.5')
+            interact('map-hold', touch)
     elif action == 'prompt-glass':
         # Align from the start, independent of the layout of the answer below.
         touch('mousemove', 380, 815, 'click', '--repeat', 32, '--delay', 20, 4,

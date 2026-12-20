@@ -79,6 +79,25 @@ class InternalTests(unittest.TestCase):
         internal.interact('tab-focus', touch)
         touch.assert_called_once_with('mousemove', 493, 142, 'click', 1)
 
+    def test_tab_plus_and_map_share_the_middle_laptop_tab_and_header_plus(self):
+        sessions = internal.inventory('tab-plus')
+        self.assertEqual(sessions, internal.inventory('tab-plus-map'))
+        self.assertTrue(all(s['host'] == 'Laptop' and s['live'] for s in sessions))
+        self.assertEqual([(s['title'], s['layout']['workspace'], s['layout']['column']) for s in sessions],
+                         [('Trail guide', 1, 1), ('Lake map', 1, 2), ('Packing list', 1, 3), ('Ferry times', 2, 1)])
+        self.assertEqual(max(sessions, key=lambda s: s['transcript_bytes'])['title'], 'Lake map')
+
+        def gestures(action):
+            self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+            touch = Mock()
+            internal.interact(action, touch)
+            return [call.args for call in touch.call_args_list]
+
+        opened = [('mousemove', 246, 142, 'click', 1, 'sleep', '0.5')] + gestures('start-tab')
+        self.assertEqual(gestures('tab-plus'), opened)
+        trail = ('sleep', '0.5', 'mousemove', 114, 142, 'click', 1, 'sleep', '0.5')
+        self.assertEqual(gestures('tab-plus-map'), opened + [trail] + gestures('map-hold'))
+
     def test_tab_signals_use_the_same_header_and_plan_crop_in_both_appearances(self):
         for fixture, appearance in [('tab-signals', 'dark'), ('tab-phases', 'light')]:
             with self.subTest(fixture=fixture, appearance=appearance):
@@ -361,6 +380,8 @@ class InternalTests(unittest.TestCase):
         server = self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
         request = {'kind': 'local_repo', 'session_id': 'trail-0'}
         for action, data, hold in [('sidebar', request, False), ('map-draft', request, True),
+                                   ('tab-plus', request | {'session_id': 'trail-1'}, False),
+                                   ('tab-plus-map', request | {'session_id': 'trail-1'}, False),
                                    ('map-typing', request, True), ('map-typing', request | {'kind': 'send'}, False),
                                    ('map-draft', request | {'session_id': 'trail-1'}, False)]:
             with self.subTest(action=action, body=data):
