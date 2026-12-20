@@ -21,7 +21,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'sandbox-availability', 'environment-sidebar',
     'draft-video', 'chat-video',
     'attachment-menu', 'attachment-preview', 'attachment-snapshot', 'attachment-keyboard', 'draft-file', 'chat-file',
-    'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass',
+    'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass', 'reply-prompt',
     'draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit', 'control-receipt',
     'reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
     'edits', 'citations', 'footer', 'chat-hold', 'session-map', 'drawer', 'voice', 'refresh-photo',

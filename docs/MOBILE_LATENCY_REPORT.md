@@ -39,8 +39,10 @@ does not discover credentials or implement remote retrieval.
   lack stable event identities and cannot be deduplicated reliably.
 - `--log` reads fixed `conn_timing` and `mic_start` measurements. It also accepts
   exact `[CLOUD_TIMING] stage=mobile_sync_request` lines for `message` and
-  `command` with a known outcome and a three-decimal `duration_ms`. Do not mix
-  diagnostics with the same request's stderr output.
+  `command` with a known outcome and a three-decimal `duration_ms`. Capture
+  stderr separately: when another process writes in the middle of a line, the
+  parser discards the fragments. Prefer JSON for counts. Do not mix diagnostics
+  with the same request's stderr output.
 - `mobile_sync_message_success` measures a phone message POST through a parsed
   response, not delivery to the agent. `mobile_sync_command_success` measures
   one status GET, including reads for other command kinds. One message can
@@ -355,3 +357,68 @@ The separate `574b380b8` build also passed the eighth-listener replay. Its
 500-row first upload is **staged, not running** on the laptop. Neither the
 client launcher nor the shared-server channel was changed. The improvements
 above did not require interrupting any running session.
+
+## Queued messages to an existing laptop session, December 20, 2026
+
+Worker 259 changed the server, not the signed app or the laptop. The phone
+can send the next queued message as soon as the preceding POST returns an
+accepted command. It does **not** wait for a status read or the model. Local
+admission now needs one database round trip after authentication instead of
+five. The wake hint runs after commit without delaying the response. Local
+completion takes one round trip instead of two before the next claim.
+
+### Live observations
+
+Read-only queries for one account counted iPhone timings by event time,
+deduplicated by run and sequence, and local message commands by creation time.
+The windows below are UTC on December 20, excluding rollout and propagation.
+Each cell shows count and median in ms. No test messages were sent live.
+
+| Measurement | 19:30 to 20:35, Worker 258 | 20:41 to 20:46, Worker 259 |
+| --- | ---: | ---: |
+| iPhone message POST | 29 / 488.10 | 1 / 206.19 |
+| iPhone command status GET, all command kinds | 72 / 158.30 | 9 / 169.50 |
+| Local message created to laptop claim | 29 / 398 | 1 / 291 |
+| Local message created to successful handoff | 29 / 611 | 1 / 461 |
+
+The single post-rollout iPhone sample **does not establish a speedup**.
+The phone and server distributions are not joined. In particular, nine status
+reads do not imply nine polls for that message. All observed local messages
+finished with `done`, which can mean queued behind a busy turn. These samples
+do not distinguish idle from busy, or measure inference or UI presentation.
+
+### Offline eight-message bursts with a busy receiver
+
+The backend's `workers/api/test/mobile-queue-replay.mjs` ran each frozen
+Worker with local D1 and a WebSocket receiver. Two runs reversed which
+Worker started first, each with 40 measured pairs alternating burst order
+after warmup. Times start at the first POST. Pickup ends at the eighth claim
+response, not at completion. Values are nearest-rank p50 in ms.
+
+| Worker start order | All eight accepted, 258 → 259 | Last pickup, 258 → 259 |
+| --- | ---: | ---: |
+| 258 first | 598.27 → 351.96 | 937.23 → 645.39 |
+| 259 first | 563.53 → 350.10 | 850.94 → 643.58 |
+
+A separate loopback replay used the Rust submission and receipt code from
+build #103 on Linux, not an iPhone. A local mock held a real native turn
+open. Four pairs per laptop binary (`444db876c` and `c7eee1bd8`) used fresh
+isolated daemons with Worker order balanced within each binary. These are
+ordinary medians of eight bursts per Worker, not per-request percentiles.
+
+| Native replay interval | Median ms, 258 → 259 | Pairs faster on 259 |
+| --- | ---: | ---: |
+| First POST to eight accepted commands | 122.5 → 74 | 7 of 8 |
+| First to eighth native queue insertion | 135.5 → 98 | 5 of 8 |
+| First POST to eight confirmed receipts | 275.5 → 258.5 | 4 of 8 |
+
+Every run had eight distinct successful receipts and nine reads. A pending
+receipt can still add 200 ms before the first recheck. Submission improved
+more consistently than receipt confirmation. The intervals overlap and
+should not be added or compared across harnesses.
+
+Each native burst reached queue depth eight before the mock was released.
+The same ordered messages, including two identical entries, reached one
+follow-up request and the synced transcript. No replay appeared through
+idle plus 5.5 seconds and an extra empty claim. A separate 20-way concurrent
+POST test also passed, checking delivery in claim order, not caller order.

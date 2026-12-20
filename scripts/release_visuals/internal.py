@@ -167,7 +167,7 @@ def messages(action):
             '![A sailboat against the mountains](banner.png)\n\n'
             'Use the **wide crop** for the header and the *full poster* for print.',
             images=[illustration(), illustration(banner=True)])
-    elif action == 'md-prompt':
+    elif action in ('md-prompt', 'reply-prompt'):
         add('user', 'Which trail should I take for this view of the lake at sunset?', images=[illustration()])
         add('assistant', 'Follow the west trail to Pine Point.')
     elif action == 'prompt-glass':
@@ -593,6 +593,11 @@ def interact(action, touch):
             raise RuntimeError('The lake did not paint before the refresh')
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=True)))
         touch(*REFRESH_PULL, 'sleep', '0.15', 'mouseup', 1)
+    elif action == 'reply-prompt':
+        # Same partial draft and rightward pull on the sent photo, no Send.
+        touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', 'Crop this for a postcard')
+        touch('sleep', '0.4', 'mousemove', 170, 280, 'mousedown', 1, 'sleep', '0.08',
+              'mousemove', 225, 280, 'sleep', '0.08', 'mousemove', 375, 280, 'sleep', '0.3', 'mouseup', 1)
     elif action in ('tap-image', 'pan-image', 'fit-image'):
         touch('mousemove', 290, 600, 'click', 1, 'sleep', '0.4')
         if action == 'pan-image':
