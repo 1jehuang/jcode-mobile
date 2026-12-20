@@ -17,7 +17,6 @@ pub(crate) const BOARD_UNDERPAINT: f32 = 450.;
 // The board and input faces add their own tint. Keep the wash beneath them
 // light enough to see a blurred line, and meet each fade at the same alpha.
 const HEAD: f32 = 0.56;
-const PAPER_EDGE: f32 = 0.97;
 const FOOT: f32 = 0.68;
 
 // Contrast can gently fall off over a line of text. Defocus belongs *under*
@@ -25,6 +24,9 @@ const FOOT: f32 = 0.68;
 const WASH: f32 = 32.;
 const FROST: f32 = 16.;
 const SPILL: f32 = 6.;
+// At the prompt edge the backdrop is still soft, then resolves before
+// the next full line. The unpinned viewport and composer stay sharper.
+const PIN_SPILL: f32 = 12.;
 const HALO: f32 = 4.;
 
 pub(crate) fn wash(color: Hsla, from: f32, to: f32) -> Background {
@@ -255,7 +257,10 @@ impl Element for Scroller {
             .fades(top, bottom, offset + (top - dock), below);
         // When the space narrows, retreat under the surface. Never squeeze
         // a full blur transition into the last few pixels of a glyph.
-        let spill = fades.map(|v| v.min(px(SPILL)));
+        let spill = point(
+            fades.x.min(px(if top > dock { PIN_SPILL } else { SPILL })),
+            fades.y.min(px(SPILL)),
+        );
         bounds.origin.y -= above;
         bounds.size.height += above + below;
         let frosted = jump.is_some() || top > bounds.top() || fades.x > px(0.) || below > px(0.);
@@ -284,23 +289,11 @@ impl Element for Scroller {
                     window.paint_quad(gpui::fill(covered, bg));
                 }
             }
-            // Hide the cut ends of letters where the paper occludes a line.
-            // Rejoin the normal wash exactly where the frost releases. The
-            // three adjoining pieces never double-tint the transcript.
-            let (edge, shoulder) = if top > dock {
-                (PAPER_EDGE, spill.x)
-            } else {
-                (HEAD, px(0.))
-            };
-            let tint = if shoulder > px(0.) {
-                HEAD * (1. - shoulder / fades.x)
-            } else {
-                HEAD
-            };
+            // The prompt paper already protects its text. Fade continuously
+            // from the board through the pin, without a dark stripe where
+            // the paper ends. Only the blur follows that edge.
             for (y, height, from, to) in [
-                (dock, top - dock, HEAD, edge),
-                (top, shoulder, edge, tint),
-                (top + shoulder, fades.x - shoulder, tint, 0.),
+                (dock, top - dock + fades.x, HEAD, 0.),
                 (bottom - fades.y, fades.y, 0., FOOT),
             ] {
                 if height > px(0.) {
@@ -527,7 +520,7 @@ const TAPS: [(f32, f32); 13] = [
 
 pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
     macro_rules! blur {
-        ($batch:ident, $($alpha:ident).+) => {{
+        ($batch:ident, $image:literal, $($alpha:ident).+) => {{
             let target = &mut out.$batch;
             if regions.is_empty() {
                 target.clone_from(&scene.$batch);
@@ -552,14 +545,26 @@ pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
                         let wide = (strength * 2. - 1.).max(0.);
                         let outer = wide / 13.;
                         let inner = outer + (1. - sharp - wide) / 5.;
+                        let opacity = original.$($alpha).+;
+                        let mut coverage = 1. - opacity;
                         for (weight, taps) in [
                             (sharp + inner, &TAPS[..1]),
                             (inner, &TAPS[1..5]),
                             (outer, &TAPS[5..]),
                         ] {
                             if weight <= 0. { continue; }
-                            sprite.$($alpha).+ = original.$($alpha).+ * weight;
+                            let contribution = opacity * weight;
                             for &(x, y) in taps {
+                                // Image taps cover one another, not just the background.
+                                // Source-over needs 1, 1/2, 1/3, ... for an equal mix.
+                                // Using 1/N everywhere darkens flat colors in visible
+                                // steps as the kernel changes. Glyph masks are sparse.
+                                sprite.$($alpha).+ = if $image {
+                                    coverage += contribution;
+                                    contribution / coverage
+                                } else {
+                                    contribution
+                                };
                                 let offset = point(r.unit * x, r.unit * y);
                                 let mut source = visible;
                                 source.origin += offset;
@@ -578,9 +583,9 @@ pub(super) fn sprites(scene: &Scene, out: &mut Scene, regions: &[Region]) {
             }
         }};
     }
-    blur!(monochrome_sprites, color.a);
-    blur!(subpixel_sprites, color.a);
-    blur!(polychrome_sprites, opacity);
+    blur!(monochrome_sprites, false, color.a);
+    blur!(subpixel_sprites, false, color.a);
+    blur!(polychrome_sprites, true, opacity);
 }
 
 #[test]
@@ -751,6 +756,70 @@ fn glass_blurs_only_covered_transcript_slices() {
     assert!(0. < strength(42., 200.) && strength(42., 200.) < strength(46., 200.));
     assert!(strength(46., 200.) < strength(54., 200.));
     assert_eq!(strength(54., 200.), 1.);
+}
+
+#[test]
+fn prompt_frost_preserves_photo_coverage_through_the_entire_ramp() {
+    use gpui::{
+        AtlasTextureId, AtlasTextureKind, AtlasTile, ContentMask, PolychromeSprite, TileId,
+    };
+
+    for scale in [1., 1.69, 2., 3.] {
+        let panel =
+            Bounds::from_corners(point(px(0.), px(0.)), point(px(300.), px(500.))).scale(scale);
+        let seam = 55.;
+        let region = Region {
+            start: 1,
+            end: 3,
+            clip: panel,
+            clear: point(px(seam + PIN_SPILL), px(500.)).map(|v| v.scale(scale)),
+            jump: None,
+            unit: px(1.).scale(scale),
+        };
+        let mut scene = Scene::default();
+        let mut out = Scene::default();
+        for opacity in [1., 0.65, 0.] {
+            scene.polychrome_sprites.clear();
+            scene.polychrome_sprites.push(PolychromeSprite {
+                order: 2,
+                pad: 0,
+                bounds: panel,
+                content_mask: ContentMask { bounds: panel },
+                grayscale: false.into(),
+                opacity,
+                corner_radii: Default::default(),
+                tile: AtlasTile {
+                    texture_id: AtlasTextureId {
+                        index: 1,
+                        kind: AtlasTextureKind::Polychrome,
+                    },
+                    tile_id: TileId(1),
+                    padding: 1,
+                    bounds: Default::default(),
+                },
+            });
+            sprites(&scene, &mut out, std::slice::from_ref(&region));
+            // Composite an interior column of a flat photo on a black page.
+            // A change of tap count must not darken even one row of pixels.
+            for dy in -8..=14 {
+                let p = point(px(150.), px(seam + dy as f32 + 0.25)).map(|v| v.scale(scale));
+                let mut alpha = 0.;
+                let mut taps = 0;
+                for sprite in &out.polychrome_sprites {
+                    if sprite.content_mask.bounds.contains(&p) {
+                        alpha += (1. - alpha) * sprite.opacity;
+                        taps += 1;
+                    }
+                }
+                assert!((alpha - opacity).abs() < 1e-5, "{scale}x, {dy}: {alpha}");
+                if dy == 0 {
+                    assert_eq!(taps, TAPS.len(), "strong blur at the paper edge");
+                } else if dy >= 12 {
+                    assert_eq!(taps, 1, "sharp below the pin");
+                }
+            }
+        }
+    }
 }
 
 #[test]

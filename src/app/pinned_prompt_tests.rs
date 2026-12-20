@@ -94,27 +94,36 @@ fn pinned_prompt_glass_meets_the_paper_not_the_hit_target(cx: &mut TestAppContex
         assert!(cx.debug_bounds("jump-face").is_some());
         assert!(hit.size.height >= px(44.) && hit.bottom() > paper.bottom());
         assert_eq!(handle.offset().y, px(-160.));
-        cx.update(|window, _| {
+        cx.update(|window, cx| {
             let scale = window.scale_factor();
             let quads = window.painted_quads();
+            let bg = Theme::get(cx).background;
             let mut strip = viewport;
-            for (y, height) in [
-                (viewport.top(), paper.bottom() - viewport.top()),
-                (paper.bottom(), px(6.)),
-                (paper.bottom() + px(6.), px(26.)),
-                (viewport.bottom() - px(32.), px(32.)),
+            for (y, height, wash) in [
+                (
+                    viewport.top(),
+                    paper.bottom() - viewport.top() + px(32.),
+                    glass::wash(bg, 0.56, 0.),
+                ),
+                (
+                    viewport.bottom() - px(32.),
+                    px(32.),
+                    glass::wash(bg, 0., 0.68),
+                ),
             ] {
                 strip.origin.y = y;
                 strip.size.height = height;
-                assert_eq!(
-                    quads
-                        .iter()
-                        .filter(|q| q.bounds == strip.scale(scale))
-                        .count(),
-                    1,
-                    "adjoining washes at the visual edge, not at the tap padding: {strip:?}"
-                );
+                let mut matches = quads.iter().filter(|q| q.bounds == strip.scale(scale));
+                assert_eq!(matches.next().expect("continuous wash").background, wash);
+                assert!(matches.next().is_none());
             }
+            assert!(
+                !quads.iter().any(|q| {
+                    q.bounds.size.width == viewport.size.width.scale(scale)
+                        && q.bounds.top() == paper.bottom().scale(scale)
+                }),
+                "a second full-width tint at the prompt edge creates a stripe"
+            );
             assert!(!quads.iter().any(|q| q.bounds == hit.scale(scale)));
         });
     }

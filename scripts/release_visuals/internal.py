@@ -21,7 +21,7 @@ TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 
 
-def illustration(*, banner=False):
+def illustration(*, banner=False, sheet=False):
     """A locally drawn travel poster or its wide banner crop, not a screenshot."""
     from PIL import Image, ImageDraw
 
@@ -53,6 +53,13 @@ def illustration(*, banner=False):
     d.polygon([(1280, 643), (830, 800), (1280, 800)], '#142f47')
     if banner:
         art = art.crop((0, 250, 1280, 650))
+    if sheet:
+        # A bright print sheet exposes any dark seam at the pinned prompt.
+        print_art = art.resize((552, 345))
+        art = Image.new('RGB', (1280, 930), '#fffdf8')
+        for x in (54, 674):
+            for y in (80, 505):
+                art.paste(print_art, (x, y))
     buf = io.BytesIO()
     art.save(buf, format='PNG')
     return {'media_type': 'image/png', 'data': base64.b64encode(buf.getvalue()).decode('ascii')}
@@ -112,6 +119,11 @@ def messages(action):
     elif action == 'md-prompt':
         add('user', 'Which trail should I take for this view of the lake at sunset?', images=[illustration()])
         add('assistant', 'Follow the west trail to Pine Point.')
+    elif action == 'prompt-glass':
+        add('user', 'Show me a sheet of lake postcards and plan a weekend by the water.')
+        add('assistant', '', images=[illustration(sheet=True)])
+        for row in messages('glass-reply')[1:]:
+            add(row['role'], row['text'])
     elif action in ('reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image'):
         add('user', 'Draw a sunset on an alpine lake.')
         output = dict(images=[illustration()])
@@ -208,7 +220,7 @@ def inventory(action):
                                   account_masked_email='a***z@example.invalid' if action == 'footer' else None),
                      layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
                 for i, title in enumerate(titles)]
-    if action == 'glass-reply':
+    if action in ('glass-reply', 'prompt-glass'):
         sessions[0]['todos'] = [dict(id='route', content='Plan the route', priority='high', status='completed'),
                                 dict(id='ferry', content='Check ferry times', priority='high', status='in_progress')]
     if action in TAB_SIGNALS:
@@ -375,6 +387,10 @@ def interact(action, touch):
     elif action == 'tab-focus':
         # Tap Picnic, the third tab in the second laptop workspace.
         touch('mousemove', 493, 142, 'click', 1)
+    elif action == 'prompt-glass':
+        # Align from the start, independent of the layout of the answer below.
+        touch('mousemove', 380, 815, 'click', '--repeat', 32, '--delay', 20, 4,
+              'sleep', '0.4', 'click', '--repeat', 3, '--delay', 40, 5)
     elif action == 'glass-reply':
         # Stop mid-answer so real text scrolls behind both translucent faces.
         touch('mousemove', 380, 545, 'click', '--repeat', 2, '--delay', 30, 4)

@@ -101,6 +101,20 @@ class InternalTests(unittest.TestCase):
         internal.interact('glass-reply', touch)
         touch.assert_called_once_with('mousemove', 380, 545, 'click', '--repeat', 2, '--delay', 30, 4)
 
+    def test_prompt_glass_scrolls_from_the_top_over_a_bright_photo(self):
+        self.assertEqual(internal.inventory('prompt-glass'), internal.inventory('glass-reply'))
+        rows = internal.messages('prompt-glass')
+        self.assertEqual([row['seq'] for row in rows], list(range(len(rows))))
+        self.assertEqual([row['role'] for row in rows[:2]], ['user', 'assistant'])
+        self.assertFalse(rows[1]['text'])
+        with Image.open(io.BytesIO(base64.b64decode(rows[1]['images'][0]['data']))) as sheet:
+            self.assertEqual(sheet.size, (1280, 930))
+            self.assertEqual(sheet.getpixel((640, 465)), (255, 253, 248))
+        touch = Mock()
+        internal.interact('prompt-glass', touch)
+        touch.assert_called_once_with('mousemove', 380, 815, 'click', '--repeat', 32, '--delay', 20, 4,
+                                      'sleep', '0.4', 'click', '--repeat', 3, '--delay', 40, 5)
+
     def test_markdown_scenes_use_the_standard_phone_without_gestures_or_scaling(self):
         with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
             for fixture in ('md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt'):
