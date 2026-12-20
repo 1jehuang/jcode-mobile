@@ -23,30 +23,47 @@ pub fn default_path() -> PathBuf {
 
 /// Ask the installed bundle, not an XML parser: iOS also uses binary plists.
 #[cfg(target_os = "ios")]
-pub fn bundle_version() -> Option<String> {
+fn bundle_string(key: &str) -> Option<String> {
     use core_foundation::{bundle::CFBundle, string::CFString};
     CFBundle::main_bundle()
         .info_dictionary()
-        .find(&CFString::new("CFBundleVersion"))?
+        .find(&CFString::new(key))?
         .downcast::<CFString>()
         .map(|s| s.to_string())
         .filter(|s| !s.trim().is_empty())
 }
 
 #[cfg(not(target_os = "ios"))]
-pub fn bundle_version() -> Option<String> {
+fn bundle_string(key: &str) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let text = std::fs::read_to_string(exe.parent()?.join("Info.plist")).ok()?;
-    plist_string(&text, "CFBundleVersion")
+    plist_string(&text, key)
 }
 
 #[cfg(any(not(target_os = "ios"), test))]
 fn plist_string(text: &str, key: &str) -> Option<String> {
-    let rest = &text[text.find(&format!("<key>{key}</key>"))?..];
-    let start = rest.find("<string>")? + "<string>".len();
-    let end = rest[start..].find("</string>")?;
-    let value = rest[start..start + end].trim();
+    let (_, rest) = text.split_once(&format!("<key>{key}</key>"))?;
+    let rest = rest.trim_start().strip_prefix("<string>")?;
+    let value = rest.split_once("</string>")?.0.trim();
     (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// The Apple build ID is the lookup key for archived symbols, not a counter.
+pub fn bundle_version() -> Option<String> {
+    bundle_string("CFBundleVersion")
+}
+
+/// Only distribution builds carry a TestFlight ordinal. Never infer it from
+/// timestamps, Git history, local installs, or the current time.
+pub fn testflight_ordinal() -> Option<u32> {
+    parse_ordinal(&bundle_string("JcodeTestFlightOrdinal")?)
+}
+
+fn parse_ordinal(value: &str) -> Option<u32> {
+    if value.len() > 9 || value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
 }
 
 pub(crate) fn build_identifier() -> String {
@@ -181,6 +198,18 @@ mod tests {
         assert_eq!(plist_string(p, "CFBundleVersion").as_deref(), Some("1793919915"));
         assert_eq!(plist_string("<key>CFBundleVersion</key><string> </string>", "CFBundleVersion"), None);
         assert_eq!(plist_string(p, "Missing"), None);
+    }
+
+    #[test]
+    fn testflight_ordinal_is_separate_from_the_symbol_lookup_key() {
+        let xml = "<key>JcodeTestFlightOrdinal</key>\n<string>87</string>\n\
+                   <key>CFBundleVersion</key><string>1797770610</string>";
+        assert_eq!(plist_string(xml, "CFBundleVersion").as_deref(), Some("1797770610"));
+        assert_eq!(parse_ordinal(&plist_string(xml, "JcodeTestFlightOrdinal").unwrap()), Some(87));
+        assert_eq!(plist_string("<key>A</key><true/><key>B</key><string>20</string>", "A"), None);
+        for invalid in ["", "0", "007", "+7", "1.2", "1797770610", "-1", "4\n5"] {
+            assert_eq!(parse_ordinal(invalid), None);
+        }
     }
 
     #[test]

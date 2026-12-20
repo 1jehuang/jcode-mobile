@@ -4948,15 +4948,15 @@ pub(crate) fn version_label() -> &'static str {
     LABEL.get_or_init(|| {
         format_version_label(
             env!("CARGO_PKG_VERSION"),
-            jcode_mobile_core::crash::bundle_version().as_deref(),
+            jcode_mobile_core::crash::testflight_ordinal(),
         )
     })
 }
 
-fn format_version_label(version: &str, build: Option<&str>) -> String {
+fn format_version_label(version: &str, ordinal: Option<u32>) -> String {
     let title = format!("Jcode version ({version}), dev");
-    match build.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(build) => format!("{title} (#{build})"),
+    match ordinal {
+        Some(number) => format!("{title} (#{number})"),
         None => title,
     }
 }
@@ -4969,11 +4969,11 @@ fn version_size(text: &str, available: f32) -> gpui::Pixels {
 }
 
 #[test]
-fn mobile_version_fits_one_line_with_the_complete_build_number() {
-    let installed = format_version_label("0.1.0", Some("1793919915"));
-    assert_eq!(installed, "Jcode version (0.1.0), dev (#1793919915)");
+fn mobile_version_fits_one_line_with_the_testflight_ordinal() {
+    let installed = format_version_label("0.1.0", Some(87));
+    assert_eq!(installed, "Jcode version (0.1.0), dev (#87)");
+    assert_eq!(format_version_label("0.1.0", Some(88)), "Jcode version (0.1.0), dev (#88)");
     assert_eq!(format_version_label("0.1.0", None), "Jcode version (0.1.0), dev");
-    assert_eq!(format_version_label("0.1.0", Some("  ")), format_version_label("0.1.0", None));
     assert!(!version_label().contains(['\n', '+']));
     for scale in [1., 1.4, 2.] {
         let _settings = crate::system::settings_fixture(scale, true, false);

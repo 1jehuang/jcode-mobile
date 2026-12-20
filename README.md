@@ -78,9 +78,11 @@ Startup checks the signed-in account's fresh session lists, not cached sidebar e
 
 ### Identifying a build
 
-Open a blank chat to see the app's development version, for example `v0.1.0-dev.20261218-1154`. The suffix is the source commit's UTC date and time. The short commit hash distinguishes changes made in the same minute. On iOS, **build** is the separate number shown in TestFlight. Neither the dev suffix nor the hash changes Apple's `1.0` marketing version.
+Open a blank chat to see the app's development version. In a TestFlight installation, `dev (#88)` means the 88th valid iOS build, counting earlier marketing versions and expired builds. The signed app contains this number, so it works offline and never changes for that installation. Unsigned previews show `dev` without a number.
 
-Git checkouts and `git archive` carry the same source identity. For builds copied without Git metadata, set `SOURCE_DATE_EPOCH` and `JCODE_BUILD_GIT_HASH` to the mobile commit's Unix timestamp and hash, or the label uses the build time without a hash.
+`python3 scripts/testflight_ordinal.py` reads Apple's build history and prints the next number. Signing embeds it as `JcodeTestFlightOrdinal`. The uploader checks it again before staging or uploading. If a different build landed first, rebuild with the new number. For release tracking and crash reports, use the full **build** ID in TestFlight (`CFBundleVersion`), not the shorter dev number.
+
+Diagnostics keep a separate source timestamp and short commit hash. Git checkouts and `git archive` carry the same source identity. For builds copied without Git metadata, set `SOURCE_DATE_EPOCH` and `JCODE_BUILD_GIT_HASH` to the mobile commit's Unix timestamp and hash, or diagnostics use build time without a hash.
 
 ### Requirements
 
