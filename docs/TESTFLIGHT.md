@@ -2,7 +2,7 @@
 
 ## Build 1797803009, keep dictation drafts and steady the waveform, December 20, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** The upload reached `COMPLETE` at 21:53:57 UTC. At 21:53:58 UTC Apple reported iOS 1.0 build `bcb35e05-074f-43c0-b6c5-c6c55d1903ad` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `109`. No public submission.
 - Signed Mobile `3aac30e96855c9d43936c852fe8c3af08cfeab1e` on `0978b7c`, development `60a9534`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `108`. Managed build `20261220-214351700-15`, stamp `20261220-2128+3aac30e9`. IPA SHA-256 `5e579787d8206cc6d0e4a4352f1c81e5598a3205df3f99f02eaecae2049f6500`.
 - When cloud voice hits a limit, compatible iPhones with an installed English model can keep listening. **Draft only** means release will not send the words or photos. Review them before tapping Send. No automatic retry or quota change. The waveform keeps the measured peaks with less variation in stroke width and lean.
 - Locked serial workspaces: 1,285 passed on the signed source, 1,307 on development and 1,314 with pending edits. Each had 22 ignored. Both video tap checks that failed in earlier parallel runs passed without retries. Synthetic tests cover manual edits, overlapping drafts, photos and a press on Cancel lifting over Send.
