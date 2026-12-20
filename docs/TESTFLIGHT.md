@@ -2,11 +2,13 @@
 
 ## Build 1797776622, sharp inline images and focused workspace tabs, December 20, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 14:40:23 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `42e517a7-289c-418d-9f1a-2b74a05aec5f`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. No public submission. The next ordinal advanced to `92`.
+- The managed watcher posted Discord message `1584218867822104576` at 14:40:11 UTC. Readback confirmed a single internal announcement with the reviewed notes and no join link. All six PNGs matched byte for byte: first fit, return to fit, caption cleanup, focused tab, second workspace and session map.
 - Visible reply images load display-scale detail without a pinch. Returning to fit keeps that detail. The map and compact tiles do not start large decodes. Generated tool image labels no longer separate the picture from its caption. Real prose and prompt numbers stay intact.
 - The selected tab alone shows its one-based position in its workspace. Other bars and working dots are dimmed. Chat and the map use the same header.
 - Signed Mobile `95a2b82a35fcac01b79d19c154dcf65ec41d7c2a` on `c84ad12`, development `304ce12`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `91`. Managed build `20261220-142906786-15`, stamp `20261220-1427+95a2b82a`. IPA SHA-256 `5b154d25f4d18259f0b467c902598c4a02eedabc75369119992a3a8a837ff5dd`.
-- Verified both source archives, four signatures, 36 resource seals, three profiles and matching arm64 symbols. Locked workspace: 1,155 passed on the signed source and 1,181 on clean development, 21 ignored each. An intermittent SSH-close assertion affected a concurrent crash-hook check on the first run. Both passed in isolation and in the full rerun. Linux GPUI previews used synthetic chats, not a physical iPhone.
+- Verified both source archives, four signatures, 36 resource seals, three profiles and matching arm64 symbols. Locked workspace: 1,155 passed on the signed source, 1,181 on clean development and 1,184 with the working overlay, 21 ignored each. An intermittent SSH-close assertion affected a concurrent crash-hook check on the first run. Both passed in isolation and in the full rerun.
+- Linux GPUI previews used synthetic chats. The fitted image crop matched pixel for pixel before and after zooming. The caption moved up 120 pixels without changing its text or rendering. No physical iPhone test.
 
 ## Build 1797775002, earlier speech previews, December 20, 2026 (UTC)
 
