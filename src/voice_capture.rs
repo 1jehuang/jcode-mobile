@@ -2,11 +2,14 @@
 
 #[cfg(any(target_os = "ios", test))]
 mod audio_queue;
+#[cfg(any(target_os = "ios", test))]
+mod mic_slot;
 
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Instant;
 
 #[derive(Default)]
 struct Live {
@@ -59,13 +62,18 @@ impl Live {
 struct PcmStream {
     sender: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
     pending: Vec<u8>,
+    #[cfg(any(target_os = "ios", test))]
+    first_pcm: Option<Instant>,
 }
 impl PcmStream {
     fn new(sender: Option<tokio::sync::mpsc::Sender<Vec<i16>>>) -> Self {
-        Self {
-            sender,
-            pending: Vec::new(),
-        }
+        Self { sender, ..Self::default() }
+    }
+    /// Only a nonempty, retained PCM sample counts. Neither native readiness
+    /// nor assembling the first 50 ms transport frame is this boundary.
+    #[cfg(any(target_os = "ios", test))]
+    fn captured(&mut self, at: Instant) {
+        self.first_pcm.get_or_insert(at);
     }
     fn push(&mut self, mut pcm: &[u8]) -> Result<(), String> {
         if self.sender.is_none() {
@@ -147,7 +155,12 @@ impl WavPcmTail {
             let count = (size - offset).min(buffer.len() as u64) as usize;
             file.read_exact(&mut buffer[..count])
                 .map_err(|e| e.to_string())?;
+            // On the file fallback we can only measure first readable PCM.
+            let complete_sample = stream.pending.len() + count >= 2;
             stream.push(&buffer[..count])?;
+            if stream.first_pcm.is_none() && complete_sample {
+                stream.captured(Instant::now());
+            }
             offset += count as u64;
             self.offset = Some(offset);
         }
@@ -282,20 +295,58 @@ fn current_wav(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     None
 }
 
+/// One clock per gesture, including any wait for the preceding mic owner.
+#[derive(Clone, Copy)]
+struct PullTiming {
+    swipe: Instant,
+    start: Instant,
+}
+
+#[cfg(any(target_os = "ios", test))]
+impl PullTiming {
+    fn report(self, request: Instant, pcm: Instant, direct: bool) {
+        let travel = self.start.saturating_duration_since(self.swipe);
+        let dispatch = request.saturating_duration_since(self.start);
+        let capture = pcm.saturating_duration_since(self.start);
+        let total = pcm.saturating_duration_since(self.swipe);
+        if direct {
+            crate::perf::record("voice.ios.start_to_pcm", capture);
+            crate::perf::record("voice.ios.swipe_to_pcm", total);
+        } else {
+            crate::perf::record("voice.ios.swipe_to_wav_pcm", total);
+        }
+        // Local device log only. Never do I/O in the callback or on startup.
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.;
+        log::info!(
+            "mic_start source={} swipe_to_start_ms={:.2} start_to_request_ms={:.2} start_to_pcm_ms={:.2} swipe_to_pcm_ms={:.2}",
+            if direct { "queue" } else { "wav" }, ms(travel), ms(dispatch), ms(capture), ms(total),
+        );
+    }
+}
+
 /// An upward composer pan can prepare the iOS worker and interruption observers.
 /// Dropping it closes the start channel without permission or microphone access.
 /// Other platforms keep their original lazy start.
 #[derive(Default)]
 pub(crate) struct Preparation {
+    pull: Option<PullTiming>,
     #[cfg(target_os = "ios")]
     pending: Option<imp::Pending>,
 }
 
 impl Preparation {
-    pub(crate) fn for_pull() -> Self {
+    pub(crate) fn for_pull(at: Instant) -> Self {
         Self {
+            pull: Some(PullTiming { swipe: at, start: at }),
             #[cfg(target_os = "ios")]
             pending: imp::prepare().ok(),
+        }
+    }
+
+    pub(crate) fn reached_start(&mut self, at: Instant) {
+        if let Some(pull) = &mut self.pull {
+            pull.start = at;
+            crate::perf::record("voice.swipe_to_start", at.saturating_duration_since(pull.swipe));
         }
     }
 
@@ -311,7 +362,7 @@ impl Preparation {
         }
         #[cfg(target_os = "ios")]
         {
-            let (worker, ready) = imp::request(self.pending, Some(pcm), cancel)?;
+            let (worker, ready) = imp::request(self.pending, Some(pcm), cancel, self.pull)?;
             // Wrap the worker before yielding. Even an unpolled, abandoned
             // startup must send Cancel if the worker just reported success.
             let recording = Recording { worker: Some(worker) };
@@ -335,6 +386,28 @@ async fn after_native_start<T>(ready: NativeReady, recording: T) -> Result<T, St
 mod readiness_tests {
     use super::*;
     use futures::{FutureExt, channel::oneshot};
+
+    #[test]
+    fn swipe_timing_starts_before_the_threshold_and_ignores_later_samples() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let up = Instant::now();
+        for travel in [0, 50] {
+            let mut prep = Preparation::for_pull(up);
+            prep.reached_start(up + ms(travel));
+            let pull = prep.pull.unwrap();
+            let request = pull.start + ms(3);
+            let mut stream = PcmStream::default();
+            assert!(stream.first_pcm.is_none());
+            stream.captured(request + ms(8));
+            stream.captured(request + ms(65));
+            let pcm = stream.first_pcm.unwrap();
+            assert_eq!(pcm.duration_since(pull.swipe), ms(travel + 11));
+            assert_eq!(pcm.duration_since(pull.start), ms(11));
+            pull.report(request, pcm, true);
+        }
+        assert!(Preparation::default().pull.is_none());
+    }
 
     #[test]
     fn native_success_is_required_even_when_the_worker_is_prepared() {
@@ -790,13 +863,7 @@ mod imp {
     const QOS_CLASS_DEFAULT: u32 = 0x15;
 
     const MAX_BYTES: u64 = 10 * 1024 * 1024;
-    static RESERVED: AtomicBool = AtomicBool::new(false);
-    struct Reservation;
-    impl Drop for Reservation {
-        fn drop(&mut self) {
-            RESERVED.store(false, Ordering::Release);
-        }
-    }
+    static MIC: super::mic_slot::MicSlot = super::mic_slot::MicSlot::new();
     pub(super) struct Worker {
         pub(super) live: Arc<super::Live>,
         command: Arc<Control>,
@@ -819,10 +886,10 @@ mod imp {
     }
 
     struct Start {
-        _reservation: Reservation,
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
         cancel: Arc<AtomicBool>,
-        sent: Option<std::time::Instant>,
+        sent: std::time::Instant,
+        pull: Option<super::PullTiming>,
     }
 
     pub(super) struct Pending {
@@ -852,12 +919,17 @@ mod imp {
                     // All AVFoundation objects stay here. Until START we hold
                     // neither the exclusive reservation nor an active audio session.
                     let prepared = unsafe { Capture::prepare() };
-                    let Ok(Start { _reservation, pcm, cancel, sent }) = requested.recv() else {
+                    let Ok(Start { pcm, cancel, sent, pull }) = requested.recv() else {
                         return Ok(Vec::new()); // abandoned pull
                     };
-                    if ready_tx.is_canceled() {
-                        return Ok(Vec::new());
-                    }
+                    // A quick reversal detaches the previous worker. Keep the
+                    // wait here, never on the UI or behind a relay handshake.
+                    let reservation = match MIC.reserve(
+                        &control, &cancel, || ready_tx.is_canceled(), Duration::from_secs(1),
+                    ) {
+                        Ok(guard) => guard,
+                        Err(error) => { let _ = ready_tx.send(Err(error)); return Ok(Vec::new()); }
+                    };
                     let streaming = pcm.is_some();
                     let mut stream = super::PcmStream::new(pcm);
                     let cancelled = || {
@@ -876,9 +948,7 @@ mod imp {
                         let _ = ready_tx.send(Err("Recording interrupted during setup".into()));
                         return Ok(Vec::new());
                     }
-                    if let Some(sent) = sent {
-                        crate::perf::record("voice.ios.request_to_record", sent.elapsed());
-                    }
+                    crate::perf::record("voice.ios.request_to_record", sent.elapsed());
                     if ready_tx.send(Ok(())).is_err() {
                         return Ok(Vec::new());
                     }
@@ -888,10 +958,14 @@ mod imp {
                     }
                     let path = match source {
                         Source::Queue(queue) => {
-                            let bytes = queue.record(&commands, &cancel, &worker_live, &mut stream, sent)?;
+                            let bytes = queue.record(&commands, &cancel, &worker_live, &mut stream, Some(sent))?;
                             capture.stop();
+                            drop(reservation);
                             control.stopping(&cancel)?;
                             stream.finish()?;
+                            if let (Some(pull), Some(pcm)) = (pull, stream.first_pcm) {
+                                pull.report(sent, pcm, true);
+                            }
                             return Ok(bytes);
                         }
                         Source::Recorder(path) => path,
@@ -932,6 +1006,7 @@ mod imp {
                         }
                     }
                     capture.stop();
+                    drop(reservation);
                     control.stopping(&cancel)?;
                     tail.poll(&path.0, &mut stream)?;
                     let file = File::open(&path.0)
@@ -951,6 +1026,9 @@ mod imp {
                     }
                     control.stopping(&cancel)?;
                     stream.finish()?;
+                    if let (Some(pull), Some(pcm)) = (pull, stream.first_pcm) {
+                        pull.report(sent, pcm, false);
+                    }
                     Ok(bytes)
                 });
                 worker_live.complete(&result);
@@ -968,7 +1046,7 @@ mod imp {
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
     ) -> Result<Worker, String> {
         // Standalone callers use the synchronous, worker-only API.
-        let (worker, ready) = request(None, pcm, Arc::new(AtomicBool::new(false)))?;
+        let (worker, ready) = request(None, pcm, Arc::new(AtomicBool::new(false)), None)?;
         futures::executor::block_on(super::after_native_start(ready, worker))
     }
 
@@ -976,20 +1054,15 @@ mod imp {
         pending: Option<Pending>,
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
         cancel: Arc<AtomicBool>,
+        pull: Option<super::PullTiming>,
     ) -> Result<(Worker, super::NativeReady), String> {
         let Pending { start, ready, worker } = match pending {
             Some(pending) => pending,
             None => prepare()?,
         };
-        RESERVED
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| {
-                "Another microphone recording is starting, recording, or cleaning up".to_owned()
-            })?;
-        // On early worker failure the rejected Start drops its reservation.
-        // Read the worker's actual setup error from ready in either case.
+        // If prewarming failed, ready carries the worker's actual error.
         let _ = start.try_send(Start {
-            _reservation: Reservation, pcm, cancel, sent: crate::perf::start(),
+            pcm, cancel, sent: std::time::Instant::now(), pull,
         });
         Ok((worker, ready))
     }
@@ -1142,6 +1215,7 @@ mod imp {
                     return Err("Recording interrupted during setup".into());
                 }
                 if !self.permitted() {
+                    let _span = crate::perf::span("voice.ios.permission");
                     let (tx, rx) = mpsc::sync_channel(1);
                     let permission = block2::RcBlock::new(move |allowed: Bool| {
                         let _ = tx.send(allowed.as_bool());
@@ -1180,6 +1254,16 @@ mod imp {
                 }
                 if cancelled() {
                     return Err("Recording interrupted during setup".into());
+                }
+                if streaming {
+                    // Request a short hardware quantum before activation. It's
+                    // a hint: unsupported routes must still be able to record.
+                    const IO_SECONDS: f64 = 0.005;
+                    let preferred: f64 = msg_send![&*self.session, preferredIOBufferDuration];
+                    if preferred <= 0. || preferred > IO_SECONDS {
+                        let mut ignored: *mut AnyObject = std::ptr::null_mut();
+                        let _: Bool = msg_send![&*self.session, setPreferredIOBufferDuration: IO_SECONDS, error: &mut ignored];
+                    }
                 }
                 let mut error: *mut AnyObject = std::ptr::null_mut();
                 let ok: Bool = {
@@ -1380,6 +1464,9 @@ mod imp {
             "--format=s16le",
             "--rate=16000",
             "--channels=1",
+            // The server default can buffer seconds before the first pipe read.
+            // Keep the 50 ms meter and streaming cadence independent of reads.
+            "--latency-msec=10",
         ]);
         start_command_stream(command, MAX_DURATION, MAX_PCM, pcm)
     }
@@ -1665,6 +1752,29 @@ mod imp {
         }
 
         #[test]
+        fn linux_release_after_first_10ms_preserves_pcm_before_a_full_frame() {
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+            let mut process = Command::new("sh");
+            process.args(["-c", "i=0; while [ $i -lt 80 ]; do printf '\\001\\000\\377\\377'; i=$((i+1)); done; exec sleep 30"]);
+            let worker =
+                start_command_stream(process, MAX_DURATION, MAX_PCM, Some(sender)).unwrap();
+            let expected = [1u8, 0, 255, 255].repeat(80);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !worker
+                .live
+                .snapshot()
+                .is_some_and(|wav| wav[44..] == expected)
+            {
+                assert!(Instant::now() < deadline, "first fragment was not retained");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(receiver.try_recv().is_err());
+            assert_eq!(worker.finish(true).unwrap()[44..], expected);
+            assert_eq!(receiver.try_recv().unwrap(), [1i16, -1].repeat(80));
+            assert!(receiver.is_closed());
+        }
+
+        #[test]
         fn linux_stream_publishes_real_frames_and_final_partial_without_retaining_sender() {
             let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
             let mut process = Command::new("sh");
@@ -1775,14 +1885,19 @@ mod imp {
             let mut tail = super::super::WavPcmTail::default();
             file.write_all(&native[..20]).unwrap();
             tail.poll(&path.0, &mut stream).unwrap();
-            assert!(tail.offset.is_none());
-            file.write_all(&native[20..57]).unwrap();
+            assert!(tail.offset.is_none() && stream.first_pcm.is_none());
+            file.write_all(&native[20..55]).unwrap();
+            tail.poll(&path.0, &mut stream).unwrap();
+            assert!(stream.first_pcm.is_none(), "one byte is not a sample");
+            file.write_all(&native[55..57]).unwrap();
             tail.poll(&path.0, &mut stream).unwrap();
             assert_eq!(tail.offset, Some(57));
+            let first = stream.first_pcm.expect("one complete sample");
             tail.poll(&path.0, &mut stream).unwrap();
             file.write_all(&native[57..]).unwrap();
             tail.poll(&path.0, &mut stream).unwrap();
             stream.finish().unwrap();
+            assert_eq!(stream.first_pcm, Some(first));
             assert_eq!(receiver.try_recv().unwrap(), vec![16384, -16384]);
             assert!(receiver.try_recv().is_err());
         }

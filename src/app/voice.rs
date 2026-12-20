@@ -593,20 +593,16 @@ impl MobileApp {
         }
     }
 
-    pub(super) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
+    /// A change of mind on this pull must not revoke earlier finished messages.
+    pub(super) fn discard_voice_capture(&mut self, cx: &mut Context<Self>) {
         self.voice.preparation = None;
         if let Some(cancel) = self.voice.cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        for segment in self.voice.segments.drain(..) {
-            segment
-                .cancel
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
+        self.voice.recording = None; // Signals the microphone before editing the draft.
         self.restore_voice_draft(cx);
         self.voice.live = LiveDictation::default();
         self.voice.generation = self.voice.generation.wrapping_add(1);
-        self.voice.recording = None;
         self.voice.busy = false;
         self.voice.starting = false;
         self.voice.locked = false;
@@ -614,6 +610,15 @@ impl MobileApp {
         self.voice.stop_requested = false;
         self.voice.began = None;
         self.voice.error = None;
+    }
+
+    pub(super) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
+        for segment in self.voice.segments.drain(..) {
+            segment
+                .cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.discard_voice_capture(cx);
         self.feel.voice_gesture.reset();
         self.feel.voice_wheel_at = None;
         self.feel.voice_pan_ended = true;

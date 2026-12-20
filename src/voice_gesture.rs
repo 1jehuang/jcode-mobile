@@ -15,6 +15,9 @@ const VELOCITY_EPSILON: f32 = 0.5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Start,
+    /// Crossed STOP on the way back down, including a final delta at lift.
+    Reverse,
+    /// Lifted without crossing STOP.
     Finish,
     Cancel,
 }
@@ -99,11 +102,10 @@ impl VoiceGesture {
                 actions.push(Action::Start);
             }
             if self.state == State::Recording && self.pull <= STOP {
-                // Reverse-to-stop finishes this segment but keeps the finger
-                // armed: pulling past START again records the next segment.
-                // START/STOP hysteresis prevents jitter from re-triggering.
+                // The caller can discard a quick reversal or finish a spoken
+                // segment. A lift in this same event must not finish it again.
                 self.state = State::Pulling;
-                actions.push(Action::Finish);
+                actions.push(Action::Reverse);
             }
         }
         if ended {
@@ -257,7 +259,7 @@ mod tests {
             assert_eq!(g.feed(-1000.0, false), vec![Action::Start]);
             assert!(g.pull > 100.0);
             assert_eq!(g.state, State::Recording);
-            assert_eq!(g.feed(1000.0, false), vec![Action::Finish]);
+            assert_eq!(g.feed(1000.0, false), vec![Action::Reverse]);
             assert_eq!(g.state, State::Pulling);
             assert!(g.held());
             // Further reverse travel while disarmed never emits anything.
@@ -273,7 +275,7 @@ mod tests {
         let mut g = VoiceGesture::default();
         assert_eq!(g.feed(-inverse(START), false), vec![Action::Start]);
         g.raw = inverse(STOP);
-        assert_eq!(g.feed(0.0, false), vec![Action::Finish]);
+        assert_eq!(g.feed(0.0, false), vec![Action::Reverse]);
         // Jitter between STOP and START neither restarts nor finishes again.
         for target in [STOP + 1.0, START - 1.0, STOP, START - 0.5] {
             g.raw = inverse(target);
@@ -286,7 +288,7 @@ mod tests {
         assert_eq!(g.release(), vec![Action::Finish]);
         // A regrab starts from the visible pull, so reverse past it fully.
         assert_eq!(g.feed(-1000.0, false), vec![Action::Start]);
-        assert_eq!(g.feed(2000.0, false), vec![Action::Finish]);
+        assert_eq!(g.feed(2000.0, false), vec![Action::Reverse]);
         assert_eq!(g.feed(-1000.0, false), vec![Action::Start]);
         assert_eq!(g.release(), vec![Action::Finish]);
     }

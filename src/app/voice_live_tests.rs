@@ -157,6 +157,35 @@ fn voice_cancel_reaches_pending_start_before_the_ready_callback(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn discarded_voice_pull_invalidates_startup_and_restores_only_owned_preview(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        let photo = SessionImage::new("image/jpeg", vec![1]);
+        app.attach.pending.push(photo.clone());
+        for edited in [false, true] {
+            seed(app, "Original draft", cx);
+            app.prepare_voice_draft(true, cx);
+            let (generation, tab) = (app.voice.generation, app.active_tab);
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            app.voice.cancel = Some(cancel.clone());
+            revision(app, "preview", cx);
+            assert!(app.composer.read(cx).text().ends_with("preview"));
+            if edited {
+                app.composer.update(cx, |input, cx| input.set_text("manual edit", cx));
+            }
+            app.discard_voice_capture(cx);
+            assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+            app.voice_started(generation, tab, Err("stale start".into()), cx);
+            app.finish_dictation(generation, tab, Ok("stale final".into()), cx);
+            assert_eq!(app.composer.read(cx).text(), if edited { "manual edit" } else { "Original draft" });
+            assert_eq!(app.unreserved_attachments(), [photo.clone()]);
+            assert!(app.voice.status().is_none() && app.session.transcript.is_empty());
+        }
+    });
+}
+
+#[gpui::test]
 fn cancelling_pending_finalization_signals_the_network_worker(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);

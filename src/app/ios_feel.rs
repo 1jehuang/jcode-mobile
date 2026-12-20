@@ -8,7 +8,10 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+// Only an immediate return across STOP is an undo. A quick lift still sends.
+const VOICE_UNDO_WINDOW: Duration = Duration::from_millis(500);
 
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, Entity, LongPressEvent, MouseButton,
@@ -64,8 +67,8 @@ pub(super) struct Feel {
     pub voice_wheel_at: Option<Instant>,
     voice_phased: bool,
     pub(super) voice_pan_ended: bool,
-    /// Where the current pan began (phased touch platforms).
-    voice_pan_start: Option<Point<Pixels>>,
+    /// Pan origin until claimed, then the last actual finger position.
+    voice_pan_at: Option<Point<Pixels>>,
     rec: Rc<RefCell<Recorded>>,
     menu: Option<MsgMenu>,
     menu_anim: f32,
@@ -77,6 +80,9 @@ pub(super) struct Feel {
     last: Option<Instant>,
     voice_frame_at: Option<Instant>,
     voice_rest: f32,
+    /// Ignore the tail of an undone swipe. Earlier sends still own their cards,
+    /// but must not spring the microphone back up under the input line.
+    voice_retracted: bool,
 }
 
 fn f(p: Pixels) -> f32 {
@@ -161,7 +167,15 @@ impl MobileApp {
                     self.start_overscroll_voice(cx);
                     haptics::play(Haptic::Light);
                 }
-                VoiceAction::Finish => {
+                VoiceAction::Reverse if self.voice.auto_send
+                    && self.voice.began.is_some_and(|at| at.elapsed() <= VOICE_UNDO_WINDOW) =>
+                {
+                    self.discard_voice_capture(cx);
+                    self.feel.voice_gesture.reset();
+                    self.feel.voice_retracted = true;
+                    haptics::play(Haptic::Light);
+                }
+                VoiceAction::Reverse | VoiceAction::Finish => {
                     haptics::play(Haptic::Light);
                     self.finish_overscroll_voice(cx);
                 }
@@ -178,7 +192,7 @@ impl MobileApp {
     /// Voice starts only from a swipe up that began on the input line, so
     /// scrolling the transcript never opens dictation.
     fn voice_pan_on_composer(&self, event: &ScrollWheelEvent) -> bool {
-        let start = self.feel.voice_pan_start.unwrap_or(event.position);
+        let start = self.feel.voice_pan_at.unwrap_or(event.position);
         self.feel
             .rec
             .borrow()
@@ -235,36 +249,57 @@ impl MobileApp {
     /// not in TouchDragEvent. Explicit touch phases never use an idle timeout.
     fn feel_voice_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) -> bool {
         if event.touch_phase == TouchPhase::Started {
-            self.feel.voice_pan_start = Some(event.position);
+            self.feel.voice_pan_at = Some(event.position);
             self.feel.voice_pan_ended = false;
             self.feel.voice_phased = true;
+            // A new touch can supersede a canceled pan whose lift was lost.
+            if self.feel.voice_retracted {
+                self.feel.voice_wheel_at = None;
+            }
         }
         let tracking = self.feel.voice_wheel_at.is_some();
-        if event.touch_phase == TouchPhase::Cancelled {
+        if !tracking && !self.voice_wheel_eligible(event) {
+            if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                self.feel.voice_pan_ended = true;
+                self.feel.voice_pan_at = None;
+            }
+            return false;
+        }
+        let now = Instant::now();
+        // A mic pull is not a fling. GPUI can fold the entire return delta
+        // into momentum on a fast lift. Use the actual finger, including that
+        // last point. PanInput cancels the underlying scroll on a real lift.
+        use crate::platform::PanInput;
+        let mut phase = event.touch_phase;
+        let dy = if let Some((raw, at)) = cx.try_global::<PanInput>().and_then(PanInput::free_pan) {
+            if raw == TouchPhase::Ended {
+                phase = TouchPhase::Ended;
+            }
+            let last = self.feel.voice_pan_at.replace(at).unwrap_or(event.position);
+            f(at.y - last.y)
+        } else {
+            f(event.delta.pixel_delta(px(20.)).y)
+        };
+        let ended = phase == TouchPhase::Ended;
+        if ended || phase == TouchPhase::Cancelled {
             self.feel.voice_pan_ended = true;
-            self.feel.voice_pan_start = None;
-            if tracking {
+            self.feel.voice_pan_at = None;
+        }
+        if phase == TouchPhase::Cancelled {
+            if self.feel.voice_retracted {
+                self.feel.voice_wheel_at = None;
+            } else {
                 self.cancel_voice_animated(cx);
                 cx.notify();
             }
-            return tracking;
+            return true;
         }
-        let ended = event.touch_phase == TouchPhase::Ended;
-        if ended {
-            self.feel.voice_pan_ended = true;
-            self.feel.voice_pan_start = None;
-        }
-        let delta = event.delta.pixel_delta(px(20.));
-        let now = Instant::now();
         let dt = self
             .feel
             .voice_wheel_at
             .map_or(0., |at| now.duration_since(at).as_secs_f32());
-        let dy = f(delta.y);
         if !tracking {
-            if !self.voice_wheel_eligible(event) {
-                return false;
-            }
+            self.feel.voice_retracted = false;
             // The composer owns the entire pull. Reading position and live
             // follow belong to the transcript, even while it is streaming.
             self.feel.g.cancel();
@@ -275,6 +310,9 @@ impl MobileApp {
             self.feel.voice_frame_at = Some(now);
         }
         self.feel.voice_wheel_at = if ended { None } else { Some(now) };
+        if self.feel.voice_retracted {
+            return true;
+        }
         // Overlap inactive recorder setup with the upward travel, never with a
         // mere tap, transcript scroll, momentum, or the return stroke.
         if dy < 0.
@@ -284,9 +322,15 @@ impl MobileApp {
                 || (self.feel.voice_gesture.state == crate::voice_gesture::State::Pulling
                     && self.scene_allows_voice()))
         {
-            self.voice.preparation = Some(crate::voice_capture::Preparation::for_pull());
+            self.voice.preparation = Some(crate::voice_capture::Preparation::for_pull(now));
         }
         let actions = self.feel.voice_gesture.feed_timed(dy, ended, dt);
+        if actions.contains(&crate::voice_gesture::Action::Start)
+            && let Some(preparation) = &mut self.voice.preparation
+        {
+            // Include setup even when a single event crosses START.
+            preparation.reached_start(now);
+        }
         self.apply_voice_gesture(actions, cx);
         true
     }
@@ -550,7 +594,7 @@ impl MobileApp {
         let pull = self.feel.voice_gesture.pull;
         let visible = self.feel.voice_gesture.active()
             || pull > 0.5
-            || self.voice.sending()
+            || (self.voice.sending() && !self.feel.voice_retracted)
             || (self.voice.auto_send && (self.voice.busy || self.voice.recording.is_some()));
         let phase = if self.voice.has_error() {
             Phase::Error
@@ -601,7 +645,7 @@ impl MobileApp {
                         this.feel.voice_frame_at = Some(Instant::now());
                         this.feel.voice_wheel_at = None;
                         this.feel.voice_pan_ended = true;
-                        this.feel.voice_pan_start = None;
+                        this.feel.voice_pan_at = None;
                         this.finish_overscroll_voice(cx);
                     }))
                     .child(indicator)
@@ -667,7 +711,7 @@ impl MobileApp {
     /// A single continuous displacement owns the reveal. Async capture changes
     /// retarget its spring, never impose a different minimum in the renderer.
     fn step_voice_motion(&mut self, dt: f32, reduce_motion: bool) -> bool {
-        let rest = if self.feel.voice_gesture.held() {
+        let rest = if self.feel.voice_gesture.held() || self.feel.voice_retracted {
             0.
         } else if (self.voice.auto_send && self.voice.busy) || self.voice.sending() {
             crate::voice_visual::PROCESSING_REST

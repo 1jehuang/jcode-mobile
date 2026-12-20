@@ -29,7 +29,7 @@ impl Phase {
         match self {
             Self::Pulling => "Pull to start recording",
             Self::Preparing => "Waiting for microphone, not recording",
-            Self::Recording => "Release to send. Move back down to finish without lifting, or cancel in the input line to discard",
+            Self::Recording => "Release to send. Swipe back down immediately to discard. Move back down to finish after speaking, or tap cancel to discard",
             Self::Transcribing => "Turning your voice into text",
             Self::Error => "Check microphone access and try again",
         }
@@ -163,6 +163,7 @@ mod tests {
     #[test]
     fn recording_explains_release_to_send() {
         assert!(Phase::Recording.instruction().contains("Release to send"));
+        assert!(Phase::Recording.instruction().contains("Swipe back down immediately to discard"));
         assert!(Phase::Recording.instruction().contains("Move back down to finish"));
         assert!(Phase::Recording.instruction().contains("cancel"));
     }

@@ -313,6 +313,89 @@ fn native_voice_pan(cx: &mut TestAppContext, terminal: TouchPhase) {
 }
 
 #[gpui::test]
+fn quick_voice_reversal_discards_startup_and_recording_even_on_lift(cx: &mut TestAppContext) {
+    use crate::voice_stream::Recording;
+    use std::sync::atomic::Ordering;
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    cx.simulate_resize(gpui::size(px(390.), px(844.)));
+    for starting in [true, false] {
+        for phase in [TouchPhase::Moved, TouchPhase::Ended] {
+            view.update(cx, |app, cx| {
+                app.composer.update(cx, |editor, cx| editor.set_text("Keep this draft", cx));
+                seed_startup(app, 80.);
+                app.prepare_voice_draft(true, cx);
+                let mut cancel = None;
+                if !starting {
+                    let rec = Recording::test_delayed(Duration::ZERO, Ok("do not send".into()));
+                    cancel = Some(rec.cancel_handle());
+                    app.voice.recording = Some(rec);
+                    app.voice.busy = false;
+                    app.voice.starting = false;
+                }
+                app.feel.voice_retracted = false;
+                app.voice.began = Some(Instant::now() - Duration::from_millis(125));
+                // The last downward sample can be coalesced into the lift.
+                assert!(app.feel_voice_wheel(&wheel(72., phase), cx));
+                assert!(!app.voice.starting && !app.voice.busy && !app.voice.auto_send);
+                assert!(!app.voice.stop_requested && app.voice.recording.is_none());
+                assert!(cancel.is_none_or(|flag| flag.load(Ordering::Acquire)));
+                assert!(!app.voice.sending() && app.voice.status().is_none());
+                if phase == TouchPhase::Moved {
+                    assert!(app.feel_voice_wheel(&wheel(15., TouchPhase::Moved), cx));
+                    assert!(app.feel_voice_wheel(&wheel(-100., TouchPhase::Moved), cx));
+                    assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
+                }
+                assert!(!app.feel_voice_wheel(&wheel(-120., TouchPhase::Moved), cx));
+                assert!(!app.step_voice_motion(1. / 60., false));
+                assert_eq!(app.feel.voice_gesture.pull, 0.);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
+            assert!(cx.debug_bounds("voice-overscroll-mic").is_none());
+            assert!(cx.debug_bounds("voice-status").is_none());
+            view.read_with(cx, |app, cx| {
+                assert!(app.session.transcript.is_empty());
+                assert_eq!(app.composer.read(cx).text(), "Keep this draft");
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn quick_voice_reversal_keeps_a_previously_finished_message(cx: &mut TestAppContext) {
+    use crate::voice_stream::Recording;
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("swipe-test".into());
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok("keep this".into())));
+        app.finish_overscroll_voice(cx);
+        assert!(app.voice.sending());
+        seed_startup(app, 120.);
+        app.voice.began = Some(Instant::now());
+        assert!(app.feel_voice_wheel(&wheel(120., TouchPhase::Moved), cx));
+        assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Cancelled), cx));
+        assert!(!app.voice.busy && !app.voice.auto_send && !app.voice.stop_requested);
+        assert!(app.voice.sending());
+        app.step_voice_motion(0., true);
+        assert_eq!(app.feel.voice_gesture.pull, 0., "old processing must not reopen the mic");
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while view.read_with(cx, |app, _| app.voice.sending()) {
+        assert!(Instant::now() < deadline);
+        cx.run_until_parked();
+        std::thread::yield_now();
+    }
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.session.transcript.len(), 1);
+        assert_eq!(app.session.transcript[0].text, "keep this");
+    });
+}
+
+#[gpui::test]
 fn reverse_during_startup_then_pull_again_keeps_the_same_capture(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(|window, cx| {
@@ -327,6 +410,7 @@ fn reverse_during_startup_then_pull_again_keeps_the_same_capture(cx: &mut TestAp
     });
     view.update(cx, |app, cx| {
         seed_startup(app, 80.);
+        app.voice.began = Some(Instant::now() - Duration::from_secs(1));
         app.composer
             .update(cx, |input, cx| input.set_text("Unrelated draft", cx));
         assert!(app.feel_voice_wheel(&wheel(80., TouchPhase::Moved), cx));
@@ -373,6 +457,7 @@ fn one_held_finger_sends_each_pulled_message_in_order(cx: &mut TestAppContext) {
             let text = text.to_string();
             app.prepare_voice_draft(true, cx);
             app.voice.recording = Some(Recording::test_delayed(delay, Ok(text)));
+            app.voice.began = Some(Instant::now() - Duration::from_secs(1));
             if i == 0 {
                 app.paste_photo(second.clone(), cx);
             }
@@ -503,6 +588,10 @@ fn voice_release_finishes_at_every_depth(cx: &mut TestAppContext) {
         view.update(cx, |app, cx| {
             app.cancel_voice(cx);
             seed_startup(app, distance);
+            // Short recordings still send on lift. Only a full reversal
+            // needs a deliberate hold to finish instead of discarding.
+            let held_ms = if release_delta == distance { 600 } else { 100 };
+            app.voice.began = Some(Instant::now() - Duration::from_millis(held_ms));
             assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Recording);
             assert!(!app.voice.stop_requested);
             assert!(app.feel_voice_wheel(&wheel(release_delta, TouchPhase::Ended), cx));

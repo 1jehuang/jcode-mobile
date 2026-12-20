@@ -14,16 +14,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-// At 16 kHz PCM16, five 10 ms callbacks make one 50 ms network frame.
+// Two one-shot 5 ms buffers replace the first 10 ms of PCM16. Pairing them
+// keeps 50 ms network frames aligned without doubling the ongoing callback rate.
 const BUFFER_BYTES: usize = 320;
+const INTRO_BYTES: usize = BUFFER_BYTES / 2;
 const BUFFER_COUNT: usize = 8;
-const HANDOFF_CAPACITY: usize = 64;
+const HANDOFF_CAPACITY: usize = 65; // two short + 63 regular buffers = 640 ms
 const DURATION: Duration = Duration::from_secs(300);
 const MAX_PCM: usize = 300 * 16_000 * 2;
 
 pub(super) struct Packet {
     bytes: [u8; BUFFER_BYTES],
     len: usize,
+    first_at: Option<Instant>,
 }
 
 // None is a wakeup. Requests are sticky and have priority over queued audio,
@@ -215,19 +218,22 @@ unsafe extern "C" fn input(
         return control.fail();
     }
     if len != 0 {
+        // Timestamp valid input here, even if AudioQueueStart hasn't returned.
+        // Only the worker reports it, after it actually retains this packet.
+        let first_at = (!control.received.swap(true, Ordering::AcqRel)).then(Instant::now);
         let mut packet = Packet {
             bytes: [0; BUFFER_BYTES],
             len,
+            first_at,
         };
         unsafe { ptr::copy_nonoverlapping(filled.data, packet.bytes.as_mut_ptr(), len) };
         if control.events.try_send(Some(packet)).is_err() {
             return control.fail();
         }
-        control.received.store(true, Ordering::Release);
     }
-    // Flush and synchronous stop can both deliver a final short buffer. Accept
-    // the bytes, but never recycle a buffer once draining has started.
-    if !control.draining.load(Ordering::Acquire) {
+    // Capacity is fixed at allocation. Retire only the intro buffers, not
+    // partial reads in regular buffers. Flush/stop tails are never recycled.
+    if filled.capacity as usize != INTRO_BYTES && !control.draining.load(Ordering::Acquire) {
         let status = unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, ptr::null()) };
         // kAudioQueueErr_EnqueueDuringReset can race the above flag check.
         if status != 0 && !(status == -66632 && control.draining.load(Ordering::Acquire)) {
@@ -272,12 +278,17 @@ impl Queue {
             control: control.clone(),
             started: None,
         };
-        for _ in 0..BUFFER_COUNT {
+        // Enqueue all 80 ms of steady-state coverage before starting. The
+        // one-shot buffers remain queue-owned until synchronous disposal.
+        for bytes in [INTRO_BYTES; 2]
+            .into_iter()
+            .chain([BUFFER_BYTES; BUFFER_COUNT])
+        {
             let mut buffer = ptr::null_mut();
             // SAFETY: the queue owns every allocated buffer through disposal,
             // including on partial setup. PCM input has no packet descriptions.
             unsafe {
-                if AudioQueueAllocateBuffer(raw, BUFFER_BYTES as u32, &mut buffer) != 0
+                if AudioQueueAllocateBuffer(raw, bytes as u32, &mut buffer) != 0
                     || buffer.is_null()
                     || AudioQueueEnqueueBuffer(raw, buffer, 0, ptr::null()) != 0
                 {
@@ -384,15 +395,7 @@ impl Queue {
             }
             match inbox.recv_timeout(remaining.min(Duration::from_secs(1))) {
                 Ok(Some(packet)) => {
-                    if audio.is_empty() {
-                        if let Some(sent) = sent {
-                            crate::perf::record("voice.ios.first_pcm", sent.elapsed());
-                        }
-                        // An early level makes the waveform responsive without
-                        // delaying or fragmenting the first 50 ms network frame.
-                        live.level(super::pcm_level(&packet.bytes[..packet.len]));
-                    }
-                    packet.append(&mut audio, &mut meter, live, stream)?;
+                    packet.append(&mut audio, &mut meter, live, stream, started, sent)?;
                     if live.requested.swap(false, Ordering::AcqRel) {
                         live.publish(super::pcm_wav(&audio).ok());
                     }
@@ -411,7 +414,7 @@ impl Queue {
         self.control.stopping(cancel)?;
         for packet in inbox.try_iter().flatten() {
             self.control.stopping(cancel)?;
-            packet.append(&mut audio, &mut meter, live, stream)?;
+            packet.append(&mut audio, &mut meter, live, stream, started, sent)?;
         }
         super::pcm_wav(&audio)
     }
@@ -430,13 +433,27 @@ impl Packet {
         meter: &mut super::PcmMeter,
         live: &Live,
         stream: &mut PcmStream,
+        started: Instant,
+        sent: Option<Instant>,
     ) -> Result<(), String> {
         // Match recordForDuration's exact five-minute cap, including a callback
         // that straddles it. No other stop may truncate a complete sample.
         let bytes = &self.bytes[..self.len.min(MAX_PCM - audio.len())];
         stream.push(bytes)?;
-        meter.push(bytes, live);
         audio.extend_from_slice(bytes);
+        if let Some(at) = self.first_at {
+            if let Some(sent) = sent {
+                crate::perf::record("voice.ios.first_pcm", sent.elapsed());
+            }
+            crate::perf::record(
+                "voice.ios.queue_to_callback",
+                at.saturating_duration_since(started),
+            );
+            stream.captured(at);
+            // An early level never delays or fragments the 50 ms stream frames.
+            live.level(super::pcm_level(bytes));
+        }
+        meter.push(bytes, live);
         Ok(())
     }
 }

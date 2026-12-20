@@ -8,6 +8,7 @@ use std::cell::RefCell;
 struct Script {
     fail: &'static str,
     calls: Vec<&'static str>,
+    allocations: Vec<usize>,
     input_at_start: bool,
     flush: Vec<u8>,
     stop: Vec<u8>,
@@ -63,7 +64,7 @@ pub(super) unsafe fn AudioQueueAllocateBuffer(
     bytes: u32,
     out: *mut *mut Buffer,
 ) -> i32 {
-    assert_eq!(bytes, 320);
+    SCRIPT.with_borrow_mut(|s| s.allocations.push(bytes as usize));
     // Enqueue does not dereference this synthetic allocation.
     unsafe { *out = ptr::dangling_mut() };
     call("allocate")
@@ -79,7 +80,11 @@ pub(super) unsafe fn AudioQueueEnqueueBuffer(
 pub(super) unsafe fn AudioQueueStart(queue: QueueRef, _: *const c_void) -> i32 {
     let status = call("start");
     if SCRIPT.with_borrow(|s| s.input_at_start) {
-        deliver(unsafe { &*queue.cast::<Control>() }, &[0x12, 0x34]);
+        deliver_buffer(
+            unsafe { &*queue.cast::<Control>() },
+            &[0x12, 0x34],
+            INTRO_BYTES,
+        );
     }
     status
 }
@@ -117,9 +122,12 @@ pub(super) unsafe fn AudioQueueDispose(_: QueueRef, immediate: u8) -> i32 {
 }
 
 fn deliver(control: &Control, bytes: &[u8]) {
+    deliver_buffer(control, bytes, BUFFER_BYTES);
+}
+fn deliver_buffer(control: &Control, bytes: &[u8], capacity: usize) {
     let address = ptr::from_ref(control).cast_mut().cast();
     let mut buffer = Buffer {
-        capacity: BUFFER_BYTES as u32,
+        capacity: capacity as u32,
         data: bytes.as_ptr(),
         size: bytes.len() as u32,
     };
@@ -131,6 +139,103 @@ fn start() -> (Queue, Arc<Control>, Receiver<Option<Packet>>) {
     let queue = Queue::start(&control, || false).unwrap().unwrap();
     check_end(&["start", "running"]);
     (queue, control, inbox)
+}
+
+#[test]
+fn two_short_buffers_then_steady_input_preserve_640_ms_of_backlog() {
+    let (queue, control, inbox) = start();
+    SCRIPT.with_borrow(|s| {
+        assert_eq!(
+            s.allocations,
+            [160, 160, 320, 320, 320, 320, 320, 320, 320, 320]
+        );
+        assert_eq!(s.calls.iter().filter(|&&c| c == "enqueue").count(), 10);
+    });
+    let samples: Vec<i16> = (0..10_240).map(|i| i - 5120).collect();
+    let pcm: Vec<_> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    for bytes in pcm[..320].chunks(160) {
+        deliver_buffer(&control, bytes, 160);
+    }
+    check_end(&["start", "running"]); // neither intro buffer recycled
+    for bytes in pcm[320..].chunks(320) {
+        deliver_buffer(&control, bytes, 320);
+    }
+    SCRIPT
+        .with_borrow(|s| assert_eq!(s.calls.iter().filter(|&&c| c == "enqueue").count(), 10 + 63));
+    control.send(Request::Stop);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(13);
+    let mut stream = PcmStream::new(Some(tx));
+    let wav = queue
+        .record(
+            &inbox,
+            &AtomicBool::new(false),
+            &Live::default(),
+            &mut stream,
+            None,
+        )
+        .unwrap();
+    assert_eq!(&wav[44..], pcm);
+    assert!(stream.first_pcm.is_some(), "drain retained the first callback timestamp");
+    stream.finish().unwrap();
+    for frame in samples.chunks(800) {
+        assert_eq!(rx.try_recv().unwrap(), frame);
+    }
+    assert!(rx.try_recv().is_err() && rx.is_closed());
+}
+
+#[test]
+fn timestamp_is_from_first_nonempty_callback_not_readiness_or_dequeue() {
+    let (_queue, control, inbox) = start();
+    deliver_buffer(&control, &[], INTRO_BYTES);
+    assert!(!control.received.load(Ordering::Acquire));
+    let before = Instant::now();
+    deliver_buffer(&control, &[1, 2], INTRO_BYTES);
+    let after = Instant::now();
+    deliver_buffer(&control, &[0; INTRO_BYTES], BUFFER_BYTES);
+    check_end(&["running", "enqueue"]); // a partial regular buffer is recycled
+    let first = inbox.try_recv().unwrap().unwrap();
+    assert!((before..=after).contains(&first.first_at.unwrap()));
+    assert!(inbox.try_recv().unwrap().unwrap().first_at.is_none());
+    assert!(inbox.try_recv().is_err());
+}
+
+#[test]
+fn first_input_can_arrive_during_flush_or_synchronous_stop() {
+    for flush in [true, false] {
+        let (queue, control, inbox) = start();
+        SCRIPT.with_borrow_mut(|s| {
+            if flush {
+                s.flush = vec![1, 2];
+            }
+            s.stop = vec![3, 4];
+        });
+        control.send(Request::Stop);
+        let live = Live::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let mut stream = PcmStream::new(Some(tx));
+        let wav = queue
+            .record(
+                &inbox,
+                &AtomicBool::new(false),
+                &live,
+                &mut stream,
+                Some(Instant::now()),
+            )
+            .unwrap();
+        assert_eq!(live.state.lock().unwrap().levels.len(), 1);
+        assert!(stream.first_pcm.is_some());
+        let expected: &[u8] = if flush { &[1, 2, 3, 4] } else { &[3, 4] };
+        assert_eq!(&wav[44..], expected);
+        stream.finish().unwrap();
+        let tail = rx.try_recv().unwrap();
+        assert_eq!(
+            tail.iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        check_end(&["flush", "stop", "dispose"]);
+    }
 }
 
 #[test]
@@ -207,10 +312,10 @@ fn early_pcm_proves_running_but_cannot_override_a_failed_start_or_trigger_fallba
         let result = Queue::start(&control, || false);
         if status == "start" {
             assert!(result.is_err());
-            check_end(&["start", "enqueue", "dispose"]);
+            check_end(&["start", "dispose"]);
         } else {
             let queue = result.unwrap().unwrap();
-            check_end(&["start", "enqueue"]);
+            check_end(&["start"]);
             control.send(Request::Stop);
             let wav = queue
                 .record(
@@ -231,20 +336,22 @@ fn cancel_and_interruption_override_a_queued_stop_without_flushing() {
     for reason in [Request::Cancel, Request::Interrupt] {
         let (queue, control, inbox) = start();
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
-        deliver(&control, &[3, 4]);
+        let live = Live::default();
+        deliver_buffer(&control, &[3, 4], INTRO_BYTES);
         control.send(Request::Stop);
         control.send(reason);
         control.send(Request::Stop);
         let result = queue.record(
             &inbox,
             &AtomicBool::new(false),
-            &Live::default(),
+            &live,
             &mut PcmStream::new(Some(tx)),
             None,
         );
         assert!(result.is_err());
+        assert!(live.state.lock().unwrap().levels.is_empty());
         assert!(rx.try_recv().is_err() && rx.is_closed());
-        check_end(&["enqueue", "stop", "dispose"]);
+        check_end(&["running", "stop", "dispose"]);
     }
 }
 
@@ -277,12 +384,13 @@ fn stop_rejects_empty_or_broken_capture_and_never_skips_disposal() {
 
 #[test]
 fn invalid_buffers_requeue_failures_and_handoff_overflow_fail_closed() {
-    for failure in ["odd", "oversized", "enqueue", "overflow"] {
+    for failure in ["odd", "oversized", "intro", "enqueue", "overflow"] {
         let (queue, control, inbox) = start();
         SCRIPT.with_borrow_mut(|s| s.fail = failure);
         match failure {
             "odd" => deliver(&control, &[1]),
             "oversized" => deliver(&control, &[0; BUFFER_BYTES + 2]),
+            "intro" => deliver_buffer(&control, &[0; INTRO_BYTES + 2], INTRO_BYTES),
             "enqueue" => deliver(&control, &[1, 2]),
             _ => {
                 for _ in 0..=HANDOFF_CAPACITY {
@@ -350,4 +458,111 @@ fn duration_limit_automatically_stops_and_drains_pending_audio() {
         .unwrap();
     assert_eq!(&wav[44..], &[23, 4]);
     check_end(&["flush", "stop", "dispose"]);
+}
+
+#[test]
+fn a_straddling_packet_and_drain_end_at_exactly_300_seconds() {
+    let mut audio = vec![0; 300 * 16_000 * 2 - 2];
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let mut stream = PcmStream::new(Some(tx));
+    let mut meter = Default::default();
+    let live = Live::default();
+    let mut bytes = [0; BUFFER_BYTES];
+    bytes[..4].copy_from_slice(&[1, 2, 3, 4]);
+    let packet = Packet {
+        bytes,
+        len: 4,
+        first_at: None,
+    };
+    for _ in 0..2 {
+        packet
+            .append(
+                &mut audio,
+                &mut meter,
+                &live,
+                &mut stream,
+                Instant::now(),
+                None,
+            )
+            .unwrap();
+    }
+    assert_eq!(audio.len(), 9_600_000);
+    assert_eq!(&audio[audio.len() - 2..], &[1, 2]);
+    stream.finish().unwrap();
+    assert_eq!(rx.try_recv().unwrap(), [0x0201]);
+}
+
+// Manual model: assume the source fills each requested buffer at exactly 16 kHz.
+// Includes host scheduling, not iPhone hardware, permission, route or session time.
+#[test]
+#[ignore = "paced generated PCM, run explicitly with --ignored --nocapture"]
+fn paced_first_input_model() {
+    let samples: Vec<i16> = (0..800).map(|i| i - 400).collect();
+    let pcm: Vec<_> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut trials = Vec::new();
+    for _ in 0..50 {
+        let live = Live::default();
+        assert!(live.snapshot().is_none()); // request first worker-retained PCM
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (queue, control, inbox) = start();
+        let sizes = SCRIPT.with_borrow(|s| s.allocations.clone());
+        let started = queue.started.unwrap();
+        let times = std::thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                let mut offset = 0;
+                let mut times = [Duration::ZERO; 3];
+                for size in sizes {
+                    let end = offset + size;
+                    let due = Duration::from_nanos(end as u64 * 1_000_000_000 / 32_000);
+                    std::thread::sleep(due.saturating_sub(started.elapsed()));
+                    if offset == 0 {
+                        times[0] = started.elapsed();
+                    }
+                    deliver_buffer(&control, &pcm[offset..end], size);
+                    if offset == 0 {
+                        loop {
+                            if let Some(first) = live.snapshot() {
+                                times[1] = started.elapsed();
+                                assert_eq!(&first[44..], &pcm[..end]);
+                                break;
+                            }
+                            assert!(started.elapsed() < Duration::from_secs(2));
+                            std::thread::yield_now();
+                        }
+                    }
+                    offset = end;
+                    if offset == pcm.len() {
+                        break;
+                    }
+                }
+                let frame = rx.blocking_recv().unwrap();
+                times[2] = started.elapsed();
+                control.send(Request::Stop);
+                assert_eq!(frame, samples);
+                times
+            });
+            let wav = queue
+                .record(
+                    &inbox,
+                    &AtomicBool::new(false),
+                    &live,
+                    &mut PcmStream::new(Some(tx)),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(&wav[44..], pcm);
+            producer.join().unwrap()
+        });
+        trials.push(times);
+    }
+    for (i, label) in ["callback entry", "worker snapshot", "50 ms frame"]
+        .iter()
+        .enumerate()
+    {
+        trials.sort_by_key(|t| t[i]);
+        eprintln!(
+            "paced model n=50 {label}: p50={:?} p95={:?}",
+            trials[24][i], trials[47][i]
+        );
+    }
 }

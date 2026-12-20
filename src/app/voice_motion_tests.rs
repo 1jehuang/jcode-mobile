@@ -101,6 +101,55 @@ fn voice_prepares_only_on_upward_input_travel_and_commits_at_start(cx: &mut Test
 
 #[cfg(any(target_os = "ios", target_os = "linux"))]
 #[gpui::test]
+fn voice_native_quick_return_dismisses_before_lift_and_next_pan_can_record(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::touch_at;
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    cx.simulate_resize(gpui::size(px(390.), px(844.)));
+    for _ in 0..3 {
+        cx.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
+    }
+    let origin = view.update(cx, |app, _| {
+        app.account.as_mut().unwrap().api_key.clear(); // no native audio or relay
+        app.offline = false;
+        app.feel.rec.borrow().composer.unwrap().center()
+    });
+    for id in [81, 82, 83] {
+        touch_at(cx, id, TouchPhase::Started, origin);
+        touch_at(cx, id, TouchPhase::Moved, origin - point(px(0.), px(78.)));
+        view.read_with(cx, |app, _| assert!(app.voice.starting && app.voice.auto_send));
+        assert!(cx.debug_bounds("stop-dictation").is_some());
+        if id != 83 {
+            touch_at(cx, id, TouchPhase::Moved, origin);
+            assert!(cx.debug_bounds("voice-overscroll-mic").is_none());
+        }
+        // An extremely quick change of mind may only return on the up event.
+        touch_at(cx, id, TouchPhase::Ended, origin);
+        assert!(cx.debug_bounds("voice-overscroll-mic").is_none());
+        assert!(cx.debug_bounds("stop-dictation").is_none());
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.feel.voice_gesture.pull, 0.);
+            assert!(!app.voice.starting && !app.voice.busy && !app.voice.sending());
+            assert!(app.voice.preparation.is_none() && app.voice.status().is_none());
+        });
+    }
+    cx.run_until_parked(); // delayed failures from discarded starts
+    view.read_with(cx, |app, _| assert!(app.voice.status().is_none()));
+
+    // Free-pan converts an ordinary lift into a scroll cancellation to stop
+    // momentum. Still honor the real lift as a request to send, even quickly.
+    let up = origin - point(px(0.), px(78.));
+    touch_at(cx, 84, TouchPhase::Started, origin);
+    touch_at(cx, 84, TouchPhase::Moved, up);
+    touch_at(cx, 84, TouchPhase::Ended, up);
+    view.update(cx, |app, cx| {
+        assert!(app.voice.starting && app.voice.stop_requested);
+        app.cancel_voice(cx);
+    });
+}
+
+#[cfg(any(target_os = "ios", target_os = "linux"))]
+#[gpui::test]
 fn voice_composer_pull_works_while_reading_without_jumping_to_latest(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::touch_at;
     cx.update(init);

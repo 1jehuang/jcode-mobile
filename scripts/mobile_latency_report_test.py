@@ -9,6 +9,10 @@ import unittest
 
 import mobile_latency_report as latency
 
+MIC_LINE = ('1797777000.007 [INFO] jcode_mobile::voice_capture: mic_start source=queue '
+            'swipe_to_start_ms=50.02 start_to_request_ms=0.28 start_to_pcm_ms=84.11 '
+            'swipe_to_pcm_ms=134.13')
+
 
 def payload(events):
     return json.dumps({'owner': 'private', 'batches': [
@@ -57,6 +61,30 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result['latency'][0]['p95_ms'], 12.5)
         self.assertEqual(result['ignored_samples'], 1)
         self.assertNotIn('private', json.dumps(result))
+
+    def test_mic_percentiles_by_source(self):
+        lines = [MIC_LINE.replace('50.02', f'{i}.02').replace('134.13', f'{84 + i}.13')
+                 for i in range(1, 21)]
+        lines.extend(['INFO conn_timing direct ssh 9ms', MIC_LINE.replace('queue', 'wav')])
+        result = latency.report('\r\n'.join(lines), log=True)
+        rows = {row['name']: row for row in result['latency']}
+        self.assertEqual(rows['mic_queue_swipe_to_pcm'], dict(name='mic_queue_swipe_to_pcm',
+                         count=20, p50_ms=94.13, p95_ms=103.13, max_ms=104.13))
+        self.assertEqual(rows['mic_wav_swipe_to_pcm']['count'], 1)
+        self.assertEqual(rows['mic_wav_swipe_to_pcm']['p95_ms'], 134.13)
+        self.assertEqual(rows['mic_queue_start_to_request']['max_ms'], 0.28)
+        self.assertEqual(rows['mic_queue_start_to_pcm']['max_ms'], 84.11)
+        self.assertEqual(rows['mic_queue_swipe_to_start']['max_ms'], 20.02)
+        self.assertEqual(rows['direct_ssh']['max_ms'], 9)
+
+    def test_mic_is_local_only_and_rejects_malformed_rows(self):
+        lines = [MIC_LINE.replace('queue', 'private'), MIC_LINE + ' private', MIC_LINE[:-1],
+                 MIC_LINE.replace('0.28', '-0.28'), MIC_LINE.replace('84.11', '604800000.01'),
+                 MIC_LINE.replace('voice_capture', 'private'), 'conn_timing mic_queue_swipe_to_pcm 1ms']
+        result = latency.report('\n'.join(lines), log=True)
+        self.assertEqual(result['latency'], [])
+        self.assertNotIn('private', json.dumps(result))
+        self.assertEqual(latency.report(payload([('mic_queue_swipe_to_pcm', 1)]))['latency'], [])
 
     def test_precise_startup_labels_are_fixed_and_private(self):
         names = ['cold_connect_lock_wait', 'control_plane_request',

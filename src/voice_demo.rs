@@ -111,7 +111,9 @@ impl VoiceDemo {
         } else {
             self.gesture.release()
         };
-        self.sent |= actions.contains(&crate::voice_gesture::Action::Finish);
+        use crate::voice_gesture::Action;
+        // The scripted reversal follows several seconds of speech.
+        self.sent |= actions.iter().any(|a| matches!(a, Action::Finish | Action::Reverse));
         self.phase = if self.sent && local < 8.1 {
             Phase::Transcribing
         } else {

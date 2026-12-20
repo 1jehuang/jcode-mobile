@@ -26,6 +26,11 @@ LABELS = set("""app_launched app_fonts_loaded app_first_render app_prewarm
 LABELS.update('request_' + name for name in "message cancel soft_interrupt cancel_soft_interrupts ping history set_model set_reasoning_effort compact rename clear list_sessions".split())
 LIFETIMES = {'session_lost_after'}
 MAX_MS = 604800000
+MIC_FIELDS = ('swipe_to_start', 'start_to_request', 'start_to_pcm', 'swipe_to_pcm')
+MIC_START = re.compile(
+    r'^[0-9]+\.[0-9]{3} \[INFO\] jcode_mobile::voice_capture: mic_start source=(queue|wav)'
+    + ''.join(f' {field}_ms=' + r'([0-9]{1,9}\.[0-9]{2})' for field in MIC_FIELDS)
+    + r'\r?$', re.MULTILINE)
 
 
 def normalize(name):
@@ -76,6 +81,15 @@ def report(text, log=False):
             ignored += 1
             continue
         groups[name].append(duration)
+    # Local-only labels must not be accepted from diagnostics or conn_timing.
+    if log:
+        for match in MIC_START.finditer(text):
+            source, *values = match.groups()
+            durations = [float(value) for value in values]
+            if max(durations) > MAX_MS:
+                continue
+            for field, duration in zip(MIC_FIELDS, durations):
+                groups[f'mic_{source}_{field}'].append(duration)
     result = {'latency': [], 'lifetime': [], 'ignored_samples': ignored}
     for name, values in groups.items():
         values.sort()
@@ -90,7 +104,7 @@ def report(text, log=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', help='local queue, scoped ops response, or log file, read only')
-    parser.add_argument('--log', action='store_true', help='parse fixed conn_timing lines only')
+    parser.add_argument('--log', action='store_true', help='parse fixed conn_timing and mic_start lines')
     args = parser.parse_args()
     try:
         path = Path(args.input)
