@@ -165,6 +165,7 @@ impl CloudPreparation {
 pub(crate) struct Gateway {
     agent: ureq::Agent,
     prepared: Option<CloudPreparation>,
+    fork_source: Option<String>,
     #[cfg(test)]
     loopback: Option<u16>,
 }
@@ -182,6 +183,7 @@ impl Gateway {
         Self {
             agent,
             prepared: config.prepared.clone(),
+            fork_source: config.fork_from.clone(),
             #[cfg(test)]
             loopback: config.gateway_loopback,
         }

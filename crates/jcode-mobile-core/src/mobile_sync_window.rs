@@ -2,6 +2,8 @@
 //! timestamp or a sequence count (a streaming assistant can rewrite either).
 use super::*;
 
+const MAX_MESSAGES: usize = 64;
+
 /// A preview outside this window, never a synthetic message or a page cursor.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct PriorPrompt {
@@ -91,7 +93,6 @@ fn read_window(
     known: Option<&str>,
     preview: bool,
 ) -> Result<TranscriptWindow, String> {
-    const MAX_MESSAGES: usize = 64;
     let path = transcript_path(id)?;
     let mut query = format!("{path}?after_seq=-1&tail=1&prompt_hint=1");
     if let Some(cursor) = before {
@@ -129,6 +130,15 @@ fn read_window(
             prompt_count: None,
         });
     }
+    parse_window(value, id, before, known)
+}
+
+pub(super) fn parse_window(
+    value: serde_json::Value,
+    id: &str,
+    before: Option<u64>,
+    known: Option<&str>,
+) -> Result<TranscriptWindow, String> {
     #[derive(Deserialize)]
     struct WindowResponse {
         session: SyncedSession,

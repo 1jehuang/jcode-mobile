@@ -10,6 +10,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 
+mod fork;
+
 const SID: &str = "session_exec-seal_1234567890123_ab";
 const OTHER: &str = "session_exec-frog_1234567890123_cd";
 const TOKEN: &str = "test-mobile-token";

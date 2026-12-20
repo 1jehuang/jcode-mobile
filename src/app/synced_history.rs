@@ -202,10 +202,10 @@ impl History {
             && self.pages.first_seq() == Some(cursor)
     }
 
-    pub(super) fn begin_open(&mut self) {
+    pub(super) fn begin_open(&mut self, started: Instant) {
         self.prefetched = 0;
         if self.validated.is_none() {
-            self.opened = Some(Instant::now());
+            self.opened = Some(started);
         }
         self.render_started = None;
     }

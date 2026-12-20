@@ -353,7 +353,7 @@ fn gap_placement_follows_real_windows_but_never_provides_focus(cx: &mut TestAppC
             app.seed_startup_local(session, cx);
         }
         assert!(app.insert_workspace_tab_after(1, cx));
-        app.bind_computer_draft(3, child.clone(), cx).unwrap();
+        app.bind_computer_draft(3, child.clone().into(), cx).unwrap();
         app.composer
             .update(cx, |i, cx| i.set_text("headless draft", cx));
         app.refresh_laptop_tiles(&[right.clone(), left.clone(), child.clone()]);

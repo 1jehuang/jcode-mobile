@@ -75,6 +75,32 @@ pub(in crate::app) struct Sheet {
 
 const CHANGED: &str = "Session changed. Check your computer before retrying.";
 
+// The first few foreground checks are a cadence, not a sleep added to every
+// cellular round trip. Keep one GET in flight, a minimum rest, and the old
+// idle cadence for parked editors, failed reads and prolonged waits.
+fn check_delay(attempt: usize, foreground: bool, elapsed: Duration) -> Duration {
+    // Ramp through the first few seconds of publication. A jump straight to
+    // one second *plus* network time can miss the end of a large upload.
+    if foreground && attempt < 6 {
+        let target = Duration::from_millis(150 + 175 * attempt as u64);
+        return target.saturating_sub(elapsed).max(Duration::from_millis(30));
+    }
+    Duration::from_millis([150, 300, 600, 1000][attempt.min(3)])
+}
+
+#[test]
+fn fast_checks_budget_in_flight_time_only_while_foreground_and_progressing() {
+    let ms = Duration::from_millis;
+    assert_eq!(check_delay(0, true, ms(0)), ms(150));
+    assert_eq!(check_delay(0, true, ms(240)), ms(30));
+    assert_eq!(check_delay(2, true, ms(180)), ms(320));
+    assert_eq!(check_delay(5, true, ms(500)), ms(525));
+    assert_eq!(check_delay(6, true, ms(500)), ms(1000));
+    for (index, delay) in [150, 300, 600, 1000, 1000].into_iter().enumerate() {
+        assert_eq!(check_delay(index, false, ms(600)), ms(delay));
+    }
+}
+
 /// Submit exactly once. A receipt may precede both the first sync and the
 /// heartbeat. Retry reads only, and never sleep when switching to metadata.
 async fn confirm_computer_start(
@@ -82,18 +108,20 @@ async fn confirm_computer_start(
     source: &SyncedSession,
     account: &Account,
     started: Instant,
-    current: impl Fn() -> bool,
+    foreground_if_current: impl Fn() -> Option<bool>,
     cx: &gpui::AsyncApp,
-) -> Result<SyncedSession, String> {
-    if !current() {
-        return Err(CHANGED.into());
-    }
+) -> Result<chat::ComputerStart, String> {
+    foreground_if_current().ok_or(CHANGED)?;
     let parent = source.clone();
     let owner = account.clone();
     let command = cx
         .background_spawn(async move { action.start_on_computer(&owner, &parent) })
         .await?;
+    timing::stage("ui_computer_start_to_submit", started.elapsed());
     let mut child = action.destination(&source.session_id, &command)?;
+    if child.is_some() {
+        timing::stage("ui_computer_start_to_ack", started.elapsed());
+    }
     let mut attempt = 0usize;
     // A long queue or first upload can exhaust the fast polls. Give each
     // newly observed stage one fast check, not every pending reply.
@@ -103,24 +131,23 @@ async fn confirm_computer_start(
         if started.elapsed() >= Duration::from_secs(75) {
             break;
         }
-        if !current() {
-            return Err(CHANGED.into());
-        }
+        let foreground = foreground_if_current().ok_or(CHANGED)?;
+        let reading = Instant::now();
+        let mut progress_read = false;
         let owner = account.clone();
         if let Some(child) = child.clone() {
-            if attempt == 0 {
-                timing::stage("ui_computer_start_to_ack", started.elapsed());
-            }
-            if let Ok(session) = cx
-                .background_spawn(async move { mobile_sync::lookup(&owner, &child) })
-                .await
+            if let Some(open) = cx
+                .background_spawn(async move { chat::ComputerStart::probe(&owner, &child, foreground) })
+                .await?
             {
+                let session = &open.session;
                 if !session.can_transfer() || (session.host.is_some() && session.host != source.host) {
                     return Err("Session returned by another machine".into());
                 }
                 if session.can_message() && session.host == source.host {
-                    return Ok(session);
+                    return Ok(open);
                 }
+                progress_read = true;
                 if !metadata_seen {
                     metadata_seen = true;
                     attempt = 0;
@@ -134,20 +161,22 @@ async fn confirm_computer_start(
             {
                 child = action.destination(&source.session_id, &next)?;
                 if child.is_some() {
+                    timing::stage("ui_computer_start_to_ack", started.elapsed());
                     attempt = 0;
                     continue;
                 }
-                if !running_seen && next.status == "running" {
+                // A queued receipt has not reached the computer yet. Keep the
+                // normal backoff there. Spend the fast checks after pickup.
+                progress_read = next.status == "running";
+                if !running_seen && progress_read {
                     running_seen = true;
                     attempt = 0;
                 }
             }
         }
-        let ms = [150, 300, 600, 1000][attempt.min(3)];
+        let delay = check_delay(attempt, foreground && progress_read, reading.elapsed());
         attempt += 1;
-        cx.background_executor()
-            .timer(Duration::from_millis(ms))
-            .await;
+        cx.background_executor().timer(delay).await;
     }
     Err("No confirmation yet. Check your computer before retrying.".into())
 }
@@ -412,7 +441,9 @@ impl MobileApp {
                 &source,
                 &account,
                 started,
-                || this.read_with(&*cx, |app, _| current(app)).unwrap_or(false),
+                || this.read_with(&*cx, |app, _| {
+                    current(app).then_some(app.active_tab == draft && app.screen == Screen::Chat)
+                }).ok().flatten(),
                 cx,
             )
             .await;
@@ -424,17 +455,27 @@ impl MobileApp {
                     return;
                 }
                 let result = if current(app) {
-                    result.and_then(|session| {
-                        if existing.contains(&session.session_id) {
+                    result.and_then(|open| {
+                        if existing.contains(&open.session.session_id) {
                             return Err("Computer did not return a new session".into());
                         }
-                        app.bind_computer_draft(draft, session, cx)
+                        app.bind_computer_draft(draft, open, cx)
                     })
                 } else {
                     Err(CHANGED.to_owned())
                 };
                 match result {
-                    Ok(()) => timing::stage("ui_computer_start_to_ready", started.elapsed()),
+                    Ok(()) => {
+                        timing::stage("ui_computer_start_to_ready", started.elapsed());
+                        if app.active_tab == draft && app.has_local_history(draft) {
+                            let label = match action {
+                                SessionShortcut::Fork => "ui_computer_fork_to_history",
+                                SessionShortcut::Repo => "ui_computer_repo_to_history",
+                                SessionShortcut::Home => "ui_computer_home_to_history",
+                            };
+                            timing::stage(label, started.elapsed());
+                        }
+                    }
                     Err(error) => {
                         // Even an uncertain POST must not become a Cloud tab,
                         // auto-retry, or discard typing made during the wait.

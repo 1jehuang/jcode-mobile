@@ -112,6 +112,17 @@ const HALF_TURN: usize = 197;
 // follows the website canvas at this backing scale, not the mask dimensions.
 type MaskKey = (crate::ink::Quat, u32, u32, f32, f32);
 
+fn opening_mask((orient, w, h, opacity, scale): MaskKey) -> Option<&'static [u8]> {
+    if orient != crate::ink::Spin::default().orient || w != h || opacity != 1. || scale != 2. {
+        return None;
+    }
+    match w {
+        176 => Some(include_bytes!(concat!(env!("OUT_DIR"), "/idle-176.alpha"))),
+        240 => Some(include_bytes!(concat!(env!("OUT_DIR"), "/idle-240.alpha"))),
+        _ => None,
+    }
+}
+
 fn ink_mask(key: MaskKey, periodic: bool) -> Arc<[u8]> {
     // Only immutable CPU alpha crosses windows. Keep a single turn's worth
     // of masks, at most 14.8 MiB at the largest (140 pt @2x) hero size.
@@ -128,10 +139,13 @@ fn ink_mask(key: MaskKey, periodic: bool) -> Arc<[u8]> {
         }
     }
     // Do not hold the shared lock while rasterizing.
-    let alpha: Arc<[u8]> = crate::ink::draw(orient, w as usize, h as usize, scale)
-        .into_iter()
-        .map(|a| (a * opacity * 255.).round() as u8)
-        .collect();
+    let alpha: Arc<[u8]> = match opening_mask(key).filter(|_| periodic) {
+        Some(bytes) => Arc::from(bytes),
+        None => crate::ink::draw(orient, w as usize, h as usize, scale)
+            .into_iter()
+            .map(|a| (a * opacity * 255.).round() as u8)
+            .collect(),
+    };
     if cacheable {
         let mut masks = MASKS.lock().unwrap();
         if masks.len() == HALF_TURN {
@@ -601,6 +615,22 @@ fn donut_canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_masks_match_the_live_renderer_only_at_the_exact_phone_pose() {
+        let mut spin = crate::ink::Spin::default();
+        let first = spin.orient;
+        spin.tick(IDLE_STEP.as_secs_f32());
+        for n in [176, 240] {
+            let key = (first, n, n, 1., 2.);
+            assert_eq!(opening_mask(key).unwrap(), &*ink_mask(key, false));
+            assert_eq!(opening_mask(key).unwrap(), &*ink_mask(key, true));
+            assert!(opening_mask((spin.orient, n, n, 1., 2.)).is_none());
+            assert!(opening_mask((first, n, n - 1, 1., 2.)).is_none());
+            assert!(opening_mask((first, n, n, 0.7, 2.)).is_none());
+            assert!(opening_mask((first, n, n, 1., 1.)).is_none());
+        }
+    }
 
     #[test]
     fn idle_ink_reuses_exact_masks_and_skips_redundant_paints() {

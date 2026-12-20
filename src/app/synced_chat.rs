@@ -12,7 +12,7 @@ use jcode_mobile_core::{
     mobile_sync::{self, Command, SyncedSession},
     session::{ConnectionPhase, SessionState},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DELIVERY_UNCERTAIN: &str = "Delivery is uncertain. Check the computer before sending again. This message will not be retried automatically.";
 
@@ -26,6 +26,39 @@ enum LocalPoll {
         expected: String,
         result: Result<Command, String>,
     },
+}
+
+/// A ready child's bounded first window, reduced on the HTTP executor just
+/// like an ordinary history poll. Only the owning active draft can install it.
+pub(super) struct ComputerStart {
+    pub(super) session: SyncedSession,
+    initial: Option<(Instant, Tail)>,
+}
+
+impl ComputerStart {
+    pub(super) fn probe(
+        account: &jcode_mobile_core::Account,
+        id: &str,
+        foreground: bool,
+    ) -> Result<Option<Self>, String> {
+        let started = Instant::now();
+        let Some(open) = mobile_sync::probe_computer_open(account, id, foreground)? else {
+            return Ok(None);
+        };
+        Ok(Some(match open {
+            mobile_sync::ComputerOpen::Metadata(session) => session.into(),
+            mobile_sync::ComputerOpen::Window(window) => Self {
+                session: window.session.clone(),
+                initial: Some((started, Tail::from(window))),
+            },
+        }))
+    }
+}
+
+impl From<SyncedSession> for ComputerStart {
+    fn from(session: SyncedSession) -> Self {
+        Self { session, initial: None }
+    }
 }
 
 async fn fetch_local_poll(
@@ -184,9 +217,10 @@ impl MobileApp {
     pub(super) fn bind_computer_draft(
         &mut self,
         tab: u64,
-        session: SyncedSession,
+        start: ComputerStart,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let ComputerStart { session, initial } = start;
         let id = &session.session_id;
         if self.synced.layout.history.dismissed(id) {
             return Err("Computer session closed".into());
@@ -223,7 +257,7 @@ impl MobileApp {
         self.order_laptop_tabs();
         if tab == self.active_tab {
             self.remember_active_tab();
-            self.reconnect_local_chat(cx);
+            self.poll_local_chat(tab, initial, cx);
         }
         Ok(())
     }
@@ -548,8 +582,8 @@ impl MobileApp {
             })
     }
 
-    fn poll_local_chat(&mut self, tab: u64, cx: &mut Context<Self>) {
-        for task in self.local_chat_poll_tasks(tab, cx) {
+    fn poll_local_chat(&mut self, tab: u64, initial: Option<(Instant, Tail)>, cx: &mut Context<Self>) {
+        for task in self.local_chat_poll_tasks(tab, initial, cx) {
             task.detach();
         }
     }
@@ -567,11 +601,16 @@ impl MobileApp {
                 message: "Checking session…".into(),
             };
         }
-        self.poll_local_chat(self.active_tab, cx);
+        self.poll_local_chat(self.active_tab, None, cx);
         cx.notify();
     }
 
-    fn local_chat_poll_tasks(&mut self, tab: u64, cx: &mut Context<Self>) -> Vec<gpui::Task<()>> {
+    fn local_chat_poll_tasks(
+        &mut self,
+        tab: u64,
+        initial: Option<(Instant, Tail)>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Task<()>> {
         if self.offline {
             return Vec::new();
         }
@@ -586,12 +625,15 @@ impl MobileApp {
         let poll_generation = chat.poll_generation;
         chat.history.loading_before = None;
         if self.active_tab == tab {
-            chat.history.begin_open();
+            chat.history.begin_open(initial.as_ref().map_or_else(Instant::now, |(at, _)| *at));
         }
         // Joining requests would still block receipts behind slow history.
         let mut tasks = Vec::with_capacity(2);
         for command_poll in [false, true] {
             let account = account.clone();
+            // A new poll generation never inherits the previous one's skip.
+            // Receipt polling is always independent, even on that first tick.
+            let mut seeded = !command_poll && initial.is_some();
             tasks.push(cx.spawn(async move |this, cx| {
                 loop {
                     let state = this
@@ -625,7 +667,7 @@ impl MobileApp {
                     let Some((id, pending, offline, parked, revision)) = state else {
                         break;
                     };
-                    if !offline && (!command_poll || pending.is_some()) {
+                    if !offline && !std::mem::take(&mut seeded) && (!command_poll || pending.is_some()) {
                         let request_account = account.clone();
                         let result = cx
                             .background_spawn(fetch_local_poll(
@@ -669,6 +711,9 @@ impl MobileApp {
                     cx.background_executor().timer(Duration::from_secs(2)).await;
                 }
             }));
+        }
+        if let Some((_, tail)) = initial {
+            self.apply_local_tail(tab, Ok(tail), None);
         }
         tasks
     }

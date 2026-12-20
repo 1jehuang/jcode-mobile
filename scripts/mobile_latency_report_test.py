@@ -91,6 +91,10 @@ class ReportTests(unittest.TestCase):
                  'wake_direct_ssh_probe', 'control_plane_poll_delay', 'ssh_public_key_auth',
                  'execution_discovery', 'execution_health', 'execution_admission', 'execution_grant',
                  'startup_sessions', 'session_runtime_validation',
+                 'ui_computer_start_to_tab', 'ui_computer_start_to_submit', 'ui_computer_start_to_ack',
+                 'ui_computer_start_to_ready', 'ui_computer_repo_to_history', 'ui_computer_home_to_history',
+                 'ui_computer_fork_to_history', 'mobile_sync_session_action_success', 'mobile_sync_live_tail_success',
+                 'mobile_sync_command_success', 'mobile_sync_lookup_success', 'mobile_sync_transcript_success',
                  'ui_local_open_to_history', 'ui_local_open_to_transcript_render']
         result = latency.report(payload([(name, 1) for name in names]
                                         + [(name + '_private_error', 100) for name in names]))

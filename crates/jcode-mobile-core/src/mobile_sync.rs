@@ -403,12 +403,65 @@ pub fn lookup(account: &Account, id: &str) -> Result<SyncedSession, String> {
         &format!("{path}?metadata=1&limit=1&after_seq=-1"),
         None,
     )?;
-    let session: SyncedSession =
-        serde_json::from_value(value["session"].clone()).map_err(|e| e.to_string())?;
+    parse_metadata(value, id)
+}
+
+fn parse_metadata(value: serde_json::Value, id: &str) -> Result<SyncedSession, String> {
+    #[derive(Deserialize)]
+    struct Metadata {
+        session: SyncedSession,
+    }
+    let Metadata { session } = serde_json::from_value(value).map_err(|e| e.to_string())?;
     if session.session_id != id {
         return Err("Synced transcript returned a different session".into());
     }
     Ok(session)
+}
+
+/// Only a verified newest window can replace the initial history request.
+/// An older server, a parked draft, or a child still awaiting its first
+/// heartbeat returns metadata. A legacy first page is never a newest window.
+#[derive(Debug)]
+pub enum ComputerOpen {
+    Metadata(SyncedSession),
+    Window(TranscriptWindow),
+}
+
+/// Read the destination of an already acknowledged action. `None` means
+/// the upload has not arrived yet, or a transient GET failure. Auth errors,
+/// invalid replies and changed computers must not turn into a minute of polls.
+pub fn probe_computer_open(
+    account: &Account,
+    id: &str,
+    foreground: bool,
+) -> Result<Option<ComputerOpen>, String> {
+    let path = transcript_path(id)?;
+    let opt_in = if foreground { "&live_tail=1&prompt_hint=1" } else { "" };
+    let mut timing = RequestTiming {
+        operation: if foreground { "live_tail" } else { "lookup" },
+        started: Instant::now(),
+        outcome: "transport_error",
+    };
+    let result = request_timed(
+        account,
+        &format!("{path}?metadata=1&limit=1&after_seq=-1{opt_in}"),
+        None,
+        &mut timing,
+    );
+    let transient = matches!(
+        timing.outcome,
+        "session_missing" | "transport_error" | "server_error" | "rate_limited"
+    );
+    drop(timing);
+    let value = match result {
+        Err(_) if transient => return Ok(None),
+        other => other?,
+    };
+    if foreground && value.get("revision").is_some() {
+        window::parse_window(value, id, None, None).map(|window| Some(ComputerOpen::Window(window)))
+    } else {
+        parse_metadata(value, id).map(|session| Some(ComputerOpen::Metadata(session)))
+    }
 }
 
 /// Fetch every page using only this account's bearer credentials. This never
@@ -1141,6 +1194,50 @@ mod tests {
         assert!(lookup(&account, "local").is_err());
         server.join().unwrap();
         assert!(lookup(&account, "../unsafe").is_err());
+    }
+
+    #[test]
+    fn computer_open_probes_are_bounded_and_legacy_metadata_never_becomes_history() {
+        use serde_json::json;
+        let session = json!({"session_id":"new:1","source":"local","host":"laptop","live":true});
+        let window = json!({"session":session, "messages":[{"seq":26,"role":"user","text":"last"}],
+            "older":true, "more":false, "unchanged":false, "revision":"a".repeat(64)});
+        let (account, server) = mock_response(200, window.clone());
+        let Some(ComputerOpen::Window(result)) = probe_computer_open(&account, "new:1", true).unwrap()
+        else { panic!("missing verified newest window") };
+        assert_eq!(result.messages.unwrap()[0].seq, 26);
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /v1/mobile/sessions/new%3A1?metadata=1&limit=1&after_seq=-1&live_tail=1&prompt_hint=1 HTTP/"));
+        assert!(request.to_lowercase().contains("authorization: bearer test-account-key\r\n"));
+        assert!(probe_computer_open(&account, "../other", true).is_err());
+
+        for foreground in [true, false] {
+            let (account, server) = mock_response(200, json!({"session":session,"messages":[],"more":true}));
+            assert!(matches!(probe_computer_open(&account, "new:1", foreground), Ok(Some(ComputerOpen::Metadata(_)))));
+            assert_eq!(server.join().unwrap().contains("live_tail=1"), foreground);
+        }
+        for (field, invalid) in [
+            ("session", json!({"session_id":"other","source":"local"})),
+            ("session", json!({"session_id":"new:1","source":"cloud"})),
+            ("revision", json!("bad")), ("unchanged", json!(true)), ("more", json!(true)),
+            ("messages", json!(vec![window["messages"][0].clone(); 65])),
+        ] {
+            let mut bad = window.clone();
+            bad[field] = invalid;
+            let (account, server) = mock_response(200, bad);
+            assert!(probe_computer_open(&account, "new:1", true).is_err(), "{field}");
+            server.join().unwrap();
+        }
+        for status in [401, 403, 404, 409, 429, 502] {
+            let (account, server) = mock_response(status, json!({"error":{"code":"not_found"}}));
+            let result = probe_computer_open(&account, "new:1", true);
+            if matches!(status, 404 | 429 | 502) {
+                assert!(matches!(result, Ok(None)));
+            } else {
+                assert!(result.is_err());
+            }
+            server.join().unwrap();
+        }
     }
 
     #[test]

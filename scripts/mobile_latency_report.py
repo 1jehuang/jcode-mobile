@@ -21,6 +21,10 @@ LABELS = set("""app_launched app_fonts_loaded app_first_render app_prewarm
  session_connect_error session_history wake_probe_failed wake_probe_timed_out
  ui_history_apply ui_open_to_history ui_slow_frame_build ui_open_to_transcript_render
  ui_local_open_to_history ui_local_open_to_transcript_render
+ ui_computer_start_to_tab ui_computer_start_to_submit ui_computer_start_to_ack
+ ui_computer_start_to_ready ui_computer_repo_to_history ui_computer_home_to_history
+ ui_computer_fork_to_history mobile_sync_session_action_success mobile_sync_live_tail_success
+ mobile_sync_command_success mobile_sync_lookup_success mobile_sync_transcript_success
  ui_transcript_render wake_probe_succeeded initial_history initial_models
  initial_sessions initial_other""".split())
 LABELS.update('request_' + name for name in "message cancel soft_interrupt cancel_soft_interrupts ping history set_model set_reasoning_effort compact rename clear list_sessions".split())

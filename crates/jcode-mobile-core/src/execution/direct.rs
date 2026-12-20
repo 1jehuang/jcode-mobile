@@ -33,6 +33,8 @@ struct State {
     provider: Provider,
     inline_html: bool,
     attached: Option<String>,
+    // Present only while opening a new fork, never on a child's reconnect.
+    fork_source: Option<String>,
     active: Option<Arc<Turn>>,
     // Fence slow History replies against intervening local turns and reattachments.
     generation: u64,
@@ -66,10 +68,12 @@ impl Turn {
 }
 
 impl Direct {
-    pub(super) fn new(gateway: Gateway, token: String, grant: Grant) -> Self {
+    pub(super) fn new(mut gateway: Gateway, token: String, grant: Grant) -> Self {
         let (tx, frames) = mpsc::channel();
-        let state =
-            State { frames: tx, token, provider: grant.provider, grant, inline_html: false, attached: None, active: None, generation: 0 };
+        let state = State {
+            frames: tx, token, provider: grant.provider, grant, inline_html: false, attached: None,
+            fork_source: gateway.fork_source.take(), active: None, generation: 0,
+        };
         Self { link: Arc::new(Link { gateway, state: Mutex::new(Some(state)) }), frames }
     }
 }
@@ -229,19 +233,19 @@ impl Link {
                 });
                 return Ok(());
             }
+            // Only the initial runtime check for the attached fork can share
+            // the wire with history. Connection holds every command until it
+            // validates the reply. Later route changes stay serialized below.
+            A::GetRuntimeInfo { ref session_id } if self.state(|s| {
+                Ok(s.attached.as_ref() == Some(session_id)
+                    && s.fork_source.take().is_some_and(|source| &source != session_id))
+            })? => return self.snapshot(frame),
             // Snapshots must not hold the SDK writer while a Stop is queued.
             A::ListSessions { .. }
             | A::PeekSession { .. }
             | A::GetHistory { .. }
             | A::ListModels { .. }
-            | A::RuntimeCommand { command: RuntimeCommand::Usage, .. } => {
-                let link = self.clone();
-                std::thread::spawn(move || {
-                    let event = link.metadata(&frame.request).unwrap_or_else(error_event);
-                    let _ = link.send(ServerFrame::reply(id, event));
-                });
-                return Ok(());
-            }
+            | A::RuntimeCommand { command: RuntimeCommand::Usage, .. } => return self.snapshot(frame),
             // Serialize attachment and route changes with the next turn.
             A::AttachSession { .. }
             | A::CreateSession { .. }
@@ -257,6 +261,15 @@ impl Link {
             _ => ApiEvent::Error { code: ErrorCode::UnknownRequest, message: UNSUPPORTED.into() },
         };
         self.send(ServerFrame::reply(id, event))
+    }
+
+    fn snapshot(self: &Arc<Self>, frame: ClientFrame) -> Result<()> {
+        let link = self.clone();
+        std::thread::spawn(move || {
+            let event = link.metadata(&frame.request).unwrap_or_else(error_event);
+            let _ = link.send(ServerFrame::reply(frame.id, event));
+        });
+        Ok(())
     }
 
     fn control(&self, turn: &Turn, request: ApiRequest) -> Result<ApiEvent> {
@@ -365,18 +378,21 @@ impl Link {
                 if active.is_some() {
                     session.status = "running".into();
                 }
-                self.state(|s| {
+                let transient = self.state(|s| {
                     s.generation += 1;
                     s.attached = Some(session.session_id.clone());
                     s.provider = reply.provider.unwrap_or(s.grant.provider);
                     s.active = active.clone();
-                    Ok(())
+                    Ok(s.fork_source.as_ref() == Some(&session.session_id))
                 })?;
-                if let Some(turn) = active {
+                // A source must be attached to fork it, but the phone will
+                // never display its turn on this link. Only join the child.
+                if !transient && let Some(turn) = active {
                     self.run_turn(turn, None);
                 }
             }
-            (A::ForkSession { .. }, E::SessionForked { session }) if valid_session(&session.session_id) => {}
+            (A::ForkSession { session_id }, E::SessionForked { session })
+                if valid_session(&session.session_id) && &session.session_id != session_id => {}
             (A::GetHistory { .. }, E::History { session_id, .. }) if requested == Some(session_id) => {
                 // Another phone may have started a turn since attachment.
                 // Peeking at an unrelated session must never change our target.

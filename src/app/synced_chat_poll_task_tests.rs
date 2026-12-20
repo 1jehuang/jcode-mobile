@@ -140,7 +140,7 @@ fn production_poll_tasks_acknowledge_before_gated_history(cx: &mut gpui::TestApp
         app.offline = false;
         // This is the exact task factory used by poll_local_chat. Retain the
         // handles rather than detaching them so termination is also verified.
-        (tab, app.local_chat_poll_tasks(tab, cx))
+        (tab, app.local_chat_poll_tasks(tab, None, cx))
     });
     pump_until(cx, |_| fixture.started.load(Ordering::SeqCst) == 3);
     fixture.status.send(()).unwrap();
@@ -239,7 +239,7 @@ fn production_poll_tasks_fence_late_auth_account_tab_and_poll_completions(
             chat.pending = Some(command("queued").command_id);
             chat.submitted_images = vec![sent];
             app.offline = false;
-            (tab, app.local_chat_poll_tasks(tab, cx))
+            (tab, app.local_chat_poll_tasks(tab, None, cx))
         });
         pump_until(cx, |_| fixture.started.load(Ordering::SeqCst) == 3);
         view.update(cx, |app, _| {

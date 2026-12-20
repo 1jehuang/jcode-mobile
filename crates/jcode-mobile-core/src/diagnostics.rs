@@ -136,6 +136,13 @@ fn safe_name(name: &str) -> Option<String> {
         "ui_open_to_history",
         "ui_local_open_to_history",
         "ui_local_open_to_transcript_render",
+        "ui_computer_start_to_tab",
+        "ui_computer_start_to_submit",
+        "ui_computer_start_to_ack",
+        "ui_computer_start_to_ready",
+        "ui_computer_repo_to_history",
+        "ui_computer_home_to_history",
+        "ui_computer_fork_to_history",
         "ui slow frame build",
         "ui slow transcript layout",
         "ui open to transcript render",
@@ -188,7 +195,7 @@ fn safe_name(name: &str) -> Option<String> {
     let allowed = NAMES.contains(&name)
         || name.strip_prefix("mobile sync ").is_some_and(|label| {
             label.split_once(' ').is_some_and(|(operation, outcome)| {
-                ["lookup", "transcript", "list", "transfer", "message", "command", "commands"]
+                ["lookup", "transcript", "list", "transfer", "message", "command", "commands", "session_action", "live_tail"]
                     .contains(&operation)
                     && ["transport_error", "invalid_json", "http_error", "unauthorized", "forbidden",
                         "session_missing", "payload_too_large", "rate_limited", "server_error", "unavailable", "success",
@@ -516,7 +523,7 @@ mod tests {
 
     #[test]
     fn mobile_sync_labels_are_fixed_and_survive_durable_serialization() {
-        for operation in ["lookup", "transcript", "list", "transfer", "message", "command", "commands"] {
+        for operation in ["lookup", "transcript", "list", "transfer", "message", "command", "commands", "session_action", "live_tail"] {
             for outcome in ["transport_error", "invalid_json", "http_error", "unauthorized", "forbidden",
                         "session_missing", "payload_too_large", "rate_limited", "server_error", "unavailable", "success", "success_empty", "success_nonempty", "invalid_response"] {
                 let label = format!("mobile sync {operation} {outcome}");
@@ -574,6 +581,13 @@ mod tests {
             ("session runtime validation", "session_runtime_validation"),
             ("ui_local_open_to_history", "ui_local_open_to_history"),
             ("ui_local_open_to_transcript_render", "ui_local_open_to_transcript_render"),
+            ("ui_computer_start_to_tab", "ui_computer_start_to_tab"),
+            ("ui_computer_start_to_submit", "ui_computer_start_to_submit"),
+            ("ui_computer_start_to_ack", "ui_computer_start_to_ack"),
+            ("ui_computer_start_to_ready", "ui_computer_start_to_ready"),
+            ("ui_computer_repo_to_history", "ui_computer_repo_to_history"),
+            ("ui_computer_home_to_history", "ui_computer_home_to_history"),
+            ("ui_computer_fork_to_history", "ui_computer_fork_to_history"),
         ] {
             assert_eq!(safe_name(label).as_deref(), Some(normalized));
             assert!(safe_name(&format!("{label} secret-host-or-error")).is_none());

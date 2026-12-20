@@ -8,9 +8,13 @@ use std::time::Instant;
 
 const RECEIPT: &str = "12345678-1234-1234-1234-123456789abc";
 
+#[path = "session_shortcut_benchmark.rs"]
+mod benchmark;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) enum Reply {
     Submit, LostSubmit, Queued, Running, Done, Failed, Missing, NotLive, OtherHost, Live, History,
+    LiveWindow, RefreshWindow,
 }
 use Reply::*;
 
@@ -82,12 +86,28 @@ pub(in crate::app) fn api(
                         json!({"session":{"session_id":child,"source":"local","host":host,"live":step != NotLive,"cwd":"/on/computer"}})
                     }
                 }
-                History => {
-                    assert!(headers.starts_with(&format!("GET /v1/mobile/sessions/{child}?after_seq=-1")));
+                History | LiveWindow | RefreshWindow => {
+                    let revision = "a".repeat(64);
+                    let prefix = format!("GET /v1/mobile/sessions/{child}?");
+                    match step {
+                        LiveWindow => assert!(headers.starts_with(&format!("{prefix}metadata=1&limit=1&after_seq=-1&live_tail=1&prompt_hint=1 "))),
+                        RefreshWindow => assert!(headers.starts_with(&format!("{prefix}after_seq=-1&tail=1&prompt_hint=1&if_window={revision} "))),
+                        _ => assert!(headers.starts_with(&format!("{prefix}after_seq=-1"))),
+                    }
                     let messages = if kind == "local_fork" {
                         json!([{"seq":0,"role":"assistant","text":ANSWER}])
                     } else { json!([]) };
-                    json!({"session":{"session_id":child,"source":"local","host":"laptop","live":true,"cwd":"/on/computer"},"messages":messages,"more":false})
+                    let mut response = json!({"session":{"session_id":child,"source":"local","host":"laptop","live":true,"cwd":"/on/computer"},"messages":messages,"more":false});
+                    if step != History {
+                        response["revision"] = json!(revision);
+                        response["older"] = json!(false);
+                        response["unchanged"] = json!(step == RefreshWindow);
+                        if step == RefreshWindow {
+                            response["messages"] = json!([]);
+                            response["session"]["busy"] = json!(true);
+                        }
+                    }
+                    response
                 }
             }.to_string();
             let status = if step == Missing { "404 Not Found" } else { "200 OK" };
@@ -137,7 +157,7 @@ fn repo_editor(app: &mut MobileApp, base: String) -> SyncedSession {
 fn inventory_repo_reuses_editor_and_retires_cloud_sends(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (view, cx) = setup(cx);
-    let (base, server) = api("local_repo", "fresh", &[Running, Done, Live, History]);
+    let (base, server) = api("local_repo", "fresh", &[Running, Done, LiveWindow]);
     let (cloud, rx) = unbounded();
     let (tab, image) = view.update(cx, |app, cx| {
         let source = repo_editor(app, base);
@@ -275,7 +295,7 @@ fn stale_repo_start_cannot_bind_or_resend_a_draft(cx: &mut TestAppContext) {
         let reads: &[Reply] = match case {
             "wrong host" => &[Running, Done, OtherHost],
             "not new" => &[Running, Done],
-            "known" => &[Running, Done, Live],
+            "known" => &[Running, Done, LiveWindow],
             "failed" => &[Running, Failed],
             "lost response" => &[LostSubmit],
             _ => &[Running],
@@ -339,6 +359,56 @@ fn stale_repo_start_cannot_bind_or_resend_a_draft(cx: &mut TestAppContext) {
             app.offline = true;
         });
     }
+}
+
+#[gpui::test]
+fn fork_receives_history_on_first_live_probe_then_polls_conditionally(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (view, cx) = setup(cx);
+    let (base, server) = api("local_fork", "forked", &[Done, Missing, NotLive, LiveWindow, RefreshWindow]);
+    let parent = computer(&view, cx, base, true);
+    open_menu(&view, cx, 3);
+    view.update(cx, |app, _| app.offline = false);
+    tap(cx, "msg-fork");
+    cx.dispatcher.run_until_parked();
+    let tab = view.update(cx, |app, cx| {
+        assert_ne!(app.active_tab, parent);
+        assert!(!app.local_chat_ready(&app.session));
+        app.composer.update(cx, |i, cx| i.set_text("child draft", cx));
+        app.active_tab
+    });
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.dispatcher.run_until_parked();
+    }
+    view.read_with(cx, |app, cx| {
+        assert!(app.has_local_history(tab) && app.local_chat_ready(&app.session));
+        assert!(!app.session.is_processing);
+        assert_eq!(app.session.session_id.as_deref(), Some("forked"));
+        assert_eq!(app.session.transcript[0].text, ANSWER);
+        assert_eq!(app.composer.read(cx).text(), "child draft");
+    });
+    // No second history GET in the same tick. On the next tick a conditional
+    // hit can still update the child's live state without replacing its rows.
+    cx.executor().advance_clock(Duration::from_millis(1999));
+    cx.dispatcher.run_until_parked();
+    assert!(!server.is_finished());
+    cx.executor().advance_clock(Duration::from_millis(1));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !view.read_with(cx, |app, _| app.session.is_processing) {
+        assert!(Instant::now() < deadline, "no conditional poll");
+        cx.dispatcher.run_until_parked();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        assert_eq!(app.session.transcript[0].text, ANSWER);
+        assert_eq!(app.composer.read(cx).text(), "child draft");
+        app.focus_tab(parent, cx);
+        assert_eq!(app.composer.read(cx).text(), "Source draft");
+    });
+    cx.executor().forbid_parking();
 }
 
 #[gpui::test]

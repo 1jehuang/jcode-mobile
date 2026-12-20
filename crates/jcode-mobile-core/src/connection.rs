@@ -608,8 +608,8 @@ fn run(
         showed_cached = true;
     }
     let phase = |p| emit(ConnectionOutput::Phase(p));
-    let mut fork_from = config.fork_from.clone();
-    let mut workspace = fork_from.as_deref().or(target_session.as_deref())
+    let is_fork = config.fork_from.is_some();
+    let mut workspace = config.fork_from.as_deref().or(target_session.as_deref())
         .map(Workspace::for_session).unwrap_or(config.workspace);
     let inbox = Mutex::new(Inbox { rx: commands, queued: vec![], stopped: false, woken: false });
     let mut attempt: u32 = 0;
@@ -617,6 +617,8 @@ fn run(
     loop {
         let started = std::time::Instant::now();
         let mut listed_this_link = false;
+        let opening_fork = config.fork_from.is_some();
+        let mut history = None;
         phase(if attempt == 0 { ConnectionPhase::Connecting } else { ConnectionPhase::Reconnecting { attempt } });
         let mut renewal = None;
         let opened = open(&config, &mut workspace, &inbox, &emit);
@@ -635,7 +637,7 @@ fn run(
                     classify(e)
                 }
             };
-            if let Some(source) = fork_from.as_deref() {
+            if let Some(source) = config.fork_from.as_deref() {
                 // Attach exactly the requested source. Never fall back to a new
                 // empty session when the source no longer exists.
                 startup_progress(cloud, StartupStage::Attach, &emit);
@@ -648,7 +650,9 @@ fn run(
                     Failure::Fatal(format!("Could not fork session: {}", e.message))
                 })?;
                 target_session = Some(fork.session_id);
-                fork_from = None;
+                // Retries must open an ordinary link to the child, even if
+                // this first attach or the subsequent runtime check fails.
+                config.fork_from = None;
                 let stream = client.events(target_session.as_deref());
                 startup_progress(cloud, StartupStage::Attach, &emit);
                 let session = client.attach_session(target_session.as_deref().unwrap()).map_err(classify_attach)?;
@@ -680,7 +684,7 @@ fn run(
             }
             let stream = client.events(target_session.as_deref());
             startup_progress(cloud, if target_session.is_some() { StartupStage::Attach } else { StartupStage::Create }, &emit);
-            let session = if config.fork_from.is_some() {
+            let session = if is_fork {
                 // A fork must never silently become a blank conversation.
                 client.attach_session(target_session.as_deref().unwrap()).map_err(classify_attach)?
             } else {
@@ -709,6 +713,12 @@ fn run(
                     return Err(Failure::Fatal("The workspace attached a different session.".into()));
                 }
                 target_session = Some(session.session_id.clone());
+                if opening_fork && renewal.is_some() {
+                    // Direct Cloud has independent HTTP reads. Start the one
+                    // child snapshot now, but never publish or cache it unless
+                    // this exact attachment passes runtime validation below.
+                    history = Some(initial_history(&client, &session.session_id));
+                }
                 // Do not trust a launch flag alone. Old companion binaries or a
                 // restored local route must not run a queued prompt on the VM.
                 startup_progress(cloud, StartupStage::ValidateRuntime, &emit);
@@ -751,8 +761,18 @@ fn run(
                 if let Some(sessions) = startup_catalog.take() {
                     emit_live(ConnectionOutput::StartupSessions(sessions));
                 }
+                let (snapshots, initial) = history.unwrap_or_else(|| initial_history(&client, &sid));
+                if !listed_this_link {
+                    fetch_snapshot(&client, jcode_sdk::ApiRequest::ListSessions {
+                        include_archived: false, limit: Some(SESSION_LIST_LIMIT),
+                    }, &snapshots);
+                }
+                fetch_snapshot(&client, jcode_sdk::ApiRequest::ListModels { session_id: sid.clone() }, &snapshots);
+                // Direct Cloud delivers the complete pinned card through SSE only.
+                if renewal.is_none() { fetch_todo_state(&client, &sid, &snapshots); }
+                drop(snapshots);
                 let end = session_loop(&client, &sid, busy, &stream, &inbox, &emit_live, started,
-                    std::mem::take(&mut showed_cached), listed_this_link, renewal, &recall);
+                    std::mem::take(&mut showed_cached), initial, renewal, &recall);
                 *windows.lock().unwrap() = None;
                 match end {
                     LinkEnd::Stopped => break,
@@ -819,6 +839,27 @@ fn execution_boundary(renew: Option<Instant>, busy: bool, idle: Duration) -> Opt
     (Instant::now() >= deadline).then_some(LinkEnd::Renew)
 }
 
+/// Fire history before the other snapshots on the single SSH channel. All
+/// requests remain independent so a withheld reply never blocks commands.
+fn initial_history(client: &JcodeClient, sid: &str) -> (Sender<ApiEvent>, Receiver<ApiEvent>) {
+    let (tx, rx) = mpsc::channel();
+    fetch_snapshot(client, jcode_sdk::ApiRequest::GetHistory { session_id: sid.into() }, &tx);
+    (tx, rx)
+}
+
+fn fetch_snapshot(client: &JcodeClient, req: jcode_sdk::ApiRequest, out: &Sender<ApiEvent>) {
+    let (client, out) = (client.clone(), out.clone());
+    let label = format!("initial {}", snapshot_name(&req));
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let reply = client.request(req);
+        crate::timing::stage(&label, start.elapsed());
+        if let Ok(frame) = reply {
+            let _ = out.send(frame.event);
+        }
+    });
+}
+
 /// Pump events and requests until stop, a link drop or a lease boundary.
 /// Requests run on short-lived threads so a slow reply never stalls the
 /// stream; their outcomes come back over `results`.
@@ -831,7 +872,7 @@ fn session_loop(
     emit: &dyn Fn(ConnectionOutput),
     started: std::time::Instant,
     showed_cached: bool,
-    catalog_loaded: bool,
+    initial: Receiver<ApiEvent>,
     renewal: Option<Instant>,
     recall: &RecallLink,
 ) -> LinkEnd {
@@ -847,41 +888,12 @@ fn session_loop(
         });
     }
     let (results, outcomes) = mpsc::channel::<ApiEvent>();
-    let (snapshots, initial) = mpsc::channel();
     // Attach already pushes RuntimeInfo (routes are ~700 KB). Requesting it
     // too puts a third copy ahead of history on the one channel. Only ask
     // if an older server has not pushed it shortly after attach.
     // Direct Cloud has already returned RuntimeInfo during validation, and
     // does not push a second copy after attachment.
     let mut runtime_info_due = renewal.is_none().then(|| std::time::Instant::now() + RUNTIME_INFO_FALLBACK);
-    // Fire GetHistory first so it enters the single SSH channel ahead of
-    // ListSessions/ListModels, while keeping all three independent so a slow
-    // or withheld history never blocks the other snapshots.
-    for req in [
-        jcode_sdk::ApiRequest::GetHistory { session_id: sid.into() },
-        jcode_sdk::ApiRequest::ListSessions {
-            include_archived: false,
-            limit: Some(SESSION_LIST_LIMIT),
-        },
-        jcode_sdk::ApiRequest::ListModels { session_id: sid.into() },
-    ] {
-        if catalog_loaded && matches!(req, jcode_sdk::ApiRequest::ListSessions { .. }) {
-            continue;
-        }
-        let (client, snapshots) = (client.clone(), snapshots.clone());
-        let label = format!("initial {}", snapshot_name(&req));
-        std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            let reply = client.request(req);
-            crate::timing::stage(&label, start.elapsed());
-            if let Ok(frame) = reply {
-                let _ = snapshots.send(frame.event);
-            }
-        });
-    }
-    // Direct Cloud delivers the complete pinned card through SSE only.
-    if renewal.is_none() { fetch_todo_state(client, sid, &snapshots); }
-    drop(snapshots);
     // History replaces the reducer's transcript. Once local commands have
     // advanced it, an initial snapshot may be stale and must not rewind that
     // state. Explicit GetHistory replies still use the normal results path.
