@@ -64,6 +64,7 @@ struct MsgMenu {
 pub(super) struct Feel {
     pub g: Gestures,
     pub voice_gesture: crate::voice_gesture::VoiceGesture,
+    pub(super) recalled_at: Option<Instant>,
     pub voice_wheel_at: Option<Instant>,
     voice_phased: bool,
     pub(super) voice_pan_ended: bool,
@@ -985,7 +986,7 @@ impl MobileApp {
                     let consumed = h
                         .update(cx, |this, cx| {
                             // The feed can reorder between the initial hit and lift.
-                            if this.continue_drawer_tab_swipe(e, cx) {
+                            if this.continue_queue_swipe(e, cx) || this.continue_drawer_tab_swipe(e, cx) {
                                 return true;
                             }
                             // The lift can land outside the chat panel (header,

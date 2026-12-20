@@ -476,12 +476,15 @@ impl MobileApp {
             self.debug_share_probe.submitted_count += 1;
         }
         let queued = self.session.is_processing;
+        let attachment_only = text.is_empty() && !images.is_empty();
+        let text = if attachment_only { caption(&images) } else { text };
         self.session.apply_intent(if queued {
             LocalIntent::UserQueuedInterrupt(text.clone())
         } else {
             LocalIntent::UserSentMessage(text.clone())
         });
         self.session.attach_images_to_last_prompt(images.clone());
+        if queued && attachment_only { self.session.queued_without_caption(); }
         self.sync_turn_keepalive();
         if self.offline { return; }
         let Some(conn) = &self.connection else { return };

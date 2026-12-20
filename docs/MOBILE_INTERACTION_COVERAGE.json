@@ -1,6 +1,71 @@
 {
   "entries": [
     {
+      "owner": "src/app/queue_swipe.rs::impl:MobileApp::swipe_to_recall",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_scroll_wheel": 1
+      },
+      "controls": {
+        "debug_selector:literal:queue-take-back": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/queue_swipe_tests.rs::swipe_queued_prompt_restores_just_the_selected_text_files_and_media",
+            "src/app/queue_swipe_tests.rs::recall_only_removes_generated_captions_not_identical_typed_text",
+            "src/app/queue_swipe_tests.rs::swipe_queued_prompt_uses_final_finger_position_and_protects_new_drafts",
+            "src/app/queue_swipe_tests.rs::swipe_queued_prompt_cannot_jump_sessions_or_recall_an_injected_message",
+            "src/app/queue_swipe_tests.rs::swipe_queued_prompt_never_claims_vertical_or_rightward_motion"
+          ],
+          "note": "Raw GPUI touch on a middle row reveals Take back. Check mixed media, duplicate text, generated versus typed captions, cancellation, lift position, direction, new drafts, navigation and mid-drag injection."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/queue_sdk_tests.rs::sdk_swipe_waits_for_ack_and_restores_once_after_park",
+            "src/app/voice.rs::tests::swipe_queued_voice_preserves_each_photo_through_success_failure_or_cancel"
+          ],
+          "note": "Target a single client ID on the real SDK with a loopback peer. Mocked voice completions check successful delivery, failure and cancellation of a different segment."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Check live service timing, haptic feedback, native pointer cancellations and interaction with the keyboard on a phone. The ordered Direct worker has separate loopback HTTP coverage."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/queue_swipe.rs::impl:MobileApp::recalled_control",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "outline_button:literal:restore-queued-message": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/queue_sdk_tests.rs::sdk_swipe_waits_for_ack_and_restores_once_after_park",
+            "src/app/voice.rs::tests::swipe_queued_voice_preserves_each_photo_through_success_failure_or_cancel"
+          ],
+          "note": "An exact loopback SDK receipt arrives while parked. A newer caption or photo blocks Restore, then one tap returns the original file and text. A failed or cancelled earlier dictation retains its own photos."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Physical keyboard, picker callbacks and VoiceOver focus during recovery require device testing."
+        }
+      ]
+    },
+    {
       "renderer": true,
       "handler": false,
       "events": {
@@ -49,7 +114,8 @@
             "src/app/pinned_prompt_tests.rs::pinned_prompt_fits_narrow_phone_with_todos",
             "src/app/pinned_prompt_tests.rs::cloud_history_offset_numbers_active_and_parked_pins",
             "src/app/composer_coverage.rs::queued_text_uses_the_delivered_bubble_without_a_status_row",
-            "src/app/pinned_prompt.rs::queued_prompt_ink_is_distinct_until_delivery_in_every_appearance"
+            "src/app/pinned_prompt.rs::queued_prompt_ink_is_distinct_until_delivery_in_every_appearance",
+            "src/app/pinned_prompt.rs::only_waiting_prompts_show_the_queue_marker"
           ],
           "note": "Separate rounded badges, a six-point gap and matching body origins while docking in either direction. Verifies compact queued and delivered text geometry at standard and large type. No device VoiceOver."
         }
@@ -408,7 +474,7 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:dynamic:block": 1
+        "debug_selector:macro:format:literal:cloud-queued-{id}": 1
       },
       "coverage_scope": "partial",
       "coverage": [
@@ -1299,6 +1365,7 @@
             "src/app/composer_coverage.rs::composer_send_disabled_for_disconnected_missing_session_and_blank_input",
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup",
             "src/app/composer_coverage.rs::composer_stop_requires_ready_session_and_does_not_fake_cancel_ack",
+            "src/app/queue_swipe_tests.rs::held_stop_cannot_send_a_prompt_restored_before_lift",
             "src/app/composer_coverage.rs::metadata_picker_actions_preserve_each_tabs_unsent_draft"
           ]
         },

@@ -41,10 +41,23 @@ fn gutter(n: usize, queued: bool) -> f32 {
     badge_width(n, queued) + BADGE_GAP
 }
 
+// Q is an invitation to swipe. Keep the same gutter for work that has
+// left the device, active transcription, and an unconfirmed delivery.
+fn badge_text(number: usize, status: Option<&str>) -> String {
+    let prefix = match status {
+        None => "",
+        Some("Queued" | "Taking back…") => "Q",
+        Some("Transcribing…") => "…",
+        Some("Needs review" | "Delivery unconfirmed") => "!",
+        Some(_) => "↑",
+    };
+    format!("{prefix}{number}")
+}
+
 fn prompt_ink(status: Option<&str>, t: &Theme) -> Hsla {
     match status {
         None | Some("Sent") => t.text_strong,
-        Some("Needs review") => t.warning,
+        Some("Needs review" | "Delivery unconfirmed") => t.warning,
         Some(_) => gpui::rgb(if t.background.l < 0.5 { 0x91cfff } else { 0x125b84 }).into(),
     }
 }
@@ -123,11 +136,12 @@ fn bubble(
 ) -> Div {
     let queued = status.is_some();
     let wide = !queued && truncation(&text).is_some();
-    // The Q marker already says queued. Only exceptional states and an
+    // The gutter already shows the stage. Only exceptional states and an
     // empty dictation need a visible label. Never reserve a separate line.
     let text = match status {
         Some(stage) if text.is_empty() => stage.to_owned(),
-        Some("Needs review") => format!("Needs review: {text}"),
+        Some(stage @ ("Needs review" | "Delivery unconfirmed")) => format!("{stage}: {text}"),
+        Some("Taking back…") => format!("Taking back… {text}"),
         _ => text,
     };
     // The pin has no photo controls, but its gallery still identifies a
@@ -173,7 +187,7 @@ fn bubble(
         .items_start()
         .min_w_0()
         .when_some(number, |d, n| {
-            let value = if queued { format!("Q{n}") } else { n.to_string() };
+            let value = badge_text(n, status);
             let color = with_alpha(Theme::prompt_background(0), pin.map_or(1., |p| p.opacity));
             let badge = div()
                 .debug_selector(move || {
@@ -452,6 +466,17 @@ pub(super) fn transcript(
     .absolute()
     .inset_0();
     (column, Some(overlay.into_any_element()))
+}
+
+#[test]
+fn only_waiting_prompts_show_the_queue_marker() {
+    assert_eq!(badge_text(8, None), "8");
+    assert_eq!(badge_text(8, Some("Queued")), "Q8");
+    for stage in ["Sending", "Submitted", "Sent"] {
+        assert_eq!(badge_text(8, Some(stage)), "↑8");
+    }
+    assert_eq!(badge_text(8, Some("Transcribing…")), "…8");
+    assert_eq!(badge_text(8, Some("Delivery unconfirmed")), "!8");
 }
 
 #[test]

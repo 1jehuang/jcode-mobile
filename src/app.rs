@@ -82,6 +82,7 @@ mod performance_tests;
 #[cfg(test)]
 mod preview_geometry_coverage;
 mod provider_accounts;
+mod queue_swipe;
 mod recent_dirs;
 #[cfg(test)]
 mod scroll_tests;
@@ -277,6 +278,7 @@ pub struct MobileApp {
     drawer_phased: bool,
     drawer_finger: bool,
     drawer_tab_swipe: Option<sidebar::TabSwipe>,
+    queue_swipe: Option<queue_swipe::Drag>,
     /// Pull-to-open from the left zone of the chat: rightward travel (px)
     /// and its last event. See `sidebar.rs`.
     drawer_pull: Option<f32>,
@@ -535,6 +537,7 @@ impl MobileApp {
             drawer_phased: false,
             drawer_finger: false,
             drawer_tab_swipe: None,
+            queue_swipe: None,
             drawer_pull: None,
             drawer_pull_last: None,
             pan_origin: None,
@@ -1126,6 +1129,12 @@ impl MobileApp {
     }
 
     fn reconnect(&mut self, cx: &mut Context<Self>) {
+        // A manual refresh must not replace the pump that owns the receipt.
+        if self.session.recall_in_flight() {
+            self.toast("Taking a message back. Refresh in a moment.");
+            cx.notify();
+            return;
+        }
         if self.is_local_chat() {
             self.reconnect_local_chat(cx);
             return;
@@ -1182,6 +1191,7 @@ impl MobileApp {
     }
 
     fn park_active(&mut self, cx: &mut Context<Self>) {
+        self.queue_swipe = None;
         self.suggestions_scroll = ScrollHandle::new();
         self.synced.folder_pages = 0;
         self.waking_draft = None;
@@ -1241,6 +1251,7 @@ impl MobileApp {
     }
 
     fn activate_parked(&mut self, p: ParkedTab, cx: &mut Context<Self>) {
+        self.queue_swipe = None;
         self.waking_draft = None;
         let lazy = p.lazy_startup;
         self.active_tab = p.id;
@@ -1274,6 +1285,7 @@ impl MobileApp {
             // be no further event to flush the prompt after focus returns.
             self.flush_pending_send(cx);
         }
+        self.restore_recalled_prompt(cx);
     }
 
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1570,6 +1582,7 @@ impl MobileApp {
                         }
                         this.sync_live_activity();
                         this.flush_pending_send(cx);
+                        this.restore_recalled_prompt(cx);
                         // Presentation releases visible blocks in render_chat; raw data is already current.
                         cx.notify();
                         true
@@ -1653,7 +1666,7 @@ impl MobileApp {
             self.send_local_draft(cx);
             return;
         }
-        let mut text = self.composer.read(cx).text().trim().to_string();
+        let text = self.composer.read(cx).text().trim().to_string();
         if self.session.phase == ConnectionPhase::Sleeping
             && let Some(sid) = self.session.session_id.clone()
             && let Some(connection) = &self.connection
@@ -1679,9 +1692,6 @@ impl MobileApp {
             ASKED.call_once(crate::notify::request_permission);
         }
         let images = std::mem::take(&mut self.attach.pending);
-        if text.is_empty() {
-            text = attachments::caption(&images);
-        }
         self.send_prompt(text, images);
         self.attach.menu = false;
         self.feel_sent();
@@ -1767,6 +1777,7 @@ impl MobileApp {
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.queue_swipe = None;
         #[cfg(target_os = "android")]
         crate::notify::keep_alive(false);
         self.invalidate_auth();
@@ -3479,18 +3490,21 @@ impl MobileApp {
     ) -> AnyElement {
         let images = session.images_for(e.id);
         match e.role {
-            Role::User if e.is_queued => Self::pending_card(
-                prompt_n.expect("queued entries have a local position"),
-                if session.interrupt_unconfirmed(e.id) { "Delivery unconfirmed" } else { "Queued" },
-                &e.text,
-                self.render_prompt_photos(images, t, cx),
-                t,
-            )
-            .debug_selector({
+            Role::User if e.is_queued => {
                 let id = e.id;
-                move || format!("cloud-queued-{id}")
-            })
-            .into_any_element(),
+                let active = std::ptr::eq(session, &self.session);
+                let ready = active && self.cloud_swipe_ready(id);
+                let stage = if session.interrupt_unconfirmed(id) { "Delivery unconfirmed" }
+                    else if session.recalling_interrupt(id) { "Taking back…" }
+                    else if ready || !active { "Queued" } else { "Submitted" };
+                Self::pending_card(
+                    prompt_n.expect("queued entries have a local position"),
+                    stage, &e.text, self.render_prompt_photos(images, t, cx), t,
+                )
+                .debug_selector(move || format!("cloud-queued-{id}"))
+                .when(ready, |row| self.swipe_to_recall(row, queue_swipe::Source::Cloud(id), t, cx))
+                .into_any_element()
+            }
             Role::User => pinned_prompt::card(
                 prompt_n,
                 None,
@@ -3732,6 +3746,7 @@ impl MobileApp {
                     )
                 },
             )
+            .when(!preview && session.has_recalled_prompt(), |d| d.child(self.recalled_control(t, cx)))
             .when(!ready, |d| {
                 d.child(
                     label(
@@ -3873,7 +3888,13 @@ impl MobileApp {
                                 "Send message"
                             })
                             .when(ready && (has_text || sleeping), |d| {
-                                d.on_click(cx.listener(|this, _, _, cx| this.send_draft(cx)))
+                                d.on_click(cx.listener(|this, _, _, cx| {
+                                    let pressed = cx.try_global::<crate::platform::PanInput>()
+                                        .and_then(crate::platform::PanInput::tap_started);
+                                    if pressed.zip(this.feel.recalled_at).is_none_or(|(down, restored)| down >= restored) {
+                                        this.send_draft(cx);
+                                    }
+                                }))
                             })
                         },
                     ),

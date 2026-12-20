@@ -54,6 +54,12 @@ Tap a mark to switch tabs, or swipe across the chat away from the left edge to m
 - **New session on the same laptop:** Long-press a tab or chat message from a supported live laptop session. Choose a new session in that repo or in the laptop's home directory, or fork the session. If the menu offers a Cloud alternative instead, it asks for confirmation before using Cloud.
 - **Settings:** Open the sessions drawer and tap the account row with the gear at the bottom.
 
+### Taking back a follow-up
+
+Swipe left on a **Q** message until **Take back** appears, then lift. Slide back before lifting to cancel. Only that message and its attachments return to the editor. Finish an existing draft first. If you started typing while waiting for confirmation, finish your draft and tap **Restore message**.
+
+**↑** means the message has been submitted, **…** means speech is still being transcribed, and **!** means to check delivery or review the message. These rows cannot be taken back. On routes without server cancellation, a message is eligible only while it is still waiting on the phone.
+
 ### Sending photos with voice
 
 Attach photos before starting a voice message. Pull to send, and the photos go with the spoken message once. Text already in the editor and photos added later stay in your draft.

@@ -35,8 +35,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **186 owners, 192 static event-call sites, and
-358 control/helper-family sites**. Of those owners, 173 have named regression
+The reviewed snapshot records **190 owners, 192 static event-call sites, and
+360 control/helper-family sites**. Of those owners, 177 have named regression
 evidence and 13 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -79,6 +79,7 @@ external entry points.
 | Interactive sign-in illustration | `raw_touch_rotates_the_rendered_donut` drives touch through the rendered illustration | Cross-platform mouse capture, multi-pointer conflicts, and animation smoothness need manual checks. |
 | Chat transcript and follow state | `live_tools_release_follow_on_small_upward_scroll`, `attached_cloud_history_and_footer_stay_inside_phone` check scroll/follow and narrow layouts | Live socket streaming and every tool/markdown branch are not implied by fixture rendering. |
 | Prompt handoff | `pinned_prompt_unfolds_to_the_inline_bubble_in_both_directions` checks each side of contact and the compact height. `pinned_prompt_hands_off_without_covering_the_incoming_turn` checks the outgoing clip. `pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line` checks a 320-point screen at 1.6× text. | Uses native layout bounds and simulated scrolling, not physical touch momentum. |
+| Swipe to take back | Raw contacts withdraw one queued row by ID, not caption. The SDK loopback waits for an exact receipt across refresh and parking. Tests cover a held Stop turning into Send, active drafts, duplicate captions, media, voice reservations and cancellation. | Only unsent Direct worker requests can be claimed locally. Verify physical gestures, haptics and live timing on device. |
 | Prompt media and queue | `pinned_prompt_docks_after_live_photo_rows` zooms the final thumbnail in place, docks the caption, then jumps back. `gutter_numbers_preserve_full_prompt_width_and_queue_positions` checks a separate rounded badge beside the shaped card. Queued prompts use colored text without an extra status line. | Fixture photos, not native capture. Queue positions do not predict eventual turn numbers. |
 | Prompt numbers and previews | `cloud_history_offset_numbers_active_and_parked_pins` and `synced_prompt_count_correction_withdrawal_and_parked_parity` check #100 on screen and during a swipe. `peek_and_photo_only_prompts_remain_tappable_without_an_ordinal` and `verified_prior_prompt_keeps_100_across_a_split_page_jump` exercise both jump paths. | Cloud events are injected. Computer counts come from fixtures, not a deployed backend. Verify VoiceOver and physical scrolling on device. |
 | Earlier messages | `earlier_history_starts_before_the_edge_and_keeps_the_visible_row` checks the scroll anchor during prefetch. `earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail` taps retry after a failed read and jumps to the latest window. `short_history_fills_automatically_without_releasing_follow` checks automatic fill. | Loopback pages and modeled offsets, not device momentum or live service latency. |

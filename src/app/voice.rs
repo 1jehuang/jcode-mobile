@@ -185,14 +185,11 @@ impl MobileApp {
             cards.push(Self::pending_card(1, "Sending", text, photos, t)
                 .debug_selector(|| "computer-voice-pending".into()));
         }
-        if !self.voice.segments.iter().any(|s| s.tab == tab && !s.prompt.images.is_empty()) {
-            return cards;
-        }
         let offset = cards.len() + self.session.pending_interrupts.len();
         cards.extend(self.voice.segments.iter().filter(|s| s.tab == tab).enumerate().map(|(i, segment)| {
             let (stage, text) = match &segment.result {
                 Some(Ok(text)) if !text.trim().is_empty() => {
-                    let review = segment.prompt.local && !segment.prompt.local_ready;
+                    let review = segment.prompt.changed || (segment.prompt.local && !segment.prompt.local_ready);
                     (if review { "Needs review" } else { "Queued" }, text)
                 }
                 Some(_) => ("Needs review", &segment.partial),
@@ -202,9 +199,32 @@ impl MobileApp {
             let photos = self.render_prompt_photos(&segment.prompt.images, t, cx)
                 .map(|grid| grid.debug_selector(move || format!("voice-photos-{id}")));
             Self::pending_card(offset + i + 1, stage, text, photos, t)
+                .when(tab == self.active_tab && stage == "Queued", |row| {
+                    self.swipe_to_recall(row, queue_swipe::Source::Voice(id), t, cx)
+                })
                 .debug_selector(move || format!("voice-queued-{id}"))
         }));
         cards
+    }
+
+    // The previous segment can still fail, leaving its own text and photos
+    // for review. Move the selected reservation into a separate recovery slot
+    // until earlier dictations settle. Never combine their attachments.
+    pub(super) fn take_queued_voice(&mut self, id: u64) -> bool {
+        let Some(index) = self.voice.segments.iter().position(|s| {
+            s.id == id && s.tab == self.active_tab && s.prompt.session_id == self.session.session_id
+                && s.prompt.local == self.is_local_chat() && !s.prompt.changed
+        }) else { return false };
+        let segment = &self.voice.segments[index];
+        let Some(Ok(text)) = &segment.result else { return false };
+        if text.trim().is_empty() || segment.prompt.images.iter().any(|image| !self.attach.pending.contains(image))
+            || !self.session.stage_recalled_prompt(text.trim().to_owned(), segment.prompt.images.clone()) {
+            return false;
+        }
+        self.attach.pending.retain(|image| !segment.prompt.contains(image.id));
+        self.voice.segments.remove(index);
+        self.feel_voice_motion_changed();
+        true
     }
 
     /// Remove only our own provisional text. User edits and IME state are never
@@ -563,6 +583,7 @@ impl MobileApp {
             }
         }
         self.feel_voice_motion_changed();
+        self.restore_recalled_prompt(cx);
         cx.notify();
     }
 
@@ -929,6 +950,68 @@ mod tests {
         assert!(cx.debug_bounds("queue-number-1").is_some());
         assert!(cx.debug_bounds("queue-number-2").is_some());
         assert!(cx.debug_bounds("queue-number-3").is_none());
+    }
+
+    #[gpui::test]
+    fn swipe_queued_voice_preserves_each_photo_through_success_failure_or_cancel(cx: &mut TestAppContext) {
+        use crate::app::{navigation_coverage::{draw, mount, tap}, queue_swipe::tests::swipe};
+        for outcome in ["success", "failure", "cancel"] {
+            let (view, cx) = mount(cx);
+            let photos = [1, 2].map(|tag| SessionImage::new("image/jpeg", vec![tag]));
+            view.update(cx, |app, cx| {
+                app.session.session_id = Some("voice-recall".into());
+                app.session.phase = ConnectionPhase::Connected;
+                app.session.is_processing = true;
+                for (id, photo) in photos.iter().enumerate() {
+                    app.paste_photo(photo.clone(), cx);
+                    app.prepare_voice_draft(true, cx);
+                    let prompt = std::mem::take(&mut app.voice.live.prompt);
+                    assert_eq!(prompt.images, std::slice::from_ref(photo));
+                    app.voice.segments.push_back(Segment {
+                        id: id as u64, tab: app.active_tab, prompt,
+                        partial: format!("partial {id}"), cancel: Default::default(), result: None,
+                    });
+                }
+                app.voice.auto_send = false;
+                app.voice_segment_done(1, Ok("Second dictation".into()), cx);
+            });
+            swipe(cx, "queue-body-2");
+            view.update(cx, |app, cx| {
+                assert!(app.session.has_recalled_prompt() && app.unreserved_attachments().is_empty());
+                assert_eq!(app.attach.pending, photos[..1]);
+                assert_eq!(app.voice.segments.len(), 1);
+                assert_eq!(app.voice.segments[0].id, 0);
+                // A duplicate callback must not revive the withdrawn segment.
+                app.voice_segment_done(1, Ok("late duplicate".into()), cx);
+                match outcome {
+                    "success" => app.voice_segment_done(0, Ok("First".into()), cx),
+                    "failure" => app.voice_segment_done(0, Err("No connection".into()), cx),
+                    _ => app.cancel_voice_animated(cx),
+                }
+            });
+            draw(cx);
+            if outcome != "success" {
+                view.update(cx, |app, cx| {
+                    assert!(app.session.pending_interrupts.is_empty());
+                    assert_eq!(app.attach.pending, photos[..1]);
+                    assert_eq!(app.composer.read(cx).text(), if outcome == "failure" { "partial 0" } else { "" });
+                    assert!(app.session.has_recalled_prompt());
+                    app.composer.update(cx, |input, cx| input.set_text("", cx));
+                });
+                tap(cx, "attachment-0");
+                tap(cx, "restore-queued-message");
+            } else {
+                view.read_with(cx, |app, _| {
+                    assert_eq!(app.session.pending_interrupts, ["First"]);
+                    assert_eq!(app.session.images_for(app.session.transcript[0].id), &photos[..1]);
+                });
+            }
+            view.read_with(cx, |app, cx| {
+                assert_eq!(app.composer.read(cx).text(), "Second dictation");
+                assert_eq!(app.attach.pending, photos[1..]);
+                assert!(!app.voice.sending() && !app.session.has_recalled_prompt());
+            });
+        }
     }
 
     #[gpui::test]

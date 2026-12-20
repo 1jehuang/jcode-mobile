@@ -28,6 +28,7 @@ impl MobileApp {
         self.drawer_drag_last = None;
         self.drawer_finger = false;
         self.drawer_tab_swipe = None;
+        self.queue_swipe = None;
         self.drawer_pull = None;
         self.drawer_pull_last = None;
         self.pan_origin = None;
