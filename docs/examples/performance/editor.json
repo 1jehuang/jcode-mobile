@@ -1,0 +1,14 @@
+{
+  "before": "b2bbcd6",
+  "after": "4b16ef1",
+  "title": "Time to start typing",
+  "performance": {
+    "before": 97.02,
+    "after": 12.05,
+    "unit": "ms",
+    "statistic": "median",
+    "runs": 3,
+    "method": "Cold Common repos tap, paced GPUI replay",
+    "graphic": "race"
+  }
+}

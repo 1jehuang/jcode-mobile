@@ -1,0 +1,14 @@
+{
+  "before": "b2bbcd6",
+  "after": "4b16ef1",
+  "title": "Time until history is ready",
+  "performance": {
+    "before": 1837,
+    "after": 1443,
+    "unit": "ms",
+    "statistic": "median",
+    "runs": 3,
+    "method": "Cold Common repos tap, paced GPUI replay",
+    "graphic": "bars"
+  }
+}
