@@ -1,0 +1,24 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "sandbox-working",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    92,
+    780,
+    1550
+  ],
+  "focus": [
+    74,
+    1478,
+    162,
+    52
+  ],
+  "title": "Working in a sandbox",
+  "caption": "The spinning donut shows progress. Tap the stationary frame with a core to identify the sandbox.",
+  "alt_before": "A cube turns beside working. A laptop icon and the word sandbox appear below the message box.",
+  "alt_after": "A donut turns beside working. A blue frame with a core replaces the laptop and label. Tapping it identifies the execution machine as Sandbox.",
+  "video": "tap-environment"
+}

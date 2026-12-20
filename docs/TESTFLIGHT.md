@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797801288, execution environment icons, December 20, 2026 (UTC)
+
+- **Internal only.** The upload reached `COMPLETE` at 21:40:20 UTC. At 21:40:21 UTC Apple reported iOS 1.0 build `4774831c-4916-47fe-a282-71a379f587cb` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `108`. No public submission.
+- Signed Mobile `0978b7cbfbf8149d41d2a63d9af4c19e663bc5e6` on `e1ab0d0`, development `4c78e81`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `107`. Managed build `20261220-211513345-15`, stamp `20261220-2057+0978b7cb`. IPA SHA-256 `4d1460d7c7960bef572c2a337d57a928faa9895c06ebc54df518428a7154fe99`.
+- The cloud identifies where the model runs. A stationary hollow FrameKernel icon means no execution environment is attached. A frame with a core means a sandbox is connected. Tap the frame for details. Named computers and Cloud VMs keep their labels. A spinning donut indicates work, connection and pull-to-refresh progress.
+- A reported list takes precedence over an older sandbox hint, even when empty. Both busy and idle sandboxes keep the core in the activity row. Offline sandboxes have a hollow frame. Synced reports expire after 45 seconds without a fresh heartbeat, including in a docked sidebar.
+- Locked hosted workspace: 1,273 tests passed on the signed source and 1,307 on merged main `51b89f8`, 22 ignored on each. All 32 focused checks passed in each of eight appearance, motion and text-size combinations. Verified four executable signatures, three distribution profiles, 40 resource seals, matching arm64 symbols and both FrameKernel masks in the IPA.
+- Rendered and replayed ten matched Linux GPUI comparisons against #106 from the signed source revisions. Reviewed seven PNGs covering the composer, sidebar and activity layouts, and three MP4s showing the two footer taps and a held pull to reconnect. These are synthetic previews, not iPhone captures. Native VoiceOver still needs a device check.
+
 ## Build 1797800384, per-chat tool locations, December 20, 2026 (UTC)
 
 - **Internal only.** The upload reached `COMPLETE` at 21:14:11 UTC. At 21:14:12 UTC Apple reported iOS 1.0 build `fe754400-96b0-4bfe-a805-17ab4a680dec` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `107`. No public submission.

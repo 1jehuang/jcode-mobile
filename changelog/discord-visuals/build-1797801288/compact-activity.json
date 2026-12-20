@@ -1,0 +1,23 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "execution-keyboard",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    266,
+    640,
+    276
+  ],
+  "focus": [
+    58,
+    146,
+    274,
+    59
+  ],
+  "title": "Above the keyboard",
+  "caption": "The same sandbox marks fit next to the shorter status symbols while typing.",
+  "alt_before": "The compact line uses a box outline beside each sandbox above the keyboard.",
+  "alt_after": "The line uses a frame with a core for each sandbox. A solid dot means busy, an open dot means idle and a cross means offline."
+}

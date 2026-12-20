@@ -1,0 +1,23 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "sandbox-sidebar",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    284,
+    652,
+    160
+  ],
+  "focus": [
+    142,
+    49,
+    270,
+    69
+  ],
+  "title": "A sandbox in the sidebar",
+  "caption": "The frame marks the sandbox even when a chat reports only its current location.",
+  "alt_before": "The live Trail guide row shows the word sandbox before Serverless.",
+  "alt_after": "A blue frame with a core replaces the sandbox label. Serverless stays separate."
+}

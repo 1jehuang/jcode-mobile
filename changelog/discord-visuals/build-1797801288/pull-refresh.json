@@ -1,0 +1,24 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "pull-refresh",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    140,
+    222,
+    500,
+    106
+  ],
+  "focus": [
+    75,
+    12,
+    86,
+    78
+  ],
+  "title": "Pull to reconnect",
+  "caption": "A donut turns while the pull is held, without suggesting a sandbox is attached.",
+  "alt_before": "A cube spins beside Release to reconnect.",
+  "alt_after": "A donut spins beside the same instruction.",
+  "video": "observe"
+}

@@ -1,0 +1,23 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "environment-sidebar",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    286,
+    652,
+    426
+  ],
+  "focus": [
+    141,
+    50,
+    257,
+    61
+  ],
+  "title": "One location per chat",
+  "caption": "See which chat has no environment, which has a sandbox and which uses a named computer.",
+  "alt_before": "Trail guide, Lake map and Packing list all show Laptop and Serverless in the sidebar.",
+  "alt_after": "The rows show a hollow frame, a frame with a core and the name buildbox. All three still say Serverless."
+}
