@@ -4,7 +4,7 @@
 
 use super::{created_ms, now_ms, session_title, time_ago};
 use crate::app::session_facts::{Ink, Location, Machine, Runtime, clean};
-use crate::app::{MobileApp, Screen, Workspace, a11y::A11yExt as _, label};
+use crate::app::{MobileApp, Screen, Workspace, a11y::A11yExt as _, composer_environments, label, synced_sessions::LIVE_FOR_MS};
 use crate::ink_border::{Icon, ink_icon};
 use crate::theme::Theme;
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px, relative};
@@ -142,12 +142,8 @@ impl<'a> Source<'a> {
                 (location, None)
             }
         };
-        let report = match self {
-            Self::Computer(s) => s.live_environments(),
-            _ => open.filter(|s| s.computer_draft.is_none() && s.cloud_workspace() == Workspace::Execution
-                    && s.phase == ConnectionPhase::Connected)
-                .and_then(|s| s.execution_environments.as_deref()),
-        };
+        let report = open.filter(|s| s.cloud_workspace() == Workspace::Execution)
+            .and_then(|s| composer_environments::rows(s, None));
         Details {
             repo: location.repo.unwrap_or_else(|| "No folder".into()),
             machine: report.map_or(location.machine, Machine::summary),
@@ -158,8 +154,23 @@ impl<'a> Source<'a> {
 }
 
 impl Row<'_> {
-    fn details(&self) -> Details<'_> {
-        self.source.details(self.tab.map(|(_, state)| state))
+    fn details<'a>(&'a self, app: &'a MobileApp, now: u64) -> Details<'a> {
+        let mut details = self.source.details(self.tab.map(|(_, state)| state));
+        let Source::Computer(s) = self.source else { return details };
+        if !s.can_message() { return details; }
+        // The open chat can have a newer snapshot than the sidebar catalog.
+        // Never give either source extra lifetime just because it was drawn.
+        let catalog = app.synced.last_live(&s.session_id)
+            .map(|seen| seen.saturating_add(LIVE_FOR_MS)).zip(s.live_environments());
+        let chat = self.tab.and_then(|(id, state)| {
+            let row = app.computer_session(id)?;
+            if row.session_id != s.session_id || row.host != s.host { return None; }
+            Some((app.computer_environments_until_ms(id)?, composer_environments::rows(state, Some(row))?))
+        });
+        if let Some((end, rows)) = catalog.into_iter().chain(chat).max_by_key(|(end, _)| *end) {
+            details.machine = if end > now { Machine::summary(rows) } else { Machine::Empty };
+        }
+        details
     }
 
     fn presence(&self, now: u64) -> String {
@@ -437,7 +448,7 @@ impl MobileApp {
         let swipe = self.drawer_tab_swipe.as_ref().filter(|s| Some(s.tab) == closable);
         let reveal = swipe.map_or(0., super::TabSwipe::reveal);
         let title = row.source.title().replace(['\n', '\r'], " ");
-        let details = row.details();
+        let details = row.details(self, now);
         let ink = Ink::new(t, details.runtime);
         let when = row.presence(now);
         let line = || {
@@ -637,20 +648,30 @@ mod tests {
     use crate::app::navigation_coverage::mount;
     use serde_json::json;
 
-    #[test]
-    fn execution_snapshot_does_not_use_the_publishing_computer_as_an_executor() {
-        use super::Source;
+    #[gpui::test]
+    fn execution_snapshot_does_not_use_the_publishing_computer_as_an_executor(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
         let row = |rows| serde_json::from_value(json!({
             "session_id":"source", "source":"local", "host":"Publisher", "live":true,
             "context":{"runtime":"serverless", "execution_machine":"sandbox", "execution_environments":rows}
         })).unwrap();
-        assert_eq!(Source::Computer(&row(json!([]))).details(None).machine, Machine::Empty);
         let idle = json!({"kind":"sandbox", "name":"Sandbox 1", "state":"idle"});
         let offline = json!({"kind":"sandbox", "name":"Sandbox 2", "state":"offline"});
         let busy = json!({"kind":"device", "name":"box", "state":"busy"});
-        assert_eq!(Source::Computer(&row(json!([offline]))).details(None).machine, Machine::Empty);
-        assert_eq!(Source::Computer(&row(json!([offline, idle]))).details(None).machine, Machine::Sandbox);
-        assert_eq!(Source::Computer(&row(json!([idle, busy]))).details(None).machine, Machine::Named("box"));
+        view.update(cx, |app, cx| {
+            for (snapshot, machine) in [
+                (json!([]), Machine::Empty),
+                (json!([offline]), Machine::Empty),
+                (json!([offline, idle]), Machine::Sandbox),
+                (json!([idle, busy]), Machine::Named("box")),
+            ] {
+                app.synced.replace_sessions(vec![row(snapshot)]);
+                let observed = app.synced.last_live("source").unwrap();
+                let rows = app.drawer_rows("", cx);
+                assert_eq!(rows[0].details(app, observed).machine, machine);
+                assert_eq!(rows[0].details(app, observed + super::LIVE_FOR_MS).machine, Machine::Empty);
+            }
+        });
     }
 
     #[test]
@@ -678,7 +699,7 @@ mod tests {
             assert!(app.drawer_rows("old", cx).is_empty());
             let rows = app.drawer_rows("laptop", cx);
             assert_eq!(rows.len(), 1);
-            let details = rows[0].details();
+            let details = rows[0].details(app, super::now_ms());
             assert_eq!(details.machine, Machine::Named("Laptop"));
             assert_eq!(details.repo, "No folder");
             assert_eq!(details.runtime, None);
@@ -767,7 +788,7 @@ mod tests {
             let rows = app.drawer_rows("", cx);
             assert_eq!(rows.iter().map(|row| row.source.session_id().unwrap()).collect::<Vec<_>>(),
                 ["new", "session_exec-middle", "old"]);
-            assert_eq!(rows[1].details().machine, Machine::Empty);
+            assert_eq!(rows[1].details(app, super::now_ms()).machine, Machine::Empty);
             assert_eq!(rows[2].presence(240000), "3m ago");
             assert_eq!(app.drawer_rows("pinned", cx).len(), 1);
             assert_eq!(app.drawer_rows("/a", cx).len(), 2);
@@ -789,7 +810,7 @@ mod tests {
             ])).unwrap();
             let rows = app.drawer_rows("", cx);
             assert_eq!(rows.len(), 2);
-            let details = rows[0].details();
+            let details = rows[0].details(app, super::now_ms());
             assert_eq!((details.repo.as_str(), details.machine, details.runtime), ("/widgets", Machine::Named("buildbox"), Some(Runtime::Serverless)));
             assert_eq!(details.edits, Some((42, 7)));
             assert!(rows[0].working && rows[0].presence(61000) == "Live");
@@ -820,7 +841,7 @@ mod tests {
             assert_eq!(app.drawer_rows("", cx).len(), 3);
             assert!(app.drawer_rows("empty", cx).is_empty());
             assert_eq!(app.drawer_rows("history", cx).len(),1);
-            assert!(app.drawer_rows("picture", cx)[0].details().runtime.is_none());
+            assert!(app.drawer_rows("picture", cx)[0].details(app, super::now_ms()).runtime.is_none());
             app.composer.update(cx, |text,cx|text.set_text("Draft", cx));
             assert_eq!(app.drawer_rows("", cx).len(), 4);
             app.focus_tab(0,cx);

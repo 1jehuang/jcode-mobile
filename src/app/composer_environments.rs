@@ -24,7 +24,9 @@ pub(super) fn rows<'a>(
         }
         return row.live_environments();
     }
-    session.execution_environments.as_deref()
+    // Retain history in the reducer on a transient disconnect, but don't
+    // show it as an attached environment without a live link.
+    session.execution_environments.as_deref().filter(|_| session.phase == ConnectionPhase::Connected)
 }
 
 fn status(state: EnvironmentState, words: bool) -> &'static str {

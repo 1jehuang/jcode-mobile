@@ -103,6 +103,9 @@ impl<'a> Location<'a> {
         // A computer named "sandbox" is still a computer. A serverless
         // publisher can fall back to its own host in the execution field.
         let machine = match (runtime, executor) {
+            // A typed source is authoritative. Callers supply its fresh rows
+            // or show the empty frame, never a stale selection underneath it.
+            _ if row.live_environments().is_some() => Machine::Empty,
             (Some(Runtime::Serverless), Some("sandbox")) if host != executor => Machine::Sandbox,
             _ => Machine::Named(executor.or(host).unwrap_or("Computer")),
         };

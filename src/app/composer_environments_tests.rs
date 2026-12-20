@@ -55,6 +55,18 @@ fn words_shapes_spoken_labels_and_contrast_work_without_color() {
 }
 
 #[test]
+fn a_disconnected_link_does_not_paint_last_turns_idle_targets_as_attached() {
+    let mut session = SessionState::default();
+    cloud(&mut session, mixed());
+    assert!(session.sandbox_active());
+    assert_eq!(rows(&session, None).unwrap().len(), 3);
+    session.apply(ConnectionOutput::Phase(ConnectionPhase::Disconnected));
+    assert!(!session.sandbox_active());
+    assert!(rows(&session, None).is_none());
+    assert_eq!(session.execution_environments.as_ref().unwrap()[0].state, Idle);
+}
+
+#[test]
 fn long_names_and_large_text_keep_every_environment_reachable_in_order() {
     let rows: Vec<_> = (1..=32)
         .map(|n| ExecutionEnvironment { kind: Device, name: format!("{:0>48}", n), state: Offline })
