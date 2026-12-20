@@ -1,0 +1,29 @@
+[
+  {
+    "text": "A hollow frame below the message box means no execution environment is attached. A frame with a core means a sandbox is connected. Tap either icon for details.",
+    "scenes": [
+      "no-environment",
+      "new-chat",
+      "working-sandbox"
+    ]
+  },
+  {
+    "text": "The sidebar shows where tools run separately from where the model runs. In the activity row, busy and idle sandboxes keep their core. Offline sandboxes have a hollow frame.",
+    "scenes": [
+      "chat-locations",
+      "sandbox-row",
+      "availability",
+      "mixed-activity",
+      "compact-activity",
+      "large-activity"
+    ]
+  },
+  {
+    "text": "A spinning donut now shows when the app is working, connecting or refreshing.",
+    "scenes": [
+      "working-sandbox",
+      "new-chat",
+      "pull-refresh"
+    ]
+  }
+]

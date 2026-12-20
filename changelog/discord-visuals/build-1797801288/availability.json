@@ -1,0 +1,23 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "sandbox-availability",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    1378,
+    780,
+    254
+  ],
+  "focus": [
+    134,
+    144,
+    292,
+    53
+  ],
+  "title": "Idle and offline",
+  "caption": "An idle sandbox keeps its core. An offline sandbox has an empty frame.",
+  "alt_before": "Sandbox 1 Idle and Sandbox 2 Offline have the same box outline.",
+  "alt_after": "Sandbox 1 Idle has a core. Sandbox 2 Offline has a hollow frame. Both status words remain visible."
+}

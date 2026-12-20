@@ -1,0 +1,23 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "execution-empty",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    1392,
+    780,
+    248
+  ],
+  "focus": [
+    16,
+    168,
+    330,
+    64
+  ],
+  "title": "No environment attached",
+  "caption": "The cloud shows where the model runs. The hollow frame beside it means no environment is attached for tools.",
+  "alt_before": "A cloud and the word Serverless appear on the left below the message box.",
+  "alt_after": "A hollow frame sits beside the cloud. The model and account stay on the right."
+}

@@ -1,0 +1,24 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "start-tab",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    92,
+    780,
+    1550
+  ],
+  "focus": [
+    74,
+    1478,
+    162,
+    52
+  ],
+  "title": "Starting a chat",
+  "caption": "Tap the hollow frame as the chat connects. The donut turns while the frame stays still.",
+  "alt_before": "A rotating cube appears while connecting. Tapping Jcode Cloud identifies it as the execution machine.",
+  "alt_after": "The footer has a hollow frame instead of Jcode Cloud. Tapping it says No active execution environment. A donut spins beside the connection status.",
+  "video": "tap-environment"
+}

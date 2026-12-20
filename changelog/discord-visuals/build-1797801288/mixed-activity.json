@@ -1,0 +1,23 @@
+{
+  "before": "build-1797800384",
+  "after": "build-1797801288",
+  "fixture": "execution-mixed",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    1378,
+    780,
+    254
+  ],
+  "focus": [
+    36,
+    144,
+    311,
+    53
+  ],
+  "title": "Busy and idle",
+  "caption": "Both connected sandboxes have a core. The status next to each name shows which one is busy.",
+  "alt_before": "Two box outlines mark the busy and idle sandboxes, followed by an offline laptop.",
+  "alt_after": "Two frames with cores identify connected sandboxes. The offline computer keeps its laptop icon and name."
+}
