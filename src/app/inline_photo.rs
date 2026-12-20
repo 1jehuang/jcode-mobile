@@ -10,6 +10,28 @@ use jcode_mobile_core::SessionImage;
 use std::sync::Arc;
 
 const MAX_ZOOM: f32 = 4.;
+const MAX_HEIGHT: f32 = 560.;
+
+// At least the former zoom resolution, up to a full-height 3x phone image.
+// A small original is never enlarged by the decoder.
+fn detail_limit(bounds: Bounds<Pixels>, scale: f32) -> u32 {
+    let side = f32::from(bounds.size.width.max(bounds.size.height));
+    (side * scale).ceil().clamp(1024., MAX_HEIGHT * 3.) as u32
+}
+
+#[test]
+fn detail_matches_phone_density_with_a_bounded_long_edge() {
+    let limit = |w, h, scale| {
+        detail_limit(
+            Bounds::new(Point::default(), gpui::size(px(w), px(h))),
+            scale,
+        )
+    };
+    assert_eq!(limit(362., 200., 2.), 1024);
+    assert_eq!(limit(362., 200., 3.), 1086);
+    assert_eq!(limit(362., 560., 3.), 1680);
+    assert_eq!(limit(1024., 500., 4.), 1680);
+}
 
 fn finite(p: Point<Pixels>) -> bool {
     f32::from(p.x).is_finite() && f32::from(p.y).is_finite()
@@ -32,16 +54,10 @@ struct Transform {
 }
 
 impl Transform {
-    fn fit(&mut self, window: &mut Window, cx: &mut App) {
+    fn fit(&mut self) {
         self.zoom = 1.;
         self.offset = Point::default();
         self.pan_origin = None;
-        // Leave an in-flight decode marked Loading, so a second zoom can
-        // reuse that job rather than racing two large decodes.
-        if let Some(Thumb::Ready(image)) = &self.detail {
-            cx.drop_image(image.clone(), Some(window));
-            self.detail = None;
-        }
     }
 
     // Clamp against the *contained image*, not the letterbox. A wide
@@ -80,6 +96,39 @@ impl Transform {
     }
 }
 
+// Cold transcript measurement mounts even distant rows. Wait for an actual
+// visible paint before decoding detail. The row, not the 64-entry thumbnail
+// cache, owns this texture until unmount, including while returning to fit.
+fn load_detail(state: Entity<Transform>, bytes: Arc<Vec<u8>>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            if !bounds.intersects(&window.content_mask().bounds) || state.read(cx).detail.is_some()
+            {
+                return;
+            }
+            let limit = detail_limit(bounds, window.scale_factor());
+            state.update(cx, |s, cx| {
+                s.detail = Some(Thumb::Loading);
+                let decode = cx.background_spawn(async move { thumbnail(&bytes, limit) });
+                cx.spawn(async move |this, cx| {
+                    let decoded = decode.await;
+                    let _ = this.update(cx, |s, cx| {
+                        s.detail = Some(match decoded {
+                            Some(image) => Thumb::Ready(Arc::new(image)),
+                            None => Thumb::Unavailable,
+                        });
+                        cx.notify();
+                    });
+                })
+                .detach();
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// GPUI's pan bubbles as scroll, but chat also recognizes pulls in capture.
 /// Claim only our own starts, through the normal hitbox (clipping and overlays
 /// included), before those handlers run. Never claim a raw drag or long press:
@@ -107,7 +156,7 @@ fn gestures(state: Entity<Transform>, aspect: f32) -> impl IntoElement {
                 pinch.update(cx, |state, cx| {
                     state.pinch(event, bounds, aspect);
                     if state.zoom == 1. && state.pinch.is_none() {
-                        state.fit(window, cx);
+                        state.fit();
                     }
                     cx.notify();
                 });
@@ -177,33 +226,9 @@ impl RenderOnce for InlinePhoto {
         let offset = state.read(cx).offset;
         let size = self.bitmap.size(0);
         let aspect = size.width.0 as f32 / size.height.0 as f32;
-        // Decode detail only for an enlarged large preview. Keep showing the
-        // cached thumbnail until ready, and release the texture at Fit/unmount.
-        if zoom > 1.
-            && self.tile.is_none()
+        let needs_detail = self.tile.is_none()
             && size.width.0.max(size.height.0) >= THUMB_PX as i32
-            && state.read(cx).detail.is_none()
-        {
-            let bytes = self.image.bytes;
-            state.update(cx, |s, cx| {
-                s.detail = Some(Thumb::Loading);
-                let decode = cx.background_spawn(async move { thumbnail(&bytes, 1024) });
-                cx.spawn(async move |this, cx| {
-                    let decoded = decode.await;
-                    let _ = this.update(cx, |s, cx| {
-                        s.detail = (s.zoom > 1.).then(|| {
-                            decoded
-                                .map(|data| Thumb::Ready(Arc::new(data)))
-                                .unwrap_or(Thumb::Unavailable)
-                        });
-                        if s.detail.is_some() {
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            });
-        }
+            && state.read(cx).detail.is_none();
         let bitmap = match &state.read(cx).detail {
             Some(Thumb::Ready(data)) => data.clone(),
             _ => self.bitmap,
@@ -224,7 +249,7 @@ impl RenderOnce for InlinePhoto {
                 .w_full()
                 .aspect_ratio(aspect)
                 .min_h(px(44.))
-                .max_h(px(560.)),
+                .max_h(px(MAX_HEIGHT)),
         };
         frame
             .cursor_pointer()
@@ -235,6 +260,10 @@ impl RenderOnce for InlinePhoto {
             })
             .child(
                 div()
+                    .debug_selector({
+                        let size = bitmap.size(0);
+                        move || format!("photo-source-{id}-{}x{}", size.width.0, size.height.0)
+                    })
                     .absolute()
                     .inset_0()
                     .flex()
@@ -252,12 +281,15 @@ impl RenderOnce for InlinePhoto {
                             .object_fit(gpui::ObjectFit::Contain),
                     ),
             )
+            .when(needs_detail, |d| {
+                d.child(load_detail(state.clone(), self.image.bytes))
+            })
             .child(gestures(state.clone(), aspect))
-            .on_click(move |_, window, cx| {
+            .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 state.update(cx, |s, cx| {
                     if s.zoom > 1. {
-                        s.fit(window, cx);
+                        s.fit();
                     } else {
                         s.zoom = 2.;
                     }

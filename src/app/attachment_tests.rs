@@ -622,6 +622,28 @@ mod inline {
     }
 
     #[gpui::test]
+    fn fitted_reply_uses_detail_before_zoom_and_after_returning_to_fit(cx: &mut TestAppContext) {
+        let (view, cx, image) = setup(cx, "Draw a preview");
+        let open = selector("open-photo", image.id);
+        let detail = Box::leak(format!("photo-source-{}-480x240", image.id).into_boxed_str());
+        let fit = cx.debug_bounds(open).unwrap();
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(cx.debug_bounds(detail), Some(fit), "no tap required");
+        for _ in 0..2 {
+            tap(cx, open);
+            draw(cx);
+            assert_eq!(cx.debug_bounds(detail), Some(fit), "reuse detail across zoom and fit");
+        }
+        assert_eq!(cx.debug_bounds(selector("inline-bitmap", image.id)), Some(fit));
+        view.read_with(cx, |app, _| {
+            let thumbs = app.attach.thumbs.0.borrow();
+            let Thumb::Ready(bitmap) = &thumbs[&image.id] else { panic!("missing thumbnail") };
+            assert_eq!(bitmap.size(0).width.0, THUMB_PX as i32);
+        });
+    }
+
+    #[gpui::test]
     fn inline_photo_pinch_anchors_in_place_and_keeps_map_ownership(cx: &mut TestAppContext) {
         let (view, cx, image) = setup(cx, "Draw a preview");
         let bitmap = selector("inline-bitmap", image.id);
@@ -804,7 +826,7 @@ mod inline {
     #[gpui::test]
     fn draft_pinch_preserves_tap_to_fit_and_remove(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
-        let draft = png(32);
+        let draft = png(480);
         let id = draft.id;
         view.update(cx, |app, cx| app.paste_photo(draft, cx));
         draw(cx);
@@ -815,6 +837,10 @@ mod inline {
         let fit = cx.debug_bounds(open).unwrap();
         assert!(cx.debug_bounds(selector("reuse-photo", id)).is_none());
         spread(cx, fit.center(), 10.);
+        cx.run_until_parked();
+        draw(cx);
+        let small = Box::leak(format!("photo-source-{id}-384x192").into_boxed_str());
+        assert_eq!(cx.debug_bounds(small), Some(fit));
         assert_eq!(
             cx.debug_bounds(bitmap).unwrap().size.width,
             fit.size.width * 2.
