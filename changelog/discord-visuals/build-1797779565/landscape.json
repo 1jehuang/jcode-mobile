@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777906",
+  "after": "build-1797779565",
+  "title": "Landscape preview",
+  "caption": "Both shores fit on screen when you open a wide photo.",
+  "alt_before": "A small square thumbnail above the composer shows only part of the sunset. The conversation stays visible.",
+  "alt_after": "The entire lake spans the screen, with a sailboat in the middle and trees at both edges.",
+  "fixture": "draft-landscape",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [0, 400, 780, 1040]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777906",
+  "after": "build-1797779565",
+  "title": "Back to the full picture",
+  "caption": "Tap the enlarged photo to fit it on screen again.",
+  "alt_before": "A small square thumbnail above the composer shows only part of the sunset. The conversation stays visible.",
+  "alt_after": "The full sunset fits again, with the boat centered and both shores visible.",
+  "fixture": "draft-fit",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [0, 400, 780, 1040]
+}

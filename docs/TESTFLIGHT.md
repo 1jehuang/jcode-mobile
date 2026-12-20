@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797779565, full-screen draft photos, December 20, 2026 (UTC)
+
+- **Internal only.** At 15:31:56 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `2cf1fec6-e71b-492f-863e-3be01eeb246a`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. No public submission.
+- At 15:35:12 UTC the managed watcher posted Discord message `1584232714633093150`. Readback confirmed one internal notice with the reviewed text, no join link or mentions, and six byte-identical PNGs: portrait, landscape, zoom, pan, return to fit and confirmed account control.
+- Signed Mobile `22523f0fef145348ec7322c45284c577188a6021` on `e3ade93` and `245d064`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `94`. Managed build `20261220-151435165-15`, stamp `20261220-1512+22523f0f`. IPA SHA-256 `d26e1a8f5f56a2542eb6a700a1f8f05ec26ca39e7edc9058e68cc3eb7d462a5d`.
+- Tap a draft photo to see the entire image. Tap or pinch to zoom, drag to pan and tap to fit. Done returns to the caption and attachments. A confirmed `/model auto-account` command clears its pending card without waiting for a transcript echo. Ordinary prompts still wait for their echo.
+- Verified the two archives, four signatures, 36 sealed resources, three profiles and matching arm64 symbols. Locked signed source: 905 app tests and 277 core tests passed. Linux GPUI phone previews use synthetic inputs, not a physical iPhone or an actual account.
+
 ## Build 1797777906, Markdown, photo captions and the pinned prompt, December 20, 2026 (UTC)
 
 - **Internal only.** At 15:01:09 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `ec0d2e10-395b-4cdc-b61a-3fa1d998e42c`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `94`. No public submission.

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777906",
+  "after": "build-1797779565",
+  "title": "Portrait preview",
+  "caption": "Tap a tall photo to see it from top to bottom.",
+  "alt_before": "A small square thumbnail above the composer shows only part of the sunset. The conversation stays visible.",
+  "alt_after": "A tall picture of a sailboat fills the width of the viewer. Done is above the picture.",
+  "fixture": "draft-portrait",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [0, 400, 780, 1040]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777906",
+  "after": "build-1797779565",
+  "title": "Zoom in",
+  "caption": "Tap the open photo to get a closer look at the sailboat.",
+  "alt_before": "A small square thumbnail above the composer shows only part of the sunset. The conversation stays visible.",
+  "alt_after": "The sailboat and sun are enlarged in the viewer. Done stays in the top right.",
+  "fixture": "draft-zoom",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [0, 400, 780, 1040]
+}

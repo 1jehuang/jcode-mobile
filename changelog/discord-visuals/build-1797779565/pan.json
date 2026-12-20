@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777906",
+  "after": "build-1797779565",
+  "title": "Pan across the photo",
+  "caption": "Drag left while zoomed in to see the shore on the right.",
+  "alt_before": "A small square thumbnail above the composer shows only part of the sunset. The conversation stays visible.",
+  "alt_after": "The boat moves to the left edge, revealing trees on the right shore.",
+  "fixture": "draft-pan",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [0, 400, 780, 1040]
+}

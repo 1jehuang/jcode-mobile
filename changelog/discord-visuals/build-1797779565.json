@@ -1,0 +1,23 @@
+[
+  {
+    "text": "Tap a draft photo to see the whole picture full screen before sending.",
+    "scenes": [
+      "portrait",
+      "landscape"
+    ]
+  },
+  {
+    "text": "Tap or pinch to zoom, drag to pan, then tap again to fit.",
+    "scenes": [
+      "zoom",
+      "pan",
+      "refit"
+    ]
+  },
+  {
+    "text": "When your computer confirms /model auto-account, the command no longer lingers as a queued prompt.",
+    "scenes": [
+      "confirmed-command"
+    ]
+  }
+]

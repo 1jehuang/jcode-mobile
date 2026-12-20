@@ -1,0 +1,12 @@
+{
+  "before": "build-1797777906",
+  "after": "build-1797779565",
+  "title": "Clear a confirmed command",
+  "caption": "The confirmation stays, but the extra command card disappears.",
+  "alt_before": "A queued command appears below the confirmation that automatic account switching is enabled.",
+  "alt_after": "Only the original question and the confirmation remain.",
+  "fixture": "control-receipt",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 193, 780, 274]
+}
