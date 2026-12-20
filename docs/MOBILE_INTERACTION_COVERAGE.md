@@ -16,6 +16,11 @@ on the map. Live and restored SDK image-anchor reducer tests are separate
 from that UI regression. Computer-synced photo submission also has HTTP contract and
 synthetic draft-ownership tests, which do not replace that device acceptance.
 
+Video regressions tap a draft, a sent prompt and a tool attachment in a synced
+reply. They exercise the desktop fallback and microphone guard, not the native
+decoders. On both phones verify play, pause, seeking, replay, unsupported codecs,
+closing during load and backgrounding. Check audio again after voice capture.
+
 `MOBILE_INTERACTION_COVERAGE.json` is the reviewed, machine-readable ledger.
 `src/app/coverage_inventory.rs` uses `syn` to follow the Rust module graph from
 `src/main.rs` and `src/lib.rs` when present. It inventories production functions
@@ -25,8 +30,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **186 owners, 193 static event-call sites, and
-361 control/helper-family sites**. Of those owners, 173 have named regression
+The reviewed snapshot records **186 owners, 194 static event-call sites, and
+362 control/helper-family sites**. Of those owners, 173 have named regression
 evidence and 13 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
