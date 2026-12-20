@@ -2,10 +2,12 @@
 
 ## Build 1797777906, Markdown, photo captions and the pinned prompt, December 20, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 15:01:09 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `ec0d2e10-395b-4cdc-b61a-3fa1d998e42c`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `94`. No public submission.
+- At 15:05:12 UTC the managed watcher posted Discord message `1584225164332236861`. Readback confirmed one internal notice with the reviewed wording, no join link and eight byte-identical comparison PNGs: Markdown, tables and code, prompt photos, reply photos, generated captions, paired labels, and the pinned prompt in dark and light modes.
 - Signed Mobile `245d0649457506a4607a07f1f6fc0bc02fd8b3dd` on `c69c67c`, development `c020228` and `4fe76d0`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `93`. Managed build `20261220-145104326-15`, stamp `20261220-1444+245d0649`. IPA SHA-256 `18001f3e145dd7ede1a5c39e65d5cb280204e0668bcf1bc8204e2a238613fbf7`.
 - Replies render headings, nested checklists, quotes, links, tables and fenced code. Short captions stay on one line, four points from the image. A continuous blur replaces the stripe under the pinned prompt. Long replies remain separate from labels.
 - Verified the archives, four signatures, 36 sealed resources, three profiles and matching arm64 symbols. Locked workspace: 1,178 passed on the signed source, 1,192 on clean development and 1,207 with the integrated microphone changes and working overlay. An intermittent transport-close test passed alone and in a full rerun. GPUI phone previews used synthetic conversations, not a physical iPhone.
+- Eight comparisons use identical synthetic inputs on both signed sources. Each crop matched on duplicate capture and independent replay. At 2× the bright margin beneath the pinned question no longer dips to near black. Also checked narrow and wide layouts and enlarged type. The reviewed cards were reproduced with website compositor `52474bb`.
 
 ## Build 1797777613, quick mic undo and earlier audio capture, December 20, 2026 (UTC)
 
