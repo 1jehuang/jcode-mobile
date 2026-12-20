@@ -1,10 +1,17 @@
 import contextlib
 import io
+import os
+from pathlib import Path
+import plistlib
 import runpy
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urlsplit
+import zipfile
 
 import testflight_ordinal as ordinal
 
@@ -90,6 +97,82 @@ class TestFlightOrdinalTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'HTTP 503'):
                 runpy.run_path(ordinal.__file__, run_name='__main__')
             self.assertEqual(output.getvalue(), '')
+
+
+class BundleOrdinalTests(unittest.TestCase):
+    def setUp(self):
+        # Only run a copy, with inert compiler/signer and no ASC client or keys.
+        self.root = root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'scripts').mkdir()
+        shutil.copy(Path(__file__).with_name('ios-bundle.sh'), root / 'scripts')
+        (root / 'scripts/testflight_ordinal.py').write_text('open("lookup", "w").close()\nprint(87)\n')
+        for name in ['ios-res/Assets.car', 'ios-res/AppIcon60x60@2x.png', 'ios-res/PrivacyInfo.xcprivacy',
+                     'target/aarch64-apple-ios/release/jcode-mobile', 'target/aarch64-apple-ios-sim/release/jcode-mobile',
+                     '.appstoreconnect/signing/appstore.mobileprovision']:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).touch()
+        (root / 'rcodesign').write_text('#!/bin/sh\ncp target/ios/Payload/JcodeMobile.app/Info.plist signed.plist\n')
+        (root / 'rcodesign').chmod(0o700)
+        self.env = dict(HOME=str(root), PATH=f'{root}:{os.environ["PATH"]}', CARGO='true',
+                        NO_IOS_EXT='1', BUILD_NUMBER='1797770610')
+
+    def bundle(self, *args, **env):
+        subprocess.run(['bash', 'scripts/ios-bundle.sh', *args], cwd=self.root, env={**self.env, **env},
+                       capture_output=True, check=True)
+        with zipfile.ZipFile(self.root / 'target/ios/JcodeMobile.ipa') as archive:
+            return plistlib.loads(archive.read('Payload/JcodeMobile.app/Info.plist'))
+
+    def test_direct_lookup_and_host_override_both_stamp_before_signing(self):
+        for env, expected in [({'TESTFLIGHT_ORDINAL': '999999999'}, '999999999'), ({}, '87')]:
+            info = self.bundle('--testflight', **env)
+            self.assertEqual(info['JcodeTestFlightOrdinal'], expected)
+            self.assertEqual(info['CFBundleVersion'], '1797770610')
+            self.assertEqual(info, plistlib.loads((self.root / 'signed.plist').read_bytes()))
+            self.assertEqual((self.root / 'lookup').exists(), not env)
+
+    def test_unsigned_and_simulator_runs_do_not_lookup_or_stamp(self):
+        for env in [{}, {'SIM': '1'}, {'TESTFLIGHT_ORDINAL': '88'}]:
+            self.assertNotIn('JcodeTestFlightOrdinal', self.bundle(**env))
+        self.assertFalse((self.root / 'lookup').exists())
+        self.assertFalse((self.root / 'signed.plist').exists())
+
+    def test_bad_override_cannot_reach_packaging_or_trigger_lookup(self):
+        for value in ('', '0', '01', '-1', '1.0', ' 1', '1\n', '１', '2</string>', '1000000000'):
+            with self.subTest(value=value), self.assertRaises(subprocess.CalledProcessError):
+                self.bundle('--testflight', TESTFLIGHT_ORDINAL=value)
+        self.assertFalse((self.root / 'lookup').exists())
+        self.assertFalse((self.root / 'target/ios').exists())
+
+    def test_managed_host_resolves_before_docker_and_only_for_signing(self):
+        root = self.root
+        shutil.copy(Path(__file__).with_name('cloud-ios-build.sh'), root / 'scripts')
+        (root / 'scripts/cloud-ios.Dockerfile').touch()
+        # Mock only the SDK prerequisite checks and Docker runner, not routing.
+        harness = 'test() { return 0; }; sudo() { echo "$*"; }; source "$0" "$@"'
+        for args, override, expected, lookup in [
+            ([], None, '87', True), (['--testflight'], None, '87', True),
+            (['bash', 'scripts/ios-bundle.sh', '--testflight'], None, '87', True),
+            ([], '999999999', '999999999', False), (['bash', 'scripts/ios-bundle.sh'], None, '', False),
+            (['bash', 'custom.sh'], '88', '88', False), ([], '1000000000', None, False),
+        ]:
+            with self.subTest(args=args, override=override):
+                (root / 'lookup').unlink(missing_ok=True)
+                env = dict(self.env, JCODE_SRC=str(root))
+                if override is not None:
+                    env['TESTFLIGHT_ORDINAL'] = override
+                run = subprocess.run(['bash', '-c', harness, 'scripts/cloud-ios-build.sh', *args],
+                                     cwd=root, env=env, capture_output=True, text=True)
+                self.assertEqual((root / 'lookup').exists(), lookup)
+                if expected is None:
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertEqual(run.stdout, '')
+                else:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertIn(f'-e BUILD_NUMBER=1797770610 -e TESTFLIGHT_ORDINAL={expected} ', run.stdout)
+                    self.assertNotIn('AuthKey', run.stdout)
+                    self.assertNotIn('.appstoreconnect:', run.stdout)
+                    if args == ['--testflight']:
+                        self.assertTrue(run.stdout.strip().endswith('jcode-mobile-ios:ubuntu24'))
 
 
 if __name__ == '__main__':

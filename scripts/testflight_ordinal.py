@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Print the next Jcode iOS TestFlight ordinal, not the Apple build number."""
+import re
 import sys
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -12,6 +13,10 @@ FEED = '/v1/builds?' + urlencode({
     'include': 'preReleaseVersion', 'fields[builds]': 'processingState,preReleaseVersion',
     'fields[preReleaseVersions]': 'platform',
 })
+
+
+def valid_ordinal(value):
+    return isinstance(value, str) and re.fullmatch(r'[1-9][0-9]{0,8}', value) is not None
 
 
 def _id(resource, kind):
@@ -83,6 +88,8 @@ def next_ordinal(call):
         raise ValueError('Malformed App Store Connect build history') from None
     if not count:
         raise ValueError('No valid iOS build history for Jcode Mobile')
+    if not valid_ordinal(str(count + 1)):
+        raise ValueError('TestFlight ordinal exceeds nine digits')
     return count + 1
 
 

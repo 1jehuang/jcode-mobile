@@ -19,10 +19,20 @@ mkdir -p "$STATE/cargo" "$STATE/state/.appstoreconnect/builds"
 # Path dependency `../jcode` resolves to /jcode inside the container.
 JCODE_SRC="${JCODE_SRC:-$(cd "$ROOT/../jcode" 2>/dev/null && pwd -P)}"
 test -f "$JCODE_SRC/crates/jcode-voice/Cargo.toml" || { printf 'Missing jcode sibling: %s\n' "$JCODE_SRC" >&2; exit 1; }
+# The image defaults to ios-bundle.sh --testflight. Keep ASC on the host and
+# leave custom unsigned commands offline.
+if [[ $# == 1 && $1 == --testflight ]]; then
+  shift
+fi
+if [[ $# == 0 || " $* " == *"ios-bundle.sh --testflight "* || -n ${TESTFLIGHT_ORDINAL+x} ]]; then
+  TESTFLIGHT_ORDINAL="${TESTFLIGHT_ORDINAL-$(python3 scripts/testflight_ordinal.py)}"
+  [[ $TESTFLIGHT_ORDINAL =~ ^[1-9][0-9]{0,8}$ ]] || { echo 'Invalid TESTFLIGHT_ORDINAL' >&2; exit 1; }
+fi
 # Send only the Dockerfile as build context, not the repository or credentials.
 sudo -n docker build -t jcode-mobile-ios:ubuntu24 - < scripts/cloud-ios.Dockerfile
 sudo -n docker run --rm --user "$(id -u):$(id -g)" \
   -e "BUILD_NUMBER=${BUILD_NUMBER:-$(date +%s)}" \
+  -e "TESTFLIGHT_ORDINAL=${TESTFLIGHT_ORDINAL:-}" \
   -v "$ROOT:/workspace" \
   -v "${IOS_BUILD_TARGET_DIR:-$ROOT/target}:/workspace/target" \
   -v "$JCODE_SRC:/jcode:ro" \

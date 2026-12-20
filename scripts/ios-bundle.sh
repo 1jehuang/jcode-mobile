@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 # Build jcode-mobile for a real iPhone from Linux and package an .ipa.
-# Usage: scripts/ios-bundle.sh [--install]
+# Usage: scripts/ios-bundle.sh [--install | --testflight]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# A managed build passes just the number. Direct signing can read ASC here.
+ORDINAL_PLIST=
+if [ "${1:-}" = "--testflight" ]; then
+  TESTFLIGHT_ORDINAL="${TESTFLIGHT_ORDINAL-$(python3 scripts/testflight_ordinal.py)}"
+  [[ $TESTFLIGHT_ORDINAL =~ ^[1-9][0-9]{0,8}$ ]] || { echo 'Invalid TESTFLIGHT_ORDINAL' >&2; exit 1; }
+  ORDINAL_PLIST="
+  <key>JcodeTestFlightOrdinal</key><string>$TESTFLIGHT_ORDINAL</string>"
+fi
 
 # SIM=1 builds for the iOS Simulator (aarch64-apple-ios-sim). On macOS it uses
 # Xcode's toolchain directly; extensions and signing are skipped.
@@ -45,7 +54,7 @@ cat > "$APP/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>jcode-mobile</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+  <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>$ORDINAL_PLIST
   <key>CFBundleSupportedPlatforms</key><array><string>$PLATFORM</string></array>
   <key>MinimumOSVersion</key><string>15.0</string>
   <key>UIDeviceFamily</key><array><integer>1</integer></array>

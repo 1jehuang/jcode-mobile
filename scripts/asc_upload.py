@@ -57,6 +57,20 @@ def main(ipa, *, discord_notes_file=None, discord_visuals_file=None, no_discord=
     if not apps:
         sys.exit(f"no App Store Connect app record for {bundle}; create it in the web UI first")
     app_id = apps[0]["id"]
+    if "JcodeTestFlightOrdinal" in info:
+        from testflight_ordinal import APP, next_ordinal, valid_ordinal
+
+        if len(apps) != 1 or app_id != APP:
+            raise SystemExit("TestFlight ordinal is only valid for Jcode Mobile")
+        stamp = info["JcodeTestFlightOrdinal"]
+        if not valid_ordinal(stamp):
+            raise SystemExit("Invalid TestFlight ordinal. Rebuild the IPA.")
+        try:
+            expected = next_ordinal(asc.call)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Cannot verify TestFlight ordinal: {exc}") from None
+        if stamp != str(expected):
+            raise SystemExit(f"Stale TestFlight ordinal. Rebuild the IPA for #{expected}.")
     if discord_notes_file is not None or discord_visuals_file is not None or no_discord:
         stage_discord(app_id, build, discord_notes_file, discord_visuals_file, ipa=ipa)
     print(f"app {app_id} {bundle} {version} ({build})")

@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import ANY, Mock, call, patch
 import zipfile
 
+import testflight_ordinal as ordinal
+
 # No signing key, third-party ASC dependencies, or announcement host required.
 with patch.dict(sys.modules, {'asc': Mock(), 'testflight_release': None, 'testflight_watch': None}):
     import asc_upload as upload
@@ -48,6 +50,62 @@ class UploadReleaseTests(unittest.TestCase):
         ]
         self.events.asc.side_effect = self.responses
         self.enterContext(patch.object(upload.asc, 'call', self.events.asc))
+
+    def stamp(self, value, state='VALID'):
+        info = upload.info_plist(self.ipa)
+        info['JcodeTestFlightOrdinal'] = value
+        with zipfile.ZipFile(self.ipa, 'w') as archive:
+            archive.writestr('Payload/App.app/Info.plist', plistlib.dumps(info))
+        self.app['id'] = self.release.APP = ordinal.APP
+        ref = {'type': 'preReleaseVersions', 'id': 'ios'}
+        history = (200, {
+            'data': [{'type': 'builds', 'id': 'previous', 'attributes': {'processingState': state},
+                      'relationships': {'preReleaseVersion': {'data': ref}}}],
+            'included': [{**ref, 'attributes': {'platform': 'IOS'}}],
+            'meta': {'paging': {'total': 1}}, 'links': {},
+        })
+        self.events.reset_mock()
+        self.events.asc.side_effect = [self.responses[0], history, *self.responses[1:]]
+
+    def test_stamp_rechecked_before_staging_without_changing_apple_build_number(self):
+        self.stamp('2')
+        self.assertEqual(upload.cli([self.ipa, '--no-discord']), 0)
+        self.assertEqual(self.events.mock_calls[:4], [
+            self.lookup, call.asc('GET', ordinal.FEED),
+            call.watch.prepare(self.release.state_root.return_value, '0042.7', None, execute=True),
+            call.asc('POST', '/v1/buildUploads', ANY),
+        ])
+        post = self.events.asc.call_args_list[2].args[2]
+        self.assertEqual(post['data']['attributes']['cfBundleVersion'], '0042.7')
+
+    def test_stale_stamp_prevents_staging_and_apple_writes(self):
+        for stamp in ('1', '3', '999999999'):
+            with self.subTest(stamp=stamp):
+                self.stamp(stamp)
+                with self.assertRaisesRegex(SystemExit, 'Stale TestFlight ordinal.*#2'):
+                    upload.cli([self.ipa, '--discord-notes-file', str(self.notes)])
+                self.assertEqual(self.events.mock_calls, [self.lookup, call.asc('GET', ordinal.FEED)])
+
+    def test_invalid_stamp_fails_before_history_lookup_or_staging(self):
+        for stamp in ('0', '02', '+2', '2\n', '', 2, True, '２', '1000000000'):
+            with self.subTest(stamp=stamp):
+                self.stamp(stamp)
+                with self.assertRaisesRegex(SystemExit, 'Invalid TestFlight ordinal'):
+                    upload.cli([self.ipa, '--no-discord'])
+                self.assertEqual(self.events.mock_calls, [self.lookup])
+
+    def test_pending_build_also_blocks_plain_upload(self):
+        self.stamp('2', state='PROCESSING')
+        with self.assertRaisesRegex(SystemExit, 'Cannot verify TestFlight ordinal'):
+            upload.cli([self.ipa])
+        self.assertEqual(self.events.mock_calls, [self.lookup, call.asc('GET', ordinal.FEED)])
+
+    def test_stamped_ipa_for_another_app_is_rejected(self):
+        self.stamp('2')
+        self.app['id'] = 'other'
+        with self.assertRaisesRegex(SystemExit, 'Jcode Mobile'):
+            upload.cli([self.ipa])
+        self.assertEqual(self.events.mock_calls, [self.lookup])
 
     def assert_staged(self, notes):
         self.release.state_root.assert_called_once_with(None)
@@ -96,7 +154,8 @@ class UploadReleaseTests(unittest.TestCase):
 
     def test_default_main_and_positional_cli_need_no_new_imports_or_app_gate(self):
         self.app['id'] = 'other'
-        with patch.dict(sys.modules, {'argparse': None, 'testflight_watch': None, 'testflight_release': None}):
+        with patch.dict(sys.modules, {'argparse': None, 'testflight_watch': None, 'testflight_release': None,
+                                      'testflight_ordinal': None}):
             self.assertEqual(upload.main(self.ipa), 0)
             self.events.asc.side_effect = self.responses
             self.assertEqual(upload.cli([self.ipa]), 0)
