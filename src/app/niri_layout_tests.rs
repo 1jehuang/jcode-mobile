@@ -76,6 +76,30 @@ fn ids(app: &MobileApp) -> Vec<&str> {
 }
 
 #[gpui::test]
+fn doom_scroll_ranks_fresh_computer_activity_without_waking_tabs(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let rows = |first_busy: bool, time: i64| {
+            let mut first = tile("first", "alpha", [1, 1, 1, 1], "");
+            let mut second = tile("second", "alpha", [1, 1, 2, 1], "");
+            first.busy = first_busy;
+            second.busy = !first_busy;
+            first.updated_at_ms = Some(time);
+            second.updated_at_ms = Some(time);
+            vec![first, second]
+        };
+        catalog(app, rows(false, 1), false, cx);
+        catalog(app, rows(true, 2), false, cx);
+        app.set_doom_scroll(true, cx);
+        assert_eq!(app.swipe_neighbors(), (Some(1), Some(2)));
+        assert!(app.parked.iter().all(|p| p.lazy_startup));
+        // Reviewing must not change the parked tabs' delivery state.
+        assert!(!app.computer_session(1).unwrap().busy);
+        assert!(app.computer_session(2).unwrap().busy);
+    });
+}
+
+#[gpui::test]
 fn crowded_header_keeps_all_workspaces_visible(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

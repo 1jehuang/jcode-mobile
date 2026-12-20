@@ -1,4 +1,4 @@
-//! A horizontal drag borrows the map's read-only preview paths, never the
+//! A session drag borrows the map's read-only preview paths, never the
 //! destination's attach, poll or composer. A settling panel starts no work.
 use super::{MobileApp, Screen};
 use gpui::Context;
@@ -27,7 +27,7 @@ impl MobileApp {
         if !self.swipe.dragging() || self.map.open() || self.screen != Screen::Chat {
             return None;
         }
-        let (prev, next) = self.tab_neighbors();
+        let (prev, next) = self.swipe_neighbors();
         let (direction, progress) = self.swipe.preview(prev.is_some(), next.is_some())?;
         let id = if direction < 0 { prev? } else { next? };
         Some((id, progress))
