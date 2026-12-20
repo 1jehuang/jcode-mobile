@@ -358,6 +358,17 @@ impl TranscriptEntry {
     }
 }
 
+/// Fallback for servers without a stored size. Measure the transcript, not
+/// attachment payloads, rendered lines or the model's current context window.
+fn transcript_text_bytes(entries: &[TranscriptEntry]) -> u64 {
+    entries.iter().map(|entry| {
+        let tools: usize = entry.tool_calls.iter().map(|call| {
+            call.name.len() + call.input.len() + call.output.len()
+        }).sum();
+        (entry.text.len() + entry.reasoning.len() + tools) as u64
+    }).sum()
+}
+
 /// A computer snapshot dates each saved reply, not the turn as a whole.
 /// Skip notices, but never reach past a newer prompt or an unfinished tool round.
 pub fn synced_reply_at_ms(messages: &[crate::mobile_sync::SyncedMessage]) -> Option<u64> {
@@ -461,6 +472,7 @@ pub struct SyncedPages {
 
 pub struct SyncedSnapshot {
     pub pages: SyncedPages,
+    text_bytes: u64,
     visible_prompts: usize,
     todo_finished_at_ms: Option<u64>,
     todo_replay: Box<jcode_sdk::todo::TodoSnapshot>,
@@ -506,6 +518,7 @@ impl SyncedPages {
         }
         SyncedSnapshot {
             pages: self,
+            text_bytes: transcript_text_bytes(&entries),
             visible_prompts: entries.iter().filter(|e| e.role == Role::User).count(),
             todo_finished_at_ms,
             todo_replay: Box::new(crate::todos::from_transcript(&entries)),
@@ -534,6 +547,8 @@ impl SyncedSnapshot {
         };
         state.todo_finished_at_ms = self.todo_finished_at_ms;
         state.synced_todo_replay = Some(self.todo_replay);
+        state.measured_prefix = (self.entries.len(), self.text_bytes);
+        state.stored_transcript_bytes = 0;
         state.transcript = self.entries;
         state.images = self.images;
         state.tool_images.clear();
@@ -715,6 +730,8 @@ pub struct ContextWindow {
 pub struct SessionState {
     pub phase: ConnectionPhase,
     pub transcript: Vec<TranscriptEntry>,
+    /// Whole Cloud record, even when only a tail is loaded on the phone.
+    pub stored_transcript_bytes: u64,
     /// Human prompts before this projection, not an image offset. A filtered
     /// preview or clipped window with no verified prefix has no absolute base.
     pub hidden_user_prompts: Option<usize>,
@@ -795,6 +812,9 @@ pub struct SessionState {
     next_id: u64,
     /// Transcript entries that came from the last History snapshot.
     history_len: usize,
+    /// (entry count, text bytes) of the unchanged prefix in either projection.
+    /// Independent of history_len, which controls Cloud reconciliation.
+    measured_prefix: (usize, u64),
 }
 
 impl Default for SessionState {
@@ -802,6 +822,7 @@ impl Default for SessionState {
         Self {
             phase: ConnectionPhase::Disconnected,
             transcript: vec![],
+            stored_transcript_bytes: 0,
             hidden_user_prompts: Some(0),
             images: HashMap::new(),
             tool_images: HashMap::new(),
@@ -850,6 +871,7 @@ impl Default for SessionState {
             todo_finished_at_ms: None,
             next_id: 1,
             history_len: 0,
+            measured_prefix: (0, 0),
         }
     }
 }
@@ -866,6 +888,17 @@ pub enum LocalIntent {
 }
 
 impl SessionState {
+    /// An attached session can outgrow its catalog entry while streaming.
+    /// Only measure the live tail here, not the saved prefix on every frame.
+    pub fn transcript_bytes(&self) -> u64 {
+        let (count, bytes) = self.measured_prefix;
+        let loaded = match self.transcript.get(count..) {
+            Some(tail) => bytes + transcript_text_bytes(tail),
+            None => transcript_text_bytes(&self.transcript),
+        };
+        self.stored_transcript_bytes.max(loaded)
+    }
+
     /// A known identity always wins over the original request. Unattached
     /// tabs keep their destination through a failure, retry or backgrounding.
     pub fn cloud_workspace(&self) -> crate::Workspace {
@@ -1144,6 +1177,8 @@ impl SessionState {
     fn clear_transcript(&mut self) {
         self.transcript.clear();
         self.history_len = 0;
+        self.measured_prefix = (0, 0);
+        self.stored_transcript_bytes = 0;
         self.images.clear();
         self.tool_images.clear();
     }
@@ -1258,6 +1293,9 @@ impl SessionState {
                 }
                 self.is_processing = crate::connection::session_is_busy(&session.status);
                 if !self.is_processing { self.local_turn = LocalTurn::default(); }
+                if let Some(bytes) = session.transcript_bytes {
+                    self.stored_transcript_bytes = bytes;
+                }
                 self.session_id = Some(session.session_id);
             }
             Sessions { mut sessions } => {
@@ -1265,6 +1303,9 @@ impl SessionState {
                 self.all_sessions = sessions.iter().map(|s| s.session_id.clone()).collect();
                 self.session_list = sessions.clone();
                 for s in sessions {
+                    if self.session_id.as_ref() == Some(&s.session_id) && let Some(bytes) = s.transcript_bytes {
+                        self.stored_transcript_bytes = bytes;
+                    }
                     if let Some(t) = s.title {
                         self.session_titles.insert(s.session_id, t);
                     }
@@ -1704,6 +1745,7 @@ impl SessionState {
             }
         }
         self.history_len = transcript.len();
+        self.measured_prefix = (transcript.len(), transcript_text_bytes(&transcript));
         for e in tail.iter().chain(&queued) {
             if e.tool_calls.is_empty() && let Some(photos) = local_images.remove(&e.id) {
                 self.images.insert(e.id, photos);
@@ -1733,11 +1775,15 @@ impl SessionState {
     // A running tool can outlive arbitrarily many text/reasoning phases.
     // Search settled entries too rather than manufacturing a duplicate card.
     fn find_tool(&mut self, id: &str) -> Option<&mut ToolCall> {
-        self.transcript
-            .iter_mut()
-            .rev()
-            .flat_map(|e| e.tool_calls.iter_mut())
-            .find(|t| t.id == id)
+        let (row, call) = self.transcript.iter().enumerate().rev().find_map(|(row, entry)| {
+            entry.tool_calls.iter().position(|t| t.id == id).map(|call| (row, call))
+        })?;
+        // A late tool result can edit a row inside the last snapshot. Move
+        // just that suffix out of the cached prefix before exposing the call.
+        if row < self.measured_prefix.0 {
+            self.measured_prefix = (row, transcript_text_bytes(&self.transcript[..row]));
+        }
+        Some(&mut self.transcript[row].tool_calls[call])
     }
 
     /// Match a typed receipt to this tab's actual send, never to another
@@ -2073,6 +2119,42 @@ mod tests {
     }
     fn sid() -> String {
         "s".into()
+    }
+
+    #[test]
+    fn transcript_size_combines_saved_prefix_and_live_tail_without_double_counting() {
+        let mut s = SessionState::default();
+        s.apply_history(sid(), vec![hm("user", "hello")], vec![]);
+        assert_eq!(s.transcript_bytes(), 5);
+        text(&mut s, "reply");
+        text(&mut s, "!");
+        assert_eq!(s.transcript_bytes(), 11);
+        ev(&mut s, E::Sessions { sessions: serde_json::from_value(serde_json::json!([
+            {"session_id":"other", "status":"idle", "transcript_bytes":1000000},
+            {"session_id":sid(), "status":"idle", "transcript_bytes":65536}
+        ])).unwrap() });
+        assert_eq!(s.transcript_bytes(), 65536);
+        s.apply_history("new".into(), vec![hm("user", "new")], vec![]);
+        assert_eq!(s.transcript_bytes(), 3);
+        s.apply_intent(LocalIntent::ClearedConversation);
+        assert_eq!(s.transcript_bytes(), 0);
+    }
+
+    #[test]
+    fn transcript_size_tracks_late_changes_to_saved_tool_output() {
+        let mut s = SessionState::default();
+        let mut tool = hm("tool", "ok");
+        tool.tool = Some(jcode_sdk::HistoryTool {
+            id: "old".into(), name: "read".into(), input: serde_json::json!("file"),
+        });
+        s.apply_history(sid(), vec![hm("user", "read it"), tool], vec![]);
+        let bytes = s.transcript_bytes();
+        ev(&mut s, E::ToolDone {
+            session_id: sid(), call_id: "old".into(), name: "read".into(),
+            output: "ok and more".into(), error: None,
+        });
+        assert_eq!(s.transcript_bytes(), bytes + 9);
+        assert_eq!(s.history_len, 2, "measurement must not change reconciliation");
     }
 
     #[test]

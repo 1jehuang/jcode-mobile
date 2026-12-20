@@ -26,16 +26,19 @@ fn map_keeps_the_chat_strip_and_its_tab_and_plus_targets(cx: &mut TestAppContext
         app.composer.update(cx, |i, cx| i.set_text("first", cx));
         app.new_tab(cx);
         app.map.set_row(1, 2);
+        app.session.stored_transcript_bytes = 256 * 1024;
         app.composer.update(cx, |i, cx| i.set_text("second", cx));
         app.new_tab(cx);
         app.focus_tab(0, cx);
     });
     draw(cx);
-    let chat = ["session-tab-viewport", "tab-0", "tab-1", "tab-2", "tab-focus", "new-session"]
+    let chat = ["session-tab-viewport", "tab-0", "tab-1", "tab-2", "tab-focus", "new-session",
+        "tab-mark-0", "tab-mark-1", "tab-mark-2"]
         .map(|key| cx.debug_bounds(key).unwrap());
     view.update(cx, |app, cx| app.show_session_map(cx));
     draw(cx);
-    let map = ["map-tab-viewport", "map-tab-0", "map-tab-1", "map-tab-2", "map-tab-focus", "map-new-session"]
+    let map = ["map-tab-viewport", "map-tab-0", "map-tab-1", "map-tab-2", "map-tab-focus", "map-new-session",
+        "map-tab-mark-0", "map-tab-mark-1", "map-tab-mark-2"]
         .map(|key| cx.debug_bounds(key).unwrap());
     assert_eq!(chat, map, "opening the overview must not move tab marks or hit targets");
     tap(cx, "map-next");

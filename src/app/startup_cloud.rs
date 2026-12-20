@@ -15,6 +15,7 @@ impl MobileApp {
             let mut state = SessionState::default();
             state.session_id = Some(s.session_id.clone());
             state.session_title = Some(sidebar::session_title(s));
+            state.stored_transcript_bytes = s.transcript_bytes.unwrap_or_default();
             state.working_dir = s.working_dir.clone();
             self.seed_startup_tab(state, cx);
         }

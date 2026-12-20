@@ -52,6 +52,46 @@ class InternalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             internal.start('refresh-photo', self.fail)
 
+    def test_tab_signals_use_the_same_header_and_plan_crop_in_both_appearances(self):
+        for fixture, appearance in [('tab-signals', 'dark'), ('tab-phases', 'light')]:
+            with self.subTest(fixture=fixture, appearance=appearance):
+                scene = self.scene | dict(fixture=fixture, appearance=appearance, crop=[0, 82, 780, 260])
+                render.validate(scene, self.pins, internal=True)
+                with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+                    args, env = phone.sandbox(scene, '/app', None)
+                self.assertEqual(args[-1], fixture)
+                self.assertEqual(env['JCODE_MOBILE_APPEARANCE'], appearance)
+                self.assertEqual(env['JCODE_MOBILE_SIZE'], '390x844')
+
+    def test_tab_phases_only_changes_the_focused_plan(self):
+        sessions = internal.inventory('tab-phases')
+        original = internal.inventory('tab-signals')
+        plan = sessions[0].pop('todos')
+        original[0].pop('todos')
+        self.assertEqual(sessions, original)
+        self.assertEqual([(t['stage'], t['status']) for t in plan],
+                         [(1, 'completed'), (2, 'completed'), (2, 'in_progress'), (3, 'pending')])
+
+    def test_tab_signals_pair_history_sizes_across_linked_workspaces(self):
+        sessions = internal.inventory('tab-signals')
+        self.assertEqual({(s['host'], s['layout']['output']) for s in sessions}, {('Laptop', 1)})
+        self.assertEqual([s['layout']['workspace'] for s in sessions], [1] * 4 + [2] * 4)
+        self.assertEqual([s['transcript_bytes'] for s in sessions], [1024, 16384, 262144, 4194304] * 2)
+        self.assertTrue(all(s['live'] and s['message_count'] > 0 for s in sessions))
+        for i, session in enumerate(sessions):
+            self.assertEqual(session['layout']['focused'], i == 0)
+            self.assertEqual(session['layout']['active'], i == 0)
+            self.assertEqual(session['busy'], i == 0)
+        self.assertEqual(sessions[0]['todos'][0]['status'], 'in_progress')
+        plans = [s['todos'] for s in sessions]
+        self.assertEqual([(sum(t['status'] == 'completed' for t in plan), len(plan)) for plan in plans],
+                         [(0, 4), (1, 4), (2, 4), (4, 4), (4, 4), (3, 4), (2, 4), (0, 0)])
+        # The previous header recipe must still see its original single workspace.
+        original = internal.inventory('chat-tabs')
+        self.assertEqual(len(original), 8)
+        self.assertTrue(all(s['layout']['workspace'] == 1 and 'transcript_bytes' not in s
+                            and 'todos' not in s and 'busy' not in s for s in original))
+
     def signed_records(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / 'docs').mkdir()

@@ -62,6 +62,9 @@ mod tests {
             for id in 1..=10 {
                 app.new_tab(cx);
                 app.session.session_title = Some(format!("A long session title {id}"));
+                if id == 6 {
+                    app.session.stored_transcript_bytes = 128 * 1024;
+                }
             }
             app.focus_tab(5, cx);
         });
@@ -109,16 +112,18 @@ mod tests {
         let panel = point(px(195.), px(260.));
         let targets = hits(cx);
         let [a, b] = marks(cx);
-        assert!(a.size.height > b.size.height);
+        assert!(
+            a.size.height < b.size.height,
+            "the longer parked chat is taller"
+        );
+        assert_eq!(a.size.width, b.size.width, "both are in the same workspace");
         wheel(cx, panel, Started, 0.);
         for i in 0..=4 {
             wheel(cx, panel, Moved, -24.);
             assert_eq!(hits(cx), targets);
-            let [left, right] = marks(cx);
             let lerp = |a: Pixels, b: Pixels| a + (b - a) * (i as f32 / 4.);
             assert!((focus_x(cx) - lerp(a.center().x, b.center().x)).abs() <= px(1.));
-            assert!((left.size.height - lerp(a.size.height, b.size.height)).abs() <= px(1.));
-            assert!((right.size.height - lerp(b.size.height, a.size.height)).abs() <= px(1.));
+            assert_eq!(marks(cx), [a, b], "only the underline follows focus");
         }
         let landed = (marks(cx), focus_x(cx));
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
@@ -145,7 +150,7 @@ mod tests {
             touch_at(cx, id, Moved, start - point(px(72.), px(0.)));
             let mid = marks(cx);
             if id == 1 {
-                assert!((mid[0].size.height - mid[1].size.height).abs() <= px(1.));
+                assert_eq!(mid, initial.0);
                 assert!(focus_x(cx) > initial.1);
             } else {
                 assert_eq!((mid, focus_x(cx)), initial, "header cannot scroll away");
@@ -197,20 +202,61 @@ mod tests {
             app.session.session_title = Some("A long session name that would truncate".into());
             app.session.phase = jcode_mobile_core::ConnectionPhase::Connected;
             app.session.is_processing = true;
+            app.session.stored_transcript_bytes = u64::MAX;
             app.new_tab(cx);
         });
         draw(cx);
         let target = cx.debug_bounds("tab-0").unwrap();
         let busy = cx.debug_bounds("tab-mark-0").unwrap();
         let selected = cx.debug_bounds("tab-mark-1").unwrap();
-        assert!(busy.size.height < selected.size.height);
+        let dot = cx.debug_bounds("tab-busy-0").unwrap();
+        assert!(dot.bottom() < busy.top() && dot.top() >= target.top());
+        assert!((dot.center().x - busy.center().x).abs() <= px(1.));
+        assert!(cx.debug_bounds("tab-busy-1").is_none());
+        assert!(busy.size.height > selected.size.height);
         assert!(selected.size.width < target.size.width / 4.);
         assert_eq!(focus_x(cx), selected.center().x);
         tap(cx, "tab-0");
         draw(cx);
         assert_eq!(cx.debug_bounds("tab-0"), Some(target));
         assert_eq!(focus_x(cx), target.center().x);
-        assert_eq!(cx.debug_bounds("tab-mark-0").unwrap().size, selected.size);
-        assert!(cx.debug_bounds("tab-mark-1").unwrap().size.height < busy.size.height);
+        assert_eq!(cx.debug_bounds("tab-mark-0"), Some(busy));
+        assert_eq!(cx.debug_bounds("tab-mark-1"), Some(selected));
+        assert_eq!(cx.debug_bounds("tab-busy-0"), Some(dot));
+        assert!(busy.bottom() < cx.debug_bounds("tab-focus").unwrap().top());
+    }
+
+    #[gpui::test]
+    fn workspace_switch_reweights_the_entire_row_without_reflow(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.stored_transcript_bytes = 64 * 1024;
+            app.new_tab(cx);
+            app.new_tab(cx);
+            app.map.set_row(2, 1);
+            app.focus_tab(0, cx);
+        });
+        draw(cx);
+        let bars = |cx: &mut VisualTestContext| {
+            ["tab-mark-0", "tab-mark-1", "tab-mark-2"].map(|id| cx.debug_bounds(id).unwrap())
+        };
+        let hits = |cx: &mut VisualTestContext| {
+            ["tab-0", "tab-1", "tab-2"].map(|id| cx.debug_bounds(id).unwrap())
+        };
+        let original = hits(cx);
+        let [a, b, c] = bars(cx);
+        assert_eq!(a.size.width, b.size.width);
+        assert!(a.size.width > c.size.width && a.size.height > b.size.height);
+        tap(cx, "tab-2");
+        draw(cx);
+        assert_eq!(hits(cx), original);
+        let [x, y, z] = bars(cx);
+        assert_eq!(x.size.width, y.size.width);
+        assert_eq!(x.size.width, c.size.width);
+        assert_eq!(z.size.width, a.size.width);
+        assert_eq!(
+            [x, y, z].map(|r| r.size.height),
+            [a, b, c].map(|r| r.size.height)
+        );
     }
 }

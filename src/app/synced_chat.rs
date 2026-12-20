@@ -157,6 +157,8 @@ impl MobileApp {
             chat.session.host.clone_from(&row.host);
             chat.session.model.clone_from(&row.model);
             chat.session.cwd.clone_from(&row.cwd);
+            chat.session.transcript_bytes = row.transcript_bytes;
+            chat.session.message_count = row.message_count;
             parked.session.working_dir.clone_from(&row.cwd);
             if chat.session.todos != row.todos {
                 parked.session.todo_state = row.todo_snapshot();

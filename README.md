@@ -38,7 +38,11 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 Tap **+** to see **Common repos**. **Start** keeps your draft and opens a new session in that repo on the named computer or Cloud workspace. **Resume** opens an existing chat when a computer cannot start a new one. Scroll down for more folders. The directory picker below the editor only changes Cloud folders.
 
-The tallest, underlined mark in the header is the current tab. Gaps separate workspaces. Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer, tap the dimmed chat or swipe left outside an open tab.
+The underline marks the current session. Taller bars mean longer transcripts, and wider bars belong to the current workspace. Gaps separate workspaces. Color tracks todo completion: red for no todos or none done, amber at halfway, green when all are done. Canceled todos don't count. A dot above a bar means the session is working.
+
+The pinned todo bar matches the tab's overall progress color. Each segment fills as its own phase finishes.
+
+Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer, tap the dimmed chat or swipe left outside an open tab.
 
 - **Close a tab:** In the sidebar, swipe left on an open session until **Close tab** fills in, then lift. Slide back to cancel. The sidebar stays open, saved history is not deleted, and the last tab stays open.
 

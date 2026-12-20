@@ -821,13 +821,11 @@ pub(super) fn check_crowded_header(
                 let mark = cx.debug_bounds(MARKS[id as usize - 1]).unwrap();
                 assert_eq!(mark.intersect(&bounds), mark);
                 assert!((mark.center().x - bounds.center().x).abs() <= px(1.));
-                assert!(mark.size.width <= px(6.));
+                assert_eq!(mark.size.width, px(if positioned && id != focus { 3. } else { 6. }));
+                assert_eq!(mark.size.height, px(8.), "empty chat {id}");
                 if id == focus {
-                    assert_eq!(mark.size.height, px(24.));
                     assert!(mark.bottom() < underline.top());
                     assert!((underline.center().x - mark.center().x).abs() <= px(1.));
-                } else {
-                    assert!(mark.size.height < px(24.));
                 }
             }
             tap(cx, TABS[neighbor as usize - 1]);

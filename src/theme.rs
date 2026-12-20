@@ -133,6 +133,17 @@ impl Theme {
         }
     }
 
+    /// The tab and pinned plan use one scale, including on monochrome paper.
+    pub fn todo_ink(&self, done: usize, total: usize) -> Hsla {
+        let (green, amber, red) = self.metric_colors();
+        let progress = done as f32 / total.max(1) as f32;
+        if progress <= 0.5 {
+            red.blend(amber.opacity(progress * 2.))
+        } else {
+            amber.blend(green.opacity(progress * 2. - 1.))
+        }
+    }
+
     /// Pure black sets PROMPT_TINT_STRENGTH to 0: prompts are plain USER_BG.
     /// Light Neutral likewise uses plain USER_BG.
     pub fn prompt_background(_distance: usize) -> Hsla {
@@ -141,6 +152,12 @@ impl Theme {
         } else {
             c(0x121212)
         }
+    }
+}
+
+impl jcode_gpui_components::pinned_todo::Decorations for Theme {
+    fn progress_color(&self, done: usize, total: usize) -> Option<Hsla> {
+        Some(self.todo_ink(done, total))
     }
 }
 

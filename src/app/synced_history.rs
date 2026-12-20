@@ -764,8 +764,13 @@ impl MobileApp {
             h.validated = Some(Instant::now());
             h.uploaded_at_ms = tail.session.updated_at_ms;
         }
+        // A new total can change the header even on a conditional history hit.
+        changed |= chat.session.transcript_bytes != tail.session.transcript_bytes
+            || chat.session.message_count != tail.session.message_count;
         if tail.preview_only {
             // Only a normal poll owns connection, delivery and keepalive state.
+            chat.session.transcript_bytes = tail.session.transcript_bytes;
+            chat.session.message_count = tail.session.message_count;
             return changed;
         }
         // Conditional transcript hits can still change the pinned board. An

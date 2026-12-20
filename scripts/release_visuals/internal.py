@@ -17,6 +17,7 @@ import threading
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
+TAB_SIGNALS = ('tab-signals', 'tab-phases')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 
 
@@ -148,7 +149,7 @@ def inventory(action):
             del rows[0]['context']['account_usage']
         return rows
     titles = ('Trail guide', 'Lake map', 'Packing list', 'Ferry times')
-    if action == 'chat-tabs':
+    if action in ('chat-tabs', *TAB_SIGNALS):
         titles += ('Weather', 'Photos', 'Picnic', 'Campsites')
     elif action not in ('drawer', *SIDEBAR, *MAP):
         titles = titles[:1]
@@ -158,6 +159,24 @@ def inventory(action):
                                   account_masked_email='a***z@example.invalid' if action == 'footer' else None),
                      layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
                 for i, title in enumerate(titles)]
+    if action in TAB_SIGNALS:
+        # Repeat the same history sizes in each workspace, but reverse the
+        # progress gradient so completion and transcript length vary independently.
+        sizes_kib = (1, 16, 256, 4096)
+        completed = (2 if action == 'tab-phases' else 0, 1, 2, 4, 4, 3, 2, None)
+        for i, (session, done) in enumerate(zip(sessions, completed, strict=True)):
+            workspace, column = divmod(i, len(sizes_kib))
+            session['layout'].update(workspace=workspace+1, column=column+1)
+            session.update(transcript_bytes=sizes_kib[column] * 1024, message_count=2, busy=i == 0, todos=[])
+            if done is not None:
+                for j, task in enumerate(('Research', 'Outline', 'Draft', 'Review')):
+                    status = 'completed' if j < done else 'pending'
+                    if session['busy'] and j == done:
+                        status = 'in_progress'
+                    session['todos'].append(dict(id=str(j), content=task, priority='high', status=status))
+        if action == 'tab-phases':
+            for todo, stage in zip(sessions[0]['todos'], (1, 2, 2, 3), strict=True):
+                todo['stage'] = stage
     if action in ('sidebar', 'branch-search'):
         for session, branch in zip(sessions, ('main', 'lake-routes', 'checklist', 'ferry')):
             session['context']['git'] = dict(branch=branch, changed=0, untracked=0, ahead=0, behind=0)

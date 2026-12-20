@@ -104,6 +104,7 @@ mod streaming_tests;
 #[cfg(test)]
 mod synced_render_tests;
 mod synced_sessions;
+mod tab_metrics;
 mod tab_motion;
 mod todo_completion;
 mod tool_changes;
@@ -2201,8 +2202,8 @@ impl MobileApp {
             .overflow_hidden()
             .w(px(viewport))
             .h(px(44.));
-        // The same focus weights drive the marks and a single underline. Keep
-        // it separate from activity ink so even a busy tab is unmistakable.
+        // Only the underline follows a swipe. The bars still describe their
+        // own sessions while focus passes between them.
         if let Some(first) = slots.first() {
             let x: f32 = slots.iter().map(|s| (s.left + s.width / 2.) * s.focus).sum();
             let width = first.width.clamp(8., 14.);
@@ -2223,15 +2224,21 @@ impl MobileApp {
             let right = snap(slot.left + slot.width);
             let id = slot.id;
             let focused = id == tab;
-            let weight = slot.focus;
             let tile = self.laptop_tile(id);
             let s = self.tab_session(id);
-            let title: SharedString = s
-                .and_then(|s| s.session_title.clone())
-                .unwrap_or_else(|| "New session".into())
-                .into();
+            let metrics = s.map(|session| tab_metrics::Metrics::read(session, self.computer_session(id)))
+                .unwrap_or_default();
+            let mut title = s.and_then(|s| s.session_title.clone()).unwrap_or_else(|| "New session".into());
+            if let Some(tile) = tile {
+                title.push_str(", ");
+                title.push_str(&tile.description());
+            }
+            metrics.describe(&mut title);
             let busy =
                 s.is_some_and(|s| matches!(s.phase, ConnectionPhase::Connected) && s.is_processing);
+            if busy {
+                title.push_str(", working");
+            }
             let held = live && self.feel.g.tab_scrub().is_some_and(|(origin, dx)| {
                 if dx.abs() < crate::gestures::SLOP {
                     origin == id
@@ -2239,31 +2246,15 @@ impl MobileApp {
                     focused
                 }
             });
-            let (height, width, ink) = if held {
-                (20., 5., t.accent)
-            } else if busy {
-                (18., 4., t.ok)
-            } else if slot.same_row {
-                (14., 3., t.text_secondary)
-            } else {
-                (10., 3., t.text_muted)
-            };
-            let height = height + (24. - height) * weight;
-            let width = (width + (6. - width) * weight).min(slot.width * (0.46 + 0.24 * weight));
-            let ink = if busy {
-                ink
-            } else {
-                ink.blend(t.text_strong.opacity(weight))
-            };
+            let width = tab_metrics::mark_width(&slot);
+            let height = metrics.height();
+            let ink = metrics.ink(t);
             strip = strip.child(
                 div()
                     .id(("tab", id))
                     .debug_selector(move || if overview { format!("map-tab-{id}") } else { format!("tab-{id}") })
                     .role(gpui::Role::Tab)
-                    .aria_label(match tile {
-                        Some(tile) => format!("{title}, {}", tile.description()).into(),
-                        None => title,
-                    })
+                    .aria_label(title)
                     .aria_selected(focused)
                     .absolute()
                     .left(px(left))
@@ -2274,6 +2265,12 @@ impl MobileApp {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .when(held, |d| d.rounded_full().bg(t.text_strong.opacity(0.12)))
+                    .when(busy, |d| d.child(
+                        tab_mark(width.min(3.), 3., t.text_strong)
+                            .debug_selector(move || if overview { format!("map-tab-busy-{id}") } else { format!("tab-busy-{id}") })
+                            .absolute().top(px((44. - height) / 2. - 6.)),
+                    ))
                     .child(
                         tab_mark(width, height, ink)
                             .debug_selector(move || if overview { format!("map-tab-mark-{id}") } else { format!("tab-mark-{id}") }),
@@ -3069,7 +3066,7 @@ impl MobileApp {
             return todo_completion::Placement::pinned(
                 card.mx(px(14.)).my(px(2.)).px(px(10.)).h(px(44.))
                     .flex().items_center().rounded(px(10.)).ink_border(10., t.text_muted)
-                    .child(view.render_inline(progress)).into_any_element(),
+                    .child(view.render_inline_with(t, progress)).into_any_element(),
             );
         }
         let margin = px(14.);
@@ -3078,7 +3075,7 @@ impl MobileApp {
         // status when a neighbor mounts. Measure against the full chat column
         // even when only a slice is visible. Inline reports use their row.
         let width = (px(self.content_width()) - (margin + padding) * 2.).max(px(1.));
-        let body = view.render_with_progress(&(), progress).when(!finished, |d| d.w(width)).when(expanded, |d| {
+        let body = view.render_with_progress(t, progress).when(!finished, |d| d.w(width)).when(expanded, |d| {
             d.children(snapshot.goals.iter().filter_map(|goal| {
                 let note = goal.feedback_loop.as_deref()?.trim();
                 let lane = goal.group.as_deref().map(str::trim).filter(|s| !s.is_empty());

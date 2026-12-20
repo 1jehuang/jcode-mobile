@@ -1358,7 +1358,7 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:if": 5,
+        "debug_selector:dynamic:if": 6,
         "id:literal:new-session": 1,
         "id:literal:session-tabs": 1,
         "id:tuple:literal:tab": 1
@@ -1368,9 +1368,10 @@
           "kind": "hit_tested",
           "tests": [
             "src/app/navigation_coverage.rs::crowded_header_fits_and_switches_all_tabs",
-            "src/app/niri_layout_tests.rs::crowded_header_keeps_all_workspaces_visible"
+            "src/app/niri_layout_tests.rs::crowded_header_keeps_all_workspaces_visible",
+            "src/app/tab_motion.rs::tests::workspace_switch_reweights_the_entire_row_without_reflow"
           ],
-          "note": "Full-height tab targets stay fixed as the taller, underlined mark changes. Gaps follow map workspace order. Small marks are not a substitute for the larger drawer and map targets."
+          "note": "Full-height targets and transcript heights stay fixed as the underline moves and the current workspace widens. Gaps follow map workspace order. Small marks are not a substitute for the larger drawer and map targets."
         },
         {
           "kind": "hit_tested",
