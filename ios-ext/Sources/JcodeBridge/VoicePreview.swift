@@ -1,4 +1,4 @@
-// Optional early words only. Rust owns capture, the authoritative relay, and the
+// Optional local words. Rust owns capture, the authoritative relay, and the
 // session id that makes a callback racing stop harmless.
 import Foundation
 #if canImport(Speech) && compiler(>=6.2)
@@ -24,6 +24,13 @@ public func jcode_voice_preview_start(_ id: UInt64, _ callback: @escaping VoiceP
 public func jcode_voice_preview_push(_ handle: UnsafeMutableRawPointer, _ samples: UnsafePointer<Int16>, _ sampleCount: Int) -> Int32 {
     guard #available(iOS 26, *) else { return 0 }
     return Unmanaged<VoicePreview>.fromOpaque(handle).takeUnretainedValue().push(samples, sampleCount)
+}
+
+// Optional EOF for a review draft. Rust still owns the handle until stop.
+@_cdecl("jcode_voice_preview_finish")
+public func jcode_voice_preview_finish(_ handle: UnsafeMutableRawPointer) {
+    guard #available(iOS 26, *) else { return }
+    Unmanaged<VoicePreview>.fromOpaque(handle).takeUnretainedValue().finish()
 }
 
 @_cdecl("jcode_voice_preview_stop")
@@ -53,6 +60,7 @@ final class VoicePreview {
                 text.withCString(encodedAs: UTF8.self) { callback(id, $0, text.utf8.count) }
             }
             continuation.finish()
+            // Terminal on success or failure, always after the last text callback.
             if !Task.isCancelled { callback(id, nil, 0) }
         }
     }
@@ -72,6 +80,10 @@ final class VoicePreview {
             return 0
         }
         return 1
+    }
+
+    func finish() {
+        input.finish()
     }
 
     func stop() {
@@ -123,15 +135,27 @@ struct VoicePreviewText {
         try Task.checkCancellation()
         try await analyzer.prepareToAnalyze(in: format)
         try Task.checkCancellation()
-        try await analyzer.start(inputSequence: buffers)
+        // analyzeSequence waits for EOF and returns the last sample time. Consume
+        // results concurrently so live words and final revisions stay ordered.
+        async let analysis: Void = {
+            do {
+                guard let end = try await analyzer.analyzeSequence(buffers) else { throw CancellationError() }
+                try Task.checkCancellation()
+                try await analyzer.finalizeAndFinish(through: end)
+            } catch {
+                // Empty or failed input must also close the results stream.
+                if !Task.isCancelled { await analyzer.cancelAndFinishNow() }
+            }
+        }()
         var transcript = VoicePreviewText()
         for try await result in module.results {
             try Task.checkCancellation()
             report(transcript.replace(start: result.range.start.seconds, end: result.range.end.seconds,
                                       text: String(result.text.characters)))
         }
+        await analysis
     } onCancel: {
-        // Finishing input alone leaves the analyzer waiting for another stream.
+        // Stop discards pending words even if finalization is already underway.
         Task { await analyzer.cancelAndFinishNow() }
     }
 }

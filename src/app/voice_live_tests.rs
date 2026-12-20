@@ -617,6 +617,218 @@ fn final_error_without_preview_preserves_original_draft(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn voice_limit_keeps_only_owned_device_words_and_never_sends(cx: &mut TestAppContext) {
+    cx.update(init);
+    for auto_send in [true, false] {
+        for outcome in ["corrected", "retracted", "edited", "cancelled"] {
+            let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+            let photo = SessionImage::new("image/jpeg", vec![1]);
+            view.update(cx, |app, cx| {
+                seed(app, "Typed", cx);
+                app.session.phase = ConnectionPhase::Connected;
+                app.session.session_id = Some("voice-limit".into());
+                app.paste_photo(photo.clone(), cx);
+                app.prepare_voice_draft(auto_send, cx);
+                let recording = Recording::test_limited();
+                recording.test_device("initial words");
+                app.voice.recording = Some(recording);
+                assert!(app.poll_live_voice(app.voice.generation, app.active_tab, cx));
+                assert!(app.voice.status().unwrap().contains("on-device draft"));
+                assert_eq!(app.composer.read(cx).text(), "Typed initial words");
+                if outcome == "edited" {
+                    app.composer.update(cx, |input, cx| input.set_text("Edited by hand", cx));
+                }
+                // This correction is still in the mailbox when live polling ends.
+                let tail = if outcome == "retracted" { "" } else { "complete thought" };
+                app.voice.recording.as_ref().unwrap().test_device(tail);
+                app.transcribe_voice(cx);
+                assert_eq!(app.voice.status().as_deref(), Some("Finishing on-device draft…"));
+                if outcome == "cancelled" {
+                    app.cancel_voice(cx);
+                }
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |app, cx| {
+                assert!(!app.voice.sending() && !app.voice.busy);
+                assert!(app.session.transcript.is_empty());
+                assert_eq!(app.debug_share_probe.submitted_count, 0);
+                assert_eq!(app.unreserved_attachments(), [photo]);
+                assert_eq!(app.composer.read(cx).text(), match outcome {
+                    "corrected" => "Typed complete thought",
+                    "edited" => "Edited by hand",
+                    _ => "Typed",
+                });
+                if outcome == "cancelled" {
+                    assert!(app.voice.status().is_none());
+                } else {
+                    let status = app.voice.status().unwrap();
+                    assert!(status.contains("limit reached") && !status.contains("429"));
+                    assert_eq!(status.contains("Live voice draft kept"), outcome == "corrected");
+                }
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn voice_limit_cancel_touch_cannot_send_words_or_photos_on_lift(cx: &mut TestAppContext) {
+    use super::super::navigation_coverage::{draw, mount, touch_at};
+    use gpui::TouchPhase::{Ended, Started};
+
+    for auto_send in [false, true] {
+        for words in ["For review", ""] {
+            let (view, cx) = mount(cx);
+            let photo = SessionImage::new("image/jpeg", vec![1]);
+            view.update(cx, |app, cx| {
+                app.session.phase = ConnectionPhase::Connected;
+                app.session.session_id = Some("voice-limit".into());
+                app.paste_photo(photo.clone(), cx);
+                app.prepare_voice_draft(auto_send, cx);
+                let recording = Recording::test_limited();
+                recording.test_device(words);
+                app.voice.recording = Some(recording);
+                app.transcribe_voice(cx);
+            });
+            draw(cx);
+            let button = cx.debug_bounds("cancel-dictation").unwrap().center();
+            touch_at(cx, 90, Started, button);
+            cx.run_until_parked();
+            draw(cx);
+            let send = cx.debug_bounds("send").unwrap();
+            assert!(send.contains(&button), "{button:?} is outside {send:?}");
+            touch_at(cx, 90, Ended, button);
+            view.read_with(cx, |app, cx| {
+                assert_eq!(app.composer.read(cx).text(), words);
+                assert_eq!(app.unreserved_attachments(), [photo]);
+                assert_eq!(app.debug_share_probe.submitted_count, 0);
+            });
+            // A fresh tap still sends, with no arbitrary time window.
+            touch_at(cx, 91, Started, send.center());
+            touch_at(cx, 91, Ended, send.center());
+            view.read_with(cx, |app, _| assert_eq!(app.debug_share_probe.submitted_count, 1));
+        }
+    }
+}
+
+#[gpui::test]
+fn voice_limit_recovery_stays_before_the_next_preview_even_if_it_is_cancelled(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        seed(app, "Typed", cx);
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(Recording::test_limited());
+        revision(app, "unfinished", cx);
+        app.transcribe_voice(cx);
+        // A later pull is already live when the first one's tail arrives.
+        app.prepare_voice_draft(true, cx);
+        revision(app, "second", cx);
+        app.voice_segment_done(0, Err("limit".into()), Some("first".into()), cx);
+        assert_eq!(app.composer.read(cx).text(), "Typed first second");
+        revision(app, "", cx);
+        assert_eq!(app.composer.read(cx).text(), "Typed first");
+        revision(app, "corrected", cx);
+        assert_eq!(app.composer.read(cx).text(), "Typed first corrected");
+        app.discard_voice_capture(cx);
+        assert_eq!(app.composer.read(cx).text(), "Typed first");
+        assert!(app.session.transcript.is_empty());
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, cx| assert_eq!(app.composer.read(cx).text(), "Typed first"));
+}
+
+#[gpui::test]
+fn voice_limit_early_failure_waits_for_an_earlier_drain(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    let photos = [1, 2].map(|id| SessionImage::new("image/jpeg", vec![id]));
+    view.update(cx, |app, cx| {
+        seed(app, "Typed", cx);
+        for (photo, words) in photos.iter().zip(["first", "second"]) {
+            app.paste_photo(photo.clone(), cx);
+            app.prepare_voice_draft(true, cx);
+            app.voice.recording = Some(Recording::test_limited());
+            revision(app, words, cx);
+            if words == "first" {
+                app.transcribe_voice(cx);
+            } else {
+                app.finish_live_voice(app.voice.generation, app.active_tab, Err("limit".into()), cx);
+            }
+        }
+        assert_eq!(app.composer.read(cx).text(), "Typed");
+        assert!(app.unreserved_attachments().is_empty());
+        assert!(app.voice.recording.is_none() && app.voice.sending());
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "Typed first second");
+        assert_eq!(app.unreserved_attachments(), photos);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+}
+
+#[gpui::test]
+fn voice_limit_during_next_start_does_not_adopt_user_edits(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        seed(app, "Typed", cx);
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(Recording::test_limited());
+        revision(app, "first", cx);
+        app.transcribe_voice(cx);
+        app.prepare_voice_draft(true, cx);
+        app.voice.starting = true;
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "Typed first");
+        app.voice.starting = false;
+        revision(app, "second", cx);
+        assert_eq!(app.composer.read(cx).text(), "Typed first second");
+        app.composer.update(cx, |input, cx| input.set_text("Deliberate edit", cx));
+        revision(app, "replacement", cx);
+        app.discard_voice_capture(cx);
+        assert_eq!(app.composer.read(cx).text(), "Deliberate edit");
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+}
+
+#[gpui::test]
+fn voice_limit_explains_review_beside_the_meter_without_moving_it(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    for (width, scale) in [(320., 1.), (320., 1.15), (320., 1.3), (320., 1.6), (390., 1.)] {
+        let _settings = crate::system::settings_fixture(scale, scale > 1., width > 320.);
+        cx.simulate_resize(gpui::size(px(width), px(844.)));
+        view.update(cx, |app, cx| {
+            seed(app, "Draft", cx);
+            app.prepare_voice_draft(true, cx);
+            app.voice.live.levels = vec![0.1, 0.2];
+            app.feel.voice_gesture.feed(-80., false);
+            app.feel.voice_wheel_at = Some(std::time::Instant::now());
+            app.voice.recording = Some(Recording::test_limited());
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let meter = cx.debug_bounds("voice-live-waveform").unwrap();
+        let input = cx.debug_bounds("composer-input").unwrap();
+        view.update(cx, |app, cx| {
+            assert!(app.poll_live_voice(app.voice.generation, app.active_tab, cx));
+            assert_eq!(app.voice.levels(), [0.1, 0.2]);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let notice = cx.debug_bounds("voice-draft-only").unwrap();
+        assert_eq!(cx.debug_bounds("voice-live-waveform"), Some(meter),
+            "{width}pt: draft notice {notice:?}, composer {input:?} -> {:?}", cx.debug_bounds("composer-input"));
+        assert!(notice.left() >= meter.right() && notice.right() <= px(width),
+            "{width}pt: draft notice {notice:?} overlaps waveform {meter:?}");
+        assert_eq!(cx.debug_bounds("composer-input"), Some(input));
+        view.update(cx, |app, cx| app.cancel_voice(cx));
+    }
+}
+
+#[gpui::test]
 fn mocked_signal_renders_beside_mic_without_resizing_composer(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
@@ -725,6 +937,7 @@ fn a_late_segment_does_not_send_into_a_replaced_session(cx: &mut TestAppContext)
                 tab: app.active_tab,
                 prompt,
                 partial: "draft".into(),
+                draft_only: false,
                 cancel: Default::default(),
                 result: Some(Ok("final words".into())),
             },

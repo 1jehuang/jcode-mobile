@@ -1,6 +1,6 @@
 //! Optional local *preview*, never a source of sendable speech. Both producers
 //! publish complete replacements. Don't mix fragments from two recognizers.
-use super::Events;
+use super::{Audio, AudioPreview, Events, validate_frame};
 use std::{
     collections::BTreeMap,
     ffi::c_void,
@@ -25,14 +25,24 @@ pub(super) enum Source {
         updated: Instant,
         cloud: Option<String>,
     },
+    // The relay refused a start. No later cloud prefix can supersede the
+    // device's whole draft. A terminal callback releases the bounded drain.
+    Draft(Option<tokio::sync::oneshot::Sender<()>>),
     Cloud,
 }
 
 impl Events {
     pub(super) fn cloud_revision(&mut self, text: String, now: Instant) {
+        if matches!(self.source, Source::Draft(_)) {
+            return;
+        }
         if let Source::Device { updated, cloud } = &mut self.source {
             // Silence alone is not a stall. Only hand over on fresh relay
             // progress, never on a timer replaying a cached, shorter phrase.
+            if text.trim().is_empty() {
+                *cloud = None;
+                return;
+            }
             if now.saturating_duration_since(*updated) < STALL || cloud.as_ref() == Some(&text) {
                 *cloud = Some(text);
                 return;
@@ -49,7 +59,8 @@ impl Events {
             return;
         }
         match &mut self.source {
-            Source::Cloud => return,
+            Source::Cloud | Source::Draft(None) => return,
+            Source::Draft(Some(_)) => {}
             Source::Pending if text.trim().is_empty() => return,
             Source::Pending => {
                 self.source = Source::Device {
@@ -63,6 +74,12 @@ impl Events {
     }
 
     fn fallback(&mut self) {
+        if let Source::Draft(done) = &mut self.source {
+            if let Some(done) = done.take() {
+                let _ = done.send(());
+            }
+            return;
+        }
         let old = std::mem::replace(&mut self.source, Source::Cloud);
         if let Source::Device {
             cloud: Some(text), ..
@@ -73,7 +90,7 @@ impl Events {
     }
 
     fn wants_audio(&self) -> bool {
-        !matches!(self.source, Source::Cloud) && self.finished.is_none()
+        !matches!(self.source, Source::Cloud | Source::Draft(None)) && self.finished.is_none()
     }
 }
 
@@ -86,6 +103,7 @@ type Stop = unsafe extern "C" fn(*mut c_void);
 struct Api {
     start: Start,
     push: Push,
+    finish: Stop,
     stop: Stop,
 }
 
@@ -94,7 +112,7 @@ fn api() -> Option<Api> {
     use crate::media::symbol;
     static API: std::sync::OnceLock<Option<Api>> = std::sync::OnceLock::new();
     *API.get_or_init(|| {
-        // SAFETY: these three C signatures are exported together by VoicePreview.swift.
+        // SAFETY: these C signatures are exported together by VoicePreview.swift.
         // Missing/older bridges simply keep the standard cloud preview.
         unsafe {
             Some(Api {
@@ -103,6 +121,9 @@ fn api() -> Option<Api> {
                 )?),
                 push: std::mem::transmute::<*mut c_void, Push>(symbol(
                     c"jcode_voice_preview_push",
+                )?),
+                finish: std::mem::transmute::<*mut c_void, Stop>(symbol(
+                    c"jcode_voice_preview_finish",
                 )?),
                 stop: std::mem::transmute::<*mut c_void, Stop>(symbol(
                     c"jcode_voice_preview_stop",
@@ -133,7 +154,7 @@ extern "C" fn revision(id: u64, data: *const u8, len: usize) {
         return;
     }
     // SAFETY: Swift lends these UTF-8 bytes for the callback only. A non-null
-    // empty string is a retraction. Null indicates a failed local recognizer.
+    // empty string is a retraction. Null marks completion or failure.
     match std::str::from_utf8(unsafe { std::slice::from_raw_parts(data, len) }) {
         Ok(text) => events.device_revision(text, Instant::now()),
         Err(_) => events.fallback(),
@@ -179,31 +200,80 @@ impl Drop for Preview {
     }
 }
 
+pub(super) struct Tap {
+    events: Arc<Mailbox>,
+    load: Option<fn() -> Option<Api>>,
+    preview: Option<Preview>,
+}
+
 #[cfg(target_os = "ios")]
-pub(super) fn tap(events: Arc<Mailbox>) -> impl FnMut(&[i16]) {
+pub(super) fn tap(events: Arc<Mailbox>) -> Tap {
     tap_with(events, api)
 }
 
-fn tap_with(events: Arc<Mailbox>, load: impl FnOnce() -> Option<Api>) -> impl FnMut(&[i16]) {
-    // Resolve the bridge only on the first valid PCM frame, so cloud setup
-    // never waits on a cold framework load or opens an empty preview.
-    let mut load = Some(load);
-    let mut preview = None;
-    move |samples| {
-        if let Some(load) = load.take() {
-            preview = load().and_then(|api| Preview::start(&events, api));
+fn tap_with(events: Arc<Mailbox>, load: fn() -> Option<Api>) -> Tap {
+    Tap { events, load: Some(load), preview: None }
+}
+
+impl AudioPreview for Tap {
+    fn push(&mut self, samples: &[i16]) {
+        // Resolve the bridge only on the first valid PCM frame, so cloud setup
+        // never waits on a cold framework load or opens an empty preview.
+        if let Some(load) = self.load.take() {
+            self.preview = load().and_then(|api| Preview::start(&self.events, api));
         }
-        let Some(active) = &mut preview else { return };
+        let Some(active) = &mut self.preview else { return };
         // Never hold a Rust lock while invoking Swift, even on setup failure.
-        let wanted = events.lock().is_ok_and(|e| e.wants_audio());
+        let wanted = self.events.lock().is_ok_and(|e| e.wants_audio());
         if !wanted || !active.push(samples) {
-            if let Ok(mut e) = events.lock() {
+            if let Ok(mut e) = self.events.lock() {
                 e.fallback();
             }
-            preview.take();
+            self.preview.take();
         }
     }
+
+    async fn keep_draft(&mut self, pcm: &mut Audio) -> Result<(), String> {
+        // A quick rejection can beat the first sample. Never start a second
+        // recognizer if the first already stopped or yielded to cloud words.
+        if self.load.is_some() {
+            let Some(frame) = pcm.recv().await else { return Ok(()) };
+            validate_frame(&frame)?;
+            self.push(&frame);
+        }
+        let Some(active) = &mut self.preview else { return Ok(()) };
+        let (tx, mut done) = tokio::sync::oneshot::channel();
+        {
+            let Ok(mut events) = self.events.lock() else { return Ok(()) };
+            if !events.wants_audio() {
+                return Ok(());
+            }
+            events.source = Source::Draft(Some(tx));
+            events.changed.notify_one();
+        }
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut done => return Ok(()),
+                frame = pcm.recv() => {
+                    let Some(frame) = frame else { break };
+                    validate_frame(&frame)?;
+                    if !active.push(&frame) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        // SAFETY: finish borrows the handle until it returns. Drop remains
+        // the sole owner of stop, including on timeout and cancellation.
+        unsafe { (active.api.finish)(active.handle.as_ptr()) };
+        let _ = tokio::time::timeout(Duration::from_secs(2), done).await;
+        Ok(())
+    }
 }
+
+#[cfg(test)]
+mod limit_tests;
 
 #[cfg(test)]
 mod tests {
@@ -272,7 +342,7 @@ mod tests {
     #[tokio::test]
     async fn device_sees_audio_during_setup_and_retires_before_final_commit_reply() {
         use tokio::sync::{mpsc, oneshot};
-        let (tx, rx) = mpsc::channel(3);
+        let (tx, mut rx) = mpsc::channel(3);
         let (connected, session) = oneshot::channel();
         let (retired, stopped) = oneshot::channel::<()>();
         let mut connect = Some(async move { Ok((session.await.unwrap(), stopped)) });
@@ -288,7 +358,7 @@ mod tests {
             );
         };
         let stream = transcribe_segments(
-            rx,
+            &mut rx,
             Arc::new(AtomicBool::new(false)),
             preview,
             || connect.take().unwrap(),
@@ -355,9 +425,10 @@ mod tests {
             revision(*id, b"late".as_ptr(), 4);
         }
         let events = Arc::new(Mutex::new(Events::default()));
-        let mut tap = tap_with(events.clone(), || Some(Api { start, push, stop }));
-        tap(&[1; 1601]);
-        tap(&[2; 800]);
+        unsafe extern "C" fn finish(_: *mut c_void) {}
+        let mut tap = tap_with(events.clone(), || Some(Api { start, push, finish, stop }));
+        tap.push(&[1; 1601]);
+        tap.push(&[2; 800]);
         drop(tap);
         let trace = TRACE.lock().unwrap();
         assert_eq!(trace.sizes, [800, 800, 1]);

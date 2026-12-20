@@ -658,8 +658,10 @@ pub fn voice_stroke(w: usize, h: usize, slot: u8) -> Vec<f32> {
     let scale = w as f32 / 4.;
     let seed = slot as f32 + 1.;
     let variation = |n| hash21([seed, n]) * 2. - 1.;
-    let lean = variation(1.) * 0.66;
-    let bend = variation(2.) * 0.46;
+    // At a four-point pitch, the pen should read as texture. Let the sound,
+    // not the slot's random slope or weight, determine which marks stand out.
+    let lean = variation(1.) * 0.21;
+    let bend = variation(2.) * 0.14;
     let weight = variation(3.);
     let down = variation(4.) > 0.;
     let dot = h < w;
@@ -669,12 +671,12 @@ pub fn voice_stroke(w: usize, h: usize, slot: u8) -> Vec<f32> {
         let t = 2. * along - 1.;
         let pressure = vnoise([seed * 3.7, along * 3.2 + 5.7]);
         let (center, radius) = if dot {
-            (lean * 0.25, 0.98 + weight * 0.1)
+            (lean * 0.25, 0.98 + weight * 0.04)
         } else {
             let taper = smoothstep(0.55, 1., if down { along } else { 1. - along });
-            let center = (lean * t + bend * (1. - 2. * t * t)).clamp(-0.86, 0.86);
-            let nib = (0.92 + weight * 0.19) * (0.78 + 0.46 * pressure) * (1. - taper * 0.55);
-            (center, nib.clamp(0.36, 1.38 - center.abs()))
+            let center = (lean * t + bend * (1. - 2. * t * t)).clamp(-0.30, 0.30);
+            let nib = (0.92 + weight * 0.06) * (0.93 + 0.14 * pressure) * (1. - taper * 0.17);
+            (center, nib)
         };
         let r = radius * scale;
         let cap = (r - (y.min(h - 1 - y) as f32 + 0.5)).max(0.);
@@ -683,7 +685,7 @@ pub fn voice_stroke(w: usize, h: usize, slot: u8) -> Vec<f32> {
             *alpha = (r + 0.5 - dx.hypot(cap)).clamp(0., 1.);
         }
     }
-    let mut stamp = pen_at(&mask, w, h, 0.24 * scale, seed * 17.);
+    let mut stamp = pen_at(&mask, w, h, 0.08 * scale, seed * 17.);
     for row in stamp.chunks_exact_mut(w) {
         row[0] = 0.;
         row[w - 1] = 0.;

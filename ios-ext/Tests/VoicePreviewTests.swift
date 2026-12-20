@@ -3,7 +3,7 @@
 import Foundation
 
 private enum Event: Equatable {
-    case text(String), unavailable, cancelled
+    case text(String), terminal, cancelled
 }
 private let events = AsyncStream<Event>.makeStream()
 
@@ -13,12 +13,24 @@ private func receive(_ id: UInt64, _ bytes: UnsafePointer<UInt8>?, _ count: Int)
         events.continuation.yield(.text(String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)))
     } else {
         precondition(count == 0)
-        events.continuation.yield(.unavailable)
+        events.continuation.yield(.terminal)
     }
 }
 
 @main
 struct VoicePreviewTests {
+    // The slot becomes reusable once the preceding worker exits.
+    @MainActor private static func mock(
+        _ transcribe: @escaping @Sendable (VoicePreview.Input, (String) -> Void) async throws -> Void
+    ) async -> UnsafeMutableRawPointer {
+        while true {
+            if let preview = VoicePreview(.max, receive, transcribe: transcribe) {
+                return Unmanaged.passRetained(preview).toOpaque()
+            }
+            await Task.yield()
+        }
+    }
+
     static func main() async {
         #if !canImport(Speech)
         precondition(jcode_voice_preview_start(.max, receive) == nil)
@@ -65,15 +77,76 @@ struct VoicePreviewTests {
         precondition(jcode_voice_preview_push(handle, frame, 1) == 0)
         jcode_voice_preview_stop(handle)
 
-        // The slot is reusable once the cancelled worker has exited.
-        var unavailable: VoicePreview?
-        repeat {
-            await Task.yield()
-            unavailable = VoicePreview(.max, receive) { _, _ in }
-        } while unavailable == nil
+        let unavailable = await mock { _, _ in }
         let failure = await results.next()
-        precondition(failure == .unavailable)
-        precondition(unavailable!.push(frame, 1) == 0)
-        unavailable!.stop()
+        precondition(failure == .terminal)
+        precondition(jcode_voice_preview_push(unavailable, frame, 1) == 0)
+        jcode_voice_preview_stop(unavailable)
+
+        // EOF must not wait for startup or discard queued audio. The last word
+        // arrives only after the mock has read all the way through EOF.
+        let startup = AsyncStream<Void>.makeStream()
+        let review = await mock { input, report in
+            for await _ in startup.stream {}
+            var received: [[Int16]] = []
+            for await samples in input {
+                received.append(samples)
+                if received.count == 1 { report("last") }
+            }
+            precondition(received == [[1], [2]])
+            report("last word")
+        }
+        let isRetained = { [weak preview = Unmanaged<VoicePreview>.fromOpaque(review).takeUnretainedValue()] in
+            preview != nil
+        }
+        precondition(jcode_voice_preview_push(review, [1], 1) == 1)
+        precondition(jcode_voice_preview_push(review, [2], 1) == 1)
+        jcode_voice_preview_finish(review)
+        precondition(isRetained())
+        startup.continuation.finish()
+        for expected in [Event.text("last"), .text("last word"), .terminal] {
+            let result = await results.next()
+            precondition(result == expected)
+        }
+        jcode_voice_preview_stop(review)
+        precondition(!isRetained())
+
+        // Normal cloud completion and timeout during a drain both discard late
+        // words and suppress the terminal callback.
+        for draining in [false, true] {
+            let hold = AsyncStream<Void>.makeStream()
+            let pending = await mock { input, report in
+                for await _ in input { report("live") }
+                if draining {
+                    report("draining")
+                    for await _ in hold.stream {}
+                }
+                precondition(Task.isCancelled)
+                report("discarded")
+                events.continuation.yield(.cancelled)
+            }
+            precondition(jcode_voice_preview_push(pending, frame, 1) == 1)
+            let live = await results.next()
+            precondition(live == .text("live"))
+            if draining {
+                jcode_voice_preview_finish(pending)
+                let tail = await results.next()
+                precondition(tail == .text("draining"))
+            }
+            jcode_voice_preview_stop(pending)
+            let stopped = await results.next()
+            precondition(stopped == .cancelled)
+        }
+
+        let failed = await mock { input, report in
+            for await _ in input { report("partial") }
+            throw CancellationError()
+        }
+        precondition(jcode_voice_preview_push(failed, frame, 1) == 1)
+        jcode_voice_preview_finish(failed)
+        let partial = await results.next()
+        let terminal = await results.next()
+        precondition(partial == .text("partial") && terminal == .terminal)
+        jcode_voice_preview_stop(failed)
     }
 }

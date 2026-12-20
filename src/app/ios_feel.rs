@@ -69,6 +69,7 @@ struct MsgMenu {
 pub(super) struct Feel {
     pub g: Gestures,
     pub voice_gesture: crate::voice_gesture::VoiceGesture,
+    /// A press that began on Stop or Cancel before a draft returned is not Send.
     pub(super) recalled_at: Option<Instant>,
     pub voice_wheel_at: Option<Instant>,
     voice_phased: bool,
@@ -628,14 +629,16 @@ impl MobileApp {
             || pull > 0.5
             || (self.voice.sending() && !self.feel.voice_retracted)
             || (self.voice.auto_send && (self.voice.busy || self.voice.recording.is_some()));
-        let phase = if self.voice.has_error() {
-            Phase::Error
+        let phase = if self.voice.draft_only() {
+            Phase::DeviceDraft
         } else if self.voice.auto_send && self.voice.starting {
             Phase::Preparing
         } else if self.voice.auto_send && self.voice.busy {
             Phase::Transcribing
         } else if self.voice.auto_send && self.voice.recording.is_some() {
             Phase::Recording
+        } else if self.voice.has_error() {
+            Phase::Error
         } else if self.voice.sending() && !self.feel.voice_gesture.held() {
             Phase::Transcribing
         } else {
@@ -661,10 +664,11 @@ impl MobileApp {
                     .id("stop-dictation")
                     .debug_selector(|| "stop-dictation".into())
                     .role(gpui::Role::Button)
-                    .aria_label(format!(
-                        "{}. Release or tap microphone to stop and send",
-                        phase.label()
-                    ))
+                    .aria_label(if phase == Phase::DeviceDraft {
+                        "On-device draft. Release or tap microphone to review, not send".to_string()
+                    } else {
+                        format!("{}. Release or tap microphone to stop and send", phase.label())
+                    })
                     .w(px(voice_visual::LIVE_WIDTH))
                     .h_full()
                     .cursor_pointer()
@@ -700,7 +704,14 @@ impl MobileApp {
                         .h(px(height))
                         .flex()
                         .justify_center()
-                        .child(indicator),
+                        .when(phase == Phase::DeviceDraft, |d| d.child(div().flex_1().min_w_0()))
+                        .child(indicator)
+                        .when(phase == Phase::DeviceDraft, |d| {
+                            let note = if crate::system::text_scale() > 1.15 { "Draft" } else { "Draft only" };
+                            d.child(div().flex_1().min_w_0().flex().items_center()
+                                .child(label(note, t.warning, 10.5).ml(px(8.))
+                                    .debug_selector(|| "voice-draft-only".into())))
+                        }),
                 )
             })
             .into_any_element()
