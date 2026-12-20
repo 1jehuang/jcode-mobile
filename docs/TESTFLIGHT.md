@@ -3,6 +3,7 @@
 ## Build 1797800384, per-chat tool locations, December 20, 2026 (UTC)
 
 - **Internal only.** The upload reached `COMPLETE` at 21:14:11 UTC. At 21:14:12 UTC Apple reported iOS 1.0 build `fe754400-96b0-4bfe-a805-17ab4a680dec` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `107`. No public submission.
+- At 21:15:13 UTC the managed watcher posted Discord message `1584318280007417966`. Readback matched the internal-only notes, seven ordered comparison titles, captions and filenames, with no mentions or join link. All seven PNGs matched the reviewed bundle byte for byte.
 - Signed Mobile `e1ab0d0bd8c158f0cd80598ada7081c8f8fdeae9` on `c01610a`, development `2822487`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `106`. IPA SHA-256 `5960daf0708d9baafcee1f5bd5913fd20204f83cbe9622b5ebc85d359c24490a`.
 - A row beneath the message box shows the sandboxes and computers this chat has used. Labels, icons and distinct colors identify busy, idle and offline locations. Tap for details or page through more locations when space is tight.
 - Locked workspace: 1,260 tests passed, 22 ignored. Verified four arm64 signatures, three distribution profiles, 41 SHA-256 resource seals and the matching symbol archive. Native keyboard and VoiceOver behavior still need an iPhone check.
