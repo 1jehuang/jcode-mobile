@@ -218,7 +218,7 @@ impl MobileApp {
             DeepLink::OpenSession { session_id } => self.open_external_session(session_id, None, cx),
             DeepLink::NewDraft { text } => {
                 if self.account.is_none() { return; }
-                self.new_tab(cx);
+                self.new_cloud_tab(super::Workspace::Discover, cx);
                 // A share must never become a request merely by connecting.
                 // Keep the original/parked tab's draft untouched.
                 self.auto_send = None;
@@ -229,7 +229,7 @@ impl MobileApp {
                 if self.account.is_none() {
                     return;
                 }
-                self.new_tab(cx);
+                self.new_cloud_tab(super::Workspace::Discover, cx);
                 // A plain new-session link must not inherit a previous prompt.
                 // pump sends it once the new session connects.
                 self.auto_send = prompt;

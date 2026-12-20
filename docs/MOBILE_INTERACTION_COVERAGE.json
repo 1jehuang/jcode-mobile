@@ -1432,9 +1432,11 @@
         {
           "kind": "hit_tested",
           "tests": [
-            "src/app/navigation_coverage.rs::header_plus_opens_one_new_tab_and_preserves_the_previous_draft"
+            "src/app/navigation_coverage.rs::header_plus_opens_one_new_tab_and_preserves_the_previous_draft",
+            "src/app/navigation_coverage.rs::header_plus_keeps_the_phone_strip_and_cloud_workspace",
+            "src/app/niri_layout_tests.rs::header_plus_stays_beside_the_active_window_in_chat_and_map"
           ],
-          "note": "Tap the 44-point plus with and without an account. Each accepted tap creates one new tab without losing the previous draft."
+          "note": "Tap the 44-point plus with and without an account. Chat and map insert one tab immediately after the active tab, even after previewing another card. Check the draft, Cloud route, card positions, and neighbors after a laptop refresh."
         },
         {
           "kind": "hit_tested",

@@ -1144,9 +1144,13 @@ impl MobileApp {
 
     // MARK: tabs
 
-    /// Desktop's + : a fresh session in a new tab, focused.
+    /// + opens a fresh editor, not a startup restore or a command to the laptop.
     fn new_tab(&mut self, cx: &mut Context<Self>) {
-        self.new_cloud_tab(Workspace::Discover, cx);
+        let workspace = self.directory_workspace();
+        if self.insert_workspace_tab_after(self.active_tab, cx) {
+            self.open_cloud_connection(None, None, None, false, workspace, cx);
+            cx.notify();
+        }
     }
 
     fn new_cloud_tab(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
@@ -2341,10 +2345,10 @@ impl MobileApp {
                             .active(|s| s.bg(t.surface))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if overview {
-                                    this.add_on_strip(this.map.row(this.active_tab), cx);
-                                } else {
-                                    this.new_tab(cx);
+                                    if !this.map.interactive() { return; }
+                                    this.map.set_open(false);
                                 }
+                                this.new_tab(cx);
                             }))
                     }),
             )

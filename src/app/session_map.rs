@@ -444,7 +444,7 @@ impl State {
         self.target > 0.
     }
 
-    fn interactive(&self) -> bool {
+    pub(super) fn interactive(&self) -> bool {
         self.open() && self.pinch.is_none()
     }
 
@@ -714,9 +714,9 @@ impl MobileApp {
         cx.notify();
     }
 
-    pub(super) fn add_on_strip(&mut self, row: usize, cx: &mut Context<Self>) {
-        if !self.map.interactive() { return; }
-        self.new_tab(cx);
+    fn add_on_strip(&mut self, row: usize, cx: &mut Context<Self>) {
+        if !self.map.interactive() || self.account.is_none() { return; }
+        self.new_cloud_tab(super::Workspace::Discover, cx);
         self.map.set_row(self.active_tab, row);
         self.map.set_open(false);
         cx.notify();

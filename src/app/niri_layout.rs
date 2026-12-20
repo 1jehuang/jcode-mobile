@@ -68,8 +68,8 @@ pub(super) struct State {
     pub(super) history: TabHistory,
     /// Explicitly reopening history must win over a delayed close receipt.
     opened: std::collections::HashMap<u64, u64>,
-    /// Headless computer tabs inserted on this phone, keyed by tab ID. Only
-    /// the map and swipe order use these anchors, never focus or close sync.
+    /// Phone-created tabs beside a live window, keyed by tab ID. These anchors
+    /// affect placement only, never the session's transport, focus or close sync.
     inserted_after: std::collections::HashMap<u64, u64>,
 }
 
@@ -308,25 +308,17 @@ impl MobileApp {
         lazy
     }
 
-    /// A computer command can finish after discovery has already seeded its tab.
-    /// Move the existing ID, not the session or any of its parked state.
-    pub(super) fn place_computer_tab_after(&mut self, source: u64, tab: u64) {
-        self.tab_order.retain(|&id| id != tab);
-        let pos = self
-            .tab_order
-            .iter()
-            .position(|&id| id == source)
-            .map_or(self.tab_order.len(), |i| i + 1);
-        self.tab_order.insert(pos, tab);
-        self.map.set_row(tab, self.map.row(source));
-        if self.laptop_tile(tab).is_some() {
-            // An actual desktop position always beats a phone insertion hint.
-            self.order_laptop_tabs();
-        } else if let Some((anchor, _)) = self.workspace_anchor(source) {
-            // Flatten repeated insertions to the same real window. The stable
-            // sort below preserves their exact order, even between stack rows.
-            self.synced.layout.inserted_after.insert(tab, anchor);
+    /// The raw insertion already preserves the phone strip. In a computer row,
+    /// flatten repeated insertions to the same real window so the stable layout
+    /// sort keeps their precise order even if an intermediate tab is closed.
+    pub(super) fn insert_workspace_tab_after(&mut self, source: u64, cx: &mut Context<Self>) -> bool {
+        if !self.insert_empty_tab_after(source, cx) {
+            return false;
         }
+        if let Some((anchor, _)) = self.workspace_anchor(source) {
+            self.synced.layout.inserted_after.insert(self.active_tab, anchor);
+        }
+        true
     }
 
     /// Only a live window may anchor a desktop workspace. A tab started from
@@ -337,9 +329,13 @@ impl MobileApp {
         }
         let anchor = *self.synced.layout.inserted_after.get(&id)?;
         let tile = self.laptop_tile(anchor)?;
-        let host = self.computer_session(id).map(Tile::host_name)
-            .or_else(|| self.tab_session(id)?.computer_draft.as_deref())?;
-        (host == tile.host).then_some((anchor, tile))
+        // A fresh phone editor has no host. If it starts a computer session,
+        // never borrow a window from a different machine.
+        let host = match self.computer_session(id) {
+            Some(session) => Some(Tile::host_name(session)),
+            None => self.tab_session(id)?.computer_draft.as_deref(),
+        };
+        host.is_none_or(|host| host == tile.host).then_some((anchor, tile))
     }
 
     /// Exchange positioned slots and the deferred Cloud launcher only. A new

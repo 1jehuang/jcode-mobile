@@ -178,13 +178,70 @@ fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut 
 }
 
 #[gpui::test]
+fn header_plus_stays_beside_the_active_window_in_chat_and_map(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    let rows = vec![
+        tile("left", "laptop", [1, 2, 1, 1], ""),
+        tile("middle", "laptop", [1, 2, 2, 1], "focused"),
+        tile("right", "laptop", [1, 2, 3, 1], ""),
+        tile("other", "laptop", [1, 3, 1, 1], ""),
+    ];
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        catalog(app, rows.clone(), false, cx);
+        assert_eq!(app.active_tab, 2);
+        app.composer.update(cx, |i, cx| i.set_text("keep me", cx));
+    });
+    tap(cx, "new-session");
+    draw(cx);
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, 5);
+        assert_eq!(app.tab_neighbors(), (Some(2), Some(3)));
+        assert!(app.composer.read(cx).text().is_empty());
+        assert!(app.laptop_tile(5).is_none() && !app.is_local_chat());
+        app.session.session_id = Some("session_exec-fresh".into());
+        app.show_session_map(cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("map-tab-number-5-3").is_some());
+    let middle = cx.debug_bounds("map-card-2").unwrap();
+    let new = cx.debug_bounds("map-card-5").unwrap();
+    let right = cx.debug_bounds("map-card-3").unwrap();
+    assert!(middle.right() < new.left() && new.right() < right.left());
+    assert_eq!(middle.top(), new.top());
+    tap(cx, "map-next"); // Preview only. The active tab is still 5.
+    tap(cx, "map-new-session");
+    draw(cx);
+    assert!(cx.debug_bounds("tab-number-6-4").is_some());
+    view.update(cx, |app, cx| {
+        assert!(!app.map.visible());
+        assert_eq!(app.active_tab, 6);
+        assert_eq!(app.session.requested_workspace, crate::app::Workspace::Execution);
+        app.refresh_laptop_tiles(&rows);
+        assert_eq!(app.tab_neighbors(), (Some(5), Some(3)));
+        assert_eq!(app.workspace_tabs(2).collect::<Vec<_>>(), [1, 2, 5, 6, 3]);
+        app.close_tab(5, cx);
+        assert_eq!(app.tab_neighbors(), (Some(2), Some(3)));
+        app.focus_tab(2, cx);
+        assert_eq!(app.composer.read(cx).text(), "keep me");
+        app.show_session_map(cx);
+    });
+    tap(cx, "map-add-0"); // A specific phone strip is still an explicit destination.
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 7);
+        assert_eq!(app.tab_neighbors(), (None, Some(0)));
+    });
+}
+
+#[gpui::test]
 fn paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase::*, point};
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         begin(app, cx);
         catalog(app, desktop(), false, cx);
-        app.new_tab(cx);
+        app.new_cloud_tab(crate::app::Workspace::Discover, cx);
         assert_eq!(app.tab_order, [5, 8, 3, 4, 6, 2, 1, 7, 0]);
         assert_eq!(app.tab_neighbors(), (None, Some(7)));
         app.focus_tab(5, cx);

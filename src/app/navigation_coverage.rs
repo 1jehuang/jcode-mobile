@@ -299,6 +299,25 @@ fn header_plus_opens_one_new_tab_and_preserves_the_previous_draft(cx: &mut TestA
 }
 
 #[gpui::test]
+fn header_plus_keeps_the_phone_strip_and_cloud_workspace(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.map.set_row(0, 2);
+        app.session.session_id = Some("session_exec-current".into());
+        app.new_tab(cx);
+        app.focus_tab(0, cx);
+    });
+    tap(cx, "new-session");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 2);
+        assert_eq!(app.tab_neighbors(), (Some(0), Some(1)));
+        assert_eq!(app.map.row(2), 2);
+        assert_eq!(app.session.requested_workspace, Workspace::Execution);
+        assert!(app.session.session_id.is_none());
+    });
+}
+
+#[gpui::test]
 fn right_edge_new_session_has_no_directory_sheet_and_preserves_draft(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

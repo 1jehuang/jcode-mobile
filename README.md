@@ -46,7 +46,7 @@ Tap a mark to switch tabs, or swipe across the chat away from the left edge to m
 
 - **Close a tab:** In the sidebar, swipe left on an open session until **Close tab** fills in, then lift. Slide back to cancel. The sidebar stays open, saved history is not deleted, and the last tab stays open.
 
-- **New phone tab:** Tap **+** at the top right. You can also pull left past the last tab in a phone row and release when the **+** fills in. A linked computer's row stops at its last window.
+- **New phone tab:** Tap **+** at the top right of chat or the map. The new tab opens immediately to the right of the active tab in the same workspace, without opening a window on your computer. You can also pull left past the last tab in a phone row and release when the **+** fills in. A linked computer's row stops at its last tab.
 - **New session on the same laptop:** Long-press a tab or chat message from a supported live laptop session. Choose a new session in that repo or in the laptop's home directory, or fork the session. If the menu offers a Cloud alternative instead, it asks for confirmation before using Cloud.
 - **Settings:** Open the sessions drawer and tap the account row with the gear at the bottom.
 

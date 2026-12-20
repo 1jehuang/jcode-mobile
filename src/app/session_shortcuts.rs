@@ -261,7 +261,7 @@ impl MobileApp {
         dir: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.insert_empty_tab_after(tab, cx) {
+        if self.insert_workspace_tab_after(tab, cx) {
             self.session.requested_home = dir.is_none();
             self.session.working_dir = dir.clone();
             self.open_cloud_connection(None, dir, None, false, workspace, cx);
@@ -346,7 +346,7 @@ impl MobileApp {
         }
         let mut existing = Vec::new();
         if let Some(shortcut) = &after {
-            if !self.insert_empty_tab_after(shortcut.tab, cx) {
+            if !self.insert_workspace_tab_after(shortcut.tab, cx) {
                 self.synced.starting_sessions.remove(&id);
                 return;
             }
@@ -378,9 +378,6 @@ impl MobileApp {
             message: format!("Starting session on {machine}…"),
         };
         self.stream_motion.reset();
-        if let Some(shortcut) = &after {
-            self.place_computer_tab_after(shortcut.tab, draft);
-        }
         timing::stage("ui_computer_start_to_tab", started.elapsed());
 
         cx.spawn(async move |this, cx| {
