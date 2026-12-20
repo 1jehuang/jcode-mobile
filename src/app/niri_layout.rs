@@ -39,11 +39,6 @@ impl Tile {
         )
     }
 
-    pub(super) fn caption(&self) -> String {
-        let (host, display, workspace) = self.workspace();
-        format!("W{workspace} · D{display} · {host}")
-    }
-
     pub(super) fn workspace_title(&self) -> String {
         let (host, display, workspace) = self.workspace();
         format!("Workspace {workspace} · Display {display} · {host}")

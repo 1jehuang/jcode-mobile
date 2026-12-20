@@ -120,7 +120,7 @@ fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut 
             app.tab_session(0).unwrap().session_title.as_deref(),
             Some("Cloud")
         );
-        assert_eq!(app.laptop_tile(2).unwrap().caption(), "W1 · D2 · alpha");
+        assert_eq!(app.laptop_tile(2).unwrap().workspace_title(), "Workspace 1 · Display 2 · alpha");
         assert_eq!(
             app.laptop_tile(5).unwrap().description(),
             "alpha, display 1, workspace 1, column 1, row 1"
@@ -210,7 +210,13 @@ fn header_plus_stays_beside_the_active_window_in_chat_and_map(cx: &mut TestAppCo
     let right = cx.debug_bounds("map-card-3").unwrap();
     assert!(middle.right() < new.left() && new.right() < right.left());
     assert_eq!(middle.top(), new.top());
-    tap(cx, "map-next"); // Preview only. The active tab is still 5.
+    // Preview a different card without changing the insertion point.
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(false));
+    crate::app::navigation_coverage::input(cx, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position: right.center(), ..Default::default()
+    }));
+    assert!(cx.debug_bounds("map-ring-3").is_some());
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(true));
     tap(cx, "map-new-session");
     draw(cx);
     assert!(cx.debug_bounds("tab-number-6-4").is_some());
@@ -372,7 +378,7 @@ fn dragging_workspace_background_reveals_other_tabs_at_the_same_zoom(cx: &mut Te
     touch_at(cx, 2, Ended, at(164.));
     touch_at(cx, 1, Ended, at(100.));
 
-    let toolbar = cx.debug_bounds("map-done").unwrap();
+    let toolbar = cx.debug_bounds("map-tabs").unwrap();
     let workspace = cx.debug_bounds("map-card-1").unwrap();
     let before = cx.debug_bounds("map-card-9").unwrap();
     assert!(cx.debug_bounds("map-card-10").is_none());
@@ -386,7 +392,7 @@ fn dragging_workspace_background_reveals_other_tabs_at_the_same_zoom(cx: &mut Te
 
     let after = cx.debug_bounds("map-card-9").unwrap();
     assert_eq!(after.origin - before.origin, end - start);
-    assert_eq!(cx.debug_bounds("map-done"), Some(toolbar));
+    assert_eq!(cx.debug_bounds("map-tabs"), Some(toolbar));
     let revealed = cx.debug_bounds("map-card-10").unwrap();
     assert!((revealed.size.width - before.size.width).abs() <= px(1.));
     tap(cx, "map-card-10");

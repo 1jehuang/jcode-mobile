@@ -42,7 +42,6 @@ const ADD_W: f32 = 44.;
 const WORKSPACE_GAP: f32 = 44.;
 const MIN_STACK_HEIGHT: f32 = 62.;
 const TOOLBAR: f32 = 48.;
-const CONTROLS_HEIGHT: f32 = 48.;
 
 fn ring_color(t: &Theme) -> gpui::Hsla {
     gpui::rgb(if t.background.l < 0.5 { 0x80caff } else { 0x12628b }).into()
@@ -129,8 +128,6 @@ pub(super) struct State {
     last: Option<Instant>,
     /// Strip of each tab. Unlisted tabs live on strip 0.
     rows: std::collections::HashMap<u64, usize>,
-    /// The navigation cursor previews a card without waking a parked tab.
-    cursor: Option<u64>,
     /// Hover changes the ring and the landing target, never the camera anchor
     /// or the active chat. Hit-test the actual projected cards, not row order.
     hover: Option<u64>,
@@ -228,7 +225,7 @@ impl Transform {
 
 #[derive(Default)]
 struct Pan {
-    /// Canvas point under the middle of the viewport. None follows the cursor.
+    /// Canvas point under the middle of the viewport. None follows the active tab.
     center: Option<(f32, f32)>,
     /// Screen-space movement since the previous paint, including coalesced events.
     delta: Point<Pixels>,
@@ -316,7 +313,7 @@ impl Pan {
         let room = (old_scale - fit.scale).min(fit.scale * 0.25);
         if motion.scale < old_scale && motion.scale < fit.scale + room {
             let t = (motion.scale - fit.scale).max(0.) / room;
-            // Fit may be above the screen center to clear the floating controls.
+            // Fit sits below the minimap, not at the screen center.
             // Use its actual transform so a pinch and Show map land identically.
             let cx = (screen.0 / 2. + fit.offset.0) / fit.scale;
             let cy = (screen.1 / 2. + fit.offset.1) / fit.scale;
@@ -456,7 +453,6 @@ impl State {
 
     fn begin(&mut self) {
         if !self.visible() {
-            self.cursor = None;
             self.hover = None;
             self.cards.clear();
             self.pan = Pan::default();
@@ -657,7 +653,7 @@ impl MobileApp {
             haptics::play(Haptic::Selection);
         }
         if ev.phase == TouchPhase::Ended && was_open && !self.map.open()
-            && let Some(id) = self.map.hover.or(self.map.cursor)
+            && let Some(id) = self.map.hover
             && self.tab_session(id).is_some()
         {
             self.focus_tab(id, cx);
@@ -693,14 +689,6 @@ impl MobileApp {
         } else {
             workspace_layout(&positioned, &other, |id| self.map.row(id), screen)
         }
-    }
-
-    fn preview_map_session(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !self.map.interactive() { return; }
-        self.map.cursor = Some(id);
-        self.map.hover = None;
-        self.map.pan = Pan::default();
-        cx.notify();
     }
 
     pub(super) fn open_map_session(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -740,19 +728,13 @@ impl MobileApp {
         let map_height = full - top - self.inset_anim.unwrap_or(self.safe.bottom);
         let screen = (self.content_width(), (map_height - TOOLBAR).max(1.));
         let l = self.map_layout(screen);
-        let Some(active) = l.index(self.active_tab) else { return body };
-        let index = self.map.cursor.and_then(|id| l.index(id)).unwrap_or(active);
-        let anchor = if self.map.open() { index } else { active };
-        let (inset_width, inset_height) = minimap::inset_size(&l, screen);
-        // Only constrain the Fit destination. A user-controlled camera keeps
-        // the full canvas, including during the first pinch out of a chat.
-        let reserve = (inset_height.max(CONTROLS_HEIGHT) + minimap::EDGE).min(screen.1 * 0.32);
-        let fit = View::fit(l.size, (screen.0, screen.1 - reserve));
+        let Some(anchor) = l.index(self.active_tab) else { return body };
+        let fit = minimap::fit(&l, screen);
         let p = self.map.camera_progress(l.panels[anchor].3 * fit.scale / (screen.1 + TOOLBAR));
         let mut motion = l.transform(anchor, screen, fit, p);
         self.map.pan.zoom(&l, anchor, screen, fit, &motion);
         let chrome = smooth((self.map.progress / MAP_START).min(1.));
-        // Return smoothly to the chosen full-size chat on Done or a card tap.
+        // Return smoothly to the chosen full-size chat on a tab or card tap.
         let amount = match &self.map.settle {
             Some(s) if !self.map.open() => smooth((self.map.progress / s.from).min(1.)),
             _ => chrome,
@@ -763,7 +745,7 @@ impl MobileApp {
         // Freeze the choice while landing. The camera is now moving the
         // selected panel to the chat frame, not following the fingers.
         if landing {
-            let target = self.map.hover.and_then(|id| l.index(id)).unwrap_or(index);
+            let target = self.map.hover.and_then(|id| l.index(id)).unwrap_or(anchor);
             motion.land(l.panels[target], map_height, chrome);
         }
         self.map.cards.clear();
@@ -780,7 +762,7 @@ impl MobileApp {
         } else if !landing && let Some(pinch) = &self.map.pinch {
             self.map.hover = self.map.card_at(pinch.midpoint).or(self.map.hover);
         }
-        let preview = self.map.hover.and_then(|id| l.index(id)).unwrap_or(index);
+        let preview = self.map.hover.and_then(|id| l.index(id)).unwrap_or(anchor);
         let cursor = l.panels[preview].0;
         let mut focused_body = Some(body);
         let mut windows = div().relative().size_full().overflow_hidden().bg(t.background);
@@ -934,66 +916,8 @@ impl MobileApp {
             .absolute().top_0().left_0().right_0().occlude();
         windows.child(layer
             .child(minimap::render(&l, &motion, screen, cursor, self.active_tab, chrome, t))
-            .child(self.render_map_controls(&l, preview, inset_width, t, cx).opacity(chrome))
             .child(tabs.opacity(chrome)))
             .into_any_element()
-    }
-
-    /// A full-size tap path to every card, even when the fitted desktop is
-    /// tiny. Arrows preview without switching tabs. Open commits and Done returns to chat.
-    fn render_map_controls(&self, l: &Layout, index: usize, inset_width: f32, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let n = l.panels.len();
-        let id = l.panels[index].0;
-        let title = self.tab_session(id).and_then(|s| s.session_title.as_deref()).unwrap_or("New session");
-        let mut caption = format!("{} of {n}", index + 1);
-        let mut action = format!("Open {title}, session {caption}");
-        if let Some((source, tile)) = self.workspace_anchor(id) {
-            caption.push_str(&format!(" · {}", tile.caption()));
-            if source == id {
-                action.push_str(&format!(", {}", tile.description()));
-            } else {
-                action.push_str(&format!(", phone tab in {}", tile.workspace_title()));
-            }
-        }
-        let arrow = |key: &'static str, name, glyph, target| {
-            div().id(key).debug_selector(move || key.to_string()).a11y_button(name)
-                .flex_none().size(px(44.)).flex().items_center().justify_center().cursor_pointer()
-                .child(label(glyph, t.accent, 24.))
-                .on_click(cx.listener(move |this, _, _, cx| this.preview_map_session(target, cx)))
-        };
-        // Keep the camera controls away from the tab strip and the inset.
-        // When text is large, use the position rather than clipping a title.
-        let edge = minimap::EDGE;
-        let available = (self.content_width() - inset_width - edge * 3.).min(344.);
-        let arrows = n > 1 && available >= 186.;
-        let compact = available < 246. || crate::system::fs(13.) > px(16.);
-        let mut bar = div().occlude().absolute().left(px(edge)).bottom(px(edge))
-            .debug_selector(|| "map-controls".into())
-            .w(px(available.max(98.))).h(px(CONTROLS_HEIGHT)).rounded(px(14.))
-            .bg(t.raised).border_1().border_color(t.border_focus.opacity(0.55))
-            .flex().items_center();
-        if arrows {
-            bar = bar.child(arrow("map-prev", "Previous session", "‹", l.panels[(index + n - 1) % n].0));
-        }
-        bar = bar.child(div().id("map-open").debug_selector(|| "map-open".into())
-            .a11y_button(action)
-            .flex_1().min_w_0().h(px(44.)).px(px(6.)).rounded(px(10.)).bg(t.surface)
-            .flex().flex_col().justify_center().overflow_hidden().cursor_pointer()
-            .when(!compact, |d| d
-                .child(label(title.to_owned(), t.text_strong, 13.).truncate())
-                .child(label(caption, t.text_secondary, 10.).truncate()))
-            .when(compact, |d| d.items_center().child(
-                label(format!("{}/{n}", index + 1), t.text_strong, 12.)
-                    .text_size(px(14.)).truncate()))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_map_session(id, cx))));
-        if arrows {
-            bar = bar.child(arrow("map-next", "Next session", "›", l.panels[(index + 1) % n].0));
-        }
-        bar.child(div().id("map-done").debug_selector(|| "map-done".into())
-            .a11y_button("Close overview and return to current session")
-            .flex_none().w(px(54.)).h(px(44.)).flex().items_center().justify_center().cursor_pointer()
-            .child(label("Done", t.accent, 14.).text_size(crate::system::fs(14.).min(px(18.))))
-            .on_click(cx.listener(|this, _, _, cx| this.open_map_session(this.active_tab, cx))))
     }
 }
 

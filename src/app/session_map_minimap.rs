@@ -1,11 +1,11 @@
 //! The inset stays fixed in canvas space. Only the viewport moves with the camera.
 use super::*;
 
-pub(super) const EDGE: f32 = 12.;
+const EDGE: f32 = 12.;
 const GUTTER: f32 = 6.;
 
-/// Includes both gutters, but not the outer margin shared with the controls.
-pub(super) fn inset_size(layout: &Layout, screen: (f32, f32)) -> (f32, f32) {
+/// Includes both gutters, but not the outer margin.
+fn inset_size(layout: &Layout, screen: (f32, f32)) -> (f32, f32) {
     let width = (screen.0 * 0.29).min(132.).floor();
     let height = (screen.1 * 0.22).min(108.).floor();
     let scale = ((width - 2. * GUTTER) / layout.size.0).min((height - 2. * GUTTER) / layout.size.1);
@@ -16,6 +16,15 @@ pub(super) fn inset_size(layout: &Layout, screen: (f32, f32)) -> (f32, f32) {
         layout.size.0 * scale + 2. * GUTTER,
         layout.size.1 * scale + 2. * GUTTER,
     )
+}
+
+/// Fit below the inset. Panning and pinching still use the full area below the tabs.
+pub(super) fn fit(layout: &Layout, screen: (f32, f32)) -> View {
+    let (_, height) = inset_size(layout, screen);
+    let reserve = (EDGE + height).min(screen.1 * 0.32);
+    let mut view = View::fit(layout.size, (screen.0, screen.1 - reserve));
+    view.offset.1 -= reserve;
+    view
 }
 
 /// Undo the final transform, including any pan or landing correction. Clip to
@@ -49,7 +58,7 @@ pub(super) fn render(
         .debug_selector(|| "map-minimap".into())
         .absolute()
         .right(px(EDGE))
-        .bottom(px(EDGE))
+        .top(px(TOOLBAR + EDGE))
         .w(px(width))
         .h(px(height))
         .opacity(chrome)
@@ -112,12 +121,14 @@ mod tests {
     fn fit_ignores_letterboxing_on_either_axis() {
         for (screen, count) in [((390., 760.), 1), ((320., 480.), 128), ((740., 240.), 3)] {
             let l = layout(&(0..count).collect::<Vec<_>>(), |_| 0, screen);
-            let motion = l.transform(0, screen, View::fit(l.size, screen), 1.);
+            let motion = l.transform(0, screen, fit(&l, screen), 1.);
             let v = viewport(&l, &motion, screen);
             assert!(v.left().abs() < 0.001 && v.top().abs() < 0.001);
             assert!((v.right() - l.size.0).abs() < 0.001);
             assert!((v.bottom() - l.size.1).abs() < 0.001);
             let (width, height) = inset_size(&l, screen);
+            assert!(motion.at(0., 0.).1 >= TOOLBAR + EDGE + height - 0.001);
+            assert!(motion.at(l.size.0, l.size.1).1 <= TOOLBAR + screen.1 + 0.001);
             assert!(width > 0. && width <= screen.0 * 0.29);
             assert!(height > 0. && height <= screen.1 * 0.22);
         }
@@ -157,8 +168,7 @@ mod tests {
         struct Stack(Layout);
         impl Render for Stack {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let fit = View::fit(self.0.size, SCREEN);
-                let motion = self.0.transform(0, SCREEN, fit, 1.);
+                let motion = self.0.transform(0, SCREEN, fit(&self.0, SCREEN), 1.);
                 div().size_full().child(render(
                     &self.0,
                     &motion,
@@ -194,7 +204,7 @@ mod tests {
         draw(cx);
         let inset = cx.debug_bounds("map-minimap").unwrap();
         assert_eq!(inset.right(), px(320. - EDGE));
-        assert_eq!(inset.bottom(), px(568. - EDGE));
+        assert_eq!(inset.top(), px(TOOLBAR + EDGE));
         assert!(inset.size.width <= px(320. * 0.29));
         let frame = cx.debug_bounds("map-minimap-viewport").unwrap();
         assert_eq!(frame, inset.inset(px(GUTTER)));
@@ -220,6 +230,7 @@ mod tests {
                 app.new_tab(cx);
                 app.map.set_row(id, (id / 4) as usize);
             }
+            app.focus_tab(1, cx);
             app.map.show_for_test();
             cx.notify();
         });
@@ -228,7 +239,6 @@ mod tests {
         let fit = cx.debug_bounds("map-minimap-viewport").unwrap();
         let far = cx.debug_bounds("map-mini-card-15").unwrap();
         view.update(cx, |app, cx| {
-            app.map.cursor = Some(5);
             app.map.settle_to(0.5);
             cx.notify();
         });
@@ -241,17 +251,19 @@ mod tests {
         // Drag this card under the inset, then start a second drag and a tap there.
         let start = cx.debug_bounds("map-card-5").unwrap().center();
         let at = inset.center();
+        assert!(cx.debug_bounds("session-map").unwrap().contains(&start));
+        assert!(start.x < at.x && start.y > at.y);
         touch_at(cx, 1, Started, start);
         touch_at(cx, 1, Moved, at);
         touch_at(cx, 1, Ended, at);
         let moved = cx.debug_bounds("map-minimap-viewport").unwrap();
-        assert!(moved.center().x < zoom.center().x && moved.center().y < zoom.center().y);
-        let end = at - point(px(24.), px(30.));
+        assert!(moved.center().x < zoom.center().x && moved.center().y > zoom.center().y);
+        let end = at + point(px(-24.), px(30.));
         touch_at(cx, 2, Started, at);
         touch_at(cx, 2, Moved, end);
         touch_at(cx, 2, Ended, end);
         let reversed = cx.debug_bounds("map-minimap-viewport").unwrap();
-        assert!(reversed.center().x > moved.center().x && reversed.center().y > moved.center().y);
+        assert!(reversed.center().x > moved.center().x && reversed.center().y < moved.center().y);
         assert_eq!(cx.debug_bounds("map-minimap"), Some(inset));
         assert!(cx.debug_bounds("map-card-5").unwrap().contains(&at));
         tap(cx, "map-minimap");

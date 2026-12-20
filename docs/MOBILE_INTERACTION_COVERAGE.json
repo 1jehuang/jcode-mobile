@@ -1477,7 +1477,7 @@
           "tests": [
             "src/app/session_map_tests.rs::map_keeps_the_chat_strip_and_its_tab_and_plus_targets"
           ],
-          "note": "A real tap on an overview tab opens the right draft. The top + opens one new tab. The focus marker and workspace number do not follow preview-only arrows."
+          "note": "A real tap on an overview tab opens the right draft. The top + opens one new tab. The focus marker and workspace number remain on the active tab when hovering over a different card."
         }
       ],
       "coverage_scope": "partial",
@@ -1846,36 +1846,6 @@
       "handler": false,
       "owner": "src/app.rs::picker_row",
       "renderer": true
-    },
-    {
-      "renderer": true,
-      "handler": false,
-      "events": {
-        "on_click": 3
-      },
-      "controls": {
-        "debug_selector:dynamic:key": 1,
-        "debug_selector:literal:map-controls": 1,
-        "debug_selector:literal:map-done": 1,
-        "debug_selector:literal:map-open": 1,
-        "id:dynamic:key": 1,
-        "id:literal:map-done": 1,
-        "id:literal:map-open": 1
-      },
-      "owner": "src/app/session_map.rs::impl:MobileApp::render_map_controls",
-      "coverage_scope": "partial",
-      "coverage": [
-        {
-          "kind": "hit_tested",
-          "note": "Bottom controls preserve preview, Open and Done, clear the inset on a small high-text-scale phone, and leave the final row of insertion targets exposed at Fit.",
-          "tests": [
-            "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
-            "src/app/session_map_tests.rs::partial_overview_reveals_the_selected_chat_without_switching",
-            "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it",
-            "src/app/session_map_tests.rs::dense_small_screen_still_has_full_size_large_type_navigation"
-          ]
-        }
-      ]
     },
     {
       "renderer": true,
@@ -3982,12 +3952,12 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Pinches retain the released scale. Arrows bring offscreen sessions into view without switching, and do not move windows when everything fits. Open, Done, add and dense large-type controls are hit-tested.",
+          "note": "Pan to an offscreen chat without switching. Fit keeps cards below the minimap and the last add tile on screen, with no bottom controls. Tap tabs, cards and add tiles, including on a small phone with large type.",
           "tests": [
-            "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
-            "src/app/session_map_tests.rs::partial_overview_reveals_the_selected_chat_without_switching",
-            "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it",
-            "src/app/session_map_tests.rs::dense_small_screen_still_has_full_size_large_type_navigation"
+            "src/app/session_map_tests.rs::single_session_menu_entry_tab_card_and_add_are_hit_testable",
+            "src/app/session_map_tests.rs::panning_partial_overview_reveals_a_chat_without_switching",
+            "src/app/session_map_tests.rs::pinch_fits_every_window_below_the_minimap_and_card_taps_open_it",
+            "src/app/session_map_tests.rs::dense_small_screen_fits_below_minimap_without_bottom_controls"
           ]
         },
         {
@@ -4024,9 +3994,9 @@
           "tests": [
             "src/app/session_map_tests.rs::spreading_on_a_parked_card_previews_then_opens_that_card",
             "src/app/session_map_tests.rs::panning_a_session_to_center_moves_the_ring_not_the_editor",
-            "src/app/session_map_tests.rs::pointer_ring_follows_card_without_moving_it_and_done_keeps_focus"
+            "src/app/session_map_tests.rs::pointer_ring_follows_card_and_tapping_active_tab_keeps_focus"
           ],
-          "note": "Pan, point or spread over a parked card. The preview ring moves without changing the active draft. Reaching chat scale and releasing opens that card. Cancellation and Done leave the original chat active."
+          "note": "Pan, point or spread over a parked card. The preview ring moves without changing the active draft. Reaching chat scale and releasing opens that card. Cancelling or tapping the underlined tab keeps the original chat active."
         },
         {
           "kind": "hit_tested",
@@ -4070,7 +4040,7 @@
             "src/app/session_map_minimap.rs::tests::inset_tracks_zoom_and_pan_without_stealing_a_card_tap",
             "src/app/session_map_minimap.rs::tests::small_light_phone_shows_real_stacks_inside_the_fit_frame"
           ],
-          "note": "The inset reflects visible and offscreen panels, including stacked cards. A touch on a covered card reaches the actual map, not the inset."
+          "note": "The inset stays below the tabs on the right and reflects visible and offscreen panels, including stacked cards. A touch on a covered card reaches the actual map, not the inset."
         }
       ]
     },
@@ -4089,7 +4059,7 @@
           "note": "The same start panel appears in focused and parked windows. Only focused controls own input and error dismissal.",
           "tests": [
             "src/app/composer_coverage.rs::transcript_and_empty_error_banners_dismiss_safely_offline",
-            "src/app/session_map_tests.rs::pinch_fits_every_window_and_navigation_never_enlarges_it"
+            "src/app/session_map_tests.rs::pinch_fits_every_window_below_the_minimap_and_card_taps_open_it"
           ]
         },
         {

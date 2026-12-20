@@ -61,7 +61,7 @@ Pinch in chat, away from a photo, to zoom out. Move both fingers together to pan
 
 The usual tabs and **+** stay at the top. Tap a tab or card to open that session. The underline stays on the current chat while you preview other cards. Each card shows its own chat, tools and draft, arranged by computer, display and workspace when available.
 
-The **minimap** in the bottom right shows the whole layout. The outlined rectangle moves and resizes as you pan and pinch. Drag anywhere on the map, even across the inset, to pan. The bottom-left arrows preview other cards without switching chats. Tap the title or position between them to open the preview, or **Done** to return to your original chat.
+The **minimap** sits just below the tabs on the right. Its outline shows which part of the layout is visible as you pan and pinch. Drag anywhere on the map, even across the minimap, to pan. Tap the underlined tab to return to your original chat.
 
 Tap a small **+** between cards to insert a tab there. The card on the left (or above in a stack) supplies the repo. Cloud uses your home directory if the repo is unknown. On a supported live laptop, the editor opens immediately while the laptop starts the session. You can type and attach photos while you wait. Nothing is sent automatically or redirected to Cloud. Inserting a tab in the phone map doesn't move or create desktop windows.
 
