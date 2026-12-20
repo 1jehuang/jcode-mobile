@@ -401,12 +401,32 @@ fn synced_snapshot(
 
 type DecodedMessage = (crate::mobile_sync::SyncedMessage, Vec<SessionImage>);
 
-// The daemon's is_attached_image_label_text is not exported by the SDK.
+const TOOL_IMAGE_LABEL_PREFIX: &str = "[Attached image associated with the preceding tool result: ";
+
+fn tool_image_label_line(line: &str) -> bool {
+    let Some(label) = line.strip_prefix(TOOL_IMAGE_LABEL_PREFIX).and_then(|s| s.strip_suffix(']')) else {
+        return false;
+    };
+    // Brackets are valid in paths (scene[1].png). An earlier closing bracket
+    // outside the path instead means the label is followed by real prose.
+    let mut depth = 0;
+    for byte in label.bytes() {
+        match byte {
+            b'[' => depth += 1,
+            b']' if depth == 0 => return false,
+            b']' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0 && !label.trim().is_empty()
+}
+
+// A provider envelope may contain one label per image. Never match across
+// lines: a real prompt can start with a quoted label and end with another ']'.
 pub(crate) fn tool_image_label(text: &str) -> bool {
-    text.trim()
-        .strip_prefix("[Attached image associated with the preceding tool result: ")
-        .and_then(|s| s.strip_suffix(']'))
-        .is_some_and(|label| !label.trim().is_empty())
+    let text = text.trim();
+    text.starts_with(TOOL_IMAGE_LABEL_PREFIX)
+        && text.lines().map(str::trim).all(|line| line.is_empty() || tool_image_label_line(line))
 }
 
 /// Use the same human-turn test for the wire tally, jump target and projection.
@@ -567,7 +587,7 @@ fn project_synced(messages: Vec<DecodedMessage>) -> (Vec<TranscriptEntry>, HashM
     for (message, photos) in messages {
         let structured = message.display_text.is_some()
             || !message.tool_calls.is_empty() || !message.tool_results.is_empty();
-        let role = match message.role.as_str() {
+        let mut role = match message.role.as_str() {
             "tool" if !photos.is_empty() => Role::Assistant,
             "tool" => Role::System,
             role => {
@@ -580,6 +600,19 @@ fn project_synced(messages: Vec<DecodedMessage>) -> (Vec<TranscriptEntry>, HashM
         let mut text = message.display_text.unwrap_or_else(|| {
             if structured { String::new() } else { message.content }
         });
+        if tool_image_label(&text) {
+            // An unanchored photo needs an assistant row. System rows render
+            // text only, and this synthetic envelope isn't a human turn.
+            text.clear();
+            role = Role::Assistant;
+        } else if (message.role == "tool" || !message.tool_results.is_empty())
+            && text.contains(TOOL_IMAGE_LABEL_PREFIX)
+        {
+            // wire_payload joins blocks with blank lines in both display_text
+            // and legacy tool summaries. Keep real prose and raw results intact.
+            text = text.split("\n\n").filter(|block| !tool_image_label(block))
+                .collect::<Vec<_>>().join("\n\n");
+        }
         let mut anchor = None;
         let mut seq_available = true;
         if !text.is_empty() && !legacy_output {
@@ -1657,7 +1690,8 @@ impl SessionState {
         {
             messages.iter().enumerate().rev()
                 .take_while(|(_, m)| m.response_stats.is_none())
-                .find(|(_, m)| transcript::is_human(transcript::history_role(&m.role, &m.content)) && user_prompt_text(&m.content).is_some())
+                .find(|(_, m)| transcript::is_human(transcript::history_role(&m.role, &m.content))
+                    && !tool_image_label(&m.content) && user_prompt_text(&m.content).is_some())
                 .map(|(index, _)| index)
         } else { None };
         let mut transcript: Vec<TranscriptEntry> = Vec::with_capacity(messages.len() + tail.len());
@@ -1682,14 +1716,11 @@ impl SessionState {
                 }
                 continue;
             }
-            let role = match history_role(&m.role, &m.content) {
-                Some(Role::User) if tool_image_label(&m.content) => Role::System,
-                Some(role) => role,
-                None => continue,
-            };
-            if m.content.is_empty() {
+            // Record the wire boundary above even for hidden image labels.
+            if m.content.is_empty() || tool_image_label(&m.content) {
                 continue;
             }
+            let Some(role) = history_role(&m.role, &m.content) else { continue };
             let (text, reasoning) = if role == Role::Assistant {
                 history_assistant_content(m.content)
             } else {
@@ -2072,6 +2103,69 @@ mod tests {
         assert!(state.transcript.iter().all(|e| e.role == Role::Assistant && e.reasoning.is_empty()));
     }
 
+    const IMAGE_LABEL: &str = "[Attached image associated with the preceding tool result: captures/scene[1].png]";
+
+    #[test]
+    fn synced_image_labels_do_not_split_tool_results_or_move_photos_across_pages() {
+        let labels = format!("{IMAGE_LABEL}\n\n{TOOL_IMAGE_LABEL_PREFIX}test.jpg]");
+        let rows = serde_json::from_value(serde_json::json!([
+            {"seq":12,"role":"tool","text":format!("Read image\n\n{labels}"),"display_text":labels,
+             "tool_results":[{"tool_use_id":"r","content":"Read image"}],
+             "images":[{"media_type":"image/jpeg","data":photo(1).wire().1},
+                       {"media_type":"image/jpeg","data":photo(2).wire().1}]}
+        ])).unwrap();
+        let tail = SyncedPages::default().prepend(rows, true);
+        assert_eq!(tail.entries().len(), 1);
+        assert_eq!(tail.images_for(12), [photo(1), photo(2)]);
+        let earlier = serde_json::from_value(serde_json::json!([
+            {"seq":8,"role":"assistant","text":"read","display_text":"",
+             "tool_calls":[{"id":"r","name":"read","input":null}]}
+        ])).unwrap();
+        let full = tail.pages.prepend(earlier, false);
+        assert_eq!(full.pages.last_seq(), Some(12));
+        assert_eq!(full.entries().len(), 1);
+        let card = &full.entries()[0].tool_calls[0];
+        assert_eq!(card.name, "read");
+        assert_eq!(card.output, "Read image");
+        assert_eq!(card.status, ToolStatus::Succeeded);
+        assert_eq!(full.images_for(8), [photo(1), photo(2)]);
+        assert!(full.images_for(12).is_empty());
+    }
+
+    #[test]
+    fn synced_image_labels_only_remove_complete_tool_metadata_blocks() {
+        let body = format!("first\n\n{IMAGE_LABEL}\n\nsecond\n\n{IMAGE_LABEL}");
+        let rows = serde_json::from_value(serde_json::json!([
+            {"seq":1,"role":"tool","text":body},
+            {"seq":2,"role":"tool","text":"legacy","display_text":body,
+             "tool_results":[{"tool_use_id":"r","content":IMAGE_LABEL}]}
+        ])).unwrap();
+        let entries = synced_transcript_entries(rows);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].tool_calls[0].output, "first\n\nsecond");
+        assert_eq!(entries[1].text, "first\n\nsecond");
+        // An actual result (e.g. a read of this test fixture) is not metadata.
+        assert_eq!(entries[2].tool_calls[0].output, IMAGE_LABEL);
+    }
+
+    #[test]
+    fn marker_only_envelopes_keep_visible_photos_but_never_create_prompts() {
+        for role in ["user", "system", "tool", "assistant"] {
+            let rows = serde_json::from_value(serde_json::json!([
+                {"seq":10,"role":role,"text":IMAGE_LABEL},
+                {"seq":11,"role":role,"text":IMAGE_LABEL,
+                 "images":[{"media_type":"image/jpeg","data":photo(3).wire().1}]}
+            ])).unwrap();
+            let snapshot = SyncedPages::default().prepend(rows, true);
+            assert_eq!(snapshot.pages.first_seq(), Some(10));
+            assert_eq!(snapshot.entries().len(), 1);
+            let entry = &snapshot.entries()[0];
+            assert_eq!(entry.role, Role::Assistant);
+            assert!(entry.text.is_empty() && entry.tool_calls.is_empty());
+            assert_eq!(snapshot.images_for(entry.id), [photo(3)]);
+        }
+    }
+
     #[test]
     fn synced_system_and_image_only_messages_keep_inline_media_and_sequences() {
         let messages = serde_json::from_value(serde_json::json!([
@@ -2437,6 +2531,7 @@ mod tests {
                 hm("user", "<transcription>current</transcription>\n<system-reminder>hidden"),
                 hm("system", "internal"), hm("user", "<system-reminder>private</system-reminder>"),
                 hm("user", "[Scheduled task]\ncheck later"), hm("user", &jcode_sdk::todo::build_auto_poke_message(1)),
+                hm("user", IMAGE_LABEL),
             ],
         });
         text(&mut s, "Result");
@@ -3270,22 +3365,26 @@ mod tests {
         ] {
             let snapshot = || E::History {
                 session_id: sid(),
-                images: vec![rendered(0, &photo(8))],
+                images: vec![read_image("r", 6), generated(7, Some(3)), rendered(0, &photo(8))],
                 messages: vec![
                     hm("system", marker),
-                    hm(
-                        "user",
-                        "[Attached image associated with the preceding tool result: test.jpg]",
-                    ),
+                    read_row("r"),
+                    hm("user", IMAGE_LABEL),
                     hm("user", "question"),
                 ],
             };
-            state.apply_peek_history(snapshot());
-            assert_eq!(state.hidden_user_prompts, expected);
-            ev(&mut state, snapshot());
-            assert_eq!(state.hidden_user_prompts, expected);
-            assert_eq!(state.transcript[1].role, Role::System);
-            assert_eq!(state.images_for(state.transcript[2].id), [photo(8)]);
+            for apply in [SessionState::apply_peek_history, ev] {
+                apply(&mut state, snapshot());
+                assert_eq!(state.hidden_user_prompts, expected);
+                assert_eq!(state.transcript.len(), 4);
+                let rows = &state.transcript;
+                assert_eq!(rows[1].tool_calls[0].output, "Image sent to model");
+                assert_eq!(state.images_for(rows[1].id), [photo(6)]);
+                assert_eq!(rows[2].role, Role::Assistant);
+                assert_eq!(state.images_for(rows[2].id), [photo(7)]);
+                assert_eq!(rows[3].text, "question");
+                assert_eq!(state.images_for(rows[3].id), [photo(8)]);
+            }
         }
         assert_eq!(
             hidden_user_prompts(&[hm("system", &full.replace("0.", "1."))]),
@@ -3301,10 +3400,34 @@ mod tests {
     }
 
     #[test]
+    fn quoted_or_incomplete_image_labels_remain_real_prose() {
+        for text in [
+            format!("Explain {IMAGE_LABEL}"),
+            format!("{IMAGE_LABEL} is a [quote]"),
+            format!("{IMAGE_LABEL}\n\nDo not hide this [example]"),
+            format!("{TOOL_IMAGE_LABEL_PREFIX}  ]"),
+            format!("{TOOL_IMAGE_LABEL_PREFIX}unfinished"),
+        ] {
+            let rows = serde_json::from_value(serde_json::json!([
+                {"seq":1,"role":"user","text":text},
+                {"seq":2,"role":"assistant","text":text}
+            ])).unwrap();
+            let mut cloud = SessionState::default();
+            cloud.apply_history(sid(), vec![hm("user", &text), hm("assistant", &text)], vec![]);
+            for entries in [synced_transcript_entries(rows), cloud.transcript] {
+                assert_eq!(entries.len(), 2);
+                assert!(entries[0].is_prompt());
+                assert_eq!(entries[0].text, text);
+                assert_eq!(entries[1].text, text);
+            }
+        }
+    }
+
+    #[test]
     fn synced_prompt_projection_keeps_media_ordinals_without_exposing_bad_data() {
         let rows: Vec<crate::mobile_sync::SyncedMessage> = serde_json::from_value(serde_json::json!([
             {"seq":200,"role":"user","text":"hello"},
-            {"seq":201,"role":"user","text":"[Attached image associated with the preceding tool result: x]"},
+            {"seq":201,"role":"user","text":IMAGE_LABEL},
             {"seq":205,"role":"user","text":"output","tool_results":[{"tool_use_id":"x","content":"test"}]},
             {"seq":208,"role":"user","text":""},
             {"seq":209,"role":"user","text":"","images":[{"media_type":"image/png","data":"not base64!"}]},
@@ -3322,6 +3445,7 @@ mod tests {
         let mut state = SessionState::default();
         snapshot.install(&mut state);
         assert_eq!(state.hidden_user_prompts, Some(96));
+        assert!(!state.transcript.iter().any(|e| e.id == 201));
         assert_eq!(
             state
                 .transcript
