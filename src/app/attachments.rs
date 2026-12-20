@@ -4,8 +4,8 @@
 //! and never follow the user into another conversation. A picker that returns
 //! after a tab switch still delivers into the tab that opened it.
 //!
-//! Thumbnails decode off the main thread. Draft and prompt grids reserve
-//! fixed tiles. Assistant images use the available transcript column.
+//! Thumbnails decode off the main thread. Draft tiles are square, prompt
+//! photos fit their bitmap, and assistant images use the transcript column.
 use crate::ink_border::InkBorder;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
-use gpui::{AnyElement, Context, RenderImage, div, prelude::*, px};
+use gpui::{AnyElement, Context, Pixels, RenderImage, Size, div, prelude::*, px, size};
 use jcode_mobile_core::{LocalIntent, Request, SessionImage};
 
 use super::a11y::A11yExt as _;
@@ -33,18 +33,15 @@ const PROMPT_PHOTO: f32 = 96.;
 const PHOTO_GAP: f32 = 4.;
 const DRAFT_PHOTO: f32 = 56.;
 
-/// The grid reserves the same fixed tiles while decoding or showing a video.
-/// Include its top padding but no trailing gap after the final tile.
-pub(super) fn prompt_photo_size(count: usize, width: gpui::Pixels) -> gpui::Size<gpui::Pixels> {
-    if count == 0 {
-        return gpui::size(px(0.), px(0.));
-    }
-    let step = px(PROMPT_PHOTO + PHOTO_GAP);
-    let columns = (((width + px(PHOTO_GAP)) / step).floor() as usize).max(1);
-    gpui::size(
-        (step * count as f32 - px(PHOTO_GAP)).min(width),
-        step * count.div_ceil(columns) as f32,
-    )
+/// Trim the letterbox, not the photo. Very narrow images still need a touch
+/// target. InlinePhoto contains the complete bitmap within these bounds.
+fn prompt_tile(bitmap: &RenderImage) -> Size<Pixels> {
+    let dimensions = bitmap.size(0);
+    let width = dimensions.width.0 as f32;
+    let height = dimensions.height.0 as f32;
+    let scale = PROMPT_PHOTO / width.max(height);
+    let side = |n: f32| px((n * scale).round().max(44.));
+    size(side(width), side(height))
 }
 
 #[derive(Default)]
@@ -79,6 +76,37 @@ enum Thumb {
 
 #[derive(Clone, Default)]
 struct Thumbs(Rc<RefCell<HashMap<u64, Thumb>>>);
+
+impl State {
+    /// Mirror the live flex-wrap rows for the caption dock. Each row takes
+    /// its tallest tile plus one gap (top padding for the first row).
+    pub(super) fn prompt_photo_size(&self, images: &[SessionImage], width: Pixels) -> Size<Pixels> {
+        let thumbs = self.thumbs.0.borrow();
+        let gap = px(PHOTO_GAP);
+        let mut gallery = size(px(0.), px(0.));
+        let mut row = size(px(0.), px(0.));
+        for image in images {
+            let tile = match thumbs.get(&image.id) {
+                Some(Thumb::Ready(bitmap)) if !image.is_video() => prompt_tile(bitmap),
+                _ => size(px(PROMPT_PHOTO), px(PROMPT_PHOTO)),
+            };
+            if row.width > px(0.) && row.width + gap + tile.width > width {
+                gallery.height += gap + row.height;
+                row = size(px(0.), px(0.));
+            }
+            if row.width > px(0.) {
+                row.width += gap;
+            }
+            row.width += tile.width.min(width);
+            row.height = row.height.max(tile.height);
+            gallery.width = gallery.width.max(row.width);
+        }
+        if !images.is_empty() {
+            gallery.height += gap + row.height;
+        }
+        gallery
+    }
+}
 
 /// A small BGRA bitmap for `bytes`, or `None` when they are not an image.
 pub(super) fn thumbnail(bytes: &[u8], max: u32) -> Option<RenderImage> {
@@ -559,6 +587,10 @@ impl MobileApp {
         if !image.is_video()
             && let Thumb::Ready(bitmap) = self.thumb(image, cx)
         {
+            let tile = tile.map(|side| match side {
+                PROMPT_PHOTO => prompt_tile(&bitmap),
+                _ => size(px(side), px(side)),
+            });
             return inline_photo::InlinePhoto {
                 tab: self.active_tab,
                 id: image.id,
@@ -584,7 +616,7 @@ impl MobileApp {
             return None;
         }
         Some(
-            div().flex().flex_wrap().gap(px(PHOTO_GAP)).pt(px(PHOTO_GAP)).children(
+            div().flex().flex_wrap().items_end().gap(px(PHOTO_GAP)).pt(px(PHOTO_GAP)).children(
                 images
                     .iter()
                     .map(|image| self.transcript_photo(image, Some(PROMPT_PHOTO), t, cx))
@@ -599,27 +631,16 @@ impl MobileApp {
         images: &[SessionImage],
         t: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
-        if images.is_empty() {
-            return None;
-        }
-        let first = images[0].id;
-        Some(
-            div()
-                .debug_selector(move || format!("assistant-image-{first}"))
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .pt(px(4.))
-                .children(
-                    images
-                        .iter()
-                        .map(|image| self.transcript_photo(image, None, t, cx))
-                        .collect::<Vec<_>>(),
-                ),
-        )
+    ) -> Vec<AnyElement> {
+        images.iter().enumerate().map(|(index, image)| {
+            let id = image.id;
+            // A repeated image in one reply needs a separate zoom state.
+            div().id(("assistant-figure", index))
+                .debug_selector(move || format!("assistant-image-{id}"))
+                .w_full().min_w_0()
+                .child(self.transcript_photo(image, None, t, cx))
+                .into_any_element()
+        }).collect()
     }
 
     /// Rows above the composer field: the source choice and the draft's photos.

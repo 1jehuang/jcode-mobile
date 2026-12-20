@@ -64,7 +64,7 @@ impl MobileApp {
                 );
                 let key = key
                     .with_window_scale(window.scale_factor())
-                    .with_images(session.images_for(entry.id));
+                    .with_media(session, geometry.len());
                 let height = todos.height(entry.id, self.transcript_heights.get(key));
                 geometry.push(transcript_layout::Geometry { key, prompt: prompt_n, height, skip: false });
             }
@@ -75,8 +75,8 @@ impl MobileApp {
                 } else {
                     let row = div().id(("preview-entry", entry.id))
                         .debug_selector({ let id = entry.id; move || format!("preview-entry-{id}") });
-                    let row = row.relative()
-                        .child(self.render_entry(entry, layout.prompt, &parked.expanded_notices, None, session, t, cx));
+                    let row = row.relative().mt(layout.key.top_margin())
+                        .child(self.render_entry(entry, &layout, &parked.expanded_notices, None, session, t, cx));
                     rows.push(transcript_layout::measured_row(row.into_any_element(), layout.key, self.transcript_heights.clone()).into_any_element());
                 }
                 rows.note_prompt(index, session, layout.prompt, layout.height);

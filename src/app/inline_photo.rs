@@ -42,7 +42,7 @@ pub(super) struct InlinePhoto {
     pub(super) id: u64,
     pub(super) detail_bytes: Option<Arc<Vec<u8>>>,
     pub(super) bitmap: Arc<RenderImage>,
-    pub(super) tile: Option<f32>,
+    pub(super) tile: Option<gpui::Size<Pixels>>,
 }
 
 struct Transform {
@@ -242,7 +242,7 @@ impl RenderOnce for InlinePhoto {
             .overflow_hidden()
             .rounded(px(8.));
         let frame = match self.tile {
-            Some(side) => frame.size(px(side)),
+            Some(tile) => frame.w(tile.width).h(tile.height),
             // Size from the column (not the screen) and keep tall screenshots
             // contained. Zoom affects only the bitmap, never row measurements.
             None => frame

@@ -443,29 +443,37 @@
       ]
     },
     {
-  "renderer": true,
-  "handler": false,
-  "events": {},
-  "controls": {
-    "debug_selector:macro:format:literal:assistant-image-{first}": 1
-  },
-  "owner": "src/app/attachments.rs::impl:MobileApp::render_assistant_photos",
-  "coverage_scope": "partial",
-  "coverage": [
-    {
-      "kind": "state_model_mocked",
-      "tests": [
-        "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview"
-      ],
-      "note": "A real encoded PNG delivered in a synthetic synced snapshot creates a visible assistant image region and decodes into a GPUI RenderImage. This asserts model/layout/decode behavior, not physical-device pixels or live network delivery."
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "id:tuple:literal:assistant-figure": 1,
+        "debug_selector:macro:format:literal:assistant-image-{id}": 1
+      },
+      "owner": "src/app/attachments.rs::impl:MobileApp::render_assistant_photos",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview"
+          ],
+          "note": "A real encoded PNG delivered in a synthetic synced snapshot creates a visible assistant image region and decodes into a GPUI RenderImage. This asserts model/layout/decode behavior, not physical-device pixels or live network delivery."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Physical iPhone image rendering, full-resolution readability, actual generated-image delivery and native memory behavior remain device acceptance requirements."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::assistant_caption_hugs_the_bitmap_without_clipping_the_full_reply"
+          ],
+          "note": "Checks decoded photo gap, one-row height from 1x to 3.1x and keeping prose and lists fully visible."
+        }
+      ]
     },
-    {
-      "kind": "platform_device_required",
-      "tests": [],
-      "note": "Physical iPhone image rendering, full-resolution readability, actual generated-image delivery and native memory behavior remain device acceptance requirements."
-    }
-  ]
-},
     {
   "renderer": false,
   "handler": false,
@@ -564,20 +572,34 @@
       ]
     },
     {
-  "renderer": true,
-  "handler": false,
-  "events": {},
-  "controls": {},
-  "owner": "src/app/attachments.rs::impl:MobileApp::render_prompt_photos",
-  "coverage_scope": "partial",
-  "coverage": [
-    {
-      "kind": "platform_device_required",
-      "tests": [],
-      "note": "Camera permission, native capture, Photos selection, swipe cancellation and real model delivery require iPhone acceptance. Computer-synced message photo transport is tested separately from the native picker."
-    }
-  ]
-},
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/app/attachments.rs::impl:MobileApp::render_prompt_photos",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Camera permission, native capture, Photos selection, swipe cancellation and real model delivery require iPhone acceptance. Computer-synced message photo transport is tested separately from the native picker."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::prompt_photo_caption_docks_on_one_line_and_copies_in_full"
+          ],
+          "note": "Docking, jump and long-press copy keep the complete prompt behind the one-row caption."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::prompt_gallery_rewraps_and_moves_the_dock_when_thumbnails_decode"
+          ],
+          "note": "Fitted portrait and landscape tiles relayout on decode and the dock uses the new height."
+        }
+      ]
+    },
     {
   "renderer": false,
   "handler": true,
@@ -3477,8 +3499,17 @@
       "renderer": false
     },
     {
-      "controls": {},
+      "controls": {
+        "id:tuple:literal:markdown-link": 1
+      },
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_render_tests.rs::wide_table_gestures_and_link_taps_stay_in_their_own_transcript"
+          ],
+          "note": "GPUI recognizes a touch on a web label but not on whitespace. The test platform observes the requested URL without opening a browser."
+        },
         {
           "kind": "state_model_mocked",
           "note": "Inline parser regressions establish literal/delimiter text behavior used by this renderer; they are not pixel/style assertions for the inline UI helper.",
@@ -3495,7 +3526,9 @@
         }
       ],
       "coverage_scope": "partial",
-      "events": {},
+      "events": {
+        "on_click": 1
+      },
       "handler": false,
       "owner": "src/markdown.rs::inline",
       "renderer": true
@@ -4758,13 +4791,93 @@
           "note": "Check visible thumbnail, tap to open, native dismissal, sandbox isolation, and resource release while scrolling on iOS and Android."
         }
       ]
+    },
+    {
+      "owner": "src/markdown.rs::table",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_scroll_wheel": 1
+      },
+      "controls": {
+        "id:tuple:literal:markdown-table": 1,
+        "debug_selector:macro:format:literal:markdown-table-{index}": 1,
+        "debug_selector:macro:format:literal:markdown-table-content-{index}": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_render_tests.rs::wide_table_gestures_and_link_taps_stay_in_their_own_transcript"
+          ],
+          "note": "Scroll a wide table to the last column and back without activating another tab. Actual phone touch arbitration remains device-only."
+        }
+      ]
+    },
+    {
+      "owner": "src/markdown.rs::caption",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:macro:format:literal:image-caption-{index}": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/markdown/parse_tests.rs::image_text_does_not_leak_destinations_or_create_active_links"
+          ],
+          "note": "Checks image label projection without network loads or raw Markdown delimiters."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::assistant_caption_hugs_the_bitmap_without_clipping_the_full_reply"
+          ],
+          "note": "Checks decoded photo gap, one-row height from 1x to 3.1x and keeping prose and lists fully visible."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::markdown_figures_pair_bytes_in_order_and_never_drop_extra_media"
+          ],
+          "note": "Real GPUI zoom preserves the two photo labels, their order and the separate reply. Also checks an image without a label."
+        }
+      ]
+    },
+    {
+      "owner": "src/markdown.rs::render_illustrated",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::markdown_figures_pair_bytes_in_order_and_never_drop_extra_media"
+          ],
+          "note": "Real GPUI zoom preserves the two photo labels, their order and the separate reply. Also checks an image without a label."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::generated_caption_spacing_survives_windowing_and_does_not_follow_a_read"
+          ],
+          "note": "A synthetic generation tool and its following caption stay together through windowing. A read tool keeps separate reply text."
+        }
+      ]
     }
   ],
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 352,
-    "event_site_count": 191,
-    "owner_count": 182
+    "control_site_count": 361,
+    "event_site_count": 193,
+    "owner_count": 186
   }
 }

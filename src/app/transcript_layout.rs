@@ -408,6 +408,7 @@ pub(super) struct Key {
     scale: u32,
     density: u32,
     shareable: bool,
+    pub(super) photo_caption: bool,
     /// Nonzero only for rows made exclusively of single-line tools.
     collapsed: usize,
 }
@@ -417,6 +418,39 @@ impl Key {
     pub(super) fn with_window_scale(mut self, scale: f32) -> Self {
         self.density = scale.to_bits();
         self
+    }
+
+    /// Generated pictures usually arrive on a tool row. The next assistant
+    /// sentence is a separate selectable message, but belongs visually to that
+    /// picture. Never fold an analysis of an uploaded file or a read-tool result.
+    pub(super) fn with_media(mut self, session: &jcode_mobile_core::SessionState, index: usize) -> Self {
+        let entry = &session.transcript[index];
+        let images = session.images_for(entry.id);
+        if !images.is_empty() {
+            return self.with_images(images);
+        }
+        if index > 0 && entry.role == Role::Assistant && !entry.is_streaming
+            && entry.tool_calls.is_empty() && entry.reasoning.is_empty()
+        {
+            let previous = &session.transcript[index - 1];
+            if previous.role == Role::Assistant && previous.text.trim().is_empty()
+                && !session.images_for(previous.id).is_empty()
+                && previous.tool_calls.last().is_none_or(|tool| {
+                    matches!(tool.name.as_str(), "image" | "image_gen" | "image_generation" | "generate_image")
+                })
+                && crate::markdown::follows_photo(&entry.text)
+            {
+                self.photo_caption = true;
+                self.shareable = false;
+            }
+        }
+        self
+    }
+
+    /// Leave four points of the ordinary fourteen-point gap above a caption.
+    /// Account for the exact same adjustment when replacing a row with a spacer.
+    pub(super) fn top_margin(self) -> Pixels {
+        if self.photo_caption { px(4. - 14.) } else { px(0.) }
     }
 
     pub(super) fn with_images(mut self, images: &[jcode_mobile_core::SessionImage]) -> Self {
@@ -506,6 +540,7 @@ pub(super) fn key_visible(
         scale: crate::system::text_scale().to_bits(),
         density: 1f32.to_bits(),
         collapsed,
+        photo_caption: false,
         // Limit cross-identity reuse to settled prose. Other row types can
         // depend on identity-specific expansion or asynchronous resources.
         shareable: matches!(entry.role, Role::User | Role::Assistant)
@@ -651,7 +686,7 @@ impl Element for MeasuredRow {
         if let Some(motion) = &self.reader {
             motion.observe_reader(self.key.entry, bounds);
         }
-        self.heights.record(self.key, bounds.size.height);
+        self.heights.record(self.key, bounds.size.height + self.key.top_margin());
         self.child.prepaint(window, cx);
     }
 

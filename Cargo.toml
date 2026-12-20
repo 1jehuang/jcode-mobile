@@ -36,6 +36,8 @@ futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 resvg = { version = "0.46", default-features = false }
 unicode-segmentation = "1"
+unicode-width = "0.2"
+pulldown-cmark = { version = "0.13.4", default-features = false }
 serde_json = "1"
 log = "0.4.35"
 # Desktop's thinking orbs (same GPUI instance via the crates-io patch below).

@@ -21,8 +21,8 @@ TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 
 
-def illustration():
-    """A locally drawn travel poster as the image tool's output, not a screenshot."""
+def illustration(*, banner=False):
+    """A locally drawn travel poster or its wide banner crop, not a screenshot."""
     from PIL import Image, ImageDraw
 
     art = Image.new('RGB', (1280, 800), '#ffe5af')
@@ -51,6 +51,8 @@ def illustration():
             d.polygon([(x, top), (x-w, top+size//2), (x+w, top+size//2)], '#142f47')
     d.polygon([(0, 583), (623, 800), (0, 800)], '#142f47')
     d.polygon([(1280, 643), (830, 800), (1280, 800)], '#142f47')
+    if banner:
+        art = art.crop((0, 250, 1280, 650))
     buf = io.BytesIO()
     art.save(buf, format='PNG')
     return {'media_type': 'image/png', 'data': base64.b64encode(buf.getvalue()).decode('ascii')}
@@ -69,7 +71,48 @@ def messages(action):
         add('assistant', '', tool_calls=[dict(id=key, name=name, input=inputs)])
         add('tool', '', tool_results=[dict(tool_use_id=key, content=result)], **fields)
 
-    if action in ('reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image'):
+    if action == 'md-outline':
+        add('user', 'Plan a morning at Pine Point.')
+        add('assistant', '# Pine Point loop\n\n'
+            'Take the **west trail** past *Cedar Cove*. '
+            'Follow the ~~red~~ [blue blazes](https://example.org/trail).\n\n'
+            '## Before you go\n\n'
+            '- [x] Save the map\n'
+            '- [ ] Pack lunch\n'
+            '  - Fruit and cheese\n'
+            '  - Water for two\n\n'
+            '> **Tip:** The ferry fills up by noon.\n\n'
+            '---\n\n'
+            '1. Cross the bridge.  \n   Watch for bikes.\n'
+            '2. Turn left at the pier.')
+    elif action == 'md-code':
+        add('user', 'Which walks are under 5 km?')
+        add('assistant', '## Lake trails\n\n'
+            '| Trail | Length | Grade |\n'
+            '| :--- | ---: | :---: |\n'
+            '| **Pier** | 2.0 km | Easy |\n'
+            '| **Pine Point** | 4.2 km | Easy |\n'
+            '| West ridge | 8.5 km | Hard |\n\n'
+            '### Short walks\n\nSet `max_km` to 5.\n\n'
+            '~~~python\n'
+            'for trail in trails:\n'
+            '    if trail.km < max_km:\n'
+            '        print(trail.name)\n'
+            '~~~')
+    elif action == 'md-photo':
+        add('user', 'Draw the lake at sunset.')
+        add('assistant', '**Lake at sunset** with a lone sailboat framed by pines on the west shore.',
+            images=[illustration()])
+    elif action == 'md-multi':
+        add('user', 'Show the poster and a banner crop.')
+        add('assistant', '![Pine Point at sunset](poster.png)\n'
+            '![A sailboat against the mountains](banner.png)\n\n'
+            'Use the **wide crop** for the header and the *full poster* for print.',
+            images=[illustration(), illustration(banner=True)])
+    elif action == 'md-prompt':
+        add('user', 'Which trail should I take for this view of the lake at sunset?', images=[illustration()])
+        add('assistant', 'Follow the west trail to Pine Point.')
+    elif action in ('reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image'):
         add('user', 'Draw a sunset on an alpine lake.')
         output = dict(images=[illustration()])
         if action == 'image-label':

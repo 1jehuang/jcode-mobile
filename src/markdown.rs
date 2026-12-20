@@ -1,10 +1,13 @@
-//! Lightweight markdown for assistant replies: paragraphs, headings, bullet
-//! lists, fenced code blocks, and inline `code` / **bold** spans.
-
+//! Shared mobile Markdown layout for replies, reasoning and notice details.
+mod parse;
+#[cfg(test)]
+mod parse_tests;
+use crate::system::fs;
 use gpui::{
     AnyElement, FontStyle, FontWeight, HighlightStyle, SharedString, StyledText, div, prelude::*,
     px,
 };
+use parse::{Block, Kind, Marker, ParsedInline, ParsedMarkdown, Table, parse_markdown};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, OnceLock},
@@ -20,11 +23,23 @@ pub fn render_reasoning(src: &str, t: &Theme) -> AnyElement {
         text_strong: t.text_muted,
         ..*t
     };
-    render_parsed(&cached_parse(src), &muted, &[], "markdown-reasoning")
+    render_parsed(
+        &cached_parse(src),
+        &muted,
+        &[],
+        "markdown-reasoning",
+        vec![],
+    )
 }
 
 pub(crate) fn render(src: &str, t: &Theme, source: Source) -> AnyElement {
-    render_parsed(&cached_parse_for(src, source), t, &[], "markdown-answer")
+    render_parsed(
+        &cached_parse_for(src, source),
+        t,
+        &[],
+        "markdown-answer",
+        vec![],
+    )
 }
 
 /// A uniform alpha deficit over the newest released source bytes only.
@@ -37,7 +52,7 @@ pub(crate) struct StreamFade {
 pub(crate) fn render_streaming(src: &str, t: &Theme, fade: StreamFade) -> AnyElement {
     let parsed = cached_parse_for(src, Source::Live);
     let fades = block_fades(src, &parsed, fade);
-    render_parsed(&parsed, t, &fades, "markdown-answer")
+    render_parsed(&parsed, t, &fades, "markdown-answer", vec![])
 }
 
 pub(crate) fn render_reasoning_streaming(src: &str, t: &Theme, fade: StreamFade) -> AnyElement {
@@ -48,18 +63,7 @@ pub(crate) fn render_reasoning_streaming(src: &str, t: &Theme, fade: StreamFade)
     };
     let parsed = cached_parse_for(src, Source::Live);
     let fades = block_fades(src, &parsed, fade);
-    render_parsed(&parsed, &muted, &fades, "markdown-reasoning")
-}
-
-fn block_inline(block: &Block) -> Option<&ParsedInline> {
-    match block {
-        Block::Paragraph(text)
-        | Block::Heading(text)
-        | Block::Bullet(_, text)
-        | Block::Ordered(_, _, text)
-        | Block::Quote(text) => Some(text),
-        Block::Code(_) => None,
-    }
+    render_parsed(&parsed, &muted, &fades, "markdown-reasoning", vec![])
 }
 
 /// Parse the already-visible source prefix using the same parser. Compare its
@@ -67,21 +71,28 @@ fn block_inline(block: &Block) -> Option<&ParsedInline> {
 /// fully opaque even when the release lands inside an existing paragraph.
 /// Code keeps full contrast, matching the desktop policy.
 fn block_fades(src: &str, parsed: &ParsedMarkdown, fade: StreamFade) -> Vec<StreamFade> {
-    if fade.bytes == 0 || fade.amount <= 0.0 {
+    if fade.bytes == 0
+        || fade.amount <= 0.0
+        || !parsed.0.iter().any(|block| block.inline().is_some())
+    {
         return Vec::new();
     }
     let start = src.floor_char_boundary(src.len().saturating_sub(fade.bytes));
-    let old = cached_parse_for(&src[..start], Source::Live);
+    let prefix = &src[..start];
+    let old = cached_parse_for(prefix, Source::Live);
+    // CommonMark trims trailing whitespace at EOF. Previously released spaces
+    // become visible again when the next chunk extends this same paragraph.
+    let spaces = prefix.len() - prefix.trim_end_matches(' ').len();
     parsed
         .0
         .iter()
         .enumerate()
         .map(|(index, block)| {
-            let Some(text) = block_inline(block) else {
+            let Some(text) = block.inline() else {
                 return StreamFade::default();
             };
-            let old_text = old.0.get(index).and_then(block_inline);
-            let shared = old_text.map_or(0, |old| {
+            let old_text = old.0.get(index).and_then(Block::inline);
+            let mut shared: usize = old_text.map_or(0, |old| {
                 text.text
                     .chars()
                     .zip(old.text.chars())
@@ -89,6 +100,16 @@ fn block_fades(src: &str, parsed: &ParsedMarkdown, fade: StreamFade) -> Vec<Stre
                     .map(|(c, _)| c.len_utf8())
                     .sum()
             });
+            if spaces != 0
+                && index + 1 == old.0.len()
+                && old_text.is_some_and(|line| line.text.len() == shared)
+            {
+                shared += text.text[shared..]
+                    .bytes()
+                    .take(spaces)
+                    .take_while(|&b| b == b' ')
+                    .count();
+            }
             StreamFade {
                 bytes: text.text.len() - shared,
                 ..fade
@@ -154,61 +175,6 @@ fn merge_fade_highlights(
         append(at..text.len(), HighlightStyle::default());
     }
     merged
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ParsedInline {
-    text: SharedString,
-    spans: Vec<(std::ops::Range<usize>, InlineStyle)>,
-}
-
-impl ParsedInline {
-    fn new(src: &str) -> Self {
-        let (text, spans) = parse_inline(src);
-        Self {
-            text: text.into(),
-            spans,
-        }
-    }
-
-    fn bytes(&self) -> usize {
-        self.text.len()
-            + 64
-            + self.spans.capacity() * std::mem::size_of::<(std::ops::Range<usize>, InlineStyle)>()
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Block {
-    Paragraph(ParsedInline),
-    Heading(ParsedInline),
-    Bullet(usize, ParsedInline),
-    Ordered(usize, SharedString, ParsedInline),
-    Quote(ParsedInline),
-    Code(SharedString),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ParsedMarkdown(Vec<Block>);
-
-impl ParsedMarkdown {
-    fn bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + 64
-            + self.0.capacity() * std::mem::size_of::<Block>()
-            + self
-                .0
-                .iter()
-                .map(|block| match block {
-                    Block::Paragraph(text)
-                    | Block::Heading(text)
-                    | Block::Bullet(_, text)
-                    | Block::Quote(text) => text.bytes(),
-                    Block::Ordered(_, number, text) => number.len() + 64 + text.bytes(),
-                    Block::Code(text) => text.len() + 64,
-                })
-                .sum::<usize>()
-    }
 }
 
 // Bound both retained allocation bytes (including vector capacities and allocation
@@ -295,60 +261,66 @@ fn cached_parse_for(src: &str, source: Source) -> Arc<ParsedMarkdown> {
         .get_for(src, source)
 }
 
-fn parse_markdown(src: &str) -> ParsedMarkdown {
-    let mut blocks = Vec::new();
-    let mut lines = src.lines().peekable();
-    let mut para = Vec::new();
-    let flush = |para: &mut Vec<&str>, blocks: &mut Vec<Block>| {
-        if !para.is_empty() {
-            blocks.push(Block::Paragraph(ParsedInline::new(&para.join(" "))));
-            para.clear();
-        }
+// A transcript has no separate caption field. Only compact, unstructured text
+// qualifies. Never turn a full answer, list, link or multiline prompt into a label.
+pub(crate) fn compact_caption(text: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    !text.contains(['\n', '\r']) && text.graphemes(true).nth(80).is_none()
+}
+
+fn is_label(parsed: &ParsedMarkdown) -> bool {
+    matches!(&parsed.0[..], [Block { kind: Kind::Paragraph(line), depth: 0, quote: 0, .. }]
+        if line.links.is_empty() && compact_caption(&line.text))
+}
+
+pub(crate) fn follows_photo(src: &str) -> bool {
+    // Check only small candidate messages when building the windowing keys.
+    !src.trim().is_empty()
+        && src.len() <= 1024
+        && !src.trim().contains(['\n', '\r'])
+        && is_label(&cached_parse(src))
+}
+
+pub(crate) fn render_illustrated(
+    src: &str,
+    t: &Theme,
+    fade: Option<StreamFade>,
+    photos: Vec<AnyElement>,
+) -> AnyElement {
+    let source = if fade.is_some() {
+        Source::Live
+    } else {
+        Source::Reply
     };
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            flush(&mut para, &mut blocks);
-            let mut code = Vec::new();
-            for line in lines.by_ref() {
-                if line.trim_start().starts_with("```") {
-                    break;
-                }
-                code.push(line);
-            }
-            blocks.push(Block::Code(code.join("\n").into()));
-        } else if trimmed.is_empty() {
-            flush(&mut para, &mut blocks);
-        } else if let Some(h) = trimmed.strip_prefix('#') {
-            flush(&mut para, &mut blocks);
-            blocks.push(Block::Heading(ParsedInline::new(
-                h.trim_start_matches('#').trim(),
-            )));
-        } else if let Some(item) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-        {
-            flush(&mut para, &mut blocks);
-            blocks.push(Block::Bullet(list_indent(line), ParsedInline::new(item)));
-        } else if let Some((num, item)) = ordered_item(trimmed) {
-            flush(&mut para, &mut blocks);
-            blocks.push(Block::Ordered(
-                list_indent(line),
-                format!("{num}.").into(),
-                ParsedInline::new(item),
-            ));
-        } else if let Some(quote) = trimmed
-            .strip_prefix("> ")
-            .or_else(|| (trimmed == ">").then_some(""))
-        {
-            flush(&mut para, &mut blocks);
-            blocks.push(Block::Quote(ParsedInline::new(quote)));
-        } else {
-            para.push(trimmed);
-        }
+    let parsed = cached_parse_for(src, source);
+    let fades = block_fades(src, &parsed, fade.unwrap_or_default());
+    // The image tool's caption can occupy the following transcript entry.
+    // Keep that entry selectable and don't alter its source or identity.
+    if photos.is_empty()
+        && let [
+            Block {
+                kind: Kind::Paragraph(line),
+                ..
+            },
+        ] = &parsed.0[..]
+    {
+        return caption(inline(line, t, StreamFade::default(), 0), t, 0).into_any_element();
     }
-    flush(&mut para, &mut blocks);
-    ParsedMarkdown(blocks)
+    render_parsed(&parsed, t, &fades, "markdown-answer", photos)
+}
+
+fn gap(previous: &Block, next: &Block) -> f32 {
+    if matches!(next.kind, Kind::Heading(..)) {
+        13.
+    } else if matches!(previous.kind, Kind::Heading(..)) {
+        4.
+    } else if previous.depth > 0 && next.depth > 0 {
+        if next.marker.is_some() { 3. } else { 6. }
+    } else if previous.quote > 0 && next.quote > 0 {
+        4.
+    } else {
+        9.
+    }
 }
 
 fn render_parsed(
@@ -356,9 +328,10 @@ fn render_parsed(
     t: &Theme,
     fades: &[StreamFade],
     scope: &'static str,
+    photos: Vec<AnyElement>,
 ) -> AnyElement {
-    // Code panes retain scroll state by block index. Reasoning and answer may
-    // both contain block zero within the same transcript row.
+    // The entry ID and this scope keep horizontal positions and link press
+    // state independent even for identical blocks in reasoning and the answer.
     let mut col = div()
         .id(scope)
         .w_full()
@@ -366,88 +339,332 @@ fn render_parsed(
         .max_w_full()
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .text_size(crate::system::fs(13.5))
-        .line_height(crate::system::fs(21.));
+        .text_color(t.text)
+        .text_size(fs(13.5))
+        .line_height(fs(21.));
+    // Explicit Markdown figures consume attached bytes in source order. With no
+    // markers the photos precede the reply. Never fetch a Markdown destination.
+    let gallery = !photos.is_empty() && !parsed.0.iter().any(|b| matches!(b.kind, Kind::Image(_)));
+    let compact = gallery && is_label(parsed);
+    let mut photos = photos.into_iter();
+    if gallery {
+        col = col.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(photos.by_ref()),
+        );
+    }
     for (index, block) in parsed.0.iter().enumerate() {
         let fade = fades.get(index).copied().unwrap_or_default();
-        match block {
-            Block::Paragraph(text) => {
-                col = col.child(inline(text, t, fade));
+        let content = match &block.kind {
+            Kind::Paragraph(text) => {
+                let line = inline(text, t, fade, index);
+                if compact {
+                    caption(line, t, index)
+                } else {
+                    line
+                }
             }
-            Block::Code(code) => {
-                col = col.child(code_frame(code_block(code, t, index), t));
+            Kind::Heading(level, text) => {
+                let (size, height) = match level {
+                    1 => (19., 26.),
+                    2 => (16.5, 23.),
+                    3 => (15., 22.),
+                    _ => (14., 21.),
+                };
+                inline(text, t, fade, index)
+                    .text_size(fs(size))
+                    .line_height(fs(height))
+                    .text_color(t.text_strong)
+                    .font_weight(FontWeight::BOLD)
             }
-            Block::Heading(h) => {
-                col = col.child(
+            Kind::Image(alt) => {
+                let photo = photos.next();
+                let label = match (photo.is_some(), alt.is_empty()) {
+                    (true, true) => None,
+                    (false, true) => Some(SharedString::from("Image")),
+                    (_, false) => Some(alt.clone()),
+                };
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(photo)
+                    .when_some(label, |d, label| {
+                        d.child(caption(div().child(label), t, index))
+                    })
+            }
+            Kind::Code { language, body } => {
+                let pane = code_block(body, t, index);
+                code_frame(
                     div()
                         .w_full()
                         .min_w_0()
-                        .max_w_full()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(crate::system::fs(14.))
-                        .child(inline(h, t, fade)),
-                );
+                        .when(!language.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .pt(px(2.))
+                                    .px(px(7.))
+                                    .truncate()
+                                    .text_size(fs(11.))
+                                    .line_height(fs(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_secondary)
+                                    .child(language.clone()),
+                            )
+                        })
+                        .child(pane),
+                    t,
+                )
             }
-            Block::Bullet(indent, item) => {
-                col = col.child(list_row("•".into(), *indent, item, t, fade));
-            }
-            Block::Ordered(indent, num, item) => {
-                col = col.child(list_row(num.clone(), *indent, item, t, fade));
-            }
-            Block::Quote(text) => {
-                col = col.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .max_w_full()
-                        .ink_left(t.text_muted)
-                        .pl(px(12.))
-                        .child(inline(text, t, fade)),
-                );
-            }
+            Kind::Rule => div().w_full().h(px(1.)).bg(t.input_border),
+            Kind::Table(data) => table(data, t, index),
+        };
+        let mut row = if block.depth > 0 {
+            list_row(block.marker, block.depth - 1, content, t)
+        } else {
+            content
+        };
+        if block.quote > 0 {
+            row = div()
+                .w_full()
+                .min_w_0()
+                .ink_left(t.border_focus)
+                .pl(px(11. * f32::from(block.quote)))
+                .child(row);
         }
+        let spacing = if index == 0 && gallery {
+            if compact { 4. } else { 8. }
+        } else if index == 0 {
+            0.
+        } else {
+            gap(&parsed.0[index - 1], block)
+        };
+        col = col.child(row.mt(px(spacing)));
+    }
+    // Mismatched attachment and marker counts must not drop a photo.
+    for photo in photos {
+        col = col.child(div().w_full().mt(px(4.)).child(photo));
     }
     col.into_any_element()
 }
 
-/// Retain a visible nesting hint without consuming an unbounded narrow viewport.
-fn list_indent(line: &str) -> usize {
-    line.chars()
-        .take_while(|c| matches!(c, ' ' | '\t'))
-        .map(|c| if c == '\t' { 4 } else { 1 })
-        .sum::<usize>()
-        .min(8)
-        / 2
-}
-
 /// Keep text in normal block flow. Native GPUI flex text can measure a bounded
-/// row yet paint an unwrapped line, so geometry-only checks are not sufficient.
-/// The marker is independently positioned and never participates in text sizing.
-fn list_row(
-    marker: SharedString,
-    indent: usize,
-    item: &ParsedInline,
-    t: &Theme,
-    fade: StreamFade,
-) -> gpui::Div {
-    let offset = px(indent as f32 * 12.);
-    let gutter = crate::system::fs(if marker.len() > 3 { 42. } else { 28. });
+/// row yet paint an unwrapped line. The marker is independently positioned.
+fn list_row(marker: Option<Marker>, indent: u8, content: gpui::Div, t: &Theme) -> gpui::Div {
+    let offset = px(f32::from(indent) * 14.);
+    let (marker, gutter) = match marker {
+        Some(Marker::Number(n)) => {
+            let number = format!("{n}.");
+            let gutter = fs(8. * number.len() as f32 + 6.);
+            // Very long ordinals need not crowd the body off the screen.
+            let size = fs(13.).min(px(76. / (0.6 * number.len() as f32)));
+            (div().text_size(size).child(number), gutter.min(px(84.)))
+        }
+        Some(Marker::Bullet) => (div().child(if indent == 0 { "•" } else { "◦" }), fs(18.)),
+        Some(Marker::Task(done)) => {
+            let color = if done { t.ok } else { t.text_secondary };
+            let tick = div()
+                .size(fs(13.))
+                .rounded(fs(3.))
+                .border_1()
+                .border_color(color)
+                .when(done, |d| {
+                    d.bg(color)
+                        .text_color(t.background)
+                        .text_size(fs(11.))
+                        .line_height(fs(11.))
+                        .text_center()
+                        .font_weight(FontWeight::BOLD)
+                        .child("✓")
+                });
+            (div().pt(fs(4.)).child(tick), fs(21.))
+        }
+        None => (div(), fs(21.)),
+    };
     div()
         .relative()
         .w_full()
         .min_w_0()
         .max_w_full()
+        .min_h(fs(21.))
         .pl(gutter + offset)
         .child(
             div()
                 .absolute()
-                .left(px(4.) + offset)
-                .top(px(0.))
-                .text_color(t.text_muted)
+                .left(offset)
+                .top_0()
+                .w(gutter - fs(4.))
+                .text_center()
+                .whitespace_nowrap()
+                .text_color(t.text_secondary)
                 .child(marker),
         )
-        .child(inline(item, t, fade))
+        .child(content)
+}
+
+fn caption(line: gpui::Div, t: &Theme, index: usize) -> gpui::Div {
+    line.debug_selector(move || format!("image-caption-{index}"))
+        .w_full()
+        .min_w_0()
+        .truncate()
+        .text_color(t.text_secondary)
+        .text_size(fs(12.))
+        .line_height(fs(18.))
+}
+
+/// Size columns once across all rows, allowing short tables to fill the
+/// column and long cells to wrap. Only the table scrolls when it can't fit.
+fn table(table: &Table, t: &Theme, index: usize) -> gpui::Div {
+    let widths: Vec<_> = table
+        .columns
+        .iter()
+        .map(|c| fs(12.5) * (0.61 * c.width.clamp(4, 22) as f32) + px(18.))
+        .collect();
+    let width: gpui::Pixels = widths.iter().copied().sum();
+    let mut grid = div()
+        .debug_selector(move || format!("markdown-table-content-{index}"))
+        .flex_none()
+        .w(width)
+        .min_w_full()
+        .text_size(fs(12.5))
+        .line_height(fs(18.));
+    for (r, cells) in table.cells.chunks(widths.len()).enumerate() {
+        let mut row = div()
+            .w_full()
+            .flex()
+            .when(r == 0, |d| {
+                d.bg(t.surface_elevated)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(t.text_strong)
+            })
+            .when(r > 0, |d| d.border_t_1().border_color(t.border));
+        for (c, cell) in cells.iter().enumerate() {
+            let mut text = inline(cell, t, StreamFade::default(), r * widths.len() + c);
+            text = match table.columns[c].align {
+                pulldown_cmark::Alignment::Center => text.text_center(),
+                pulldown_cmark::Alignment::Right => text.text_right(),
+                _ => text,
+            };
+            row = row.child(
+                div()
+                    .w(widths[c])
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .flex_grow(1.)
+                    .px(px(8.))
+                    .py(px(5.))
+                    .child(text),
+            );
+        }
+        grid = grid.child(row);
+    }
+    div()
+        .w_full()
+        .min_w_0()
+        .max_w_full()
+        .rounded(px(7.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(t.input_border)
+        .child(
+            div()
+                .id(("markdown-table", index))
+                .debug_selector(move || format!("markdown-table-{index}"))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .overflow_x_scroll()
+                .on_scroll_wheel(horizontal_scroll)
+                .child(grid),
+        )
+}
+
+fn horizontal_scroll(
+    event: &gpui::ScrollWheelEvent,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let delta = event.delta.pixel_delta(window.line_height());
+    if delta.x.abs() > delta.y.abs() {
+        // A sideways drag reads the pane, not the neighboring session tab.
+        cx.stop_propagation();
+    }
+}
+
+fn inline(parsed: &ParsedInline, t: &Theme, fade: StreamFade, index: usize) -> gpui::Div {
+    let highlights = parsed
+        .spans
+        .iter()
+        .map(|(range, style)| {
+            let highlight = HighlightStyle {
+                color: (style.code || style.link || style.bold).then_some(t.text_strong),
+                background_color: style.code.then_some(t.inline_code_bg),
+                font_weight: style.bold.then_some(FontWeight::BOLD),
+                font_style: style.italic.then_some(FontStyle::Italic),
+                underline: style.link.then_some(gpui::UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(t.text_secondary),
+                    ..Default::default()
+                }),
+                strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
+                    thickness: px(1.),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            (range.clone(), highlight)
+        })
+        .collect();
+    let highlights = merge_fade_highlights(&parsed.text, highlights, fade);
+    let text = StyledText::new(parsed.text.clone()).with_highlights(highlights);
+    let body = div()
+        .w_full()
+        .min_w_0()
+        .max_w_full()
+        .whitespace_normal()
+        .overflow_hidden();
+    if parsed.links.is_empty() {
+        body.child(text)
+    } else {
+        // InteractiveText listens for mouse-up. Mobile delivers a recognized
+        // touch click instead, after cancelling drags and long presses.
+        let layout = text.layout().clone();
+        let links = parsed.links.clone();
+        body.child(
+            div()
+                .id(("markdown-link", index))
+                .child(text)
+                .on_click(move |event, _, cx| {
+                    let Ok(end) = layout.index_for_position(event.position()) else {
+                        return;
+                    };
+                    let start = match event {
+                        gpui::ClickEvent::Touch(_) => end,
+                        gpui::ClickEvent::Mouse(click) => {
+                            match layout.index_for_position(click.down.position) {
+                                Ok(start) => start,
+                                Err(_) => return,
+                            }
+                        }
+                        gpui::ClickEvent::Keyboard(_) => return,
+                    };
+                    if let Some((_, url)) = links
+                        .iter()
+                        .find(|(r, _)| r.contains(&start) && r.contains(&end))
+                    {
+                        cx.stop_propagation();
+                        cx.open_url(url);
+                    }
+                }),
+        )
+    }
 }
 
 /// The frame belongs to the viewport, not the horizontally scrolling content.
@@ -477,13 +694,7 @@ fn code_block(code: &SharedString, t: &Theme, index: usize) -> gpui::Stateful<gp
         .flex()
         .items_start()
         .overflow_x_scroll()
-        .on_scroll_wheel(|event: &gpui::ScrollWheelEvent, window, cx| {
-            let delta = event.delta.pixel_delta(window.line_height());
-            if delta.x.abs() > delta.y.abs() {
-                // This gesture reads code, not the neighboring session tab.
-                cx.stop_propagation();
-            }
-        })
+        .on_scroll_wheel(horizontal_scroll)
         .p(px(7.))
         .font_family(crate::theme::FONT)
         .text_size(crate::system::fs(12.))
@@ -502,22 +713,17 @@ fn code_block(code: &SharedString, t: &Theme, index: usize) -> gpui::Stateful<gp
 #[path = "markdown/overflow_tests.rs"]
 mod overflow_tests;
 
-/// `12. item` or `12) item` -> ("12", "item").
-fn ordered_item(line: &str) -> Option<(&str, &str)> {
-    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 || digits > 3 {
-        return None;
-    }
-    let rest = &line[digits..];
-    let item = rest
-        .strip_prefix(". ")
-        .or_else(|| rest.strip_prefix(") "))?;
-    Some((&line[..digits], item))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use super::parse::InlineStyle;
+
+    fn parse_inline(source: &str) -> (String, Vec<(std::ops::Range<usize>, InlineStyle)>) {
+        let parsed = parse_markdown(source);
+        let inline = parsed.0[0].inline().unwrap();
+        (inline.text.to_string(), inline.spans.clone())
+    }
 
     #[test]
     fn citation_cache_preserves_raw_prefix_offsets_and_real_link_styles() {
@@ -534,7 +740,7 @@ mod tests {
         let parsed = cache.get_for(&raw, Source::Live);
         assert!(Arc::ptr_eq(&parsed, &cache.get_for(&raw, Source::Live)));
         assert_eq!(parsed, cache.get(&raw));
-        let text = block_inline(&parsed.0[0]).unwrap();
+        let text = parsed.0[0].inline().unwrap();
         assert_eq!(text.text.as_ref(), "Résumé 🍵. Proof");
         assert!(
             text.spans
@@ -624,7 +830,7 @@ mod tests {
             StreamFade::default(),
             "code remains full contrast"
         );
-        let prose = block_inline(&parsed.0[1]).unwrap();
+        let prose = parsed.0[1].inline().unwrap();
         let highlights = fade_tail_highlights(&prose.text, fades[1]);
         let range = &highlights[0].0;
         assert_eq!(&prose.text[range.clone()], "new 中");
@@ -661,146 +867,6 @@ mod tests {
     }
 
     #[test]
-    fn chunked_inline_matches_scalar_reference() {
-        fn check(source: &str) {
-            assert_eq!(
-                parse_inline(source),
-                parse_inline_impl::<false>(source),
-                "{source:?}"
-            );
-        }
-        // Exhaustive short combinations exercise adjacent runs and escaped markers.
-        let tokens = [
-            "a", "é", "中", "🦀", "*", "**", "***", "`", "``", "\\", " ", "\n",
-        ];
-        for a in tokens {
-            for b in tokens {
-                for c in tokens {
-                    for d in tokens {
-                        check(&[a, b, c, d].concat());
-                    }
-                }
-            }
-        }
-        // Longer deterministic mixtures exercise nesting and code skipping.
-        let mut seed = 0x431b_782a_u64;
-        for _ in 0..4_000 {
-            let mut source = String::new();
-            for _ in 0..80 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                source.push_str(tokens[(seed >> 32) as usize % tokens.len()]);
-            }
-            check(&source);
-        }
-        for _ in 0..100 {
-            let mut source = String::from("````` unmatched ");
-            for _ in 0..1_200 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                source.push_str(tokens[(seed >> 32) as usize % tokens.len()]);
-            }
-            check(&source);
-        }
-        for source in [
-            "**é *中 `🦀*`* tail**".repeat(100),
-            "\\*\\`é\\中 trailing\\".repeat(100),
-            "* ".repeat(1_000),
-            (1..100).map(|n| format!("{}é ", "`".repeat(n))).collect(),
-            format!(
-                "`````{} **é `x*y`** \\`z` *a ``é`` b* `tail",
-                "plain é ".repeat(300)
-            ),
-            format!("*`````{}* **a `x`** ``two``", "plain é ".repeat(300)),
-        ] {
-            check(&source);
-            for end in (0..source.len())
-                .step_by(37)
-                .filter(|end| source.is_char_boundary(*end))
-            {
-                check(&source[..end]);
-            }
-        }
-    }
-
-    /// Parsing-only timings in milliseconds per operation, including allocating output.
-    /// Run with --release -- --ignored --nocapture and compare on the same machine.
-    #[test]
-    #[ignore = "before/after inline workload microbenchmark"]
-    fn benchmark_inline_workloads() {
-        use std::{hint::black_box, time::Instant};
-        let prose = "Plain English with UTF-8 é 中 🦀 and no formatting. ".repeat(6_000);
-        let mixed = "A **bold** and *italic é* paragraph with `literal * code` and \\* escapes. "
-            .repeat(3_000);
-        let unmatched = (1..250)
-            .map(|n| format!("{}é ", "`".repeat(n)))
-            .collect::<String>();
-        for (label, source, iterations) in [
-            ("plain-large", prose.as_str(), 100),
-            ("mixed-large", mixed.as_str(), 100),
-            ("unmatched-backticks", unmatched.as_str(), 50),
-            (
-                "unmatched-emphasis",
-                "* long plain unmatched é text",
-                10_000,
-            ),
-        ] {
-            assert_eq!(parse_inline(source), parse_inline_impl::<false>(source));
-            let start = Instant::now();
-            for _ in 0..iterations {
-                black_box(parse_inline_impl::<false>(black_box(source)));
-            }
-            let before = start.elapsed().as_secs_f64() * 1_000. / iterations as f64;
-            let start = Instant::now();
-            for _ in 0..iterations {
-                black_box(parse_inline(black_box(source)));
-            }
-            let after = start.elapsed().as_secs_f64() * 1_000. / iterations as f64;
-            eprintln!(
-                "{label}: {} bytes, before {before:.6} ms/op, after {after:.6} ms/op",
-                source.len()
-            );
-        }
-        let start = Instant::now();
-        for end in (1_024..=mixed.len()).step_by(1_024) {
-            let end = (end..=mixed.len())
-                .find(|end| mixed.is_char_boundary(*end))
-                .unwrap();
-            black_box(parse_inline_impl::<false>(black_box(&mixed[..end])));
-        }
-        let before = start.elapsed().as_secs_f64() * 1_000.;
-        let start = Instant::now();
-        for end in (1_024..=mixed.len()).step_by(1_024) {
-            let end = (end..=mixed.len())
-                .find(|end| mixed.is_char_boundary(*end))
-                .unwrap();
-            black_box(parse_inline(black_box(&mixed[..end])));
-        }
-        let after = start.elapsed().as_secs_f64() * 1_000.;
-        let operations = mixed.len() / 1_024;
-        eprintln!(
-            "streaming mixed 1KiB updates: {operations} prefixes, before {:.6} ms/op, after {:.6} ms/op",
-            before / operations as f64,
-            after / operations as f64
-        );
-    }
-
-    #[test]
-    fn nested_lists_and_quotes_preserve_structure_without_raw_markers() {
-        assert_eq!(
-            parse_markdown("- outer\n  - nested\n    12. deeper\n\t- tab\n> **quote**\n>\nplain"),
-            ParsedMarkdown(vec![
-                Block::Bullet(0, ParsedInline::new("outer")),
-                Block::Bullet(1, ParsedInline::new("nested")),
-                Block::Ordered(2, "12.".into(), ParsedInline::new("deeper")),
-                Block::Bullet(2, ParsedInline::new("tab")),
-                Block::Quote(ParsedInline::new("**quote**")),
-                Block::Quote(ParsedInline::new("")),
-                Block::Paragraph(ParsedInline::new("plain")),
-            ])
-        );
-        assert_eq!(list_indent(&format!("{}- deep", " ".repeat(100))), 4);
-    }
-
-    #[test]
     fn inline_links_present_labels_and_keep_code_and_malformed_input_literal() {
         let source = "See [**é docs**](https://example.test/a_(b)) and `[raw](url)` [broken](url";
         let (text, spans) = parse_inline(source);
@@ -816,45 +882,6 @@ mod tests {
                 .any(|(range, style)| &text[range.clone()] == "[raw](url)"
                     && style.code
                     && !style.link)
-        );
-        assert_eq!(parse_inline(source), parse_inline_impl::<false>(source));
-        for source in [
-            "\\[label](url)",
-            "[label]()",
-            "[label](unfinished",
-            "[label](two words)",
-            "[outer [inner]](url)",
-        ] {
-            assert_eq!(parse_inline(source), parse_inline_impl::<false>(source));
-        }
-    }
-
-    #[test]
-    fn block_formatting_preserves_existing_semantics() {
-        let parsed = parse_markdown(
-            "  first  \r\n\tsecond\n\n ### **é** ##  \n - `x`\n * *y*\n 007) z\n2026. literal\n3.5 literal\n ```rust\n  **raw**\n\tcode\n ```closing\nlast\nline\n```\nunclosed\n",
-        );
-        assert_eq!(
-            parsed,
-            ParsedMarkdown(vec![
-                Block::Paragraph(ParsedInline::new("first   second")),
-                Block::Heading(ParsedInline::new("**é** ##")),
-                Block::Bullet(0, ParsedInline::new("`x`")),
-                Block::Bullet(0, ParsedInline::new("*y*")),
-                Block::Ordered(0, "007.".into(), ParsedInline::new("z")),
-                Block::Paragraph(ParsedInline::new("2026. literal 3.5 literal")),
-                Block::Code("  **raw**\n\tcode".into()),
-                Block::Paragraph(ParsedInline::new("last line")),
-                Block::Code("unclosed".into()),
-            ])
-        );
-        assert_eq!(parse_markdown("\n \n"), ParsedMarkdown(vec![]));
-        assert_eq!(
-            parse_markdown("#\n```\n```"),
-            ParsedMarkdown(vec![
-                Block::Heading(ParsedInline::new("")),
-                Block::Code("".into()),
-            ])
         );
     }
 
@@ -1032,332 +1059,4 @@ mod tests {
             assert_eq!(parse_inline(source).0, source);
         }
     }
-
-    #[test]
-    fn ordered_items() {
-        assert_eq!(super::ordered_item("3. ls: list"), Some(("3", "ls: list")));
-        assert_eq!(super::ordered_item("12) x"), Some(("12", "x")));
-        assert_eq!(super::ordered_item("2026. was a year"), None);
-        assert_eq!(super::ordered_item("3.5 GiB"), None);
-    }
-}
-
-/// Parses escapes before delimiters, so escaped markers never become formatting.
-/// Code contents are literal. Ranges use UTF-8 byte offsets, as GPUI requires.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct InlineStyle {
-    bold: bool,
-    italic: bool,
-    code: bool,
-    link: bool,
-}
-
-/// Presentation-only inline links. Destinations are never opened by rendering.
-/// Balanced parentheses support ordinary URL paths without exposing raw syntax.
-fn inline_link(src: &str) -> Option<(&str, usize)> {
-    let rest = src.strip_prefix('[')?;
-    let end = rest.find("](")?;
-    let label = &rest[..end];
-    if label.is_empty() || label.contains(['[', '\\', '\n']) {
-        return None;
-    }
-    let start = end + 3;
-    let mut depth = 1usize;
-    for (offset, c) in src[start..].char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let destination = &src[start..start + offset];
-                    return (!destination.is_empty()
-                        && !destination.chars().any(char::is_whitespace))
-                    .then_some((label, start + offset + 1));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn parse_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, InlineStyle)>) {
-    parse_inline_impl::<true>(src)
-}
-
-// The scalar path is retained as a differential oracle in tests. Const specialization
-// removes it from the production parser.
-fn parse_inline_impl<const CHUNKED: bool>(
-    src: &str,
-) -> (String, Vec<(std::ops::Range<usize>, InlineStyle)>) {
-    struct CodeSearch<'a> {
-        root: &'a str,
-        // Built only after a failed long search. Ordinary prose and matched code
-        // keep the allocation-free search, while adversarial distinct fence lengths
-        // cannot repeatedly scan the remaining document. Never retained in the cache.
-        runs: Option<std::collections::HashMap<usize, Vec<usize>>>,
-    }
-    fn append(
-        out: &mut String,
-        spans: &mut Vec<(std::ops::Range<usize>, InlineStyle)>,
-        text: &str,
-        style: InlineStyle,
-    ) {
-        let start = out.len();
-        out.push_str(text);
-        if let Some((range, _)) = spans
-            .last_mut()
-            .filter(|(range, previous)| range.end == start && *previous == style)
-        {
-            range.end = out.len();
-        } else if start != out.len() && style != InlineStyle::default() {
-            spans.push((start..out.len(), style));
-        }
-    }
-    fn closing<const CHUNKED: bool>(
-        src: &str,
-        marker: &str,
-        code: &mut CodeSearch<'_>,
-    ) -> Option<usize> {
-        let mut i = 0;
-        while i < src.len() {
-            let rest = &src[i..];
-            if rest.starts_with('\\') {
-                i += 1;
-                if let Some(c) = src[i..].chars().next() {
-                    i += c.len_utf8();
-                }
-                continue;
-            }
-            // Do not mistake delimiters inside a code span for emphasis closers.
-            if rest.starts_with('`') && marker != "`" {
-                let count = rest.bytes().take_while(|b| *b == b'`').count();
-                let fence = &rest[..count];
-                if let Some(end) = code_end::<CHUNKED>(&rest[count..], fence, code) {
-                    i += count + end + count;
-                    continue;
-                }
-            }
-            if rest.starts_with(marker) {
-                let count = rest.bytes().take_while(|b| *b == b'*').count();
-                if marker == "*" && count == 2 {
-                    i += count;
-                    continue;
-                }
-                return Some(if marker == "**" && count == 3 {
-                    i + 1
-                } else {
-                    i
-                });
-            }
-            i += if CHUNKED {
-                // ASCII marker bytes cannot occur inside a UTF-8 scalar.
-                rest.as_bytes()[1..]
-                    .iter()
-                    .position(|b| matches!(b, b'\\' | b'`' | b'*' | b'['))
-                    .map_or(rest.len(), |next| next + 1)
-            } else {
-                rest.chars().next().unwrap().len_utf8()
-            };
-        }
-        None
-    }
-    fn code_end<const CHUNKED: bool>(
-        src: &str,
-        fence: &str,
-        code: &mut CodeSearch<'_>,
-    ) -> Option<usize> {
-        if CHUNKED && let Some(runs) = &code.runs {
-            let start = src.as_ptr() as usize - code.root.as_ptr() as usize;
-            let candidates = runs.get(&fence.len())?;
-            let next = *candidates.get(candidates.partition_point(|offset| *offset < start))?;
-            return (next + fence.len() <= start + src.len()).then_some(next - start);
-        }
-        let mut offset = 0;
-        while let Some(pos) = src[offset..].find('`') {
-            let start = offset + pos;
-            let count = src[start..].bytes().take_while(|b| *b == b'`').count();
-            if count == fence.len() {
-                return Some(start);
-            }
-            offset = start + count;
-        }
-        if CHUNKED && src.len() > 1_024 {
-            let mut runs = std::collections::HashMap::<usize, Vec<usize>>::new();
-            let mut offset = 0;
-            while let Some(pos) = code.root[offset..].find('`') {
-                let start = offset + pos;
-                let count = code.root[start..]
-                    .bytes()
-                    .take_while(|b| *b == b'`')
-                    .count();
-                runs.entry(count).or_default().push(start);
-                offset = start + count;
-            }
-            code.runs = Some(runs);
-        }
-        None
-    }
-    fn parse<const CHUNKED: bool>(
-        mut src: &str,
-        style: InlineStyle,
-        depth: usize,
-        out: &mut String,
-        spans: &mut Vec<(std::ops::Range<usize>, InlineStyle)>,
-        code: &mut CodeSearch<'_>,
-    ) {
-        while !src.is_empty() {
-            if let Some(rest) = src.strip_prefix('\\')
-                && let Some(c) = rest.chars().next()
-                && c.is_ascii_punctuation()
-            {
-                append(out, spans, &rest[..c.len_utf8()], style);
-                src = &rest[c.len_utf8()..];
-                continue;
-            }
-            if src.starts_with('`') {
-                let count = src.bytes().take_while(|b| *b == b'`').count();
-                if let Some(end) = code_end::<CHUNKED>(&src[count..], &src[..count], code) {
-                    let content = src[count..count + end].replace('\n', " ");
-                    let content = if content.starts_with(' ')
-                        && content.ends_with(' ')
-                        && !content.chars().all(|c| c == ' ')
-                    {
-                        &content[1..content.len() - 1]
-                    } else {
-                        &content
-                    };
-                    append(
-                        out,
-                        spans,
-                        content,
-                        InlineStyle {
-                            code: true,
-                            ..style
-                        },
-                    );
-                    src = &src[count + end + count..];
-                    continue;
-                }
-                append(out, spans, &src[..count], style);
-                src = &src[count..];
-                continue;
-            }
-            if depth < 32
-                && let Some((label, consumed)) = inline_link(src)
-            {
-                parse::<CHUNKED>(
-                    label,
-                    InlineStyle {
-                        link: true,
-                        ..style
-                    },
-                    depth + 1,
-                    out,
-                    spans,
-                    code,
-                );
-                src = &src[consumed..];
-                continue;
-            }
-            let marker = if src.starts_with("***") {
-                "***"
-            } else if src.starts_with("**") {
-                "**"
-            } else {
-                "*"
-            };
-            if depth < 32
-                && src.starts_with(marker)
-                // A whitespace opener can never format, regardless of its closer.
-                && (!CHUNKED || !src[marker.len()..].starts_with(char::is_whitespace))
-                && let Some(end) = closing::<CHUNKED>(&src[marker.len()..], marker, code)
-                && end > 0
-                && !src[marker.len()..].starts_with(char::is_whitespace)
-                && !src[..marker.len() + end].ends_with(char::is_whitespace)
-            {
-                let nested = match marker {
-                    "***" => InlineStyle {
-                        bold: true,
-                        italic: true,
-                        ..style
-                    },
-                    "**" => InlineStyle {
-                        bold: true,
-                        ..style
-                    },
-                    _ => InlineStyle {
-                        italic: true,
-                        ..style
-                    },
-                };
-                parse::<CHUNKED>(
-                    &src[marker.len()..marker.len() + end],
-                    nested,
-                    depth + 1,
-                    out,
-                    spans,
-                    code,
-                );
-                src = &src[marker.len() + end + marker.len()..];
-                continue;
-            }
-            let count = if CHUNKED {
-                // Consume the current literal scalar plus the entire following plain
-                // run. Stop only at ASCII syntax, preserving byte-based span ranges.
-                src.as_bytes()[1..]
-                    .iter()
-                    .position(|b| matches!(b, b'\\' | b'`' | b'*' | b'['))
-                    .map_or(src.len(), |next| next + 1)
-            } else {
-                src.chars().next().unwrap().len_utf8()
-            };
-            append(out, spans, &src[..count], style);
-            src = &src[count..];
-        }
-    }
-    let mut out = String::with_capacity(src.len());
-    let mut spans = vec![];
-    let mut code = CodeSearch {
-        root: src,
-        runs: None,
-    };
-    parse::<CHUNKED>(
-        src,
-        InlineStyle::default(),
-        0,
-        &mut out,
-        &mut spans,
-        &mut code,
-    );
-    (out, spans)
-}
-
-fn inline(parsed: &ParsedInline, t: &Theme, fade: StreamFade) -> AnyElement {
-    let highlights = parsed
-        .spans
-        .iter()
-        .map(|(range, style)| {
-            (
-                range.clone(),
-                HighlightStyle {
-                    color: (style.code || style.link).then_some(t.text_strong),
-                    background_color: style.code.then_some(t.inline_code_bg),
-                    font_weight: (style.bold || style.link).then_some(FontWeight::SEMIBOLD),
-                    font_style: style.italic.then_some(FontStyle::Italic),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect::<Vec<_>>();
-    let highlights = merge_fade_highlights(&parsed.text, highlights, fade);
-    div()
-        .w_full()
-        .min_w_0()
-        .max_w_full()
-        .whitespace_normal()
-        .overflow_hidden()
-        .text_color(t.text)
-        .child(StyledText::new(parsed.text.clone()).with_highlights(highlights))
-        .into_any_element()
 }

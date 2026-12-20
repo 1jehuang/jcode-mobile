@@ -130,6 +130,10 @@ fn bubble(
         Some("Needs review") => format!("Needs review: {text}"),
         _ => text,
     };
+    // The pin has no photo controls, but its gallery still identifies a
+    // caption. Ellipsize only the display, never the selectable message.
+    let compact = (photos.is_some() || pin.is_some_and(|p| p.gallery_width > px(0.)))
+        && crate::markdown::compact_caption(&text);
     let text = gpui::StyledText::new(text);
     let layout = text.layout().clone();
     let body = div()
@@ -142,7 +146,8 @@ fn bubble(
         .when_some(pin, |d, pin| {
             d.relative().min_w(pin.gallery_width).max_h(pin.text_height).overflow_hidden()
         })
-        .when(queued, |d| d.overflow_hidden().line_clamp(3).text_ellipsis())
+        .when(compact, |d| d.truncate())
+        .when(queued && !compact, |d| d.overflow_hidden().line_clamp(3).text_ellipsis())
         .child(text)
         .when_some(pin.filter(|p| !p.joined && p.feather > px(0.)), |d, pin| {
             d.child(div().absolute().bottom_0().left_0().right_0().h(pin.feather)
@@ -152,7 +157,7 @@ fn bubble(
         .relative()
         .min_w_0()
         .flex_shrink_1()
-        .when(wide, |d| d.w_full())
+        .when(wide || compact, |d| d.w_full())
         .px(px(paper::SIDE))
         .py(px(PADDING))
         .text_size(fs(13.5))
@@ -290,7 +295,7 @@ pub(super) fn transcript(
             let photos = if prompt.is_some() { session.images_for(id) } else { &[] };
             let column = viewport.size.width - px(2. * (COLUMN_PADDING + paper::SIDE));
             let excess_width = number.map_or(0., |n| gutter(n, false) - 2. * MARGIN_EXTENSION);
-            let gallery = super::attachments::prompt_photo_size(photos.len(), column - px(excess_width));
+            let gallery = app.attach.prompt_photo_size(photos, column - px(excess_width));
             let source = prompt.map(|p| {
                 let mut row = rows[p.child];
                 row.origin.y += p.inset + gallery.height;

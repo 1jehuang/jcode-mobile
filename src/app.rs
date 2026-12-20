@@ -2703,7 +2703,7 @@ impl MobileApp {
             };
             let key = key
                 .with_window_scale(window.scale_factor())
-                .with_images(self.session.images_for(e.id));
+                .with_media(&self.session, geometry.len());
             geometry.push(transcript_layout::Geometry {
                 key,
                 prompt: prompt_n,
@@ -2734,7 +2734,7 @@ impl MobileApp {
                 }
                 let el = self.render_entry(
                     e,
-                    layout.prompt,
+                    &layout,
                     &self.expanded_notices,
                     presentation.rows.get(&e.id),
                     &self.session,
@@ -2743,7 +2743,7 @@ impl MobileApp {
                 );
                 rows.push(
                     transcript_layout::measured_row(
-                        row.relative()
+                        row.relative().mt(layout.key.top_margin())
                             .child(self.feel_hit(crate::gestures::Target::Message(e.id), el))
                             .into_any_element(),
                         layout.key,
@@ -3287,7 +3287,7 @@ impl MobileApp {
     fn render_entry(
         &self,
         e: &TranscriptEntry,
-        prompt_n: Option<usize>,
+        layout: &transcript_layout::Geometry,
         expanded_notices: &std::collections::HashSet<String>,
         visible: Option<&stream_presentation::Row>,
         session: &SessionState,
@@ -3306,7 +3306,10 @@ impl MobileApp {
                 cx,
             );
         }
-        self.render_regular_entry(e, prompt_n, visible, session, t, cx)
+        if layout.key.photo_caption {
+            return crate::markdown::render_illustrated(&e.text, t, None, vec![]);
+        }
+        self.render_regular_entry(e, layout.prompt, visible, session, t, cx)
     }
 
     fn render_live_notice(
@@ -3516,8 +3519,12 @@ impl MobileApp {
                     });
                 }
                 col = col.children(self.tool_rows(&e.tool_calls, t));
-                col = col.children(self.render_assistant_photos(images, t, cx));
-                if !text.is_empty() {
+                if !images.is_empty() {
+                    let photos = self.render_assistant_photos(images, t, cx);
+                    col = col.child(crate::markdown::render_illustrated(
+                        text, t, visible.map(|row| row.text_fade), photos,
+                    ));
+                } else if !text.is_empty() {
                     let body = match visible {
                         Some(row) => crate::markdown::render_streaming(text, t, row.text_fade),
                         None => crate::markdown::render(text, t, crate::markdown::Source::Reply),

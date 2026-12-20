@@ -235,7 +235,7 @@ fn synced_tool_result_image_renders_on_grouped_card_and_survives_identical_poll(
         let bounds = cx.debug_bounds(selector).expect("grouped result must render inline media");
         let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
         assert!(bounds.size.width >= viewport.size.width - px(44.));
-        assert!((bounds.size.height - bounds.size.width / 2. - px(4.)).abs() <= px(1.), "{bounds:?}");
+        assert!((bounds.size.height - bounds.size.width / 2.).abs() <= px(1.), "{bounds:?}");
         assert!(bounds.left() >= viewport.left() && bounds.right() <= viewport.right());
         assert!(cx.debug_bounds("synced-output-8").is_none());
     }
@@ -494,4 +494,68 @@ fn synced_legacy_output_uses_the_shared_tool_card_and_height_cache(
         collapsed.size.height
     );
     view.read_with(cx, |app, _| assert_eq!(app.session.transcript[1].text, raw));
+}
+
+#[gpui::test]
+fn wide_table_gestures_and_link_taps_stay_in_their_own_transcript(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount};
+    use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase};
+    let (view, cx) = mount(cx);
+    let text = "[**Read the trail guide**](https://example.org/trail)\n\n\
+        | Trail name | Distance | Elevation | Directions | Further information |\n\
+        | --- | ---: | ---: | --- | --- |\n\
+        | North shore | 14.6 km | 860 m | Hike along the ridge | [Map](https://example.org/map) |";
+    view.update(cx, |app, cx| {
+        app.session.apply_synced_messages(serde_json::from_value(serde_json::json!([
+            {"seq": 1, "role":"assistant", "text":text}
+        ])).unwrap());
+        cx.notify();
+    });
+    draw(cx);
+    let first = cx.debug_bounds("entry-1").unwrap();
+    let tap_at = |cx: &mut gpui::VisualTestContext, x: f32| {
+        let pos = point(first.left() + px(x), first.top() + px(15.));
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            navigation_coverage::touch_at(cx, 40, phase, pos);
+        }
+    };
+    tap_at(cx, 274.);
+    assert!(cx.cx.opened_url().is_none(), "tapping outside a label is inert");
+    tap_at(cx, 26.);
+    assert_eq!(cx.cx.opened_url().as_deref(), Some("https://example.org/trail"));
+    for (width, scale) in [(320., 1.), (390., 1.6), (430., 2.), (320., 3.1)] {
+        let _settings = crate::system::settings_fixture(scale, false, false);
+        view.update(cx, |app, cx| {
+            app.device = Some((width, 1000.));
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(width), px(1000.)));
+        draw(cx);
+        let pane = cx.debug_bounds("markdown-table-1").expect("table");
+        let grid = cx.debug_bounds("markdown-table-content-1").unwrap();
+        assert!(grid.size.width > pane.size.width);
+        assert!(pane.size.height >= crate::system::fs(18.) * 2.);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.transcript_scroll.max_offset().x, px(0.));
+            let viewport = app.transcript_scroll.bounds();
+            assert!(pane.left() >= viewport.left() && pane.right() <= viewport.right());
+        });
+        for delta in [-1., 1.] {
+            cx.simulate_event(ScrollWheelEvent {
+                position: pane.center(),
+                delta: ScrollDelta::Pixels(point(grid.size.width * delta, px(0.))),
+                touch_phase: TouchPhase::Moved,
+                modifiers: Modifiers::default(),
+            });
+            draw(cx);
+            view.read_with(cx, |app, _| assert!(!app.swipe.active));
+            assert_eq!(cx.debug_bounds("markdown-table-1"), Some(pane));
+            let shifted = cx.debug_bounds("markdown-table-content-1").unwrap();
+            if delta < 0. {
+                assert!((shifted.right() - pane.right()).abs() < px(1.), "{shifted:?} {pane:?}");
+            } else {
+                assert_eq!(shifted.left(), grid.left());
+            }
+        }
+    }
 }

@@ -765,6 +765,122 @@ mod inline {
     }
 
     #[gpui::test]
+    fn prompt_photo_caption_docks_on_one_line_and_copies_in_full(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        let caption = "Which trail is this? I would like to walk there tomorrow if possible.";
+        let image = png(32);
+        let open = selector("open-photo", image.id);
+        view.update(cx, |app, cx| {
+            app.session.apply_synced_messages(serde_json::from_value(serde_json::json!([
+                {"seq":1,"role":"user","text":caption},
+                {"seq":2,"role":"assistant","text":"Long answer.\n\n".repeat(90)}
+            ])).unwrap());
+            app.session.images.insert(1, vec![image]);
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let pin = cx.debug_bounds("pinned-body-1").unwrap();
+        assert_eq!(pin.size.height, px(21.));
+        tap(cx, "pinned-prompt-1-1");
+        draw(cx);
+        let body = cx.debug_bounds("prompt-body-1").unwrap();
+        let photo = cx.debug_bounds(open).unwrap();
+        assert_eq!(photo.size, size(px(96.), px(48.)));
+        assert_eq!(body.top(), photo.bottom() + px(4.));
+        assert_eq!(body.left(), pin.left());
+        assert_eq!(body.size, pin.size);
+        let position = body.center();
+        cx.simulate_event(gpui::LongPressEvent {
+            phase: TouchPhase::Started,
+            start_position: position,
+            position,
+        });
+        tap(cx, "msg-select");
+        tap(cx, "selection-copy");
+        cx.update(|_, cx| {
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some(caption));
+        });
+        tap(cx, "selection-done");
+
+        for (text, attached) in [
+            ("First line\nSecond line".to_owned(), true),
+            (caption.repeat(3), true),
+            (caption.to_owned(), false),
+        ] {
+            view.update(cx, |app, cx| {
+                app.session.transcript[0].text = text;
+                if !attached {
+                    app.session.images.clear();
+                }
+                cx.notify();
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("prompt-body-1").unwrap().size.height >= px(42.));
+        }
+    }
+
+    #[gpui::test]
+    fn prompt_gallery_rewraps_and_moves_the_dock_when_thumbnails_decode(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        cx.simulate_resize(size(px(320.), px(568.)));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(12, 24)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let portrait = SessionImage::new("image/png", bytes.into_inner());
+        let images = vec![png(16), portrait, png(20)];
+        view.update(cx, |app, cx| {
+            app.device = Some((320., 568.));
+            app.session.apply_synced_messages(serde_json::from_value(serde_json::json!([
+                {"seq":1,"role":"user","text":"Compare these photos"},
+                {"seq":2,"role":"assistant","text":"Long answer.\n\n".repeat(90)}
+            ])).unwrap());
+            app.session.images.insert(1, images.clone());
+            // Hold the loading state so the change occurs at a known scroll offset.
+            for image in &images {
+                app.attach.thumbs.0.borrow_mut().insert(image.id, Thumb::Loading);
+            }
+            cx.notify();
+        });
+        tap(cx, "pinned-prompt-1-1");
+        draw(cx);
+        let gallery_height = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("prompt-body-1").unwrap().top()
+                - cx.debug_bounds("entry-1").unwrap().top() - px(4.)
+        };
+        assert_eq!(gallery_height(cx), px(200.));
+        view.update(cx, |app, cx| {
+            app.transcript_scroll.set_offset(point(px(0.), px(-150.)));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("pinned-prompt-1-1").is_none());
+        view.update(cx, |app, cx| {
+            app.attach.thumbs.0.borrow_mut().clear();
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        tap(cx, "pinned-prompt-1-1");
+        draw(cx);
+        assert_eq!(gallery_height(cx), px(100.));
+        let [left, middle, right] = [0usize, 1, 2].map(|i| {
+            cx.debug_bounds(selector("open-photo", images[i].id)).unwrap()
+        });
+        assert_eq!(middle.size, size(px(48.), px(96.)));
+        assert_eq!(left.bottom(), middle.bottom());
+        assert_eq!(middle.bottom(), right.bottom());
+        assert_eq!(left.right() + px(PHOTO_GAP), middle.left());
+        assert_eq!(middle.right() + px(PHOTO_GAP), right.left());
+    }
+
+    #[gpui::test]
     fn pinned_prompt_docks_after_live_photo_rows(cx: &mut TestAppContext) {
         let _settings = crate::system::settings_fixture(1., true, false);
         let (view, cx) = mount(cx);
@@ -881,6 +997,136 @@ mod inline {
         assert_eq!(cx.debug_bounds(bitmap), Some(fit));
         tap(cx, "attachment-0");
         view.read_with(cx, |app, _| assert!(app.attach.pending.is_empty()));
+    }
+
+    #[gpui::test]
+    fn assistant_caption_hugs_the_bitmap_without_clipping_the_full_reply(cx: &mut TestAppContext) {
+        let (view, cx, image) = setup(cx, "Make a poster");
+        let open = selector("open-photo", image.id);
+        let caption = "**Lake at sunset** with a lone sailboat framed by pines on the west shore.";
+        for (width, scale) in [(320., 1.), (390., 1.6), (430., 2.), (320., 3.1)] {
+            let _settings = crate::system::settings_fixture(scale, true, false);
+            view.update(cx, |app, cx| {
+                app.device = Some((width, 1000.));
+                app.session.transcript[1].text = caption.into();
+                cx.notify();
+            });
+            cx.simulate_resize(size(px(width), px(1000.)));
+            draw(cx);
+            let photo = cx.debug_bounds(open).unwrap();
+            let label = cx.debug_bounds("image-caption-0").expect("compact photo label");
+            let row = cx.debug_bounds("entry-2").unwrap();
+            assert_eq!(photo.top(), row.top());
+            assert_eq!(label.top(), photo.bottom() + px(4.));
+            assert_eq!(label.bottom(), row.bottom());
+            assert!((label.size.height - crate::system::fs(18.)).abs() <= px(1.));
+            assert_eq!(label.size.width, photo.size.width);
+            view.read_with(cx, |app, _| {
+                assert_eq!(app.transcript_scroll.max_offset().x, px(0.));
+                assert_eq!(app.session.transcript[1].text, caption);
+            });
+            // Neither a multi-block answer nor a long paragraph is a caption.
+            for answer in ["## Notes\n\n- Bring water.\n- Stop by the pier.".into(), caption.repeat(3)] {
+                view.update(cx, |app, cx| {
+                    app.session.transcript[1].text = answer;
+                    cx.notify();
+                });
+                draw(cx);
+                assert!(cx.debug_bounds("image-caption-0").is_none());
+                assert!(cx.debug_bounds("entry-2").unwrap().size.height > row.size.height);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn markdown_figures_pair_bytes_in_order_and_never_drop_extra_media(cx: &mut TestAppContext) {
+        let (view, cx, first) = setup(cx, "Two pictures");
+        let second = png(24);
+        let a = selector("open-photo", first.id);
+        let b = selector("open-photo", second.id);
+        view.update(cx, |app, cx| {
+            app.session.images.insert(2, vec![first.clone(), second]);
+            app.session.transcript[1].text = format!(
+                "![Photo one](a.jpg)\n![{}](b.jpg)\n\nKeep **both**.\n\n- Item", "🌊 Water ".repeat(50)
+            );
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let first_photo = cx.debug_bounds(a).unwrap();
+        let first_label = cx.debug_bounds("image-caption-0").unwrap();
+        let second_photo = cx.debug_bounds(b).unwrap();
+        let second_label = cx.debug_bounds("image-caption-1").unwrap();
+        assert_eq!(first_label.top(), first_photo.bottom() + px(4.));
+        assert!(first_label.bottom() < second_photo.top());
+        assert_eq!(second_label.top(), second_photo.bottom() + px(4.));
+        assert_eq!(second_label.size.height, px(18.));
+        assert!(cx.debug_bounds("entry-2").unwrap().bottom() >= second_label.bottom() + px(42.));
+        tap(cx, b);
+        draw(cx);
+        assert_eq!(cx.debug_bounds("image-caption-1"), Some(second_label));
+        assert_eq!(cx.debug_bounds(selector("inline-bitmap", first.id)), Some(first_photo));
+        view.update(cx, |app, cx| {
+            app.session.transcript[1].text = "![](a.jpg)".into();
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("image-caption-0").is_none(), "no empty caption row");
+        assert_eq!(cx.debug_bounds(a).unwrap().bottom() + px(4.), cx.debug_bounds(b).unwrap().top());
+    }
+
+    #[gpui::test]
+    fn generated_caption_spacing_survives_windowing_and_does_not_follow_a_read(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        let photo = png(36);
+        let open = selector("open-photo", photo.id);
+        let (mime, data) = photo.wire();
+        let history = |tool: &str| vec![
+            serde_json::json!({"seq":1,"role":"assistant","text":"","tool_calls":[{"id":"pic","name":tool,"input":null}]}),
+            serde_json::json!({"seq":2,"role":"tool","text":"","tool_results":[{"tool_use_id":"pic","content":"ok"}],
+                "images":[{"media_type":mime,"data":data}]}),
+            serde_json::json!({"seq":3,"role":"assistant","text":"A mountain lake with a single sailboat crossing the horizon."}),
+        ];
+        for tool in ["image_generation", "read", "image_gen"] {
+            view.update(cx, |app, cx| {
+                app.session.apply_synced_messages(serde_json::from_value(history(tool).into()).unwrap());
+                cx.notify();
+            });
+            draw(cx);
+            cx.run_until_parked();
+            draw(cx);
+            let photo = cx.debug_bounds(open).unwrap();
+            assert_eq!(cx.debug_bounds("tool-pic").unwrap().bottom() + px(6.), photo.top());
+            if tool == "read" {
+                assert!(cx.debug_bounds("image-caption-0").is_none());
+                assert!(cx.debug_bounds("entry-3").unwrap().size.height > px(21.));
+            } else {
+                let label = cx.debug_bounds("image-caption-0").unwrap();
+                assert_eq!(label.size.height, px(18.));
+                assert_eq!(label.top(), photo.bottom() + px(4.));
+            }
+        }
+        view.update(cx, |app, cx| {
+            let mut rows = history("image_gen");
+            rows.push(serde_json::json!({"seq":4,"role":"assistant","text":"Ordinary paragraph.\n\n".repeat(130)}));
+            app.session.apply_synced_messages(serde_json::from_value(rows.into()).unwrap());
+            app.follow = true;
+            cx.notify();
+        });
+        draw(cx);
+        // First draw measures the new rows, next render substitutes spacers.
+        view.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(cx.debug_bounds("entry-3").is_none(), "caption should be offscreen");
+        let max = view.read_with(cx, |app, _| app.transcript_scroll.max_offset().y);
+        let hidden = cx.debug_bounds("entry-4").unwrap();
+        view.update(cx, |app, cx| { app.disable_transcript_windowing = true; cx.notify(); });
+        draw(cx);
+        assert!(cx.debug_bounds("entry-3").is_some());
+        assert_eq!(cx.debug_bounds("entry-4"), Some(hidden));
+        view.read_with(cx, |app, _| assert_eq!(app.transcript_scroll.max_offset().y, max));
     }
 
     #[gpui::test]

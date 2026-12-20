@@ -1,4 +1,5 @@
 """Check signed preview evidence and fixture isolation without a GUI or network."""
+import base64
 from collections import Counter
 import io
 import json
@@ -7,6 +8,8 @@ import plistlib
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+from PIL import Image
 
 if __package__:
     from . import internal, phone, previews, render
@@ -97,6 +100,55 @@ class InternalTests(unittest.TestCase):
         touch = Mock()
         internal.interact('glass-reply', touch)
         touch.assert_called_once_with('mousemove', 380, 545, 'click', '--repeat', 2, '--delay', 30, 4)
+
+    def test_markdown_scenes_use_the_standard_phone_without_gestures_or_scaling(self):
+        with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+            for fixture in ('md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt'):
+                with self.subTest(fixture=fixture):
+                    self.assertEqual(phone.INTERNAL_DEVICES[fixture], (390, 844))
+                    _, env = phone.sandbox(self.scene | {'fixture': fixture}, '/app', None)
+                    self.assertNotIn('JCODE_MOBILE_TEXT_SCALE', env)
+                    internal.interact(fixture, self.fail)
+                    rows = internal.messages(fixture)
+                    self.assertEqual([(r['seq'], r['role']) for r in rows], [(0, 'user'), (1, 'assistant')])
+
+    def test_markdown_preserves_nested_blocks_and_code_whitespace(self):
+        outline = internal.messages('md-outline')[1]['text']
+        self.assertTrue(outline.startswith('# '))
+        self.assertRegex(outline, r'\*\*[^*]+\*\* .* \*[^*]+\*')
+        for token in ('\n## ', '~~', '](https://', '- [x] ', '- [ ] ',
+                      '\n  - ', '\n> ', '\n\n---\n\n', '\n1. ', '  \n   ', '\n2. '):
+            self.assertIn(token, outline)
+        code = internal.messages('md-code')[1]['text']
+        self.assertIn('\n| :--- | ---: | :---: |\n', code)
+        self.assertIn('`max_km`', code)
+        self.assertRegex(code, r'\n~~~python\nfor .*\n    if .*\n        print.*\n~~~$')
+
+    def test_wrapping_captions_share_the_photo_row_on_either_side(self):
+        question, photo = internal.messages('md-photo')
+        prompt, answer = internal.messages('md-prompt')
+        self.assertNotIn('images', question)
+        self.assertNotIn('images', answer)
+        self.assertEqual(len(photo['images']), 1)
+        self.assertEqual(photo['images'], prompt['images'])
+        self.assertRegex(photo['text'], r'^\*\*.+\*\*.{40,}$')
+        self.assertRegex(prompt['text'], r'^[^.!?\n]{40,}\?$')
+
+    def test_two_local_images_have_distinct_captions_before_the_rich_reply(self):
+        _, reply = internal.messages('md-multi')
+        captions, body = reply['text'].split('\n\n')
+        poster, banner = captions.splitlines()
+        self.assertNotEqual(poster.partition(']')[0], banner.partition(']')[0])
+        sizes = []
+        for image, line, name in zip(reply['images'], (poster, banner), ('poster', 'banner'), strict=True):
+            self.assertRegex(line, rf'^!\[[^\]]+\]\({name}\.png\)$')
+            self.assertEqual(image['media_type'], 'image/png')
+            with Image.open(io.BytesIO(base64.b64decode(image['data'], validate=True)), formats=['PNG']) as art:
+                sizes.append(art.size)
+                art.verify()
+        self.assertEqual(sizes, [(1280, 800), (1280, 400)])
+        self.assertIn('**wide crop**', body)
+        self.assertIn('*full poster*', body)
 
     def test_tab_phases_only_changes_the_focused_plan(self):
         sessions = internal.inventory('tab-phases')

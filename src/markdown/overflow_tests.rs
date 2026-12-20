@@ -153,10 +153,16 @@ struct ListFixture;
 impl Render for ListFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::pure_black();
-        let text = ParsedInline::new(
+        let parsed = parse_markdown(
             "Nested **rich text** should wrap onto multiple readable lines instead of painting beyond the right edge of a narrow transcript.",
         );
-        let mut row = list_row("999.".into(), 2, &text, &theme, StreamFade::default());
+        let text = inline(
+            parsed.0[0].inline().unwrap(),
+            &theme,
+            StreamFade::default(),
+            0,
+        );
+        let mut row = list_row(Some(Marker::Number(999)), 2, text, &theme);
         assert_eq!(
             row.style()
                 .display

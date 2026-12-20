@@ -586,7 +586,8 @@ impl Render for ObserverFixture {
             }
             let key = super::key(self.tab, entry, prompt, &self.expanded, self.width - 28.);
             let body = self.app.update(cx, |app, cx| {
-                app.render_entry(entry, Some(prompt), &self.expanded, None, &app.session, &theme, cx)
+                let layout = super::Geometry { key, prompt: Some(prompt), height: None, skip: false };
+                app.render_entry(entry, &layout, &self.expanded, None, &app.session, &theme, cx)
             });
             let child_selector: &'static str =
                 Box::leak(format!("causal-child-{}", entry.id).into_boxed_str());
