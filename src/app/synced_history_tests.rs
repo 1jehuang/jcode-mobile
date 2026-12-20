@@ -530,6 +530,77 @@ fn pinned_number_survives_a_sliding_tail_and_restored_prompt(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn corrected_photo_hint_replaces_the_old_pin_and_opens_the_attachment(cx: &mut TestAppContext) {
+    // The visible 64-row tool-heavy tail did not change. Only its prior prompt did.
+    let mut old = page(780, 844);
+    old["prior_prompt"] = json!({"seq":701,"text":"Older question"});
+    let mut new = old.clone();
+    new["prior_prompt"] = json!({"seq":713,"text":"What is in this screenshot?"});
+    new["revision"] = json!("b".repeat(64));
+    let mut earlier = page(716, 780);
+    earlier["prior_prompt"] = new["prior_prompt"].clone();
+    let mut original = page(700, 716);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(24, 48)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let photo = jcode_mobile_core::SessionImage::new("image/png", png.into_inner());
+    let (media_type, data) = photo.wire();
+    original["messages"][1] = json!({"seq":701,"role":"user","text":"Older question"});
+    original["messages"][13] = json!({"seq":713,"role":"user","text":"What is in this screenshot?",
+        "images":[{"media_type":media_type,"data":data}]});
+    let (base, seen, server) = requests(vec![
+        (TAIL.into(), old),
+        (format!("{TAIL}&if_window={}", "a".repeat(64)), new),
+        (format!("{TAIL}&before_seq=780"), earlier),
+        (format!("{TAIL}&before_seq=716"), original),
+    ]);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        app.open_local_chat(live(), None, cx);
+        app.offline = false;
+    });
+    for (revision, pin) in [
+        (None, "pinned-earlier-701"),
+        (Some("a".repeat(64)), "pinned-earlier-713"),
+    ] {
+        view.update(cx, |app, cx| {
+            let tail = mobile_sync::transcript_window(
+                app.account.as_ref().unwrap(),
+                "paged",
+                None,
+                revision.as_deref(),
+            )
+            .unwrap();
+            assert!(app.apply_local_tail(app.active_tab, Ok(tail.into()), None));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(pin).is_some(), "expected {pin}");
+    }
+    assert!(cx.debug_bounds("pinned-earlier-701").is_none());
+    tap(cx, "pinned-earlier-713");
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.session.transcript[0].id == 713)
+    });
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    let target = Box::leak(format!("open-photo-{}", photo.id).into_boxed_str());
+    assert!(cx.debug_bounds(target).is_some());
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.session.transcript[0].text,
+            "What is in this screenshot?"
+        );
+        assert_eq!(app.session.images_for(713), &[photo]);
+    });
+    server.join().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 4);
+}
+
+#[gpui::test]
 fn pinned_prompt_outside_the_window_loads_the_real_user_row(cx: &mut TestAppContext) {
     // The newest prompt is still inline. Its count can't label the text-only
     // lookback, which could have skipped an intervening photo.

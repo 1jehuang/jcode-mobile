@@ -24,6 +24,7 @@ use crate::theme::Theme;
 
 #[path = "inline_photo.rs"]
 mod inline_photo;
+use inline_photo::Frame;
 
 /// Photos and videos share the four attachment slots.
 pub(super) const MAX_ATTACHMENTS: usize = 4;
@@ -48,6 +49,8 @@ fn prompt_tile(bitmap: &RenderImage) -> Size<Pixels> {
 pub(super) struct State {
     /// Attachments on the active tab's draft.
     pub(super) pending: Vec<SessionImage>,
+    /// Only an identity, never a second draft. Recheck it after a send or tab change.
+    pub(super) viewer: Option<(u64, u64)>,
     /// The camera / library choice is showing.
     pub(super) menu: bool,
     /// The inline viewfinder is open above the transcript.
@@ -608,32 +611,118 @@ impl MobileApp {
         }
     }
 
+    fn open_draft_photo(
+        &mut self,
+        tab: u64,
+        id: u64,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_tab != tab
+            || !self.camera_unobstructed()
+            || self.attach.camera
+            || !self
+                .attach
+                .pending
+                .iter()
+                .any(|image| image.id == id && !image.is_video())
+        {
+            return;
+        }
+        window.blur(cx);
+        window.dismiss_virtual_keyboard();
+        self.attach.menu = false;
+        self.attach.viewer = Some((tab, id));
+        cx.notify();
+    }
+
+    pub(super) fn render_draft_viewer(
+        &mut self,
+        window: &gpui::Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (tab, id) = self.attach.viewer?;
+        let item = self.attach.pending.iter().find(|image| image.id == id);
+        let Some(image) = item.filter(|_| {
+            self.active_tab == tab && self.camera_unobstructed() && !self.attach.camera
+        }) else {
+            self.attach.viewer = None;
+            return None;
+        };
+        let photo = self.transcript_photo(image, Frame::Viewer, t, cx);
+        let safe = window.window_insets().safe_area;
+        Some(
+            div()
+                .id("draft-viewer")
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(gpui::black())
+                .pl(safe.left)
+                .pr(safe.right)
+                // Reserve the control's own row so no part of the photo is covered.
+                .child(
+                    div().flex_none().flex().justify_end().px(px(8.)).child(
+                        div()
+                            .id("draft-viewer-close")
+                            .debug_selector(|| "draft-viewer-close".into())
+                            .h(px(44.))
+                            .px(px(14.))
+                            .min_w(px(44.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(gpui::white())
+                            .text_size(crate::system::fs(15.).min(px(20.)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Done")
+                            .a11y_button("Close photo preview")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.attach.viewer = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(photo),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn transcript_photo(
         &self,
         image: &SessionImage,
-        tile: Option<f32>,
+        frame: Frame,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !image.is_video()
             && let Thumb::Ready(bitmap) = self.thumb(image, cx)
         {
-            let tile = tile.map(|side| match side {
-                PROMPT_PHOTO => prompt_tile(&bitmap),
-                _ => size(px(side), px(side)),
-            });
             return inline_photo::InlinePhoto {
                 tab: self.active_tab,
                 id: image.id,
                 // The map lays out every miniature at chat size before scaling.
                 // Its visible cards must not each start a full-size decode.
-                detail_bytes: (tile.is_none() && !self.map.visible()).then(|| image.bytes.clone()),
+                detail_bytes: (matches!(frame, Frame::Reply | Frame::Viewer) && !self.map.visible())
+                    .then(|| image.bytes.clone()),
                 bitmap,
-                tile,
+                frame,
             }
             .into_any_element();
         }
-        self.photo(image, tile.unwrap_or(PROMPT_PHOTO), false, t, cx)
+        let side = if matches!(frame, Frame::Draft(_)) { DRAFT_PHOTO } else { PROMPT_PHOTO };
+        self.photo(image, side, false, t, cx)
     }
 
     /// The photos of a sent prompt, shown above its text.
@@ -650,7 +739,7 @@ impl MobileApp {
             div().flex().flex_wrap().items_end().gap(px(PHOTO_GAP)).pt(px(PHOTO_GAP)).children(
                 images
                     .iter()
-                    .map(|image| self.transcript_photo(image, Some(PROMPT_PHOTO), t, cx))
+                    .map(|image| self.transcript_photo(image, Frame::Prompt, t, cx))
                     .collect::<Vec<_>>(),
             ),
         )
@@ -669,7 +758,7 @@ impl MobileApp {
             div().id(("assistant-figure", index))
                 .debug_selector(move || format!("assistant-image-{id}"))
                 .w_full().min_w_0()
-                .child(self.transcript_photo(image, None, t, cx))
+                .child(self.transcript_photo(image, Frame::Reply, t, cx))
                 .into_any_element()
         }).collect()
     }
@@ -701,7 +790,7 @@ impl MobileApp {
                     let thumbnail = if preview {
                         self.photo(image, DRAFT_PHOTO, true, t, cx)
                     } else {
-                        self.transcript_photo(image, Some(DRAFT_PHOTO), t, cx)
+                        self.transcript_photo(image, Frame::Draft(cx.entity().downgrade()), t, cx)
                     };
                     div()
                         .flex()

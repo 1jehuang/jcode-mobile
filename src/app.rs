@@ -1190,6 +1190,7 @@ impl MobileApp {
         self.scroll_perf_started = None;
         self.cancel_voice(cx);
         self.close_camera();
+        self.attach.viewer = None;
         let draft = self.composer.read(cx).save_draft();
         let preview_composer = cx.new(|cx| {
             let mut input = TextInput::new("Message…", cx);
@@ -4491,11 +4492,13 @@ impl Render for MobileApp {
             }
             None => body,
         };
+        let viewer = self.render_draft_viewer(window, &t, cx);
+        let viewing = viewer.is_some();
         let screen = div()
             .relative()
             .flex()
             .flex_col()
-            .bg(t.background)
+            .bg(if viewing { gpui::black() } else { t.background })
             .text_color(t.text)
             .font_family(FONT)
             .pt(px(top))
@@ -4504,7 +4507,7 @@ impl Render for MobileApp {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keep_current_tab()))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.keep_current_tab();
-                if cfg!(target_os = "android")
+                if (cfg!(target_os = "android") || this.attach.viewer.is_some())
                     && event.keystroke.key == "escape"
                     && this.system_back(window, cx)
                 {
@@ -4520,13 +4523,16 @@ impl Render for MobileApp {
             .on_pinch(
                 cx.listener(move |this, ev: &gpui::PinchEvent, _, cx| {
                     this.keep_current_tab();
-                    this.session_map_pinch(ev, cx);
+                    if this.attach.viewer.is_none() {
+                        this.session_map_pinch(ev, cx);
+                    }
                 }),
             )
-            .child(body)
+            // Don't mount the chat's capture-phase gestures behind an open photo.
+            .when(!viewing, |d| d.child(body).children(drawer))
+            .children(viewer)
             // A software keyboard belongs above every app overlay, as UIKit
             // does. The drawer must not occlude its own search/transfer keys.
-            .children(drawer)
             .when(kb_visible, |d| {
                 let this = cx.entity().downgrade();
                 let on_key: std::rc::Rc<dyn Fn(crate::sim_keyboard::Key, &mut Window, &mut App)> =

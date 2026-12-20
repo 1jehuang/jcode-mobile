@@ -354,6 +354,7 @@ impl MobileApp {
 
     pub(super) fn scene_allows_voice(&self) -> bool {
         self.screen == Screen::Chat
+            && self.attach.viewer.is_none()
             && !self.offline
             && self.account.is_some()
             && !self.attaching_media()

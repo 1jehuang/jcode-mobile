@@ -1033,6 +1033,137 @@ mod inline {
     }
 
     #[gpui::test]
+    fn draft_tap_opens_a_full_detail_viewer_without_changing_the_draft(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        let draft = png(960);
+        let id = draft.id;
+        let open = selector("open-photo", id);
+        let bitmap = selector("inline-bitmap", id);
+        view.update(cx, |app, cx| {
+            app.composer
+                .update(cx, |input, cx| input.set_text("Keep this caption", cx));
+            app.paste_photo(draft.clone(), cx);
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let chip = cx.debug_bounds(open).unwrap();
+        assert_eq!(chip.size.width, px(DRAFT_PHOTO));
+        tap(cx, open);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let close = cx
+            .debug_bounds("draft-viewer-close")
+            .expect("the tap must leave the 56pt tile");
+        let fit = cx.debug_bounds(open).unwrap();
+        assert!(fit.size.width >= px(386.) && fit.size.height >= px(755.));
+        assert!(close.size.width >= px(44.) && close.size.height >= px(44.));
+        assert!(close.bottom() <= fit.top());
+        assert_eq!(cx.debug_bounds(bitmap), Some(fit));
+        assert_eq!(
+            cx.debug_bounds(Box::leak(
+                format!("photo-source-{id}-960x480").into_boxed_str()
+            )),
+            Some(fit)
+        );
+        assert!(
+            cx.debug_bounds("attachment-0").is_none(),
+            "the tray must not receive touches"
+        );
+        spread(cx, fit.center(), 30.);
+        draw(cx);
+        assert_eq!(
+            cx.debug_bounds(bitmap).unwrap().size.width,
+            fit.size.width * 2.
+        );
+        tap(cx, open);
+        draw(cx);
+        assert_eq!(cx.debug_bounds(bitmap), Some(fit));
+        tap(cx, open);
+        draw(cx);
+        tap(cx, "draft-viewer-close");
+        draw(cx);
+        assert_eq!(cx.debug_bounds(open), Some(chip));
+        tap(cx, open);
+        draw(cx);
+        assert_eq!(cx.debug_bounds(bitmap), Some(fit), "reopen at fit");
+        view.read_with(cx, |app, cx| {
+            assert!(!app.map.visible());
+            assert_eq!(app.composer.read(cx).text(), "Keep this caption");
+            assert_eq!(app.attach.pending, [draft]);
+            assert!(app.session.transcript.is_empty());
+        });
+        tap(cx, "draft-viewer-close");
+        tap(cx, "attachment-0");
+        view.read_with(cx, |app, _| assert!(app.attach.pending.is_empty()));
+    }
+
+    #[gpui::test]
+    fn draft_preview_uses_the_tapped_portrait_and_closes_on_back_or_tab_change(
+        cx: &mut TestAppContext,
+    ) {
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(640, 1440)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let portrait = SessionImage::new("image/png", bytes.into_inner());
+        let id = portrait.id;
+        let open = selector("open-photo", id);
+        let bitmap = selector("inline-bitmap", id);
+        view.update(cx, |app, cx| {
+            app.safe.top = 59.;
+            app.safe.bottom = 34.;
+            app.paste_photo(png(220), cx);
+            app.paste_photo(portrait.clone(), cx);
+        });
+        draw(cx);
+        cx.run_until_parked();
+        tap(cx, "composer-input");
+        tap(cx, open);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let fit = cx.debug_bounds(open).unwrap();
+        assert!(fit.size.height > px(700.) && fit.bottom() <= px(810.));
+        assert_eq!(
+            cx.debug_bounds(Box::leak(
+                format!("photo-source-{id}-640x1440").into_boxed_str()
+            )),
+            Some(fit)
+        );
+        tap(cx, open);
+        draw(cx);
+        let at = fit.center();
+        touch(cx, 14, TouchPhase::Started, at);
+        touch(cx, 14, TouchPhase::Moved, at + point(px(0.), px(130.)));
+        touch(cx, 14, TouchPhase::Cancelled, at);
+        assert!(cx.debug_bounds(bitmap).unwrap().center().y > at.y);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                assert!(!app.drawer_open && !app.map.visible() && !app.swipe.active);
+                assert!(!app.composer.read(cx).is_focused(window));
+                assert!(app.system_back(window, cx));
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("draft-viewer-close").is_none());
+        tap(cx, open);
+        draw(cx);
+        assert!(cx.debug_bounds("draft-viewer-close").is_some());
+        view.update(cx, |app, cx| app.new_tab(cx));
+        draw(cx);
+        assert!(cx.debug_bounds("draft-viewer-close").is_none());
+        assert!(cx.debug_bounds(open).is_none());
+        view.update(cx, |app, cx| app.focus_tab(0, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("draft-viewer-close").is_none());
+        view.read_with(cx, |app, _| assert_eq!(app.attach.pending[1], portrait));
+    }
+
+    #[gpui::test]
     fn draft_pinch_preserves_tap_to_fit_and_remove(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
         let draft = png(480);

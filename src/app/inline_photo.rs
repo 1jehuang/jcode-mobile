@@ -1,6 +1,6 @@
 //! Local, bounded zoom for a mounted photo. The transcript's row measurements
 //! and the thumbnail cache are independent of the view's current transform.
-use super::{THUMB_PX, Thumb, thumbnail};
+use super::{DRAFT_PHOTO, MobileApp, THUMB_PX, Thumb, prompt_tile, thumbnail};
 use crate::app::a11y::A11yExt as _;
 use gpui::{
     App, Bounds, Entity, PinchEvent, Pixels, Point, RenderImage, RenderOnce, ScrollWheelEvent,
@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 const MAX_ZOOM: f32 = 4.;
 const MAX_HEIGHT: f32 = 560.;
+const MAX_DETAIL: u32 = 1680;
 
 // At least the former zoom resolution, up to a full-height 3x phone image.
 // A small original is never enlarged by the decoder.
 fn detail_limit(bounds: Bounds<Pixels>, scale: f32) -> u32 {
     let side = f32::from(bounds.size.width.max(bounds.size.height));
-    (side * scale).ceil().clamp(1024., MAX_HEIGHT * 3.) as u32
+    (side * scale).ceil().clamp(1024., MAX_DETAIL as f32) as u32
 }
 
 #[test]
@@ -36,13 +37,20 @@ fn finite(p: Point<Pixels>) -> bool {
     f32::from(p.x).is_finite() && f32::from(p.y).is_finite()
 }
 
+pub(super) enum Frame {
+    Reply,
+    Prompt,
+    Draft(gpui::WeakEntity<MobileApp>),
+    Viewer,
+}
+
 #[derive(IntoElement)]
 pub(super) struct InlinePhoto {
     pub(super) tab: u64,
     pub(super) id: u64,
     pub(super) detail_bytes: Option<Arc<Vec<u8>>>,
     pub(super) bitmap: Arc<RenderImage>,
-    pub(super) tile: Option<gpui::Size<Pixels>>,
+    pub(super) frame: Frame,
 }
 
 struct Transform {
@@ -99,7 +107,7 @@ impl Transform {
 // Cold transcript measurement mounts even distant rows. Wait for an actual
 // visible paint before decoding detail. The row, not the 64-entry thumbnail
 // cache, owns this texture until unmount, including while returning to fit.
-fn load_detail(state: Entity<Transform>, bytes: Arc<Vec<u8>>) -> impl IntoElement {
+fn load_detail(state: Entity<Transform>, bytes: Arc<Vec<u8>>, viewer: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
@@ -107,7 +115,12 @@ fn load_detail(state: Entity<Transform>, bytes: Arc<Vec<u8>>) -> impl IntoElemen
             {
                 return;
             }
-            let limit = detail_limit(bounds, window.scale_factor());
+            // Keep the draft's full 1440px camera/picker detail even at 1x.
+            let limit = if viewer {
+                MAX_DETAIL
+            } else {
+                detail_limit(bounds, window.scale_factor())
+            };
             state.update(cx, |s, cx| {
                 s.detail = Some(Thumb::Loading);
                 let decode = cx.background_spawn(async move { thumbnail(&bytes, limit) });
@@ -206,7 +219,9 @@ impl RenderOnce for InlinePhoto {
         let id = self.id;
         // GPUI scopes the key to the enclosing transcript row. The same bytes
         // in a second message or in the draft get an independent transform.
-        let key = gpui::SharedString::from(format!("inline-photo-{}-{id}", self.tab));
+        let tab = self.tab;
+        let viewer = matches!(self.frame, Frame::Viewer);
+        let key = gpui::SharedString::from(format!("inline-photo-{tab}-{id}-{viewer}"));
         let state = window.use_keyed_state(key, cx, |_, cx| {
             cx.on_release(|s: &mut Transform, cx| {
                 if let Some(Thumb::Ready(image)) = s.detail.take() {
@@ -225,7 +240,6 @@ impl RenderOnce for InlinePhoto {
         let zoom = state.read(cx).zoom;
         let offset = state.read(cx).offset;
         let size = self.bitmap.size(0);
-        let aspect = size.width.0 as f32 / size.height.0 as f32;
         let detail = self.detail_bytes.filter(|_| {
             size.width.0.max(size.height.0) >= THUMB_PX as i32 && state.read(cx).detail.is_none()
         });
@@ -233,6 +247,10 @@ impl RenderOnce for InlinePhoto {
             Some(Thumb::Ready(data)) => data.clone(),
             _ => self.bitmap,
         };
+        // Use the true aspect for a full-screen shot, but never let a delayed
+        // detail decode resize a measured transcript row.
+        let dimensions = if viewer { bitmap.size(0) } else { size };
+        let aspect = dimensions.width.0 as f32 / dimensions.height.0 as f32;
         let frame = div()
             .id(("open-photo", id))
             .debug_selector(move || format!("open-photo-{id}"))
@@ -240,12 +258,17 @@ impl RenderOnce for InlinePhoto {
             .max_w_full()
             .flex_none()
             .overflow_hidden()
-            .rounded(px(8.));
-        let frame = match self.tile {
-            Some(tile) => frame.w(tile.width).h(tile.height),
+            .when(!viewer, |frame| frame.rounded(px(8.)));
+        let frame = match &self.frame {
+            Frame::Draft(_) => frame.size(px(DRAFT_PHOTO)),
+            Frame::Prompt => {
+                let tile = prompt_tile(&bitmap);
+                frame.w(tile.width).h(tile.height)
+            }
+            Frame::Viewer => frame.size_full(),
             // Size from the column (not the screen) and keep tall screenshots
             // contained. Zoom affects only the bitmap, never row measurements.
-            None => frame
+            Frame::Reply => frame
                 .w_full()
                 .aspect_ratio(aspect)
                 .min_h(px(44.))
@@ -255,6 +278,8 @@ impl RenderOnce for InlinePhoto {
             .cursor_pointer()
             .a11y_button(if zoom > 1. {
                 "Fit image"
+            } else if matches!(self.frame, Frame::Draft(_)) {
+                "Preview full photo"
             } else {
                 "Zoom image in place"
             })
@@ -281,10 +306,18 @@ impl RenderOnce for InlinePhoto {
                             .object_fit(gpui::ObjectFit::Contain),
                     ),
             )
-            .when_some(detail, |d, bytes| d.child(load_detail(state.clone(), bytes)))
+            .when_some(detail, |d, bytes| {
+                d.child(load_detail(state.clone(), bytes, viewer))
+            })
             .child(gestures(state.clone(), aspect))
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 cx.stop_propagation();
+                if let Frame::Draft(owner) = &self.frame
+                    && state.read(cx).zoom == 1.
+                {
+                    let _ = owner.update(cx, |app, cx| app.open_draft_photo(tab, id, window, cx));
+                    return;
+                }
                 state.update(cx, |s, cx| {
                     if s.zoom > 1. {
                         s.fit();

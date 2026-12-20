@@ -104,7 +104,8 @@ fn recorder(
 
 impl MobileApp {
     pub(super) fn has_tab_interaction(&self) -> bool {
-        self.feel.menu.is_some()
+        self.attach.viewer.is_some()
+            || self.feel.menu.is_some()
             || self.synced.shortcut_sheet.is_some()
             || self.feel.rename.is_some()
             || self.feel.selection.is_some()
@@ -118,6 +119,10 @@ impl MobileApp {
     /// Android's back key dismisses the most local surface before navigating.
     /// Return false only at the root so the OS can leave the activity.
     pub(super) fn system_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.attach.viewer.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self.focused_text_input(window, cx).is_some() || self.keyboard_up {
             window.blur(cx);
             window.dismiss_virtual_keyboard();
