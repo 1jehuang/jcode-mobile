@@ -35,6 +35,7 @@ struct Row<'a> {
 struct Details<'a> {
     repo: String,
     machine: Machine<'a>,
+    machine_until: Option<u64>,
     runtime: Option<Runtime>,
     edits: Option<(u64, u64)>,
 }
@@ -147,6 +148,7 @@ impl<'a> Source<'a> {
         Details {
             repo: location.repo.unwrap_or_else(|| "No folder".into()),
             machine: report.map_or(location.machine, Machine::summary),
+            machine_until: None,
             runtime: location.runtime,
             edits,
         }
@@ -157,18 +159,29 @@ impl Row<'_> {
     fn details<'a>(&'a self, app: &'a MobileApp, now: u64) -> Details<'a> {
         let mut details = self.source.details(self.tab.map(|(_, state)| state));
         let Source::Computer(s) = self.source else { return details };
-        if !s.can_message() { return details; }
+        if details.runtime != Some(Runtime::Serverless) { return details; }
         // The open chat can have a newer snapshot than the sidebar catalog.
         // Never give either source extra lifetime just because it was drawn.
-        let catalog = app.synced.last_live(&s.session_id)
-            .map(|seen| seen.saturating_add(LIVE_FOR_MS)).zip(s.live_environments());
+        let seen_until = app.synced.last_live(&s.session_id).map(|seen| seen.saturating_add(LIVE_FOR_MS));
+        let catalog = seen_until.zip(s.live_environments());
         let chat = self.tab.and_then(|(id, state)| {
             let row = app.computer_session(id)?;
             if row.session_id != s.session_id || row.host != s.host { return None; }
-            Some((app.computer_environments_until_ms(id)?, composer_environments::rows(state, Some(row))?))
+            Some((app.computer_environments_until_ms(id)?, state, row))
         });
-        if let Some((end, rows)) = catalog.into_iter().chain(chat).max_by_key(|(end, _)| *end) {
-            details.machine = if end > now { Machine::summary(rows) } else { Machine::Empty };
+        let report = chat.and_then(|(end, state, row)| Some((end, composer_environments::rows(state, Some(row))?)));
+        if let Some((end, rows)) = catalog.into_iter().chain(report).max_by_key(|(end, _)| *end) {
+            details.machine = Machine::summary(rows);
+            details.machine_until = Some(end);
+        } else if details.machine == Machine::Sandbox {
+            // Legacy selections are live indications, not the host's name.
+            let local = chat.filter(|(_, _, row)| crate::app::session_facts::live_legacy_sandbox(row));
+            details.machine_until = seen_until.max(local.map(|(end, _, _)| end));
+            if details.machine_until.is_none() { details.machine = Machine::Empty; }
+        }
+        if details.machine_until.is_some_and(|end| end <= now) {
+            details.machine = Machine::Empty;
+            details.machine_until = None;
         }
         details
     }
@@ -344,7 +357,7 @@ impl MobileApp {
     pub(in crate::app) fn render_session_list(
         &mut self,
         t: &Theme,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if let Some(start) = self.drawer_tab_swipe.as_ref().and_then(|s| s.returning) {
@@ -387,11 +400,20 @@ impl MobileApp {
             list = list.child(label(text, t.text_secondary, 12.).px(px(16.)).py(px(12.)));
         }
         let now = now_ms();
+        let mut deadline = u64::MAX;
         for row in rows.iter().take(limit) {
-            list = list.child(self.render_drawer_row(row, now, t, cx));
+            let details = row.details(self, now);
+            if let Some(end) = details.machine_until {
+                deadline = deadline.min(end);
+            }
+            list = list.child(self.render_drawer_row(row, details, now, t, cx));
             if let Source::Computer(s) = row.source {
                 list = list.children(self.drawer_continuation(s, t, cx));
             }
+        }
+        // One timer for the visible list, including an idle docked sidebar.
+        if deadline != u64::MAX {
+            crate::app::composer_context::expire_at("drawer-environments-expiry", now, deadline, window, cx);
         }
         if rows.len() > limit {
             list = list.child(
@@ -432,6 +454,7 @@ impl MobileApp {
     fn render_drawer_row(
         &self,
         row: &Row<'_>,
+        details: Details<'_>,
         now: u64,
         t: &Theme,
         cx: &mut Context<Self>,
@@ -448,7 +471,6 @@ impl MobileApp {
         let swipe = self.drawer_tab_swipe.as_ref().filter(|s| Some(s.tab) == closable);
         let reveal = swipe.map_or(0., super::TabSwipe::reveal);
         let title = row.source.title().replace(['\n', '\r'], " ");
-        let details = row.details(self, now);
         let ink = Ink::new(t, details.runtime);
         let when = row.presence(now);
         let line = || {
@@ -668,8 +690,37 @@ mod tests {
                 app.synced.replace_sessions(vec![row(snapshot)]);
                 let observed = app.synced.last_live("source").unwrap();
                 let rows = app.drawer_rows("", cx);
-                assert_eq!(rows[0].details(app, observed).machine, machine);
-                assert_eq!(rows[0].details(app, observed + super::LIVE_FOR_MS).machine, Machine::Empty);
+                let live = rows[0].details(app, observed);
+                assert_eq!(live.machine, machine);
+                assert_eq!(live.machine_until, Some(observed + super::LIVE_FOR_MS));
+                let expired = rows[0].details(app, observed + super::LIVE_FOR_MS);
+                assert_eq!(expired.machine, Machine::Empty);
+                assert_eq!(expired.machine_until, None);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn active_chat_cannot_lend_its_sandbox_to_a_changed_runtime_or_host(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            let row = |host: &str, runtime: &str| serde_json::from_value::<super::SyncedSession>(json!({
+                "session_id":"source", "source":"local", "host":host, "live":true,
+                "context":{"runtime":runtime}
+            })).unwrap();
+            let mut chat = row("Publisher", "serverless");
+            chat.context.as_mut().unwrap().execution_environments = Some(serde_json::from_value(json!([
+                {"kind":"sandbox", "name":"Sandbox 1", "state":"busy"}
+            ])).unwrap());
+            app.open_local_chat(chat, None, cx);
+            for (host, runtime, machine) in [
+                ("Publisher", "serverless", Machine::Sandbox),
+                ("Other", "serverless", Machine::Named("Other")),
+                ("Publisher", "local", Machine::Named("Publisher")),
+            ] {
+                app.synced.replace_sessions(vec![row(host, runtime)]);
+                let rows = app.drawer_rows("", cx);
+                assert_eq!(rows[0].details(app, super::now_ms()).machine, machine);
             }
         });
     }

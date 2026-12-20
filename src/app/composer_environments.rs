@@ -6,23 +6,24 @@ use crate::ink_border::Icon;
 use jcode_mobile_core::{EnvironmentKind, EnvironmentState, ExecutionEnvironment, mobile_sync::SyncedSession};
 use std::ops::Range;
 
+fn live_chat(session: &SessionState, row: &SyncedSession) -> bool {
+    session.session_id.as_ref() == Some(&row.session_id) && !row.session_id.trim().is_empty()
+        && session.computer_draft.is_none()
+        && matches!(session.phase, ConnectionPhase::Connected | ConnectionPhase::Provisioning { .. })
+}
+
 /// `Some([])` still supersedes the legacy executor label.
 /// Don't borrow the active chat's facts for a parked or unbound editor.
 pub(super) fn rows<'a>(
     session: &'a SessionState,
     computer: Option<&'a SyncedSession>,
 ) -> Option<&'a [ExecutionEnvironment]> {
-    let id = session.session_id.as_deref().filter(|id| !id.trim().is_empty())?;
+    if let Some(row) = computer {
+        return row.live_environments().filter(|_| live_chat(session, row));
+    }
+    session.session_id.as_deref().filter(|id| !id.trim().is_empty())?;
     if session.computer_draft.is_some() {
         return None;
-    }
-    if let Some(row) = computer {
-        if row.session_id != id
-            || !matches!(session.phase, ConnectionPhase::Connected | ConnectionPhase::Provisioning { .. })
-        {
-            return None;
-        }
-        return row.live_environments();
     }
     // Retain history in the reducer on a transient disconnect, but don't
     // show it as an attached environment without a live link.
@@ -140,18 +141,20 @@ impl MobileApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<&'a [ExecutionEnvironment]> {
-        let rows = rows(session, computer)?;
-        if computer.is_some() {
-            let now = sidebar::now_ms();
-            let end = self.computer_environments_until_ms(preview_tab.unwrap_or(self.active_tab))?;
-            if end <= now {
-                return None;
-            }
-            if preview_tab.is_none() {
-                composer_context::expire_at("environments-expiry", now, end, window, cx);
-            }
+        let Some(row) = computer else { return rows(session, None) };
+        let snapshot = row.live_environments();
+        if snapshot.is_none() && !session_facts::live_legacy_sandbox(row) { return None; }
+        let now = sidebar::now_ms();
+        let Some(end) = self.computer_environments_until_ms(preview_tab.unwrap_or(self.active_tab))
+            .filter(|end| *end > now && live_chat(session, row)) else {
+            // Suppress a stale legacy label just like an empty report, without
+            // changing the snapshot kept for recovery.
+            return Some(&[]);
+        };
+        if preview_tab.is_none() {
+            composer_context::expire_at("environments-expiry", now, end, window, cx);
         }
-        Some(rows)
+        snapshot
     }
 
     pub(super) fn render_environments(

@@ -72,7 +72,7 @@ impl MobileApp {
 
     /// iPad/wide: chat with the session list docked on the left. Narrow:
     /// `body` unchanged (the slide-in drawer serves phones).
-    pub(super) fn wrap_wide(&mut self, body: AnyElement, t: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn wrap_wide(&mut self, body: AnyElement, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.screen_width(window) < WIDE_MIN || self.account.is_none() {
             return body;
         }

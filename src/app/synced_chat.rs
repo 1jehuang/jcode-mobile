@@ -107,7 +107,7 @@ pub(super) struct LocalChat {
     // Transcript polls can carry a newer account report than the catalog.
     // A swipe-only history read never renews the displayed route or limits.
     context_poll_ms: Option<u64>,
-    // Only a typed snapshot, not an otherwise successful read, renews this.
+    // Only an explicit report (typed list or legacy sandbox) renews this.
     environments_until_ms: Option<u64>,
     // A transcript can predate the last live inventory. It must not move a
     // window back to an old workspace or erase a newer position.
@@ -132,7 +132,9 @@ impl LocalChat {
     fn new(session: SyncedSession, observed_ms: u64) -> Self {
         Self {
             tile: Tile::from_session(&session),
-            environments_until_ms: session.live_environments().map(|_| observed_ms.saturating_add(super::LIVE_FOR_MS)),
+            environments_until_ms: (session.live_environments().is_some()
+                || crate::app::session_facts::live_legacy_sandbox(&session))
+                .then(|| observed_ms.saturating_add(super::LIVE_FOR_MS)),
             session,
             context_poll_ms: None,
             submitting: false,
@@ -158,8 +160,12 @@ impl LocalChat {
         };
         if next.execution_environments.is_some() {
             self.environments_until_ms = Some(now.saturating_add(super::LIVE_FOR_MS));
-        } else if self.session.host.as_deref() == host && self.environments_until_ms.is_some_and(|end| end > now) {
-            next.execution_environments = self.session.live_environments().map(<[_]>::to_vec);
+        } else if self.session.host.as_deref() == host && self.environments_until_ms.is_some_and(|end| end > now)
+            && let Some(rows) = self.session.live_environments()
+        {
+            next.execution_environments = Some(rows.to_vec());
+        } else if crate::app::session_facts::legacy_sandbox(next, host) {
+            self.environments_until_ms = Some(now.saturating_add(super::LIVE_FOR_MS));
         } else {
             self.environments_until_ms = None;
         }

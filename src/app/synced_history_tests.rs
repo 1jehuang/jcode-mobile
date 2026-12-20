@@ -1084,6 +1084,39 @@ fn unchanged_messages_refresh_context_and_pinned_board_without_replacing_history
 }
 
 #[gpui::test]
+fn legacy_sandbox_expires_without_renewing_typed_activity(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let mut row = live();
+    row.host = Some("desk".into());
+    row.context = Some(serde_json::from_value(json!({
+        "runtime":"serverless", "execution_machine":"sandbox"
+    })).unwrap());
+    let tab = view.update(cx, |app, cx| {
+        app.open_local_chat(row.clone(), None, cx);
+        app.active_tab
+    });
+    draw(cx);
+    tap(cx, "pill-machine");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Execution machine: Sandbox")));
+    view.update(cx, |app, cx| {
+        app.synced.chats.get_mut(&tab).unwrap().environments_until_ms = Some(1);
+        cx.notify();
+    });
+    draw(cx);
+    tap(cx, "pill-machine");
+    view.update(cx, |app, _| {
+        assert_eq!(app.test_toast(), Some("No active execution environment"));
+        let mut typed = row.clone();
+        typed.context.as_mut().unwrap().execution_environments = Some(vec![]);
+        assert!(app.apply_local_tail(tab, Ok(Tail::metadata(typed)), None));
+        let until = app.computer_environments_until_ms(tab).unwrap();
+        app.apply_local_tail(tab, Ok(Tail::metadata(row)), None);
+        assert_eq!(app.computer_environments_until_ms(tab), Some(until));
+        assert_eq!(app.computer_session(tab).unwrap().live_environments(), Some([].as_slice()));
+    });
+}
+
+#[gpui::test]
 fn only_fresh_live_reports_renew_environment_activity(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let mut row = live();

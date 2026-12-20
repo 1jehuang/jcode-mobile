@@ -87,6 +87,17 @@ pub(super) struct Location<'a> {
     pub(super) runtime: Option<Runtime>,
 }
 
+pub(super) fn legacy_sandbox(context: &jcode_mobile_core::mobile_sync::LiveContext, host: Option<&str>) -> bool {
+    context.runtime.as_deref() == Some("serverless")
+        && context.execution_environments.is_none()
+        && context.execution_machine.as_deref() == Some("sandbox")
+        && clean(host) != Some("sandbox")
+}
+
+pub(super) fn live_legacy_sandbox(row: &SyncedSession) -> bool {
+    row.can_message() && row.context.as_ref().is_some_and(|c| legacy_sandbox(c, row.host.as_deref()))
+}
+
 impl<'a> Location<'a> {
     pub(super) fn computer(row: &'a SyncedSession) -> Self {
         // Old agents can publish presence without any runtime. Don't turn
@@ -102,12 +113,14 @@ impl<'a> Location<'a> {
         let host = clean(row.host.as_deref());
         // A computer named "sandbox" is still a computer. A serverless
         // publisher can fall back to its own host in the execution field.
-        let machine = match (runtime, executor) {
-            // A typed source is authoritative. Callers supply its fresh rows
-            // or show the empty frame, never a stale selection underneath it.
-            _ if row.live_environments().is_some() => Machine::Empty,
-            (Some(Runtime::Serverless), Some("sandbox")) if host != executor => Machine::Sandbox,
-            _ => Machine::Named(executor.or(host).unwrap_or("Computer")),
+        let machine = if row.live_environments().is_some() {
+            // Callers supply fresh rows or show the empty frame, never a
+            // stale selection underneath an authoritative typed report.
+            Machine::Empty
+        } else if live.is_some_and(|c| legacy_sandbox(c, host)) {
+            Machine::Sandbox
+        } else {
+            Machine::Named(executor.or(host).unwrap_or("Computer"))
         };
         Self {
             repo: repo(live.and_then(|c| c.repo.as_deref())).or_else(|| repo(row.cwd.as_deref())),
