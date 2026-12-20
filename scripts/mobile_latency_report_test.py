@@ -93,6 +93,13 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result['ignored_samples'], 1)
         self.assertNotIn('private', json.dumps(result))
 
+    def test_interleaved_worker_hint_is_not_a_mobile_sample(self):
+        # Another process can write a whole hint in the middle of a timing.
+        text = ('[CLOUD_TIMING] stage=mobile_sync_request operation='
+                '[CLOUD_TIMING] operation=mobile_command_events stage=notify outcome=ok duration_ms=1\n'
+                'message outcome=success duration_ms=11.276\n')
+        self.assertEqual(latency.report(text, log=True)['latency'], [])
+
     def test_mic_percentiles_by_source(self):
         lines = [MIC_LINE.replace('50.02', f'{i}.02').replace('134.13', f'{84 + i}.13')
                  for i in range(1, 21)]
