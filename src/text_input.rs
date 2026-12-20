@@ -61,6 +61,15 @@ pub struct InputDraft {
     scroll_y: Pixels,
 }
 
+impl InputDraft {
+    /// A replacement draft with the caret after the inserted text.
+    pub(crate) fn from_text(text: impl Into<SharedString>) -> Self {
+        let content = text.into();
+        let end = content.len();
+        Self { content, selected_range: end..end, scroll_y: px(0.) }
+    }
+}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -119,16 +128,7 @@ impl TextInput {
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let content = text.into();
-        let end = content.len();
-        self.restore_draft(
-            InputDraft {
-                content,
-                selected_range: end..end,
-                scroll_y: px(0.),
-            },
-            cx,
-        );
+        self.restore_draft(InputDraft::from_text(text), cx);
     }
 
     /// Save text, selection/caret and vertical scroll without transient IME state.

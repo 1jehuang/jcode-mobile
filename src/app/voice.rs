@@ -1,6 +1,6 @@
 //! Ephemeral voice capture. Never persisted, automatically discarded on navigation.
 use super::*;
-use crate::voice_stream::{MicGate, OpenOnDrop, Recording};
+use crate::voice_stream::{Completion, MicGate, Recording};
 use jcode_mobile_core::SessionImage;
 use std::collections::VecDeque;
 
@@ -50,6 +50,7 @@ struct Segment {
     prompt: VoicePrompt,
     /// Live preview text, kept for review if finalization fails.
     partial: String,
+    draft_only: bool,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     result: Option<Result<String, String>>,
 }
@@ -61,8 +62,23 @@ struct LiveDictation {
     base: String,
     shown: Option<String>,
     transcript: String,
+    draft_only: bool,
     heard_words: bool,
     levels: Vec<f32>,
+}
+
+impl LiveDictation {
+    fn owns(&self, text: &str) -> bool {
+        self.original.is_some() && self.shown.as_deref() == Some(text)
+    }
+
+    fn compose(&self) -> String {
+        if self.transcript.is_empty() {
+            self.base.clone()
+        } else {
+            jcode_mobile_core::voice::append(&self.base, &self.transcript)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -90,6 +106,10 @@ impl VoiceState {
         !self.segments.is_empty()
     }
 
+    pub(super) fn draft_only(&self) -> bool {
+        self.live.draft_only && self.recording.is_some()
+    }
+
     /// Removing and reattaching identical bytes must not renew send permission.
     pub(super) fn removed_attachment(&mut self, id: u64) {
         for prompt in std::iter::once(&mut self.live.prompt)
@@ -103,6 +123,9 @@ impl VoiceState {
     }
 
     pub fn status(&self) -> Option<String> {
+        if self.draft_only() {
+            return Some("Cloud voice limit reached. Stop to review your on-device draft.".into());
+        }
         if self.starting {
             Some(
                 if self.stop_requested {
@@ -121,6 +144,8 @@ impl VoiceState {
             )
         } else if self.recording.is_some() {
             Some("Recording. Tap stop to transcribe, or cancel to discard.".into())
+        } else if self.busy && self.live.draft_only {
+            Some("Finishing on-device draft…".into())
         } else if self.busy {
             Some(
                 if self.auto_send {
@@ -130,6 +155,8 @@ impl VoiceState {
                 }
                 .into(),
             )
+        } else if self.segments.iter().any(|s| s.draft_only) {
+            Some("Finishing on-device draft…".into())
         } else if self.sending() {
             Some("Transcribing, then sending voice message…".into())
         } else {
@@ -157,6 +184,7 @@ impl VoiceState {
             base: String::new(),
             shown: Some(String::new()),
             transcript: text.into(),
+            draft_only: false,
             heard_words: !text.is_empty(),
             levels: Vec::new(),
         };
@@ -230,12 +258,7 @@ impl MobileApp {
     /// Remove only our own provisional text. User edits and IME state are never
     /// rolled back if they changed the input after a partial result was painted.
     fn restore_voice_draft(&mut self, cx: &mut Context<Self>) -> bool {
-        let owned = self
-            .voice
-            .live
-            .shown
-            .as_deref()
-            .is_some_and(|shown| self.composer.read(cx).text() == shown);
+        let owned = self.voice.live.owns(self.composer.read(cx).text());
         if let Some(draft) = self.voice.live.original.take() {
             if owned {
                 self.composer
@@ -260,21 +283,11 @@ impl MobileApp {
         {
             return;
         }
-        // Nari publishes the complete aggregate, including corrections and
-        // retractions. Never overlap-merge it with an older hypothesis.
+        // Both recognizers publish complete replacements, including corrections
+        // and retractions. Never overlap-merge with an older hypothesis.
         self.voice.live.transcript = text;
-        if self
-            .voice
-            .live
-            .shown
-            .as_deref()
-            .is_some_and(|shown| self.composer.read(cx).text() == shown)
-        {
-            let text = if self.voice.live.transcript.is_empty() {
-                self.voice.live.base.clone()
-            } else {
-                jcode_mobile_core::voice::append(&self.voice.live.base, &self.voice.live.transcript)
-            };
+        if self.voice.live.owns(self.composer.read(cx).text()) {
+            let text = self.voice.live.compose();
             self.composer
                 .update(cx, |input, cx| input.set_text(text.clone(), cx));
             self.voice.live.shown = Some(text);
@@ -298,10 +311,18 @@ impl MobileApp {
         if self.voice.generation != generation || self.active_tab != tab {
             return;
         }
-        self.voice.recording = None;
         self.feel.voice_gesture.dismiss();
         self.feel.voice_wheel_at = None;
         self.feel.voice_pan_ended = true;
+        // A live failure (for example a lost device recognizer) can finish
+        // before an earlier pull. Keep its words and photos in spoken order.
+        if let Some(recording) = self.voice.recording.take()
+            && self.voice.auto_send && self.voice.sending()
+        {
+            let (id, _) = self.stage_voice_segment(&recording, cx);
+            self.voice_segment_done(id, result, None, cx);
+            return;
+        }
         self.finish_dictation(generation, tab, result, cx);
     }
 
@@ -313,9 +334,14 @@ impl MobileApp {
             return false;
         };
         let levels = recording.levels();
-        let revision = recording.poll_transcript();
         let finished = recording.poll_finished();
-        if levels != self.voice.live.levels {
+        let revision = recording.poll_transcript();
+        if !self.voice.live.draft_only && recording.draft_only() {
+            self.voice.live.draft_only = true;
+            cx.notify();
+        }
+        // An unavailable meter snapshot is not a sudden drop to silence.
+        if !levels.is_empty() && levels != self.voice.live.levels {
             self.voice.live.levels = levels;
             cx.notify();
         }
@@ -399,6 +425,9 @@ impl MobileApp {
         if self.voice.generation != generation || self.active_tab != tab {
             return;
         }
+        // Cancel and Send occupy the same slot. A finger already on Cancel
+        // must not send the restored words (or even just photos) on lift.
+        self.feel.recalled_at = Some(std::time::Instant::now());
         self.feel_voice_motion_changed();
         self.voice.busy = false;
         self.voice.starting = false;
@@ -411,7 +440,7 @@ impl MobileApp {
         let owned_preview = self.restore_voice_draft(cx);
         let live = std::mem::take(&mut self.voice.live);
         let partial = live.transcript;
-        let had_preview = !partial.is_empty();
+        let had_preview = owned_preview && !partial.trim().is_empty();
         match result {
             Ok(text) if !text.trim().is_empty() => {
                 if auto_send {
@@ -435,7 +464,7 @@ impl MobileApp {
                 }
             }
             result => {
-                if had_preview && owned_preview {
+                if had_preview {
                     let draft =
                         jcode_mobile_core::voice::append(self.composer.read(cx).text(), &partial);
                     self.composer
@@ -513,22 +542,19 @@ impl MobileApp {
         Ok(())
     }
 
-    /// Hand a finished pulled message to the background and free the gesture,
-    /// so the same held finger can immediately record the next one.
-    fn queue_voice_segment(&mut self, mut recording: Recording, cx: &mut Context<Self>) {
-        let release = crate::perf::span("voice.release_to_result");
+    /// Reserve this pull's place and free the gesture for the next one.
+    fn stage_voice_segment(&mut self, recording: &Recording, cx: &mut Context<Self>) -> (u64, bool) {
         self.feel_voice_motion_changed();
         let owned = self.restore_voice_draft(cx);
         let live = std::mem::take(&mut self.voice.live);
         let id = self.voice.next_segment;
         self.voice.next_segment = id.wrapping_add(1);
-        let gate = MicGate::default();
-        self.voice.mic_gate = Some(gate.clone());
         self.voice.segments.push_back(Segment {
             id,
             tab: self.active_tab,
             prompt: live.prompt,
             partial: if owned { live.transcript } else { String::new() },
+            draft_only: live.draft_only || recording.draft_only(),
             cancel: recording.cancel_handle(),
             result: None,
         });
@@ -541,18 +567,21 @@ impl MobileApp {
         self.voice.auto_send = false;
         self.voice.stop_requested = false;
         self.voice.began = None;
-        let task = cx.background_spawn(async move {
-            let mic = {
-                let _open = OpenOnDrop(gate);
-                recording.release_microphone()
-            };
-            mic?;
-            recording.stop()
-        });
+        (id, owned)
+    }
+
+    fn queue_voice_segment(&mut self, recording: Recording, cx: &mut Context<Self>) {
+        let release = crate::perf::span("voice.release_to_result");
+        let (id, owned) = self.stage_voice_segment(&recording, cx);
+        let gate = MicGate::default();
+        self.voice.mic_gate = Some(gate.clone());
+        let task = cx.background_spawn(async move { recording.stop(Some(gate)) });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let Completion { result, review } = task.await;
             drop(release);
-            let _ = this.update(cx, |this, cx| this.voice_segment_done(id, result, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.voice_segment_done(id, result, review.filter(|_| owned), cx)
+            });
         })
         .detach();
         cx.notify();
@@ -563,11 +592,15 @@ impl MobileApp {
         &mut self,
         id: u64,
         result: Result<String, String>,
+        review: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(segment) = self.voice.segments.iter_mut().find(|s| s.id == id) else {
             return;
         };
+        if let Some(text) = review {
+            segment.partial = text;
+        }
         segment.result = Some(result);
         while self
             .voice
@@ -582,28 +615,43 @@ impl MobileApp {
                 self.deliver_voice_segment(segment, cx);
             }
         }
+        if !self.voice.sending() {
+            self.feel.recalled_at = Some(std::time::Instant::now());
+        }
         self.feel_voice_motion_changed();
         self.restore_recalled_prompt(cx);
         cx.notify();
     }
 
-    fn deliver_voice_segment(&mut self, segment: Segment, cx: &mut Context<Self>) {
-        let append = |this: &mut Self, text: &str, cx: &mut Context<Self>| {
-            let draft = jcode_mobile_core::voice::append(this.composer.read(cx).text(), text);
-            this.composer
-                .update(cx, |input, cx| input.set_text(draft, cx));
+    fn recover_voice_segment(&mut self, text: &str, cx: &mut Context<Self>) {
+        let live = &mut self.voice.live;
+        let current = self.composer.read(cx).text();
+        let draft = if live.owns(current) {
+            // Insert the earlier words *under* the next preview. Revising or
+            // cancelling that preview must leave these words in the draft.
+            live.base = jcode_mobile_core::voice::append(&live.base, text);
+            live.original = Some(crate::text_input::InputDraft::from_text(live.base.clone()));
+            let shown = live.compose();
+            live.shown = Some(shown.clone());
+            shown
+        } else {
+            jcode_mobile_core::voice::append(current, text)
         };
+        self.composer.update(cx, |input, cx| input.set_text(draft, cx));
+    }
+
+    fn deliver_voice_segment(&mut self, segment: Segment, cx: &mut Context<Self>) {
         match segment.result {
             Some(Ok(text)) if !text.trim().is_empty() => {
                 if let Err(reason) = self.send_voice_text(&text, &segment.prompt, cx) {
-                    append(self, text.trim(), cx);
+                    self.recover_voice_segment(text.trim(), cx);
                     self.voice.error = Some(reason.into());
                 }
             }
             result => {
-                let kept = !segment.partial.is_empty();
+                let kept = !segment.partial.trim().is_empty();
                 if kept {
-                    append(self, &segment.partial, cx);
+                    self.recover_voice_segment(&segment.partial, cx);
                 }
                 self.voice.error = Some(match result {
                     Some(Err(error)) if kept => format!("{error} Live voice draft kept. Review before sending."),
@@ -712,11 +760,16 @@ impl MobileApp {
         let generation = self.voice.generation;
         let tab = self.active_tab;
         let release = crate::perf::span("voice.release_to_result");
-        let task = cx.background_spawn(async move { recording.stop() });
+        let task = cx.background_spawn(async move { recording.stop(None) });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let Completion { result, review } = task.await;
             drop(release);
             let _ = this.update(cx, |this, cx| {
+                if this.voice.generation == generation && this.active_tab == tab
+                    && let Some(text) = review
+                {
+                    this.voice.live.transcript = text;
+                }
                 this.finish_dictation(generation, tab, result, cx)
             });
         })
@@ -751,6 +804,7 @@ impl MobileApp {
                 }
             }
             Err(error) => {
+                self.feel.recalled_at = Some(std::time::Instant::now());
                 self.voice.cancel = None;
                 self.voice.error = Some(error);
                 self.voice.live = LiveDictation::default();
@@ -913,6 +967,7 @@ mod tests {
                 let prompt = std::mem::take(&mut app.voice.live.prompt);
                 app.voice.segments.push_back(Segment {
                     id, tab: app.active_tab, prompt,
+                    draft_only: false,
                     partial: format!("spoken {id}"),
                     cancel: Default::default(), result: None,
                 });
@@ -920,7 +975,7 @@ mod tests {
             app.voice.auto_send = false;
             app.send_draft(cx);
             assert!(app.session.transcript.is_empty());
-            app.voice_segment_done(1, Ok("Second".into()), cx);
+            app.voice_segment_done(1, Ok("Second".into()), None, cx);
         });
         draw(cx);
         assert!(cx.debug_bounds("voice-queued-0").is_some());
@@ -931,7 +986,7 @@ mod tests {
         assert!(cx.debug_bounds("queue-number-1").is_some());
         assert!(cx.debug_bounds("queue-number-2").is_some());
         view.update(cx, |app, cx| {
-            app.voice_segment_done(0, Ok("<transcription>First</transcription>".into()), cx);
+            app.voice_segment_done(0, Ok("<transcription>First</transcription>".into()), None, cx);
         });
         draw(cx);
         assert!(cx.debug_bounds("voice-queued-0").is_none());
@@ -969,11 +1024,12 @@ mod tests {
                     assert_eq!(prompt.images, std::slice::from_ref(photo));
                     app.voice.segments.push_back(Segment {
                         id: id as u64, tab: app.active_tab, prompt,
+                        draft_only: false,
                         partial: format!("partial {id}"), cancel: Default::default(), result: None,
                     });
                 }
                 app.voice.auto_send = false;
-                app.voice_segment_done(1, Ok("Second dictation".into()), cx);
+                app.voice_segment_done(1, Ok("Second dictation".into()), None, cx);
             });
             swipe(cx, "queue-body-2");
             view.update(cx, |app, cx| {
@@ -982,10 +1038,10 @@ mod tests {
                 assert_eq!(app.voice.segments.len(), 1);
                 assert_eq!(app.voice.segments[0].id, 0);
                 // A duplicate callback must not revive the withdrawn segment.
-                app.voice_segment_done(1, Ok("late duplicate".into()), cx);
+                app.voice_segment_done(1, Ok("late duplicate".into()), None, cx);
                 match outcome {
-                    "success" => app.voice_segment_done(0, Ok("First".into()), cx),
-                    "failure" => app.voice_segment_done(0, Err("No connection".into()), cx),
+                    "success" => app.voice_segment_done(0, Ok("First".into()), None, cx),
+                    "failure" => app.voice_segment_done(0, Err("No connection".into()), None, cx),
                     _ => app.cancel_voice_animated(cx),
                 }
             });

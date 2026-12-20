@@ -12,6 +12,7 @@ pub enum Phase {
     Pulling,
     Preparing,
     Recording,
+    DeviceDraft,
     Transcribing,
     Error,
 }
@@ -22,6 +23,7 @@ impl Phase {
             Self::Pulling => "Pull to speak",
             Self::Preparing => "Preparing microphone",
             Self::Recording => "Listening",
+            Self::DeviceDraft => "On-device draft",
             Self::Transcribing => "Transcribing",
             Self::Error => "Microphone unavailable",
         }
@@ -31,6 +33,7 @@ impl Phase {
             Self::Pulling => "Pull to start recording",
             Self::Preparing => "Waiting for microphone, not recording",
             Self::Recording => "Release to send. Swipe back down immediately to discard. Move back down to finish after speaking, or tap cancel to discard",
+            Self::DeviceDraft => "Cloud voice limit reached. Stop to review your words. Nothing will be sent automatically.",
             Self::Transcribing => "Turning your voice into text",
             Self::Error => "Check microphone access and try again",
         }
@@ -92,6 +95,7 @@ pub fn render_live(pull: f32, phase: Phase, _elapsed: f32, reduce_motion: bool, 
     let ink = match phase {
         Phase::Error => t.error,
         Phase::Recording => t.ok,
+        Phase::DeviceDraft => t.warning,
         _ => t.accent,
     };
     let microphone = div()
@@ -174,6 +178,27 @@ mod tests {
         }
     }
     #[test]
+    fn equal_levels_have_similar_weight_and_stay_centered() {
+        // The 12-pixel stamp spans four points. Check the visible ink after
+        // taper, tremor and grain, not just the path's control points.
+        for height in [6, 48] {
+            let mut lightest = f32::MAX;
+            let mut heaviest = 0_f32;
+            for slot in 0..HISTORY_LEN as u8 {
+                let stamp = crate::ink::voice_stroke(12, height, slot);
+                let weight = stamp.iter().sum::<f32>();
+                lightest = lightest.min(weight);
+                heaviest = heaviest.max(weight);
+                for row in stamp.chunks_exact(12) {
+                    let offset = row.iter().enumerate()
+                        .map(|(x, a)| (x as f32 - 5.5) * a).sum::<f32>() / row.iter().sum::<f32>();
+                    assert!(offset.abs() <= 1.2, "slot {slot} leans more than 0.4 pt");
+                }
+            }
+            assert!(heaviest <= lightest * 1.25, "uneven ink at height {height}");
+        }
+    }
+    #[test]
     fn waveform_peaks_use_the_reveal_without_clipping_or_inventing_sound() {
         assert_eq!(LIVE_WIDTH, 124.);
         for index in 0..HISTORY_LEN {
@@ -219,7 +244,7 @@ mod tests {
     }
     #[test]
     fn async_phase_changes_never_move_the_reveal() {
-        for phase in [Phase::Pulling, Phase::Preparing, Phase::Recording, Phase::Transcribing, Phase::Error] {
+        for phase in [Phase::Pulling, Phase::Preparing, Phase::Recording, Phase::DeviceDraft, Phase::Transcribing, Phase::Error] {
             for pull in [0., 8., 16., 32., 44., 64., 96., 120., HEIGHT] {
                 assert_eq!(reveal_height(pull, phase), pull);
             }

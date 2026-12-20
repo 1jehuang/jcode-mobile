@@ -1439,7 +1439,18 @@
           "note": "Voice completion results are injected. Native capture and transcription upload are not performed.",
           "tests": [
             "src/app/voice.rs::tests::voice_results_preserve_typing_and_never_send",
-            "src/app/voice.rs::tests::quick_voice_send_preserves_unrelated_draft_and_queues_while_processing"
+            "src/app/voice.rs::tests::quick_voice_send_preserves_unrelated_draft_and_queues_while_processing",
+            "src/app/voice_live_tests.rs::voice_limit_keeps_only_owned_device_words_and_never_sends",
+            "src/app/voice_live_tests.rs::voice_limit_recovery_stays_before_the_next_preview_even_if_it_is_cancelled",
+            "src/app/voice_live_tests.rs::voice_limit_early_failure_waits_for_an_earlier_drain",
+            "src/app/voice_live_tests.rs::voice_limit_during_next_start_does_not_adopt_user_edits"
+          ]
+        },
+        {
+          "kind": "hit_tested",
+          "note": "A GPUI touch starts on Cancel and lifts on Send after a simulated rate limit. Words and photos stay in the draft until a fresh tap. No microphone or service is used.",
+          "tests": [
+            "src/app/voice_live_tests.rs::voice_limit_cancel_touch_cannot_send_words_or_photos_on_lift"
           ]
         },
         {
@@ -2629,9 +2640,17 @@
     {
       "controls": {
         "debug_selector:literal:stop-dictation": 1,
+        "debug_selector:literal:voice-draft-only": 1,
         "id:literal:stop-dictation": 1
       },
       "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "note": "The on-device draft notice fits beside the unchanged meter without moving the composer, including compact layouts at larger text sizes. This does not test recognition on an iPhone.",
+          "tests": [
+            "src/app/voice_live_tests.rs::voice_limit_explains_review_beside_the_meter_without_moving_it"
+          ]
+        },
         {
           "kind": "hit_tested",
           "note": "The mic itself stops a synthetic in-progress startup without adding a card. The click releases gesture ownership, remembers stop during startup and preserves the draft. No native microphone or service is acquired.",
