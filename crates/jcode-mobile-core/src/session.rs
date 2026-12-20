@@ -15,6 +15,7 @@ pub use files::{FILE_TOO_LARGE, MAX_FILE_BYTES, validate_file_budget};
 pub(crate) use files::prepare_attachments;
 
 const UNCONFIRMED_FOLLOW_UP: &str = "Follow-up delivery wasn't confirmed. Check the transcript before resending.";
+const RECALL_FAILED: &str = "Couldn't confirm taking this prompt back. It may already be in use.";
 
 /// The daemon includes the absolute prompt offset in its leading history stub.
 /// Read the wire row before role repair, filtering or inserting image rows. A
@@ -170,6 +171,11 @@ pub enum ConnectionPhase {
 pub enum ConnectionOutput {
     Phase(ConnectionPhase),
     Event(ApiEvent),
+    /// Repaint after the device worker claims a send or the SDK acknowledges it.
+    /// This is not a receipt and has no authority to change transcript state.
+    InterruptQueueChanged,
+    /// Local correlation, absent from a bare SoftInterruptsCancelled event.
+    InterruptRecall { session_id: String, request_id: u64, client_id: String, cancelled: bool },
     /// Disk replay can paint the sidebar but cannot authorize startup discovery.
     CachedSessions(Vec<jcode_sdk::SessionInfo>),
     /// Complete live catalog from implicit startup, delivered after its attach.
@@ -771,6 +777,16 @@ pub struct ContextWindow {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct PendingRecall {
+    session_id: String,
+    epoch: u64,
+    entry: u64,
+    client_id: String,
+    request_id: u64,
+    drained: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionState {
     pub phase: ConnectionPhase,
     pub transcript: Vec<TranscriptEntry>,
@@ -839,7 +855,12 @@ pub struct SessionState {
     pub pending_interrupts: Vec<String>,
     /// Optimistic entry ID to transport receipt. Repeated prompts are distinct.
     interrupt_receipts: HashMap<u64, String>,
+    /// Generated captions are wire/display text, not user-entered draft text.
+    attachment_only: HashSet<u64>,
     supports_interrupt_ids: bool,
+    pending_recall: Option<PendingRecall>,
+    /// A busy composer or a later attach must not lose or inherit the draft.
+    recalled_prompts: HashMap<String, (String, Vec<SessionImage>)>,
     /// Direct Cloud only. These local rows are neither active queue items nor
     /// delivered prompts. Keep their media and receipt IDs through reattach.
     direct_unconfirmed: Option<HashSet<u64>>,
@@ -906,7 +927,10 @@ impl Default for SessionState {
             notices: vec![],
             pending_interrupts: vec![],
             interrupt_receipts: HashMap::new(),
+            attachment_only: HashSet::new(),
             supports_interrupt_ids: false,
+            pending_recall: None,
+            recalled_prompts: HashMap::new(),
             direct_unconfirmed: None,
             alerts: vec![],
             local_turn: LocalTurn::default(),
@@ -989,10 +1013,120 @@ impl SessionState {
         self.images.get(&entry).map_or(&[], Vec::as_slice)
     }
 
+    pub fn queued_without_caption(&mut self) {
+        if let Some(row) = self.transcript.last().filter(|e| e.is_queued && self.images.contains_key(&e.id)) {
+            self.attachment_only.insert(row.id);
+        }
+    }
+
     /// Bind the newly queued row to its request. Repeated prompts are distinct.
     pub fn bind_queued_interrupt(&mut self, request_id: u64) {
         if let Some(row) = self.transcript.last().filter(|e| e.is_queued) {
-            self.interrupt_receipts.insert(row.id, crate::connection::interrupt_client_id(request_id));
+            self.interrupt_receipts.entry(row.id).or_insert_with(|| crate::connection::interrupt_client_id(request_id));
+        }
+    }
+
+    pub fn unsent_prompt(&self, entry: u64) -> bool {
+        !self.interrupt_receipts.contains_key(&entry) && self.pending_position(entry).is_some()
+    }
+
+    /// Only a local hold can be withdrawn without a server receipt.
+    pub fn take_unsent_prompt(&mut self, entry: u64) -> Option<(String, Vec<SessionImage>)> {
+        if self.interrupt_receipts.contains_key(&entry) { return None; }
+        self.withdraw_prompt(entry)
+    }
+
+    fn recall_ids(&self, entry: u64) -> Option<(&str, &str)> {
+        let sid = self.session_id.as_deref().filter(|s| !s.trim().is_empty())?;
+        let id = self.interrupt_receipts.get(&entry)?;
+        (self.phase == ConnectionPhase::Connected && self.supports_interrupt_ids
+            && self.pending_recall.is_none() && !self.has_recalled_prompt()
+            && self.interrupt_receipts.values().filter(|other| *other == id).count() == 1
+            && self.pending_position(entry).is_some()).then_some((sid, id))
+    }
+
+    pub fn can_recall_interrupt(&self, entry: u64) -> bool {
+        self.direct_unconfirmed.is_none() && self.recall_ids(entry).is_some()
+    }
+
+    /// Check again on lift: an SDK injection or a direct worker claim may
+    /// have taken place while the row was moving.
+    pub fn can_recall_now(&self, entry: u64, connection: &crate::Connection) -> bool {
+        self.recall_ids(entry).is_some_and(|(sid, id)| connection.recall_ready(sid, id))
+    }
+
+    /// Only succeeds while this exact request is still waiting on the phone.
+    /// No HTTP operation can subsequently claim the same ticket.
+    pub fn take_waiting_interrupt(&mut self, entry: u64, connection: &crate::Connection) -> Option<(String, Vec<SessionImage>)> {
+        self.direct_unconfirmed.as_ref()?;
+        let (sid, id) = self.recall_ids(entry)?;
+        if !connection.take_waiting_interrupt(sid, id) { return None; }
+        self.withdraw_prompt(entry)
+    }
+
+    /// Keep the current pump alive until the single targeted receipt settles.
+    pub fn recall_in_flight(&self) -> bool {
+        self.pending_recall.is_some()
+    }
+
+    pub fn recalling_interrupt(&self, entry: u64) -> bool {
+        self.pending_recall.as_ref().is_some_and(|r| r.entry == entry && r.epoch == self.connection_epoch
+            && self.session_id.as_ref() == Some(&r.session_id))
+    }
+
+    pub fn request_recall(&mut self, entry: u64, connection: &crate::Connection) -> bool {
+        if !self.can_recall_interrupt(entry) { return false; }
+        let session_id = self.session_id.clone().unwrap();
+        let client_id = self.interrupt_receipts[&entry].clone();
+        let Some(request_id) = connection.recall_interrupt(&session_id, &client_id) else {
+            self.notice(NoticeKind::Info, RECALL_FAILED);
+            return false;
+        };
+        self.pending_recall = Some(PendingRecall {
+            session_id, epoch: self.connection_epoch, entry, client_id, request_id, drained: false,
+        });
+        true
+    }
+
+    /// A locally withdrawn voice segment must not share the composer or
+    /// attachment tray with an earlier dictation that can still fail.
+    pub fn stage_recalled_prompt(&mut self, text: String, images: Vec<SessionImage>) -> bool {
+        let Some(sid) = self.session_id.clone() else { return false };
+        if self.pending_recall.is_some() || self.has_recalled_prompt() { return false; }
+        self.recalled_prompts.insert(sid, (text, images));
+        true
+    }
+
+    pub fn has_recalled_prompt(&self) -> bool {
+        self.session_id.as_ref().is_some_and(|sid| self.recalled_prompts.contains_key(sid))
+    }
+
+    pub fn take_recalled_prompt(&mut self) -> Option<(String, Vec<SessionImage>)> {
+        self.recalled_prompts.remove(self.session_id.as_ref()?)
+    }
+
+    fn refuse_recall(&mut self) {
+        if let Some(r) = self.pending_recall.take() {
+            if r.drained && let Some((n, index)) = self.pending_position(r.entry) {
+                self.pending_interrupts.remove(n);
+                self.interrupt_receipts.remove(&r.entry);
+                self.attachment_only.remove(&r.entry);
+                self.transcript[index].is_queued = false;
+            }
+            self.notice(NoticeKind::Info, RECALL_FAILED);
+        }
+    }
+
+    fn finish_recall(&mut self, session_id: String, request_id: u64, client_id: String, cancelled: bool) {
+        let Some(r) = &self.pending_recall else { return };
+        if r.request_id != request_id || r.session_id != session_id || r.client_id != client_id { return; }
+        if cancelled && self.recalling_interrupt(r.entry) && self.interrupt_receipts.get(&r.entry) == Some(&client_id)
+            && let Some(prompt) = self.withdraw_prompt(r.entry)
+        {
+            self.pending_recall = None;
+            self.recalled_prompts.insert(session_id, prompt);
+        } else {
+            self.refuse_recall();
         }
     }
 
@@ -1065,6 +1199,8 @@ impl SessionState {
                 self.transcript.retain(|e| !e.is_queued);
                 self.pending_interrupts.clear();
                 self.interrupt_receipts.clear();
+                self.attachment_only.clear();
+                self.pending_recall = None;
                 if let Some(ids) = &mut self.direct_unconfirmed { ids.clear(); }
             }
             LocalIntent::DismissError => {
@@ -1078,6 +1214,8 @@ impl SessionState {
                 self.hidden_user_prompts = Some(0);
                 self.pending_interrupts.clear();
                 self.interrupt_receipts.clear();
+                self.attachment_only.clear();
+                self.pending_recall = None;
                 if let Some(ids) = &mut self.direct_unconfirmed { ids.clear(); }
                 self.synced_todo_replay = None;
                 self.local_turn = LocalTurn::default();
@@ -1094,8 +1232,12 @@ impl SessionState {
 
     pub fn apply(&mut self, output: ConnectionOutput) {
         match output {
+            ConnectionOutput::InterruptQueueChanged => return,
             ConnectionOutput::Phase(p) => self.apply_phase(p),
             ConnectionOutput::Event(e) => self.apply_event(e),
+            ConnectionOutput::InterruptRecall { session_id, request_id, client_id, cancelled } => {
+                self.finish_recall(session_id, request_id, client_id, cancelled)
+            }
             ConnectionOutput::CachedSessions(sessions) | ConnectionOutput::StartupSessions(sessions) => {
                 self.apply_event(ApiEvent::Sessions { sessions })
             }
@@ -1108,6 +1250,8 @@ impl SessionState {
     fn apply_phase(&mut self, phase: ConnectionPhase) {
         if phase != ConnectionPhase::Connected {
             self.context_window = ContextWindow::default();
+            self.refuse_recall();
+            self.supports_interrupt_ids = false;
         }
         self.phase = phase.clone();
         match phase {
@@ -1277,6 +1421,7 @@ impl SessionState {
         use ApiEvent::*;
         match event {
             HelloOk { server, capabilities, .. } => {
+                self.refuse_recall();
                 self.server_version = Some(server);
                 self.supports_interrupt_ids = capabilities.iter().any(|s| s == "soft_interrupt_ids");
                 if capabilities.iter().any(|s| s == "mobile.cloud.v1") {
@@ -1472,6 +1617,11 @@ impl SessionState {
             ConnectionPhase { phase, .. } => {
                 self.server_phase = if phase.is_empty() { None } else { Some(phase) }
             }
+            // A create subscribes before it knows the new session ID. Foreign
+            // terminal events must not drain our pending rows or settle a recall.
+            SessionStatus { session_id, .. } | MessageAccepted { session_id, .. }
+            | TurnDone { session_id, .. } | TurnStopped { session_id, .. }
+                if self.session_id.as_ref().is_some_and(|id| id != &session_id) => {}
             SessionStatus { status, .. } => match status.as_str() {
                 "running" | "processing" => self.is_processing = true,
                 "idle" | "cancelled" => self.turn_over(),
@@ -1492,15 +1642,8 @@ impl SessionState {
                     self.resolve_pending_interrupt(Some(&id));
                 }
             }
-            SoftInterruptsCancelled { cancelled, .. } => {
-                // A targeted cancellation is not a blanket clear. The rest
-                // may still be waiting, including identical prompts.
-                for id in cancelled {
-                    if let Some(entry) = self.take_pending_interrupt(Some(&id)) {
-                        self.images.remove(&entry.id);
-                    }
-                }
-            }
+            // No request or session identity. Only the SDK waiter can confirm a recall.
+            SoftInterruptsCancelled { .. } => {}
             TurnDone { pending_soft_interrupts, .. } => {
                 if self.is_processing && !Alert::remote_live() {
                     let turn = self.alert_turn();
@@ -1513,7 +1656,11 @@ impl SessionState {
                 let stopped = if reason == TurnStopReason::Interrupted { None } else { self.alert_turn() };
                 self.turn_over();
                 self.local_turn.stopped = stopped;
-                self.drain_pending_interrupts();
+                // A persistent server may stop, report an error, and *then*
+                // announce waiting inputs in TurnDone. Preserve those IDs.
+                if self.direct_unconfirmed.is_some() || !self.supports_interrupt_ids {
+                    self.drain_pending_interrupts();
+                }
                 match reason {
                     TurnStopReason::Interrupted => self.notice(NoticeKind::Info, "Interrupted"),
                     _ => {
@@ -1586,7 +1733,7 @@ impl SessionState {
             if decoded.bytes.is_empty() { continue; }
             let target = match &image.anchor {
                 Some(RenderedImageAnchor::UserPrompt { ordinal }) => self.transcript.iter()
-                    .filter(|e| e.role == Role::User).nth(*ordinal).map(|e| e.id),
+                    .filter(|e| e.is_prompt()).nth(*ordinal).map(|e| e.id),
                 Some(RenderedImageAnchor::ToolCall { id }) => self.transcript.iter()
                     .find(|e| e.tool_calls.iter().any(|t| &t.id == id)).map(|e| e.id),
                 None => None,
@@ -1851,17 +1998,28 @@ impl SessionState {
         Some(&mut self.transcript[row].tool_calls[call])
     }
 
-    /// Match a typed receipt to this tab's actual send, never to another
-    /// client's injection. Older id-less servers can only acknowledge FIFO.
-    fn take_pending_interrupt(&mut self, client_id: Option<&str>) -> Option<TranscriptEntry> {
-        let (n, (index, _)) = self.transcript.iter().enumerate()
-            .filter(|(_, e)| e.is_queued && !self.interrupt_unconfirmed(e.id)).enumerate().find(|(_, (_, row))| {
-                client_id.is_none_or(|id| self.interrupt_receipts.get(&row.id).is_some_and(|s| s == id))
-            })?;
-        let entry = self.transcript.remove(index);
-        self.interrupt_receipts.remove(&entry.id);
-        if n < self.pending_interrupts.len() { self.pending_interrupts.remove(n); }
-        Some(entry)
+    /// Match by row identity, not by text. Unconfirmed direct rows have
+    /// already left the queue and don't contribute to the pending ordinal.
+    fn pending_position(&self, entry: u64) -> Option<(usize, usize)> {
+        let (n, (index, row)) = self.transcript.iter().enumerate()
+            .filter(|(_, e)| e.is_queued && !self.interrupt_unconfirmed(e.id))
+            .enumerate().find(|(_, (_, row))| row.id == entry)?;
+        (row.role == Role::User && self.pending_interrupts.get(n) == Some(&row.text)).then_some((n, index))
+    }
+
+    fn take_pending_interrupt(&mut self, entry: u64) -> Option<TranscriptEntry> {
+        let (n, index) = self.pending_position(entry)?;
+        self.interrupt_receipts.remove(&entry);
+        self.attachment_only.remove(&entry);
+        self.pending_interrupts.remove(n);
+        Some(self.transcript.remove(index))
+    }
+
+    fn withdraw_prompt(&mut self, entry: u64) -> Option<(String, Vec<SessionImage>)> {
+        let attachment_only = self.attachment_only.contains(&entry);
+        let row = self.take_pending_interrupt(entry)?;
+        let text = if attachment_only { String::new() } else { row.text };
+        Some((text, self.images.remove(&entry).unwrap_or_default()))
     }
 
     fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) {
@@ -1880,7 +2038,12 @@ impl SessionState {
             }
             return;
         }
-        let Some(mut e) = self.take_pending_interrupt(client_id) else { return };
+        // Older id-less servers can only acknowledge FIFO. A typed injection
+        // wins over an in-flight recall, even if a stale reply follows later.
+        let Some(row) = self.transcript.iter().find(|row| row.is_queued && !self.interrupt_unconfirmed(row.id)
+            && client_id.is_none_or(|id| self.interrupt_receipts.get(&row.id).is_some_and(|s| s == id))) else { return };
+        let Some(mut e) = self.take_pending_interrupt(row.id) else { return };
+        if self.recalling_interrupt(e.id) { self.refuse_recall(); }
         e.is_queued = false;
         if Alert::apple_fallback() { self.local_turn.prompt_id = Some(e.id); }
         self.finish_streaming();
@@ -1893,6 +2056,7 @@ impl SessionState {
     fn mark_unconfirmed_interrupts(&mut self) {
         let Some(ids) = &mut self.direct_unconfirmed else { return };
         if self.pending_interrupts.is_empty() { return; }
+        self.attachment_only.clear();
         ids.extend(self.transcript.iter().filter(|e| e.is_queued).map(|e| e.id));
         self.pending_interrupts.clear();
         self.error_banner.get_or_insert_with(|| UNCONFIRMED_FOLLOW_UP.into());
@@ -1903,10 +2067,18 @@ impl SessionState {
             self.mark_unconfirmed_interrupts();
             return;
         }
+        // The terminal push can arrive before the SDK control reply. Only
+        // defer this one row, then finish draining it on refusal.
+        let waiting = self.pending_recall.as_mut().map(|r| { r.drained = true; r.entry });
         self.pending_interrupts.clear();
-        self.interrupt_receipts.clear();
+        self.interrupt_receipts.retain(|&entry, _| Some(entry) == waiting);
+        self.attachment_only.retain(|&entry| Some(entry) == waiting);
         for e in &mut self.transcript {
-            e.is_queued = false;
+            if e.is_queued && Some(e.id) == waiting {
+                self.pending_interrupts.push(e.text.clone());
+            } else {
+                e.is_queued = false;
+            }
         }
     }
 
@@ -3112,25 +3284,169 @@ mod tests {
         assert!(s.direct_unconfirmed.unwrap().is_empty());
     }
 
-    #[test]
-    fn targeted_cancel_preserves_the_other_identical_interrupt_and_its_photo() {
-        let mut s = SessionState::default();
+    fn recall_fixture() -> (SessionState, u64, u64) {
+        let mut s = SessionState { phase: ConnectionPhase::Connected, session_id: Some(sid()),
+            supports_interrupt_ids: true, is_processing: true, ..Default::default() };
         for id in [41, 42] {
             s.apply_intent(LocalIntent::UserQueuedInterrupt("again".into()));
             s.bind_queued_interrupt(id);
-            s.attach_images_to_last_prompt(vec![SessionImage::new("image/png", vec![id as u8])]);
+            s.attach_images_to_last_prompt(vec![photo(id as u8)]);
         }
         let first = s.transcript[0].id;
         let second = s.transcript[1].id;
+        assert!(s.can_recall_interrupt(second));
+        s.pending_recall = Some(PendingRecall { session_id: sid(), epoch: s.connection_epoch, entry: second,
+            client_id: "ios-42".into(), request_id: 43, drained: false });
+        (s, first, second)
+    }
+
+    fn recall_reply(cancelled: bool) -> ConnectionOutput {
+        ConnectionOutput::InterruptRecall { session_id: sid(), request_id: 43, client_id: "ios-42".into(), cancelled }
+    }
+
+    #[test]
+    fn targeted_cancel_preserves_the_other_identical_interrupt_and_its_photo() {
+        let (mut s, first, second) = recall_fixture();
+        assert!(!s.can_recall_interrupt(first));
+        assert!(s.take_unsent_prompt(first).is_none());
         ev(&mut s, E::SoftInterruptsCancelled {
             cancelled: vec!["ios-42".into(), "other-client".into()], not_queued: vec!["ios-41".into()],
         });
+        for (session, request_id, id) in [("other", 43, 42), ("s", 44, 42), ("s", 43, 41)] {
+            s.apply(ConnectionOutput::InterruptRecall {
+                session_id: session.into(), request_id, client_id: format!("ios-{id}"), cancelled: true,
+            });
+        }
+        assert!(s.recalling_interrupt(second) && !s.has_recalled_prompt());
+        assert_eq!(s.pending_interrupts, ["again", "again"]);
+        s.apply_history(sid(), vec![], vec![]);
+        s.apply(recall_reply(true));
         assert_eq!(s.pending_interrupts, ["again"]);
         assert_eq!(s.transcript.len(), 1);
         assert_eq!(s.transcript[0].id, first);
         assert!(s.images_for(second).is_empty());
-        assert_eq!(s.images_for(first).len(), 1);
+        assert_eq!(s.images_for(first), [photo(41)]);
         assert_eq!(s.interrupt_receipts.len(), 1);
+        assert!(s.is_processing && s.has_recalled_prompt() && !s.can_recall_interrupt(first));
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Disconnected));
+        s.apply_history("other".into(), vec![], vec![]);
+        assert!(s.take_recalled_prompt().is_none());
+        s.apply_history(sid(), vec![], vec![]);
+        assert_eq!(s.take_recalled_prompt(), Some(("again".into(), vec![photo(42)])));
+        s.apply(recall_reply(true));
+        assert!(!s.has_recalled_prompt());
+    }
+
+    #[test]
+    fn delivered_photo_ordinals_skip_still_queued_prompts() {
+        let (mut s, first, second) = recall_fixture();
+        s.pending_recall = None;
+        ev(&mut s, injected("s", &["ios-42"], Some("user")));
+        ev(&mut s, E::SidePaneImages { session_id: sid(), images: vec![rendered(0, &photo(42))] });
+        assert_eq!(s.images_for(first), [photo(41)]);
+        assert_eq!(s.images_for(second), [photo(42)]);
+        s.pending_recall = Some(PendingRecall { session_id: sid(), epoch: s.connection_epoch, entry: first,
+            client_id: "ios-41".into(), request_id: 44, drained: false });
+        s.apply(ConnectionOutput::InterruptRecall { session_id: sid(), request_id: 44,
+            client_id: "ios-41".into(), cancelled: true });
+        assert_eq!(s.take_recalled_prompt(), Some(("again".into(), vec![photo(41)])));
+        assert_eq!(s.images_for(second), [photo(42)]);
+    }
+
+    #[test]
+    fn another_session_cannot_drain_a_recall_or_end_this_turn() {
+        let (mut s, first, second) = recall_fixture();
+        ev(&mut s, E::TurnDone { session_id: "other".into(), pending_soft_interrupts: None });
+        ev(&mut s, E::TurnStopped { session_id: "other".into(), reason: TurnStopReason::Interrupted,
+            message: String::new(), provider_stop_reason: None });
+        assert!(s.is_processing && s.recalling_interrupt(second));
+        assert_eq!(s.pending_interrupts, ["again", "again"]);
+        s.apply(recall_reply(true));
+        assert_eq!(s.pending_interrupts, ["again"]);
+        assert_eq!(s.images_for(first), [photo(41)]);
+        assert_eq!(s.take_recalled_prompt(), Some(("again".into(), vec![photo(42)])));
+    }
+
+    #[test]
+    fn injection_or_link_replacement_invalidates_recall_without_losing_media() {
+        let (mut s, _, second) = recall_fixture();
+        ev(&mut s, injected("other", &["ios-42"], Some("user")));
+        ev(&mut s, injected("s", &["ios-41"], Some("user")));
+        assert!(s.recalling_interrupt(second));
+        ev(&mut s, injected("s", &["ios-42"], Some("user")));
+        s.apply(recall_reply(true));
+        assert!(!s.has_recalled_prompt() && !s.has_pending_interrupts());
+        assert_eq!(s.images_for(second), [photo(42)]);
+        assert!(s.is_processing && s.error_banner.is_none() && !s.notices.is_empty());
+
+        for epoch_only in [false, true] {
+            let (mut s, _, second) = recall_fixture();
+            if epoch_only { s.connection_epoch += 1; }
+            else { s.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 })); }
+            s.apply(recall_reply(true));
+            assert!(!s.recalling_interrupt(second) && !s.has_recalled_prompt());
+            assert_eq!(s.pending_interrupts.len(), 2);
+            assert_eq!(s.images_for(second), [photo(42)]);
+        }
+    }
+
+    #[test]
+    fn failed_turn_preserves_requeued_sdk_prompts_until_a_receipt_or_zero_count() {
+        let (mut s, first, second) = recall_fixture();
+        s.pending_recall = None;
+        ev(&mut s, injected("s", &["ios-41"], Some("user")));
+        ev(&mut s, E::TurnStopped { session_id: sid(), reason: TurnStopReason::Failure,
+            message: "offline".into(), provider_stop_reason: None });
+        ev(&mut s, E::Error { code: jcode_sdk::api::ErrorCode::Internal, message: "offline".into() });
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: Some(1) });
+        assert!(!s.is_processing && s.can_recall_interrupt(second));
+        assert_eq!(s.pending_interrupts, ["again"]);
+        assert_eq!(s.interrupt_receipts[&second], "ios-42");
+        assert_eq!(s.images_for(first), [photo(41)]);
+        assert_eq!(s.images_for(second), [photo(42)]);
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: Some(0) });
+        assert!(!s.has_pending_interrupts() && !s.can_recall_interrupt(second));
+    }
+
+    #[test]
+    fn terminal_push_before_recall_reply_defers_only_the_requested_row() {
+        for cancelled in [true, false] {
+            let (mut s, first, second) = recall_fixture();
+            ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+            assert!(!s.transcript[0].is_queued && s.recalling_interrupt(second));
+            assert_eq!(s.images_for(first), [photo(41)]);
+            s.apply_intent(LocalIntent::UserQueuedInterrupt("next".into()));
+            s.apply(recall_reply(cancelled));
+            assert_eq!(s.pending_interrupts, ["next"]);
+            assert_eq!(s.has_recalled_prompt(), cancelled);
+            assert_eq!(s.images_for(second).is_empty(), cancelled);
+            assert!(!s.is_processing && s.error_banner.is_none());
+        }
+    }
+
+    #[test]
+    fn unsent_take_requires_a_pending_unbound_row_and_never_uses_text_identity() {
+        let mut s = SessionState::default();
+        s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
+        let old = s.transcript[0].id;
+        s.direct_unconfirmed = Some(HashSet::new());
+        s.mark_unconfirmed_interrupts();
+        for tag in [1, 2] {
+            s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
+            s.attach_images_to_last_prompt(vec![photo(tag)]);
+        }
+        let local = s.transcript[1].id;
+        let bound = s.transcript[2].id;
+        s.bind_queued_interrupt(22);
+        for id in [old, bound, 999] { assert!(s.take_unsent_prompt(id).is_none()); }
+        assert_eq!(s.take_unsent_prompt(local), Some(("same".into(), vec![photo(1)])));
+        assert!(s.take_unsent_prompt(local).is_none());
+        assert_eq!(s.pending_interrupts, ["same"]);
+        assert_eq!(s.images_for(bound), [photo(2)]);
+        assert!(s.interrupt_unconfirmed(old));
+        s.apply_intent(LocalIntent::UserQueuedInterrupt("stale".into()));
+        s.pending_interrupts.pop();
+        assert!(s.take_unsent_prompt(s.transcript.last().unwrap().id).is_none());
     }
 
     #[test]

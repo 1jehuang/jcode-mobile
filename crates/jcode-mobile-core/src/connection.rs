@@ -154,6 +154,28 @@ pub struct Connection {
     commands: Sender<Command>,
     next_id: Arc<Mutex<u64>>,
     windows: WindowCatalog,
+    recall: RecallLink,
+}
+
+/// Unlike normal commands, a take-back must never queue across a reconnect.
+type RecallLink = Arc<Mutex<Option<RecallTarget>>>;
+type InterruptSends = Arc<Mutex<std::collections::HashMap<String, InterruptSend>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InterruptSend {
+    /// Still owned by this direct link's ordered queue, not the HTTP worker.
+    Waiting,
+    /// No server-side take-back may overtake the SDK send.
+    Sending,
+    Acknowledged,
+}
+
+#[derive(Clone)]
+struct RecallTarget {
+    session_id: String,
+    client: JcodeClient,
+    replies: Sender<ConnectionOutput>,
+    sends: InterruptSends,
 }
 
 /// Published only from a live cloud attachment, never the sidebar disk replay.
@@ -240,14 +262,16 @@ impl Connection {
         let (tx, rx) = mpsc::channel();
         let windows = WindowCatalog::default();
         let published = windows.clone();
+        let recall = RecallLink::default();
+        let target = recall.clone();
         std::thread::Builder::new()
             .name("jcode-connection".into())
-            .spawn(move || run(config, resume_session_id, rx, on_output, published))
+            .spawn(move || run(config, resume_session_id, rx, on_output, published, target))
             .expect("spawn connection thread");
         // Receipts are visible to other phones attached to the same session.
         // Never restart two links at the same predictable ios-1, ios-2, ...
         let first = rand::random::<u64>() >> 1;
-        Connection { commands: tx, next_id: Arc::new(Mutex::new(first)), windows }
+        Connection { commands: tx, next_id: Arc::new(Mutex::new(first)), windows, recall }
     }
 
     /// No command is queued: a sleeping or reconnecting workspace stays that way.
@@ -276,15 +300,62 @@ impl Connection {
         (c, rx)
     }
 
+    fn next_request_id(&self) -> u64 {
+        let mut next = self.next_id.lock().unwrap();
+        *next += 1;
+        *next - 1
+    }
+
     /// Queues a request with a fresh id. Returns the id.
     pub fn send(&self, build: impl FnOnce(u64) -> Request) -> u64 {
-        let id = {
-            let mut g = self.next_id.lock().unwrap();
-            *g += 1;
-            *g - 1
-        };
+        let id = self.next_request_id();
         let _ = self.commands.send(Command::Send(build(id)));
         id
+    }
+
+    fn recall_target(&self, sid: &str) -> Option<RecallTarget> {
+        let target = self.recall.lock().ok()?.clone()?;
+        (sid == target.session_id && !target.client.is_closed()).then_some(target)
+    }
+
+    pub(crate) fn recall_ready(&self, sid: &str, client_id: &str) -> bool {
+        self.recall_target(sid).is_some_and(|target| {
+            matches!(target.sends.lock().unwrap().get(client_id),
+                Some(InterruptSend::Waiting | InterruptSend::Acknowledged))
+        })
+    }
+
+    /// The ordered worker and the UI compete for one local ticket. Once
+    /// claimed for HTTP, v1 does not support withdrawing an interleave.
+    pub(crate) fn take_waiting_interrupt(&self, sid: &str, client_id: &str) -> bool {
+        let Some(target) = self.recall_target(sid) else { return false };
+        let mut sends = target.sends.lock().unwrap();
+        if sends.get(client_id) != Some(&InterruptSend::Waiting) { return false; }
+        sends.remove(client_id);
+        true
+    }
+
+    pub(crate) fn recall_interrupt(&self, sid: &str, client_id: &str) -> Option<u64> {
+        let RecallTarget { session_id, client, replies, sends } = self.recall_target(sid)?;
+        if sends.lock().unwrap().get(client_id) != Some(&InterruptSend::Acknowledged) {
+            return None;
+        }
+        let request_id = self.next_request_id();
+        let client_id = client_id.to_owned();
+        std::thread::Builder::new().spawn(move || {
+            // Only the SDK waiter knows which request this reply answered. A
+            // refusal, an ambiguous result or a timeout is not a turn error.
+            let (cancelled, missed) = match client.cancel_soft_interrupts_by_id(&session_id, &[&client_id]) {
+                Ok((ids, missed)) => (ids == [client_id.as_str()] && missed.is_empty(),
+                    ids.is_empty() && missed == [client_id.as_str()]),
+                Err(e) => { record_error(&e.kind); (false, false) }
+            };
+            // An exact miss is final for this ID, not proof of delivery. Leave
+            // the row in place for the usual injection or terminal event.
+            if cancelled || missed { sends.lock().unwrap().remove(&client_id); }
+            let _ = replies.send(ConnectionOutput::InterruptRecall { session_id, request_id, client_id, cancelled });
+        }).ok()?;
+        Some(request_id)
     }
 
     /// Call when the app returns to the foreground.
@@ -300,6 +371,7 @@ impl Connection {
     pub fn stop(&self) {
         crate::timing::event("connection stop requested", "");
         *self.windows.lock().unwrap() = None;
+        *self.recall.lock().unwrap() = None;
         let _ = self.commands.send(Command::Stop);
     }
 }
@@ -487,6 +559,7 @@ fn run(
     commands: Receiver<Command>,
     emit: impl Fn(ConnectionOutput),
     windows: WindowCatalog,
+    recall: RecallLink,
 ) {
     // Covers every exit, including fatal errors and exhausted retries.
     struct Stopped;
@@ -679,7 +752,7 @@ fn run(
                     emit_live(ConnectionOutput::StartupSessions(sessions));
                 }
                 let end = session_loop(&client, &sid, busy, &stream, &inbox, &emit_live, started,
-                    std::mem::take(&mut showed_cached), listed_this_link, renewal);
+                    std::mem::take(&mut showed_cached), listed_this_link, renewal, &recall);
                 *windows.lock().unwrap() = None;
                 match end {
                     LinkEnd::Stopped => break,
@@ -760,7 +833,19 @@ fn session_loop(
     showed_cached: bool,
     catalog_loaded: bool,
     renewal: Option<Instant>,
+    recall: &RecallLink,
 ) -> LinkEnd {
+    let (replies, recalls) = mpsc::channel();
+    let (changes, changed) = mpsc::channel();
+    // Direct Cloud v1 supports only local tickets before HTTP handoff. The
+    // persistent SDK can also withdraw acknowledged sends on the same link.
+    let sends = InterruptSends::default();
+    let can_recall = renewal.is_none() && client.supports("soft_interrupt_ids") && !client.supports("mobile.cloud.v1");
+    if can_recall || renewal.is_some() {
+        *recall.lock().unwrap() = Some(RecallTarget {
+            session_id: sid.to_owned(), client: client.clone(), replies, sends: sends.clone(),
+        });
+    }
     let (results, outcomes) = mpsc::channel::<ApiEvent>();
     let (snapshots, initial) = mpsc::channel();
     // Attach already pushes RuntimeInfo (routes are ~700 KB). Requesting it
@@ -821,9 +906,17 @@ fn session_loop(
         let weak = Arc::downgrade(&owner);
         let (tx, rx) = mpsc::channel();
         let (sid, results) = (sid.to_owned(), results.clone());
+        let sends = sends.clone();
+        let changed = changes.clone();
         std::thread::spawn(move || {
             for request in rx {
                 let Some(client) = weak.upgrade() else { break };
+                if let Some(id) = Request::interrupt_id(&request) {
+                    if sends.lock().unwrap().remove(&id) != Some(InterruptSend::Waiting) {
+                        continue;
+                    }
+                    let _ = changed.send(());
+                }
                 run_request(&client, &sid, request, &results);
             }
         });
@@ -833,7 +926,9 @@ fn session_loop(
     // Include time spent suspended on phones whose monotonic clock pauses.
     let mut last_action = std::time::SystemTime::now();
     inbox.lock().unwrap().woken = false;
-    loop {
+    let end = 'session: loop {
+        for result in recalls.try_iter() { emit(result); }
+        if changed.try_iter().count() > 0 { emit(ConnectionOutput::InterruptQueueChanged); }
         while let Ok(event) = initial.try_recv() {
             if matches!(event, ApiEvent::History { .. }) {
                 if !initial_history_seen {
@@ -860,10 +955,10 @@ fn session_loop(
             let mut i = inbox.lock().unwrap();
             i.drain();
             if i.stopped {
-                return LinkEnd::Stopped;
+                break LinkEnd::Stopped;
             }
             if let Some(boundary) = execution_boundary(renewal, busy, last_action.elapsed().unwrap_or(EXECUTION_IDLE)) {
-                return boundary;
+                break boundary;
             }
             (std::mem::take(&mut i.queued), std::mem::take(&mut i.woken))
         };
@@ -887,11 +982,11 @@ fn session_loop(
                 }
                 Ok(false) | Err(TryRecvError::Disconnected) => {
                     crate::timing::stage("wake probe failed", started.elapsed());
-                    return LinkEnd::Lost;
+                    break LinkEnd::Lost;
                 }
                 Err(TryRecvError::Empty) if std::time::Instant::now() >= *deadline => {
                     crate::timing::stage("wake probe timed out", started.elapsed());
-                    return LinkEnd::Lost;
+                    break LinkEnd::Lost;
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -914,11 +1009,30 @@ fn session_loop(
                 history_superseded = true;
             }
             if let Some((_, tx)) = &ordered && request.interactive() {
-                if tx.send(request).is_err() { return LinkEnd::Lost; }
+                if let Some(id) = request.interrupt_id() {
+                    sends.lock().unwrap().insert(id, InterruptSend::Waiting);
+                    emit(ConnectionOutput::InterruptQueueChanged);
+                }
+                if tx.send(request).is_err() { break 'session LinkEnd::Lost; }
                 continue;
             }
+            let sending = request.interrupt_id().filter(|_| can_recall).map(|id| {
+                sends.lock().unwrap().insert(id.clone(), InterruptSend::Sending);
+                (sends.clone(), id, changes.clone())
+            });
             let (client, sid, results) = (client.clone(), sid.to_string(), results.clone());
-            std::thread::spawn(move || run_request(&client, &sid, request, &results));
+            std::thread::spawn(move || {
+                let success = run_request(&client, &sid, request, &results);
+                if let Some((sends, id, changed)) = sending {
+                    let mut sends = sends.lock().unwrap();
+                    if !success {
+                        sends.remove(&id);
+                    } else if let Some(state) = sends.get_mut(&id) {
+                        *state = InterruptSend::Acknowledged;
+                        let _ = changed.send(());
+                    }
+                }
+            });
         }
         while let Ok(event) = outcomes.try_recv() {
             if matches!(event, ApiEvent::Error { .. }) { busy = false; }
@@ -938,8 +1052,22 @@ fn session_loop(
             Some(event) => {
                 // A create subscribes before it knows the attached id. A late
                 // peek reply after SDK timeout must not reach its reducer/cache.
-                if matches!(&event, ApiEvent::History { session_id, .. } if session_id != sid) {
+                if matches!(&event, ApiEvent::History { session_id, .. }
+                    | ApiEvent::TurnDone { session_id, .. } | ApiEvent::TurnStopped { session_id, .. }
+                    | ApiEvent::MessageAccepted { session_id, .. } | ApiEvent::SessionStatus { session_id, .. }
+                    | ApiEvent::SoftInterruptInjected { session_id, .. } if session_id != sid) {
                     continue;
+                }
+                match &event {
+                    ApiEvent::SoftInterruptInjected { session_id, client_ids, .. } if session_id == sid => {
+                        let mut sends = sends.lock().unwrap();
+                        for id in client_ids { sends.remove(id); }
+                    }
+                    ApiEvent::TurnDone { pending_soft_interrupts: None | Some(0), .. } => sends.lock().unwrap().clear(),
+                    // The persistent server can requeue inputs on failure. Its
+                    // next TurnDone carries the actual pending count.
+                    ApiEvent::TurnStopped { .. } if !can_recall => sends.lock().unwrap().clear(),
+                    _ => {}
                 }
                 if matches!(event, ApiEvent::RuntimeInfo { .. }) && runtime_info_due.take().is_some() {
                     crate::timing::stage("session runtime_info pushed", started.elapsed());
@@ -983,21 +1111,41 @@ fn session_loop(
             }
             None if client.is_closed() => {
                 crate::timing::event("stream closed", "link dropped");
-                return LinkEnd::Lost;
+                break LinkEnd::Lost;
             }
             None => {}
         }
+    };
+    // An ACK can already be in the SDK waiter's channel at EOF, or arrive
+    // after a failed wake probe. Revoke the link first. Only an outstanding
+    // waiter can still own a sender, and the SDK bounds that request. Settle
+    // it on this background thread before emitting the disconnect phase.
+    *recall.lock().unwrap() = None;
+    if end == LinkEnd::Lost && can_recall {
+        let replies: Vec<_> = recalls.into_iter().collect();
+        // A failed probe can win the race with a buffered injection. The
+        // reader may also have just queued it before an exact not_queued.
+        // Settle only this session's delivery receipts on the retiring link.
+        while let Some(event) = stream.next_timeout(Duration::ZERO) {
+            if matches!(&event, ApiEvent::SoftInterruptInjected { session_id, .. } if session_id == sid) {
+                emit(ConnectionOutput::Event(event));
+            }
+        }
+        for reply in replies { emit(reply); }
     }
+    end
 }
 
-fn run_request(client: &JcodeClient, sid: &str, request: Request, results: &Sender<ApiEvent>) {
+fn run_request(client: &JcodeClient, sid: &str, request: Request, results: &Sender<ApiEvent>) -> bool {
     let label = format!("request {}", request.name());
     let start = Instant::now();
     let reply = execute(client, sid, request);
     crate::timing::stage(&label, start.elapsed());
+    let success = !matches!(reply, Some(ApiEvent::Error { .. }));
     if let Some(event) = reply {
         let _ = results.send(event);
     }
+    success
 }
 
 /// Fetch the pinned todo board in the background. Older servers lack the
@@ -1044,6 +1192,13 @@ fn snapshot_name(req: &jcode_sdk::ApiRequest) -> &'static str {
 }
 
 impl Request {
+    fn interrupt_id(&self) -> Option<String> {
+        match self {
+            Self::SoftInterrupt { id, .. } | Self::SoftInterruptWithImages { id, .. } => Some(interrupt_client_id(*id)),
+            _ => None,
+        }
+    }
+
     fn interactive(&self) -> bool {
         !matches!(self, Self::Ping { .. } | Self::ListSessions { .. } | Self::AccountUsage { .. } | Self::GetHistory { .. })
     }
@@ -1101,9 +1256,15 @@ fn execute(client: &JcodeClient, sid: &str, mut request: Request) -> Option<ApiE
             client.send_message(sid, &content, wire, None).map(|_| None)
         }
         Request::SoftInterruptWithImages { id, content, urgent, .. }
-        | Request::SoftInterrupt { id, content, urgent } => client
-            .soft_interrupt_with_id(sid, &content, wire, urgent, Some(&interrupt_client_id(id)))
-            .map(|_| None),
+        | Request::SoftInterrupt { id, content, urgent } => client.request(A::SoftInterrupt {
+            session_id: s(), content, images: wire, urgent, client_id: Some(interrupt_client_id(id)),
+        }).and_then(|frame| match frame.event {
+            // The convenience method discards the reply kind. Only a positive
+            // ACK for this request can authorize a subsequent withdrawal.
+            ApiEvent::Ok => Ok(None),
+            ApiEvent::Error { code, message } => Err(jcode_sdk::Error::new(ErrorKind::Harness(code), message)),
+            _ => Err(jcode_sdk::Error::new(ErrorKind::UnexpectedReply, "Unexpected reply to follow-up")),
+        }),
         Request::Cancel { .. } => client.cancel(sid).map(|_| None),
         Request::CancelSoftInterrupts { .. } => client.cancel_soft_interrupts(sid).map(|_| None),
         Request::Ping { .. } => client.ping().map(|_| None),
@@ -1300,7 +1461,7 @@ mod tests {
         assert!(catalog(ConnectionOutput::StartupSessions(rows.clone()), false).is_none());
         let source = catalog(ConnectionOutput::StartupSessions(rows), true).unwrap();
         let (commands, queued) = mpsc::channel();
-        let conn = Connection { commands, next_id: Default::default(), windows: Arc::new(Mutex::new(Some(Arc::new(source)))) };
+        let conn = Connection { commands, next_id: Default::default(), windows: Arc::new(Mutex::new(Some(Arc::new(source)))), recall: Default::default() };
         for id in ["owner", "absent", "archived", execution] {
             assert!(conn.window_history(&account, "owner", id).is_none());
         }
@@ -1363,7 +1524,7 @@ mod tests {
                     reply(
                         &mut socket,
                         req["id"].as_u64(),
-                        json!({"ev":"message_accepted", "session_id":"chat"}),
+                        json!({"ev":"ok"}),
                     );
                 }
             }
@@ -1422,6 +1583,208 @@ mod tests {
             .is_none()
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn recall_uses_only_the_bound_sdk_id_and_never_errors_the_turn() {
+        for (caps, enabled) in [(vec![], false), (vec!["mobile.cloud.v1", "soft_interrupt_ids"], false),
+            (vec!["soft_interrupt_ids"], true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (sent, received) = mpsc::channel();
+            let (release, blocked) = mpsc::channel();
+            let timeout = Duration::from_secs(5);
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(timeout)).unwrap();
+                let mut target = Value::Null;
+                let mut attempts = 0;
+                for line in BufReader::new(socket.try_clone().unwrap()).lines().map_while(Result::ok) {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let event = match req["req"].as_str().unwrap() {
+                        "hello" => json!({"ev":"hello_ok","version":API_VERSION_MAJOR,"server":"fake","capabilities":caps}),
+                        "attach_session" => json!({"ev":"attached","session":{"session_id":"s","status":"processing"}}),
+                        "soft_interrupt" => {
+                            target = req["client_id"].clone();
+                            if enabled {
+                                sent.send((target.clone(), socket.try_clone().unwrap())).unwrap();
+                                blocked.recv_timeout(timeout).unwrap();
+                            }
+                            json!({"ev":"ok"})
+                        }
+                        "cancel_soft_interrupts" => {
+                            assert!(enabled && target.is_string());
+                            assert_eq!(req["session_id"], "s");
+                            assert_eq!(req["client_ids"], json!([target]));
+                            attempts += 1;
+                            match attempts {
+                                1 => json!({"ev":"error","code":"invalid_request","message":"refused"}),
+                                2 => json!({"ev":"soft_interrupts_cancelled","cancelled":[],"not_queued":[target]}),
+                                3 => json!({"ev":"soft_interrupts_cancelled","cancelled":["wrong"],"not_queued":[]}),
+                                4 => json!({"ev":"soft_interrupts_cancelled","cancelled":[target,target],"not_queued":[]}),
+                                5 => json!({"ev":"soft_interrupts_cancelled","cancelled":[target],"not_queued":[target]}),
+                                6 => json!({"ev":"soft_interrupts_cancelled","cancelled":[target],"not_queued":[]}),
+                                _ => panic!("unexpected retry"),
+                            }
+                        }
+                        "cancel" => panic!("must not cancel the turn"),
+                        _ => continue,
+                    };
+                    reply(&mut socket, req["id"].as_u64(), event);
+                    if enabled && attempts == 6 {
+                        socket.shutdown(std::net::Shutdown::Write).unwrap();
+                        break;
+                    }
+                    if !enabled && req["req"] == "soft_interrupt" {
+                        sent.send((target.clone(), socket.try_clone().unwrap())).unwrap();
+                    }
+                }
+                assert_eq!(attempts, if enabled { 6 } else { 0 });
+            });
+            let config = Config::custom(Arc::new(move || Ok(Box::new(Tcp(TcpStream::connect(addr).unwrap())))));
+            let (conn, rx) = Connection::start_with_channel(config, Some("s".into()));
+            let mut state = crate::SessionState::default();
+            while state.session_id.is_none() { state.apply(rx.recv_timeout(timeout).unwrap()); }
+            state.apply_intent(crate::LocalIntent::UserQueuedInterrupt("again".into()));
+            let mut entry = state.transcript[0].id;
+            assert!(!state.can_recall_interrupt(entry));
+            let id = conn.send(|id| Request::SoftInterrupt { id, content: "again".into(), urgent: false });
+            state.bind_queued_interrupt(id);
+            let (target, socket) = received.recv_timeout(timeout).unwrap();
+            assert_eq!(target, interrupt_client_id(id));
+            assert_eq!(state.can_recall_interrupt(entry), enabled);
+            if enabled {
+                assert!(!state.request_recall(entry, &conn));
+                assert!(!state.recalling_interrupt(entry) && state.has_pending_interrupts());
+                assert_eq!(state.notices.len(), 1);
+                release.send(()).unwrap();
+                let deadline = Instant::now() + timeout;
+                while !state.can_recall_now(entry, &conn) {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert!(conn.recall_interrupt("other", target.as_str().unwrap()).is_none());
+                assert!(conn.recall_interrupt("s", "unbound").is_none());
+                for attempt in 1..=6 {
+                    assert!(state.request_recall(entry, &conn));
+                    assert!(!state.request_recall(entry, &conn));
+                    while state.recalling_interrupt(entry) { state.apply(rx.recv_timeout(timeout).unwrap()); }
+                    assert!(state.is_processing && state.error_banner.is_none() && state.alerts.is_empty());
+                    assert_eq!(state.has_recalled_prompt(), attempt == 6);
+                    assert_eq!(state.notices.len(), 1 + attempt.min(5));
+                    if attempt == 2 {
+                        assert!(!state.can_recall_now(entry, &conn));
+                        assert_eq!(state.pending_interrupts, ["again"]);
+                        // An exact not_queued disables only that item. Exercise
+                        // malformed receipts, then ACK followed by EOF on a new ID.
+                        state.apply_intent(crate::LocalIntent::UserQueuedInterrupt("again".into()));
+                        let next = conn.send(|id| Request::SoftInterrupt { id, content: "again".into(), urgent: false });
+                        state.bind_queued_interrupt(next);
+                        entry = state.transcript.last().unwrap().id;
+                        assert_eq!(received.recv_timeout(timeout).unwrap().0, interrupt_client_id(next));
+                        release.send(()).unwrap();
+                        while !state.can_recall_now(entry, &conn) {
+                            state.apply(rx.recv_timeout(timeout).unwrap());
+                        }
+                    }
+                }
+                assert_eq!(state.take_recalled_prompt(), Some(("again".into(), vec![])));
+                assert_eq!(state.pending_interrupts, ["again"]);
+                assert!(conn.recall_interrupt("s", target.as_str().unwrap()).is_none());
+            } else {
+                assert!(!state.request_recall(entry, &conn));
+                assert!(conn.recall_interrupt("s", target.as_str().unwrap()).is_none());
+            }
+            conn.stop();
+            assert!(conn.recall_interrupt("s", target.as_str().unwrap()).is_none());
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_probe_settles_exact_withdrawal_or_injection_but_never_guesses_from_eof() {
+        let timeout = Duration::from_secs(5);
+        for outcome in ["bad-ack", "bare-eof", "cancelled", "injected"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut config = Config::custom(Arc::new(move || Ok(Box::new(Tcp(TcpStream::connect(addr).unwrap())))));
+            config.max_reconnect_attempts = Some(0);
+            let (conn, rx) = Connection::start_with_channel(config, Some("s".into()));
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(timeout)).unwrap();
+            let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
+            let mut next = |want: &str| loop {
+                let request: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                match request["req"].as_str().unwrap() {
+                    "get_history" | "list_sessions" | "list_models" | "get_todo_state" => continue,
+                    actual => assert_eq!(actual, want),
+                }
+                break request;
+            };
+            reply(&mut socket, next("hello")["id"].as_u64(), json!({"ev":"hello_ok","version":API_VERSION_MAJOR,
+                "server":"fixture","capabilities":["soft_interrupt_ids"]}));
+            reply(&mut socket, next("attach_session")["id"].as_u64(),
+                json!({"ev":"attached","session":{"session_id":"s","status":"processing"}}));
+            let mut state = crate::SessionState::default();
+            while state.session_id.is_none() { state.apply(rx.recv_timeout(timeout).unwrap()); }
+            state.apply_intent(crate::LocalIntent::UserQueuedInterrupt("keep".into()));
+            let entry = state.transcript[0].id;
+            let id = conn.send(|id| Request::SoftInterrupt { id, content: "keep".into(), urgent: false });
+            state.bind_queued_interrupt(id);
+            let send = next("soft_interrupt");
+            let client_id = interrupt_client_id(id);
+            assert_eq!(send["client_id"], client_id);
+            if outcome == "bad-ack" {
+                reply(&mut socket, send["id"].as_u64(), json!({"ev":"message_accepted","session_id":"s"}));
+                while state.error_banner.is_none() { state.apply(rx.recv_timeout(timeout).unwrap()); }
+                assert!(!state.can_recall_now(entry, &conn));
+                conn.stop();
+                continue;
+            }
+            reply(&mut socket, send["id"].as_u64(), json!({"ev":"ok"}));
+            // A failed turn does not necessarily empty the server queue.
+            reply(&mut socket, None, json!({"ev":"turn_stopped","session_id":"s","reason":"failure","message":"failed"}));
+            reply(&mut socket, None, json!({"ev":"error","code":"internal","message":"failed"}));
+            reply(&mut socket, None, json!({"ev":"turn_done","session_id":"s","pending_soft_interrupts":1}));
+            let mut done = false;
+            while !done || !state.can_recall_now(entry, &conn) {
+                let output = rx.recv_timeout(timeout).unwrap();
+                done |= matches!(output, ConnectionOutput::Event(ApiEvent::TurnDone { .. }));
+                state.apply(output);
+            }
+            assert!(state.request_recall(entry, &conn));
+            let cancel = next("cancel_soft_interrupts");
+            assert_eq!(cancel["client_ids"], json!([client_id]));
+            if outcome != "bare-eof" {
+                conn.wake();
+                reply(&mut socket, next("ping")["id"].as_u64(), json!({"ev":"error","code":"internal","message":"probe"}));
+                // Do not answer the recall until the failed wake probe has
+                // actually revoked the link. A blind time delay races the reader.
+                let deadline = Instant::now() + timeout;
+                while conn.recall.lock().unwrap().is_some() {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let result = if outcome == "injected" {
+                    reply(&mut socket, None, json!({"ev":"soft_interrupt_injected","session_id":"s",
+                        "client_ids":[client_id],"point":"remote","display_role":"user"}));
+                    json!({"ev":"soft_interrupts_cancelled","cancelled":[],"not_queued":[client_id]})
+                } else {
+                    json!({"ev":"soft_interrupts_cancelled","cancelled":[client_id],"not_queued":[]})
+                };
+                reply(&mut socket, cancel["id"].as_u64(), result);
+            }
+            socket.shutdown(std::net::Shutdown::Write).unwrap();
+            while !matches!(state.phase, ConnectionPhase::Failed { .. }) {
+                state.apply(rx.recv_timeout(timeout).unwrap());
+            }
+            assert!(!state.recall_in_flight());
+            assert_eq!(state.has_recalled_prompt(), outcome == "cancelled");
+            assert_eq!(state.has_pending_interrupts(), outcome == "bare-eof");
+            assert_eq!(state.transcript.iter().any(|e| e.id == entry && e.is_prompt()), outcome == "injected");
+            conn.stop();
+        }
     }
 
     #[test]

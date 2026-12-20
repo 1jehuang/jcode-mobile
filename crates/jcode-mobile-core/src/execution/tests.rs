@@ -822,6 +822,110 @@ fn direct_loopback_only_negative_enrollment_selects_vm_and_switch_cannot_change_
 }
 
 #[test]
+fn direct_loopback_withdraws_only_the_waiting_middle_follow_up() {
+    use crate::{LocalIntent, SessionImage, SessionState};
+
+    // Pass the unanswered sockets to the test. The ordered worker cannot claim
+    // the next follow-up until the test releases the current POST with a 202.
+    let (wire, posts) = std::sync::mpsc::channel();
+    let (port, server) = fixture(move |s| {
+        s.login();
+        s.attach(None);
+        s.rpc("get_runtime_info").event(runtime());
+        for _ in 0..3 {
+            let rpc = s.expect("/v1/mobile/cloud");
+            let event = match rpc.body["req"].as_str().unwrap() {
+                "get_history" => history(SID, "initial"),
+                "list_models" => json!({"ev":"models", "session_id":SID, "models":["claude"]}),
+                "list_sessions" => json!({"ev":"sessions", "sessions":[{"session_id":SID, "status":"idle"}]}),
+                _ => panic!("unexpected metadata action"),
+            };
+            rpc.event(event);
+        }
+        let mut turn = s.expect("/v1/mobile/turn");
+        let tid = turn.headers["x-jcode-turn-id"].clone();
+        turn.stream();
+        turn.sse(json!({"type":"progress", "events":[{"kind":"text", "text":"working"}]}));
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let post = s.expect(&format!("/v1/sessions/{SID}/turns/{tid}/interleave"));
+            ids.push(post.body["client_id"].clone());
+            wire.send(post).unwrap();
+        }
+        // This ordered RPC must come next. A trailing interleave also fails the test.
+        s.rpc("rename_session").event(json!({
+            "ev":"session_renamed", "session_id":SID, "title":"done", "display_title":"done"
+        }));
+        turn.sse(json!({"type":"progress", "events":[
+            {"kind":"interleaved", "display_role":"user", "client_ids":ids}
+        ]}));
+        turn.end("200 OK", json!({"session_id":SID, "turn_id":tid, "response":"working"}).to_string());
+    });
+    let (conn, rx) = Connection::start_with_channel(config(port), Some(SID.into()));
+    let mut state = SessionState::default();
+    while state.transcript.is_empty() || state.session_list.is_empty() || state.available_models.is_empty() {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    let photo = |n| SessionImage::new("image/png", vec![n]);
+    state.apply_intent(LocalIntent::UserSentMessage("begin".into()));
+    state.attach_images_to_last_prompt(vec![photo(0)]);
+    let original = state.transcript.last().unwrap().id;
+    conn.send(|id| Request::MessageWithImages { id, content: "begin".into(), images: vec![photo(0)] });
+    while !state.transcript.last().unwrap().is_streaming {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    let started = state.turn_started().unwrap();
+    let [(first, id1), (middle, id2), (third, id3)] = [1, 2, 3].map(|n| {
+        let images = vec![photo(n)];
+        state.apply_intent(LocalIntent::UserQueuedInterrupt("again".into()));
+        state.attach_images_to_last_prompt(images.clone());
+        let id = conn.send(|id| Request::SoftInterruptWithImages {
+            id, content: "again".into(), images, urgent: false,
+        });
+        state.bind_queued_interrupt(id);
+        (state.transcript.last().unwrap().id, id)
+    });
+    assert!(id1 != id2 && id2 != id3 && id1 != id3);
+    let expect_claimed = |state: &mut SessionState, entry, id, n| {
+        let post = posts.recv_timeout(WAIT).unwrap();
+        assert_eq!(post.body, json!({
+            "content":"again", "client_id":format!("ios-{id}"), "display_role":"user", "images":[photo(n).wire()]
+        }));
+        assert!(!state.can_recall_now(entry, &conn));
+        assert!(state.take_waiting_interrupt(entry, &conn).is_none());
+        post
+    };
+    let held = expect_claimed(&mut state, first, id1, 1);
+    let deadline = Instant::now() + WAIT;
+    while !state.can_recall_now(middle, &conn) || !state.can_recall_now(third, &conn) {
+        assert!(Instant::now() < deadline, "follow-ups never became withdrawable");
+        for output in rx.try_iter() { state.apply(output); }
+        thread::yield_now();
+    }
+    assert_eq!(state.take_waiting_interrupt(middle, &conn), Some(("again".into(), vec![photo(2)])));
+    assert!(state.images_for(middle).is_empty() && state.transcript.iter().all(|e| e.id != middle));
+    assert_eq!(state.pending_interrupts, ["again", "again"]);
+    assert!(state.can_recall_now(third, &conn));
+    assert!(state.is_processing && state.turn_started() == Some(started));
+    held.respond(202, json!({"queued":true}));
+    let last = expect_claimed(&mut state, third, id3, 3);
+    // The first POST has now returned 202, but neither injection receipt has arrived.
+    assert!(!state.can_recall_now(first, &conn));
+    assert!(state.take_waiting_interrupt(first, &conn).is_none());
+    last.respond(202, json!({"queued":true}));
+    conn.send(|id| Request::RenameSession { id, title: Some("done".into()) });
+    while state.is_processing { state.apply(rx.recv_timeout(WAIT).unwrap()); }
+    assert!(!state.has_pending_interrupts() && state.error_banner.is_none());
+    let prompts: Vec<_> = state.transcript.iter().filter(|e| e.is_prompt()).map(|e| e.id).collect();
+    assert_eq!(prompts, [original, first, third]);
+    for (entry, n) in [(original, 0), (first, 1), (third, 3)] {
+        assert_eq!(state.images_for(entry), [photo(n)]);
+    }
+    conn.stop();
+    server.join().unwrap();
+}
+
+#[test]
 fn direct_loopback_only_an_injection_receipt_confirms_a_follow_up() {
     use crate::{LocalIntent, SessionState};
     let (port, server) = fixture(|s| {
