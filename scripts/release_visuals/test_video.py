@@ -53,6 +53,7 @@ class GestureTests(unittest.TestCase):
         crop = [0, 1242, 780, 332]
         plan = gestures.timeline('swipe-queued', 'queued-inputs', crop)
         self.assertEqual(phone.INTERNAL_DEVICES['queued-inputs'], (390, 844))
+        self.assertIs(gestures.timeline('swipe-queued', 'queued-photo', [0, 1204, 780, 370]), plan)
         self.assertEqual(plan.samples[:12], gestures.rest(12))
         drag = plan.samples[12:28]
         self.assertEqual(drag[0], (319, 1371))

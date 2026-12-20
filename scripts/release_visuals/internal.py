@@ -23,6 +23,7 @@ SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 TAB_PLUS = ('tab-plus', 'tab-plus-map')
+QUEUED = ('queued-inputs', 'queued-photo')
 DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
@@ -192,7 +193,7 @@ def messages(action):
         add('user', 'What causes the red glow at sunset?')
         add('assistant', 'Sunlight travels through more air at sunset. \ue200cite\ue202turn0view0\ue201 '
             'Shorter blue wavelengths scatter away, leaving warm reds and oranges.')
-    elif action in ('voice', 'read-reply', 'reply-edge', 'glass-reply', 'queued-inputs'):
+    elif action in ('voice', 'read-reply', 'reply-edge', 'glass-reply', *QUEUED):
         add('user', 'Plan a weekend by the lake.')
         add('assistant', '**Stop 1: Pine Ridge**\n\nFollow the marked trail beyond the old lookout. '
             'Bring a map, a windbreaker and plenty of water.\n\nAllow an hour for the walk and another '
@@ -260,7 +261,7 @@ def inventory(action):
                                   account_masked_email='a***z@example.invalid' if action == 'footer' else None),
                      layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
                 for i, title in enumerate(titles)]
-    if action == 'queued-inputs':
+    if action in QUEUED:
         sessions[0]['busy'] = True
     if action in ('glass-reply', 'prompt-glass'):
         sessions[0]['todos'] = [dict(id='route', content='Plan the route', priority='high', status='completed'),
@@ -347,7 +348,7 @@ def start(action, profile):
         path = Path('/tmp/sample.mp4')
         path.write_bytes(_video())
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
-    elif action in DRAFT_PHOTOS:
+    elif action in (*DRAFT_PHOTOS, 'queued-photo'):
         # Only the desktop picker sees this file, inside the private tmpfs.
         path = Path('/tmp/lake.png')
         path.write_bytes(_poster_png(portrait=action == 'draft-portrait'))
@@ -377,7 +378,7 @@ def start(action, profile):
 
         def do_POST(self):
             size = int(self.headers.get('Content-Length', 0))
-            if (action == 'queued-inputs' and self.path == '/mobile/commands'
+            if (action in QUEUED and self.path == '/mobile/commands'
                     and not PENDING_INPUT.is_set() and 0 < size < 192):
                 expected = dict(kind='message', session_id='trail-0', text=QUEUE_INPUTS[0])
                 if json.loads(self.rfile.read(size)) in (expected, expected | {'supports_inline_html': True}):
@@ -438,13 +439,32 @@ def start(action, profile):
     return ready
 
 
+def _lake_visible(box):
+    from PIL import ImageGrab
+    thumb = ImageGrab.grab(bbox=box, xdisplay=os.environ['DISPLAY'])
+    return thumb.convert('RGB').tobytes().count(bytes.fromhex('309794')) >= 250
+
+
+def _attach_photo(touch):
+    # Add > Photos & Videos, then wait for the lake in the draft.
+    touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+          'mousemove', 570, 1380, 'click', 1, 'sleep', '0.5')
+    for _ in range(30):
+        if _lake_visible((32, 1312, 144, 1424)):
+            return
+        time.sleep(0.1)
+    raise RuntimeError('The lake did not paint in the draft thumbnail')
+
+
 def interact(action, touch):
-    if action == 'queued-inputs':
+    if action in QUEUED:
         if __file__ != '/internal.py' or not Path('/preview').is_file():
             raise RuntimeError('Synthetic queue inputs require the phone capture namespace')
         from PIL import ImageGrab
 
         for text in QUEUE_INPUTS:
+            if action == 'queued-photo' and text == QUEUE_INPUTS[1]:
+                _attach_photo(touch)
             touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', text)
             touch('sleep', '0.35', 'mousemove', 710, 1524, 'click', 1)
             if text == QUEUE_INPUTS[0] and not PENDING_INPUT.wait(timeout=3):
@@ -455,6 +475,8 @@ def interact(action, touch):
         low, high = tail.convert('L').getextrema()
         if high - low < 50:
             raise RuntimeError('The second queued input did not paint at the swipe target')
+        if action == 'queued-photo' and not _lake_visible((84, 1222, 276, 1342)):
+            raise RuntimeError('The lake did not paint above the second queued input')
     elif action == 'control-receipt':
         if __file__ != '/internal.py' or not Path('/preview').is_file():
             raise RuntimeError('Synthetic receipts require the phone capture namespace')
@@ -473,17 +495,8 @@ def interact(action, touch):
         touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
               'mousemove', 570, 1380, 'click', 1)
     elif action in DRAFT_PHOTOS:
-        from PIL import ImageGrab
-        # Add > Photos & Videos, then tap the thumbnail, not its remove button.
-        touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
-              'mousemove', 570, 1380, 'click', 1, 'sleep', '0.5')
-        for _ in range(30):
-            thumb = ImageGrab.grab(bbox=(32, 1312, 144, 1424), xdisplay=os.environ['DISPLAY'])
-            if thumb.convert('RGB').tobytes().count(bytes.fromhex('309794')) >= 250:
-                break
-            time.sleep(0.1)
-        else:
-            raise RuntimeError('The lake did not paint in the draft thumbnail')
+        _attach_photo(touch)
+        # Tap the thumbnail, not its remove button.
         touch('mousemove', 88, 1368, 'click', 1, 'sleep', '0.5')
         if action in ('draft-zoom', 'draft-pan', 'draft-fit'):
             # Center of the phone, clear of composer and transcript controls.

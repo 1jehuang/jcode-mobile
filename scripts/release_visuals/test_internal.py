@@ -118,7 +118,7 @@ class InternalTests(unittest.TestCase):
         self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
         self.enterContext(patch.object(internal.threading, 'Thread'))
         poster = base64.b64decode(internal.illustration()['data'])
-        for action in internal.DRAFT_PHOTOS:
+        for action in (*internal.DRAFT_PHOTOS, 'queued-photo'):
             with (self.subTest(action=action), patch.dict(internal.os.environ, {}, clear=True),
                   patch.object(Path, 'write_bytes', autospec=True) as write):
                 self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
@@ -543,6 +543,39 @@ class InternalTests(unittest.TestCase):
         steps = [call.args for call in touch.call_args_list]
         self.assertEqual([step[-1] for step in steps if 'type' in step], list(internal.QUEUE_INPUTS))
         self.assertEqual(steps[1::2], [('sleep', '0.35', 'mousemove', 710, 1524, 'click', 1)] * 2)
+
+    def test_queue_photo_selects_the_lake_only_for_q2_after_q1_is_pending(self):
+        action = 'queued-photo'
+        self.assertEqual(internal.messages(action), internal.messages('queued-inputs'))
+        self.assertEqual(internal.inventory(action), internal.inventory('queued-inputs'))
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.interact(action, self.fail)
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.dict(internal.os.environ, {'DISPLAY': ':1'}))
+        pending = self.enterContext(patch.object(internal.PENDING_INPUT, 'wait', return_value=False))
+        thumb = Image.new('RGB', (112, 112), '#309794')
+        tail = Image.new('RGB', (92, 30))
+        tail.putpixel((0, 0), (255, 255, 255))
+        grab = self.enterContext(patch('PIL.ImageGrab.grab', side_effect=[thumb, tail, thumb]))
+        touch = Mock()
+        with self.assertRaisesRegex(RuntimeError, 'first input'):
+            internal.interact(action, touch)
+        self.assertEqual(touch.call_count, 2)
+        grab.assert_not_called()
+        touch.reset_mock()
+        pending.return_value = True
+        internal.interact(action, touch)
+        steps = [call.args for call in touch.call_args_list]
+        self.assertEqual([steps[0][-1], steps[3][-1]], list(internal.QUEUE_INPUTS))
+        self.assertEqual(steps[1], steps[4])
+        self.assertEqual(steps[2], ('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+                                    'mousemove', 570, 1380, 'click', 1, 'sleep', '0.5'))
+        self.assertEqual([call.kwargs['bbox'] for call in grab.call_args_list],
+                         [(32, 1312, 144, 1424), (460, 1356, 552, 1386), (84, 1222, 276, 1342)])
+        grab.side_effect = [thumb, tail, tail]
+        with self.assertRaisesRegex(RuntimeError, 'lake did not paint above'):
+            internal.interact(action, Mock())
 
     def test_only_the_requested_gap_can_be_held_and_no_command_succeeds(self):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
