@@ -1,4 +1,4 @@
-//! Pinch the live chat into the session map. Releasing keeps that scale;
+//! Pinch and pan the live chat into the session map. Releasing keeps that view;
 //! the Show map menu still fits every session in one step.
 use super::{ConnectionPhase, MobileApp, Screen, SessionShortcut, label};
 use super::a11y::A11yExt as _;
@@ -44,6 +44,16 @@ struct Pinch {
     /// Finger separation relative to the start of this gesture.
     spread: f32,
     start_scale: f32,
+    midpoint: Point<Pixels>,
+    before: Option<(f32, f32)>,
+}
+
+/// Two-finger movement since the last paint. GPUI reports the contacts one
+/// at a time, and the map's first layout may happen *after* both have lifted.
+struct Zoom {
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    scale: f32,
 }
 
 impl Pinch {
@@ -200,6 +210,7 @@ struct Pan {
     center: Option<(f32, f32)>,
     /// Screen-space movement since the previous paint, including coalesced events.
     delta: Point<Pixels>,
+    zoom: Option<Zoom>,
     drag: Option<Drag>,
     mouse: Option<Point<Pixels>>,
 }
@@ -252,6 +263,39 @@ impl Pan {
 
     fn finish_mouse(&mut self) -> bool {
         self.mouse.take().is_some() && self.drag.take().is_some()
+    }
+
+    /// Keep the same point on the canvas under the moving midpoint. Use the
+    /// actual (fit-limited) scales, so a parallel two-finger drag still works
+    /// when the map cannot shrink any further.
+    fn zoom(&mut self, layout: &Layout, anchor: usize, screen: (f32, f32), fit: View, motion: &Transform) {
+        let Some(zoom) = self.zoom.take() else { return };
+        let full_scale = (screen.1 + TOOLBAR) / layout.panels[anchor].3;
+        let old_scale = (zoom.scale * full_scale).max(fit.scale);
+        let mid = (screen.0 / 2., TOOLBAR + screen.1 / 2.);
+        let (x, y) = self.center.unwrap_or_else(|| {
+            let p = (full_scale - old_scale) / (full_scale - fit.scale);
+            let origin = layout.transform(anchor, screen, fit, p).at(0., 0.);
+            ((mid.0 - origin.0) / old_scale, (mid.1 - origin.1) / old_scale)
+        });
+        let focus = (
+            x + (f32::from(zoom.from.x) - mid.0) / old_scale,
+            y + (f32::from(zoom.from.y) - mid.1) / old_scale,
+        );
+        let next = (
+            focus.0 - (f32::from(zoom.to.x) - mid.0) / motion.scale,
+            focus.1 - (f32::from(zoom.to.y) - mid.1) / motion.scale,
+        );
+        // A squeeze all the way to Fit should still reveal every window.
+        // Ease into it over the last quarter-scale, only while shrinking.
+        // Continuing to drag at Fit is unconstrained by this centering.
+        let room = (old_scale - fit.scale).min(fit.scale * 0.25);
+        if motion.scale < old_scale && motion.scale < fit.scale + room {
+            let t = (motion.scale - fit.scale).max(0.) / room;
+            self.center = Some((lerp(layout.size.0 / 2., next.0, t), lerp(layout.size.1 / 2., next.1, t)));
+        } else {
+            self.center = Some(next);
+        }
     }
 
     fn apply(&mut self, motion: &mut Transform, screen: (f32, f32), size: (f32, f32), amount: f32) {
@@ -394,16 +438,25 @@ impl State {
     pub(super) fn pinch(&mut self, ev: &PinchEvent) -> bool {
         match ev.phase {
             TouchPhase::Started => {
+                if !f32::from(ev.position.x).is_finite() || !f32::from(ev.position.y).is_finite() { return false; }
                 self.begin();
                 self.pan.drag = None;
                 self.pan.mouse = None;
                 self.settle = None;
-                self.pinch = Some(Pinch { spread: 1., start_scale: self.window_scale() });
+                self.pinch = Some(Pinch {
+                    spread: 1., start_scale: self.window_scale(), midpoint: ev.position, before: self.pan.center,
+                });
                 false
             }
             TouchPhase::Moved => {
+                let scale = self.window_scale();
                 let Some(pinch) = self.pinch.as_mut() else { return false };
-                if !ev.delta.is_finite() || ev.delta <= -1. { return false; }
+                if !ev.delta.is_finite() || ev.delta <= -1.
+                    || !f32::from(ev.position.x).is_finite() || !f32::from(ev.position.y).is_finite() { return false; }
+                self.pan.zoom.get_or_insert(Zoom {
+                    from: pinch.midpoint, to: ev.position, scale,
+                }).to = ev.position;
+                pinch.midpoint = ev.position;
                 let before = self.progress >= MAP_START;
                 pinch.spread = (pinch.spread * (1. + ev.delta)).clamp(0.001, 1000.);
                 self.progress = pinch.progress(self.target == 0.);
@@ -411,6 +464,10 @@ impl State {
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 let Some(pinch) = self.pinch.take() else { return false };
+                if ev.phase == TouchPhase::Cancelled {
+                    self.pan.zoom = None;
+                    self.pan.center = pinch.before;
+                }
                 let target = if ev.phase == TouchPhase::Cancelled || (pinch.spread - 1.).abs() < 0.001 {
                     self.target
                 } else if self.progress < MAP_START {
@@ -550,8 +607,16 @@ impl MobileApp {
             return;
         }
         let was_open = self.map.open();
-        if self.map.pinch(ev) {
+        // The gesture is in window coordinates, the map in chat coordinates
+        // (below the safe area, to the right of a docked tablet sidebar).
+        let mut local = ev.clone();
+        local.position -= self.feel.g.screen.origin;
+        if self.map.pinch(&local) {
             haptics::play(Haptic::Selection);
+        }
+        if ev.phase == TouchPhase::Ended && self.map.open()
+            && let Some(input) = cx.try_global::<PanInput>() {
+            input.continue_map_pan();
         }
         if !was_open && self.map.open() {
             self.entered_session_map(cx);
@@ -633,6 +698,7 @@ impl MobileApp {
         let fit = View::fit(l.size, screen);
         let p = self.map.camera_progress(l.panels[anchor].3 * fit.scale / (screen.1 + TOOLBAR));
         let mut motion = l.transform(anchor, screen, fit, p);
+        self.map.pan.zoom(&l, anchor, screen, fit, &motion);
         let chrome = smooth((self.map.progress / MAP_START).min(1.));
         // Return smoothly to the chosen full-size chat on Done or a card tap.
         let amount = match &self.map.settle {

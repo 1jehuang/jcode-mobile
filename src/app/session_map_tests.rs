@@ -19,6 +19,58 @@ fn pinch(cx: &mut VisualTestContext, spread: f32, end: TouchPhase) {
 }
 
 #[gpui::test]
+fn first_pinch_tracks_both_axes_and_then_the_remaining_finger(cx: &mut TestAppContext) {
+    use TouchPhase::*;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.focus_tab(0, cx);
+        app.composer.update(cx, |i, cx| i.set_text("unsent", cx));
+    });
+    let at = |x, y| point(px(x), px(y));
+    let card = |cx: &mut VisualTestContext| cx.debug_bounds("map-card-0").unwrap();
+    for (first, last) in [(1, 2), (2, 1)] {
+        draw(cx);
+        touch_at(cx, 1, Started, at(100., 330.));
+        touch_at(cx, 2, Started, at(300., 330.));
+        let full = card(cx);
+        let focus = at(200., 330.) - full.origin;
+        touch_at(cx, 1, Moved, at(116., 371.));
+        touch_at(cx, 2, Moved, at(226., 371.));
+        let held = card(cx);
+        assert!((held.size.width - full.size.width * 0.55).abs() <= px(1.));
+        let error = held.origin + focus * 0.55 - at(171., 371.);
+        assert!(error.magnitude() <= 1.5, "midpoint drift: {error:?}");
+        let bar = cx.debug_bounds("map-done").unwrap();
+        // Keep both contacts down and pan diagonally at the same scale.
+        let left = at(91., 318.);
+        let right = at(201., 318.);
+        touch_at(cx, 1, Moved, left);
+        touch_at(cx, 2, Moved, right);
+        let panned = card(cx);
+        assert_eq!(panned.size, held.size);
+        assert_eq!(panned.origin - held.origin, at(-25., -53.));
+        assert_eq!(cx.debug_bounds("map-done"), Some(bar));
+        let (a, b) = if first == 1 { (left, right) } else { (right, left) };
+        touch_at(cx, first, Ended, a);
+        assert_eq!(card(cx), panned);
+        let drag = at(18., -40.);
+        touch_at(cx, last, Moved, b + drag);
+        assert_eq!(card(cx).origin - panned.origin, drag);
+        touch_at(cx, last, Ended, b + drag);
+        assert_eq!(card(cx).origin - panned.origin, drag);
+        view.update(cx, |app, cx| {
+            assert!(app.map.interactive() && !app.swipe_engaged());
+            assert_eq!(app.active_tab, 0);
+            assert_eq!(app.tab_order, [0, 1]);
+            assert_eq!(app.composer.read(cx).text(), "unsent");
+            app.map.set_open(false);
+            app.map.step(1., true);
+        });
+    }
+}
+
+#[gpui::test]
 fn card_drag_changes_direction_and_hands_off_to_pinch(cx: &mut TestAppContext) {
     use TouchPhase::*;
     let _settings = settings_fixture(1., true, false);
@@ -57,7 +109,13 @@ fn card_drag_changes_direction_and_hands_off_to_pinch(cx: &mut TestAppContext) {
     tap(cx, "map-next");
     tap(cx, "map-prev");
     draw(cx);
-    assert_eq!(card(cx), initial);
+    // Arrows reveal the selected card at the same zoom. A pinch now starts
+    // around the fingers, not necessarily at that canonical position.
+    let centered = card(cx);
+    assert_eq!(centered.size, initial.size);
+    assert!(centered.left() >= px(0.) && centered.right() <= px(390.));
+    assert!(centered.top() >= cx.debug_bounds("map-done").unwrap().bottom());
+    view.read_with(cx, |app, _| assert!(app.map.pan.center.is_none()));
 }
 
 #[gpui::test]
