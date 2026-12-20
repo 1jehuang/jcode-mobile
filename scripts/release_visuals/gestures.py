@@ -58,6 +58,9 @@ TIMELINES = {
                            + hold(3, 290, 600) + rest(33), 60),
     'hold-chat': Timeline(('chat-hold',), rest(12) + hold(24, 255, 360) + rest(36), 49),
     'tap-tab': Timeline(('tab-focus',), rest(12) + hold(3, 493, 142) + rest(45), 44),
+    # Shared hit targets in both layouts: Picnic, then Weather in workspace 2.
+    'tap-workspace': Timeline(('tab-focus',), rest(12) + hold(3, 466, 142) + rest(36)
+                              + hold(3, 330, 142) + rest(36), 36),
     'attach-video': Timeline(('draft-video',), rest(12) + hold(3, 68, 1524) + rest(21)
                              + hold(3, 570, 1380) + rest(45), 65),
 }

@@ -66,6 +66,16 @@ class GestureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'entire gesture'):
             gestures.timeline('swipe-queued', 'queued-inputs', [100, 1242, 680, 332])
 
+    def test_workspace_taps_picnic_then_weather_with_picnic_poster(self):
+        plan = gestures.timeline('tap-workspace', 'tab-focus', [0, 90, 780, 110])
+        self.assertEqual(plan.fixtures, ('tab-focus',))
+        self.assertEqual(len(plan.samples), 90)
+        contacts = [(i, point) for i, point in enumerate(plan.samples) if point]
+        self.assertEqual(contacts, [(i, (466, 142)) for i in range(12, 15)]
+                         + [(i, (330, 142)) for i in range(51, 54)])
+        # Keep the entire poster callout between taps.
+        self.assertIn(plan.poster, range(15 + 6, 51 - 6))
+
     def test_only_stalls_retry_once_and_discard_partial_frames(self):
         scene = dict(video='observe', fixture='six-tabs')
         for statuses in [[gestures.STALLED, 0], [gestures.STALLED, gestures.STALLED], [1]]:
