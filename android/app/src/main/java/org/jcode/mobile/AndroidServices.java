@@ -19,6 +19,7 @@ import org.json.*;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.security.KeyStore;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -45,6 +46,7 @@ public final class AndroidServices {
     private Uri cameraUri;
     private File cameraFile;
     private AudioRecord recorder;
+    private final AtomicReference<AttachmentVideo> video = new AtomicReference<>();
     private volatile boolean foreground;
     private boolean observingSettings;
     private final ContentObserver animationSettings = new ContentObserver(new Handler(Looper.getMainLooper())) {
@@ -99,10 +101,11 @@ public final class AndroidServices {
         // Consume launch/new Intents exactly once, not every foreground transition.
         if (intent != null) intent.setData(null);
     }
-    public void onPause() { foreground = false; stopObservingSettings(); audioStop(); }
-    public void onDestroy() {
+    public void onPause() { foreground = false; closeVideo(); stopObservingSettings(); audioStop(); }
+    public void onDestroy() { foreground = false; TurnKeepAliveService.cancel(activity);
+        closeVideo();
         previews.closeAll();
-        foreground = false; TurnKeepAliveService.cancel(activity); stopObservingSettings(); audioStop();
+        stopObservingSettings(); audioStop();
         if (picking) finishMedia(mediaRequest, 2);
         else cleanupCamera();
     }
@@ -239,6 +242,24 @@ public final class AndroidServices {
     public float fontScale() { return activity.getResources().getConfiguration().fontScale; }
     public boolean isLight() { return (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES; }
     public boolean reduceMotion() { return Settings.Global.getFloat(activity.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f; }
+
+    public boolean playVideo(byte[] bytes) {
+        if (!foreground || bytes == null || bytes.length == 0 || bytes.length > MAX_VIDEO_BYTES) return false;
+        // Reserve before posting. Neither a second tap nor a late callback can
+        // open another dialog or dismiss the next session's player.
+        AttachmentVideo next = new AttachmentVideo(bytes);
+        if (!video.compareAndSet(null, next)) return true;
+        activity.runOnUiThread(() -> {
+            if (video.get() != next) return;
+            if (!foreground || activity.isFinishing() || activity.isDestroyed()) { closeVideo(); return; }
+            next.show(activity, () -> video.compareAndSet(next, null));
+        });
+        return true;
+    }
+    public void closeVideo() {
+        AttachmentVideo current = video.getAndSet(null);
+        if (current != null) activity.runOnUiThread(current::close);
+    }
 
     public boolean pick(long request, boolean camera, int limit, boolean local) {
         return ui(() -> {

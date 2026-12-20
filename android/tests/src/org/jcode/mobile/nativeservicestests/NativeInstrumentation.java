@@ -1,6 +1,7 @@
 package org.jcode.mobile.nativeservicestests;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.Instrumentation;
 import android.app.NativeActivity;
 import android.app.UiAutomation;
@@ -17,6 +18,7 @@ import android.text.SpannableStringBuilder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.SeekBar;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.accessibility.AccessibilityManager;
@@ -26,6 +28,7 @@ import android.view.inputmethod.InputConnection;
 import java.lang.reflect.Field;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** No Java app UI. Operates on the installed GPUI NativeActivity and native semantic tree. */
 public final class NativeInstrumentation extends Instrumentation {
@@ -48,6 +51,45 @@ public final class NativeInstrumentation extends Instrumentation {
     }
     private static Object field(Object object, String name) throws Exception {
         Field field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(object);
+    }
+    private void checkAttachmentVideo() throws Exception {
+        // Synthetic 3s silent VP8 WebM: ffmpeg color=c=blue:s=160x96:r=1, libvpx, bitexact.
+        byte[] clip = android.util.Base64.decode(
+                "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJWEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZU"
+                + "rmtTrIHGTbuMU6uEElTDZ1OsggEiTbuMU6uEHFO7a1OsggJA7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRM"
+                + "YXZmV0GETGF2ZkSJiECncAAAAAAAFlSua9euAQAAAAAAAE7XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+OD"
+                + "hDuaygDgkLCBoLqBYJqBAlWwhFW5gQFV7oEA7AEAAAAAAAACAAASVMNn0HNzzWPAi2PFiAAAAAAAAAABZ8iYRaOHRU5DT0RFUkSH"
+                + "i0xhdmMgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMy4wMDAwMDAwMDAAH0O2dUDD54EAo8qBAACAcAUAnQEqoABgAAcH"
+                + "CIWFiJmEiCWCAnTyQOiKyCGqpNdxDqqTXcQ6qk13EOqpNdxDqqTXbQD+7c7f/jeP8l39u+3kRhnWAKO3gQPoAHEDABwQpAAYABi3"
+                + "9AwABBoACwAFgALAAWAAsABX+P7zaZf+wd//6Dv//Qd/qmcszhXnwKO5gQfQALEDABwQeAAYB2AQM/7mmYAINAAWAAsABYACwAFg"
+                + "AK/w/vhBy/99AP+9AP+9AP8X/XeLSUgAHFO7a5G7j7OBALeK94EB8YIBd/CBAw==", android.util.Base64.DEFAULT);
+        Object services = field(activity, "services");
+        AtomicReference<?> active = (AtomicReference<?>)field(services, "video");
+        java.lang.reflect.Method play = services.getClass().getMethod("playVideo", byte[].class);
+        try {
+            check(Boolean.FALSE.equals(play.invoke(services, new byte[0])), "Accepted empty video");
+            check(Boolean.TRUE.equals(play.invoke(services, clip)), "WebM request rejected");
+            Object video = active.get();
+            play.invoke(services, clip);
+            check(video != null && video == active.get(), "Duplicate tap replaced player");
+            for (int i = 0; i < 200; i++) {
+                if (ui(() -> ((SeekBar)field(video, "seek")).getProgress() > 0)) break;
+                SystemClock.sleep(50);
+            }
+            ui(() -> {
+                SeekBar seek = (SeekBar)field(video, "seek");
+                check(seek.isEnabled() && seek.getProgress() > 0, "Decoder did not advance WebM playback");
+                Dialog dialog = (Dialog)field(video, "dialog");
+                dialog.onBackPressed();
+                check(!dialog.isShowing() && active.get() == null && field(video, "player") == null
+                        && ((android.media.MediaDataSource)field(video, "source")).getSize() == 0,
+                        "Back retained attachment or decoder");
+                return null;
+            });
+        } finally {
+            ui(() -> services.getClass().getMethod("closeVideo").invoke(services));
+        }
     }
     private View nativeHost(View content) throws Exception {
         Class<?> adapter = activity.getClassLoader().loadClass("org.jcode.mobile.GpuiAccessibility");
@@ -261,13 +303,20 @@ public final class NativeInstrumentation extends Instrumentation {
                 return null;
             });
             result.putString("clipboard", "PASS: real host copy/read marker roundtrip, restored in cleanup");
+            checkAttachmentVideo();
+            result.putString("video", "PASS: local WebM progress, single player, Back releases decoder and bytes");
             // Exercise adapter lifecycle callbacks on the real host, without sending an Intent/deep link.
             ui(() -> {
                 Object services = field(activity, "services");
                 check(Boolean.TRUE.equals(field(services, "foreground")), "Services did not resume");
+                java.lang.reflect.Method play = services.getClass().getMethod("playVideo", byte[].class);
+                byte[] pending = {0, 0, 0, 8, 'f', 't', 'y', 'p'};
+                check(Boolean.TRUE.equals(play.invoke(services, pending)), "Could not open pending video");
                 callActivityOnPause(activity);
                 check(Boolean.FALSE.equals(field(services, "foreground")), "Services did not pause");
                 check(field(services, "recorder") == null, "Pause retained audio recorder");
+                check(((AtomicReference<?>)field(services, "video")).get() == null
+                        && Boolean.FALSE.equals(play.invoke(services, pending)), "Video survived or opened during pause");
                 callActivityOnResume(activity);
                 check(Boolean.TRUE.equals(field(services, "foreground")), "Services did not resume again");
                 return null;

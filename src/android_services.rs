@@ -129,6 +129,28 @@ pub fn cancel_pick(request: u64) {
             .map(|_| ())
     });
 }
+
+/// Queue a validated attachment. Android detects the container from the bytes,
+/// never a path or URL, and reports asynchronous decoder errors in the player.
+pub fn play_video(bytes: &[u8], mime: &str) -> bool {
+    if bytes.is_empty()
+        || bytes.len() > jcode_mobile_core::session::MAX_VIDEO_BYTES
+        || !matches!(mime, "video/mp4" | "video/quicktime" | "video/webm")
+    {
+        return false;
+    }
+    with(|env, obj| {
+        let data = env.byte_array_from_slice(bytes)?;
+        env.call_method(obj, "playVideo", "([B)Z", &[JValue::Object(data.as_ref())])?
+            .z()
+    })
+    .unwrap_or(false)
+}
+
+pub fn close_video() {
+    let _ = with(|env, obj| env.call_method(obj, "closeVideo", "()V", &[]).map(|_| ()));
+}
+
 pub fn settings() -> (f32, bool, bool) {
     with(|env, obj| {
         let scale = env.call_method(obj, "fontScale", "()F", &[])?.f()?;
