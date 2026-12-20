@@ -22,7 +22,15 @@ The relay connects on native success. On iOS 26 or later, the first valid frame 
 
 The first source to produce words drives the editor. A local preview can be corrected or retracted. A fresh cloud revision after 1.5 seconds without a device update, or a device failure, hands the preview to the cloud for the rest of the recording. Hypotheses are never spliced together. Revisions wake the UI directly, independently of the meter timer (16 ms for four startup ticks, then 50 ms).
 
-Release requests native stop immediately. Only a successful stop, including the last partial PCM frame, opens the relay commit gate. The device analyzer is discarded at PCM EOF without waiting for its result. Only the ordered relay final can auto-send. If that fails, the displayed preview can still be kept as an unsent review draft.
+Release requests native stop immediately. Only a successful stop, including the last partial PCM frame, opens the relay commit gate. For an accepted session the device analyzer is discarded at PCM EOF without waiting for its result. Only the ordered relay final can auto-send. If that fails, the displayed preview can still be kept as an unsent review draft.
+
+### When cloud voice reaches a limit
+
+A 429 can mean either a minute or a daily limit. The response does not distinguish the two. The app explains when to try again, including the daily reset at 00:00 UTC. It does not retry, replay audio or change the account limit.
+
+If the relay refuses a start while compatible iOS recognition is available, keep speaking until you finish. **Draft only** beside the mic means the device is still listening, but release will not send. A quick release can precede the relay decision. In that case the device preview stays available until the decision, not until the cloud transcript arrives. On refusal it has up to two seconds after input closes to correct or retract its last words. If the recognizer is missing, has stopped or has already yielded to the cloud, only existing provisional words can be recovered.
+
+Review the text and any photos in the composer before tapping Send. Cancel discards the capture, including any pending correction. A press on Cancel cannot become a send on lift. If a previous pull finishes while another is recording, recovered words stay before the newer preview and survive cancellation of that preview.
 
 ### Checking latency
 
@@ -46,7 +54,7 @@ On an iPhone, compare first permission with already-authorized starts, with and 
 
 Voice works from the input line at any scroll position. Starting a pull there doesn't jump to the latest message or turn on automatic scrolling. A swipe that starts in the transcript scrolls the conversation instead.
 
-The microphone appears below the input line, flanked by 24 ink marks. Faint dots show silence. As you speak, the strokes grow taller and darker on light backgrounds or brighter on dark backgrounds. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Linux and direct iOS capture measure PCM in 50 ms windows. The iOS recorder fallback uses native metering. Native objects remain off the UI thread.
+The microphone appears below the input line, flanked by 24 ink marks. Faint dots show silence. As you speak, the strokes grow taller and darker on light backgrounds or brighter on dark backgrounds. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Small, stable differences in pen shape do not smooth the measured levels. A missing meter snapshot holds the previous marks until a new reading arrives. Linux and direct iOS capture measure PCM in 50 ms windows. The iOS recorder fallback uses native metering. Native objects remain off the UI thread.
 
 Pull up from the input line and speak while holding. Lift to send at any depth. To discard a longer recording and its provisional speech, tap cancel.
 
