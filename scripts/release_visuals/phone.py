@@ -198,6 +198,10 @@ def _inside(action, video=None, *coordinates):
         if action in ('queued-inputs', 'queued-photo', 'doom-scroll'):
             # Complete the identical setup on both builds before recording.
             internal['interact'](action, _xdotool)
+        if action == 'doom-scroll':
+            # Row five opened the map on older builds. Let the return to
+            # chat finish painting before frame zero, just as for stills.
+            time.sleep(1.2)
         gestures.record(plan, crop, app, _xdotool)
         return
     if action in INTERNAL_DEVICES:
