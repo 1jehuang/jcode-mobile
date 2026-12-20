@@ -1340,12 +1340,25 @@
       "renderer": true
     },
     {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_map_tests.rs::map_keeps_the_chat_strip_and_its_tab_and_plus_targets"
+          ],
+          "note": "The chat and overview expose the same fitted strip, tab positions, underline and new-session target."
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/app.rs::impl:MobileApp::render_header",
+      "renderer": true
+    },
+    {
       "controls": {
-        "debug_selector:literal:new-session": 1,
-        "debug_selector:literal:session-tab-viewport": 1,
-        "debug_selector:literal:tab-focus": 1,
-        "debug_selector:macro:format:literal:tab-mark-{id}": 1,
-        "debug_selector:macro:format:literal:tab-{id}": 1,
+        "debug_selector:dynamic:if": 5,
         "id:literal:new-session": 1,
         "id:literal:session-tabs": 1,
         "id:tuple:literal:tab": 1
@@ -1399,6 +1412,13 @@
             "src/app/navigation_coverage.rs::header_plus_opens_one_new_tab_and_preserves_the_previous_draft"
           ],
           "note": "Tap the 44-point plus with and without an account. Each accepted tap creates one new tab without losing the previous draft."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_map_tests.rs::map_keeps_the_chat_strip_and_its_tab_and_plus_targets"
+          ],
+          "note": "A real tap on an overview tab opens the right draft. The top + opens one new tab and the focus marker does not follow preview-only arrows."
         }
       ],
       "coverage_scope": "partial",
@@ -1407,7 +1427,7 @@
         "on_mouse_up": 1
       },
       "handler": false,
-      "owner": "src/app.rs::impl:MobileApp::render_header",
+      "owner": "src/app.rs::impl:MobileApp::render_session_tabs",
       "renderer": true
     },
     {
@@ -1776,18 +1796,19 @@
       },
       "controls": {
         "debug_selector:dynamic:key": 1,
+        "debug_selector:literal:map-controls": 1,
         "debug_selector:literal:map-done": 1,
         "debug_selector:literal:map-open": 1,
         "id:dynamic:key": 1,
         "id:literal:map-done": 1,
         "id:literal:map-open": 1
       },
-      "owner": "src/app/session_map.rs::impl:MobileApp::render_map_toolbar",
+      "owner": "src/app/session_map.rs::impl:MobileApp::render_map_controls",
       "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Pinches retain the released scale. Arrows bring offscreen sessions into view without switching, and do not move windows when everything fits. Open, Done, add and dense large-type controls are hit-tested.",
+          "note": "Bottom controls preserve preview, Open and Done, clear the inset on a small high-text-scale phone, and leave the final row of insertion targets exposed at Fit.",
           "tests": [
             "src/app/session_map_tests.rs::single_session_menu_entry_done_card_and_add_are_hit_testable",
             "src/app/session_map_tests.rs::partial_overview_reveals_the_selected_chat_without_switching",
@@ -3810,6 +3831,7 @@
     },
     {
       "controls": {
+        "debug_selector:literal:map-tabs": 1,
         "debug_selector:literal:session-map": 1,
         "debug_selector:macro:format:literal:map-add-{row}": 1,
         "debug_selector:macro:format:literal:map-card-{id}": 1,
@@ -3892,6 +3914,14 @@
             "src/app/session_map_tests.rs::pointer_ring_follows_card_without_moving_it_and_done_keeps_focus"
           ],
           "note": "Pan, point or spread over a parked card. The preview ring moves without changing the active draft. Reaching chat scale and releasing opens that card. Cancellation and Done leave the original chat active."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_map_tests.rs::map_inset_tracks_pinch_pan_and_cancel_without_moving_the_tabs",
+            "src/app/session_map_tests.rs::map_keeps_the_chat_strip_and_its_tab_and_plus_targets"
+          ],
+          "note": "Real GPUI pinch, pan, cancellation and tab taps leave the header fixed while the inset projects the camera."
         }
       ],
       "coverage_scope": "partial",
@@ -3907,6 +3937,29 @@
       "handler": false,
       "owner": "src/app/session_map.rs::impl:MobileApp::render_session_map",
       "renderer": true
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:map-minimap": 1,
+        "debug_selector:literal:map-minimap-viewport": 1,
+        "debug_selector:macro:format:literal:map-mini-card-{id}": 1
+      },
+      "owner": "src/app/session_map_minimap.rs::render",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/session_map_tests.rs::map_inset_tracks_pinch_pan_and_cancel_without_moving_the_tabs",
+            "src/app/session_map_minimap.rs::tests::inset_tracks_zoom_and_pan_without_stealing_a_card_tap",
+            "src/app/session_map_minimap.rs::tests::small_light_phone_shows_real_stacks_inside_the_fit_frame"
+          ],
+          "note": "The inset reflects visible and offscreen panels, including stacked cards. A touch on a covered card reaches the actual map, not the inset."
+        }
+      ]
     },
     {
       "owner": "src/app.rs::impl:MobileApp::empty_panel",
@@ -4682,8 +4735,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 344,
-    "event_site_count": 190,
-    "owner_count": 180
+    "control_site_count": 352,
+    "event_site_count": 191,
+    "owner_count": 182
   }
 }
