@@ -1,4 +1,6 @@
 use super::*;
+use futures::channel::mpsc::unbounded;
+use jcode_mobile_core::{ApiEvent, ConnectionOutput, mobile_sync::SyncedSession};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -8,7 +10,7 @@ const RECEIPT: &str = "12345678-1234-1234-1234-123456789abc";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) enum Reply {
-    Submit, Running, Done, Failed, Missing, NotLive, OtherHost, Live, History,
+    Submit, LostSubmit, Queued, Running, Done, Failed, Missing, NotLive, OtherHost, Live, History,
 }
 use Reply::*;
 
@@ -20,8 +22,10 @@ pub(in crate::app) fn api(
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     listener.set_nonblocking(true).unwrap();
-    let mut script = vec![Submit];
-    script.extend_from_slice(reads);
+    let mut script = reads.to_vec();
+    if script.first() != Some(&LostSubmit) {
+        script.insert(0, Submit);
+    }
     let server = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         for step in script {
@@ -46,7 +50,7 @@ pub(in crate::app) fn api(
                     .contains("authorization: bearer action-test\r\n")
             );
             let response = match step {
-                Submit => {
+                Submit | LostSubmit => {
                     assert!(headers.starts_with("POST /v1/mobile/commands HTTP/"));
                     let n = headers.lines().find_map(|line| {
                         let (key, value) = line.split_once(':')?;
@@ -57,11 +61,16 @@ pub(in crate::app) fn api(
                     let mut expected = json!({"kind":kind,"session_id":"parent"});
                     if kind == "transfer" { expected["text"] = json!("Source draft"); }
                     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+                    if step == LostSubmit {
+                        // The computer could have started a session even though
+                        // the phone never receives an acknowledgement.
+                        continue;
+                    }
                     json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"status":"queued"}})
                 }
-                Running | Done | Failed => {
+                Queued | Running | Done | Failed => {
                     assert!(headers.starts_with(&format!("GET /v1/mobile/commands/{RECEIPT}?receipt=1 ")));
-                    let status = if step == Running { "running" } else if step == Done { "done" } else { "failed" };
+                    let status = match step { Queued => "queued", Running => "running", Done => "done", _ => "failed" };
                     json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"status":status,"result_session_id":(step == Done).then_some(child)}})
                 }
                 Missing | NotLive | OtherHost | Live => {
@@ -88,6 +97,17 @@ pub(in crate::app) fn api(
     (url, server)
 }
 
+fn computer_source(app: &mut MobileApp, base: String, supported: bool) -> SyncedSession {
+    let mut account = fixture_account();
+    account.api_key = "action-test".into();
+    account.api_base = base;
+    app.account = Some(account);
+    serde_json::from_value(json!({
+        "session_id":"parent", "source":"local", "live":true,"host":"laptop", "cwd":"/private/repo",
+        "context":{"session_actions":supported}
+    })).unwrap()
+}
+
 fn computer(
     view: &Entity<MobileApp>,
     cx: &mut VisualTestContext,
@@ -95,18 +115,230 @@ fn computer(
     supported: bool,
 ) -> u64 {
     view.update(cx, |app, cx| {
-        let mut account = fixture_account();
-        account.api_key = "action-test".into();
-        account.api_base = base;
-        app.account = Some(account);
-        let source = serde_json::from_value(json!({
-            "session_id":"parent", "source":"local", "live":true,"host":"laptop", "cwd":"/private/repo",
-            "context":{"session_actions":supported}
-        })).unwrap();
+        let source = computer_source(app, base, supported);
         app.open_local_chat(source, Some("Source draft".into()), cx);
         app.session.transcript = vec![entry(3, Role::Assistant, ANSWER)];
         app.active_tab
     })
+}
+
+fn repo_editor(app: &mut MobileApp, base: String) -> SyncedSession {
+    let source = computer_source(app, base, true);
+    app.synced.sessions = vec![source.clone()];
+    app.session = Default::default();
+    app.session.session_id = Some("empty-cloud".into());
+    app.session.phase = ConnectionPhase::Connected;
+    app.attach.pending.push(SessionImage::new("image/jpeg", vec![1]));
+    app.offline = false;
+    source
+}
+
+#[gpui::test]
+fn inventory_repo_reuses_editor_and_retires_cloud_sends(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (view, cx) = setup(cx);
+    let (base, server) = api("local_repo", "fresh", &[Running, Done, Live, History]);
+    let (cloud, rx) = unbounded();
+    let (tab, image) = view.update(cx, |app, cx| {
+        let source = repo_editor(app, base);
+        let tab = app.active_tab;
+        let image = app.attach.pending[0].id;
+        app.pump(tab, rx, cx);
+        app.waking_draft = Some(("empty-cloud".into(), DRAFT.into(), vec![image]));
+        app.auto_send = Some("external Cloud request".into());
+        app.start_in_computer_repo(&source, cx);
+        app.start_in_computer_repo(&source, cx);
+        assert_eq!(app.tab_order, [tab]);
+        assert_eq!(app.session.computer_draft.as_deref(), Some("laptop"));
+        assert!(app.auto_send.is_none() && app.waking_draft.is_none());
+        assert!(app.session.session_id.is_none() && app.connection.is_none());
+        assert!(!app.local_chat_ready(&app.session));
+        app.send_draft(cx);
+        app.reconnect(cx);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        (tab, image)
+    });
+    cx.dispatcher.run_until_parked();
+    cloud.unbounded_send(ConnectionOutput::Event(ApiEvent::Attached {
+        session: serde_json::from_value(json!({"session_id":"late-cloud","status":"idle"})).unwrap(),
+    })).unwrap();
+    cloud.unbounded_send(ConnectionOutput::Phase(ConnectionPhase::Connected)).unwrap();
+    cx.dispatcher.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert!(app.session.session_id.is_none() && app.is_local_chat());
+        assert_eq!(app.attach.pending[0].id, image);
+        app.composer.update(cx, |i, cx| i.set_text("edited while waiting", cx));
+        app.synced.sessions[0].updated_at_ms = Some(100);
+    });
+    cx.executor().advance_clock(Duration::from_millis(150));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !view.read_with(cx, |app, _| app.has_local_history(tab)) {
+        assert!(Instant::now() < deadline, "no new computer chat");
+        cx.dispatcher.run_until_parked();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.tab_order, [tab]);
+        assert_eq!(app.session.session_id.as_deref(), Some("fresh"));
+        assert_eq!(app.session.working_dir.as_deref(), Some("/on/computer"));
+        assert!(app.session.transcript.is_empty() && app.connection.is_none());
+        assert!(app.local_chat_ready(&app.session));
+        assert_eq!(app.composer.read(cx).text(), "edited while waiting");
+        assert_eq!(app.attach.pending[0].id, image);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+    cx.executor().forbid_parking();
+}
+
+#[gpui::test]
+fn open_repo_source_keeps_its_chat_and_does_not_steal_focus(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let (base, server) = api("local_repo", "new-child", &[Running, Done, Live]);
+    let parent = computer(&view, cx, base, true);
+    view.update(cx, |app, cx| {
+        let source = app.computer_session(parent).unwrap().clone();
+        app.focus_tab(0, cx);
+        app.session.transcript.clear();
+        app.offline = false;
+        app.start_in_computer_repo(&source, cx);
+    });
+    cx.dispatcher.run_until_parked();
+    cx.update(|window, cx| view.update(cx, |app, cx| {
+        // The parked parent's hold shortcut must share the in-flight lock.
+        let duplicate = app.tab_shortcut(parent, SessionShortcut::Repo);
+        app.run_shortcut(&duplicate, window, cx);
+        assert_eq!(app.tab_order, [0, parent]);
+        app.offline = true;
+        app.focus_tab(parent, cx);
+        app.offline = false;
+    }));
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.dispatcher.run_until_parked();
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        assert_eq!(app.active_tab, parent);
+        assert_eq!(app.session.transcript[0].text, ANSWER);
+        assert_eq!(app.composer.read(cx).text(), "Source draft");
+        assert_eq!(app.computer_session(0).unwrap().session_id, "new-child");
+        app.focus_tab(0, cx);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert!(app.session.transcript.is_empty() && app.connection.is_none());
+    });
+}
+
+#[gpui::test]
+fn repo_requires_a_current_named_source_and_empty_cloud_editor(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |app, cx| {
+        let source = repo_editor(app, "http://127.0.0.1:1/v1".into());
+        for case in ["missing", "host", "cwd", "revoked", "offline", "hostless", "no cwd", "conflict"] {
+            let mut row = source.clone();
+            match case {
+                "missing" => row.session_id = "another".into(),
+                "host" | "conflict" => row.host = Some("different".into()),
+                "cwd" => row.cwd = Some("/moved".into()),
+                "revoked" => row.context = None,
+                "offline" => row.live = false,
+                "hostless" => row.host = None,
+                _ => row.cwd = Some("  ".into()),
+            }
+            app.synced.sessions = vec![row.clone()];
+            if case == "conflict" {
+                app.synced.sessions.insert(0, source.clone());
+            }
+            let choice = if matches!(case, "hostless" | "no cwd") { &row } else { &source };
+            assert!(!app.computer_repo_current(choice), "{case}");
+            app.start_in_computer_repo(choice, cx);
+            assert_eq!(app.session.session_id.as_deref(), Some("empty-cloud"), "{case}");
+        }
+        app.synced.sessions = vec![source.clone()];
+        app.session.transcript.push(entry(1, Role::User, "Already sent"));
+        app.start_in_computer_repo(&source, cx);
+        assert_eq!(app.session.transcript[0].text, "Already sent");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.attach.pending.len(), 1);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn stale_repo_start_cannot_bind_or_resend_a_draft(cx: &mut TestAppContext) {
+    for case in [
+        "moved", "host", "revoked", "gone", "wrong host", "not new", "known",
+        "failed", "lost response", "replaced", "closed", "login",
+    ] {
+        let (view, cx) = setup(cx);
+        let reads: &[Reply] = match case {
+            "wrong host" => &[Running, Done, OtherHost],
+            "not new" => &[Running, Done],
+            "known" => &[Running, Done, Live],
+            "failed" => &[Running, Failed],
+            "lost response" => &[LostSubmit],
+            _ => &[Running],
+        };
+        let child = if case == "not new" { "parent" } else { "fresh" };
+        let (base, server) = api("local_repo", child, reads);
+        view.update(cx, |app, cx| {
+            let source = repo_editor(app, base);
+            if case == "known" {
+                let mut known = source.clone();
+                known.session_id = child.into();
+                app.synced.sessions.push(known);
+            }
+            app.start_in_computer_repo(&source, cx);
+        });
+        cx.dispatcher.run_until_parked();
+        view.update(cx, |app, cx| {
+            assert_eq!(app.composer.read(cx).text(), DRAFT, "{case}");
+            match case {
+                "moved" => app.synced.sessions[0].cwd = Some("/other".into()),
+                "host" => app.synced.sessions[0].host = Some("other".into()),
+                "revoked" => app.synced.sessions[0].context = None,
+                "gone" => app.synced.sessions.clear(),
+                "replaced" => {
+                    app.session = Default::default();
+                    app.session.session_id = Some("replacement".into());
+                }
+                "closed" => {
+                    app.offline = true;
+                    app.new_tab(cx);
+                    app.close_tab(0, cx);
+                    app.offline = false;
+                }
+                "login" => {
+                    app.offline = true;
+                    app.adopt_account(fixture_account(), cx);
+                }
+                _ => {}
+            }
+            app.composer.update(cx, |i, cx| i.set_text("latest draft", cx));
+        });
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.dispatcher.run_until_parked();
+        server.join().unwrap();
+        view.update(cx, |app, cx| {
+            assert!(app.computer_session(0).is_none() && app.connection.is_none(), "{case}");
+            match case {
+                "closed" => assert!(!app.tab_order.contains(&0)),
+                "replaced" => assert_eq!(app.session.session_id.as_deref(), Some("replacement")),
+                "login" => assert!(app.waiting_for_layout()),
+                _ => {
+                    assert!(matches!(app.session.phase, ConnectionPhase::Failed { .. }), "{case}");
+                    assert_eq!(app.attach.pending.len(), 1);
+                    app.reconnect(cx);
+                    app.send_draft(cx);
+                    assert!(app.is_local_chat() && app.connection.is_none());
+                }
+            }
+            assert_eq!(app.composer.read(cx).text(), "latest draft", "{case}");
+            assert_eq!(app.debug_share_probe.submitted_count, 0);
+            app.offline = true;
+        });
+    }
 }
 
 #[gpui::test]

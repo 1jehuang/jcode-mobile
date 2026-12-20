@@ -17,6 +17,138 @@ fn cloud(id: &str, path: &str, time: i64) -> SessionInfo {
     })).unwrap()
 }
 
+#[gpui::test]
+#[ignore = "opt-in offline GPUI draw timings, not device presentation times"]
+fn benchmark_new_session_frame(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    draw(cx);
+    for distinct in [0, 12, 100, 500] {
+        view.update(cx, |app, cx| {
+            app.synced.sessions = if distinct == 0 {
+                vec![]
+            } else {
+                (0..500).map(|i| {
+                    let path = format!("/home/alex/projects/studio-{:03}", i % distinct);
+                    computer(&format!("fixture-{i}"), "dev", &path, i, i < 15)
+                }).collect()
+            };
+            cx.notify();
+        });
+        let start = Instant::now();
+        view.update(cx, |app, cx| app.new_tab(cx));
+        draw(cx);
+        let first = start.elapsed();
+        let mut redraws = [std::time::Duration::ZERO; 9];
+        for elapsed in &mut redraws {
+            let start = Instant::now();
+            view.update(cx, |_, cx| cx.notify());
+            draw(cx);
+            *elapsed = start.elapsed();
+        }
+        redraws.sort_unstable();
+        let row = cx.debug_bounds("recent-dir-0").map(|b| b.top());
+        eprintln!("distinct={distinct} first={first:?} redraw_p50={:?} first_row={row:?}", redraws[4]);
+    }
+}
+
+#[test]
+fn quick_starts_rank_real_projects_and_preserve_the_long_tail() {
+    let mut archived = cloud("old", "/old", 11);
+    archived.archived = true;
+    let rows = [
+        archived, cloud("home", "/home/jcode", 10), cloud("one", "/code/app", 1),
+        cloud("two", "/code/app/", 2), cloud("other", "/other/app", 7), cloud("ui", "/code/ui", 8),
+    ];
+    let mut laptop = computer("source", "laptop", "/code/app", 9, true);
+    laptop.context.get_or_insert_default().session_actions = true;
+    let computers = [laptop, computer("offline", "desk", "/saved", 12, false)];
+    let mut dirs = common_dirs(&rows, &computers);
+    assert_eq!(promote_repos(&mut dirs), 4);
+    assert_eq!(dirs.iter().map(|d| d.path).collect::<Vec<_>>(),
+        ["/code/app", "/code/app", "/code/ui", "/other/app", "/saved", "/home/jcode"]);
+    assert!(dirs[0].resume.is_none());
+    assert_eq!(dirs[1].start.unwrap().session_id, "source");
+}
+
+#[gpui::test]
+fn new_tab_shows_repos_before_connecting_and_pages_only_on_request(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.session_list = (0..80).map(|n| cloud(&format!("vm-{n}"), &format!("/code/{n}"), n)).collect();
+        app.synced.sessions = (0..5).map(|n| computer(&format!("live-{n}"), "desk", "/desk", n, true)).collect();
+        app.new_tab(cx);
+        assert!(app.session.session_id.is_none());
+    });
+    draw(cx);
+    let list = cx.debug_bounds("start-suggestions").unwrap();
+    let first = cx.debug_bounds("recent-dir-0").unwrap();
+    assert!(cx.debug_bounds("common-repos").unwrap().bottom() <= first.top());
+    assert!(first.top() >= list.top() && first.bottom() <= list.bottom());
+    assert!(cx.debug_bounds("recent-dir-3").unwrap().bottom() <= cx.debug_bounds("local-session-0").unwrap().top());
+    assert!(cx.debug_bounds("recent-dir-11").is_some());
+    assert!(cx.debug_bounds("recent-dir-12").is_none());
+    assert!(cx.debug_bounds("more-folders").unwrap().size.height >= px(44.));
+    view.update(cx, |app, cx| {
+        let max = app.suggestions_scroll.max_offset().y;
+        app.suggestions_scroll.set_offset(point(px(0.), -max));
+        cx.notify();
+    });
+    tap(cx, "more-folders");
+    draw(cx);
+    assert!(cx.debug_bounds("recent-dir-23").is_some());
+    assert!(cx.debug_bounds("more-folders").unwrap().size.height >= px(44.));
+    view.update(cx, |app, cx| {
+        app.new_tab(cx);
+        app.composer.update(cx, |input, cx| input.set_text("ready to go", cx));
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("recent-dir-0").unwrap().top(), first.top());
+    assert!(cx.debug_bounds("recent-dir-12").is_none());
+    tap(cx, "recent-dir-0");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.session.working_dir.as_deref(), Some("/code/79"));
+        assert_eq!(app.composer.read(cx).text(), "ready to go");
+        assert!(app.connection.is_none() && app.auto_send.is_none());
+    });
+}
+
+#[gpui::test]
+fn tap_live_repo_in_new_tab_starts_instead_of_resuming(cx: &mut TestAppContext) {
+    use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::{Reply::*, api};
+    cx.executor().allow_parking();
+    let (view, cx) = mount(cx);
+    let (base, server) = api("local_repo", "child", &[Done, Live, History]);
+    let tab = view.update(cx, |app, cx| {
+        let mut source = computer("parent", "laptop", "/projects/app", 10, true);
+        source.context.get_or_insert_default().session_actions = true;
+        app.synced.sessions = vec![source];
+        app.new_tab(cx);
+        app.composer.update(cx, |input, cx| input.set_text("keep this", cx));
+        let account = app.account.as_mut().unwrap();
+        account.api_base = base;
+        account.api_key = "action-test".into();
+        app.offline = false;
+        app.active_tab
+    });
+    tap(cx, "recent-dir-0");
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    while !view.read_with(cx, |app, _| app.has_local_history(tab)) {
+        assert!(Instant::now() < deadline, "laptop session never attached");
+        cx.dispatcher.run_until_parked();
+        std::thread::yield_now();
+    }
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.tab_order.len(), 2);
+        assert_eq!(app.session.session_id.as_deref(), Some("child"));
+        assert_eq!(app.composer.read(cx).text(), "keep this");
+        assert!(app.is_local_chat() && app.connection.is_none() && app.auto_send.is_none());
+    });
+    cx.executor().forbid_parking();
+}
+
 #[test]
 fn directories_count_distinct_chats_per_host_and_rank_by_usage_then_activity() {
     let mut computers = vec![
@@ -218,7 +350,9 @@ fn newly_live_session_or_account_cannot_inherit_a_held_folder_tap(cx: &mut TestA
         cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("local-session-0").unwrap().contains(&position));
+    // The new computer's folder, not the live chat, now takes the first slot.
+    assert!(cx.debug_bounds("recent-dir-0").unwrap().contains(&position));
+    assert!(cx.debug_bounds("local-session-0").unwrap().top() > position.y);
     touch_at(cx, 111, TouchPhase::Ended, position);
     view.read_with(cx, |app, _| assert_eq!(app.tab_order.len(), 1));
 

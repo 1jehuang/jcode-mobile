@@ -1038,6 +1038,9 @@ impl MobileApp {
         }
         let mut config = Config::cloud(account);
         config.workspace = workspace;
+        if !startup && resume.is_none() && fork_from.is_none() && workspace != Workspace::Persistent {
+            config.prepared = self.synced.next_cloud.take();
+        }
         if !explicit && working_dir.is_some() {
             config.directory_workspace = Some(if self.prefs.default_dir_execution {
                 Workspace::Execution
@@ -1169,6 +1172,8 @@ impl MobileApp {
     }
 
     fn park_active(&mut self, cx: &mut Context<Self>) {
+        self.suggestions_scroll = ScrollHandle::new();
+        self.synced.folder_pages = 0;
         self.waking_draft = None;
         let lazy_startup = self.park_pending_cloud();
         self.open_started = None;
@@ -1533,6 +1538,9 @@ impl MobileApp {
                         }
                         if newly_attached {
                             this.remember_active_tab();
+                            if this.execution_session() {
+                                this.prepare_next_cloud();
+                            }
                         }
                         if let Some(sessions) = catalog {
                             this.seed_startup_cloud(&sessions, cx);

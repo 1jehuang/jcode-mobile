@@ -3,7 +3,8 @@
 use crate::cloud::{Account, CLIENT_NAME, DEFAULT_API_BASE};
 use jcode_sdk::{ConnectOptions, Error, ErrorKind, JcodeClient, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 use ureq::http::HeaderValue;
 
 mod direct;
@@ -108,21 +109,81 @@ struct Grant {
     renew_at: Instant,
 }
 
+/// One unattached, single-use authorization for the next new tab. Owned by
+/// the login, not a process-global credential cache. No session, VM, sandbox
+/// or prompt is created by preparation. Never wait for it on a cache miss.
+#[derive(Clone)]
+pub struct CloudPreparation {
+    started: SystemTime,
+    ready: Arc<Mutex<Option<(Account, Grant)>>>,
+    #[cfg(test)]
+    loopback: Option<u16>,
+}
+
+impl std::fmt::Debug for CloudPreparation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CloudPreparation")
+    }
+}
+
+impl CloudPreparation {
+    pub fn fresh(&self) -> bool {
+        // Instant can pause during phone suspension. Also reject clock rollback.
+        self.started.elapsed().is_ok_and(|age| age < Duration::from_secs(90))
+    }
+
+    pub(crate) fn start(config: &crate::Config, account: &Account) -> Option<(Self, std::thread::JoinHandle<()>)> {
+        if !production(account) { return None; }
+        let slot = Self {
+            started: SystemTime::now(),
+            ready: Arc::default(),
+            #[cfg(test)]
+            loopback: config.gateway_loopback,
+        };
+        let weak = Arc::downgrade(&slot.ready);
+        let account = account.clone();
+        let gateway = Gateway::for_connection(config);
+        let worker = std::thread::Builder::new().name("cloud-preparation".into()).spawn(move || {
+            // Only a positive enrollment can initiate a background exchange.
+            // Dropping the login prevents a late result from being published.
+            if !matches!(gateway.enabled(&account), Ok(true)) || weak.strong_count() == 0 { return; }
+            let Ok(grant) = gateway.authorized(&account, &|| weak.strong_count() == 0) else { return };
+            if let Some(ready) = weak.upgrade() {
+                *ready.lock().unwrap() = Some((account, grant));
+            }
+        }).ok()?;
+        Some((slot, worker))
+    }
+
+    fn take(&self, account: &Account) -> Option<Grant> {
+        let (owner, grant) = self.ready.lock().unwrap().take()?;
+        (self.fresh() && owner.api_key == account.api_key && owner.api_base == account.api_base
+            && grant.renew_at > Instant::now()).then_some(grant)
+    }
+}
+
 pub(crate) struct Gateway {
     agent: ureq::Agent,
+    prepared: Option<CloudPreparation>,
     #[cfg(test)]
     loopback: Option<u16>,
 }
 
 impl Gateway {
-    pub(crate) fn for_connection(_config: &crate::Config) -> Self {
-        let config = agent_config();
+    pub(crate) fn for_connection(config: &crate::Config) -> Self {
+        // The connection pool contains no account headers or response cache.
+        // Each tab still has a distinct SDK link, grant, session and turn.
+        static HTTPS: OnceLock<ureq::Agent> = OnceLock::new();
+        let agent = HTTPS.get_or_init(|| agent_config().build().into()).clone();
         #[cfg(test)]
-        let config = config.https_only(_config.gateway_loopback.is_none());
+        let agent = if config.gateway_loopback.is_some() {
+            agent_config().https_only(false).build().into()
+        } else { agent };
         Self {
-            agent: config.build().into(),
+            agent,
+            prepared: config.prepared.clone(),
             #[cfg(test)]
-            loopback: _config.gateway_loopback,
+            loopback: config.gateway_loopback,
         }
     }
 
@@ -219,8 +280,14 @@ impl Gateway {
         })
     }
 
+    fn authorized(&self, account: &Account, cancel: &dyn Fn() -> bool) -> Result<Grant> {
+        crate::timing::timed("execution health", || self.health())?;
+        check_cancel(cancel)?;
+        crate::timing::timed("execution grant", || self.authorize(&account.api_key, None, None))
+    }
+
     pub(crate) fn connect(
-        self,
+        mut self,
         account: &Account,
         progress: &dyn Fn(&str),
         cancel: &dyn Fn() -> bool,
@@ -230,9 +297,15 @@ impl Gateway {
         }
         check_cancel(cancel)?;
         progress("Connecting to serverless…");
-        self.health()?;
-        check_cancel(cancel)?;
-        let grant = crate::timing::timed("execution grant", || self.authorize(&account.api_key, None, None))?;
+        let prepared = self.prepared.take().and_then(|slot| {
+            #[cfg(test)]
+            if slot.loopback != self.loopback { return None; }
+            slot.take(account)
+        });
+        let grant = match prepared {
+            Some(grant) => grant,
+            None => self.authorized(account, cancel)?,
+        };
         check_cancel(cancel)?;
         let renew_at = grant.renew_at;
         let transport = direct::Direct::new(self, account.api_key.clone(), grant);

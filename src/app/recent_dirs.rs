@@ -1,5 +1,5 @@
-//! Empty-session quick nav. Cloud folders start a new session. Computer
-//! folders resume an existing chat on the computer that published it.
+//! Empty-session quick nav. Start in a Cloud or supported live computer repo.
+//! Other computer folders can only resume a chat on the publishing machine.
 
 use crate::ink_border::InkBorder;
 use crate::platform::PanInput;
@@ -18,6 +18,8 @@ use super::a11y::A11yExt as _;
 use super::session_facts::clean;
 
 const MAX_ACTIVE_COMPUTER_CHATS: usize = 5;
+const COMMON_REPOS: usize = 4;
+const FOLDER_PAGE: usize = 12;
 
 /// The phone synthesizes a click at lift, possibly after a new inventory
 /// reordered the list. Keep the time this specific row took its position.
@@ -62,11 +64,19 @@ struct Directory<'a> {
     uses: usize,
     latest: u64,
     resume: Option<&'a SyncedSession>,
+    start: Option<&'a SyncedSession>,
 }
 
 impl<'a> Directory<'a> {
     fn new(path: &'a str) -> Self {
-        Self { path, uses: 0, latest: 0, resume: None }
+        Self { path, uses: 0, latest: 0, resume: None, start: None }
+    }
+
+    // A home folder is a useful destination but not a repo shortcut.
+    fn project(&self) -> bool {
+        !matches!(self.path, "/" | "~" | "/root") && !["/home/", "/Users/"].iter().any(|prefix| {
+            self.path.strip_prefix(prefix).is_some_and(|rest| !rest.contains('/'))
+        })
     }
 
     fn record(&mut self, activity: u64) {
@@ -112,7 +122,7 @@ fn resume_rank(s: &SyncedSession) -> (bool, u64) {
 fn common_dirs<'a>(cloud: &'a [SessionInfo], computers: impl IntoIterator<Item = &'a SyncedSession>) -> Vec<Directory<'a>> {
     let mut seen = HashSet::new();
     let mut cloud_dirs = HashMap::new();
-    for s in cloud.iter().filter(|s| s.parent_session_id.is_none()) {
+    for s in cloud.iter().filter(|s| !s.archived && s.parent_session_id.is_none()) {
         let Some(path) = folder(s.working_dir.as_deref()) else { continue };
         if s.session_id.trim().is_empty() || !seen.insert(&s.session_id) { continue; }
         cloud_dirs.entry(path).or_insert_with(|| Directory::new(path))
@@ -134,6 +144,11 @@ fn common_dirs<'a>(cloud: &'a [SessionInfo], computers: impl IntoIterator<Item =
         if dir.resume.is_none_or(|previous| rank > resume_rank(previous)) {
             dir.resume = Some(s);
         }
+        if s.supports_session_actions() && key.0.is_some()
+            && dir.start.is_none_or(|previous| rank > resume_rank(previous))
+        {
+            dir.start = Some(s);
+        }
     }
 
     let mut dirs: Vec<_> = cloud_dirs.into_values().chain(computer_dirs.into_values()).collect();
@@ -141,6 +156,27 @@ fn common_dirs<'a>(cloud: &'a [SessionInfo], computers: impl IntoIterator<Item =
         Reverse((d.uses, d.latest)), d.path, d.resume.map(|s| clean(s.host.as_deref())),
     ));
     dirs
+}
+
+/// Move up to four project rows to the top. Reserve space for real starts,
+/// then fill gaps with explicitly labeled Resume choices. Keep both groups
+/// in use-count order and leave homes in the scrollable folder list.
+fn promote_repos(dirs: &mut [Directory<'_>]) -> usize {
+    let starts = dirs.iter().filter(|d| d.project() && (d.resume.is_none() || d.start.is_some()))
+        .take(COMMON_REPOS).count();
+    let mut resumes = COMMON_REPOS - starts;
+    let mut top = 0;
+    for i in 0..dirs.len() {
+        if !dirs[i].project() { continue; }
+        if dirs[i].resume.is_some() && dirs[i].start.is_none() {
+            if resumes == 0 { continue; }
+            resumes -= 1;
+        }
+        dirs[top..=i].rotate_right(1);
+        top += 1;
+        if top == COMMON_REPOS { break; }
+    }
+    top
 }
 
 impl MobileApp {
@@ -174,13 +210,15 @@ impl MobileApp {
 
     /// Fresh session in `dir`, replacing the current (still empty) one.
     fn start_in_dir(&mut self, dir: String, workspace: Workspace, cx: &mut Context<Self>) {
-        if self.is_local_chat() || !self.session.transcript.is_empty() { return; }
+        if self.is_local_chat() || !self.session.transcript.is_empty() || self.session.is_processing { return; }
         let current = self.session.cloud_workspace();
         if current != Workspace::Discover && current != workspace { return; }
         crate::haptics::play(crate::haptics::Haptic::Selection);
         if let Some(c) = self.connection.take() {
             c.stop();
         }
+        // Never reroute a deferred external prompt with the user's draft.
+        self.auto_send = None;
         let list = std::mem::take(&mut self.session.session_list);
         self.session = Default::default();
         self.session.session_list = list;
@@ -337,6 +375,7 @@ impl MobileApp {
         let computers = self.synced.sessions.iter().chain(self.open_computer_sessions());
         let mut dirs = common_dirs(list, computers);
         dirs.retain(|d| d.resume.is_some() || Some(d.path) != current);
+        let top = promote_repos(&mut dirs);
         let open_sessions: Vec<_> = std::iter::once(self.session.session_id.as_deref())
             .chain(self.parked.iter().map(|p| p.session.session_id.as_deref()))
             .chain(std::iter::once(session.session_id.as_deref()))
@@ -361,11 +400,86 @@ impl MobileApp {
             .when(active, |d| d.track_scroll(&self.suggestions_scroll))
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .children(accounts);
+            .gap(px(6.));
         let header = |text: &'static str, first: bool| {
             super::label(text, t.text_muted, 11.).pl(px(2.)).pb(px(2.)).when(!first, |d| d.pt(px(14.)))
         };
+        // Build a bounded first page, even for accounts with hundreds of repos.
+        // Never put controls above the quick starts as late usage and live
+        // session replies arrive. Previews don't inherit another tab's paging.
+        let pages = if active { self.synced.folder_pages } else { 0 };
+        let limit = FOLDER_PAGE * (1 + pages);
+        let has_more = dirs.len() > limit;
+        let mut more = Vec::new();
+        if top > 0 {
+            col = col.child(header("Common repos", true).debug_selector(|| "common-repos".into()));
+        }
+        for (i, dir) in dirs.into_iter().take(limit).enumerate() {
+            let start = dir.start.filter(|s| self.computer_repo_current(s));
+            let (name, parent) = dir.location();
+            let (machine, icon, action) = match dir.resume {
+                Some(s) => (clean(s.host.as_deref()).unwrap_or("Computer"), "icons/laptop.svg", if start.is_some() { "Start" } else { "Resume" }),
+                None => (match workspace {
+                    Workspace::Execution => "Cloud · Serverless",
+                    Workspace::Persistent => "Cloud VM",
+                    Workspace::Discover => "Jcode Cloud",
+                }, "icons/cloud.svg", "Start"),
+            };
+            let detail = match parent {
+                Some(parent) => format!("{machine} · {parent}"),
+                None => machine.to_owned(),
+            };
+            let path = dir.path.to_owned();
+            let resume = dir.resume.map(|s| (s.session_id.clone(), s.host.clone()));
+            let placement = match start {
+                Some(s) => Placement::new(self, ("start-repo", &s.session_id, &s.host, &s.cwd)),
+                None => dir.placement(self, workspace),
+            };
+            let start = start.cloned();
+            let card = div()
+                    .id(("recent-dir", placement.key))
+                    .debug_selector(move || format!("recent-dir-{i}"))
+                    .a11y_button(format!("{action} chat in {path} on {machine}"))
+                    .flex_none()
+                    .min_h(px(52.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(12.))
+                    .ink_border(12., t.text_muted)
+                    .cursor_pointer()
+                    .active(|d| d.opacity(0.7))
+                    .relative()
+                    .child(placement.marker())
+                    .child(crate::ink_border::ink_icon(icon, 14., 14., t.text_muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(div().flex().items_center().gap(px(8.))
+                                .child(super::label(name, t.text, 13.5).flex_1().min_w_0().truncate())
+                                .child(super::label(action, t.text_secondary, 12.).flex_none()))
+                            .child(super::label(detail, t.text_muted, 11.5).min_w_0().truncate()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !active || !placement.accepts(this, cx) { return; }
+                        if let Some(source) = &start {
+                            this.start_in_computer_repo(source, cx);
+                        } else if let Some((id, host)) = &resume {
+                            this.resume_in_dir(id, host.as_deref(), &path, cx);
+                        } else {
+                            this.start_in_dir(path.clone(), workspace, cx);
+                        }
+                    }));
+            if i < top { col = col.child(card); } else { more.push(card); }
+        }
+        col = col.children(accounts);
+
         let empty_note = |text: &'static str| super::label(text, t.text_muted, 12.5).pl(px(2.)).opacity(0.7);
         // Two rows: the session's title, then what it is doing right now
         // (an ink spinner while busy) and the repo it is in.
@@ -437,63 +551,21 @@ impl MobileApp {
                     })),
             );
         }
-        if !dirs.is_empty() {
-            col = col.child(header("Common directories", false));
+        if !more.is_empty() {
+            col = col.child(header("More folders", false)).children(more);
         }
-        for (i, dir) in dirs.into_iter().enumerate() {
-            let (name, parent) = dir.location();
-            let (machine, icon, action) = match dir.resume {
-                Some(s) => (clean(s.host.as_deref()).unwrap_or("Computer"), "icons/laptop.svg", "Resume"),
-                None => (match workspace {
-                    Workspace::Execution => "Cloud · Serverless",
-                    Workspace::Persistent => "Cloud VM",
-                    Workspace::Discover => "Jcode Cloud",
-                }, "icons/cloud.svg", "Start"),
-            };
-            let detail = match parent {
-                Some(parent) => format!("{machine} · {parent}"),
-                None => machine.to_owned(),
-            };
-            let path = dir.path.to_owned();
-            let resume = dir.resume.map(|s| (s.session_id.clone(), s.host.clone()));
-            let placement = dir.placement(self, workspace);
+        if has_more {
+            let placement = Placement::new(self, ("more-folders", limit));
             col = col.child(
-                div()
-                    .id(("recent-dir", placement.key))
-                    .debug_selector(move || format!("recent-dir-{i}"))
-                    .a11y_button(format!("{action} chat in {path} on {machine}"))
+                super::outline_button("more-folders", "Show more folders", true, t)
                     .flex_none()
-                    .min_h(px(52.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(px(12.))
-                    .ink_border(12., t.text_muted)
-                    .cursor_pointer()
-                    .active(|d| d.opacity(0.7))
-                    .relative()
-                    .child(placement.marker())
-                    .child(crate::ink_border::ink_icon(icon, 14., 14., t.text_muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(div().flex().items_center().gap(px(8.))
-                                .child(super::label(name, t.text, 13.5).flex_1().min_w_0().truncate())
-                                .child(super::label(action, t.text_secondary, 12.).flex_none()))
-                            .child(super::label(detail, t.text_muted, 11.5).min_w_0().truncate()),
-                    )
+                    .debug_selector(|| "more-folders".into())
+                    .a11y_button("Show more folders")
+                    .relative().child(placement.marker())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !active || !placement.accepts(this, cx) { return; }
-                        if let Some((id, host)) = &resume {
-                            this.resume_in_dir(id, host.as_deref(), &path, cx);
-                        } else {
-                            this.start_in_dir(path.clone(), workspace, cx);
+                        if active && placement.accepts(this, cx) {
+                            this.synced.folder_pages += 1;
+                            cx.notify();
                         }
                     })),
             );

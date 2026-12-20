@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 #[path = "cloud_runtime.rs"]
 mod cloud_runtime;
 pub(crate) use cloud_runtime::require_serverless;
+pub use crate::execution::CloudPreparation;
 
 /// Opens a fresh transport for each (re)connect attempt.
 pub type TransportFactory = Arc<dyn Fn() -> jcode_sdk::Result<Box<dyn Transport>> + Send + Sync>;
@@ -57,6 +58,8 @@ pub struct Config {
     /// Create an independent fork of this session on the first connection.
     /// Once created, reconnects attach to the fork rather than forking again.
     pub fork_from: Option<String>,
+    /// Optional single-use preflight. Never chooses the destination workspace.
+    pub prepared: Option<CloudPreparation>,
     /// Exercise the real Cloud lifecycle without a production endpoint or disk cache.
     #[cfg(test)]
     pub(crate) gateway_loopback: Option<u16>,
@@ -76,6 +79,13 @@ impl Workspace {
 }
 
 impl Config {
+    /// Prepare only direct Cloud auth. This never connects to a persistent host.
+    pub fn prepare_cloud(&self) -> Option<CloudPreparation> {
+        let Endpoint::Cloud(account) = &self.endpoint else { return None };
+        if self.workspace == Workspace::Persistent { return None; }
+        CloudPreparation::start(self, account).map(|(slot, _)| slot)
+    }
+
     pub fn cloud(account: crate::cloud::Account) -> Self {
         Self::with_endpoint(Endpoint::Cloud(account))
     }
@@ -93,6 +103,7 @@ impl Config {
             restore_recent_on_startup: false,
             startup_tabs: Default::default(),
             fork_from: None,
+            prepared: None,
             #[cfg(test)]
             gateway_loopback: None,
         }
@@ -470,7 +481,7 @@ fn attach(client: &JcodeClient, resume: Option<&str>, working_dir: Option<String
 }
 
 fn run(
-    config: Config,
+    mut config: Config,
     mut target_session: Option<String>,
     commands: Receiver<Command>,
     emit: impl Fn(ConnectionOutput),
@@ -534,7 +545,10 @@ fn run(
         let mut listed_this_link = false;
         phase(if attempt == 0 { ConnectionPhase::Connecting } else { ConnectionPhase::Reconnecting { attempt } });
         let mut renewal = None;
-        let outcome = open(&config, &mut workspace, &inbox, &emit).map_err(classify).and_then(|(client, renew_at)| {
+        let opened = open(&config, &mut workspace, &inbox, &emit);
+        // A late preflight must not survive to a retry or lease renewal.
+        config.prepared = None;
+        let outcome = opened.map_err(classify).and_then(|(client, renew_at)| {
             renewal = renew_at;
             crate::timing::stage("session connect", started.elapsed());
             // A missing direct Cloud source cannot reappear by reconnecting.
@@ -583,6 +597,13 @@ fn run(
             // former requests another large routes snapshot; losing the
             // latter truncates a turn joined during attach. A new session has
             // no id yet, so subscribe to this connection until create returns.
+            // A repo tap can replace a blank tab while its link is opening.
+            // Do not create the superseded session if Stop has already arrived.
+            {
+                let mut pending = inbox.lock().unwrap();
+                pending.drain();
+                if pending.stopped { return Err(Failure::Stopped); }
+            }
             let stream = client.events(target_session.as_deref());
             startup_progress(cloud, if target_session.is_some() { StartupStage::Attach } else { StartupStage::Create }, &emit);
             let session = if config.fork_from.is_some() {

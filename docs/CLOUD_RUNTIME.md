@@ -23,7 +23,14 @@ disabled. `/health` must advertise `mobile.cloud.v1`, `turns.stream.v1`,
 `turns.cancel.v1` and `turn_context.v1`. The account exchange at `/v1/auth/exchange`
 uses empty credentials and requires an existing Anthropic or OpenAI default.
 Changing providers re-exchanges for the same tenant before the next turn.
-Grants belong to the connection, not the transcript cache or a guest.
+On sign-in, foreground and after a new direct attachment, Mobile can prepare
+one health check and authorization for the next blank tab. Preparation first
+requires positive enrollment. It never opens a session or starts a machine.
+The grant is single-use, in memory only, scoped to this login and API origin,
+and eligible for at most 90 seconds. A miss runs the normal checks without
+waiting for preparation. Discovery still decides the workspace on each new
+automatic selection, and the attached session must still pass runtime
+validation. Each connection owns its grant. Only the HTTP pool is shared.
 
 - `/v1/mobile/cloud` accepts the SDK request without its local frame envelope and
   uses only the tenant grant. Runtime identity is checked before queued prompts.
