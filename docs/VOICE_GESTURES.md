@@ -4,14 +4,14 @@ Start on the **input line** at any scroll position. Pull up while reading an old
 
 ## Example: replying to the latest message
 
-At the newest message, deliberately drag upward beyond the transcript's bottom:
+Drag up from the input line. The distances below are the visible displacement of the input, not total finger travel:
 
-- **START, 32 visible points:** begin microphone capture immediately while your finger stays down.
-- **STOP, 16 visible points:** move back down to this point to finish and transcribe in the same continuous gesture. Even crossing the deep-lock threshold earlier does not prevent this reversal.
-- **LOCK, 96 visible points, checked only on release:** lift your finger while still this deeply overscrolled to keep recording hands-free. Merely crossing this point while holding never locks. Moving back below it before releasing finishes normally.
-- A shallow release after START also finishes. A pull that never reaches START records nothing.
+- **START, 32 visible points:** request capture while your finger stays down. A shallower pull never records.
+- **Changed your mind?** Return to 16 visible points or less within half a second of START. The mic disappears immediately without sending this recording, even if the return happens as you lift. Your draft, attachments and earlier queued messages stay in place. Lift before trying again.
+- **STOP, 16 visible points:** returning here after the first half second finishes a segment. Pull past START again without lifting to record another segment.
+- **Lift without crossing STOP:** finish and send the active segment, even on a quick lift or a deep pull. A segment that already ended will not send twice.
 
-After locking, tap the microphone to stop and transcribe, or use the cancel control in the input line to discard. Start and finish have one-shot light haptics. The lock confirmation happens on release, never during the upward pull. Reverse-to-finish consumes the rest of the drag, so moving up again before lifting cannot start a second recording.
+Use the cancel control in the input line to discard a longer recording. Start and finish each give light haptic feedback.
 
 The chat and input line move together to reveal the mic and 24 bars driven by microphone levels. The bars fit the space you reveal, with peaks up to 64 points. The view follows your finger, then springs back on release. Reduce Motion removes the spring without changing how recording works.
 
@@ -25,9 +25,9 @@ Nari authentication or stream failures stop dictation and show an actionable err
 
 Try a drag halfway through a long chat. Measure upward travel from the resting input line at the bottom of the phone, not from the end of the transcript.
 
-The same recognizer runs in the native desktop phone preview with mouse-to-touch emulation. With Wayland GPUI backend support it can also receive hardware touch, which is a separate device acceptance requirement. About 40 raw logical pixels beyond the bottom reaches START. Roughly 240 raw pixels reaches the visible LOCK position, but hands-free mode begins only if the finger is released there.
+The same recognizer runs in the native desktop phone preview with mouse-to-touch emulation. With Wayland GPUI backend support it can also receive hardware touch, which is a separate device acceptance requirement. From rest, 40 raw logical pixels upward translate to the 32 visible points needed for START.
 
-Capture requires `parec` and a PulseAudio-compatible service such as PipeWire PulseAudio. Linux records mono PCM16 at 16 kHz and meters real 50 ms windows. Audio is bounded to five minutes and 10 MiB. `PULSE_SOURCE` can direct only a test simulator process to a virtual source without changing the system default microphone.
+Capture requires `parec` and a PulseAudio-compatible service such as PipeWire PulseAudio. Linux requests 10 ms capture latency, records mono PCM16 at 16 kHz and meters real 50 ms windows. Audio is bounded to five minutes and 10 MiB. `PULSE_SOURCE` can direct only a test simulator process to a virtual source without changing the system default microphone.
 
 Sign in to Jcode in the simulator or iPhone. Mobile sends the account bearer only to its configured HTTPS cloud API at `/voice/realtime`, using a secure WebSocket. The server owns the Nari credential, so no per-device Nari key is needed. The relay must be deployed and configured before this source path works. Jcode Desktop's separate direct Nari setup is unchanged. Relaunch after rebuilding to load source changes.
 
@@ -37,7 +37,7 @@ Sign in to Jcode in the simulator or iPhone. Mobile sends the account bearer onl
 JCODE_VOICE_DEMO=1 justrust run -p jcode-mobile
 ```
 
-This scripted preview uses the production recognizer and renderer but initializes no account, microphone or service. Its empty-history waveform is static silence, not measured audio. It demonstrates a short reverse-to-finish recording and a deep release-to-lock recording. It is not evidence of speech recognition or native device permission behavior.
+This scripted preview uses the production recognizer and renderer but initializes no account, microphone or service. Its empty-history waveform is static silence, not measured audio. It demonstrates a deliberate reverse-to-finish recording and a deep release-to-send recording. It is not evidence of speech recognition or native device permission behavior.
 
 ## Regression tests
 
@@ -46,4 +46,4 @@ justrust check
 justrust test --workspace voice -- --test-threads=1
 ```
 
-Coverage includes START/STOP boundaries, repeated segments, deep reversal, shallow release, cancellation, startup races, stale completions, typed-draft safety, disconnected/empty results, input-line pulls while reading older messages, waveform bounds, GPUI wheel routing, momentum exclusion, smooth settling, frame-rate consistency and Reduce Motion.
+Coverage includes START/STOP boundaries, immediate undo and retry, returns reported only on lift, repeated segments, deep reversal, shallow release, cancellation, startup races, stale completions, typed-draft safety, disconnected/empty results, input-line pulls while reading older messages, waveform bounds, GPUI wheel routing, momentum exclusion, smooth settling, frame-rate consistency and Reduce Motion.

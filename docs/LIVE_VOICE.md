@@ -16,7 +16,7 @@ Live text aggregates per-session revisions in capture order. Corrections replace
 
 An eligible upward pull on the input line prepares an iOS worker, interruption observers and the inactive session. Only crossing START (32 visible points, 40 raw points from rest) can request permission, activate audio or record. A shallow pull doesn't use the microphone or either recognizer. START dispatches before copying the draft. If a previous segment still owns the mic, the next start waits in the background.
 
-For streaming, iOS requests 10 ms mono PCM16 input buffers from Audio Queue. A bounded callback handoff replaces polling a growing WAV file. The worker posts the first level, then assembles 50 ms frames for the relay. A successful start and either a running queue or actual input are required before the ready signal. Unsupported setup can use AVAudioRecorder and the WAV tail reader instead, but never switch mid-recording. Overflow stops capture rather than dropping speech.
+For streaming, iOS requests a 5 ms hardware I/O interval before activation. This is a preference, not a guarantee. Audio Queue starts with two 5 ms mono PCM16 buffers, then reuses 10 ms buffers. A bounded callback handoff replaces polling a growing WAV file. The worker posts the first level, then assembles 50 ms frames for the relay. A successful start and either a running queue or actual input are required before the ready signal. Unsupported setup can use AVAudioRecorder and the WAV tail reader instead, but never switch mid-recording. Overflow stops capture rather than dropping speech.
 
 The relay connects on native success. On iOS 26 or later, the first valid frame can also start an on-device English preview. It uses only a compatible installed model and the same samples, with no second microphone, download or additional service. At most 32 frames (1.6 seconds) can wait for the device analyzer. If unavailable, busy or behind, the app keeps streaming normally to the relay.
 
@@ -26,9 +26,16 @@ Release requests native stop immediately. Only a successful stop, including the 
 
 ### Checking latency
 
-With local `JCODE_MOBILE_PERF=1`, compare fixed-label durations. No speech, audio, draft or account data is recorded:
+To check microphone startup separately from recognition, run `python3 scripts/mobile_latency_report.py --log <local-ios-log>` offline. The `mic_start` line is written after capture, not from the audio callback. It contains the source and four durations only. Keep raw logs private. Compare counts, p50 and p95 separately for `mic_queue_*` and `mic_wav_*`:
 
-- `voice.ios.request_to_record` and `voice.ios.first_pcm`: native START to readiness and to the first queued audio processed by the worker. Compare `voice.ios.activate`, `voice.ios.queue_start` and the recorder fallback's `voice.ios.record`.
+- `swipe_to_start`: first eligible upward movement to crossing START, not time since touch-down.
+- `start_to_request`: START to dispatch of the native request.
+- `start_to_pcm`: START to the first retained input, including any wait for the previous recorder. Direct input uses the arrival time of the first nonempty callback whose samples the worker retained. The WAV fallback measures the first complete readable sample instead.
+- `swipe_to_pcm`: total time from that first upward movement to the same sample. This does not measure the acoustic onset, the first 50 ms relay frame or the first recognized word. Pulls with no retained samples have no startup measurement.
+
+With local `JCODE_MOBILE_PERF=1`, compare these additional fixed-label durations:
+
+- `voice.ios.queue_to_callback`: queue start to first nonempty callback. `voice.ios.request_to_record` and `voice.ios.first_pcm`: native request to readiness and to the first queued audio processed by the worker. Compare `voice.ios.activate`, `voice.ios.queue_start` and the recorder fallback's `voice.ios.record`.
 - `voice.start_to_ui` and `voice.start_to_words`: committed gesture to accepted ready callback and first nonempty editor update, including any previous-mic wait. These are not screen presentation measurements.
 - `voice.relay_configure` and `voice.relay_first_words`: connection setup and the first cloud words measured from network startup. Neither is a device preview time.
 - `voice.release_to_result` includes scheduling and shutdown. Compare `voice.ios.queue_stop`, `voice.ios.deactivate` and `voice.eof_to_final` (commit gate to relay worker return). This excludes chat or laptop delivery.
@@ -41,7 +48,9 @@ Voice works from the input line at any scroll position. Starting a pull there do
 
 The microphone appears below the input line, flanked by 24 bars. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Linux and direct iOS capture measure PCM in 50 ms windows. The iOS recorder fallback uses native metering. Native objects remain off the UI thread.
 
-Pull upward to begin recording, speak while holding, then move back down in the same gesture to finish. Passing the deep threshold does not lock while held. Only releasing while still deeply pulled locks recording. Cancel immediately discards capture and provisional speech.
+Pull up from the input line and speak while holding. Lift to send at any depth. To discard a longer recording and its provisional speech, tap cancel.
+
+**Quick undo:** returning to 16 visible points or less within 500 ms of START immediately hides the mic and discards only this pull, even during startup or if the return is first reported at lift. It does not wait for recognition. A quick lift without that return still sends. A later return finishes a segment for [repeated dictation](VOICE_REPEAT.md).
 
 ## Draft and lifecycle safety
 
@@ -59,7 +68,7 @@ Pull upward to begin recording, speak while holding, then move back down in the 
 
 The desktop launcher's local GPUI backend must include commit `a535f3f` or later. Previously it emitted only scroll movement and ignored compositor axis-stop events, so a stationary speaking pause could be mistaken for release.
 
-The backend now emits `Started` for the first finger delta and zero-delta `Ended` only after all active native axes stop. Pauses remain held. Mouse wheels retain legacy unphased behavior. Backend and application regressions cover pauses, diagonal stops, deep reversal and release-only locking.
+The backend now emits `Started` for the first finger delta and zero-delta `Ended` only after all active native axes stop. Pauses remain held. Mouse wheels retain legacy unphased behavior. Backend and application regressions cover pauses, diagonal stops, deep reversals and lifts at every depth.
 
 ## Validation boundaries
 

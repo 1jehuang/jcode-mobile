@@ -1,0 +1,10 @@
+[
+  {
+    "text": "Changed your mind? Swipe back down within half a second of starting dictation to dismiss the mic without sending. Lift normally to send.",
+    "text_only": "The same controls already exist in both builds. A still cannot show the half-second reversal, immediate dismissal or whether audio was discarded. The offline mic demo only plays deliberate holds."
+  },
+  {
+    "text": "The mic now asks for audio sooner to help catch the start of your first word. You can start a fresh swipe right after canceling.",
+    "text_only": "The audio buffer duration and handoff between recordings happen offscreen. A still cannot show the first retained sample or how soon a fresh pull can record."
+  }
+]
