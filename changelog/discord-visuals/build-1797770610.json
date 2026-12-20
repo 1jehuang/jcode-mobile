@@ -1,0 +1,6 @@
+[
+  {
+    "text": "When you swipe up to talk, the microphone gets ready as you pull and the waveform checks for sound sooner. Recording still starts at the same swipe distance.",
+    "text_only": "The gesture, microphone icon and waveform look the same. A still cannot measure the time from an upward swipe to audio capture or the first live meter update."
+  }
+]

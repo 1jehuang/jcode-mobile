@@ -54,6 +54,53 @@ fn voice_native_cancel_discards_capture_without_snapping_chat(cx: &mut TestAppCo
 
 #[cfg(any(target_os = "ios", target_os = "linux"))]
 #[gpui::test]
+fn voice_prepares_only_on_upward_input_travel_and_commits_at_start(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        // Even if a background job runs, it must fail before microphone/network access.
+        app.account.as_mut().unwrap().api_key.clear();
+        app.offline = false;
+        let input = gpui::Bounds::new(point(px(0.), px(700.)), gpui::size(px(390.), px(52.)));
+        app.feel.rec.borrow_mut().composer = Some(input);
+        let pan = |phase, dy: f32| ScrollWheelEvent {
+            position: input.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            touch_phase: phase,
+            ..Default::default()
+        };
+        let mut transcript = pan(TouchPhase::Started, -20.);
+        transcript.position.y = px(400.);
+        assert!(!app.feel_voice_wheel(&transcript, cx));
+        assert!(!app.feel_voice_wheel(&pan(TouchPhase::Started, 20.), cx));
+        assert!(app.voice.preparation.is_none());
+
+        for end in [TouchPhase::Ended, TouchPhase::Cancelled] {
+            assert!(app.feel_voice_wheel(&pan(TouchPhase::Started, -20.), cx));
+            assert!(app.voice.preparation.is_some());
+            assert!(!app.voice.starting && !app.voice.busy && app.voice.recording.is_none());
+            assert!(app.feel_voice_wheel(&pan(end, 0.), cx));
+            assert!(app.voice.preparation.is_none() && app.voice.status().is_none());
+            assert!(!app.feel_voice_wheel(&pan(TouchPhase::Moved, -80.), cx));
+            assert!(app.voice.preparation.is_none());
+            app.feel.voice_gesture.snap_to_target();
+        }
+
+        assert!(app.feel_voice_wheel(&pan(TouchPhase::Started, -39.), cx));
+        assert!(app.voice.preparation.is_some() && !app.voice.starting);
+        assert!(app.feel_voice_wheel(&pan(TouchPhase::Moved, -1.), cx));
+        assert!(app.voice.starting && app.voice.busy && app.voice.auto_send);
+        assert!(app.voice.preparation.is_none());
+        assert!(app.feel_voice_wheel(&pan(TouchPhase::Moved, -40.), cx));
+        assert!(app.voice.preparation.is_none());
+        assert!(app.feel_voice_wheel(&pan(TouchPhase::Cancelled, 0.), cx));
+        assert!(!app.voice.starting && !app.voice.busy && app.voice.status().is_none());
+        app.offline = true;
+    });
+}
+
+#[cfg(any(target_os = "ios", target_os = "linux"))]
+#[gpui::test]
 fn voice_composer_pull_works_while_reading_without_jumping_to_latest(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::touch_at;
     cx.update(init);
@@ -95,6 +142,7 @@ fn voice_composer_pull_works_while_reading_without_jumping_to_latest(cx: &mut Te
     view.update(cx, |app, _| {
         assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Pulling);
         assert!(app.feel.voice_gesture.pull > 0.);
+        assert!(app.voice.preparation.is_some() && !app.voice.starting);
         assert_eq!(app.transcript_scroll.offset(), offset);
         assert!(!app.follow);
         // Seed startup only after the real recognizer owns the gesture.
@@ -110,6 +158,7 @@ fn voice_composer_pull_works_while_reading_without_jumping_to_latest(cx: &mut Te
     touch_at(cx, 84, TouchPhase::Cancelled, deep);
     view.read_with(cx, |app, cx| {
         assert!(!app.follow && !app.voice.starting && !app.voice.busy);
+        assert!(app.voice.preparation.is_none());
         assert_eq!(app.transcript_scroll.offset(), offset);
         assert_eq!(app.composer.read(cx).text(), "Keep draft");
         assert!(app.voice.recording.is_none());

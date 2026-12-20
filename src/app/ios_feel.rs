@@ -158,8 +158,8 @@ impl MobileApp {
         for action in actions {
             match action {
                 VoiceAction::Start => {
-                    haptics::play(Haptic::Light);
                     self.start_overscroll_voice(cx);
+                    haptics::play(Haptic::Light);
                 }
                 VoiceAction::Finish => {
                     haptics::play(Haptic::Light);
@@ -167,6 +167,10 @@ impl MobileApp {
                 }
                 VoiceAction::Cancel => self.cancel_voice_animated(cx),
             }
+        }
+        if !self.feel.voice_gesture.held() {
+            // Also covers a shallow lift and the unphased wheel idle fallback.
+            self.voice.preparation = None;
         }
         cx.notify();
     }
@@ -271,6 +275,17 @@ impl MobileApp {
             self.feel.voice_frame_at = Some(now);
         }
         self.feel.voice_wheel_at = if ended { None } else { Some(now) };
+        // Overlap inactive recorder setup with the upward travel, never with a
+        // mere tap, transcript scroll, momentum, or the return stroke.
+        if dy < 0.
+            && !ended
+            && self.voice.preparation.is_none()
+            && (!tracking
+                || (self.feel.voice_gesture.state == crate::voice_gesture::State::Pulling
+                    && self.scene_allows_voice()))
+        {
+            self.voice.preparation = Some(crate::voice_capture::Preparation::for_pull());
+        }
         let actions = self.feel.voice_gesture.feed_timed(dy, ended, dt);
         self.apply_voice_gesture(actions, cx);
         true

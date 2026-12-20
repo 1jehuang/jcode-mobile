@@ -12,6 +12,14 @@ The cloud relay limits each session to 60 seconds of audio and 120 seconds of wa
 
 Live text aggregates per-session revisions in capture order. Corrections replace only that session's text. Stop waits for every session's authoritative final text, ordered even when finalizations complete out of order. Any session failure fails the recording rather than returning a successful prefix, and the existing unsent-review-draft behavior preserves available provisional text. Cancellation interrupts active sessions and pending finalization. No backend policy change or deployment is required. This does not bypass account rate limits or claim physical-device boundary recognition acceptance.
 
+## Swipe-to-talk startup
+
+On iOS the first eligible upward movement on the input line starts a worker. It can create a temporary file and, if permission already exists, initialize an inactive recorder. Lifting below START discards that work. Only crossing START (32 visible points, 40 raw points from rest) can request permission, activate the audio session or start recording. There is no hold timer. Cancellation during setup invalidates the pending start.
+
+As soon as capture starts, the first relay handshake runs alongside the first 50 ms audio frame. No audio session is committed to the relay without valid samples. iOS checks the meter after 16 ms without delaying the first full audio read. The composer checks for updates immediately at readiness, then at 16 ms intervals for four frames before returning to 50 ms intervals. These are scheduling targets, not measurements of device latency.
+
+For an iPhone check, compare first-use permission and already-authorized starts separately. Try a shallow pull, a quick pull through START, a second segment without lifting, and cancellation. Check the start of the first spoken word as well as the waveform. A fast transcript alone cannot establish when the microphone started.
+
 ## Waveform and gestures
 
 Voice works from the input line at any scroll position. Starting a pull there doesn't jump to the latest message or turn on automatic scrolling. A swipe that starts in the transcript scrolls the conversation instead.
