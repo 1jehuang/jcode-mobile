@@ -21,6 +21,9 @@ const LOGIN: &str = "Sync your provider logins from Jcode on your computer and r
 const SMALL: u64 = 64 * 1024;
 type Response = ureq::http::Response<ureq::Body>;
 
+// Local display bridge through the pinned SDK, never an HTTP command or a worker name.
+pub(crate) const SANDBOX_ACTIVE: &str = "mobile_sandbox_active";
+
 pub fn is_execution_session(id: &str) -> bool {
     id.starts_with("session_exec-")
 }

@@ -55,6 +55,18 @@ fn words_shapes_spoken_labels_and_contrast_work_without_color() {
 }
 
 #[test]
+fn a_disconnected_link_does_not_paint_last_turns_idle_targets_as_attached() {
+    let mut session = SessionState::default();
+    cloud(&mut session, mixed());
+    assert!(session.sandbox_active());
+    assert_eq!(rows(&session, None).unwrap().len(), 3);
+    session.apply(ConnectionOutput::Phase(ConnectionPhase::Disconnected));
+    assert!(!session.sandbox_active());
+    assert!(rows(&session, None).is_none());
+    assert_eq!(session.execution_environments.as_ref().unwrap()[0].state, Idle);
+}
+
+#[test]
 fn long_names_and_large_text_keep_every_environment_reachable_in_order() {
     let rows: Vec<_> = (1..=32)
         .map(|n| ExecutionEnvironment { kind: Device, name: format!("{:0>48}", n), state: Offline })
@@ -84,7 +96,8 @@ fn one_optional_line_preserves_all_controls_and_safe_area(cx: &mut TestAppContex
     resize(&view, cx, 390., 844.);
     let before = cx.debug_bounds("chat-composer").unwrap();
     assert!(cx.debug_bounds("chat-environments").is_none());
-    assert!(cx.debug_bounds("pill-machine").is_none());
+    tap(cx, "pill-machine");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("No active execution environment")));
     assert!(cx.debug_bounds("pill-model").is_some());
     view.update(cx, |app, _| cloud(&mut app.session, mixed()));
     resize(&view, cx, 390., 844.);
@@ -219,7 +232,9 @@ fn live_computer_context_is_not_the_active_cloud_tab_or_a_legacy_machine(cx: &mu
     empty.context.as_mut().unwrap().execution_environments = Some(vec![]);
     view.update(cx, |app, _| poll(app, &empty));
     resize(&view, cx, 390., 844.);
-    assert!(cx.debug_bounds("chat-environments").is_none() && cx.debug_bounds("pill-machine").is_none());
+    assert!(cx.debug_bounds("chat-environments").is_none());
+    tap(cx, "pill-machine");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("No active execution environment")));
     view.update(cx, |app, _| {
         poll(app, &computer);
         app.apply_local_poll(app.active_tab, Err("offline".into()), None);

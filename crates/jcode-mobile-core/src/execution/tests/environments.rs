@@ -174,18 +174,24 @@ fn attach_progress_only_sse_and_recovery_replace_the_same_chats_snapshot() {
     conn.send(|id| Request::Message { id, content: "work".into() });
     let mut post = posts.recv_timeout(WAIT).unwrap();
     // No event or token count to wake the SDK subscriber.
-    post.sse(json!({"type":"progress", "execution_environments":[
+    post.sse(json!({"type":"progress", "seq":3, "execution_machine":"", "execution_environments":[
         {"kind":"sandbox", "name":"Sandbox 1", "state":"busy"}
     ]}));
     next_status(&mut state);
     assert_eq!(state.execution_environments, Some(vec![row(Sandbox, "Sandbox 1", Busy)]));
-    post.sse(json!({"type":"progress", "execution_environments":"bad", "events":[
+    assert!(state.sandbox_active());
+    // A stale list and a newer legacy selection cannot erase a verified report.
+    post.sse(json!({"type":"progress", "seq":2, "execution_environments":[], "output_tokens":2}));
+    post.sse(json!({"type":"progress", "seq":4, "execution_machine":"sandbox", "execution_environments":"bad", "events":[
         {"kind":"text", "text":"{\"execution_environments\":[]}"},
         {"kind":"tool_done", "id":"x", "output":"Sandbox 7"}
     ]}));
     post.sse(json!({"type":"progress", "input_tokens":3}));
     while state.token_input != 3 {
-        state.apply(rx.recv_timeout(WAIT).unwrap());
+        let output = rx.recv_timeout(WAIT).unwrap();
+        assert!(!matches!(&output, ConnectionOutput::Event(E::RuntimeCommandResult { data, .. })
+            if data.get("mobile_sandbox_active").is_some()));
+        state.apply(output);
     }
     assert_eq!(state.execution_environments, Some(vec![row(Sandbox, "Sandbox 1", Busy)]));
     drop(post); // Recover without resubmitting.
@@ -196,6 +202,7 @@ fn attach_progress_only_sse_and_recovery_replace_the_same_chats_snapshot() {
     );
     next_status(&mut state);
     assert_eq!(state.execution_environments, Some(vec![row(Device, "xps14", Offline)]));
+    assert!(!state.sandbox_active());
     while state.is_processing {
         state.apply(rx.recv_timeout(WAIT).unwrap());
     }

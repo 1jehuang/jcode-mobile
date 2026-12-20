@@ -1923,26 +1923,23 @@ fn orb_state(activity: &str) -> gpui_thinking_orbs::OrbState {
     }
 }
 
-/// Which product object turns for an activity: the form tower while
-/// reasoning, the jcode donut while writing, the justrust gear while tools
-/// run, and the kernel for everything else.
+/// FrameKernel is a stationary environment indicator, never a busy state.
 fn activity_shape(activity: &str) -> crate::ink::Shape {
     use crate::ink::Shape;
     match activity {
         "thinking" => Shape::Form,
-        "responding" => Shape::Donut,
         "running tools" => Shape::Gear,
-        _ => Shape::Kernel,
+        _ => Shape::Donut,
     }
 }
 
 /// An ink spinner followed by a status line.
-fn orb_row(shape: crate::ink::Shape, text: impl Into<SharedString>, color: Hsla) -> gpui::Div {
+fn orb_row(text: impl Into<SharedString>, color: Hsla) -> gpui::Div {
     div()
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(crate::ink_border::ink_object_spinner(shape, 20., color))
+        .child(crate::ink_border::ink_spinner(20., color))
         .child(label(text, color, 12.))
 }
 
@@ -2146,7 +2143,7 @@ impl MobileApp {
                     )
                     .when_some(status, |d, s| {
                         let row = if self.signing_in {
-                            orb_row(crate::ink::Shape::Kernel, s, t.text_secondary)
+                            orb_row(s, t.text_secondary)
                         } else {
                             div().child(
                                 label(s, t.text_secondary, 13.)
@@ -3215,7 +3212,7 @@ impl MobileApp {
         let Some(text) = self.connection_status_text() else {
             return div().into_any_element();
         };
-        orb_row(crate::ink::Shape::Kernel, text, t.text_muted)
+        orb_row(text, t.text_muted)
             .id("connection-status")
             .debug_selector(|| "connection-status".into())
             .into_any_element()
@@ -3738,7 +3735,7 @@ impl MobileApp {
             let machine = label(host.clone(), t.text_muted, 10.5).truncate();
             (div(), div().id("chat-metadata").child(machine))
         } else {
-            self.render_composer_context(session, computer, preview, cloud_failover, environments.is_some(), t, cx)
+            self.render_composer_context(session, computer, preview, cloud_failover, environments, t, cx)
         };
         let repository = if choosing {
             div().flex_none().w_full().flex().items_center().gap(px(attachments::ACTION_GAP))

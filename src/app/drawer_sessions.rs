@@ -3,8 +3,9 @@
 //! a parked history preview must not turn an old conversation into a live one.
 
 use super::{created_ms, now_ms, session_title, time_ago};
-use crate::app::session_facts::{Ink, Location, Runtime, clean};
-use crate::app::{MobileApp, Screen, Workspace, a11y::A11yExt as _, label};
+use crate::app::session_facts::{Ink, Location, Machine, Runtime, clean};
+use crate::app::{MobileApp, Screen, Workspace, a11y::A11yExt as _, composer_environments, label, synced_sessions::LIVE_FOR_MS};
+use crate::ink_border::{Icon, ink_icon};
 use crate::theme::Theme;
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px, relative};
 use jcode_mobile_core::{
@@ -33,7 +34,8 @@ struct Row<'a> {
 
 struct Details<'a> {
     repo: String,
-    machine: &'a str,
+    machine: Machine<'a>,
+    machine_until: Option<u64>,
     runtime: Option<Runtime>,
     edits: Option<(u64, u64)>,
 }
@@ -66,7 +68,7 @@ impl<'a> Source<'a> {
         if query.is_empty()
             || self.session_id().is_some_and(contains)
             || contains(&self.title())
-            || (query.starts_with('/') && contains(&self.details().repo))
+            || (query.starts_with('/') && contains(&self.details(None).repo))
         {
             return true;
         }
@@ -110,7 +112,12 @@ impl<'a> Source<'a> {
         clean(Some(branch))
     }
 
-    fn details(self) -> Details<'a> {
+    fn details(self, open: Option<&'a SessionState>) -> Details<'a> {
+        let open = match self {
+            Self::Tab(_, s) => Some(s),
+            Self::Cloud(s) => open.filter(|state| state.session_id.as_ref() == Some(&s.session_id)),
+            Self::Computer(_) => None,
+        };
         let (location, edits) = match self {
             Self::Computer(s) => (
                 Location::computer(s),
@@ -120,23 +127,28 @@ impl<'a> Source<'a> {
                 Location::cloud(
                     Workspace::for_session(&s.session_id),
                     s.working_dir.as_deref(),
+                    open.is_some_and(SessionState::sandbox_active),
                 ),
                 s.edit_stats.map(|e| (e.added, e.removed)),
             ),
             Self::Tab(_, s) => {
                 let location = match s.computer_draft.as_deref() {
-                    Some(machine) => Location { repo: None, machine, runtime: None },
+                    Some(host) => Location { repo: None, machine: Machine::Named(host), runtime: None },
                     None => Location::cloud(
                         s.cloud_workspace(),
                         s.repo_root.as_deref().or(s.working_dir.as_deref()),
+                        s.sandbox_active(),
                     ),
                 };
                 (location, None)
             }
         };
+        let report = open.filter(|s| s.cloud_workspace() == Workspace::Execution)
+            .and_then(|s| composer_environments::rows(s, None));
         Details {
             repo: location.repo.unwrap_or_else(|| "No folder".into()),
-            machine: location.machine,
+            machine: report.map_or(location.machine, Machine::summary),
+            machine_until: None,
             runtime: location.runtime,
             edits,
         }
@@ -144,6 +156,36 @@ impl<'a> Source<'a> {
 }
 
 impl Row<'_> {
+    fn details<'a>(&'a self, app: &'a MobileApp, now: u64) -> Details<'a> {
+        let mut details = self.source.details(self.tab.map(|(_, state)| state));
+        let Source::Computer(s) = self.source else { return details };
+        if details.runtime != Some(Runtime::Serverless) { return details; }
+        // The open chat can have a newer snapshot than the sidebar catalog.
+        // Never give either source extra lifetime just because it was drawn.
+        let seen_until = app.synced.last_live(&s.session_id).map(|seen| seen.saturating_add(LIVE_FOR_MS));
+        let catalog = seen_until.zip(s.live_environments());
+        let chat = self.tab.and_then(|(id, state)| {
+            let row = app.computer_session(id)?;
+            if row.session_id != s.session_id || row.host != s.host { return None; }
+            Some((app.computer_environments_until_ms(id)?, state, row))
+        });
+        let report = chat.and_then(|(end, state, row)| Some((end, composer_environments::rows(state, Some(row))?)));
+        if let Some((end, rows)) = catalog.into_iter().chain(report).max_by_key(|(end, _)| *end) {
+            details.machine = Machine::summary(rows);
+            details.machine_until = Some(end);
+        } else if details.machine == Machine::Sandbox {
+            // Legacy selections are live indications, not the host's name.
+            let local = chat.filter(|(_, _, row)| crate::app::session_facts::live_legacy_sandbox(row));
+            details.machine_until = seen_until.max(local.map(|(end, _, _)| end));
+            if details.machine_until.is_none() { details.machine = Machine::Empty; }
+        }
+        if details.machine_until.is_some_and(|end| end <= now) {
+            details.machine = Machine::Empty;
+            details.machine_until = None;
+        }
+        details
+    }
+
     fn presence(&self, now: u64) -> String {
         if self.live {
             "Live".into()
@@ -315,7 +357,7 @@ impl MobileApp {
     pub(in crate::app) fn render_session_list(
         &mut self,
         t: &Theme,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if let Some(start) = self.drawer_tab_swipe.as_ref().and_then(|s| s.returning) {
@@ -358,11 +400,20 @@ impl MobileApp {
             list = list.child(label(text, t.text_secondary, 12.).px(px(16.)).py(px(12.)));
         }
         let now = now_ms();
+        let mut deadline = u64::MAX;
         for row in rows.iter().take(limit) {
-            list = list.child(self.render_drawer_row(row, now, t, cx));
+            let details = row.details(self, now);
+            if let Some(end) = details.machine_until {
+                deadline = deadline.min(end);
+            }
+            list = list.child(self.render_drawer_row(row, details, now, t, cx));
             if let Source::Computer(s) = row.source {
                 list = list.children(self.drawer_continuation(s, t, cx));
             }
+        }
+        // One timer for the visible list, including an idle docked sidebar.
+        if deadline != u64::MAX {
+            crate::app::composer_context::expire_at("drawer-environments-expiry", now, deadline, window, cx);
         }
         if rows.len() > limit {
             list = list.child(
@@ -403,6 +454,7 @@ impl MobileApp {
     fn render_drawer_row(
         &self,
         row: &Row<'_>,
+        details: Details<'_>,
         now: u64,
         t: &Theme,
         cx: &mut Context<Self>,
@@ -419,7 +471,6 @@ impl MobileApp {
         let swipe = self.drawer_tab_swipe.as_ref().filter(|s| Some(s.tab) == closable);
         let reveal = swipe.map_or(0., super::TabSwipe::reveal);
         let title = row.source.title().replace(['\n', '\r'], " ");
-        let details = row.source.details();
         let ink = Ink::new(t, details.runtime);
         let when = row.presence(now);
         let line = || {
@@ -488,14 +539,15 @@ impl MobileApp {
                         .max_w(relative(0.36)))
             })
             .child("·")
-            .child(
-                field(
-                    div()
-                        .text_color(ink.machine)
-                        .child(details.machine.to_owned()),
-                )
-                .flex_shrink(0.5),
-            )
+            .child(match details.machine.icon() {
+                icon @ Icon::Kernel { active } => {
+                    let side = (f32::from(crate::system::fs(11.)) * 1.3).clamp(16., 28.);
+                    let color = if active { ink.machine } else { t.text_secondary };
+                    div().flex_none().size(px(side)).child(ink_icon(icon, side, side, color))
+                }
+                Icon::Svg(_) => field(div().text_color(ink.machine).child(details.machine.label().to_owned()))
+                    .flex_shrink(0.5),
+            })
             .when_some(details.runtime, |d, runtime| {
                 d.child("·").child(
                     field(div().text_color(ink.runtime).child(runtime.label())).flex_shrink(0.3),
@@ -521,7 +573,7 @@ impl MobileApp {
         if let Some(branch) = row.branch {
             description.push_str(&format!(", branch {branch}"));
         }
-        description.push_str(&format!(", {}", details.machine));
+        description.push_str(&format!(", {}", details.machine.label()));
         if let Some(runtime) = details.runtime {
             description.push_str(&format!(", {}", runtime.label()));
         }
@@ -614,9 +666,77 @@ impl MobileApp {
 
 #[cfg(test)]
 mod tests {
-    use super::Runtime;
+    use super::{Machine, Runtime};
     use crate::app::navigation_coverage::mount;
     use serde_json::json;
+
+    #[gpui::test]
+    fn execution_snapshot_does_not_use_the_publishing_computer_as_an_executor(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        let row = |rows| serde_json::from_value(json!({
+            "session_id":"source", "source":"local", "host":"Publisher", "live":true,
+            "context":{"runtime":"serverless", "execution_machine":"sandbox", "execution_environments":rows}
+        })).unwrap();
+        let idle = json!({"kind":"sandbox", "name":"Sandbox 1", "state":"idle"});
+        let offline = json!({"kind":"sandbox", "name":"Sandbox 2", "state":"offline"});
+        let busy = json!({"kind":"device", "name":"box", "state":"busy"});
+        view.update(cx, |app, cx| {
+            for (snapshot, machine) in [
+                (json!([]), Machine::Empty),
+                (json!([offline]), Machine::Empty),
+                (json!([offline, idle]), Machine::Sandbox),
+                (json!([idle, busy]), Machine::Named("box")),
+            ] {
+                app.synced.replace_sessions(vec![row(snapshot)]);
+                let observed = app.synced.last_live("source").unwrap();
+                let rows = app.drawer_rows("", cx);
+                let live = rows[0].details(app, observed);
+                assert_eq!(live.machine, machine);
+                assert_eq!(live.machine_until, Some(observed + super::LIVE_FOR_MS));
+                let expired = rows[0].details(app, observed + super::LIVE_FOR_MS);
+                assert_eq!(expired.machine, Machine::Empty);
+                assert_eq!(expired.machine_until, None);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn active_chat_cannot_lend_its_sandbox_to_a_changed_runtime_or_host(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            let row = |host: &str, runtime: &str| serde_json::from_value::<super::SyncedSession>(json!({
+                "session_id":"source", "source":"local", "host":host, "live":true,
+                "context":{"runtime":runtime}
+            })).unwrap();
+            let mut chat = row("Publisher", "serverless");
+            chat.context.as_mut().unwrap().execution_environments = Some(serde_json::from_value(json!([
+                {"kind":"sandbox", "name":"Sandbox 1", "state":"busy"}
+            ])).unwrap());
+            app.open_local_chat(chat, None, cx);
+            for (host, runtime, machine) in [
+                ("Publisher", "serverless", Machine::Sandbox),
+                ("Other", "serverless", Machine::Named("Other")),
+                ("Publisher", "local", Machine::Named("Publisher")),
+            ] {
+                app.synced.replace_sessions(vec![row(host, runtime)]);
+                let rows = app.drawer_rows("", cx);
+                assert_eq!(rows[0].details(app, super::now_ms()).machine, machine);
+            }
+        });
+    }
+
+    #[test]
+    fn catalog_never_borrows_another_tabs_sandbox() {
+        use super::Source;
+        let live = crate::app::session_facts::sandbox_session("session_exec-live");
+        let row = |id| serde_json::from_value(json!({"session_id": id, "status":"running"})).unwrap();
+        let same = row("session_exec-live");
+        let other = row("session_exec-other");
+        assert_eq!(Source::Cloud(&same).details(None).machine, Machine::Empty);
+        assert_eq!(Source::Cloud(&other).details(Some(&live)).machine, Machine::Empty);
+        assert_eq!(Source::Cloud(&same).details(Some(&live)).machine, Machine::Sandbox);
+        assert_eq!(Source::Tab(1, &live).details(None).machine, Machine::Sandbox);
+    }
 
     #[gpui::test]
     fn pending_computer_tab_never_borrows_cloud_metadata(cx: &mut gpui::TestAppContext) {
@@ -630,8 +750,8 @@ mod tests {
             assert!(app.drawer_rows("old", cx).is_empty());
             let rows = app.drawer_rows("laptop", cx);
             assert_eq!(rows.len(), 1);
-            let details = rows[0].source.details();
-            assert_eq!(details.machine, "Laptop");
+            let details = rows[0].details(app, super::now_ms());
+            assert_eq!(details.machine, Machine::Named("Laptop"));
             assert_eq!(details.repo, "No folder");
             assert_eq!(details.runtime, None);
             assert_eq!(rows[0].branch, None);
@@ -719,7 +839,7 @@ mod tests {
             let rows = app.drawer_rows("", cx);
             assert_eq!(rows.iter().map(|row| row.source.session_id().unwrap()).collect::<Vec<_>>(),
                 ["new", "session_exec-middle", "old"]);
-            assert_eq!(rows[1].source.details().machine, "Cloud");
+            assert_eq!(rows[1].details(app, super::now_ms()).machine, Machine::Empty);
             assert_eq!(rows[2].presence(240000), "3m ago");
             assert_eq!(app.drawer_rows("pinned", cx).len(), 1);
             assert_eq!(app.drawer_rows("/a", cx).len(), 2);
@@ -741,8 +861,8 @@ mod tests {
             ])).unwrap();
             let rows = app.drawer_rows("", cx);
             assert_eq!(rows.len(), 2);
-            let details = rows[0].source.details();
-            assert_eq!((details.repo.as_str(), details.machine, details.runtime), ("/widgets", "buildbox", Some(Runtime::Serverless)));
+            let details = rows[0].details(app, super::now_ms());
+            assert_eq!((details.repo.as_str(), details.machine, details.runtime), ("/widgets", Machine::Named("buildbox"), Some(Runtime::Serverless)));
             assert_eq!(details.edits, Some((42, 7)));
             assert!(rows[0].working && rows[0].presence(61000) == "Live");
             assert!(!rows[1].working && rows[1].presence(61000) == "1m ago");
@@ -772,7 +892,7 @@ mod tests {
             assert_eq!(app.drawer_rows("", cx).len(), 3);
             assert!(app.drawer_rows("empty", cx).is_empty());
             assert_eq!(app.drawer_rows("history", cx).len(),1);
-            assert!(app.drawer_rows("picture", cx)[0].source.details().runtime.is_none());
+            assert!(app.drawer_rows("picture", cx)[0].details(app, super::now_ms()).runtime.is_none());
             app.composer.update(cx, |text,cx|text.set_text("Draft", cx));
             assert_eq!(app.drawer_rows("", cx).len(), 4);
             app.focus_tab(0,cx);

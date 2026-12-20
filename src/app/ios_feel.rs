@@ -560,11 +560,7 @@ impl MobileApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(crate::ink_border::ink_object_spinner(
-                                    crate::ink::Shape::Kernel,
-                                    22.,
-                                    t.text,
-                                )),
+                                .child(crate::ink_border::ink_spinner(22., t.text)),
                         )
                         .child(label(
                             if dictate && armed {

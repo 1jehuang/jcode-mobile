@@ -52,6 +52,20 @@ validation. Each connection owns its grant. Only the HTTP pool is shared.
 
 ### Tool locations below the composer
 
+The cloud at the left of the footer identifies **serverless inference**.
+It says nothing about tool access. In a new chat the hollow FrameKernel
+mark means no active execution environment. A stationary frame with a core
+means a connected sandbox. Tap the mark for its meaning. A named computer
+or a persistent Cloud VM keeps its own label. The donut indicates general
+work, connecting or refreshing, never an environment change.
+
+When a chat reports locations, the activity row replaces the single mark.
+Busy and idle sandboxes have a core. Offline sandboxes have an empty frame
+and an explicit status. The sidebar summarizes one current location, preferring
+busy over idle in report order. A report containing only offline locations
+leaves the sidebar frame empty. A disconnected Direct Cloud link hides its
+last report without erasing the chat's history.
+
 `execution_environments` is an optional, ordered **display snapshot for one
 chat**, not a capability, routing instruction, list of available machines or
 request to start one. For example:
@@ -75,8 +89,12 @@ settle busy indicators. Clearing or replacing the chat retires its locations.
 
 For computer sync the same array is optional inside **live serverless**
 `context`. Reports expire after 45 seconds without another typed snapshot.
-Neither a swipe-only history read nor another computer can renew them. Legacy
-VM and computer labels continue to work without the extension. See the
+Neither a swipe-only history read nor another computer can renew them.
+On older gateways only a structured `execution_machine` value of
+`"sandbox"` marks a sandbox for the current direct turn. A live synced
+serverless context can also report that selection, subject to the same
+heartbeat limit. This fallback cannot override a fresh typed list, even an
+empty one. VM and computer labels continue to work without the extension. See the
 [private comparison fixtures](RELEASE_VISUALS.md#execution-environment-previews).
 
 ## Persistent workspace connections

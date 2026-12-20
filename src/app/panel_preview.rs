@@ -16,7 +16,7 @@ impl MobileApp {
         let opening = parked.lazy_startup && session.session_id.is_some() && !loaded;
         let mut status = Self::connection_status_text_for(session)
             .filter(|_| !(parked.lazy_startup && loaded))
-            .map(|text| orb_row(crate::ink::Shape::Kernel, text, t.text_muted));
+            .map(|text| orb_row(text, t.text_muted));
         let earlier = self.earlier_preview_label(id);
         let glass = glass::Glass::default();
         let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);

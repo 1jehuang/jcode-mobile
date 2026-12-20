@@ -226,14 +226,27 @@ pub trait InkBorder: ParentElement + Styled + Sized {
 
 impl<T: ParentElement + Styled> InkBorder for T {}
 
-type IconKey = (&'static str, u32, u32, [u8; 4]);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Icon {
+    Svg(&'static str),
+    Kernel { active: bool },
+}
+
+impl From<&'static str> for Icon {
+    fn from(path: &'static str) -> Self {
+        Self::Svg(path)
+    }
+}
+
+type IconKey = (Icon, u32, u32, [u8; 4]);
 
 thread_local! {
     static ICONS: RefCell<HashMap<IconKey, Option<Arc<RenderImage>>>> = RefCell::default();
 }
 
-/// An SVG icon (stroke = currentColor) drawn with the ink pen.
-pub fn ink_icon(path: &'static str, w: f32, h: f32, ink: Hsla) -> impl IntoElement {
+/// Static ink stamps share a tint and size cache. Neither kind ticks a spinner.
+pub fn ink_icon(icon: impl Into<Icon>, w: f32, h: f32, ink: Hsla) -> impl IntoElement {
+    let icon = icon.into();
     canvas(|_, _, _| {}, move |bounds, _, window, _| {
         let scale = window.scale_factor().clamp(1., 3.);
         let pw = (f32::from(bounds.size.width) * scale).round().clamp(1., 512.) as u32;
@@ -242,8 +255,14 @@ pub fn ink_icon(path: &'static str, w: f32, h: f32, ink: Hsla) -> impl IntoEleme
         let image = ICONS.with(|icons| {
             icons
                 .borrow_mut()
-                .entry((path, pw, ph, color))
-                .or_insert_with(|| render_icon(path, pw, ph, scale, color))
+                .entry((icon, pw, ph, color))
+                .or_insert_with(|| match icon {
+                    Icon::Svg(path) => render_icon(path, pw, ph, scale, color),
+                    Icon::Kernel { active } => {
+                        let n = pw.min(ph);
+                        Some(tint(&kernel_mask(active, n), n, color))
+                    }
+                })
                 .clone()
         });
         if let Some(image) = image {
@@ -253,6 +272,18 @@ pub fn ink_icon(path: &'static str, w: f32, h: f32, ink: Hsla) -> impl IntoEleme
     .flex_none()
     .w(px(w))
     .h(px(h))
+}
+
+fn kernel_mask(active: bool, side: u32) -> image::GrayImage {
+    use crate::ink::KERNEL_SIDE;
+    let alpha: &[u8; KERNEL_SIDE * KERNEL_SIDE] = if active {
+        include_bytes!(concat!(env!("OUT_DIR"), "/kernel-active.alpha"))
+    } else {
+        include_bytes!(concat!(env!("OUT_DIR"), "/kernel-empty.alpha"))
+    };
+    let n = KERNEL_SIDE as u32;
+    let mask = image::ImageBuffer::<image::Luma<u8>, _>::from_raw(n, n, &alpha[..]).unwrap();
+    image::imageops::resize(&mask, side, side, image::imageops::FilterType::Lanczos3)
 }
 
 fn bgra(ink: Hsla) -> [u8; 4] {
@@ -355,7 +386,7 @@ pub fn ink_spinner(side: f32, ink: Hsla) -> impl IntoElement {
     ink_object_spinner(crate::ink::Shape::Donut, side, ink)
 }
 
-/// A product object (donut, gear, kernel, form tower) turning in ink.
+/// A product object (donut, gear, form tower) turning in ink.
 ///
 /// Each (object, size) is raymarched off the main thread and tinted on demand.
 #[track_caller]
@@ -537,6 +568,31 @@ fn tint(alpha: &[u8], n: u32, color: [u8; 4]) -> Arc<RenderImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_icons_share_a_frame_and_read_without_color() {
+        let (frame, kernel) = crate::ink::kernel_icons();
+        let n = crate::ink::KERNEL_SIDE as u32;
+        assert_eq!(kernel_mask(false, n).into_raw(), frame);
+        assert_eq!(kernel_mask(true, n).into_raw(), kernel);
+        for side in [16, 20, 22, 32, 40, 60, 66] {
+            let empty = kernel_mask(false, side);
+            let full = kernel_mask(true, side);
+            let center = side / 2;
+            assert!(empty[(center, center)][0] < 8);
+            assert!(full[(center, center)][0] > 145);
+            let mut rim = 0;
+            for (x, y, p) in empty.enumerate_pixels() {
+                if p[0] > 76 {
+                    rim += 1;
+                }
+                if x.abs_diff(center).max(y.abs_diff(center)) > side / 3 {
+                    assert!(p[0].abs_diff(full[(x, y)][0]) < 6);
+                }
+            }
+            assert!(rim > side * side / 8, "faint {side}px kernel frame");
+        }
+    }
 
     #[test]
     fn spinner_frames_leave_clear_margins_and_an_open_resting_donut() {
@@ -758,7 +814,6 @@ mod tests {
             ("icons/play.svg", 24, 24),
             ("icons/git-branch.svg", 13, 13),
             ("icons/cloud.svg", 13, 13),
-            ("icons/sandbox.svg", 14, 14),
             ("icons/laptop.svg", 14, 11),
             ("icons/refresh.svg", 17, 17),
             ("icons/microphone.svg", 20, 26),
