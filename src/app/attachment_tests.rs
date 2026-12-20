@@ -316,27 +316,152 @@ fn plus_shows_three_nonoverlapping_attachment_controls(cx: &mut TestAppContext) 
     use crate::app::navigation_coverage::draw;
     let (view, cx) = mount(cx);
     let choices = ["attach-camera", "attach-library", "attach-file"];
-    for (width, choice) in [320., 390., 430.].into_iter().zip(choices) {
+    for ((width, height), choice) in [(320., 568.), (390., 844.), (430., 932.)].into_iter().zip(choices) {
         view.update(cx, |app, cx| {
-            app.device = Some((width, 844.));
+            app.device = Some((width, height));
             cx.notify();
         });
-        cx.simulate_resize(size(px(width), px(844.)));
+        cx.simulate_resize(size(px(width), px(height)));
         tap(cx, "attach-photo");
         draw(cx);
         let buttons = choices.map(|id| cx.debug_bounds(id).unwrap());
         let mut right = px(0.);
         for button in buttons {
-            assert!(button.size.width >= px(44.) && button.size.height >= px(44.));
+            assert_eq!(button.size, size(px(44.), px(44.)));
             assert_eq!(button.center().y, buttons[0].center().y);
             assert!(button.left() >= right && button.right() <= px(width), "{width}: {buttons:?}");
             right = button.right();
         }
+        let preview = cx.debug_bounds("attach-preview").expect("+ opens the viewfinder");
+        assert!(preview.left() >= right + px(10.) && preview.right() <= px(width));
+        assert!(preview.size.width >= px(120.) && preview.size.height == px(84.));
+        assert_eq!(preview.center().y, buttons[0].center().y);
+        assert!(preview.top() >= px(height * 0.4));
+        assert!(preview.bottom() <= cx.debug_bounds("composer-input").unwrap().top());
+        assert!(cx.debug_bounds("camera-pane").is_none());
+        assert!(cx.debug_bounds("attaching-photo-indicator").is_none());
+        view.read_with(cx, |app, _| assert!(!app.attaching_media() && !app.media_owns_tab(app.active_tab)));
         assert!(cx.debug_bounds("attach-video-file").is_none());
         tap(cx, choice);
         draw(cx);
         assert!(choices.iter().all(|id| cx.debug_bounds(id).is_none()));
-        view.read_with(cx, |app, _| assert!(!app.attach.menu));
+        assert!(cx.debug_bounds("attach-preview").is_none());
+        view.read_with(cx, |app, _| assert!(!app.attach.menu && app.attach.tray_camera.is_none()));
+    }
+}
+
+#[gpui::test]
+fn tray_camera_is_passive_until_a_live_tile_tap_and_never_sends(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::draw;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("camera-preview".into());
+        app.composer.update(cx, |t, cx| t.set_text("Keep my caption", cx));
+        app.attach.pending.push(video());
+    });
+    tap(cx, "attach-photo");
+    let first = view.update(cx, |app, cx| {
+        let request = app.attach.tray_camera.unwrap();
+        app.on_media(request, Event::Attachment(photo()), cx);
+        assert_eq!(app.attach.pending, [video()], "unsolicited photo");
+        request
+    });
+    tap(cx, "attach-photo");
+    view.read_with(cx, |app, _| assert!(app.attach.tray_camera.is_none()));
+    tap(cx, "attach-photo");
+    let current = view.update(cx, |app, cx| {
+        let current = app.attach.tray_camera.unwrap();
+        assert_ne!(current, first);
+        app.take_tray_photo(first, cx);
+        app.on_media(first, Event::Unavailable, cx);
+        assert!(!app.attaching_media());
+        assert_eq!(app.attach.tray_camera, Some(current));
+        current
+    });
+    tap(cx, "attach-preview");
+    draw(cx);
+    assert!(cx.debug_bounds("attachment-menu").is_none());
+    assert!(cx.debug_bounds("camera-pane").is_none());
+    tap(cx, "send");
+    view.update(cx, |app, cx| {
+        let pick = app.attach.target.unwrap();
+        assert_eq!((pick.request, pick.tab, pick.source), (current, app.active_tab, Source::Camera));
+        assert!(app.attaching_media());
+        app.on_media(current, Event::Attachment(photo()), cx);
+        app.on_media(current, Event::Done, cx);
+        assert!(!app.attaching_media() && app.attach.tray_camera.is_none());
+        assert_eq!(app.composer.read(cx).text(), "Keep my caption");
+        assert_eq!(app.attach.pending, [video(), photo()]);
+        assert!(app.session.transcript.is_empty());
+    });
+    // An uncommitted preview, unlike an actual capture, never disables Send.
+    tap(cx, "attach-photo");
+    tap(cx, "send");
+    draw(cx);
+    view.read_with(cx, |app, _| {
+        assert!(app.attach.tray_camera.is_none() && !app.attach.menu);
+        assert_eq!(app.session.transcript.len(), 1);
+        assert_eq!(app.session.transcript[0].text, "Keep my caption");
+        assert_eq!(app.session.images_for(app.session.transcript[0].id), [video(), photo()]);
+    });
+}
+
+#[gpui::test]
+fn unavailable_preview_keeps_all_sources_and_no_hidden_camera(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::draw;
+    let (view, cx) = mount(cx);
+    tap(cx, "attach-photo");
+    view.update(cx, |app, cx| {
+        let request = app.attach.tray_camera.unwrap();
+        app.on_media(request, Event::Unavailable, cx);
+        assert!(app.attach.menu && !app.attaching_media());
+        assert!(app.test_toast().is_none());
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("attach-preview").is_none());
+    for id in ["attach-camera", "attach-library", "attach-file"] {
+        assert_eq!(cx.debug_bounds(id).unwrap().size, size(px(44.), px(44.)));
+    }
+    tap(cx, "attach-library");
+    tap(cx, "attach-photo");
+    view.update(cx, |app, cx| {
+        assert!(app.attach.tray_camera.is_some());
+        app.model_picker = true;
+        cx.notify();
+    });
+    draw(cx);
+    view.update(cx, |app, cx| {
+        assert!(!app.attach.menu && app.attach.tray_camera.is_none());
+        app.model_picker = false;
+        cx.notify();
+    });
+    tap(cx, "attach-photo");
+    cx.update(|window, cx| view.update(cx, |app, cx| {
+        assert!(app.system_back(window, cx));
+        assert!(!app.attach.menu && app.attach.tray_camera.is_none());
+    }));
+}
+
+#[gpui::test]
+fn cancelled_tray_shutter_and_tab_switch_reject_late_photos(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    for switch in [false, true] {
+        tap(cx, "attach-photo");
+        tap(cx, "attach-preview");
+        let request = view.read_with(cx, |app, _| app.attach.target.unwrap().request);
+        if switch {
+            view.update(cx, |app, cx| app.new_tab(cx));
+        } else {
+            tap(cx, "attaching-photo-indicator");
+        }
+        view.update(cx, |app, cx| {
+            assert!(app.attach.target.is_none() && app.attach.tray_camera.is_none());
+            app.on_media(request, Event::Attachment(photo()), cx);
+            app.on_media(request, Event::Done, cx);
+            assert!(app.attach.pending.is_empty());
+            assert!(app.parked.iter().all(|tab| tab.attachments.is_empty()));
+        });
     }
 }
 

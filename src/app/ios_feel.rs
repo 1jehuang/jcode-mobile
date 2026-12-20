@@ -130,6 +130,11 @@ impl MobileApp {
             cx.notify();
             return true;
         }
+        if self.attach.menu && self.camera_unobstructed() && !self.has_tab_interaction() {
+            self.dismiss_attach_menu();
+            cx.notify();
+            return true;
+        }
         if self.focused_text_input(window, cx).is_some() || self.keyboard_up {
             window.blur(cx);
             window.dismiss_virtual_keyboard();

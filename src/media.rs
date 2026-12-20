@@ -138,6 +138,27 @@ pub fn camera_open(request: u64) -> bool {
     imp::camera_open(request)
 }
 
+/// The + tray is not a picker. Never fall back to a system presentation just
+/// for opening it, including on older bridges with only the large viewfinder.
+pub(crate) fn camera_preview(request: u64) -> bool {
+    *CAMERA_FRAME.lock().unwrap() = None;
+    #[cfg(target_os = "ios")]
+    return imp::camera_preview(request);
+    #[cfg(not(target_os = "ios"))]
+    imp::camera_open(request)
+}
+
+/// Promote this preview, and only this preview, to a single photo request.
+pub(crate) fn camera_snapshot(request: u64, _local: bool) -> bool {
+    #[cfg(target_os = "ios")]
+    return imp::camera_snapshot(request);
+    #[cfg(not(target_os = "ios"))]
+    {
+        // The Linux phone harness can supply a synthetic camera image.
+        cfg!(test) || (!cfg!(target_os = "android") && imp::pick(request, Source::Camera, 1, _local))
+    }
+}
+
 /// Window rectangle (logical px) the viewfinder covers. A width or height
 /// under one pixel hides it without stopping the camera.
 pub fn camera_frame(x: f32, y: f32, w: f32, h: f32) {
@@ -215,6 +236,7 @@ mod imp {
     type Pick = unsafe extern "C" fn(u64, i32, i32, Option<Callback>) -> i32;
     type CancelPick = unsafe extern "C" fn(u64);
     type CameraOpen = unsafe extern "C" fn(u64, Option<Callback>) -> i32;
+    type CameraSnapshot = unsafe extern "C" fn(u64) -> i32;
     type CameraFrame = unsafe extern "C" fn(f64, f64, f64, f64);
     type CameraClose = unsafe extern "C" fn();
     type PlayVideo = unsafe extern "C" fn(*const u8, usize, *const c_char) -> i32;
@@ -266,12 +288,27 @@ mod imp {
     }
 
     pub(super) fn camera_open(request: u64) -> bool {
+        open_viewfinder(request, c"jcode_camera_open_v2")
+    }
+
+    pub(super) fn camera_preview(request: u64) -> bool {
+        symbol(c"jcode_camera_snapshot").is_some()
+            && open_viewfinder(request, c"jcode_camera_preview")
+    }
+
+    pub(super) fn camera_snapshot(request: u64) -> bool {
+        let Some(capture) = symbol(c"jcode_camera_snapshot") else { return false };
+        // SAFETY: InlineCamera.swift checks the active UInt64 token on the main thread.
+        unsafe { std::mem::transmute::<*mut c_void, CameraSnapshot>(capture)(request) == 1 }
+    }
+
+    fn open_viewfinder(request: u64, name: &CStr) -> bool {
         // The frame and close calls must exist too, or the view could never
         // be placed or dismissed.
         if symbol(c"jcode_camera_frame").is_none() || symbol(c"jcode_camera_close").is_none() {
             return false;
         }
-        let Some(open) = symbol(c"jcode_camera_open_v2") else {
+        let Some(open) = symbol(name) else {
             return false;
         };
         // SAFETY: signatures match ios-ext/Sources/JcodeBridge/InlineCamera.swift.

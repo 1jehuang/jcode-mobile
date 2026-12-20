@@ -3682,7 +3682,7 @@ impl MobileApp {
         // Reserve composer chrome and metadata before budgeting visible rows.
         let tray = if pending.is_empty() { 0. } else { 64. };
         let menu = if !preview && self.attach.menu {
-            52.
+            self.attach.menu_height(self.keyboard_up) + 8.
         } else {
             0.
         };

@@ -55,6 +55,9 @@ pub(super) struct State {
     pub(super) menu: bool,
     /// The inline viewfinder is open above the transcript.
     pub(super) camera: bool,
+    /// The + row has a live camera but does not own the draft. It acquires
+    /// a matching target only when the user taps the shutter tile.
+    tray_camera: Option<u64>,
     /// One owner for the full native batch, including delayed terminal events.
     target: Option<Pick>,
     thumbs: Thumbs,
@@ -81,6 +84,24 @@ enum Thumb {
 struct Thumbs(Rc<RefCell<HashMap<u64, Thumb>>>);
 
 impl State {
+    pub(super) fn menu_height(&self, keyboard: bool) -> f32 {
+        if !self.menu {
+            0.
+        } else if self.tray_camera.is_none() {
+            44.
+        } else if keyboard {
+            60.
+        } else {
+            84.
+        }
+    }
+
+    fn stop_tray_camera(&mut self) {
+        if self.tray_camera.take().is_some() {
+            media::camera_close();
+        }
+    }
+
     /// Mirror the live flex-wrap rows for the caption dock. Each row takes
     /// its tallest tile plus one gap (top padding for the first row).
     pub(super) fn prompt_photo_size(&self, images: &[SessionImage], width: Pixels) -> Size<Pixels> {
@@ -154,11 +175,14 @@ impl MobileApp {
 
     pub(super) fn cancel_media_for_tab(&mut self, tab: u64) {
         if tab == self.active_tab {
+            self.dismiss_attach_menu();
             media::invalidate_composer();
         }
         if let Some(pick) = self.attach.target.filter(|pick| pick.tab == tab) {
             self.attach.target = None;
-            if std::mem::take(&mut self.attach.camera) {
+            if self.attach.tray_camera == Some(pick.request) {
+                self.attach.stop_tray_camera();
+            } else if std::mem::take(&mut self.attach.camera) {
                 media::camera_close();
             } else {
                 media::cancel_pick(pick.request);
@@ -208,6 +232,15 @@ impl MobileApp {
                 self.attachment_error(pick.tab, message);
             }
             Event::Done | Event::Cancelled | Event::Unavailable => {
+                if self.attach.tray_camera == Some(request) {
+                    self.attach.tray_camera = None;
+                    if pick.is_none() {
+                        // A passive preview can fail or be interrupted. Keep
+                        // all three actions available, without a picker error.
+                        cx.notify();
+                        return;
+                    }
+                }
                 let Some(pick) = pick else { return };
                 self.attach.target = None;
                 self.attach.camera = false;
@@ -278,12 +311,62 @@ impl MobileApp {
 
     pub(super) fn toggle_attach_menu(&mut self, cx: &mut Context<Self>) {
         haptics::play(Haptic::Light);
-        self.attach.menu = !self.attach.menu;
+        if self.attach.menu {
+            self.dismiss_attach_menu();
+        } else if self.attach.target.is_some() {
+            self.toast("Still attaching previous selection…");
+        } else {
+            self.attach.menu = true;
+            if self.can_preview_camera() {
+                let request = media::next_request();
+                self.attach.tray_camera = media::camera_preview(request).then_some(request);
+            }
+        }
+        cx.notify();
+    }
+
+    fn can_preview_camera(&self) -> bool {
+        self.camera_unobstructed()
+            && !self.has_tab_interaction()
+            && !self.voice.starting
+            && self.voice.recording.is_none()
+            && !self.voice.sending()
+            && self.attach.pending.len() < MAX_ATTACHMENTS
+    }
+
+    pub(super) fn dismiss_attach_menu(&mut self) {
+        self.attach.menu = false;
+        // After a shutter tap the normal picker lifecycle owns this camera.
+        if self.attach.target.is_none() {
+            self.attach.stop_tray_camera();
+        }
+    }
+
+    fn take_tray_photo(&mut self, request: u64, cx: &mut Context<Self>) {
+        if !self.attach.menu || self.attach.tray_camera != Some(request)
+            || self.attach.target.is_some() || !self.can_preview_camera()
+        {
+            return;
+        }
+        let local = self.is_local_chat();
+        if media::camera_snapshot(request, local) {
+            haptics::play(Haptic::Light);
+            self.waking_draft = None;
+            self.attach.target = Some(Pick {
+                request,
+                tab: self.active_tab,
+                source: Source::Camera,
+                local,
+            });
+            self.attach.menu = false;
+        } else {
+            self.toast("Camera isn’t ready yet. Tap again to take a photo.");
+        }
         cx.notify();
     }
 
     fn begin_pick(&mut self, source: Source) -> Option<Pick> {
-        self.attach.menu = false;
+        self.dismiss_attach_menu();
         if self.attach.pending.len() >= MAX_ATTACHMENTS {
             self.toast("Up to 4 attachments per message");
             return None;
@@ -343,7 +426,11 @@ impl MobileApp {
         // Parking a tab reuses the composer entity for another draft. Discard
         // deferred native menu actions, but keep a parked system pick alive.
         media::invalidate_composer();
-        if std::mem::take(&mut self.attach.camera) {
+        if self.attach.tray_camera.is_some() {
+            self.attach.menu = false;
+            self.attach.target = None;
+            self.attach.stop_tray_camera();
+        } else if std::mem::take(&mut self.attach.camera) {
             self.attach.target = None;
             media::camera_close();
         }
@@ -364,10 +451,36 @@ impl MobileApp {
 
     /// Off the chat screen the pane is not laid out, so nothing would move
     /// the native view away. Hide it until the chat returns.
-    pub(super) fn park_camera_off_chat(&self) {
+    pub(super) fn park_camera_off_chat(&mut self) {
+        // The native overlay outlives the GPUI row. Retire it on sends,
+        // recalls and sheets that bypass the + button.
+        if self.attach.tray_camera.is_some() && self.attach.target.is_none()
+            && (!self.attach.menu || !self.can_preview_camera())
+        {
+            self.dismiss_attach_menu();
+        }
         if self.attach.camera && self.screen != super::Screen::Chat {
             media::camera_frame(0., 0., 0., 0.);
         }
+    }
+
+    /// The same window-space coordinates drive the swipe pane and the + tile.
+    fn camera_slot(show: bool) -> impl IntoElement {
+        gpui::canvas(
+            move |b: gpui::Bounds<Pixels>, _, _| {
+                if show {
+                    media::camera_frame(
+                        f32::from(b.origin.x), f32::from(b.origin.y),
+                        f32::from(b.size.width), f32::from(b.size.height),
+                    );
+                } else {
+                    media::camera_frame(0., 0., 0., 0.);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Slot the native viewfinder is laid over. The transcript and composer
@@ -401,25 +514,7 @@ impl MobileApp {
                 .text_size(crate::system::fs(12.))
                 .text_color(gpui::white().opacity(0.6))
                 .child("Camera")
-                .child(
-                    gpui::canvas(
-                        move |b: gpui::Bounds<gpui::Pixels>, _, _| {
-                            if show {
-                                media::camera_frame(
-                                    f32::from(b.origin.x),
-                                    f32::from(b.origin.y),
-                                    f32::from(b.size.width),
-                                    f32::from(b.size.height),
-                                );
-                            } else {
-                                media::camera_frame(0., 0., 0., 0.);
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
+                .child(Self::camera_slot(show))
                 // Only reachable where no native viewfinder covers the slot.
                 .child(
                     div()
@@ -527,6 +622,7 @@ impl MobileApp {
     }
 
     fn open_video(&mut self, clip: &SessionImage, cx: &mut Context<Self>) {
+        self.dismiss_attach_menu();
         // The native player and the microphone share the device audio session.
         if self.voice.starting || self.voice.recording.is_some() || self.voice.busy || self.voice.sending() {
             self.toast("Finish your voice message before playing a video.");
@@ -667,7 +763,7 @@ impl MobileApp {
         }
         window.blur(cx);
         window.dismiss_virtual_keyboard();
-        self.attach.menu = false;
+        self.dismiss_attach_menu();
         self.attach.viewer = Some((tab, id));
         cx.notify();
     }
@@ -799,6 +895,38 @@ impl MobileApp {
         }).collect()
     }
 
+    fn tray_viewfinder(&self, request: u64, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let tile = div()
+            .id(("attach-preview", request))
+            .debug_selector(|| "attach-preview".into())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .max_w(px(224.))
+            .h_full()
+            .rounded(px(14.))
+            .overflow_hidden()
+            .bg(t.surface)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .a11y_button("Take photo from live preview")
+            .child(crate::ink_border::ink_icon("icons/camera.svg", 20., 20., t.text_muted))
+            .child(Self::camera_slot(self.can_preview_camera()))
+            .on_click(cx.listener(move |this, _, _, cx| this.take_tray_photo(request, cx)));
+        // The desktop phone harness opts in with JCODE_MOBILE_INLINE_CAMERA.
+        // Use its synthetic photo input, never a device feed or user's camera.
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        let tile = tile.when_some(std::env::var_os("JCODE_MOBILE_ATTACH"), |tile, path| {
+            tile.child(gpui::img(std::path::PathBuf::from(path)).absolute().inset_0()
+                .size_full().rounded(px(14.)).object_fit(gpui::ObjectFit::Cover))
+                .child(div().absolute().right(px(8.)).size(px(26.)).rounded_full()
+                    .bg(gpui::white()).border_3().border_color(gpui::black().opacity(0.35)))
+        });
+        tile
+    }
+
     /// Rows above the composer field: the source choice and the draft's photos.
     pub(super) fn render_attachment_tray(
         &self,
@@ -902,20 +1030,29 @@ impl MobileApp {
                 div()
                     .id(id)
                     .debug_selector(move || id.into())
-                    .flex_1()
-                    .h(px(44.))
+                    .size(px(44.))
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .ink_border(999., t.border_focus)
                     .cursor_pointer()
                     .active(|s| s.bg(t.surface))
                     .a11y_button(label)
-                    .child(crate::ink_border::ink_icon(icon, 24., 24., t.text_strong))
+                    .child(div().size(px(38.)).rounded_full().ink_border(19., t.border_focus)
+                        .flex().items_center().justify_center()
+                        .child(crate::ink_border::ink_icon(icon, 19., 19., t.text_strong)))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_media(source, cx)))
-            });
-            tray = tray.child(div().flex().gap(px(8.)).children(buttons));
+            }).collect::<Vec<_>>();
+            let row = div()
+                .debug_selector(|| "attachment-menu".into())
+                .h(px(self.attach.menu_height(self.keyboard_up)))
+                .flex().items_center().justify_between().gap(px(12.))
+                .child(div().flex_none().flex().gap(px(6.)).children(buttons))
+                .when_some(self.attach.tray_camera, |row, request| {
+                    row.child(self.tray_viewfinder(request, t, cx))
+                });
+            tray = tray.child(row);
         }
         Some(tray)
     }

@@ -18,9 +18,12 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
 
     private let request: UInt64
     private let callback: MediaCallback
+    private let compact: Bool
     private let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
-    private let queue = DispatchQueue(label: "sh.jcode.mobile.inline-camera")
+    // Stop the previous session before configuring a replacement, even on a
+    // quick close/reopen or a swipe from the tray to the large viewfinder.
+    private static let queue = DispatchQueue(label: "sh.jcode.mobile.inline-camera")
     private let view = PreviewView()
     private let shutter = UIButton(type: .custom)
     private let close = UIButton(type: .system)
@@ -30,10 +33,13 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     private var slot: CGRect?
     private var started = false
 
-    init(_ request: UInt64, _ callback: @escaping MediaCallback) {
+    init(_ request: UInt64, _ callback: @escaping MediaCallback, compact: Bool) {
         self.request = request
         self.callback = callback
+        self.compact = compact
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(cancel),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
 
     /// At most one terminal status per camera, then the view goes away.
@@ -41,31 +47,44 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     func finish(_ status: Int32, notify: Bool = true) {
         guard !finished else { return }
         finished = true
+        NotificationCenter.default.removeObserver(self)
         view.removeFromSuperview()
         let session = self.session
-        queue.async { if session.isRunning { session.stopRunning() } }
+        Self.queue.async { if session.isRunning { session.stopRunning() } }
         if InlineCamera.current === self { InlineCamera.current = nil }
         if notify { callback(request, status, nil, 0, nil) }
     }
 
     func start() {
         guard !finished else { return }
-        guard let window = keyWindow(),
-              let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+        // Device discovery and input setup can be slow. Files and Photos
+        // must remain responsive even on the first tap of +.
+        Self.queue.async {
+            let configured = self.configureSession()
+            DispatchQueue.main.async {
+                guard !self.finished else { return }
+                if configured { self.show() } else { self.finish(3) }
+            }
+        }
+    }
+
+    private func configureSession() -> Bool {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
                 ?? AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device)
-        else { finish(3); return }
+        else { return false }
         session.beginConfiguration()
+        defer { session.commitConfiguration() }
         session.sessionPreset = .photo
-        guard session.canAddInput(input), session.canAddOutput(output) else {
-            session.commitConfiguration()
-            finish(3)
-            return
-        }
+        guard session.canAddInput(input) else { return false }
         session.addInput(input)
+        guard session.canAddOutput(output) else { return false }
         session.addOutput(output)
-        session.commitConfiguration()
+        return true
+    }
 
+    private func show() {
+        guard let window = keyWindow() else { finish(3); return }
         view.previewLayer.session = session
         view.previewLayer.videoGravity = .resizeAspectFill
         view.backgroundColor = .black
@@ -73,6 +92,11 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         view.layer.cornerRadius = 14
         view.isHidden = true
 
+        // The whole small tile is a single GPUI button. Its tap must claim
+        // the draft in Rust *before* the shutter fires. Don't steal gestures
+        // or expose a second accessibility target here.
+        view.isUserInteractionEnabled = !compact
+        view.accessibilityElementsHidden = compact
         shutter.backgroundColor = .white
         shutter.layer.borderColor = UIColor(white: 0, alpha: 0.35).cgColor
         shutter.layer.borderWidth = 3
@@ -80,23 +104,29 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         shutter.addTarget(self, action: #selector(capture), for: .touchUpInside)
         view.addSubview(shutter)
 
+        if !compact { addCloseButton() }
+        window.addSubview(view)
+        Self.queue.async {
+            self.session.startRunning()
+            let running = self.session.isRunning
+            DispatchQueue.main.async {
+                guard !self.finished else { return }
+                guard running else { self.finish(3); return }
+                self.started = true
+                if let slot = self.slot { self.setFrame(slot) }
+            }
+        }
+    }
+
+    private func addCloseButton() {
         close.setTitle("\u{00D7}", for: .normal)
         close.setTitleColor(.white, for: .normal)
         close.titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
         close.backgroundColor = UIColor(white: 0, alpha: 0.4)
-        close.layer.cornerRadius = 16
+        close.layer.cornerRadius = 22
         close.accessibilityLabel = "Close camera"
         close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
         view.addSubview(close)
-
-        window.addSubview(view)
-        started = true
-        if let slot { setFrame(slot) }
-        let session = self.session
-        queue.async {
-            session.startRunning()
-            if !session.isRunning { DispatchQueue.main.async { self.finish(3) } }
-        }
     }
 
     func setFrame(_ rect: CGRect) {
@@ -108,12 +138,22 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         view.frame = rect
-        let side: CGFloat = 58
-        shutter.frame = CGRect(x: (rect.width - side) / 2, y: rect.height - side - 12, width: side, height: side)
+        let side: CGFloat = compact ? 26 : 58
+        let x = compact ? rect.width - side - 8 : (rect.width - side) / 2
+        let y = compact ? (rect.height - side) / 2 : rect.height - side - 12
+        shutter.frame = CGRect(x: x, y: y, width: side, height: side)
         shutter.layer.cornerRadius = side / 2
-        close.frame = CGRect(x: 8, y: 8, width: 32, height: 32)
+        close.frame = CGRect(x: 4, y: 4, width: 44, height: 44)
         view.isHidden = false
         view.superview?.bringSubviewToFront(view)
+    }
+
+    func snapshot(_ token: UInt64) -> Bool {
+        guard compact, token == request, started, !finished, !capturing,
+              !view.isHidden, UIApplication.shared.applicationState == .active else { return false }
+        view.isHidden = true
+        capture()
+        return true
     }
 
     @objc private func capture() {
@@ -122,7 +162,7 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         shutter.alpha = 0.5
         let settings = AVCapturePhotoSettings()
         let output = self.output
-        queue.async {
+        Self.queue.async {
             guard self.session.isRunning, output.connection(with: .video)?.isActive == true else {
                 DispatchQueue.main.async { self.finish(3) }
                 return
@@ -171,10 +211,25 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
 /// then status 1, or status 2 (closed) or 3 (unavailable). Call on the main thread.
 @_cdecl("jcode_camera_open_v2")
 public func jcode_camera_open_v2(_ request: UInt64, _ callback: MediaCallback?) -> Int32 {
+    openCamera(request, callback, compact: false)
+}
+
+/// No system-camera fallback and no photo until the preview is explicitly tapped.
+@_cdecl("jcode_camera_preview")
+public func jcode_camera_preview(_ request: UInt64, _ callback: MediaCallback?) -> Int32 {
+    openCamera(request, callback, compact: true)
+}
+
+@_cdecl("jcode_camera_snapshot")
+public func jcode_camera_snapshot(_ request: UInt64) -> Int32 {
+    InlineCamera.current?.snapshot(request) == true ? 1 : 0
+}
+
+private func openCamera(_ request: UInt64, _ callback: MediaCallback?, compact: Bool) -> Int32 {
     guard let callback, InlineCamera.current == nil,
           UIImagePickerController.isSourceTypeAvailable(.camera)
     else { return 0 }
-    let camera = InlineCamera(request, callback)
+    let camera = InlineCamera(request, callback, compact: compact)
     InlineCamera.current = camera
     switch AVCaptureDevice.authorizationStatus(for: .video) {
     case .denied, .restricted:
