@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777613",
+  "after": "build-1797777906",
+  "title": "One line under the photo",
+  "caption": "The bold title stays visible while the longer caption ends with an ellipsis.",
+  "alt_before": "A lake poster has a two-line description starting with Lake at sunset.",
+  "alt_after": "The poster has a compact one-line description with Lake at sunset in bold and an ellipsis at the end.",
+  "fixture": "md-photo",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 606],
+  "focus": [12, 440, 756, 148]
+}

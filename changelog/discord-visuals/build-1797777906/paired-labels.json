@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777613",
+  "after": "build-1797777906",
+  "title": "A label for each image",
+  "caption": "The poster and the banner each have their own caption, followed by the full reply.",
+  "alt_before": "A poster and a banner sit above two labels run together with exclamation marks. A separate paragraph follows.",
+  "alt_after": "Pine Point at sunset sits under the poster. A sailboat against the mountains sits under the banner. The paragraph remains separate.",
+  "fixture": "md-multi",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 286, 780, 960],
+  "focus": [14, 436, 752, 483]
+}

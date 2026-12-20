@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777613",
+  "after": "build-1797777906",
+  "title": "A checklist you can scan",
+  "caption": "Headings separate the sections, and the food and water list sits under Pack lunch.",
+  "alt_before": "The Pine Point reply shows square brackets for tasks, tildes around red and three dashes above the directions.",
+  "alt_after": "The reply shows a larger title, a struck-out word, an underlined link, checked and empty boxes, nested bullets and a divider above the directions.",
+  "fixture": "md-outline",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 288, 780, 780],
+  "focus": [14, 175, 752, 282]
+}

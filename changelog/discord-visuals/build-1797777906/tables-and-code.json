@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777613",
+  "after": "build-1797777906",
+  "title": "Aligned columns and indented code",
+  "caption": "Compare the trail lengths in one column and follow the indented Python example below.",
+  "alt_before": "Trail names, distances and grades wrap together with pipe symbols. The Python sample runs together between tildes.",
+  "alt_after": "A table aligns names, lengths and grades in three columns. A separate Python block keeps the nested lines indented.",
+  "fixture": "md-code",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 288, 780, 678],
+  "focus": [14, 70, 752, 259]
+}

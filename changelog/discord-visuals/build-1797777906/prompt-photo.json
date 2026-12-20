@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777613",
+  "after": "build-1797777906",
+  "title": "A fitted thumbnail",
+  "caption": "The question sits just under the landscape photo instead of below an empty strip.",
+  "alt_before": "A landscape thumbnail has a gap above a two-line question. The reply recommends the west trail.",
+  "alt_after": "The thumbnail fits the picture, with a one-line question ending in an ellipsis immediately below. The same reply follows.",
+  "fixture": "md-prompt",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 196, 780, 426],
+  "focus": [12, 18, 748, 319]
+}

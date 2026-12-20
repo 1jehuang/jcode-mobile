@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777613",
+  "after": "build-1797777906",
+  "title": "A closer caption",
+  "caption": "The sentence after the generated image sits directly below the sailboat.",
+  "alt_before": "A gap separates the lake illustration and a two-line sentence ending with sailboat.",
+  "alt_after": "The entire sentence fits in one line just below the illustration.",
+  "fixture": "reply-image",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 286, 780, 686],
+  "focus": [14, 498, 752, 154]
+}

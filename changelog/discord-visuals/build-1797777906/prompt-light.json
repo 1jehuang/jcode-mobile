@@ -1,0 +1,13 @@
+{
+  "before": "build-1797777613",
+  "after": "build-1797777906",
+  "title": "A softer prompt in light mode",
+  "caption": "The postcard sheet stays visible around the rounded prompt as the photo comes into focus.",
+  "alt_before": "A white band crosses the lake postcards directly under the pinned weekend question.",
+  "alt_after": "The two-line question stays sharp. The postcard colors and pale margins show through a gradual blur without the horizontal band.",
+  "fixture": "prompt-glass",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 192, 780, 390],
+  "focus": [22, 200, 736, 121]
+}

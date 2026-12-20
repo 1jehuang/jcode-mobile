@@ -1,0 +1,34 @@
+[
+  {
+    "text": "Markdown replies now show clearer headings, checklists, nested lists, quotes and links.",
+    "scenes": [
+      "reading-markdown"
+    ]
+  },
+  {
+    "text": "Tables line up in columns, and code blocks keep their indentation.",
+    "scenes": [
+      "tables-and-code"
+    ]
+  },
+  {
+    "text": "Short captions stay on one line, closer to the photo. In replies with several images, each label sits below its picture.",
+    "scenes": [
+      "prompt-photo",
+      "reply-photo",
+      "generated-caption",
+      "paired-labels"
+    ]
+  },
+  {
+    "text": "Photos scroll behind the pinned prompt with a softer blur instead of a solid stripe.",
+    "scenes": [
+      "prompt-dark",
+      "prompt-light"
+    ]
+  },
+  {
+    "text": "Tap a web link to open it, or swipe across a wide table to see more columns.",
+    "text_only": "Still images can show a link label and table, but not a browser handoff or the direction of a swipe."
+  }
+]
