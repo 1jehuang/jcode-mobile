@@ -2602,6 +2602,79 @@
       "renderer": true
     },
     {
+      "owner": "src/app/doom_scroll.rs::impl:MobileApp::capture_doom_scroll",
+      "renderer": false,
+      "handler": true,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/doom_scroll_tests.rs::raw_down_and_up_preview_then_restore_each_reader",
+            "src/app/doom_scroll_tests.rs::cancel_and_reversal_keep_the_reader_until_done_restores_navigation",
+            "src/app/doom_scroll_tests.rs::review_reserves_edge_drawer_and_input_camera",
+            "src/app/doom_scroll_tests.rs::only_one_page_per_contact_and_no_scroll_or_momentum_leaks",
+            "src/app/doom_scroll_tests.rs::attention_before_ready_then_busy_across_workspaces"
+          ],
+          "note": "Vertical pans reveal the next or previous conversation, including other workspaces. A cancelled or reversed pull and momentum do not switch chats. The edge drawer and camera keep their horizontal gestures."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/doom_scroll_tests.rs::stale_review_cannot_switch_another_tab_or_survive_an_account_change"
+          ],
+          "note": "A mid-pan change of tab invalidates the lift. System Back dismisses overlays first, and changing accounts forgets the mode."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Verify one-handed paging, VoiceOver and system gesture arbitration on physical devices."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/doom_scroll.rs::impl:MobileApp::render_doom_scroll_bar",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:literal:doom-scroll-done": 1,
+        "id:literal:doom-scroll-done": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/doom_scroll_tests.rs::message_hold_toggles_review_and_done_exits_single_chat",
+            "src/app/doom_scroll_tests.rs::cancel_and_reversal_keep_the_reader_until_done_restores_navigation"
+          ],
+          "note": "The fixed Done button exits even in a single chat. Normal vertical scrolling and horizontal paging resume."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/doom_scroll.rs::impl:MobileApp::review_panel_recorder",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/doom_scroll_tests.rs::raw_down_and_up_preview_then_restore_each_reader"
+          ],
+          "note": "Rapid alternating raw touches use measured vertical panel bounds and keep the exit target stationary during previews and landings."
+        }
+      ]
+    },
+    {
       "controls": {
         "debug_selector:literal:tab-hold-feedback": 1,
         "id:literal:tab-hold-feedback": 1
@@ -2632,6 +2705,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
+        "capture_doom_scroll": 1,
         "on_mouse_event": 6
       },
       "handler": false,
@@ -2647,6 +2721,7 @@
         "id:tuple:literal:msg-actions": 1,
         "row:dynamic:key": 1,
         "row:literal:msg-close": 1,
+        "row:literal:msg-doom-scroll": 1,
         "row:literal:msg-map": 1,
         "row:literal:msg-select": 1
       },
@@ -2655,6 +2730,7 @@
           "kind": "hit_tested",
           "note": "Raw hold and tap close only the held tab and restore its neighbor's draft. A stale close cannot remove either tab. Loopback tests check computer commands, delayed results, and the separately confirmed Cloud copy. Cloud Home skips the saved directory.",
           "tests": [
+            "src/app/doom_scroll_tests.rs::message_hold_toggles_review_and_done_exits_single_chat",
             "src/app/overlay_coverage.rs::transcript_menu_has_selection_fork_and_fresh_session_actions",
             "src/app/overlay_coverage.rs::message_shortcuts_start_fresh_and_preserve_the_source",
             "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
@@ -2691,7 +2767,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 5
+        "on_click": 6
       },
       "handler": false,
       "owner": "src/app/ios_feel.rs::impl:MobileApp::render_msg_menu",
@@ -5003,8 +5079,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 365,
+    "control_site_count": 363,
     "event_site_count": 195,
-    "owner_count": 187
+    "owner_count": 193
   }
 }

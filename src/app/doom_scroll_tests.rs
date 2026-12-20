@@ -184,3 +184,124 @@ fn review_reserves_edge_drawer_and_input_camera(cx: &mut TestAppContext) {
     });
     assert_reader(&view, cx, 0);
 }
+
+#[gpui::test]
+fn attention_before_ready_then_busy_across_workspaces(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.transcript.push(answer(10, 1));
+        for name in ["running", "ready", "failed", "waiting"] {
+            app.new_tab(cx);
+            app.session.transcript.push(answer(10 + app.active_tab, 1));
+            app.session.session_id = Some(name.into());
+            app.session.is_processing = matches!(name, "running" | "waiting");
+            if name == "failed" {
+                app.session.error_banner = Some("Check this run".into());
+            }
+            app.map.set_row(app.active_tab, 2);
+        }
+        let mut lazy = jcode_mobile_core::SessionState::default();
+        lazy.session_id = Some("unloaded".into());
+        assert_eq!(app.seed_startup_tab(lazy, cx), Some(5));
+        app.focus_tab(0, cx);
+        let now = crate::app::sidebar::now_ms() / 1000;
+        app.agents_status = Some(
+            serde_json::from_value(serde_json::json!({
+                "running": 1, "waiting": 2, "errored": 1, "updatedAt": now,
+                "items":[
+                    {"id":"running","title":"Other origin","origin":"Laptop","state":"waiting"},
+                    {"id":"waiting","title":"Question","origin":"Cloud","state":"waiting"}
+                ]
+            }))
+            .unwrap(),
+        );
+        app.set_doom_scroll(true, cx);
+        assert_eq!(
+            app.feel.doom_scroll.as_ref().unwrap().tabs,
+            [0, 4, 3, 2, 5, 1]
+        );
+        assert_ne!(app.tab_neighbors().1, Some(4));
+    });
+    draw(cx);
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, 170.);
+    view.update(cx, |app, _| {
+        assert_eq!(app.swipe_target().unwrap().0, 4);
+        app.agents_status.as_mut().unwrap().updated_at -= 46;
+        app.parked
+            .iter_mut()
+            .find(|p| p.id == 1)
+            .unwrap()
+            .session
+            .is_processing = false;
+    });
+    vertical(cx, Ended, 170.);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 4);
+        assert_eq!(app.swipe_neighbors(), (Some(0), Some(3)));
+        assert!(app.parked.iter().find(|p| p.id == 5).unwrap().lazy_startup);
+    });
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, -170.);
+    vertical(cx, Ended, -170.);
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, 0);
+        app.set_doom_scroll(false, cx);
+        app.set_doom_scroll(true, cx);
+        assert_eq!(
+            app.swipe_neighbors(),
+            (Some(4), Some(3)),
+            "ignore stale waiting status"
+        );
+    });
+}
+
+fn wheel(cx: &mut VisualTestContext, phase: TouchPhase, y: f32, dy: f32) {
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: point(px(160.), px(y)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+        touch_phase: phase,
+        ..Default::default()
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+fn only_one_page_per_contact_and_no_scroll_or_momentum_leaks(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    wheel(cx, Started, 300., 0.);
+    wheel(cx, Moved, 300., 50.);
+    wheel(cx, Moved, 300., 600.);
+    assert_reader(&view, cx, 0);
+    wheel(cx, Ended, 2., 0.);
+    wheel(cx, Moved, 300., 650.);
+    wheel(cx, Ended, 300., 0.);
+    assert_reader(&view, cx, 1);
+    wheel(cx, Started, 300., -90.);
+    wheel(cx, Ended, 840., -60.);
+    assert_reader(&view, cx, 0);
+    view.read_with(cx, |app, _| assert!(!app.swipe_engaged()));
+}
+
+#[gpui::test]
+fn stale_review_cannot_switch_another_tab_or_survive_an_account_change(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, 180.);
+    view.update(cx, |app, cx| app.focus_tab(2, cx));
+    vertical(cx, Ended, 180.);
+    assert_reader(&view, cx, 2);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.model_picker = true;
+            assert!(app.system_back(window, cx));
+            assert!(app.doom_scrolling());
+            app.model_picker = false;
+            assert!(app.system_back(window, cx));
+            assert!(!app.doom_scrolling());
+            app.set_doom_scroll(true, cx);
+            app.discard_account_workspace(cx);
+            assert!(!app.doom_scrolling() && !app.swipe_engaged());
+        });
+    });
+}

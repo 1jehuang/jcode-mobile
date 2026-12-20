@@ -27,6 +27,9 @@ use crate::ink_border::InkBorder;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::Theme;
 
+#[path = "doom_scroll.rs"]
+mod doom_scroll;
+
 #[cfg(test)]
 #[path = "voice_controls_tests.rs"]
 mod voice_controls_tests;
@@ -48,6 +51,8 @@ struct Recorded {
     screen: Option<Bounds<Pixels>>,
     sheet: Option<Bounds<Pixels>>,
     transcript: Option<Bounds<Pixels>>,
+    /// Stationary panel height and its active chat's vertical displacement.
+    review_panel: (f32, Pixels),
     /// The composer's input line: the only place a voice swipe may start.
     composer: Option<Bounds<Pixels>>,
     hits: Vec<(Target, Bounds<Pixels>)>,
@@ -72,6 +77,7 @@ pub(super) struct Feel {
     voice_pan_at: Option<Point<Pixels>>,
     rec: Rc<RefCell<Recorded>>,
     menu: Option<MsgMenu>,
+    doom_scroll: Option<doom_scroll::Review>,
     menu_anim: f32,
     rename: Option<(u64, Entity<TextInput>)>,
     selection: Option<Entity<TextInput>>,
@@ -147,6 +153,8 @@ impl MobileApp {
             self.close_drawer(cx);
         } else if self.screen == Screen::Settings {
             self.feel_back();
+        } else if self.screen == Screen::Chat && self.doom_scrolling() {
+            self.set_doom_scroll(false, cx);
         } else if self.browser_login.is_some() {
             self.invalidate_auth();
             self.signing_in = false;
@@ -371,7 +379,8 @@ impl MobileApp {
         Scene {
             pushed: self.screen == Screen::Settings,
             sheet_open: self.model_picker && chat,
-            at_top: at_top && !self.dir_picker && self.synced.shortcut_sheet.is_none() && !drawer && !map,
+            at_top: at_top && !self.doom_scrolling() && !self.dir_picker
+                && self.synced.shortcut_sheet.is_none() && !drawer && !map,
             // Voice has its own press-and-release lifecycle, separate from reconnect.
             dictate: false,
             menus: chat
@@ -989,6 +998,11 @@ impl MobileApp {
                             if this.continue_queue_swipe(e, cx) || this.continue_drawer_tab_swipe(e, cx) {
                                 return true;
                             }
+                            // Review owns transcript pans before GPUI scrolls a
+                            // row, changes follow state or pulls to reconnect.
+                            if this.capture_doom_scroll(e, cx) {
+                                return true;
+                            }
                             // The lift can land outside the chat panel (header,
                             // composer, home indicator) or be consumed below.
                             // Finish the tab swipe here so it never stays parked
@@ -1041,9 +1055,7 @@ impl MobileApp {
                             match e.phase {
                                 TouchPhase::Ended => this.finish_panel_lift(cx),
                                 TouchPhase::Cancelled if this.swipe_engaged() => {
-                                    this.swipe.touch_phase(TouchPhase::Cancelled);
-                                    this.swipe
-                                        .cancel(this.content_width(), std::time::Instant::now());
+                                    this.cancel_panel_swipe();
                                     this.cancel_drawer_pull(cx);
                                     cx.notify();
                                 }
@@ -1320,7 +1332,7 @@ impl MobileApp {
         let can_close = self.tab_order.len() > 1;
         const ROW_HEIGHT: f32 = 44.;
         const INSET: f32 = 5.;
-        let rows = if can_close { 6. } else { 5. };
+        let rows = if can_close { 7. } else { 6. };
         let mh = (rows * ROW_HEIGHT + 2. * INSET).min((f(screen.size.height) - 20.).max(1.));
         let sx = f(m.at.x - screen.origin.x);
         let sy = f(m.at.y - screen.origin.y);
@@ -1430,6 +1442,20 @@ impl MobileApp {
                     .child(shortcut_row("msg-new-repo", SessionShortcut::Repo, "+", cx))
                     .child(shortcut_row("msg-new-home", SessionShortcut::Home, "⌂", cx))
                     .child(shortcut_row("msg-fork", SessionShortcut::Fork, "⑂", cx))
+                    .child({
+                        let enabled = self.doom_scrolling();
+                        let title = if enabled { "Exit Doom Scroll Mode" } else { "Doom Scroll Mode" };
+                        row("msg-doom-scroll", title, "↕", !m.closing, false).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                if !owns_menu(this) { return; }
+                                this.feel.menu = None;
+                                this.feel.menu_anim = 0.;
+                                window.blur(cx);
+                                window.dismiss_virtual_keyboard();
+                                this.set_doom_scroll(!enabled, cx);
+                            }),
+                        )
+                    })
                     .child(
                         row("msg-map", "Show map", "⊞", !m.closing, false).on_click(
                             cx.listener(move |this, _, window, cx| {

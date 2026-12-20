@@ -35,8 +35,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **190 owners, 192 static event-call sites, and
-360 control/helper-family sites**. Of those owners, 177 have named regression
+The reviewed snapshot records **193 owners, 195 static event-call sites, and
+363 control/helper-family sites**. Of those owners, 180 have named regression
 evidence and 13 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -87,6 +87,7 @@ external entry points.
 | Latest pill | `latest_age_refreshes_only_at_label_changes_and_never_replaces_activity` checks the idle age and live label. `visible_latest_age_wakes_once_and_jump_cancels_the_next_wakeup` checks the timer and jump. | A simulated clock and GPUI taps do not verify native screen-reader announcements. |
 | Transcript glass | `board_underpaint_keeps_native_scroll_and_preview_geometry` checks that the native prompt scrolls behind the board without showing a second copy of pinned text. `unpinned_transcript_fades_only_at_scrolled_edges` and `edge_fades_track_scroll_even_without_pins_and_yield_to_incoming_prompts` check both edges. | Measured paper edges, GPUI quads and synthetic glyphs, not iOS compositing or device GPU performance. |
 | Pinned todo swipes | `sideways_drag_over_tall_board_moves_only_the_panel` checks reversal, cancellation, vertical scrolling and scroll position on return. `expanded_board_and_compact_neighbor_keep_their_own_height` checks both directions. | GPUI checks bounds and gesture routing. Verify wrapping and ellipses with large text on a phone. |
+| Doom Scroll Mode | Hold a message to toggle. `raw_down_and_up_preview_then_restore_each_reader` checks the rotating review order, previews, scroll offsets and drafts. `cancel_and_reversal_keep_the_reader_until_done_restores_navigation` checks cancellation and normal controls after Done. | Offline GPUI gestures and synthetic session states. Check real phone swipe timing, haptics and accessibility separately. |
 | Session swipe previews | `swipe_shows_real_local_rows_before_lift_both_ways` reveals each neighbor on a small drag. `swipe_cloud_reply_paints_only_the_exposed_window_before_lift` rejects stale or hidden replies. | Computer reads use loopback and Cloud replies are injected. Native gesture timing still needs a device. |
 | Composer, typed draft, send/stop | `composer_send_disabled_for_disconnected_missing_session_and_blank_input`, `composer_send_records_local_message_then_queues_processing_followup`, `composer_stop_requires_ready_session_and_does_not_fake_cancel_ack` hit-test readiness, local send/queue and stop-request behavior | No socket exists. Local optimistic intent is not server receipt, interruption, cancellation acknowledgment, or native audio capture. |
 | Transcript tool rows and jump/error controls | `transcript_tool_badge_is_right_aligned_and_taps_do_not_expand`, `working_pill_has_a_compact_face_and_full_tap_area`, `transcript_jump_control_restores_follow_without_discarding_draft`, `transcript_and_empty_error_banners_dismiss_safely_offline` | Estimates depend on the text supplied by the session. Physical device behavior still needs checking. |
