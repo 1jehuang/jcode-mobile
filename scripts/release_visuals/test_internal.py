@@ -93,10 +93,14 @@ class InternalTests(unittest.TestCase):
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
         self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
         self.enterContext(patch.object(internal.threading, 'Thread'))
-        for action in ('attachment-menu', 'attachment-preview', 'attachment-snapshot'):
+        for action in ('attachment-menu', 'attachment-preview', 'attachment-snapshot', 'attachment-keyboard'):
             with (self.subTest(action=action), patch.dict(internal.os.environ, {}, clear=True),
                   patch.object(Path, 'write_bytes', autospec=True) as write):
                 self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+                keyboard = action == 'attachment-keyboard'
+                with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+                    _, env = phone.sandbox(self.scene | dict(fixture=action), '/app', None)
+                self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '1' if keyboard else '0')
                 internal.start(action, Mock())
                 touch = Mock()
                 internal.interact(action, touch)
@@ -105,13 +109,20 @@ class InternalTests(unittest.TestCase):
                     self.assertEqual(touch.call_args_list[0].args, ('mousemove', 68, 1524, 'click', 1))
                     touch.assert_called_with('sleep', '0.8', 'mousemove', 692, 1143, 'click', 1, 'sleep', '0.7')
                 else:
-                    touch.assert_called_once_with('mousemove', 68, 1524, 'click', 1)
+                    touch.assert_called_once_with('mousemove', 68, 920 if keyboard else 1524, 'click', 1)
                 if action == 'attachment-menu':
                     write.assert_not_called()
                     self.assertEqual(dict(internal.os.environ), {})
                 else:
-                    poster = base64.b64decode(internal.illustration()['data'])
-                    write.assert_called_once_with(Path('/tmp/lake.png'), poster)
+                    write.assert_called_once()
+                    path, png = write.call_args.args
+                    self.assertEqual(path, Path('/tmp/lake.png'))
+                    if keyboard:
+                        with Image.open(io.BytesIO(png), formats=['PNG']) as art:
+                            self.assertEqual(art.size, (540, 800))
+                            art.verify()
+                    else:
+                        self.assertEqual(png, base64.b64decode(internal.illustration()['data']))
                     self.assertEqual(dict(internal.os.environ), {
                         'JCODE_MOBILE_ATTACH': '/tmp/lake.png', 'JCODE_MOBILE_INLINE_CAMERA': '1',
                     })

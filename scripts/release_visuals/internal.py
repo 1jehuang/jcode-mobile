@@ -25,6 +25,7 @@ REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 TAB_PLUS = ('tab-plus', 'tab-plus-map')
 QUEUED = ('queued-inputs', 'queued-photo')
+CAMERA_PREVIEWS = ('attachment-preview', 'attachment-snapshot', 'attachment-keyboard')
 DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
@@ -359,12 +360,12 @@ def start(action, profile):
         path = Path('/tmp/sample.mp4')
         path.write_bytes(_video())
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
-    elif action in (*DRAFT_PHOTOS, 'queued-photo', 'attachment-preview', 'attachment-snapshot'):
+    elif action in (*DRAFT_PHOTOS, 'queued-photo', *CAMERA_PREVIEWS):
         # The desktop picker and optional static preview share the private tmpfs.
         path = Path('/tmp/lake.png')
-        path.write_bytes(_poster_png(portrait=action == 'draft-portrait'))
+        path.write_bytes(_poster_png(portrait=action in ('draft-portrait', 'attachment-keyboard')))
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
-        if action in ('attachment-preview', 'attachment-snapshot'):
+        if action in CAMERA_PREVIEWS:
             os.environ['JCODE_MOBILE_INLINE_CAMERA'] = '1'
     if action == 'refresh-photo':
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=False)))
@@ -500,8 +501,9 @@ def interact(action, touch):
         if not RECEIPT.wait(timeout=3):
             raise RuntimeError('Preview did not reach the synthetic control receipt')
         touch('mousemove', 500, 800, 'click', 1)
-    elif action in ('attachment-menu', 'attachment-preview', 'attachment-snapshot'):
-        touch('mousemove', 68, 1524, 'click', 1)
+    elif action in ('attachment-menu', *CAMERA_PREVIEWS):
+        # + moves up by the keyboard height minus the bottom safe area.
+        touch('mousemove', 68, 920 if action == 'attachment-keyboard' else 1524, 'click', 1)
         if action == 'attachment-snapshot':
             # Same point on both builds: empty chat on the baseline and the
             # live tray's shutter on the new build. Never hit the send button.

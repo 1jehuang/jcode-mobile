@@ -18,7 +18,7 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset', 'voice-signal',
     'draft-video', 'chat-video',
-    'attachment-menu', 'attachment-preview', 'attachment-snapshot', 'draft-file', 'chat-file',
+    'attachment-menu', 'attachment-preview', 'attachment-snapshot', 'attachment-keyboard', 'draft-file', 'chat-file',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass',
     'draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit', 'control-receipt',
     'reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
@@ -67,7 +67,7 @@ def sandbox(scene, binary, fixture):
     if action in REPOS:
         env['JCODE_MOBILE_TEXT_SCALE'] = '0.8'
     if action in INTERNAL_DEVICES or action == 'connected-draft':
-        env['JCODE_MOBILE_KEYBOARD'] = '0'
+        env['JCODE_MOBILE_KEYBOARD'] = '1' if action == 'attachment-keyboard' else '0'
     elif action in PUBLIC_SYNC:
         script = Path(__file__).resolve()
         args.extend(['--ro-bind', str(script.with_name('public_sync.py')), '/fixtures/public_sync.py'])
