@@ -10,7 +10,7 @@ const RECEIPT: &str = "12345678-1234-1234-1234-123456789abc";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) enum Reply {
-    Submit, LostSubmit, Running, Done, Failed, Missing, NotLive, OtherHost, Live, History,
+    Submit, LostSubmit, Queued, Running, Done, Failed, Missing, NotLive, OtherHost, Live, History,
 }
 use Reply::*;
 
@@ -68,9 +68,9 @@ pub(in crate::app) fn api(
                     }
                     json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"status":"queued"}})
                 }
-                Running | Done | Failed => {
+                Queued | Running | Done | Failed => {
                     assert!(headers.starts_with(&format!("GET /v1/mobile/commands/{RECEIPT}?receipt=1 ")));
-                    let status = if step == Running { "running" } else if step == Done { "done" } else { "failed" };
+                    let status = match step { Queued => "queued", Running => "running", Done => "done", _ => "failed" };
                     json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"status":status,"result_session_id":(step == Done).then_some(child)}})
                 }
                 Missing | NotLive | OtherHost | Live => {

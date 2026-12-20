@@ -95,6 +95,10 @@ async fn confirm_computer_start(
         .await?;
     let mut child = action.destination(&source.session_id, &command)?;
     let mut attempt = 0usize;
+    // A long queue or first upload can exhaust the fast polls. Give each
+    // newly observed stage one fast check, not every pending reply.
+    let mut running_seen = command.status == "running";
+    let mut metadata_seen = false;
     for _ in 0..60 {
         if started.elapsed() >= Duration::from_secs(75) {
             break;
@@ -117,6 +121,10 @@ async fn confirm_computer_start(
                 if session.can_message() && session.host == source.host {
                     return Ok(session);
                 }
+                if !metadata_seen {
+                    metadata_seen = true;
+                    attempt = 0;
+                }
             }
         } else {
             let receipt = command.command_id.clone();
@@ -128,6 +136,10 @@ async fn confirm_computer_start(
                 if child.is_some() {
                     attempt = 0;
                     continue;
+                }
+                if !running_seen && next.status == "running" {
+                    running_seen = true;
+                    attempt = 0;
                 }
             }
         }

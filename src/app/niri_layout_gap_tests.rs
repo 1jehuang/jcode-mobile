@@ -181,7 +181,7 @@ fn waiting_gap<'a>(
 fn slow_gap_preserves_editor_and_merges_inventory_without_replaying(cx: &mut TestAppContext) {
     let _settings = settings_fixture(1., true, false);
     cx.executor().allow_parking();
-    let (view, cx, server) = waiting_gap(cx, &[Running, Done, Missing, NotLive, Live, History]);
+    let (view, cx, server) = waiting_gap(cx, &[Queued, Running, Running, Done, Missing, NotLive, NotLive, Live, History]);
     cx.update(|window, cx| {
         view.update(cx, |app, cx| {
             let duplicate = app.tab_shortcut(1, SessionShortcut::Repo);
@@ -200,8 +200,9 @@ fn slow_gap_preserves_editor_and_merges_inventory_without_replaying(cx: &mut Tes
             app.close_tab(2, cx); // Closing an unrelated neighbor cannot cancel the launch.
         })
     });
-    // 150ms until done, immediate 404, 150ms to non-live, 300ms to live.
-    for ms in [150, 150, 299] {
+    // Both first progress signals restore the 150ms check. Seeing the same
+    // stage twice must still back off. Done switches to metadata immediately.
+    for ms in [150, 150, 300, 150, 150, 299] {
         cx.executor().advance_clock(Duration::from_millis(ms));
         cx.dispatcher.run_until_parked();
         view.read_with(cx, |app, _| {
