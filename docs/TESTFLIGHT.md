@@ -2,9 +2,11 @@
 
 ## Build 1797791127, camera, gallery and file icons, December 20, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** The upload reached `COMPLETE` at 18:36:42 UTC. At 18:37:28 UTC Apple reported iOS 1.0 build `084863d6-5dc7-499f-84a6-d0aa5e84946f` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `100`. No public submission.
+- At 18:40:11 UTC the managed watcher posted Discord message `1584279265816612964`. Readback matched the reviewed internal-only text with no join link or mentions. All three PNGs matched byte for byte: the attachment menu, draft file and file in chat history.
 - Signed Mobile `963d125d51ec462a2488b536e1f6fe0acd528709` on `1d4b26a`, development `d23f67f`, `31ee398` and `6c5d7cb`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `99`. Managed build `20261220-182532745-15`, stamp `20261220-1823+963d125d`. IPA SHA-256 `52a7d98feb93318a6d8d113de6e867ada58800cf61047eba047aac0277633bff`.
-- The composer + opens three unlabeled icons for camera capture, media selection and Files. Capture supports photos and movies. Other files share a 64 KiB message budget and travel as named text or base64 in the prompt. Physical camera and document-provider tests remain outstanding.
+- The composer **+** opens three icon-only buttons with spoken labels: camera, gallery and Files. Camera and gallery support photos and videos. Other files share a 64 KiB message budget and travel as named text or base64 in the prompt.
+- The signed source passed 1,195 tests and development passed 1,224. All 44 focused attachment and media tests passed sequentially. Hit tests covered 320, 390 and 430 pt. Paired Linux GPUI phone previews against #98 matched on replay. Physical iOS camera, gallery and document-provider checks remain outstanding.
 
 ## Build 1797790014, session map and voice ink, December 20, 2026 (UTC)
 
