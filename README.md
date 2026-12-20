@@ -54,7 +54,9 @@ Attach photos before starting a voice message. Pull to send, and the photos go w
 
 Pinch in chat, away from a photo, to zoom out. Move both fingers together to pan as you pinch. The map follows their midpoint from the first pinch. Lift one finger and keep dragging with the other, or lift both to keep your position and zoom. The blue ring marks the session under the pointer, the center of a pan or the midpoint of a pinch. Spread to full size and lift to open the highlighted session. To see all sessions at once, long-press a tab or chat message and choose **Show map**.
 
-Each card shows its own chat, tools and draft. Cards follow the computer, display and workspace layout when available. Drag anywhere below the toolbar, even on a card, to pan. Use the arrows to bring another session into view without switching to it. Tap a card or the toolbar title to open it. **Done** returns to the original chat.
+The usual tabs and **+** stay at the top. Tap a tab or card to open that session. The underline stays on the current chat while you preview other cards. Each card shows its own chat, tools and draft, arranged by computer, display and workspace when available.
+
+The **minimap** in the bottom right shows the whole layout. The outlined rectangle moves and resizes as you pan and pinch. Drag anywhere on the map, even across the inset, to pan. The bottom-left arrows preview other cards without switching chats. Tap the title or position between them to open the preview, or **Done** to return to your original chat.
 
 Tap a small **+** between cards to insert a tab there. The card on the left (or above in a stack) supplies the repo. Cloud uses your home directory if the repo is unknown. On a supported live laptop, the editor opens immediately while the laptop starts the session. You can type and attach photos while you wait. Nothing is sent automatically or redirected to Cloud. Inserting a tab in the phone map doesn't move or create desktop windows.
 

@@ -16,6 +16,8 @@ use std::time::Instant;
 
 #[path = "session_map_gaps.rs"]
 mod gaps;
+#[path = "session_map_minimap.rs"]
+mod minimap;
 
 /// Ignore two-finger jitter near full-size chat. Beyond this point the
 /// toolbar is visible and releasing keeps the exact position, not a preset.
@@ -39,7 +41,12 @@ const PAD: f32 = 24.;
 const ADD_W: f32 = 44.;
 const WORKSPACE_GAP: f32 = 44.;
 const MIN_STACK_HEIGHT: f32 = 62.;
-const TOOLBAR: f32 = 52.;
+const TOOLBAR: f32 = 48.;
+const CONTROLS_HEIGHT: f32 = 48.;
+
+fn ring_color(t: &Theme) -> gpui::Hsla {
+    gpui::rgb(if t.background.l < 0.5 { 0x80caff } else { 0x12628b }).into()
+}
 
 struct Pinch {
     /// Finger separation relative to the start of this gesture.
@@ -309,7 +316,11 @@ impl Pan {
         let room = (old_scale - fit.scale).min(fit.scale * 0.25);
         if motion.scale < old_scale && motion.scale < fit.scale + room {
             let t = (motion.scale - fit.scale).max(0.) / room;
-            self.center = Some((lerp(layout.size.0 / 2., next.0, t), lerp(layout.size.1 / 2., next.1, t)));
+            // Fit may be above the screen center to clear the floating controls.
+            // Use its actual transform so a pinch and Show map land identically.
+            let cx = (screen.0 / 2. + fit.offset.0) / fit.scale;
+            let cy = (screen.1 / 2. + fit.offset.1) / fit.scale;
+            self.center = Some((lerp(cx, next.0, t), lerp(cy, next.1, t)));
         } else {
             self.center = Some(next);
         }
@@ -692,7 +703,7 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn open_map_session(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn open_map_session(&mut self, id: u64, cx: &mut Context<Self>) {
         if !self.map.interactive() || self.tab_session(id).is_none() { return; }
         if id != self.active_tab {
             self.focus_tab(id, cx);
@@ -703,7 +714,7 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn add_on_strip(&mut self, row: usize, cx: &mut Context<Self>) {
+    pub(super) fn add_on_strip(&mut self, row: usize, cx: &mut Context<Self>) {
         if !self.map.interactive() { return; }
         self.new_tab(cx);
         self.map.set_row(self.active_tab, row);
@@ -732,7 +743,11 @@ impl MobileApp {
         let Some(active) = l.index(self.active_tab) else { return body };
         let index = self.map.cursor.and_then(|id| l.index(id)).unwrap_or(active);
         let anchor = if self.map.open() { index } else { active };
-        let fit = View::fit(l.size, screen);
+        let (inset_width, inset_height) = minimap::inset_size(&l, screen);
+        // Only constrain the Fit destination. A user-controlled camera keeps
+        // the full canvas, including during the first pinch out of a chat.
+        let reserve = (inset_height.max(CONTROLS_HEIGHT) + minimap::EDGE).min(screen.1 * 0.32);
+        let fit = View::fit(l.size, (screen.0, screen.1 - reserve));
         let p = self.map.camera_progress(l.panels[anchor].3 * fit.scale / (screen.1 + TOOLBAR));
         let mut motion = l.transform(anchor, screen, fit, p);
         self.map.pan.zoom(&l, anchor, screen, fit, &motion);
@@ -838,7 +853,7 @@ impl MobileApp {
                     .debug_selector(move || format!("map-workspace-{row}"))
                     .absolute().left(px(PAD)).top(px(y - 17.))
                     .w(px((screen.0 - PAD * 2.).max(0.))).truncate(),
-                Some(_) => continue, // Tiny Fit view: the toolbar still identifies the workspace.
+                Some(_) => continue, // Tiny Fit view: each tab still identifies its workspace.
                 None => label(format!("{}", row + 1), t.text_muted, 10.)
                     .absolute().left(px((x - 14.).max(2.))).top(px(y + 4.)),
             };
@@ -877,7 +892,7 @@ impl MobileApp {
             };
             let selected = id == cursor;
             let radius = (5. * p).min(f32::from(bounds.size.width) / 5.);
-            let ring = gpui::rgb(if t.background.l < 0.5 { 0x80caff } else { 0x12628b }).into();
+            let ring = ring_color(t);
             let stroke = if selected { ring } else { t.text_muted.opacity(0.55) };
             layer = layer.child(div()
                 .id(("map-card", id))
@@ -914,12 +929,19 @@ impl MobileApp {
                 .child(label("+", t.text_muted, 20.))
                 .on_click(cx.listener(move |this, _, _, cx| this.add_on_strip(row, cx))));
         }
-        windows.child(layer.child(self.render_map_toolbar(&l, preview, t, cx).opacity(chrome))).into_any_element()
+        let tabs = self.render_session_tabs(self.active_tab, true, t, window, cx)
+            .debug_selector(|| "map-tabs".into())
+            .absolute().top_0().left_0().right_0().occlude();
+        windows.child(layer
+            .child(minimap::render(&l, &motion, screen, cursor, self.active_tab, chrome, t))
+            .child(self.render_map_controls(&l, preview, inset_width, t, cx).opacity(chrome))
+            .child(tabs.opacity(chrome)))
+            .into_any_element()
     }
 
     /// A full-size tap path to every card, even when the fitted desktop is
     /// tiny. Arrows preview without switching tabs. Open commits and Done returns to chat.
-    fn render_map_toolbar(&self, l: &Layout, index: usize, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_map_controls(&self, l: &Layout, index: usize, inset_width: f32, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let n = l.panels.len();
         let id = l.panels[index].0;
         let title = self.tab_session(id).and_then(|s| s.session_title.as_deref()).unwrap_or("New session");
@@ -939,25 +961,38 @@ impl MobileApp {
                 .child(label(glyph, t.accent, 24.))
                 .on_click(cx.listener(move |this, _, _, cx| this.preview_map_session(target, cx)))
         };
-        let mut bar = div().occlude().absolute().top_0().left_0().right_0().h(px(TOOLBAR))
-            .bg(t.raised).px(px(6.)).flex().items_center();
-        if n > 1 {
+        // Keep the camera controls away from the tab strip and the inset.
+        // When text is large, use the position rather than clipping a title.
+        let edge = minimap::EDGE;
+        let available = (self.content_width() - inset_width - edge * 3.).min(344.);
+        let arrows = n > 1 && available >= 186.;
+        let compact = available < 246. || crate::system::fs(13.) > px(16.);
+        let mut bar = div().occlude().absolute().left(px(edge)).bottom(px(edge))
+            .debug_selector(|| "map-controls".into())
+            .w(px(available.max(98.))).h(px(CONTROLS_HEIGHT)).rounded(px(14.))
+            .bg(t.raised).border_1().border_color(t.border_focus.opacity(0.55))
+            .flex().items_center();
+        if arrows {
             bar = bar.child(arrow("map-prev", "Previous session", "‹", l.panels[(index + n - 1) % n].0));
         }
         bar = bar.child(div().id("map-open").debug_selector(|| "map-open".into())
             .a11y_button(action)
             .flex_1().min_w_0().h(px(44.)).px(px(6.)).rounded(px(10.)).bg(t.surface)
             .flex().flex_col().justify_center().overflow_hidden().cursor_pointer()
-            .child(label(title.to_owned(), t.text_strong, 13.).truncate())
-            .child(label(caption, t.text_secondary, 10.).truncate())
+            .when(!compact, |d| d
+                .child(label(title.to_owned(), t.text_strong, 13.).truncate())
+                .child(label(caption, t.text_secondary, 10.).truncate()))
+            .when(compact, |d| d.items_center().child(
+                label(format!("{}/{n}", index + 1), t.text_strong, 12.)
+                    .text_size(px(14.)).truncate()))
             .on_click(cx.listener(move |this, _, _, cx| this.open_map_session(id, cx))));
-        if n > 1 {
+        if arrows {
             bar = bar.child(arrow("map-next", "Next session", "›", l.panels[(index + 1) % n].0));
         }
         bar.child(div().id("map-done").debug_selector(|| "map-done".into())
             .a11y_button("Close overview and return to current session")
-            .flex_none().min_w(px(54.)).h(px(44.)).flex().items_center().justify_center().cursor_pointer()
-            .child(label("Done", t.accent, 14.))
+            .flex_none().w(px(54.)).h(px(44.)).flex().items_center().justify_center().cursor_pointer()
+            .child(label("Done", t.accent, 14.).text_size(crate::system::fs(14.).min(px(18.))))
             .on_click(cx.listener(|this, _, _, cx| this.open_map_session(this.active_tab, cx))))
     }
 }

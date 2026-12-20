@@ -13,7 +13,9 @@ impl MobileApp {
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<Slot> {
-        let live = tab == self.active_tab;
+        // The overview also projects the active header onto a card. Neither
+        // copy should tick the chat swipe animator or select the preview cursor.
+        let live = tab == self.active_tab && !self.map.visible();
         let reduce = crate::system::reduce_motion();
         let drag = if live && !reduce && self.swipe.dragging() {
             // Crossing zero during a reversal isn't a release.

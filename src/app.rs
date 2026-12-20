@@ -2172,6 +2172,19 @@ impl MobileApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.render_session_tabs(tab, false, t, window, cx)
+    }
+
+    /// The overview keeps the same tab positions as the chat. Its stationary
+    /// header is the only interactive strip above the projected chat panels.
+    fn render_session_tabs(
+        &mut self,
+        tab: u64,
+        overview: bool,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         use crate::ink_border::tab_mark;
         const LEFT: f32 = 10.;
         const RIGHT: f32 = 2.;
@@ -2181,7 +2194,7 @@ impl MobileApp {
         let slots = self.tab_strip_slots(tab, viewport, window, cx);
         let mut strip = div()
             .id("session-tabs")
-            .debug_selector(|| "session-tab-viewport".into())
+            .debug_selector(move || if overview { "map-tab-viewport" } else { "session-tab-viewport" }.into())
             .role(gpui::Role::TabList)
             .relative()
             .flex_none()
@@ -2195,7 +2208,7 @@ impl MobileApp {
             let width = first.width.clamp(8., 14.);
             strip = strip.child(
                 tab_mark(width, 2., t.text_strong)
-                    .debug_selector(|| "tab-focus".into())
+                    .debug_selector(move || if overview { "map-tab-focus" } else { "tab-focus" }.into())
                     .absolute()
                     .left(px((x - width / 2.).clamp(0., viewport - width)))
                     .bottom(px(4.)),
@@ -2245,7 +2258,7 @@ impl MobileApp {
             strip = strip.child(
                 div()
                     .id(("tab", id))
-                    .debug_selector(move || format!("tab-{id}"))
+                    .debug_selector(move || if overview { format!("map-tab-{id}") } else { format!("tab-{id}") })
                     .role(gpui::Role::Tab)
                     .aria_label(match tile {
                         Some(tile) => format!("{title}, {}", tile.description()).into(),
@@ -2263,9 +2276,9 @@ impl MobileApp {
                     .justify_center()
                     .child(
                         tab_mark(width, height, ink)
-                            .debug_selector(move || format!("tab-mark-{id}")),
+                            .debug_selector(move || if overview { format!("map-tab-mark-{id}") } else { format!("tab-mark-{id}") }),
                     )
-                    .when(live, |d| d.child(self.feel_tab_hit(id)))
+                    .when(live && !overview, |d| d.child(self.feel_tab_hit(id)))
                     // The root recognizer owns hold-to-scrub; quick taps switch.
                     .on_mouse_up(
                         gpui::MouseButton::Left,
@@ -2273,7 +2286,9 @@ impl MobileApp {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab_hold = None;
-                        if !std::mem::take(&mut this.hold_fired) {
+                        if overview {
+                            this.open_map_session(id, cx);
+                        } else if !std::mem::take(&mut this.hold_fired) {
                             this.focus_tab(id, cx);
                         }
                     })),
@@ -2291,7 +2306,7 @@ impl MobileApp {
             .child(
                 div()
                     .id("new-session")
-                    .debug_selector(|| "new-session".into())
+                    .debug_selector(move || if overview { "map-new-session" } else { "new-session" }.into())
                     .flex_none()
                     .size(px(ADD))
                     .rounded_full()
@@ -2305,7 +2320,13 @@ impl MobileApp {
                         d.a11y_button("New session")
                             .cursor_pointer()
                             .active(|s| s.bg(t.surface))
-                            .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if overview {
+                                    this.add_on_strip(this.map.row(this.active_tab), cx);
+                                } else {
+                                    this.new_tab(cx);
+                                }
+                            }))
                     }),
             )
     }

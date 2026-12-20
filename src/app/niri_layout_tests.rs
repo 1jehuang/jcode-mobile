@@ -162,7 +162,9 @@ fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut 
     assert!(card("map-card-2").top() > card("map-card-6").bottom());
     assert!(card("map-card-1").top() > card("map-card-2").bottom());
     assert!(card("map-card-7").top() > card("map-card-1").bottom());
-    assert!(cx.debug_bounds("map-inset").is_none());
+    let inset = cx.debug_bounds("map-minimap").unwrap();
+    assert!(inset.contains(&cx.debug_bounds("map-minimap-viewport").unwrap().center()));
+    assert!(inset.contains(&cx.debug_bounds("map-mini-card-4").unwrap().center()));
     tap(cx, "map-card-4");
     view.update(cx, |app, cx| {
         assert_eq!(app.active_tab, 4);

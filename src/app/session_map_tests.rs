@@ -19,6 +19,90 @@ fn pinch(cx: &mut VisualTestContext, spread: f32, end: TouchPhase) {
 }
 
 #[gpui::test]
+fn map_keeps_the_chat_strip_and_its_tab_and_plus_targets(cx: &mut TestAppContext) {
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.composer.update(cx, |i, cx| i.set_text("first", cx));
+        app.new_tab(cx);
+        app.map.set_row(1, 2);
+        app.composer.update(cx, |i, cx| i.set_text("second", cx));
+        app.new_tab(cx);
+        app.focus_tab(0, cx);
+    });
+    draw(cx);
+    let chat = ["session-tab-viewport", "tab-0", "tab-1", "tab-2", "tab-focus", "new-session"]
+        .map(|key| cx.debug_bounds(key).unwrap());
+    view.update(cx, |app, cx| app.show_session_map(cx));
+    draw(cx);
+    let map = ["map-tab-viewport", "map-tab-0", "map-tab-1", "map-tab-2", "map-tab-focus", "map-new-session"]
+        .map(|key| cx.debug_bounds(key).unwrap());
+    assert_eq!(chat, map, "opening the overview must not move tab marks or hit targets");
+    tap(cx, "map-next");
+    draw(cx);
+    assert_eq!(cx.debug_bounds("map-tab-focus"), Some(chat[4]), "preview is not activation");
+    tap(cx, "map-tab-1");
+    draw(cx);
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.active_tab, 1);
+        assert!(!app.map.visible());
+        assert_eq!(app.composer.read(cx).text(), "second");
+    });
+    assert!(cx.debug_bounds("map-minimap").is_none());
+    view.update(cx, |app, cx| app.show_session_map(cx));
+    tap(cx, "map-new-session");
+    draw(cx);
+    view.update(cx, |app, cx| {
+        assert!(!app.map.visible());
+        assert_eq!(app.tab_order.len(), 4);
+        assert_eq!(app.map.row(app.active_tab), 2);
+        assert!(app.composer.read(cx).text().is_empty());
+        app.focus_tab(0, cx);
+        assert_eq!(app.composer.read(cx).text(), "first");
+        app.show_session_map(cx);
+    });
+    tap(cx, "map-tab-0");
+    draw(cx);
+    view.read_with(cx, |app, _| assert!(!app.map.visible() && app.active_tab == 0));
+}
+
+#[gpui::test]
+fn map_inset_tracks_pinch_pan_and_cancel_without_moving_the_tabs(cx: &mut TestAppContext) {
+    use TouchPhase::*;
+    let _settings = settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        for _ in 0..6 { app.new_tab(cx); }
+        app.focus_tab(2, cx);
+    });
+    draw(cx);
+    pinch(cx, -70., Ended);
+    let viewport = |cx: &mut VisualTestContext| cx.debug_bounds("map-minimap-viewport").unwrap();
+    let first = viewport(cx);
+    let inset = cx.debug_bounds("map-minimap").unwrap();
+    let map = cx.debug_bounds("session-map").unwrap();
+    let tabs = cx.debug_bounds("map-tabs").unwrap();
+    assert!((inset.right() - map.right() + px(12.)).abs() < px(1.));
+    assert!((inset.bottom() - map.bottom() + px(12.)).abs() < px(1.));
+    assert!(cx.debug_bounds("map-card-6").is_none());
+    assert!(inset.contains(&cx.debug_bounds("map-mini-card-6").unwrap().center()));
+    let start = map.center();
+    let end = start - point(px(105.), px(84.));
+    touch_at(cx, 28, Started, start);
+    touch_at(cx, 28, Moved, end);
+    let moved = viewport(cx);
+    assert!(moved.left() > first.left() && moved.bottom() > first.bottom(), "{first:?} -> {moved:?}");
+    touch_at(cx, 28, Cancelled, end);
+    assert_eq!(viewport(cx), first);
+    pinch(cx, -70., Ended);
+    let zoomed = viewport(cx);
+    assert!(zoomed.size.width > first.size.width && zoomed.size.height > first.size.height);
+    assert_eq!(cx.debug_bounds("map-minimap"), Some(inset));
+    assert_eq!(cx.debug_bounds("map-tabs"), Some(tabs));
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 2));
+}
+
+#[gpui::test]
 fn spreading_on_a_parked_card_previews_then_opens_that_card(cx: &mut TestAppContext) {
     use TouchPhase::*;
     let _settings = settings_fixture(1., true, false);
@@ -213,7 +297,7 @@ fn card_drag_changes_direction_and_hands_off_to_pinch(cx: &mut TestAppContext) {
     let centered = card(cx);
     assert_eq!(centered.size, initial.size);
     assert!(centered.left() >= px(0.) && centered.right() <= px(390.));
-    assert!(centered.top() >= cx.debug_bounds("map-done").unwrap().bottom());
+    assert!(centered.top() >= cx.debug_bounds("map-tabs").unwrap().bottom());
     view.read_with(cx, |app, _| assert!(app.map.pan.center.is_none()));
 }
 
@@ -381,7 +465,7 @@ fn partial_pinches_keep_the_released_scale_and_compose(cx: &mut TestAppContext) 
     });
     draw(cx);
     assert_eq!(cx.debug_bounds("map-card-0"), Some(held));
-    assert!(held.top() >= cx.debug_bounds("map-done").unwrap().bottom());
+    assert!(held.top() >= cx.debug_bounds("map-tabs").unwrap().bottom());
 
     pinch(cx, -70., TouchPhase::Ended);
     let deeper = cx.debug_bounds("map-card-0").unwrap();
@@ -497,6 +581,10 @@ fn dense_small_screen_still_has_full_size_large_type_navigation(cx: &mut TestApp
     });
     for selector in ["map-next", "map-open"] {
         draw(cx);
+        let inset = cx.debug_bounds("map-minimap").unwrap();
+        let controls = cx.debug_bounds("map-controls").unwrap();
+        assert!(controls.right() < inset.left());
+        assert!(controls.top() > cx.debug_bounds("map-tabs").unwrap().bottom());
         let mut edge = px(0.);
         for key in ["map-prev", "map-open", "map-next", "map-done"] {
             let hit = cx.debug_bounds(key).unwrap();
@@ -556,7 +644,7 @@ fn pinch_fits_every_window_and_navigation_never_enlarges_it(cx: &mut TestAppCont
     // Bring the fingers close enough to reach the fit limit, even with nine tabs.
     pinch(cx, -133., TouchPhase::Ended);
     assert!(cx.debug_bounds("map-fit").is_none());
-    assert!(cx.debug_bounds("map-inset").is_none());
+    assert!(cx.debug_bounds("map-minimap-viewport").is_some());
     let first = cx.debug_bounds("map-card-0").unwrap();
     let last = cx.debug_bounds("map-card-8").unwrap();
     assert!(first.left() >= px(0.) && last.right() <= px(390.));
