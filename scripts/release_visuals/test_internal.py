@@ -68,6 +68,65 @@ class InternalTests(unittest.TestCase):
         self.assertEqual(rows, internal.messages('reply-image'))
         internal.interact('image-label', self.fail)
 
+    def test_control_receipt_requires_the_private_preview_and_no_existing_echo(self):
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.interact('control-receipt', self.fail)
+        self.assertEqual([row['role'] for row in internal.messages('control-receipt')], ['user', 'system'])
+        self.assertNotIn(internal.CONTROL, str(internal.messages('control-receipt')))
+
+    def test_draft_photos_use_only_the_private_picker_not_transcript_images(self):
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.start('draft-portrait', self.fail)
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
+        self.enterContext(patch.object(internal.threading, 'Thread'))
+        poster = base64.b64decode(internal.illustration()['data'])
+        for action in internal.DRAFT_PHOTOS:
+            with (self.subTest(action=action), patch.dict(internal.os.environ, {}, clear=True),
+                  patch.object(Path, 'write_bytes', autospec=True) as write):
+                self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+                self.assertFalse(any('images' in row for row in internal.messages(action)))
+                internal.start(action, Mock())
+                self.assertEqual(dict(internal.os.environ), {'JCODE_MOBILE_ATTACH': '/tmp/lake.png'})
+                write.assert_called_once()
+                target, png = write.call_args.args
+                self.assertEqual(target, Path('/tmp/lake.png'))
+                if action == 'draft-portrait':
+                    with Image.open(io.BytesIO(png), formats=['PNG']) as art:
+                        self.assertEqual(art.size, (540, 800))
+                        art.verify()
+                else:
+                    self.assertEqual(png, poster)
+
+    def test_draft_gestures_tap_a_painted_thumbnail_then_zoom_pan_and_refit(self):
+        self.enterContext(patch.dict(internal.os.environ, {'DISPLAY': ':1'}))
+        grab = self.enterContext(patch('PIL.ImageGrab.grab', return_value=Image.new('RGB', (112, 112), '#309794')))
+        self.enterContext(patch.object(internal.time, 'sleep'))
+        steps = [('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+                  'mousemove', 570, 1380, 'click', 1, 'sleep', '0.5'),
+                 ('mousemove', 88, 1368, 'click', 1, 'sleep', '0.5'),
+                 ('mousemove', 390, 844, 'click', 1, 'sleep', '0.5'),
+                 ('mousemove', 540, 844, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 470, 844,
+                  'sleep', '0.08', 'mousemove', 220, 844, 'sleep', '0.3', 'mouseup', 1),
+                 ('sleep', '0.5', 'mousemove', 390, 844, 'click', 1)]
+        for action, count in [('draft-portrait', 2), ('draft-landscape', 2), ('draft-zoom', 3),
+                              ('draft-pan', 4), ('draft-fit', 5)]:
+            with self.subTest(action=action):
+                touch = Mock()
+                internal.interact(action, touch)
+                grab.assert_called_with(bbox=(32, 1312, 144, 1424), xdisplay=':1')
+                self.assertEqual([call.args for call in touch.call_args_list], steps[:count])
+        blank = Image.new('RGB', (112, 112))
+        grab.side_effect = [blank, grab.return_value]
+        internal.interact('draft-landscape', Mock())
+        grab.side_effect = None
+        grab.return_value = blank
+        touch = Mock()
+        with self.assertRaisesRegex(RuntimeError, 'draft thumbnail'):
+            internal.interact('draft-fit', touch)
+        touch.assert_called_once_with(*steps[0])
+
     def test_tab_focus_taps_the_third_tab_in_the_second_workspace(self):
         self.assertEqual(phone.INTERNAL_DEVICES['tab-focus'], phone.INTERNAL_DEVICES['tab-signals'])
         sessions = internal.inventory('tab-focus')

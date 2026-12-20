@@ -3,6 +3,7 @@
 Only the app paints the UI. This fixture supplies the same read-only loopback
 inventory, transcript bytes and gestures to both unmodified builds. The map
 and repo start scenes hold a synthetic start request open without fulfilling it.
+The receipt scene returns a canned response to one fixed input, without a daemon.
 """
 from __future__ import annotations
 
@@ -13,17 +14,21 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 TAB_PLUS = ('tab-plus', 'tab-plus-map')
+DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
+RECEIPT = threading.Event()
+CONTROL = '/model auto-account'
 
 
-def illustration(*, banner=False, sheet=False):
-    """A locally drawn travel poster or its wide banner crop, not a screenshot."""
+def _poster_png(*, banner=False, sheet=False, portrait=False):
+    """A locally drawn travel poster, not a screenshot."""
     from PIL import Image, ImageDraw
 
     art = Image.new('RGB', (1280, 800), '#ffe5af')
@@ -52,6 +57,9 @@ def illustration(*, banner=False, sheet=False):
             d.polygon([(x, top), (x-w, top+size//2), (x+w, top+size//2)], '#142f47')
     d.polygon([(0, 583), (623, 800), (0, 800)], '#142f47')
     d.polygon([(1280, 643), (830, 800), (1280, 800)], '#142f47')
+    if portrait:
+        # Keep the sail, sun and tips of both shores near the edges.
+        art = art.crop((420, 0, 960, 800))
     if banner:
         art = art.crop((0, 250, 1280, 650))
     if sheet:
@@ -63,7 +71,12 @@ def illustration(*, banner=False, sheet=False):
                 art.paste(print_art, (x, y))
     buf = io.BytesIO()
     art.save(buf, format='PNG')
-    return {'media_type': 'image/png', 'data': base64.b64encode(buf.getvalue()).decode('ascii')}
+    return buf.getvalue()
+
+
+def illustration(*, banner=False, sheet=False):
+    png = _poster_png(banner=banner, sheet=sheet)
+    return {'media_type': 'image/png', 'data': base64.b64encode(png).decode('ascii')}
 
 
 def messages(action):
@@ -79,7 +92,10 @@ def messages(action):
         add('assistant', '', tool_calls=[dict(id=key, name=name, input=inputs)])
         add('tool', '', tool_results=[dict(tool_use_id=key, content=result)], **fields)
 
-    if action == 'md-outline':
+    if action == 'control-receipt':
+        add('user', 'Plan a morning at Pine Point.')
+        add('system', 'Account quota exhausted.')
+    elif action == 'md-outline':
         add('user', 'Plan a morning at Pine Point.')
         add('assistant', '# Pine Point loop\n\n'
             'Take the **west trail** past *Cedar Cove*. '
@@ -270,6 +286,11 @@ def start(action, profile):
     if __file__ != '/internal.py' or not Path('/preview').is_file():
         raise RuntimeError('Synthetic sessions require the phone capture namespace')
     ready = threading.Event()
+    if action in DRAFT_PHOTOS:
+        # Only the desktop picker sees this file, inside the private tmpfs.
+        path = Path('/tmp/lake.png')
+        path.write_bytes(_poster_png(portrait=action == 'draft-portrait'))
+        os.environ['JCODE_MOBILE_ATTACH'] = str(path)
     if action == 'refresh-photo':
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=False)))
         ready.set()  # phone.py waits separately for the native simulator.
@@ -294,9 +315,22 @@ def start(action, profile):
             pass
 
         def do_POST(self):
-            # Hold a synthetic session-start request open. Never create a
-            # session, accept a message or return a receipt to either build.
             size = int(self.headers.get('Content-Length', 0))
+            if (action == 'control-receipt' and self.path == '/mobile/commands'
+                    and not RECEIPT.is_set() and 0 < size < 192):
+                # Only an isolated preview can reach this loopback fixture.
+                # No account, command execution or conversation echo.
+                request = json.loads(self.rfile.read(size))
+                expected = dict(kind='message', session_id='trail-0', text=CONTROL)
+                if request in (expected, expected | {'supports_inline_html': True}):
+                    rows[-1] = dict(seq=1, role='system', text='Automatic account switching enabled.\n'
+                                    'Send your next message to continue. No previous message was resent.')
+                    receipt = dict(kind='message', session_id='trail-0', status='done',
+                                   command_id='12345678-1234-1234-1234-123456789abc')
+                    self.reply({'command': receipt})
+                    RECEIPT.set()
+                    return
+            # Hold a synthetic session-start request open without creating a session.
             source = 'map-0' if action == 'repo-start' else 'trail-0'
             if (action in ('map-draft', 'map-typing', 'repo-start') and self.path == '/mobile/commands'
                     and 0 < size < 128 and json.loads(self.rfile.read(size))
@@ -318,14 +352,17 @@ def start(action, profile):
             else:
                 self.send_error(404)
                 return
+            self.reply(answer)
+            if path in history:
+                ready.set()
+
+        def reply(self, answer):
             blob = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(blob)))
             self.end_headers()
             self.wfile.write(blob)
-            if path in history:
-                ready.set()
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -334,7 +371,36 @@ def start(action, profile):
 
 
 def interact(action, touch):
-    if action == 'session-map-offset':
+    if action == 'control-receipt':
+        if __file__ != '/internal.py' or not Path('/preview').is_file():
+            raise RuntimeError('Synthetic receipts require the phone capture namespace')
+        touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', CONTROL)
+        touch('sleep', '0.35', 'mousemove', 710, 1524, 'click', 1)
+        if not RECEIPT.wait(timeout=3):
+            raise RuntimeError('Preview did not reach the synthetic control receipt')
+        touch('mousemove', 500, 800, 'click', 1)
+    elif action in DRAFT_PHOTOS:
+        from PIL import ImageGrab
+        # Add > Photos & Videos, then tap the thumbnail, not its remove button.
+        touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+              'mousemove', 570, 1380, 'click', 1, 'sleep', '0.5')
+        for _ in range(30):
+            thumb = ImageGrab.grab(bbox=(32, 1312, 144, 1424), xdisplay=os.environ['DISPLAY'])
+            if thumb.convert('RGB').tobytes().count(bytes.fromhex('309794')) >= 250:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError('The lake did not paint in the draft thumbnail')
+        touch('mousemove', 88, 1368, 'click', 1, 'sleep', '0.5')
+        if action in ('draft-zoom', 'draft-pan', 'draft-fit'):
+            # Center of the phone, clear of composer and transcript controls.
+            touch('mousemove', 390, 844, 'click', 1, 'sleep', '0.5')
+        if action in ('draft-pan', 'draft-fit'):
+            touch('mousemove', 540, 844, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 470, 844,
+                  'sleep', '0.08', 'mousemove', 220, 844, 'sleep', '0.3', 'mouseup', 1)
+        if action == 'draft-fit':
+            touch('sleep', '0.5', 'mousemove', 390, 844, 'click', 1)
+    elif action == 'session-map-offset':
         # Start in the clear right margin. Pan left 96 pt and up 140 pt at Fit,
         # keeping the pointer well above the bottom controls throughout.
         touch('mousemove', 710, 910, 'mousedown', 1, 'sleep', '0.1',
