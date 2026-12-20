@@ -32,7 +32,8 @@ impl ExecutionEnvironment {
                 (1..=40).contains(&n.len()) && !n.starts_with('0') && n.bytes().all(|c| c.is_ascii_digit())
             }),
             EnvironmentKind::Device => {
-                if name.len() > 48 || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                if name.len() > 48
+                    || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
                     || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
                 {
                     return false;
@@ -60,8 +61,8 @@ pub(crate) fn snapshot<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Exe
     Ok((empty || !rows.is_empty()).then_some(rows))
 }
 
-pub(crate) fn settle(rows: &mut [ExecutionEnvironment]) {
-    for row in rows {
+pub(crate) fn settle(snapshot: &mut Option<Vec<ExecutionEnvironment>>) {
+    for row in snapshot.iter_mut().flatten() {
         if row.state == EnvironmentState::Busy {
             row.state = EnvironmentState::Idle;
         }

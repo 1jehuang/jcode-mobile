@@ -392,9 +392,7 @@ impl Stream<'_> {
             s.active = None;
             // Don't let a pending snapshot resurrect busy after TurnDone.
             // The reducer also settles already-delivered rows on every exit.
-            if let Some(rows) = &mut s.environments {
-                crate::environments::settle(rows);
-            }
+            crate::environments::settle(&mut s.environments);
             let emit = |event| s.frames.send(ServerFrame::event(event)).map_err(|_| disconnected());
             match result {
                 Ok(Finish::Complete) => {}

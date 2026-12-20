@@ -815,7 +815,8 @@ pub struct SessionState {
     pub session_id: Option<String>,
     pub session_title: Option<String>,
     /// Actual usage in this conversation, independent of the inference route.
-    pub execution_environments: Vec<crate::ExecutionEnvironment>,
+    /// None is legacy/unknown. An empty snapshot explicitly means no usage.
+    pub execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
     pub all_sessions: Vec<String>,
     pub session_titles: HashMap<String, String>,
     /// Newest-first session list for the sidebar (from `ApiEvent::Sessions`).
@@ -901,7 +902,7 @@ impl Default for SessionState {
             connection_epoch: 0,
             session_id: None,
             session_title: None,
-            execution_environments: vec![],
+            execution_environments: None,
             all_sessions: vec![],
             session_titles: HashMap::new(),
             session_list: vec![],
@@ -1213,7 +1214,7 @@ impl SessionState {
             }
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
-                self.execution_environments.clear();
+                if let Some(rows) = &mut self.execution_environments { rows.clear(); }
                 self.context_window = ContextWindow::default();
                 self.turn_finished_at_ms = None;
                 self.clear_transcript();
@@ -1240,8 +1241,10 @@ impl SessionState {
         match output {
             ConnectionOutput::InterruptQueueChanged => return,
             ConnectionOutput::ExecutionEnvironments { session_id, environments } => {
-                if self.phase == ConnectionPhase::Connected && self.session_id.as_ref() == Some(&session_id) {
-                    self.execution_environments = environments;
+                if self.phase == ConnectionPhase::Connected && !session_id.is_empty()
+                    && self.session_id.as_ref() == Some(&session_id)
+                {
+                    self.execution_environments = Some(environments);
                 }
                 return;
             }
@@ -1386,7 +1389,7 @@ impl SessionState {
     }
 
     fn forget_session(&mut self) {
-        self.execution_environments.clear();
+        self.execution_environments = None;
         self.clear_transcript();
         self.context_window = ContextWindow::default();
         self.provider_name = None;
