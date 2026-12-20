@@ -1,0 +1,186 @@
+//! Offline, hit-tested review gestures. Distances are finger travel, not wheel deltas.
+use crate::app::{
+    MobileApp,
+    navigation_coverage::{draw, mount, swipe_chat, tap, touch_at},
+};
+use gpui::{
+    Entity, TestAppContext, TouchPhase,
+    TouchPhase::{Cancelled, Ended, Moved, Started},
+    VisualTestContext, point, px,
+};
+use jcode_mobile_core::{Role, TranscriptEntry};
+use std::time::Duration;
+
+fn answer(id: u64, paragraphs: usize) -> TranscriptEntry {
+    TranscriptEntry {
+        id,
+        role: Role::Assistant,
+        text: format!("Answer {id}\n\n").repeat(paragraphs),
+        reasoning: String::new(),
+        tool_calls: vec![],
+        is_streaming: false,
+        is_queued: false,
+    }
+}
+
+fn vertical(cx: &mut VisualTestContext, phase: TouchPhase, dy: f32) {
+    touch_at(cx, 7, phase, point(px(195.), px(360. + dy)));
+}
+
+#[gpui::test]
+fn message_hold_toggles_review_and_done_exits_single_chat(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.transcript.push(answer(1, 1));
+        app.composer
+            .update(cx, |input, cx| input.set_text("Keep me", cx));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    for enabled in [true, false, true] {
+        let at = cx.debug_bounds("entry-1").unwrap().center();
+        touch_at(cx, 1, Started, at);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(501));
+        cx.run_until_parked();
+        draw(cx);
+        touch_at(cx, 1, Ended, at);
+        tap(cx, "msg-doom-scroll");
+        view.read_with(cx, |app, _| {
+            assert!(app.feel.menu.is_none(), "must not intercept the next touch");
+            assert_eq!(app.doom_scrolling(), enabled);
+        });
+        draw(cx);
+        assert_eq!(cx.debug_bounds("doom-scroll-done").is_some(), enabled);
+    }
+
+    // Both exceed the normal new-session threshold. Neither should create a tab.
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, 280.);
+    view.read_with(cx, |app, _| assert!(!app.feel_reconnect_visible()));
+    vertical(cx, Ended, 280.);
+    swipe_chat(cx, 370., 90.);
+    tap(cx, "doom-scroll-done");
+    draw(cx);
+    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    view.read_with(cx, |app, cx| {
+        assert!(!app.doom_scrolling());
+        assert_eq!(app.tab_order, [0]);
+        assert_eq!(app.composer.read(cx).text(), "Keep me");
+    });
+}
+
+const READERS: [(&str, f32); 3] = [("First\ndraft", -180.), ("Second", -240.), ("Third", -90.)];
+
+fn readers(cx: &mut TestAppContext) -> (Entity<MobileApp>, &mut VisualTestContext) {
+    let (view, cx) = mount(cx);
+    for (draft, y) in READERS {
+        view.update(cx, |app, cx| {
+            app.session.transcript.push(answer(app.active_tab + 1, 60));
+            app.composer
+                .update(cx, |input, cx| input.set_text(draft, cx));
+            app.follow = false;
+            cx.notify();
+        });
+        draw(cx);
+        view.update(cx, |app, cx| {
+            assert!(app.transcript_scroll.max_offset().y > px(-y));
+            app.transcript_scroll.set_offset(point(px(0.), px(y)));
+            app.new_tab(cx);
+        });
+    }
+    // Three distinct destinations distinguish up from down. Leave the last tab blank.
+    view.update(cx, |app, cx| {
+        app.focus_tab(0, cx);
+        app.set_doom_scroll(true, cx);
+    });
+    draw(cx);
+    (view, cx)
+}
+
+fn assert_reader(view: &Entity<MobileApp>, cx: &mut VisualTestContext, id: u64) {
+    let (draft, y) = READERS[id as usize];
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.active_tab, id);
+        assert_eq!(app.composer.read(cx).text(), draft);
+        assert_eq!(app.transcript_scroll.offset().y, px(y));
+        assert!(!app.follow);
+    });
+}
+
+#[gpui::test]
+fn raw_down_and_up_preview_then_restore_each_reader(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    let done = cx.debug_bounds("doom-scroll-done").unwrap();
+    for (from, dy, to, panel, row) in [
+        (0, 195., 1, "panel-preview-1", "preview-entry-2"),
+        (1, -195., 0, "panel-preview-0", "preview-entry-1"),
+        (0, -195., 2, "panel-preview-2", "preview-entry-3"),
+        (2, 195., 0, "panel-preview-0", "preview-entry-1"),
+    ] {
+        vertical(cx, Started, 0.);
+        vertical(cx, Moved, dy);
+        let preview = cx.debug_bounds(panel).expect("neighbor before lift");
+        let exposed = if dy > 0. {
+            done.bottom() + px(60.)
+        } else {
+            px(780.)
+        };
+        assert!(
+            preview.contains(&point(px(195.), exposed)),
+            "{panel}: {preview:?}"
+        );
+        assert!(cx.debug_bounds(row).is_some());
+        assert!(cx.debug_bounds("preview-composer").is_some());
+        assert_reader(&view, cx, from);
+        vertical(cx, Ended, dy);
+        assert_reader(&view, cx, to);
+        assert_eq!(cx.debug_bounds("doom-scroll-done"), Some(done));
+    }
+    view.read_with(cx, |app, _| assert_eq!(app.tab_order, [0, 1, 2, 3]));
+}
+
+#[gpui::test]
+fn cancel_and_reversal_keep_the_reader_until_done_restores_navigation(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    for (phase, dy) in [(Cancelled, 190.), (Ended, 25.)] {
+        vertical(cx, Started, 0.);
+        vertical(cx, Moved, 190.);
+        assert!(cx.debug_bounds("panel-preview-1").is_some());
+        if phase == Ended {
+            vertical(cx, Moved, dy);
+        }
+        vertical(cx, phase, dy);
+        assert_reader(&view, cx, 0);
+    }
+    swipe_chat(cx, 320., 100.);
+    assert_reader(&view, cx, 0);
+    tap(cx, "doom-scroll-done");
+    draw(cx);
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, -160.);
+    vertical(cx, Ended, -160.);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 0);
+        assert!(app.transcript_scroll.offset().y < px(READERS[0].1 - 60.));
+    });
+    swipe_chat(cx, 320., 100.);
+    assert_reader(&view, cx, 1);
+}
+
+#[gpui::test]
+fn review_reserves_edge_drawer_and_input_camera(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    let input = cx.debug_bounds("composer-input").unwrap().center();
+    let right = input + point(px(100.), px(0.));
+    touch_at(cx, 8, Started, input);
+    touch_at(cx, 8, Moved, right);
+    touch_at(cx, 8, Ended, right);
+    assert!(cx.debug_bounds("camera-pane").is_some());
+    swipe_chat(cx, 20., 180.);
+    view.read_with(cx, |app, _| {
+        assert!(app.drawer_open && app.doom_scrolling())
+    });
+    assert_reader(&view, cx, 0);
+}
