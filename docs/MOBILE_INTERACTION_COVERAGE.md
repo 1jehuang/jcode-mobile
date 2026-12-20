@@ -10,7 +10,9 @@ voice gesture and keeps later edits separate. The ledger explicitly leaves nativ
 capture, library selection, swipe dismissal and real model delivery as device
 acceptance gaps. Assistant-image coverage additionally supplies a real encoded
 PNG in a synced snapshot and verifies a visible preview plus successful GPUI
-image decoding. Live and restored SDK image-anchor reducer tests are separate
+image decoding. The tests check the larger bitmap at first fit and after zoom,
+small map thumbnails, and a single workspace-relative tab number in chat and
+on the map. Live and restored SDK image-anchor reducer tests are separate
 from that UI regression. Computer-synced photo submission also has HTTP contract and
 synthetic draft-ownership tests, which do not replace that device acceptance.
 
@@ -23,8 +25,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **182 owners, 191 static event-call sites, and
-352 control/helper-family sites**. Of those owners, 168 have named regression
+The reviewed snapshot records **183 owners, 191 static event-call sites, and
+355 control/helper-family sites**. Of those owners, 169 have named regression
 evidence and 14 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.

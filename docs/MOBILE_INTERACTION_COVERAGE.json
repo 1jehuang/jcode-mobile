@@ -1358,7 +1358,7 @@
     },
     {
       "controls": {
-        "debug_selector:dynamic:if": 6,
+        "debug_selector:dynamic:if": 7,
         "id:literal:new-session": 1,
         "id:literal:session-tabs": 1,
         "id:tuple:literal:tab": 1
@@ -1371,7 +1371,7 @@
             "src/app/niri_layout_tests.rs::crowded_header_keeps_all_workspaces_visible",
             "src/app/tab_motion.rs::tests::workspace_switch_reweights_the_entire_row_without_reflow"
           ],
-          "note": "Full-height targets and transcript heights stay fixed as the underline moves and the current workspace widens. Gaps follow map workspace order. Small marks are not a substitute for the larger drawer and map targets."
+          "note": "Only the selected tab shows its workspace position, including two digits. Switching rows and closing an earlier tab update the number. Full-height tap targets stay fixed on focus changes. Check dimmed colors on a device."
         },
         {
           "kind": "hit_tested",
@@ -1419,7 +1419,7 @@
           "tests": [
             "src/app/session_map_tests.rs::map_keeps_the_chat_strip_and_its_tab_and_plus_targets"
           ],
-          "note": "A real tap on an overview tab opens the right draft. The top + opens one new tab and the focus marker does not follow preview-only arrows."
+          "note": "A real tap on an overview tab opens the right draft. The top + opens one new tab. The focus marker and workspace number do not follow preview-only arrows."
         }
       ],
       "coverage_scope": "partial",
@@ -1915,11 +1915,37 @@
     {
       "renderer": true,
       "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/app/inline_photo.rs::load_detail",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::fitted_reply_uses_detail_before_zoom_and_after_returning_to_fit",
+            "src/app/attachment_tests.rs::inline::map_keeps_thumbnails_until_the_chat_is_opened"
+          ],
+          "note": "GPUI checks decoded source dimensions at first fit, through zoom and reset, and after opening a thumbnail from the map. Native display quality and eviction under device memory pressure are not measured."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/inline_photo.rs::detail_matches_phone_density_with_a_bounded_long_edge"
+          ],
+          "note": "Synthetic 2x, 3x and 4x viewports verify the detail floor, portrait sizing and allocation cap."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
       "events": {
         "on_click": 1,
         "on_release": 1
       },
       "controls": {
+        "debug_selector:dynamic:block": 1,
         "debug_selector:macro:format:literal:inline-bitmap-{id}": 1,
         "debug_selector:macro:format:literal:open-photo-{id}": 1,
         "id:tuple:literal:open-photo": 1
@@ -1942,6 +1968,7 @@
           "note": "Tap sent and generated photos to zoom and fit in place, with no fullscreen viewer or Add to draft action.",
           "tests": [
             "src/app/attachment_tests.rs::inline::photo_taps_zoom_without_adding_to_draft",
+            "src/app/attachment_tests.rs::inline::fitted_reply_uses_detail_before_zoom_and_after_returning_to_fit",
             "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview"
           ]
         },
