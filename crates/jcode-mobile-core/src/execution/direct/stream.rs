@@ -1,0 +1,395 @@
+//! A turn has one and only one submission. A lost SSE response and an attach
+//! to an active session both continue via the same read-only result endpoint.
+use super::*;
+use jcode_sdk::api::TurnStopReason;
+use std::collections::HashMap;
+
+const UNCERTAIN: &str = "Cloud turn outcome unknown. Check the transcript before resending.";
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Frame {
+    Progress(Progress),
+    End { status: String, body: String },
+}
+
+#[derive(Deserialize)]
+struct Progress {
+    #[serde(default)]
+    events: Vec<Event>,
+    #[serde(default)]
+    text: String,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+}
+
+// Project only display events. Worker routing, account identities and vault
+// requests are neither forwarded nor interpreted as authority to take action.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Event {
+    Text {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    ReasoningDone {
+        duration_secs: Option<f64>,
+    },
+    ToolStart {
+        id: String,
+        name: String,
+    },
+    ToolInput {
+        id: Option<String>,
+        delta: String,
+    },
+    ToolExec {
+        id: String,
+    },
+    ToolDone {
+        id: String,
+        output: String,
+        #[serde(default)]
+        is_error: bool,
+    },
+    Todos {
+        payload: String,
+    },
+    Interleaved {
+        #[serde(default)]
+        client_ids: Vec<String>,
+        display_role: Option<String>,
+    },
+    Retrying {
+        attempt: u32,
+        max: u32,
+    },
+    RetryRollback,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    session_id: String,
+    turn_id: Option<String>,
+    tenant_id: Option<String>,
+    response: String,
+}
+
+enum Finish {
+    Complete,
+    Interrupted,
+}
+
+struct Stream<'a> {
+    link: &'a Link,
+    turn: &'a Arc<Turn>,
+    display: Display,
+}
+
+#[derive(Default)]
+struct Display {
+    seen: usize,
+    legacy: String,
+    event_text_len: usize,
+    segment: String,
+    tools: HashMap<String, String>,
+    latest: String,
+}
+
+impl Link {
+    pub(super) fn run_turn(self: &Arc<Self>, turn: Arc<Turn>, message: Option<ApiRequest>) {
+        let link = self.clone();
+        std::thread::spawn(move || {
+            let mut stream = Stream { link: &link, turn: &turn, display: Display::default() };
+            let result = match message {
+                Some(request) => stream.submit(request).and_then(|result| match result {
+                    Some(finish) => Ok(finish),
+                    None => stream.recover(),
+                }),
+                None => stream.recover(),
+            };
+            stream.finish(result);
+        });
+    }
+}
+
+impl Stream<'_> {
+    // An earlier session's detached worker must not finish a newer turn.
+    fn current<T>(&self, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+        self.link.state(|s| {
+            if !s.active.as_ref().is_some_and(|t| Arc::ptr_eq(t, self.turn)) {
+                return Err(disconnected());
+            }
+            f(s)
+        })
+    }
+
+    fn push(&self, event: ApiEvent) -> Result<()> {
+        self.current(|s| s.frames.send(ServerFrame::event(event)).map_err(|_| disconnected()))
+    }
+
+    fn submit(&mut self, request: ApiRequest) -> Result<Option<Finish>> {
+        let gateway = &self.link.gateway;
+        let grant = self.link.grant(true)?;
+        let response = gateway
+            .agent
+            .post(gateway.url("/v1/mobile/turn"))
+            .header(GRANT, grant)
+            .header("Authorization", self.current(|s| bearer(&s.token))?)
+            .header("X-Jcode-Turn-Id", self.turn.id.as_str())
+            .header("X-Jcode-Stream-Turn", "1")
+            .header("X-Jcode-Capabilities", if self.current(|s| Ok(s.inline_html))? {
+                "turns.v1,turns.recovery.v1,inline_html.v1"
+            } else {
+                "turns.v1,turns.recovery.v1"
+            })
+            // There is no overall time limit on a turn. The gateway sends a
+            // comment heartbeat every 15s while a tool is running.
+            .config()
+            .timeout_global(None)
+            .timeout_resolve(Some(Duration::from_secs(15)))
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_send_body(Some(Duration::from_secs(90)))
+            .timeout_per_read(Some(Duration::from_secs(45)))
+            .timeout_per_write(Some(Duration::from_secs(30)))
+            .build()
+            .send_json(request);
+        let Ok(response) = response else { return Ok(None) };
+        let status = response.status().as_u16();
+        if status != 200 {
+            if status >= 500 {
+                return Ok(None);
+            }
+            return Err(turn_error(status));
+        }
+        if !response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|value| value.split(';').next() == Some("text/event-stream"))
+        {
+            return Ok(None);
+        }
+        self.push(ApiEvent::MessageAccepted { session_id: self.turn.session.clone() })?;
+        let mut reader = BufReader::new(response.into_body().into_reader());
+        let mut line = Vec::new();
+        loop {
+            self.current(|_| Ok(()))?;
+            line.clear();
+            if !matches!(reader.by_ref().take(LIMIT + 1).read_until(b'\n', &mut line), Ok(n) if n > 0 && n as u64 <= LIMIT)
+                || !line.ends_with(b"\n")
+            {
+                return Ok(None);
+            }
+            let Some(data) = line.strip_prefix(b"data:") else { continue };
+            match serde_json::from_slice::<Frame>(data) {
+                Ok(Frame::Progress(p)) => self.progress(p, false)?,
+                Ok(Frame::End { status, body }) => {
+                    if status == "200 OK" {
+                        let Ok(reply) = serde_json::from_str(&body) else { return Ok(None) };
+                        return self.complete(reply, false).map(Some);
+                    }
+                    if status == "409 Conflict"
+                        && body == "turn execution or persistence failed: turn explicitly cancelled"
+                    {
+                        return Ok(Some(Finish::Interrupted));
+                    }
+                    let code = status.split_whitespace().next().and_then(|code| code.parse().ok()).unwrap_or(0);
+                    return Err(turn_error(code));
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+    }
+
+    fn recover(&mut self) -> Result<Finish> {
+        let gateway = &self.link.gateway;
+        let url = gateway.url(&self.turn.path("result"));
+        let mut failures = 0;
+        loop {
+            self.current(|_| Ok(()))?;
+            let response = gateway.agent.get(&url).header(GRANT, self.link.grant(false)?).call();
+            match response {
+                Ok(r) if r.status() == 200 => return self.complete(read(r, 200, LIMIT)?, true),
+                Ok(r) if r.status() == 202 => {
+                    self.progress(read(r, 202, LIMIT)?, true)?;
+                    failures = 0;
+                }
+                Ok(r) if r.status() == 404 && self.turn.cancelled.load(Ordering::Acquire) => {
+                    return Ok(Finish::Interrupted);
+                }
+                Ok(r) if r.status() == 404 => return Err(fatal(UNCERTAIN)),
+                Ok(r) if r.status().is_redirection() => return Err(fatal(INVALID)),
+                _ => {
+                    failures += 1;
+                    if failures >= 3 {
+                        // Let Connection reauthenticate and reattach to this
+                        // exact session. It does not retain the original prompt.
+                        return Err(Error::new(ErrorKind::ConnectFailed, UNCERTAIN));
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    fn text(&mut self, text: String) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.display.segment.push_str(&text);
+        self.push(ApiEvent::TextDelta { session_id: self.turn.session.clone(), message_id: None, text })
+    }
+
+    fn progress(&mut self, progress: Progress, snapshot: bool) -> Result<()> {
+        // SSE frames are deltas. A result lookup instead includes every prior
+        // event. The parallel text field is for old clients, not extra output.
+        if self.display.seen == 0 && progress.events.is_empty() {
+            let text = if snapshot {
+                progress.text.strip_prefix(&self.display.legacy).unwrap_or_default()
+            } else {
+                &progress.text
+            };
+            self.display.legacy.push_str(text);
+            self.text(text.into())?;
+        }
+        let skip = if snapshot { self.display.seen } else { 0 };
+        for event in progress.events.into_iter().skip(skip) {
+            self.display.seen += 1;
+            self.event(event)?;
+        }
+        if progress.input_tokens.is_some() || progress.output_tokens.is_some() {
+            self.push(ApiEvent::TokenUsage {
+                session_id: self.turn.session.clone(),
+                input: progress.input_tokens.unwrap_or_default(),
+                output: progress.output_tokens.unwrap_or_default(),
+                cache_read_input: None,
+                cache_creation_input: None,
+                effective_budget: None,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, event: Event) -> Result<()> {
+        use ApiEvent as E;
+        let session_id = self.turn.session.clone();
+        let d = &mut self.display;
+        let event = match event {
+            Event::Text { text } => {
+                let skip = d.legacy.len().saturating_sub(d.event_text_len);
+                d.event_text_len += text.len();
+                return self.text(if skip == 0 { text } else { text.get(skip..).unwrap_or_default().into() });
+            }
+            Event::Reasoning { text } => E::ReasoningDelta { session_id, text },
+            Event::ReasoningDone { duration_secs } => E::ReasoningDone { session_id, duration_secs },
+            Event::ToolStart { id, name } => {
+                d.segment.clear();
+                d.latest.clone_from(&id);
+                d.tools.insert(id.clone(), name.clone());
+                E::ToolStart { session_id, call_id: id, name }
+            }
+            Event::ToolInput { id, delta } => E::ToolInputDelta {
+                session_id,
+                call_id: id.filter(|id| !id.is_empty()).unwrap_or_else(|| d.latest.clone()),
+                delta,
+            },
+            Event::ToolExec { id } => {
+                E::ToolExec { session_id, name: d.tools.get(&id).cloned().unwrap_or_default(), call_id: id }
+            }
+            Event::ToolDone { id, output, is_error } => E::ToolDone {
+                session_id,
+                name: d.tools.remove(&id).unwrap_or_default(),
+                call_id: id,
+                output: if is_error { String::new() } else { output },
+                error: is_error.then(|| "Cloud tool failed.".into()),
+            },
+            Event::Todos { payload } => {
+                let Ok(state) = serde_json::from_str(&payload) else { return Ok(()) };
+                E::TodoState { session_id, state }
+            }
+            Event::Interleaved { client_ids, display_role } => {
+                d.segment.clear();
+                E::SoftInterruptInjected {
+                    session_id,
+                    client_ids,
+                    point: "D".into(),
+                    tools_skipped: None,
+                    display_role,
+                }
+            }
+            Event::Retrying { attempt, max } => {
+                E::ConnectionPhase { session_id, phase: format!("retrying ({attempt}/{max})") }
+            }
+            Event::RetryRollback => {
+                if d.segment.is_empty() {
+                    return Ok(());
+                }
+                d.segment.clear();
+                E::TextReplace { session_id, message_id: None, text: String::new() }
+            }
+            Event::Unknown => return Ok(()),
+        };
+        self.push(event)
+    }
+
+    fn complete(&mut self, reply: Reply, lookup: bool) -> Result<Finish> {
+        if reply.session_id != self.turn.session
+            || (lookup && reply.turn_id.is_none())
+            || reply.turn_id.as_ref().is_some_and(|id| id != &self.turn.id)
+            || !self.current(|s| Ok(reply.tenant_id.as_ref().is_none_or(|tenant| tenant == &s.grant.tenant)))?
+        {
+            return Err(fatal(INVALID));
+        }
+        let session_id = self.turn.session.clone();
+        if let Some(tail) = reply.response.strip_prefix(&self.display.segment) {
+            self.text(tail.into())?;
+        } else if !reply.response.is_empty() && reply.response.trim() != self.display.segment.trim() {
+            self.push(ApiEvent::TextReplace {
+                session_id: session_id.clone(),
+                message_id: None,
+                text: reply.response,
+            })?;
+        }
+        self.push(ApiEvent::TextDone { session_id, message_id: None })?;
+        Ok(Finish::Complete)
+    }
+
+    fn finish(self, result: Result<Finish>) {
+        let session_id = self.turn.session.clone();
+        let reconnect = matches!(&result, Err(e) if e.kind == ErrorKind::ConnectFailed);
+        let sent = self.current(|s| {
+            s.active = None;
+            let emit = |event| s.frames.send(ServerFrame::event(event)).map_err(|_| disconnected());
+            match result {
+                Ok(Finish::Complete) => {}
+                Ok(Finish::Interrupted) => emit(ApiEvent::TurnStopped {
+                    session_id: session_id.clone(),
+                    reason: TurnStopReason::Interrupted,
+                    message: "Interrupted".into(),
+                    provider_stop_reason: None,
+                })?,
+                Err(error) => emit(error_event(error))?,
+            }
+            emit(ApiEvent::TurnDone { session_id, pending_soft_interrupts: None })
+        });
+        if reconnect && sent.is_ok() {
+            self.link.close();
+        }
+    }
+}
+
+fn turn_error(status: u16) -> Error {
+    fatal(match status {
+        400 => "The serverless runtime rejected this message.",
+        401 | 403 => "Cloud authorization failed. Reconnect before sending again.",
+        402 | 429 => "Cloud usage limit reached. Check usage before sending again.",
+        409 => "Cloud turn conflict. Check the transcript before resending.",
+        413 => "Cloud message or attachment is too large.",
+        _ => "Cloud turn failed. Check the transcript before resending.",
+    })
+}

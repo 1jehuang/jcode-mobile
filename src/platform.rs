@@ -88,6 +88,7 @@ type Finger = (TouchId, Point<Pixels>);
 pub(crate) struct PanInput {
     contact: Rc<Cell<Option<Contact>>>,
     panning: Rc<Cell<Option<Pointer>>>,
+    pressed: Rc<Cell<Option<(Pointer, std::time::Instant)>>>,
     fingers: Rc<Cell<[Option<Finger>; 2]>>,
     map_tail: Rc<Cell<Option<Finger>>>,
 }
@@ -95,6 +96,13 @@ pub(crate) struct PanInput {
 impl Global for PanInput {}
 
 impl PanInput {
+    /// GPUI can synthesize both mouse events on lift. Expose the actual
+    /// press time to hit targets that can move during a background refresh.
+    pub(crate) fn tap_started(&self) -> Option<std::time::Instant> {
+        let (pointer, TouchPhase::Ended, _) = self.contact.get()? else { return None };
+        self.pressed.get().filter(|(id, _)| *id == pointer).map(|(_, at)| at)
+    }
+
     /// GPUI deliberately ignores the remaining finger after a pinch. Only a
     /// committed map pinch opts into continuing the drag, never a photo or a
     /// cancelled zoom. The surviving finger is not at the old midpoint.
@@ -164,6 +172,9 @@ impl PanInput {
             _ => None,
         };
         if let Some((pointer, phase, position)) = sample && phase != Moved {
+            if phase == Started {
+                self.pressed.set(Some((pointer, std::time::Instant::now())));
+            }
             // End a free pan at the real lift point. Cancel GPUI's underlying
             // axis-locked scroll so it won't fling and eat the next tap. For
             // mouse emulation, a move without a pressed button is a cancel.

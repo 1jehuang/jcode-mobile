@@ -1,7 +1,7 @@
 //! One connection to a jcode harness, run on a background thread.
 //!
 //! Speaks the harness API through `jcode_sdk::JcodeClient`: connect (Jcode
-//! Cloud over in-process SSH, or any custom transport), attach or create a
+//! Cloud over direct HTTPS or pinned SSH, or any custom transport), attach or create a
 //! session, load history, stream `ApiEvent`s, and reconnect with capped
 //! exponential backoff. Sign-in and subscription failures stop for good.
 //!
@@ -24,7 +24,7 @@ pub type TransportFactory = Arc<dyn Fn() -> jcode_sdk::Result<Box<dyn Transport>
 /// Where a connection goes.
 #[derive(Clone)]
 pub enum Endpoint {
-    /// The cloud workspace over pinned SSH, relaying agent turns to serverless.
+    /// Direct serverless for enrolled Cloud sessions, pinned SSH for persistent workspaces.
     Cloud(crate::cloud::Account),
     /// Any transport carrying harness API frames (tests, future gateways).
     Custom(TransportFactory),
@@ -57,6 +57,9 @@ pub struct Config {
     /// Create an independent fork of this session on the first connection.
     /// Once created, reconnects attach to the fork rather than forking again.
     pub fork_from: Option<String>,
+    /// Exercise the real Cloud lifecycle without a production endpoint or disk cache.
+    #[cfg(test)]
+    pub(crate) gateway_loopback: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,13 +72,6 @@ pub enum Workspace {
 impl Workspace {
     pub fn for_session(id: &str) -> Self {
         if crate::execution::is_execution_session(id) { Self::Execution } else { Self::Persistent }
-    }
-
-    fn resolve(&mut self, account: &crate::Account) -> jcode_sdk::Result<()> {
-        if *self == Self::Discover {
-            *self = if crate::execution::enabled(account)? { Self::Execution } else { Self::Persistent };
-        }
-        Ok(())
     }
 }
 
@@ -97,6 +93,8 @@ impl Config {
             restore_recent_on_startup: false,
             startup_tabs: Default::default(),
             fork_from: None,
+            #[cfg(test)]
+            gateway_loopback: None,
         }
     }
 }
@@ -413,13 +411,17 @@ fn open(config: &Config, workspace: &mut Workspace, inbox: &Mutex<Inbox>, emit: 
                 i.drain();
                 i.stopped
             };
-            workspace.resolve(account)?;
-            if *workspace == Workspace::Execution {
-                let (client, renew_at) = crate::execution::connect(account, &progress, &cancelled)?;
-                Ok((client, Some(renew_at)))
-            } else {
-                crate::cloud::connect(account, &progress, &cancelled).map(|client| (client, None))
+            if *workspace != Workspace::Persistent {
+                let gateway = crate::execution::Gateway::for_connection(config);
+                if *workspace == Workspace::Discover {
+                    *workspace = if gateway.enabled(account)? { Workspace::Execution } else { Workspace::Persistent };
+                }
+                if *workspace == Workspace::Execution {
+                    let (client, renew_at) = gateway.connect(account, &progress, &cancelled)?;
+                    return Ok((client, Some(renew_at)));
+                }
             }
+            crate::cloud::connect(account, &progress, &cancelled).map(|client| (client, None))
         }
         Endpoint::Custom(factory) => {
             let options = ConnectOptions {
@@ -485,7 +487,11 @@ fn run(
     let _stopped = Stopped;
     // Cloud sessions cache every History snapshot so the next open can paint
     // instantly. Custom endpoints (tests, probes) never touch the disk cache.
-    let caching = matches!(config.endpoint, Endpoint::Cloud(_));
+    let cloud = matches!(config.endpoint, Endpoint::Cloud(_));
+    #[cfg(test)]
+    let caching = cloud && config.gateway_loopback.is_none();
+    #[cfg(not(test))]
+    let caching = cloud;
     let mut showed_cached = false;
     let emit = move |o: ConnectionOutput| {
         if caching {
@@ -532,12 +538,22 @@ fn run(
         let outcome = open(&config, &mut workspace, &inbox, &emit).map_err(classify).and_then(|(client, renew_at)| {
             renewal = renew_at;
             crate::timing::stage("session connect", started.elapsed());
+            // A missing direct Cloud source cannot reappear by reconnecting.
+            // Apply this to both halves of a fork, as well as normal resume.
+            let classify_attach = |e: jcode_sdk::Error| {
+                if renewal.is_some() && matches!(e.kind, ErrorKind::Harness(jcode_sdk::api::ErrorCode::UnknownSession)) {
+                    record_error(&e.kind);
+                    Failure::Fatal(e.message)
+                } else {
+                    classify(e)
+                }
+            };
             if let Some(source) = fork_from.as_deref() {
                 // Attach exactly the requested source. Never fall back to a new
                 // empty session when the source no longer exists.
-                startup_progress(caching, StartupStage::Attach, &emit);
-                client.attach_session(source).map_err(classify)?;
-                startup_progress(caching, StartupStage::Fork, &emit);
+                startup_progress(cloud, StartupStage::Attach, &emit);
+                client.attach_session(source).map_err(classify_attach)?;
+                startup_progress(cloud, StartupStage::Fork, &emit);
                 let fork = crate::timing::timed("session fork", || client.fork_session(source)).map_err(|e| {
                     record_error(&e.kind);
                     // A lost response may still have created a fork. Do not
@@ -547,13 +563,13 @@ fn run(
                 target_session = Some(fork.session_id);
                 fork_from = None;
                 let stream = client.events(target_session.as_deref());
-                startup_progress(caching, StartupStage::Attach, &emit);
-                let session = client.attach_session(target_session.as_deref().unwrap()).map_err(classify)?;
+                startup_progress(cloud, StartupStage::Attach, &emit);
+                let session = client.attach_session(target_session.as_deref().unwrap()).map_err(classify_attach)?;
                 return Ok((client, session, stream));
             }
             if config.restore_recent_on_startup && target_session.is_none() {
                 let mut sessions = crate::timing::timed("startup sessions", || client.list_sessions()).map_err(classify)?;
-                if caching {
+                if cloud {
                     sessions.retain(|s| Workspace::for_session(&s.session_id) == workspace);
                 }
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -569,16 +585,25 @@ fn run(
             // latter truncates a turn joined during attach. A new session has
             // no id yet, so subscribe to this connection until create returns.
             let stream = client.events(target_session.as_deref());
-            startup_progress(caching, if target_session.is_some() { StartupStage::Attach } else { StartupStage::Create }, &emit);
+            startup_progress(cloud, if target_session.is_some() { StartupStage::Attach } else { StartupStage::Create }, &emit);
             let session = if config.fork_from.is_some() {
                 // A fork must never silently become a blank conversation.
-                client.attach_session(target_session.as_deref().unwrap()).map_err(classify)?
+                client.attach_session(target_session.as_deref().unwrap()).map_err(classify_attach)?
             } else {
                 crate::timing::timed("session attach", || {
                     let dir = config.working_dir.clone().filter(|_| config.directory_workspace.is_none_or(|owner| owner == workspace));
                     attach(&client, target_session.as_deref(), dir)
                 })
-                .map_err(classify)?
+                .map_err(|e| {
+                    // A lost create reply is ambiguous. Do not open another
+                    // empty Cloud chat on every reconnect or retry a missing id.
+                    if renewal.is_some() && target_session.is_none() {
+                        record_error(&e.kind);
+                        Failure::Fatal(e.message)
+                    } else {
+                        classify_attach(e)
+                    }
+                })?
             };
             Ok((client, session, stream))
         }).and_then(|(client, session, stream)| {
@@ -592,7 +617,7 @@ fn run(
                 target_session = Some(session.session_id.clone());
                 // Do not trust a launch flag alone. Old companion binaries or a
                 // restored local route must not run a queued prompt on the VM.
-                startup_progress(caching, StartupStage::ValidateRuntime, &emit);
+                startup_progress(cloud, StartupStage::ValidateRuntime, &emit);
                 let frame = crate::timing::timed("session runtime validation", || {
                     let frame = client.request(jcode_sdk::ApiRequest::GetRuntimeInfo {
                         session_id: session.session_id.clone(),
@@ -638,8 +663,7 @@ fn run(
                 match end {
                     LinkEnd::Stopped => break,
                     LinkEnd::Sleep => {
-                        // Drop both owners before blocking. Keeping the encrypted
-                        // transport alive also keeps the Fargate task billable.
+                        // Release the grant before waiting for explicit input.
                         drop(stream);
                         drop(client);
                         phase(ConnectionPhase::Sleeping);
@@ -721,7 +745,9 @@ fn session_loop(
     // Attach already pushes RuntimeInfo (routes are ~700 KB). Requesting it
     // too puts a third copy ahead of history on the one channel. Only ask
     // if an older server has not pushed it shortly after attach.
-    let mut runtime_info_due = Some(std::time::Instant::now() + RUNTIME_INFO_FALLBACK);
+    // Direct Cloud has already returned RuntimeInfo during validation, and
+    // does not push a second copy after attachment.
+    let mut runtime_info_due = renewal.is_none().then(|| std::time::Instant::now() + RUNTIME_INFO_FALLBACK);
     // Fire GetHistory first so it enters the single SSH channel ahead of
     // ListSessions/ListModels, while keeping all three independent so a slow
     // or withheld history never blocks the other snapshots.
@@ -747,7 +773,8 @@ fn session_loop(
             }
         });
     }
-    fetch_todo_state(client, sid, &snapshots);
+    // Direct Cloud delivers the complete pinned card through SSE only.
+    if renewal.is_none() { fetch_todo_state(client, sid, &snapshots); }
     drop(snapshots);
     // History replaces the reducer's transcript. Once local commands have
     // advanced it, an initial snapshot may be stale and must not rewind that
@@ -765,6 +792,22 @@ fn session_loop(
     let mut resync_at_turn_end = false;
     // Outstanding foreground probe: deadline and its reply channel.
     let mut probe: Option<(std::time::Instant, Receiver<bool>)> = None;
+    // Keep route changes, sends and Stop in UI order on the direct link.
+    // Reads remain independent, and the SDK returns immediately for a turn
+    // notification. Dropping the link invalidates unstarted commands.
+    let ordered = renewal.map(|_| {
+        let owner = Arc::new(client.clone());
+        let weak = Arc::downgrade(&owner);
+        let (tx, rx) = mpsc::channel();
+        let (sid, results) = (sid.to_owned(), results.clone());
+        std::thread::spawn(move || {
+            for request in rx {
+                let Some(client) = weak.upgrade() else { break };
+                run_request(&client, &sid, request, &results);
+            }
+        });
+        (owner, tx)
+    });
     let mut busy = attached_busy;
     // Include time spent suspended on phones whose monotonic clock pauses.
     let mut last_action = std::time::SystemTime::now();
@@ -849,16 +892,12 @@ fn session_loop(
             ) {
                 history_superseded = true;
             }
+            if let Some((_, tx)) = &ordered && request.interactive() {
+                if tx.send(request).is_err() { return LinkEnd::Lost; }
+                continue;
+            }
             let (client, sid, results) = (client.clone(), sid.to_string(), results.clone());
-            let label = format!("request {}", request.name());
-            std::thread::spawn(move || {
-                let start = std::time::Instant::now();
-                let reply = execute(&client, &sid, request);
-                crate::timing::stage(&label, start.elapsed());
-                if let Some(event) = reply {
-                    let _ = results.send(event);
-                }
-            });
+            std::thread::spawn(move || run_request(&client, &sid, request, &results));
         }
         while let Ok(event) = outcomes.try_recv() {
             if matches!(event, ApiEvent::Error { .. }) { busy = false; }
@@ -905,7 +944,7 @@ fn session_loop(
                 // Todo writes change the pinned board; refresh it from the
                 // server's persisted state (same source as the TUI card).
                 let todo_changed = matches!(&event, ApiEvent::ToolDone { name, .. } if name.eq_ignore_ascii_case("todo"));
-                if todo_changed || turn_ended {
+                if renewal.is_none() && (todo_changed || turn_ended) {
                     fetch_todo_state(client, sid, &results);
                 }
                 if turn_ended {
@@ -927,6 +966,16 @@ fn session_loop(
             }
             None => {}
         }
+    }
+}
+
+fn run_request(client: &JcodeClient, sid: &str, request: Request, results: &Sender<ApiEvent>) {
+    let label = format!("request {}", request.name());
+    let start = Instant::now();
+    let reply = execute(client, sid, request);
+    crate::timing::stage(&label, start.elapsed());
+    if let Some(event) = reply {
+        let _ = results.send(event);
     }
 }
 

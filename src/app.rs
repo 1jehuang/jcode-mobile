@@ -2689,7 +2689,7 @@ impl MobileApp {
                     layout.prompt,
                     &self.expanded_notices,
                     presentation.rows.get(&e.id),
-                    self.session.images_for(e.id),
+                    &self.session,
                     t,
                     cx,
                 );
@@ -3242,7 +3242,7 @@ impl MobileApp {
         prompt_n: Option<usize>,
         expanded_notices: &std::collections::HashSet<String>,
         visible: Option<&stream_presentation::Row>,
-        images: &[jcode_mobile_core::SessionImage],
+        session: &SessionState,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3253,12 +3253,12 @@ impl MobileApp {
                 format!("notice-{}", e.id),
                 crate::transcript_notice::expansion_key(e.id),
                 expanded_notices,
-                images,
+                session.images_for(e.id),
                 t,
                 cx,
             );
         }
-        self.render_regular_entry(e, prompt_n, visible, images, t, cx)
+        self.render_regular_entry(e, prompt_n, visible, session, t, cx)
     }
 
     fn render_live_notice(
@@ -3418,14 +3418,15 @@ impl MobileApp {
         e: &TranscriptEntry,
         prompt_n: Option<usize>,
         visible: Option<&stream_presentation::Row>,
-        images: &[jcode_mobile_core::SessionImage],
+        session: &SessionState,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let images = session.images_for(e.id);
         match e.role {
             Role::User if e.is_queued => Self::pending_card(
                 prompt_n.expect("queued entries have a local position"),
-                "Queued",
+                if session.interrupt_unconfirmed(e.id) { "Delivery unconfirmed" } else { "Queued" },
                 &e.text,
                 self.render_prompt_photos(images, t, cx),
                 t,

@@ -348,7 +348,7 @@ impl MobileApp {
         .then_some(session);
         for (workspace, source) in [
             (Workspace::Persistent, "Cloud VM"),
-            (Workspace::Execution, "Cloud sandbox"),
+            (Workspace::Execution, "Cloud chat"),
             (Workspace::Discover, "Cloud workspace"),
         ] {
             let snapshot = self.workspace_report(current, workspace);

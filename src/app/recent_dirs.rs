@@ -1,18 +1,167 @@
-//! Empty-session quick nav: resume recent/live conversations or start in a
-//! recently used cloud directory.
+//! Empty-session quick nav. Cloud folders start a new session. Computer
+//! folders resume an existing chat on the computer that published it.
 
 use crate::ink_border::InkBorder;
+use crate::platform::PanInput;
+use crate::theme::Theme;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
-use jcode_mobile_core::Request;
-use jcode_mobile_core::jcode_sdk::SessionInfo;
+use jcode_mobile_core::{Request, Workspace, jcode_sdk::SessionInfo, mobile_sync::SyncedSession};
+use std::cell::Cell;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::time::Instant;
 
 use super::MobileApp;
 use super::a11y::A11yExt as _;
-use crate::theme::Theme;
+use super::session_facts::clean;
 
-const MAX_DIRS: usize = 5;
+const MAX_ACTIVE_COMPUTER_CHATS: usize = 5;
+
+/// The phone synthesizes a click at lift, possibly after a new inventory
+/// reordered the list. Keep the time this specific row took its position.
+struct Placement {
+    origin: (u64, u64),
+    key: usize,
+    since: Rc<Cell<Option<Instant>>>,
+}
+
+impl Placement {
+    fn new(app: &MobileApp, target: impl Hash) -> Self {
+        let origin = (app.auth_generation, app.active_tab);
+        let mut key = DefaultHasher::new();
+        (origin, target).hash(&mut key);
+        Self { origin, key: key.finish() as usize, since: Rc::default() }
+    }
+
+    fn marker(&self) -> gpui::Canvas<()> {
+        let since = self.since.clone();
+        gpui::canvas(move |bounds, window, cx| {
+            // Scoped to the parent row's identity, not its position in the list.
+            let state = window.use_keyed_state("suggestion-position", cx, |_, _| Cell::new((bounds, Instant::now())));
+            let last = state.read(cx);
+            if last.get().0 != bounds {
+                last.set((bounds, Instant::now()));
+            }
+            since.set(Some(last.get().1));
+        }, |_, _, _, _| {}).absolute().inset_0()
+    }
+
+    fn accepts(&self, app: &MobileApp, cx: &gpui::App) -> bool {
+        self.origin == (app.auth_generation, app.active_tab)
+            && cx.try_global::<PanInput>().and_then(PanInput::tap_started)
+                .is_none_or(|down| self.since.get().is_some_and(|since| since <= down))
+    }
+}
+
+/// A folder may have hundreds of chats. Only borrow its best resume target
+/// while laying out the list, never copy a transcript or a live context.
+struct Directory<'a> {
+    path: &'a str,
+    uses: usize,
+    latest: u64,
+    resume: Option<&'a SyncedSession>,
+}
+
+impl<'a> Directory<'a> {
+    fn new(path: &'a str) -> Self {
+        Self { path, uses: 0, latest: 0, resume: None }
+    }
+
+    fn record(&mut self, activity: u64) {
+        self.uses += 1;
+        self.latest = self.latest.max(activity);
+    }
+
+    fn location(&self) -> (String, Option<String>) {
+        if self.resume.is_none() && self.path != "/" {
+            return crate::labels::cloud_location(Some(self.path));
+        }
+        // A linked computer has its own home, not the Cloud VM's `~`.
+        match self.path.rsplit_once(['/', '\\']) {
+            Some((parent, name)) if !name.is_empty() => {
+                (name.into(), Some(if parent.is_empty() { "/" } else { parent }.into()))
+            }
+            _ => (self.path.into(), None),
+        }
+    }
+
+    fn placement(&self, app: &MobileApp, workspace: Workspace) -> Placement {
+        Placement::new(app, (std::mem::discriminant(&workspace), self.path,
+            self.resume.map(|s| (&s.host, &s.session_id))))
+    }
+}
+
+fn folder(path: Option<&str>) -> Option<&str> {
+    let path = clean(path)?.trim_end_matches('/');
+    Some(if path.is_empty() { "/" } else { path })
+}
+
+fn activity(id: &str, updated: Option<i64>) -> u64 {
+    updated.filter(|&ms| ms > 0).map(|ms| ms as u64)
+        .or_else(|| super::sidebar::created_ms(id)).unwrap_or(0)
+}
+
+fn resume_rank(s: &SyncedSession) -> (bool, u64) {
+    (s.can_message(), activity(&s.session_id, s.updated_at_ms))
+}
+
+/// `cloud` is one workspace's catalog. Keep computer paths in a separate
+/// namespace even when the strings are identical to the current Cloud cwd.
+fn common_dirs<'a>(cloud: &'a [SessionInfo], computers: impl IntoIterator<Item = &'a SyncedSession>) -> Vec<Directory<'a>> {
+    let mut seen = HashSet::new();
+    let mut cloud_dirs = HashMap::new();
+    for s in cloud.iter().filter(|s| s.parent_session_id.is_none()) {
+        let Some(path) = folder(s.working_dir.as_deref()) else { continue };
+        if s.session_id.trim().is_empty() || !seen.insert(&s.session_id) { continue; }
+        cloud_dirs.entry(path).or_insert_with(|| Directory::new(path))
+            .record(activity(&s.session_id, s.updated_at_ms.max(s.last_active_at_ms)));
+    }
+
+    // Open tabs may also be listed in the inventory. Count each chat once,
+    // and don't let an empty placeholder hide a real conversation.
+    seen.clear();
+    let mut computer_dirs = HashMap::new();
+    for s in computers {
+        if !s.can_transfer() || !s.has_history() || s.session_id.trim().is_empty() { continue; }
+        let Some(path) = folder(s.cwd.as_deref()) else { continue };
+        if !seen.insert(&s.session_id) { continue; }
+        let key = (clean(s.host.as_deref()), path);
+        let dir = computer_dirs.entry(key).or_insert_with(|| Directory::new(path));
+        let rank = resume_rank(s);
+        dir.record(rank.1);
+        if dir.resume.is_none_or(|previous| rank > resume_rank(previous)) {
+            dir.resume = Some(s);
+        }
+    }
+
+    let mut dirs: Vec<_> = cloud_dirs.into_values().chain(computer_dirs.into_values()).collect();
+    dirs.sort_unstable_by_key(|d| (
+        Reverse((d.uses, d.latest)), d.path, d.resume.map(|s| clean(s.host.as_deref())),
+    ));
+    dirs
+}
 
 impl MobileApp {
+    fn open_computer_sessions(&self) -> impl Iterator<Item = &SyncedSession> {
+        self.tab_order.iter().filter_map(|&tab| self.computer_session(tab))
+    }
+
+    /// Recheck ownership on tap. `open_local_chat` reuses an existing tab by
+    /// ID, so validate that tab first. A vanished target never falls back to
+    /// starting a Cloud session in a path from the computer.
+    fn resume_in_dir(&mut self, id: &str, host: Option<&str>, path: &str, cx: &mut Context<Self>) {
+        let target = self.open_computer_sessions()
+            .find(|s| s.session_id == id)
+            .or_else(|| self.synced.sessions.iter().find(|s| s.session_id == id && s.can_transfer() && s.has_history()))
+            .filter(|s| s.host.as_deref() == host && folder(s.cwd.as_deref()) == Some(path))
+            .cloned();
+        if let Some(target) = target {
+            self.open_local_chat(target, None, cx);
+        }
+    }
+
     /// Ask once per connected session for the session list the dirs come from.
     pub(super) fn ensure_recent_dirs(&mut self) {
         let Some(id) = self.session.session_id.clone() else { return };
@@ -24,7 +173,10 @@ impl MobileApp {
     }
 
     /// Fresh session in `dir`, replacing the current (still empty) one.
-    fn start_in_dir(&mut self, dir: String, workspace: super::Workspace, cx: &mut Context<Self>) {
+    fn start_in_dir(&mut self, dir: String, workspace: Workspace, cx: &mut Context<Self>) {
+        if self.is_local_chat() || !self.session.transcript.is_empty() { return; }
+        let current = self.session.cloud_workspace();
+        if current != Workspace::Discover && current != workspace { return; }
         crate::haptics::play(crate::haptics::Haptic::Selection);
         if let Some(c) = self.connection.take() {
             c.stop();
@@ -39,6 +191,7 @@ impl MobileApp {
 
     /// Open the directory sheet from the composer's location label.
     pub(super) fn open_dir_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_local_chat() { return; }
         if !self.dir_picker {
             crate::haptics::play(crate::haptics::Haptic::Light);
         }
@@ -57,7 +210,8 @@ impl MobileApp {
         self.change_dir_on_workspace(dir, self.directory_workspace(), cx);
     }
 
-    fn change_dir_on_workspace(&mut self, dir: String, workspace: super::Workspace, cx: &mut Context<Self>) {
+    fn change_dir_on_workspace(&mut self, dir: String, workspace: Workspace, cx: &mut Context<Self>) {
+        if self.is_local_chat() { return; }
         let dir = dir.trim().to_string();
         if dir.is_empty() {
             cx.notify();
@@ -79,18 +233,24 @@ impl MobileApp {
         // A directory offered before admission is tied to the catalog that
         // supplied it, not necessarily the account's newly chosen default.
         let list = self.cloud_catalog(&self.session);
-        let workspace = list.first().map(|s| super::Workspace::for_session(&s.session_id))
+        let workspace = list.first().map(|s| Workspace::for_session(&s.session_id))
             .unwrap_or_else(|| self.directory_workspace());
-        let dirs = recent_dirs(list);
-        let current = self.session.working_dir.as_deref().map(|d| d.trim_end_matches('/').to_string());
+        let dirs = common_dirs(list, []);
+        let current = folder(self.session.working_dir.as_deref());
         let mut rows = div().flex().flex_col().gap(px(2.));
         for (i, dir) in dirs.into_iter().enumerate() {
-            let selected = current.as_deref() == Some(dir.trim_end_matches('/'));
-            let (name, parent) = crate::labels::cloud_location(Some(&dir));
+            let selected = current == Some(dir.path);
+            let (name, parent) = dir.location();
+            let path = dir.path.to_owned();
+            let placement = dir.placement(self, workspace);
             rows = rows.child(
-                super::picker_row(("dir", i), name, parent.unwrap_or_default(), selected, true, t)
+                super::picker_row(("dir", placement.key), name, parent.unwrap_or_default(), selected, true, t)
                     .debug_selector(move || format!("dir-row-{i}"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.change_dir_on_workspace(dir.clone(), workspace, cx))),
+                    .relative()
+                    .child(placement.marker())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if placement.accepts(this, cx) { this.change_dir_on_workspace(path.clone(), workspace, cx); }
+                    })),
             );
         }
         let note = if self.session.transcript.is_empty() {
@@ -171,10 +331,12 @@ impl MobileApp {
 
     pub(super) fn render_recent_dirs_for(&self, session: &jcode_mobile_core::SessionState, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.cloud_catalog(session);
-        let workspace = list.first().map(|s| super::Workspace::for_session(&s.session_id))
+        let workspace = list.first().map(|s| Workspace::for_session(&s.session_id))
             .unwrap_or_else(|| session.cloud_workspace());
-        let current = session.working_dir.as_deref().map(|d| d.trim_end_matches('/'));
-        let dirs: Vec<String> = recent_dirs(list).into_iter().filter(|d| Some(d.trim_end_matches('/')) != current).collect();
+        let current = folder(session.working_dir.as_deref());
+        let computers = self.synced.sessions.iter().chain(self.open_computer_sessions());
+        let mut dirs = common_dirs(list, computers);
+        dirs.retain(|d| d.resume.is_some() || Some(d.path) != current);
         let open_sessions: Vec<_> = std::iter::once(self.session.session_id.as_deref())
             .chain(self.parked.iter().map(|p| p.session.session_id.as_deref()))
             .chain(std::iter::once(session.session_id.as_deref()))
@@ -183,11 +345,12 @@ impl MobileApp {
         let sessions: Vec<_> = suggested_sessions(list, &open_sessions).into_iter()
             .filter(|s| s.status == "running" || s.user_connected).collect();
         let local: Vec<_> = self.synced.sessions.iter().filter(|s| s.can_message() && s.has_history())
-            .filter(|s| !open_sessions.contains(&s.session_id.as_str())).take(MAX_DIRS).cloned().collect();
+            .filter(|s| !open_sessions.contains(&s.session_id.as_str())).take(MAX_ACTIVE_COMPUTER_CHATS).cloned().collect();
         let accounts = self.home_accounts(session, t, cx);
         if dirs.is_empty() && sessions.is_empty() && local.is_empty() && !self.synced.loading && accounts.is_none() {
             return None;
         }
+        let active = std::ptr::eq(session, &self.session);
         let mut col = div()
             .id("start-suggestions")
             .debug_selector(|| "start-suggestions".into())
@@ -195,7 +358,7 @@ impl MobileApp {
             .flex_1()
             .overflow_y_scroll()
             // Only the live panel's list decides whether a pull may begin.
-            .when(std::ptr::eq(session, &self.session), |d| d.track_scroll(&self.suggestions_scroll))
+            .when(active, |d| d.track_scroll(&self.suggestions_scroll))
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -227,7 +390,7 @@ impl MobileApp {
                         .when(busy, |d| d.child(crate::ink_border::ink_spinner(16., t.text)))
                         .child(super::label(status, if busy { t.text_secondary } else { t.text_muted }, 11.).min_w_0().truncate())
                         .child(super::label("·", t.text_muted, 11.).flex_none())
-                        .child(super::label(repo, t.text_muted, 11.).flex_none())))
+                        .child(super::label(repo, t.text_muted, 11.).min_w_0().truncate())))
                 .child(crate::ink_border::ink_icon(icon, 13., 13., t.text_muted))
         };
 
@@ -242,11 +405,15 @@ impl MobileApp {
             let (location, _) = crate::labels::cloud_location(s.cwd.as_deref());
             let status = local_status(&s);
             let title = s.display_title();
+            let placement = Placement::new(self, (i, &s.host, &s.session_id));
             col = col.child(
-                row(("local-session", i).into(), s.busy, title.clone(), status, location.to_string(), "icons/laptop.svg")
+                row(("local-session", placement.key).into(), s.busy, title.clone(), status, location, "icons/laptop.svg")
                     .debug_selector(move || format!("local-session-{i}"))
                     .a11y_button(format!("Open {title}"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_local_chat(s.clone(), None, cx))),
+                    .child(placement.marker())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if active && placement.accepts(this, cx) { this.open_local_chat(s.clone(), None, cx); }
+                    })),
             );
         }
 
@@ -259,56 +426,84 @@ impl MobileApp {
             let (location, _) = crate::labels::cloud_location(session.working_dir.as_deref());
             let busy = session.status == "running";
             let status = if busy { "Working" } else { "Waiting for you" }.to_string();
+            let placement = Placement::new(self, (i, &sid));
             col = col.child(
-                row(("suggested-session", i).into(), busy, title.to_string(), status, location.to_string(), "icons/cloud.svg")
+                row(("suggested-session", placement.key).into(), busy, title.to_string(), status, location, "icons/cloud.svg")
                     .debug_selector(move || format!("suggested-session-{i}"))
                     .a11y_button(format!("Attach {title}"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.drawer_open_session(sid.clone(), cx))),
+                    .child(placement.marker())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if active && placement.accepts(this, cx) { this.drawer_open_session(sid.clone(), cx); }
+                    })),
             );
         }
         if !dirs.is_empty() {
             col = col.child(header("Common directories", false));
         }
         for (i, dir) in dirs.into_iter().enumerate() {
-            let (name, parent) = crate::labels::cloud_location(Some(&dir));
+            let (name, parent) = dir.location();
+            let (machine, icon, action) = match dir.resume {
+                Some(s) => (clean(s.host.as_deref()).unwrap_or("Computer"), "icons/laptop.svg", "Resume"),
+                None => (match workspace {
+                    Workspace::Execution => "Cloud · Serverless",
+                    Workspace::Persistent => "Cloud VM",
+                    Workspace::Discover => "Jcode Cloud",
+                }, "icons/cloud.svg", "Start"),
+            };
+            let detail = match parent {
+                Some(parent) => format!("{machine} · {parent}"),
+                None => machine.to_owned(),
+            };
+            let path = dir.path.to_owned();
+            let resume = dir.resume.map(|s| (s.session_id.clone(), s.host.clone()));
+            let placement = dir.placement(self, workspace);
             col = col.child(
                 div()
-                    .id(("recent-dir", i))
+                    .id(("recent-dir", placement.key))
                     .debug_selector(move || format!("recent-dir-{i}"))
+                    .a11y_button(format!("{action} chat in {path} on {machine}"))
                     .flex_none()
-                    .h(px(44.))
+                    .min_h(px(52.))
                     .px(px(12.))
+                    .py(px(8.))
                     .flex()
                     .items_center()
                     .gap(px(10.))
                     .rounded(px(12.))
                     .ink_border(12., t.text_muted)
                     .cursor_pointer()
-                    .child(crate::ink_border::ink_icon("icons/cloud.svg", 14., 14., t.text_muted))
+                    .active(|d| d.opacity(0.7))
+                    .relative()
+                    .child(placement.marker())
+                    .child(crate::ink_border::ink_icon(icon, 14., 14., t.text_muted))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .items_baseline()
-                            .gap(px(6.))
-                            .child(div().flex_none().text_size(crate::system::fs(13.5)).text_color(t.text).child(name))
-                            .when_some(parent, |d, p| {
-                                d.child(div().min_w_0().truncate().text_size(crate::system::fs(11.)).text_color(t.text_muted).child(p))
-                            }),
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(div().flex().items_center().gap(px(8.))
+                                .child(super::label(name, t.text, 13.5).flex_1().min_w_0().truncate())
+                                .child(super::label(action, t.text_secondary, 12.).flex_none()))
+                            .child(super::label(detail, t.text_muted, 11.5).min_w_0().truncate()),
                     )
-                    .child(div().flex_none().text_size(crate::system::fs(14.)).text_color(t.text_muted).child("›"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.start_in_dir(dir.clone(), workspace, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !active || !placement.accepts(this, cx) { return; }
+                        if let Some((id, host)) = &resume {
+                            this.resume_in_dir(id, host.as_deref(), &path, cx);
+                        } else {
+                            this.start_in_dir(path.clone(), workspace, cx);
+                        }
+                    })),
             );
         }
         Some(col.into_any_element())
     }
 }
 
-/// Keep running agents ahead of ready/connected sessions, then sort by activity.
-/// Sessions already represented by any open tab are never suggestions.
 /// What a local session is doing: its latest activity line while busy.
-fn local_status(s: &jcode_mobile_core::mobile_sync::SyncedSession) -> String {
+fn local_status(s: &SyncedSession) -> String {
     if !s.busy {
         return if s.live { "Waiting for you" } else { "Idle" }.into();
     }
@@ -321,6 +516,8 @@ fn local_status(s: &jcode_mobile_core::mobile_sync::SyncedSession) -> String {
         .unwrap_or_else(|| "Working".into())
 }
 
+/// Keep running agents ahead of ready/connected sessions, then sort by activity.
+/// Sessions already represented by any open tab are never suggestions.
 fn suggested_sessions<'a>(sessions: &'a [SessionInfo], open_sessions: &[&str]) -> Vec<&'a SessionInfo> {
     let mut rows: Vec<_> = sessions.iter()
         .filter(|s| !s.archived && s.parent_session_id.is_none() && !open_sessions.contains(&s.session_id.as_str()))
@@ -336,24 +533,15 @@ fn suggested_sessions<'a>(sessions: &'a [SessionInfo], open_sessions: &[&str]) -
     rows
 }
 
-/// Distinct working dirs, most used first, ties broken by recency.
+/// A confirmed Cloud-only shortcut may start a new chat, never resume a
+/// computer session. Share ranking and normalization with the main picker.
 pub(super) fn recent_dirs(sessions: &[SessionInfo]) -> Vec<String> {
-    let mut rows: Vec<&SessionInfo> = sessions.iter().filter(|s| s.parent_session_id.is_none()).collect();
-    rows.sort_by_key(|s| std::cmp::Reverse(super::sidebar::created_ms(&s.session_id).unwrap_or(0)));
-    // (dir, uses, recency rank)
-    let mut out: Vec<(String, usize, usize)> = vec![];
-    for s in rows {
-        let Some(d) = s.working_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) else { continue };
-        if let Some(o) = out.iter_mut().find(|o| o.0.trim_end_matches('/') == d.trim_end_matches('/')) {
-            o.1 += 1;
-        } else {
-            let rank = out.len();
-            out.push((d.to_string(), 1, rank));
-        }
-    }
-    out.sort_by_key(|o| (std::cmp::Reverse(o.1), o.2));
-    out.into_iter().take(MAX_DIRS).map(|o| o.0).collect()
+    common_dirs(sessions, []).into_iter().map(|dir| dir.path.to_owned()).collect()
 }
+
+#[cfg(test)]
+#[path = "recent_dirs_tests.rs"]
+mod folder_tests;
 
 #[cfg(test)]
 mod tests {

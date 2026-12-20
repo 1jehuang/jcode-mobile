@@ -76,7 +76,7 @@ impl MobileApp {
                     let row = div().id(("preview-entry", entry.id))
                         .debug_selector({ let id = entry.id; move || format!("preview-entry-{id}") });
                     let row = row.relative()
-                        .child(self.render_entry(entry, layout.prompt, &parked.expanded_notices, None, session.images_for(entry.id), t, cx));
+                        .child(self.render_entry(entry, layout.prompt, &parked.expanded_notices, None, session, t, cx));
                     rows.push(transcript_layout::measured_row(row.into_any_element(), layout.key, self.transcript_heights.clone()).into_any_element());
                 }
                 rows.note_prompt(index, session, layout.prompt, layout.height);
