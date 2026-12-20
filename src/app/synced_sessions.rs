@@ -20,6 +20,8 @@ use jcode_mobile_core::{
 };
 
 const SESSION_PAGE_SIZE: usize = 20;
+// Computer display reports are live for one heartbeat window at most.
+pub(super) const LIVE_FOR_MS: u64 = 45_000;
 // Don't hold cloud-only accounts for the full HTTP timeout on a stalled list.
 const STARTUP_DISCOVERY_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 

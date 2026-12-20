@@ -1,12 +1,12 @@
 //! Provider limits belong to a particular runtime or computer, not the
 //! Jcode login. Never wake a second workspace just to populate this card.
 use super::*;
+use super::synced_sessions::LIVE_FOR_MS;
 use jcode_mobile_core::account_usage::{
     AccountStatus, AccountUsageRow, UsageWindow, masked_email, reported_name,
 };
 use jcode_mobile_core::mobile_sync::SyncedSession;
 
-const LIVE_FOR_MS: u64 = 45_000;
 const RUNTIME_FRESH: Duration = Duration::from_secs(300);
 
 struct Group {

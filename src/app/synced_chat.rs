@@ -107,6 +107,8 @@ pub(super) struct LocalChat {
     // Transcript polls can carry a newer account report than the catalog.
     // A swipe-only history read never renews the displayed route or limits.
     context_poll_ms: Option<u64>,
+    // Only a typed snapshot, not an otherwise successful read, renews this.
+    environments_until_ms: Option<u64>,
     // A transcript can predate the last live inventory. It must not move a
     // window back to an old workspace or erase a newer position.
     tile: Option<Tile>,
@@ -127,9 +129,10 @@ pub(super) struct LocalChat {
 }
 
 impl LocalChat {
-    fn new(session: SyncedSession) -> Self {
+    fn new(session: SyncedSession, observed_ms: u64) -> Self {
         Self {
             tile: Tile::from_session(&session),
+            environments_until_ms: session.live_environments().map(|_| observed_ms.saturating_add(super::LIVE_FOR_MS)),
             session,
             context_poll_ms: None,
             submitting: false,
@@ -142,6 +145,23 @@ impl LocalChat {
             submitted_voice: None,
             voice_review: None,
             submission_closed: false,
+        }
+    }
+
+    /// The caller has already matched the session id. Missing (including
+    /// malformed) metadata is not an empty snapshot. Don't keep a previous
+    /// report through a host/runtime change or a lapse in live presence.
+    fn merge_environments(&mut self, live: Option<&mut mobile_sync::LiveContext>, host: Option<&str>, now: u64) {
+        let Some(next) = live.filter(|c| c.runtime.as_deref() == Some("serverless")) else {
+            self.environments_until_ms = None;
+            return;
+        };
+        if next.execution_environments.is_some() {
+            self.environments_until_ms = Some(now.saturating_add(super::LIVE_FOR_MS));
+        } else if self.session.host.as_deref() == host && self.environments_until_ms.is_some_and(|end| end > now) {
+            next.execution_environments = self.session.live_environments().map(<[_]>::to_vec);
+        } else {
+            self.environments_until_ms = None;
         }
     }
 
@@ -165,6 +185,10 @@ impl MobileApp {
         self.synced.chats.get(&tab)?.context_poll_ms
     }
 
+    pub(in crate::app) fn computer_environments_until_ms(&self, tab: u64) -> Option<u64> {
+        self.synced.chats.get(&tab)?.environments_until_ms
+    }
+
     pub(in crate::app) fn laptop_tile(&self, tab: u64) -> Option<&Tile> {
         self.synced.chats.get(&tab)?.tile.as_ref()
     }
@@ -179,13 +203,19 @@ impl MobileApp {
         }
         // A lazy or idle tab has no transcript poll. Keep the cheap summary
         // current without attaching it or making the preview a network client.
+        let now = crate::app::sidebar::now_ms();
         for parked in &mut self.parked {
             let Some(chat) = self.synced.chats.get_mut(&parked.id) else { continue };
-            let Some(row) = by_id.get(chat.session.session_id.as_str()) else { continue };
+            let Some(row) = by_id.get(chat.session.session_id.as_str()) else {
+                chat.environments_until_ms = None;
+                continue;
+            };
             if row.updated_at_ms < chat.session.updated_at_ms { continue; }
             // Preview metadata can change while a parked tab has no poll.
             // Neither the list nor the preview owns that tab's delivery state.
-            chat.session.context.clone_from(&row.context);
+            let mut context = row.context.clone();
+            chat.merge_environments(context.as_mut(), row.host.as_deref(), now);
+            chat.session.context = context;
             chat.context_poll_ms = None;
             chat.session.host.clone_from(&row.host);
             chat.session.model.clone_from(&row.model);
@@ -251,7 +281,7 @@ impl MobileApp {
         }
         let state = self.local_session_mut(tab).ok_or("Session closed")?;
         *state = Self::opening_computer_session(&session);
-        let mut chat = LocalChat::new(session);
+        let mut chat = LocalChat::new(session, crate::app::sidebar::now_ms());
         chat.tile = discovered_tile.or(chat.tile);
         self.synced.chats.insert(tab, chat);
         self.order_laptop_tabs();
@@ -290,7 +320,7 @@ impl MobileApp {
             self.synced
                 .chats
                 .entry(tab)
-                .or_insert_with(|| LocalChat::new(session.clone()));
+                .or_insert_with(|| LocalChat::new(session.clone(), crate::app::sidebar::now_ms()));
         }
     }
 
@@ -303,6 +333,7 @@ impl MobileApp {
             // Closing UI is not a delivery acknowledgement. Keep unresolved
             // commands account-scoped so reopening cannot issue duplicates.
             chat.poll_generation = chat.poll_generation.wrapping_add(1);
+            chat.environments_until_ms = None;
             // A retained send does not retain the displayed transcript. Never
             // validate a newly created, empty tab with the discarded page.
             chat.history = History::default();
@@ -508,10 +539,11 @@ impl MobileApp {
             self.session.todo_state = session.todo_snapshot();
             self.session.working_dir.clone_from(&session.cwd);
             self.session.phase = ConnectionPhase::Provisioning { message: "Opening computer session…".into() };
+            let seen = self.synced.last_live(&session.session_id).unwrap_or_else(crate::app::sidebar::now_ms);
             self.synced
                 .chats
                 .entry(tab)
-                .or_insert_with(|| LocalChat::new(session));
+                .or_insert_with(|| LocalChat::new(session, seen));
             self.order_laptop_tabs();
             // Closing an in-flight tab is not proof of delivery. Its retained
             // command owns the submitted photos until an actual acknowledgement.

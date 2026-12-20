@@ -2020,6 +2020,48 @@
     {
       "renderer": true,
       "handler": false,
+      "events": {
+        "on_click": 2,
+        "on_mouse_down": 1
+      },
+      "controls": {
+        "debug_selector:macro:format:literal:{prefix}chat-environments": 1,
+        "debug_selector:macro:format:literal:{prefix}environment-{index}-{word}": 1,
+        "debug_selector:macro:format:literal:{prefix}environments-page": 1,
+        "id:literal:chat-environments": 1
+      },
+      "owner": "src/app/composer_environments.rs::impl:MobileApp::render_environments",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Raw taps page through the environments or explain the compact shapes, preserve keyboard focus and leave the draft unchanged. The adjacent model picker still opens.",
+          "tests": [
+            "src/app/composer_environments_tests.rs::one_optional_line_preserves_all_controls_and_safe_area",
+            "src/app/composer_environments_tests.rs::compact_shapes_explain_activity_without_dismissing_the_keyboard",
+            "src/app/composer_environments_tests.rs::typing_shares_one_route_line_and_keeps_the_draft_and_status_pages"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Synthetic snapshots exercise active and parked ownership, omission, empty, disconnect, fresh live context, readable labels, theme contrast and bounded overflow.",
+          "tests": [
+            "src/app/composer_environments_tests.rs::live_computer_context_is_not_the_active_cloud_tab_or_a_legacy_machine",
+            "src/app/synced_history_tests.rs::only_fresh_live_reports_renew_environment_activity",
+            "src/app/composer_environments_tests.rs::words_shapes_spoken_labels_and_contrast_work_without_color",
+            "src/app/composer_environments_tests.rs::long_names_and_large_text_keep_every_environment_reachable_in_order"
+          ]
+        },
+        {
+          "kind": "platform_device_required",
+          "note": "Check VoiceOver reading order, full device names, status changes and pager activation with the native keyboard open on iOS.",
+          "tests": []
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
       "events": {},
       "controls": {
         "debug_selector:literal:chat-usage": 1,
@@ -5139,8 +5181,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 363,
-    "event_site_count": 195,
-    "owner_count": 193
+    "control_site_count": 370,
+    "event_site_count": 199,
+    "owner_count": 197
   }
 }

@@ -89,6 +89,7 @@ mod scroll_tests;
 mod session_map;
 mod session_facts;
 mod composer_context;
+mod composer_environments;
 mod composer_usage;
 mod sidebar;
 mod startup_tabs;
@@ -3688,7 +3689,14 @@ impl MobileApp {
         // The repository and metadata rows include their touch padding.
         // Adding Git beside the folder never takes a line from the editor.
         let gap = if compact { 1. } else { 2. };
-        let context_height = git_info::summary_height() + composer_context::line_height() + 4. * gap;
+        let environments = self.composer_environments(session, computer, preview_tab, window, cx);
+        let mut activity = environments.filter(|rows| !rows.is_empty()).map(|rows| {
+            self.render_environments(rows, preview_tab, t, window, cx)
+        });
+        // Typing already hides the model controls. Share that space with the
+        // activity strip rather than taking another line from a short editor.
+        let extra = if activity.is_some() && !self.keyboard_up { composer_context::line_height() + gap } else { 0. };
+        let context_height = git_info::summary_height() + composer_context::line_height() + 4. * gap + extra;
         // Reserve both the full button targets and the bare input’s 10pt
         // insets on the first frame after a Dynamic Type change.
         let editor_height = (line_height + 20.).max(44.);
@@ -3724,13 +3732,13 @@ impl MobileApp {
                 cx.notify();
             });
         }
-        let (repository, metadata) = if let Some(host) = &session.computer_draft {
+        let (repository, mut metadata) = if let Some(host) = &session.computer_draft {
             // The computer has not returned a route yet. No Cloud defaults
             // or clickable folder/model controls belong to this editor.
             let machine = label(host.clone(), t.text_muted, 10.5).truncate();
             (div(), div().id("chat-metadata").child(machine))
         } else {
-            self.render_composer_context(session, computer, preview, cloud_failover, t, cx)
+            self.render_composer_context(session, computer, preview, cloud_failover, environments.is_some(), t, cx)
         };
         let repository = if choosing {
             div().flex_none().w_full().flex().items_center().gap(px(attachments::ACTION_GAP))
@@ -3739,6 +3747,9 @@ impl MobileApp {
         } else {
             repository
         };
+        if self.keyboard_up {
+            metadata = metadata.children(activity.take());
+        }
         div()
             .id("chat-composer")
             .children(self.render_attachment_tray(pending, preview, t, cx))
@@ -3931,6 +3942,7 @@ impl MobileApp {
                         },
                     ),
             )
+            .children(activity)
             .child(metadata)
             .children(usage)
     }

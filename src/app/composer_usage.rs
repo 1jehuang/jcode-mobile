@@ -137,18 +137,7 @@ impl MobileApp {
         let cells = ((self.content_width() - 24. - 4.) / cell) as usize;
         let line = Line::fit(context, windows, cells)?;
         if !preview && let Some(report) = &report {
-            // Drop the label even on an idle screen. Coalesce sub-frame clock
-            // differences between monotonic report age and wall reset times.
-            // This never requests a refresh or wakes a parked workspace.
-            let next = report.expires_at_ms.div_ceil(100) * 100;
-            window.use_keyed_state(("composer-expiry", next), cx, |_, cx| {
-                cx.spawn(async move |clock, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(next - now))
-                        .await;
-                    let _ = clock.update(cx, |_, cx| cx.notify());
-                })
-            });
+            composer_context::expire_at("composer-expiry", now, report.expires_at_ms, window, cx);
         }
         let color = match line.least_left {
             Some(0) => t.error,

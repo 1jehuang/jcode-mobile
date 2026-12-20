@@ -758,6 +758,8 @@ mod tests {
             ("icons/play.svg", 24, 24),
             ("icons/git-branch.svg", 13, 13),
             ("icons/cloud.svg", 13, 13),
+            ("icons/sandbox.svg", 14, 14),
+            ("icons/laptop.svg", 14, 11),
             ("icons/refresh.svg", 17, 17),
             ("icons/microphone.svg", 20, 26),
         ] {

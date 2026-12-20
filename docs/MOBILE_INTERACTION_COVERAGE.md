@@ -2,6 +2,11 @@
 
 ## What this records
 
+The execution row under the composer has GPUI checks for paging, keyboard
+focus and chat ownership. Synthetic snapshots cover active, idle, disconnected,
+empty and stale reports. Verify VoiceOver focus and announcements with the
+native keyboard on an iPhone separately.
+
 Photo attachments have rendered regressions for opening the source menu,
 removing a draft photo, and sending a photo-only prompt. Synthetic callback
 tests cover late picker results remaining with their original tab and ignored
@@ -35,9 +40,9 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **193 owners, 195 static event-call sites, and
-363 control/helper-family sites**. Of those owners, 180 have named regression
-evidence and 13 have only explicit gap or platform/device requirements. These
+The reviewed snapshot records **197 owners, 199 static event-call sites, and
+370 control/helper-family sites**. Of those owners, 183 have named regression
+evidence and 14 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
 

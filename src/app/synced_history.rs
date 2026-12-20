@@ -707,6 +707,7 @@ impl MobileApp {
                 let banner = Some(format!("Computer sync unavailable: {e}"));
                 let changed =
                     state.phase != ConnectionPhase::Disconnected || state.error_banner != banner;
+                chat.environments_until_ms = None;
                 state.phase = ConnectionPhase::Disconnected;
                 state.error_banner = banner;
                 return changed;
@@ -793,6 +794,11 @@ impl MobileApp {
             state.turn_finished_at_ms = Some(crate::app::sidebar::now_ms());
         }
         let title = Some(tail.session.display_title());
+        let live = tail.session.can_message();
+        let now = crate::app::sidebar::now_ms();
+        let expired = chat.environments_until_ms.is_none_or(|until| until <= now);
+        chat.merge_environments(tail.session.context.as_mut().filter(|_| live), tail.session.host.as_deref(), now);
+        changed |= expired && chat.environments_until_ms.is_some();
         let banner = error
             .or_else(|| chat.delivery_error.clone())
             .or_else(|| chat.uncertain.then(|| DELIVERY_UNCERTAIN.into()));
@@ -810,7 +816,7 @@ impl MobileApp {
         state.working_dir.clone_from(&tail.session.cwd);
         state.is_processing = tail.session.busy;
         state.error_banner = banner;
-        chat.context_poll_ms = tail.session.can_message().then(crate::app::sidebar::now_ms);
+        chat.context_poll_ms = live.then_some(now);
         chat.session = tail.session;
         if changed {
             self.sync_turn_keepalive();

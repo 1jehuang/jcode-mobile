@@ -1084,6 +1084,60 @@ fn unchanged_messages_refresh_context_and_pinned_board_without_replacing_history
 }
 
 #[gpui::test]
+fn only_fresh_live_reports_renew_environment_activity(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let mut row = live();
+    row.host = Some("desk".into());
+    row.context = Some(serde_json::from_value(json!({"runtime":"serverless", "execution_environments":[
+        {"kind":"device", "name":"xps14", "state":"busy"}
+    ]})).unwrap());
+    let mut omitted = row.clone();
+    omitted.context.as_mut().unwrap().execution_environments = None;
+    let tab = view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        assert!(app.apply_local_tail(tab, Ok(tail(40, 50)), None));
+        let ptr = app.session.transcript.as_ptr();
+        assert!(app.apply_local_tail(tab, Ok(Tail::metadata(row.clone())), None));
+        let end = app.computer_environments_until_ms(tab).unwrap();
+        let mut preview = Tail::metadata(omitted.clone());
+        preview.preview_only = true;
+        assert!(!app.apply_local_tail(tab, Ok(preview), None));
+        assert!(!app.apply_local_tail(tab, Ok(Tail::metadata(omitted.clone())), None));
+        assert_eq!(app.computer_environments_until_ms(tab), Some(end));
+        assert_eq!(app.session.transcript.as_ptr(), ptr);
+        assert!(!app.session.is_processing); // No environment can start a turn.
+        cx.notify();
+        tab
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("environment-0-Busy").is_some());
+    view.update(cx, |app, cx| {
+        app.synced.chats.get_mut(&tab).unwrap().environments_until_ms = Some(1);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("chat-environments").is_none());
+    view.update(cx, |app, cx| {
+        assert!(app.apply_local_tail(tab, Ok(Tail::metadata(row.clone())), None));
+        let mut changed_host = omitted.clone();
+        changed_host.host = Some("other".into());
+        assert!(app.apply_local_tail(tab, Ok(Tail::metadata(changed_host)), None));
+        assert!(app.computer_environments_until_ms(tab).is_none());
+        app.focus_tab(0, cx);
+        app.refresh_laptop_tiles(&[row.clone()]);
+        let until = app.computer_environments_until_ms(tab).unwrap();
+        app.refresh_laptop_tiles(&[omitted]);
+        assert_eq!(app.computer_environments_until_ms(tab), Some(until));
+        assert_eq!(app.computer_session(tab).unwrap().live_environments(), row.live_environments());
+        row.live = false;
+        app.refresh_laptop_tiles(&[row]);
+        assert!(app.computer_environments_until_ms(tab).is_none());
+        assert!(app.session.execution_environments.is_none());
+    });
+}
+
+#[gpui::test]
 fn validated_hits_skip_redraw_and_recover_after_outage(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

@@ -62,6 +62,24 @@ pub(super) fn line_height() -> f32 {
     (f32::from(crate::system::fs(FONT_SIZE)) * 1.3 + 7.).max(22.)
 }
 
+// Drop expired metadata even on an idle screen. Coalesce sub-frame clock
+// differences. This never requests a refresh or wakes a parked workspace.
+pub(super) fn expire_at(
+    key: &'static str,
+    now: u64,
+    deadline: u64,
+    window: &mut Window,
+    cx: &mut Context<MobileApp>,
+) {
+    let next = deadline.div_ceil(100) * 100;
+    window.use_keyed_state((key, next), cx, |_, cx| {
+        cx.spawn(async move |clock, cx| {
+            cx.background_executor().timer(Duration::from_millis(next - now)).await;
+            let _ = clock.update(cx, |_, cx| cx.notify());
+        })
+    });
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum RuntimeMark {
     Cloud,
@@ -169,10 +187,14 @@ impl MobileApp {
         computer: Option<&SyncedSession>,
         preview: bool,
         failover: bool,
+        has_environments: bool,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, gpui::Stateful<gpui::Div>) {
-        let facts = Labels::for_session(session, computer);
+        let mut facts = Labels::for_session(session, computer);
+        // A real snapshot supersedes the legacy single executor. In particular
+        // the computer a session came from need not have run any tools.
+        if has_environments { facts.machine.clear(); }
         let ink = Ink::new(t, facts.runtime);
         let cloud = computer.is_none();
         // JetBrains Mono advances by 0.6em. Use the chat column, not the
@@ -191,7 +213,10 @@ impl MobileApp {
         // The last-used model is optional on a saved chat. At accessibility
         // sizes prefer the destination to several ellipses.
         let show_route = !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
-        let show_machine = !failover || room >= 8.;
+        let show_machine = !has_environments && (!failover || room >= 8.);
+        let runtime_caption = if has_environments && show_route && room >= 40. {
+            Runtime::Serverless.label()
+        } else { "" };
         let effort = clean(session.reasoning_effort.as_deref())
             .filter(|_| show_route && cloud && session.model_name.is_some());
         let fields = usize::from(show_machine)
@@ -199,7 +224,8 @@ impl MobileApp {
             + usize::from(show_route && !saved)
             + usize::from(effort.is_some());
         let gaps = (fields + usize::from(facts.runtime.is_some() || failover)).saturating_sub(1);
-        let width = (available - gap * gaps as f32).max(0.);
+        let caption_width = if runtime_caption.is_empty() { 0. } else { (runtime_caption.len() as f32 * cell).ceil() + 4. };
+        let width = (available - gap * gaps as f32 - caption_width).max(0.);
         let line = Line::fit(
             &facts,
             failover,
@@ -353,7 +379,7 @@ impl MobileApp {
             .overflow_hidden()
             .when_some(line.runtime, |d, mark| {
                 let (full, text, icon) = match mark {
-                    RuntimeMark::Cloud => (Runtime::Serverless.label(), "", Some("icons/cloud.svg")),
+                    RuntimeMark::Cloud => (Runtime::Serverless.label(), runtime_caption, Some("icons/cloud.svg")),
                     RuntimeMark::Text(name) => (name, name, None),
                 };
                 d.child(pill("pill-runtime", "Runtime", full, text, 0., icon))

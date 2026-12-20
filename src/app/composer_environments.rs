@@ -1,0 +1,254 @@
+//! Read-only, per-chat tool locations. Nothing in a name, message or model
+//! response can route a request or cause the phone to contact a device.
+use super::composer_context::{FONT_SIZE, line_height};
+use super::*;
+use jcode_mobile_core::{EnvironmentKind, EnvironmentState, ExecutionEnvironment, mobile_sync::SyncedSession};
+use std::ops::Range;
+
+/// `Some([])` still supersedes the legacy executor label.
+/// Don't borrow the active chat's facts for a parked or unbound editor.
+pub(super) fn rows<'a>(
+    session: &'a SessionState,
+    computer: Option<&'a SyncedSession>,
+) -> Option<&'a [ExecutionEnvironment]> {
+    let id = session.session_id.as_deref().filter(|id| !id.trim().is_empty())?;
+    if session.computer_draft.is_some() {
+        return None;
+    }
+    if let Some(row) = computer {
+        if row.session_id != id
+            || !matches!(session.phase, ConnectionPhase::Connected | ConnectionPhase::Provisioning { .. })
+        {
+            return None;
+        }
+        return row.live_environments();
+    }
+    session.execution_environments.as_deref()
+}
+
+fn status(state: EnvironmentState, words: bool) -> &'static str {
+    match (state, words) {
+        (EnvironmentState::Busy, true) => "Busy",
+        (EnvironmentState::Idle, true) => "Idle",
+        (EnvironmentState::Offline, true) => "Offline",
+        (EnvironmentState::Busy, false) => "●",
+        (EnvironmentState::Idle, false) => "○",
+        (EnvironmentState::Offline, false) => "×",
+    }
+}
+
+fn color(state: EnvironmentState, t: &Theme) -> Hsla {
+    let (dark, light) = match state {
+        EnvironmentState::Busy => (0x63e5ad, 0x006442),
+        EnvironmentState::Idle => (0xadc0d4, 0x465b70),
+        EnvironmentState::Offline => (0xff9a85, 0x9c3822),
+    };
+    gpui::rgb(if t.background.l < 0.5 { dark } else { light }).into()
+}
+
+fn details(rows: &[ExecutionEnvironment]) -> String {
+    rows.iter()
+        .map(|row| {
+            let kind = if row.kind == EnvironmentKind::Device { "Device " } else { "" };
+            format!("{kind}{}, {}", row.name, status(row.state, true))
+        })
+        .collect::<Vec<_>>()
+        .join(". ")
+}
+
+const GAP: f32 = 12.;
+const INNER: f32 = 3.;
+
+struct Layout {
+    icon: f32,
+    cell: f32,
+    words: bool,
+    numbered: bool,
+    pages: Vec<Range<usize>>,
+    available: f32,
+}
+
+impl Layout {
+    // Wire names are ASCII and the bundled JetBrains Mono advances by 0.6em.
+    fn width(&self, row: &ExecutionEnvironment) -> f32 {
+        let cells = row.name.len() + status(row.state, self.words).chars().count();
+        self.icon + 2. * INNER + (cells as f32 * self.cell).ceil() + 3.
+    }
+
+    fn name(&self, row: &ExecutionEnvironment) -> String {
+        if row.kind == EnvironmentKind::Sandbox
+            && self.width(row) > self.available
+            && let Some(number) = row.name.strip_prefix("Sandbox ")
+        {
+            // At the very largest Dynamic Type sizes the box already gives
+            // the type. Keep the distinguishing number, not "Sandb…".
+            return format!("#{number}");
+        }
+        row.name.clone()
+    }
+
+    fn fit(rows: &[ExecutionEnvironment], available: f32, em: f32) -> Self {
+        let mut line = Self {
+            icon: (em * 1.35).ceil(),
+            cell: em * 0.6,
+            words: true,
+            numbered: true,
+            pages: vec![],
+            available,
+        };
+        let total = |line: &Self| rows.iter().map(|r| line.width(r) + GAP).sum::<f32>() - GAP;
+        // Keep the complete names before stepping down to distinct shapes.
+        if total(&line) > available {
+            line.words = false;
+        }
+        if rows.len() <= 1 || total(&line) <= available {
+            line.pages.push(0..rows.len());
+            return line;
+        }
+        // A horizontal drag already belongs to tab navigation. Page by tap
+        // instead, reserving space for the largest possible page indicator.
+        let digits = rows.len().to_string().len();
+        let cells = (2 * digits + 2) as f32;
+        line.numbered = available > line.icon + GAP + 2. * INNER + (cells + 4.) * line.cell + 6.;
+        let pager = if line.numbered { cells } else { 1. };
+        line.available = (available - GAP - pager * line.cell - 3.).max(0.);
+        let mut start = 0;
+        let mut used = 0.;
+        for (index, row) in rows.iter().enumerate() {
+            let width = line.width(row);
+            if index > start && used + width > line.available {
+                line.pages.push(start..index);
+                start = index;
+                used = 0.;
+            }
+            used += width + GAP;
+        }
+        line.pages.push(start..rows.len());
+        line
+    }
+}
+
+impl MobileApp {
+    pub(super) fn composer_environments<'a>(
+        &self,
+        session: &'a SessionState,
+        computer: Option<&'a SyncedSession>,
+        preview_tab: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<&'a [ExecutionEnvironment]> {
+        let rows = rows(session, computer)?;
+        if computer.is_some() {
+            let now = sidebar::now_ms();
+            let end = self.computer_environments_until_ms(preview_tab.unwrap_or(self.active_tab))?;
+            if end <= now {
+                return None;
+            }
+            if preview_tab.is_none() {
+                composer_context::expire_at("environments-expiry", now, end, window, cx);
+            }
+        }
+        Some(rows)
+    }
+
+    pub(super) fn render_environments(
+        &self,
+        rows: &[ExecutionEnvironment],
+        preview_tab: Option<u64>,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let preview = preview_tab.is_some();
+        let em = f32::from(crate::system::fs(FONT_SIZE));
+        // Same 12pt insets as the editor. While typing leave the cloud mark
+        // and the route row's gap untouched.
+        let reserved = if self.keyboard_up { (em * 1.6).max(20.) + 6. } else { 0. };
+        let mut layout = Layout::fit(rows, (self.content_width() - 24. - reserved).max(0.), em);
+        let count = layout.pages.len();
+        let pager = (count > 1 && !preview)
+            .then(|| window.use_keyed_state(("execution-page", self.active_tab), cx, |_, _| 0usize));
+        let page = pager.as_ref().map_or(0, |p| *p.read(cx) % count);
+        let range = layout.pages[page].clone();
+        let visible = &rows[range.clone()];
+        // Paging can leave room for the full state on an otherwise tight line.
+        if count > 1 {
+            layout.words = true;
+            layout.words = visible.iter().map(|r| layout.width(r) + GAP).sum::<f32>() - GAP <= layout.available;
+        }
+        let spoken = details(visible);
+        let prefix = if preview { "preview-" } else { "" };
+        let mut strip = div()
+            .id("chat-environments")
+            .debug_selector(|| format!("{prefix}chat-environments"))
+            .min_w_0()
+            .h(px(line_height()))
+            .line_height(px(line_height()))
+            .flex()
+            .items_center()
+            .gap(px(GAP))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .when(!preview && self.keyboard_up, |d| {
+                d.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .when(self.keyboard_up, |d| d.flex_1())
+            .when(!self.keyboard_up, |d| d.w_full().flex_none().justify_center());
+        if let Some(pager) = pager {
+            strip = strip
+                .cursor_pointer()
+                .a11y_button(format!("Environments, page {} of {count}. {spoken}. Show next page", page + 1))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    pager.update(cx, |value, _| *value = (page + 1) % count);
+                    cx.notify();
+                }));
+        } else if !preview && !layout.words {
+            strip = strip.cursor_pointer().a11y_button(format!("Execution environments. {spoken}")).on_click(
+                cx.listener(move |app, _, _, cx| {
+                    app.toast(&spoken);
+                    cx.notify();
+                }),
+            );
+        } else if !preview {
+            strip = strip.role(gpui::Role::Status).aria_label(format!("Execution environments. {spoken}"));
+        }
+        for index in range {
+            let row = &rows[index];
+            let ink = color(row.state, t);
+            let (path, h) = match row.kind {
+                EnvironmentKind::Sandbox => ("icons/sandbox.svg", layout.icon),
+                EnvironmentKind::Device => ("icons/laptop.svg", layout.icon * 0.75),
+            };
+            let word = status(row.state, true);
+            let chip = div()
+                .debug_selector(|| format!("{prefix}environment-{index}-{word}"))
+                .w(px(layout.width(row).min(layout.available)))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(INNER))
+                .overflow_hidden()
+                .child(crate::ink_border::ink_icon(path, layout.icon, h, ink))
+                .child(label(layout.name(row), t.text, FONT_SIZE).min_w_0().truncate())
+                .child(
+                    label(status(row.state, layout.words), ink, FONT_SIZE)
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::BOLD),
+                );
+            strip = strip.child(chip);
+        }
+        if count > 1 {
+            let next = if layout.numbered { format!("{}/{count}→", page + 1) } else { "→".into() };
+            strip = strip.child(
+                label(next, t.text_secondary, FONT_SIZE)
+                    .debug_selector(|| format!("{prefix}environments-page"))
+                    .flex_none(),
+            );
+        }
+        strip
+    }
+}
+
+#[cfg(test)]
+#[path = "composer_environments_tests.rs"]
+mod tests;

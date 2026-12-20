@@ -75,6 +75,7 @@ impl gpui::AssetSource for Assets {
                 "../assets/icons/arrow-up.svg"
             ))),
             "icons/cloud.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/cloud.svg"))),
+            "icons/sandbox.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/sandbox.svg"))),
             "icons/laptop.svg" => Some(Cow::Borrowed(include_bytes!("../assets/icons/laptop.svg"))),
             "icons/git-branch.svg" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/git-branch.svg"
@@ -103,6 +104,8 @@ impl gpui::AssetSource for Assets {
             "icons/settings.svg".into(),
             "icons/arrow-up.svg".into(),
             "icons/cloud.svg".into(),
+            "icons/sandbox.svg".into(),
+            "icons/laptop.svg".into(),
             "icons/git-branch.svg".into(),
             "icons/refresh.svg".into(),
         ])
