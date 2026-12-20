@@ -16,9 +16,13 @@ Live text aggregates per-session revisions in capture order. Corrections replace
 
 On iOS the first eligible upward movement on the input line starts a worker. It can create a temporary file and, if permission already exists, initialize an inactive recorder. Lifting below START discards that work. Only crossing START (32 visible points, 40 raw points from rest) can request permission, activate the audio session or start recording. There is no hold timer. Cancellation during setup invalidates the pending start.
 
+At START the gesture sends the request directly to the recording worker, before copying the draft. Only a still-closing previous segment needs a background wait. Setup uses user-initiated scheduling, prepares metering on the inactive recorder and avoids resetting an already-correct audio category. The green mic requires both successful native start and `isRecording`. That signal wakes the UI directly. The relay worker can launch in parallel, but cannot connect until recording succeeds.
+
 As soon as capture starts, the first relay handshake runs alongside the first 50 ms audio frame. No audio session is committed to the relay without valid samples. iOS checks the meter after 16 ms without delaying the first full audio read. The composer checks for updates immediately at readiness, then at 16 ms intervals for four frames before returning to 50 ms intervals. These are scheduling targets, not measurements of device latency.
 
 For an iPhone check, compare first-use permission and already-authorized starts separately. Try a shallow pull, a quick pull through START, a second segment without lifting, and cancellation. Check the start of the first spoken word as well as the waveform. A fast transcript alone cannot establish when the microphone started.
+
+With local `JCODE_MOBILE_PERF=1`, compare `voice.ios.activate` and `voice.ios.record` with `voice.ios.request_to_record` (worker request through native success) and `voice.start_to_ui` (committed start through the accepted callback, including any previous-segment wait). These aggregate durations do not include screen presentation or prove the first audible sample. They contain no speech, audio, draft or account data.
 
 ## Waveform and gestures
 

@@ -4,6 +4,26 @@ use crate::voice_stream::{MicGate, OpenOnDrop, Recording};
 use jcode_mobile_core::SessionImage;
 use std::collections::VecDeque;
 
+/// Don't queue START behind unrelated executor work if the backend can
+/// launch asynchronously. A previous segment may still own the microphone.
+fn dispatch_start<F: std::future::Future<Output = Result<Recording, String>> + Send + 'static>(
+    cx: &Context<MobileApp>,
+    nonblocking: bool,
+    gate: Option<MicGate>,
+    start: impl FnOnce() -> F + Send + 'static,
+) -> futures::future::Either<F, gpui::Task<Result<Recording, String>>> {
+    if nonblocking && gate.as_ref().is_none_or(MicGate::is_open) {
+        futures::future::Either::Left(start())
+    } else {
+        futures::future::Either::Right(cx.background_spawn(async move {
+            if let Some(gate) = gate {
+                gate.wait(Duration::from_secs(3));
+            }
+            start().await
+        }))
+    }
+}
+
 /// A pull authorizes only the destination and media visible when it started.
 /// The draft retains the Arc-backed originals until transport handoff. This
 /// keeps cancellation, tab parking and failed sends lossless and in order.
@@ -674,6 +694,9 @@ impl MobileApp {
         self.voice.starting = false;
         match result {
             Ok(recording) => {
+                if let Some(start) = self.voice.began {
+                    crate::perf::record("voice.start_to_ui", start.elapsed());
+                }
                 self.voice.cancel = Some(recording.cancel_handle());
                 self.voice.recording = Some(recording);
                 if self.voice.stop_requested {
@@ -734,7 +757,6 @@ impl MobileApp {
         self.voice.starting = true;
         self.voice.stop_requested = false;
         self.voice.locked = false;
-        self.prepare_voice_draft(auto_send, cx);
         self.voice.began = Some(std::time::Instant::now());
         self.voice.generation = self.voice.generation.wrapping_add(1);
         let generation = self.voice.generation;
@@ -745,13 +767,12 @@ impl MobileApp {
         // previous segment or a first-use permission prompt.
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.voice.cancel = Some(cancel.clone());
-        let task = cx.background_spawn(async move {
-            // A just-finished pulled message may still be releasing the mic.
-            if let Some(gate) = gate {
-                gate.wait(Duration::from_secs(3));
-            }
+        // The iOS recorder lives on its own thread and wakes this task directly.
+        let task = dispatch_start(cx, cfg!(target_os = "ios"), gate, move || {
             Recording::start(account, preparation, cancel)
         });
+        // Still in this same input event, before any callback can change the draft.
+        self.prepare_voice_draft(auto_send, cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -784,6 +805,52 @@ mod live_tests;
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn voice_start_dispatches_in_the_gesture_turn_only_for_a_free_async_mic(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+        for (async_mic, previous, eager) in [
+            (true, None, true),
+            (true, Some(true), true),
+            (true, Some(false), false),
+            (false, None, false),
+        ] {
+            let gate = previous.map(|open| {
+                let gate = MicGate::default();
+                if open { gate.open(); }
+                gate
+            });
+            let (start, started) = std::sync::mpsc::channel();
+            let (ready, native) = futures::channel::oneshot::channel();
+            let task = view.update(cx, |_, cx| {
+                dispatch_start(cx, async_mic, gate.clone(), move || {
+                    start.send(()).unwrap();
+                    async move { native.await.unwrap() }
+                })
+            });
+            assert_eq!(started.try_recv().is_ok(), eager, "before any executor tick");
+            if let Some(gate) = gate { gate.open(); }
+            view.update(cx, |app, cx| {
+                app.voice.starting = true;
+                app.voice.busy = true;
+                let (generation, tab) = (app.voice.generation, app.active_tab);
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    this.update(cx, |app, cx| app.voice_started(generation, tab, result, cx)).unwrap();
+                }).detach();
+            });
+            cx.run_until_parked();
+            if !eager { started.try_recv().unwrap(); }
+            view.read_with(cx, |app, _| assert!(app.voice.starting && app.voice.recording.is_none()));
+            assert!(ready.send(Ok(Recording::test_delayed(Duration::ZERO, Ok(String::new())))).is_ok());
+            cx.run_until_parked(); // No polling timer or simulated clock advance.
+            view.update(cx, |app, cx| {
+                assert!(!app.voice.starting && app.voice.recording.is_some());
+                app.cancel_voice(cx);
+            });
+        }
+    }
 
     #[gpui::test]
     fn queued_phone_cards_move_from_speech_to_cloud_without_duplicates(cx: &mut TestAppContext) {

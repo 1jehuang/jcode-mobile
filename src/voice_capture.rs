@@ -296,22 +296,74 @@ impl Preparation {
         }
     }
 
+    /// Enqueue START now, not on the first poll of the returned future. Only
+    /// the iOS path is safe on the input thread. Other backends start inline.
     pub(crate) fn start_stream(
         self,
         pcm: tokio::sync::mpsc::Sender<Vec<i16>>,
         cancel: std::sync::Arc<AtomicBool>,
-    ) -> Result<Recording, String> {
+    ) -> Result<impl std::future::Future<Output = Result<Recording, String>>, String> {
         if cancel.load(Ordering::Acquire) {
             return Err("Microphone recording was cancelled".into());
         }
         #[cfg(target_os = "ios")]
         {
-            Ok(Recording {
-                worker: Some(imp::start_prepared(self.pending, Some(pcm), cancel)?),
-            })
+            let (worker, ready) = imp::request(self.pending, Some(pcm), cancel)?;
+            // Wrap the worker before yielding. Even an unpolled, abandoned
+            // startup must send Cancel if the worker just reported success.
+            let recording = Recording { worker: Some(worker) };
+            Ok(after_native_start(ready, recording))
         }
         #[cfg(not(target_os = "ios"))]
-        Recording::start_stream(pcm)
+        Ok(std::future::ready(Ok(Recording::start_stream(pcm)?)))
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+type NativeReady = futures::channel::oneshot::Receiver<Result<(), String>>;
+
+#[cfg(any(target_os = "ios", test))]
+async fn after_native_start<T>(ready: NativeReady, recording: T) -> Result<T, String> {
+    ready.await.map_err(|_| "Audio recording worker stopped during startup")??;
+    Ok(recording)
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    use futures::{FutureExt, channel::oneshot};
+
+    #[test]
+    fn native_success_is_required_even_when_the_worker_is_prepared() {
+        let (signal, ready) = oneshot::channel();
+        let mut waiting = Box::pin(after_native_start(ready, 42));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        signal.send(Ok(())).unwrap();
+        assert_eq!(waiting.now_or_never(), Some(Ok(42)));
+
+        let (signal, ready) = oneshot::channel();
+        signal.send(Err("access denied".into())).unwrap();
+        assert_eq!(after_native_start(ready, 42).now_or_never(), Some(Err("access denied".into())));
+        let (signal, ready) = oneshot::channel();
+        drop(signal);
+        assert!(matches!(after_native_start(ready, 42).now_or_never(), Some(Err(_))));
+    }
+
+    #[test]
+    fn abandoned_start_releases_capture_before_or_after_native_success() {
+        for signaled in [false, true] {
+            let (signal, ready) = oneshot::channel();
+            let owned = std::sync::Arc::new(());
+            let waiting = after_native_start(ready, owned.clone());
+            if signaled {
+                signal.send(Ok(())).unwrap();
+                drop(waiting);
+            } else {
+                drop(waiting);
+                assert!(signal.is_canceled());
+            }
+            assert_eq!(std::sync::Arc::strong_count(&owned), 1);
+        }
     }
 }
 
@@ -716,6 +768,14 @@ mod imp {
         static UIApplicationDidEnterBackgroundNotification: *mut AnyObject;
     }
 
+    // Darwin <pthread/qos.h> and <sys/qos.h>. This is a dedicated pthread,
+    // not a pooled GPUI executor thread. Never raise the network worker's QoS.
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+    }
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+    const QOS_CLASS_DEFAULT: u32 = 0x15;
+
     const MAX_BYTES: u64 = 10 * 1024 * 1024;
     static RESERVED: AtomicBool = AtomicBool::new(false);
     struct Reservation;
@@ -746,17 +806,18 @@ mod imp {
         _reservation: Reservation,
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
         cancel: Arc<AtomicBool>,
+        sent: Option<std::time::Instant>,
     }
 
     pub(super) struct Pending {
         start: mpsc::Sender<Start>,
-        ready: mpsc::Receiver<Result<(), String>>,
+        ready: super::NativeReady,
         worker: Worker,
     }
 
     pub(super) fn prepare() -> Result<Pending, String> {
         let (start, requested) = mpsc::channel::<Start>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (ready_tx, ready_rx) = futures::channel::oneshot::channel();
         let live = Arc::new(super::Live::default());
         let worker_live = live.clone();
         let (command, commands) = mpsc::channel();
@@ -764,6 +825,9 @@ mod imp {
         let join = thread::Builder::new()
             .name("voice-capture".into())
             .spawn(move || {
+                // SAFETY: affects only this new thread. A rejected priority
+                // request leaves normal capture and cancellation intact.
+                let boosted = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) == 0 };
                 let result = objc2::rc::autoreleasepool(|_| {
                     let mut tail = super::WavPcmTail::default();
                     let interrupted = Arc::new(AtomicBool::new(false));
@@ -774,9 +838,12 @@ mod imp {
                     // All AVFoundation objects stay here. Until START we hold
                     // neither the exclusive reservation nor an audio session.
                     let prepared = unsafe { Capture::prepare() };
-                    let Ok(Start { _reservation, pcm, cancel }) = requested.recv() else {
+                    let Ok(Start { _reservation, pcm, cancel, sent }) = requested.recv() else {
                         return Ok(Vec::new()); // abandoned pull
                     };
+                    if ready_tx.is_canceled() {
+                        return Ok(Vec::new());
+                    }
                     let mut stream = super::PcmStream::new(pcm);
                     let mut capture = match prepared.and_then(|c| unsafe { c.start(&interrupted, &cancel) }) {
                         Ok(capture) => capture,
@@ -789,8 +856,15 @@ mod imp {
                         let _ = ready_tx.send(Err("Recording interrupted during setup".into()));
                         return Ok(Vec::new());
                     }
+                    if let Some(sent) = sent {
+                        crate::perf::record("voice.ios.request_to_record", sent.elapsed());
+                    }
                     if ready_tx.send(Ok(())).is_err() {
                         return Ok(Vec::new());
+                    }
+                    if boosted {
+                        // SAFETY: restore normal scheduling for ongoing recording.
+                        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0) };
                     }
                     // Native recordForDuration also enforces this limit independently.
                     let started = std::time::Instant::now();
@@ -868,14 +942,16 @@ mod imp {
     pub(super) fn start(
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
     ) -> Result<Worker, String> {
-        start_prepared(None, pcm, Arc::new(AtomicBool::new(false)))
+        // Standalone callers use the synchronous, worker-only API.
+        let (worker, ready) = request(None, pcm, Arc::new(AtomicBool::new(false)))?;
+        futures::executor::block_on(super::after_native_start(ready, worker))
     }
 
-    pub(super) fn start_prepared(
+    pub(super) fn request(
         pending: Option<Pending>,
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
         cancel: Arc<AtomicBool>,
-    ) -> Result<Worker, String> {
+    ) -> Result<(Worker, super::NativeReady), String> {
         let Pending { start, ready, worker } = match pending {
             Some(pending) => pending,
             None => prepare()?,
@@ -887,18 +963,10 @@ mod imp {
             })?;
         // On early worker failure the rejected Start drops its reservation.
         // Read the worker's actual setup error from ready in either case.
-        let _ = start.send(Start { _reservation: Reservation, pcm, cancel });
-        match ready.recv() {
-            Ok(Ok(())) => Ok(worker),
-            Ok(Err(error)) => {
-                let _ = worker.join.join();
-                Err(error)
-            }
-            Err(_) => {
-                let _ = worker.join.join();
-                Err("Audio recording worker stopped during startup".into())
-            }
-        }
+        let _ = start.send(Start {
+            _reservation: Reservation, pcm, cancel, sent: crate::perf::start(),
+        });
+        Ok((worker, ready))
     }
 
     // Notification callbacks only signal the worker. They never access native recorder objects.
@@ -1047,7 +1115,9 @@ mod imp {
                 let mut error: *mut AnyObject = std::ptr::null_mut();
                 let recorder: Option<Retained<AnyObject>> =
                     msg_send![allocated, initWithURL: url, settings: &*settings, error: &mut error];
-                recorder.ok_or_else(|| native_error("Cannot create audio recorder", error))
+                let recorder = recorder.ok_or_else(|| native_error("Cannot create audio recorder", error))?;
+                let _: () = msg_send![&*recorder, setMeteringEnabled: Bool::YES];
+                Ok(recorder)
             }
         }
 
@@ -1072,17 +1142,26 @@ mod imp {
                         return Err("Recording canceled while waiting for microphone permission".into());
                     }
                 }
-                let mut error: *mut AnyObject = std::ptr::null_mut();
                 let category = NSString::from_str("AVAudioSessionCategoryRecord");
-                let ok: Bool = msg_send![&*self.session, setCategory: &*category, error: &mut error];
-                if !ok.as_bool() {
-                    return Err(native_error("Cannot configure microphone session", error));
+                // Deactivation normally leaves the category in place. Read the
+                // shared session again, rather than caching assumptions across
+                // interruptions or reconfiguring it on every short utterance.
+                let current: Retained<NSString> = msg_send![&*self.session, category];
+                if current != category {
+                    let mut error: *mut AnyObject = std::ptr::null_mut();
+                    let ok: Bool = msg_send![&*self.session, setCategory: &*category, error: &mut error];
+                    if !ok.as_bool() {
+                        return Err(native_error("Cannot configure microphone session", error));
+                    }
                 }
                 if cancelled() {
                     return Err("Recording interrupted during setup".into());
                 }
-                error = std::ptr::null_mut();
-                let ok: Bool = msg_send![&*self.session, setActive: Bool::YES, error: &mut error];
+                let mut error: *mut AnyObject = std::ptr::null_mut();
+                let ok: Bool = {
+                    let _span = crate::perf::span("voice.ios.activate");
+                    msg_send![&*self.session, setActive: Bool::YES, error: &mut error]
+                };
                 if !ok.as_bool() {
                     return Err(native_error("Cannot activate microphone session", error));
                 }
@@ -1094,9 +1173,10 @@ mod imp {
                 if cancelled() {
                     return Err("Recording interrupted during setup".into());
                 }
-                let _: () = msg_send![&**recorder, setMeteringEnabled: Bool::YES];
+                let _span = crate::perf::span("voice.ios.record");
                 let ok: Bool = msg_send![&**recorder, recordForDuration: 300.0f64];
-                if !ok.as_bool() {
+                let recording: Bool = msg_send![&**recorder, isRecording];
+                if !ok.as_bool() || !recording.as_bool() {
                     return Err("iOS could not start microphone recording".into());
                 }
                 Ok(self)

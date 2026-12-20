@@ -169,12 +169,23 @@ pub struct Recording {
 }
 
 impl Recording {
-    /// Called on a background executor, never the UI thread.
+    /// On iOS, enqueue native START in the caller's turn. The returned future
+    /// waits only for the recorder, not for a network thread or handshake.
+    /// The other platforms still require a background caller.
     pub fn start(
         account: Account,
         preparation: crate::voice_capture::Preparation,
         cancel: Arc<AtomicBool>,
-    ) -> Result<Self, String> {
+    ) -> impl std::future::Future<Output = Result<Self, String>> {
+        let pending = Self::begin(account, preparation, cancel);
+        async move { pending?.await }
+    }
+
+    fn begin(
+        account: Account,
+        preparation: crate::voice_capture::Preparation,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<impl std::future::Future<Output = Result<Self, String>>, String> {
         let relay = relay_url(&account.api_base)?;
         if account.api_key.is_empty() {
             return Err("Sign in to use voice transcription.".into());
@@ -184,10 +195,8 @@ impl Recording {
         // Keep EOF gated until stop confirms successful capture. On cancellation
         // or capture failure the cancel flag is raised before this guard drops.
         let commit_guard = tx.clone();
-        let capture = preparation.start_stream(tx, cancel.clone())?;
-        if cancel.load(Ordering::Acquire) {
-            return Err(CANCELLED.into());
-        }
+        let native = preparation.start_stream(tx, cancel.clone())?;
+        let (connect, listening) = std::sync::mpsc::channel();
         let events = Arc::new(Mutex::new(Events::default()));
         let thread_cancel = cancel.clone();
         let thread_events = events.clone();
@@ -195,6 +204,11 @@ impl Recording {
         let worker = std::thread::Builder::new()
             .name("mobile-nari".into())
             .spawn(move || {
+                // Do not open a relay during permission/activation. Dropping
+                // the startup future closes this channel without a handshake.
+                if listening.recv().is_err() || thread_cancel.load(Ordering::Acquire) {
+                    return Err(CANCELLED.into());
+                }
                 let result = (|| {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -245,15 +259,22 @@ impl Recording {
                 }
                 result
             })
-            .map_err(|_| "Unable to start voice networking.".to_string())?;
+            .map_err(|_| {
+                cancel.store(true, Ordering::Release);
+                "Unable to start voice networking.".to_string()
+            })?;
         // The event receiver needs the same bounded state as the network worker.
         // The worker owns a separate clone, so UI polling cannot block networking.
-        Ok(Self {
-            capture: Some(capture),
+        let mut recording = Self {
+            capture: None,
             commit_guard: Some(commit_guard),
             events,
             cancel,
             worker: Some(worker),
+        };
+        Ok(async move {
+            recording.capture = Some(listening_capture(native, &recording.cancel, connect).await?);
+            Ok(recording)
         })
     }
 
@@ -299,12 +320,30 @@ impl Recording {
     }
 }
 
+async fn listening_capture<T>(
+    native: impl std::future::Future<Output = Result<T, String>>,
+    cancel: &AtomicBool,
+    connect: std::sync::mpsc::Sender<()>,
+) -> Result<T, String> {
+    let capture = native.await?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    connect.send(()).map_err(|_| "Unable to start voice networking.")?;
+    Ok(capture)
+}
+
 /// Hands the microphone from a finalizing segment to the next one. The next
 /// start waits (off the UI thread) until the previous capture released it.
 #[derive(Clone, Default)]
 pub struct MicGate(Arc<(Mutex<bool>, std::sync::Condvar)>);
 
 impl MicGate {
+    /// Never contend with a finalizer on the gesture thread.
+    pub fn is_open(&self) -> bool {
+        self.0.0.try_lock().is_ok_and(|open| *open)
+    }
+
     pub fn open(&self) {
         if let Ok(mut open) = self.0.0.lock() {
             *open = true;
@@ -803,8 +842,46 @@ mod tests {
     }
 
     #[test]
+    fn native_ready_wakes_the_ui_without_a_network_roundtrip() {
+        let (connect, relay) = std::sync::mpsc::channel();
+        let (signal, ready) = futures::channel::oneshot::channel();
+        let cancel = AtomicBool::new(false);
+        let native = async move { ready.await.unwrap() };
+        let mut start = Box::pin(listening_capture(native, &cancel, connect));
+        assert!(start.as_mut().now_or_never().is_none());
+        assert_eq!(relay.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        signal.send(Ok(42)).unwrap();
+        // No relay consumer has run. Native success alone releases the caller.
+        assert_eq!(start.now_or_never(), Some(Ok(42)));
+        assert_eq!(relay.try_recv(), Ok(()));
+        assert_eq!(relay.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn failure_or_cancel_during_activation_does_not_contact_the_relay() {
+        for denied in [true, false] {
+            let cancel = AtomicBool::new(false);
+            let (connect, relay) = std::sync::mpsc::channel();
+            let (signal, ready) = futures::channel::oneshot::channel();
+            let native = async move { ready.await.unwrap() };
+            let mut start = Box::pin(listening_capture(native, &cancel, connect));
+            assert!(start.as_mut().now_or_never().is_none());
+            if denied {
+                signal.send(Err("denied".into())).unwrap();
+            } else {
+                signal.send(Ok(42)).unwrap();
+                cancel.store(true, Ordering::Release);
+            }
+            let expected = if denied { "denied" } else { CANCELLED };
+            assert_eq!(start.now_or_never(), Some(Err(expected.into())));
+            assert_eq!(relay.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        }
+    }
+
+    #[test]
     fn mic_gate_waits_for_release_and_opens_on_every_exit() {
         let gate = MicGate::default();
+        assert!(!gate.is_open());
         assert!(!gate.wait(std::time::Duration::from_millis(5)));
         let opener = gate.clone();
         let handle = std::thread::spawn(move || {
@@ -813,6 +890,9 @@ mod tests {
         assert!(gate.wait(std::time::Duration::from_secs(5)));
         handle.join().unwrap();
         assert!(gate.wait(std::time::Duration::ZERO));
+        assert!(gate.is_open());
+        let _held = gate.0.0.lock().unwrap();
+        assert!(!gate.is_open(), "the UI should never block on a contended gate");
     }
 
     #[test]
