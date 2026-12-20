@@ -52,6 +52,30 @@ class InternalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             internal.start('refresh-photo', self.fail)
 
+    def test_image_label_only_adds_the_attachment_note_to_the_tool_row(self):
+        self.assertEqual(phone.INTERNAL_DEVICES['image-label'], phone.INTERNAL_DEVICES['reply-image'])
+        rows = internal.messages('image-label')
+        tool, caption = rows[-2:]
+        self.assertEqual(tool['role'], 'tool')
+        self.assertEqual(tool.pop('display_text'),
+                         '[Attached image associated with the preceding tool result: lake.png]')
+        self.assertTrue(tool['images'][0]['data'])
+        self.assertEqual(caption['role'], 'assistant')
+        self.assertTrue(caption['text'])
+        self.assertEqual(rows, internal.messages('reply-image'))
+        internal.interact('image-label', self.fail)
+
+    def test_tab_focus_taps_the_third_tab_in_the_second_workspace(self):
+        self.assertEqual(phone.INTERNAL_DEVICES['tab-focus'], phone.INTERNAL_DEVICES['tab-signals'])
+        sessions = internal.inventory('tab-focus')
+        self.assertEqual(sessions, internal.inventory('tab-signals'))
+        picnic, = [s for s in sessions if s['title'] == 'Picnic']
+        self.assertEqual((picnic['layout']['workspace'], picnic['layout']['column']), (2, 3))
+        touch = Mock()
+        internal.interact('tab-signals', self.fail)
+        internal.interact('tab-focus', touch)
+        touch.assert_called_once_with('mousemove', 493, 142, 'click', 1)
+
     def test_tab_signals_use_the_same_header_and_plan_crop_in_both_appearances(self):
         for fixture, appearance in [('tab-signals', 'dark'), ('tab-phases', 'light')]:
             with self.subTest(fixture=fixture, appearance=appearance):

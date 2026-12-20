@@ -17,7 +17,7 @@ import threading
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
-TAB_SIGNALS = ('tab-signals', 'tab-phases')
+TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 
 
@@ -69,9 +69,12 @@ def messages(action):
         add('assistant', '', tool_calls=[dict(id=key, name=name, input=inputs)])
         add('tool', '', tool_results=[dict(tool_use_id=key, content=result)], **fields)
 
-    if action in ('reply-image', 'tap-image', 'pan-image', 'fit-image'):
+    if action in ('reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image'):
         add('user', 'Draw a sunset on an alpine lake.')
-        tool('image', {'prompt': 'Alpine lake at sunset'}, 'Generated image', images=[illustration()])
+        output = dict(images=[illustration()])
+        if action == 'image-label':
+            output['display_text'] = '[Attached image associated with the preceding tool result: lake.png]'
+        tool('image', {'prompt': 'Alpine lake at sunset'}, 'Generated image', **output)
         add('assistant', 'Warm skies, cool water and one tiny sailboat.')
     elif action == 'prompts':
         add('user', 'Plan a lakeside walk.')
@@ -326,6 +329,9 @@ def interact(action, touch):
                   'sleep', '0.09', 'mousemove', 205, 482, 'sleep', '0.15')
             if action == 'sidebar-closed':
                 touch('mouseup', 1)
+    elif action == 'tab-focus':
+        # Tap Picnic, the third tab in the second laptop workspace.
+        touch('mousemove', 493, 142, 'click', 1)
     elif action == 'glass-reply':
         # Stop mid-answer so real text scrolls behind both translucent faces.
         touch('mousemove', 380, 545, 'click', '--repeat', 2, '--delay', 30, 4)

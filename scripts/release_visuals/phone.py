@@ -17,10 +17,10 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset',
-    'reply-image', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
+    'reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
     'edits', 'citations', 'footer', 'chat-hold', 'session-map', 'drawer', 'voice', 'refresh-photo',
     'sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search', 'map-hold', 'map-target', 'map-draft',
-    'read-reply', 'reply-edge', 'glass-reply', 'start-tab', 'map-typing', 'tab-signals', 'tab-phases',
+    'read-reply', 'reply-edge', 'glass-reply', 'start-tab', 'map-typing', 'tab-signals', 'tab-phases', 'tab-focus',
 ), (390, 844))
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
