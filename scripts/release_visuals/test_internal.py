@@ -101,6 +101,24 @@ class InternalTests(unittest.TestCase):
         internal.interact('common-repos', touch)
         touch.assert_called_once_with('mousemove', 830, 140, 'click', 1)
 
+    def test_repo_gestures_page_or_type_without_sending(self):
+        self.assertEqual(internal.REPOS, phone.REPOS)
+        catalog = internal.repo_catalog(long_list=True)['sessions']
+        self.assertGreater(len({row['working_dir'] for row in catalog}), 12)
+        receiver, = [s for s in internal.inventory('repo-start') if s['live']]
+        self.assertEqual(receiver['session_id'], 'map-0')
+        self.assertNotIn('account_usage', receiver['context'])
+        for action in ('more-folders', 'repo-start'):
+            with self.assertRaisesRegex(RuntimeError, 'namespace'):
+                internal.start(action, self.fail)
+            touch = Mock()
+            internal.interact(action, touch)
+            self.assertEqual(touch.call_args_list[0].args, ('mousemove', 830, 140, 'click', 1))
+            gestures = [item for call in touch.call_args_list for item in call.args]
+            self.assertNotIn('Return', gestures)
+            self.assertEqual('type' in gestures, action == 'repo-start')
+            self.assertEqual(gestures[-1], 5 if action == 'more-folders' else 1)
+
     def test_refresh_starts_with_a_visible_photo_then_replays_its_same_tool_without_bytes(self):
         before = internal.photo_history(refreshed=False)
         after = internal.photo_history(refreshed=True)
