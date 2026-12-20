@@ -1321,9 +1321,11 @@
         },
         {
           "kind": "hit_tested",
-          "note": "A positioned tab shows one title line without a workspace badge and retains its location in the accessibility label.",
+          "note": "A positioned tab retains its workspace in the accessibility label. Swipes stop at workspace edges and slight movement during a hold does not switch workspaces.",
           "tests": [
-            "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits"
+            "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
+            "src/app/niri_layout_tests.rs::paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs",
+            "src/app/niri_layout_tests.rs::holding_another_workspace_for_options_does_not_focus_it"
           ]
         },
         {
@@ -3686,6 +3688,8 @@
           "note": "Pan diagonally on cards and add tiles, change direction, hand off to pinch and cancel. Test mouse and wheel input, bounds and normal-motion transitions. Native multi-touch still needs device verification.",
           "tests": [
             "src/app/session_map_tests.rs::card_drag_changes_direction_and_hands_off_to_pinch",
+            "src/app/session_map_tests.rs::first_pinch_tracks_both_axes_and_then_the_remaining_finger",
+            "src/app/session_map_tests.rs::a_held_gap_pans_pinches_and_continues_to_pan_without_inserting",
             "src/app/session_map_tests.rs::dragging_add_tile_at_fit_never_creates_a_tab",
             "src/app/session_map_tests.rs::wheel_pan_stops_at_canvas_edges_and_reverses_immediately",
             "src/app/session_map_tests.rs::partial_pinches_keep_the_released_scale_and_compose",
