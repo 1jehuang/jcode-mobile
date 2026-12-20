@@ -87,6 +87,7 @@ fn new_tab_shows_repos_before_connecting_and_pages_only_on_request(cx: &mut Test
     assert!(cx.debug_bounds("recent-dir-3").unwrap().bottom() <= cx.debug_bounds("local-session-0").unwrap().top());
     assert!(cx.debug_bounds("recent-dir-11").is_some());
     assert!(cx.debug_bounds("recent-dir-12").is_none());
+    assert!(cx.debug_bounds("more-folders").unwrap().size.height >= px(44.));
     view.update(cx, |app, cx| {
         let max = app.suggestions_scroll.max_offset().y;
         app.suggestions_scroll.set_offset(point(px(0.), -max));
@@ -95,6 +96,7 @@ fn new_tab_shows_repos_before_connecting_and_pages_only_on_request(cx: &mut Test
     tap(cx, "more-folders");
     draw(cx);
     assert!(cx.debug_bounds("recent-dir-23").is_some());
+    assert!(cx.debug_bounds("more-folders").unwrap().size.height >= px(44.));
     view.update(cx, |app, cx| {
         app.new_tab(cx);
         app.composer.update(cx, |input, cx| input.set_text("ready to go", cx));

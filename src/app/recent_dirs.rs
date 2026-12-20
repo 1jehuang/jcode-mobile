@@ -558,6 +558,7 @@ impl MobileApp {
             let placement = Placement::new(self, ("more-folders", limit));
             col = col.child(
                 super::outline_button("more-folders", "Show more folders", true, t)
+                    .flex_none()
                     .debug_selector(|| "more-folders".into())
                     .a11y_button("Show more folders")
                     .relative().child(placement.marker())
