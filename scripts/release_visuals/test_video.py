@@ -100,6 +100,17 @@ class GestureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'entire gesture'):
             gestures.timeline('swipe-queued', 'queued-inputs', [100, 1242, 680, 332])
 
+    def test_photo_reply_selects_second_then_first_and_cancels_without_sending(self):
+        crop = [0, 192, 780, 1392]
+        plan = gestures.timeline('reply-photos', 'md-multi', crop)
+        self.assertEqual(plan.samples[10:26], gestures.drag(16, (300, 924), (500, 924)))
+        self.assertIn(plan.poster, range(36 + 6, 62 - 6))
+        self.assertEqual(plan.samples[62:78], gestures.drag(16, (300, 508), (500, 508)))
+        self.assertEqual(plan.samples[112:115], gestures.hold(3, 470, 1368))
+        self.assertEqual(plan.samples[115:], gestures.rest(22))
+        with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+            gestures.timeline('reply-photos', 'reply-prompt', crop)
+
     def test_workspace_taps_picnic_then_weather_with_picnic_poster(self):
         plan = gestures.timeline('tap-workspace', 'tab-focus', [0, 90, 780, 110])
         self.assertEqual(plan.fixtures, ('tab-focus',))

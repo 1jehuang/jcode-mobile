@@ -53,6 +53,11 @@ TIMELINES = {
     'swipe-queued': Timeline(('queued-inputs', 'queued-photo'),
                             rest(12) + drag(16, (319, 1371), (99, 1371))
                             + hold(16, 99, 1371) + rest(36), 64),
+    # Two photos in one answer: pick the wide crop, switch to the poster, then cancel.
+    'reply-photos': Timeline(('md-multi',), rest(10)
+                             + drag(16, (300, 924), (500, 924)) + hold(10, 500, 924) + rest(26)
+                             + drag(16, (300, 508), (500, 508)) + hold(8, 500, 508) + rest(26)
+                             + hold(3, 470, 1368) + rest(22), 50),
     'drawer-edge': Timeline(('drawer',), rest(12) + drag(16, (156, 670), (630, 670)) + rest(38), 50),
     'tap-pan-fit': Timeline(('reply-image', 'pan-image', 'fit-image'), rest(12) + hold(3, 290, 600)
                            + rest(17) + drag(16, (510, 600), (300, 600)) + rest(24)
