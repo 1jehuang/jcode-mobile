@@ -179,9 +179,14 @@ The owner's durable state is in
   and `message_id`. Verify that message in `#release-notes` when available.
   Report pending, not delivered, without confirmation. An internal receipt
   does not confirm public availability.
-- `visual_count` and `visuals_sha256` identify the last acknowledged set of
-  comparison cards. A card can contain more than one pair. A plain text receipt
-  has neither field. All confirmed posts retain their original message IDs.
+- `visual_count` counts the PNG embeds plus native MP4 attachments. A PNG can
+  contain more than one pair. `visuals_sha256` fingerprints the reviewed set.
+  A plain text receipt has neither field. All confirmed posts retain their
+  original message IDs. Verify the posted video by filename and description
+  under `attachments`, not `embeds`. Discord may replace the MP4's empty
+  `udta/meta` block with a same-size zero-filled `skip` block. If the downloaded
+  digest differs, verify that this is the only change and compare the encoded
+  payload, decoded frames and timestamps. Never relax the original bundle check.
 - `build-BUILD.notes` stores the staged summary and optional reviewed images
   together, not the IPA or source frames. `build-BUILD.skip` or
   `APPLE_BUILD_ID.skip` means opted out. Do not remove these to force a post.
@@ -208,6 +213,11 @@ jcode-mobile-release-notes --queue BUILD --execute  # follow review or deliver i
 
 To pause scheduled checks use `systemctl --user disable --now jcode-mobile-discord.timer`.
 Resume with `systemctl --user enable --now jcode-mobile-discord.timer`.
+
+**Mixed-media upgrade (December 20, 2026):** `jcode-cloud` and its managed
+client switched together to `4df47c0` without changing the discovery boundary.
+The previous PNG-only receipt fingerprint was unchanged. Build `1797781439`
+confirmed delivery of one native clip and one PNG in the same message.
 
 **Watcher activation (December 19, 2026):** `jcode-cloud` and its workstation
 client installed release tooling `5fbc69e`. The owner retained eight confirmed

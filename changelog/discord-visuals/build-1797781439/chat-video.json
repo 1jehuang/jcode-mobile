@@ -1,0 +1,12 @@
+{
+  "before": "build-1797781236",
+  "after": "build-1797781439",
+  "title": "Play clips in the conversation",
+  "caption": "Both the video you sent and the clip in Jcode’s reply have a play button.",
+  "alt_before": "The sent message and the sample.mp4 attachment in the reply each show a plain Video label.",
+  "alt_after": "Both MP4 attachments show round play buttons, one above the prompt and one in the reply.",
+  "fixture": "chat-video",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 204, 780, 642]
+}

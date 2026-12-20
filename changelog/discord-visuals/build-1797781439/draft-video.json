@@ -1,0 +1,14 @@
+{
+  "before": "build-1797781236",
+  "after": "build-1797781439",
+  "title": "Preview a video before sending",
+  "caption": "Tap +, then Photos & Videos. The attached MP4 now has a play button above the message field.",
+  "alt_before": "The draft attachment says Video above MP4, next to the remove button.",
+  "alt_after": "A round play button replaces the Video label. The MP4 type and remove button stay visible.",
+  "fixture": "draft-video",
+  "video": "attach-video",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1244, 780, 396],
+  "focus": [24, 60, 134, 132]
+}

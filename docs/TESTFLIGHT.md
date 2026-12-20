@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797781439, video playback in drafts and conversations, December 20, 2026 (UTC)
+
+- **Internal only.** At 16:00:31 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `5d18123c-dfd7-44e4-b8b9-06ec0e67d3a8`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `98`. No public submission.
+- At 16:00:12 UTC the managed watcher posted Discord message `1584239004952301679`. Readback confirmed the reviewed internal-only notes without a join link or mentions. The PNG matched byte for byte. Discord replaced only the MP4's empty metadata block with padding. The H.264 payload and all 84 decoded frames and timestamps matched.
+- Signed Mobile `5bbef1660659adc9ea42447e52b1d057a41eef01` on `5529c0b`, development `0898ba3`, `186453f` and `8e32689`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `97`. Managed build `20261220-155130677-15`, stamp `20261220-1541+5bbef166`. IPA SHA-256 `a12bf8be80029c2c0f3aeedf803434f2045917a805815ca7e6beb52a2f563667`.
+- Tap a video in a draft, sent prompt or Jcode reply to open the native player. Direct and synced delivery of small clips requires updated Jcode daemons and sync uploaders (`7b57c6343` and `3ed9f7a82`).
+- Verified both archives, four signatures, 37 sealed resources, three profiles, matching arm64 symbols, the AVKit dependency and the exported play and close functions. Locked workspace: 1,188 passed, 21 ignored. Duplicate capture and replay against #96 covered the Add and Photos & Videos taps and both chat controls. These shared GPUI previews do not simulate native playback. Physical device playback, audio and seeking remain unverified.
+
 ## Build 1797781236, new tabs beside the active tab, December 20, 2026 (UTC)
 
 - **Internal only.** At 15:50:35 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `081252be-66d5-4bfe-848f-bdaa24799a83`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `97`. No public submission.

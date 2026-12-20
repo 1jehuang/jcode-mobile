@@ -1,0 +1,14 @@
+[
+  {
+    "text": "Tap a video in your draft to preview it before sending.",
+    "scenes": ["draft-video"]
+  },
+  {
+    "text": "Play videos you sent and short clips Jcode shares in replies without leaving the chat.",
+    "scenes": ["chat-video"]
+  },
+  {
+    "text": "Pause, skip to a moment or replay the clip.",
+    "text_only": "The player and its timeline are native controls. The shared phone preview can show the play buttons but cannot open the native player."
+  }
+]
