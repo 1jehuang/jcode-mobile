@@ -5226,7 +5226,7 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 372,
+    "control_site_count": 373,
     "event_site_count": 199,
     "owner_count": 197
   }
