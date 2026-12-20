@@ -19,6 +19,7 @@ import threading
 import time
 
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
+DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone')
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
@@ -215,6 +216,13 @@ def messages(action):
     return rows
 
 
+def _scroll_messages(session):
+    # Reuse the held reply, but give each neighboring chat its own history.
+    fixture = {'Trail guide': 'chat-hold', 'Lake map': 'prompts',
+               'Packing list': 'md-outline', 'Ferry times': 'searches'}[session['title']]
+    return messages(fixture)
+
+
 def repo_catalog(*, long_list=False):
     """A cached Cloud session list, not a Cloud login or live workspace."""
     sessions = []
@@ -253,7 +261,7 @@ def inventory(action):
     titles = ('Trail guide', 'Lake map', 'Packing list', 'Ferry times')
     if action in ('chat-tabs', *TAB_SIGNALS):
         titles += ('Weather', 'Photos', 'Picnic', 'Campsites')
-    elif action not in ('drawer', *SIDEBAR, *MAP, *TAB_PLUS):
+    elif action == 'doom-alone' or action not in ('drawer', *SIDEBAR, *MAP, *TAB_PLUS, *DOOM):
         titles = titles[:1]
     sessions = [dict(session_id=f'trail-{i}', title=title, source='local', host='Laptop', live=True,
                      context=dict(runtime='serverless', execution_machine='Laptop', repo='trails',
@@ -261,6 +269,9 @@ def inventory(action):
                                   account_masked_email='a***z@example.invalid' if action == 'footer' else None),
                      layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
                 for i, title in enumerate(titles)]
+    if action in DOOM:
+        for session in sessions:
+            session['message_count'] = len(_scroll_messages(session))
     if action in QUEUED:
         sessions[0]['busy'] = True
     if action in ('glass-reply', 'prompt-glass'):
@@ -419,7 +430,9 @@ def start(action, profile):
             elif path == '/auth/verify':
                 answer = {'name': 'Offline preview'}
             elif path in history:
-                answer = {'session': history[path], 'messages': rows, 'more': False}
+                session = history[path]
+                transcript = _scroll_messages(session) if action in DOOM else rows
+                answer = {'session': session, 'messages': transcript, 'more': False}
             else:
                 self.send_error(404)
                 return
@@ -529,11 +542,18 @@ def interact(action, touch):
                   'sleep', '0.08', 'mousemove', 300, 600, 'sleep', '0.3', 'mouseup', 1)
         elif action == 'fit-image':
             touch('click', 1)
-    elif action in ('chat-hold', *MAP):
+    elif action in ('chat-hold', *MAP, *DOOM):
         touch('mousemove', 255, 360, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
-        if action in MAP:
-            # Show map from the message menu on both builds.
+        enter_review = action in DOOM and action != 'doom-menu'
+        if action in MAP or enter_review:
+            # Center of row five: Show map before Doom Scroll Mode was added.
             touch('sleep', '0.35', 'mousemove', 151, 794, 'click', 1, 'sleep', '0.5')
+        if enter_review:
+            # Tap the original tab on both builds so both swipes start in
+            # chat, not on the older build's map. Never change the draft.
+            touch('mousemove', 312 if action == 'doom-alone' else 228, 140, 'click', 1, 'sleep', '0.5')
+        if action == 'doom-exit':
+            touch('mousemove', 255, 360, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
         if action == 'map-target':
             touch('mousemove', 300, 739)
         elif action in ('map-draft', 'map-typing'):

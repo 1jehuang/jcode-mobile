@@ -612,8 +612,7 @@ impl MobileApp {
         self.tab_hold = None;
         self.hold_fired = false;
         self.feel.g.cancel();
-        self.swipe.touch_phase(TouchPhase::Cancelled);
-        self.swipe.cancel(self.content_width(), Instant::now());
+        self.cancel_panel_swipe();
         self.cancel_drawer_pull(cx);
         true
     }

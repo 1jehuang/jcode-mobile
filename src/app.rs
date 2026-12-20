@@ -235,7 +235,7 @@ pub struct MobileApp {
     prefs: Prefs,
     /// Settings field editing `prefs.default_dir`.
     default_dir_input: Entity<TextInput>,
-    /// Horizontal swipe between tabs, like the desktop workspace pull.
+    /// Logical session pager. Review rotates the input and panels together.
     swipe: crate::swipe::Swipe,
     swipe_reads: swipe_preview::Reads,
     spinner_step: usize,
@@ -2389,15 +2389,20 @@ impl MobileApp {
     }
 
     fn end_swipe_with(&mut self, allow_new: bool, cx: &mut Context<Self>) {
+        if !self.end_review_pan() {
+            self.cancel_panel_swipe();
+            cx.notify();
+            return;
+        }
         self.swipe_reads.end_drag();
-        let width = self.content_width();
-        let (prev, next) = self.tab_neighbors();
+        let extent = self.swipe_extent();
+        let (prev, next) = self.swipe_neighbors();
         let now = std::time::Instant::now();
         let offer_new = self.new_session_overscroll_ready(allow_new, next.is_some());
         let mut navigated = offer_new;
         if let crate::swipe::Release::Switch(dir) =
             self.swipe
-                .release(width, prev.is_some(), next.is_some(), now)
+                .release(extent, prev.is_some(), next.is_some(), now)
         {
             if let Some(id) = if dir < 0 { prev } else { next } {
                 self.focus_tab(id, cx);
@@ -2449,9 +2454,21 @@ impl MobileApp {
         self.swipe.dragging() || self.swipe.finger_down() || self.drawer_pull.is_some()
     }
 
+    fn cancel_panel_swipe(&mut self) {
+        self.pan_origin = None;
+        self.end_review_pan();
+        self.swipe_reads.end_drag();
+        self.swipe.touch_phase(gpui::TouchPhase::Cancelled);
+        self.swipe.cancel(self.swipe_extent(), std::time::Instant::now());
+    }
+
     /// Both the active viewport and the inert neighbor shield own the same
     /// drag. Crossing their boundary must not lose movement or cancellation.
     fn panel_wheel(&mut self, ev: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+        self.panel_pan(ev, false, cx);
+    }
+
+    fn panel_pan(&mut self, ev: &gpui::ScrollWheelEvent, vertical: bool, cx: &mut Context<Self>) {
         let _perf = crate::perf::span("panel.scroll_input");
         let coasting = self.swipe.touch_phase(ev.touch_phase);
         if ev.touch_phase == gpui::TouchPhase::Started {
@@ -2466,10 +2483,7 @@ impl MobileApp {
             return;
         }
         if ev.touch_phase == gpui::TouchPhase::Cancelled {
-            self.pan_origin = None;
-            self.swipe_reads.end_drag();
-            self.swipe
-                .cancel(self.content_width(), std::time::Instant::now());
+            self.cancel_panel_swipe();
             cx.notify();
             return;
         }
@@ -2488,7 +2502,7 @@ impl MobileApp {
         {
             // A rightward pan that began on the input line goes straight to
             // the camera (upward is voice).
-            if !was_active && self.swipe.dx > 0. && self.pan_opens_camera(ev.position) {
+            if !vertical && !was_active && self.swipe.dx > 0. && self.pan_opens_camera(ev.position) {
                 self.swipe.restart_spent();
                 self.pan_origin = None;
                 self.open_camera(cx);
@@ -2496,17 +2510,22 @@ impl MobileApp {
             }
             // Left 10% of the screen pulls the session drawer open. The rest
             // keeps paging between tabs.
-            if !was_active && self.swipe.dx > 0. && self.pull_opens_drawer(ev.position) {
+            if !vertical && !was_active && self.swipe.dx > 0. && self.pull_opens_drawer(ev.position) {
                 let travel = self.swipe.dx;
                 self.swipe.restart_spent();
                 self.begin_drawer_pull(travel, ev.touch_phase == gpui::TouchPhase::Ended, cx);
                 return;
             }
-        } else if self.swipe.dx != 0. {
-            let (prev, next) = self.tab_neighbors();
+            // Review preserves horizontal control gestures, not tab paging.
+            if !vertical && self.doom_scrolling() {
+                self.swipe.restart_spent();
+                return;
+            }
+        } else if self.swipe.dx != 0. && vertical == self.doom_scrolling() {
+            let (prev, next) = self.swipe_neighbors();
             if (self.swipe.dx < 0. && next.is_some())
                 || (self.swipe.dx > 0. && prev.is_some()
-                    && !self.pan_opens_camera(ev.position) && !self.pull_opens_drawer(ev.position))
+                    && (vertical || (!self.pan_opens_camera(ev.position) && !self.pull_opens_drawer(ev.position))))
             {
                 self.swipe.peek_neighbor();
             }
@@ -2523,7 +2542,7 @@ impl MobileApp {
         }
     }
 
-    /// Chat panel that slides with a horizontal swipe and settles into the neighbor tab.
+    /// Move the chat and its inert neighbor together, leaving the header fixed.
     fn render_chat(
         &mut self,
         t: &Theme,
@@ -2531,7 +2550,8 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.tick_git_summary(cx);
-        let width = self.content_width();
+        let vertical = self.doom_scrolling();
+        let extent = self.swipe_extent();
         let now = std::time::Instant::now();
         // Trackpads without touch phases: a pause ends the gesture.
         // A finger still on the glass decides by lifting, not by pausing.
@@ -2545,10 +2565,10 @@ impl MobileApp {
             self.end_swipe(cx);
         }
         self.settle_idle_drawer_pull(now, window, cx);
-        let (prev, next) = self.tab_neighbors();
+        let (prev, next) = self.swipe_neighbors();
         let (offset, settling) =
             self.swipe
-                .panel_offset(width, prev.is_some(), next.is_some(), now);
+                .panel_offset(extent, prev.is_some(), next.is_some(), now);
         let neighbor = if offset < 0. {
             next
         } else if offset > 0. {
@@ -2567,6 +2587,7 @@ impl MobileApp {
         let panels = div()
             .id("chat-swipe")
             .relative()
+            .when(vertical, |d| d.child(self.review_panel_recorder(px(-offset))))
             .flex_1()
             .min_h_0()
             .flex()
@@ -2588,7 +2609,8 @@ impl MobileApp {
             .child(
                 div()
                     .relative()
-                    .left(px(offset))
+                    .when(vertical, |d| d.top(px(-offset)))
+                    .when(!vertical, |d| d.left(px(offset)))
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -2596,16 +2618,12 @@ impl MobileApp {
                     .child(inner),
             )
             .when_some(preview, |d, preview| {
+                let adjacent = if offset < 0. { extent + offset } else { offset - extent };
                 d.child(
                     div()
                         .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(if offset < 0. {
-                            width + offset
-                        } else {
-                            -width + offset
-                        }))
+                        .when(vertical, |d| d.top(px(-adjacent)).left_0().h_full())
+                        .when(!vertical, |d| d.top_0().bottom_0().left(px(adjacent)))
                         .w_full()
                         .overflow_hidden()
                         .bg(t.background)
@@ -2623,6 +2641,7 @@ impl MobileApp {
             .flex_col()
             .relative()
             .child(self.render_header(self.active_tab, t, window, cx))
+            .when(vertical, |d| d.child(self.render_doom_scroll_bar(t, cx)))
             .child(panels)
             .when(self.git_info.open, |d| {
                 d.child(self.render_git_panel(t, cx))
@@ -3814,7 +3833,7 @@ impl MobileApp {
                     .relative()
                     .rounded(px(editor_height / 2.))
                     .bg(with_alpha(t.background, 0.28))
-                    .child(self.composer_recorder())
+                    .when(!preview, |d| d.child(self.composer_recorder()))
                     .child(crate::ink_border::ink_frame(
                         editor_height / 2.,
                         if focused { t.text } else { t.text_muted },

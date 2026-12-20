@@ -58,6 +58,11 @@ TIMELINES = {
                            + rest(17) + drag(16, (510, 600), (300, 600)) + rest(24)
                            + hold(3, 290, 600) + rest(33), 60),
     'hold-chat': Timeline(('chat-hold',), rest(12) + hold(24, 255, 360) + rest(36), 49),
+    # From the original tab: down to Lake map, up to return, tap Done.
+    'swipe-sessions': Timeline(('doom-scroll',), rest(10)
+                               + drag(14, (486, 420), (486, 740)) + rest(44)
+                               + drag(14, (486, 740), (486, 420)) + rest(20)
+                               + hold(3, 716, 234) + rest(18), 57),
     'tap-tab': Timeline(('tab-focus',), rest(12) + hold(3, 493, 142) + rest(45), 44),
     # Shared hit targets in both layouts: Picnic, then Weather in workspace 2.
     'tap-workspace': Timeline(('tab-focus',), rest(12) + hold(3, 466, 142) + rest(36)

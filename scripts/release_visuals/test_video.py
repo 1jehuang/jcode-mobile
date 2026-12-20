@@ -110,6 +110,19 @@ class GestureTests(unittest.TestCase):
         # Keep the entire poster callout between taps.
         self.assertIn(plan.poster, range(15 + 6, 51 - 6))
 
+    def test_session_swipes_return_after_the_lake_map_poster_then_exit(self):
+        crop = [0, 94, 780, 1526]
+        plan = gestures.timeline('swipe-sessions', 'doom-scroll', crop)
+        self.assertEqual(plan.fixtures, ('doom-scroll',))
+        down = gestures.drag(14, (486, 420), (486, 740))
+        self.assertEqual(plan.samples[10:24], down)
+        self.assertEqual(plan.samples[68:82], down[::-1])
+        self.assertEqual(plan.samples[102:105], gestures.hold(3, 716, 234))
+        self.assertEqual(sum(bool(p) for p in plan.samples), 3 + 2 * len(down))
+        self.assertIn(plan.poster, range(24 + 6, 68 - 6))
+        with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+            gestures.timeline('swipe-sessions', 'map-hold', crop)
+
     def test_only_stalls_retry_once_and_discard_partial_frames(self):
         scene = dict(video='observe', fixture='six-tabs')
         for statuses in [[gestures.STALLED, 0], [gestures.STALLED, gestures.STALLED], [1]]:
