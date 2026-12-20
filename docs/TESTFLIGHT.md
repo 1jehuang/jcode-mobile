@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797777613, quick mic undo and earlier audio capture, December 20, 2026 (UTC)
+
+- **Internal only.** At 14:50:37 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `1aea0fc1-66c8-4978-9990-18c7de9f7006`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. No public submission. The signed ordinal was `92` and the next advanced to `93`.
+- The managed watcher's single Discord message `1584221370940792904` at 14:50:08 UTC matched the reviewed text and internal-only label on readback. No join link or attachments. Zero comparisons: stills cannot show the half-second undo, whether a segment was discarded, the arrival of audio or a recorder handoff.
+- Return to 16 visible points or less within 500 ms of crossing START to dismiss the mic without sending. This works during startup and when the phone delivers the return only on lift. Earlier sends, draft edits and attachments survive. An ordinary lift still sends. A later reversal still supports repeated dictation.
+- Signed Mobile `c69c67ca82a4e62ac82c622a1ec0eb66a06183fc` on `95a2b82`, main `4b0a6bd`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. Managed build `20261220-144348426-16`, stamp `20261220-1439+c69c67ca`. IPA SHA-256 `6f5c25140930763a6b81c0c177f03ad5d6871d1480294fa688c9fdbc266fb56f`. Verified both archives, four signatures, 36 resource seals, three profiles and matching arm64 symbols.
+- Locked workspace: 1,167 passed on the signed source (22 ignored), 1,204 on clean main and 1,207 with local changes (21 ignored each). The last suite passed unfiltered on rerun after a timing assertion in the unchanged SSH refill test. The iOS target check passed. The original quick-return regressions failed on #90.
+- In 50 trials per version, the paced Audio Queue model reduced median queue-start to first retained buffer from 10.109 to 5.124 ms, with 50 ms relay framing unchanged. On an isolated 48 kHz Linux monitor, median simulated swipe to first retained input fell from 2,042 to 85 ms including 50 ms of finger travel (25 trials per version). All 225 virtual captures preserved the input. Neither benchmark measures physical iPhone startup. See [device timing](LIVE_VOICE.md#checking-latency).
+
 ## Build 1797776622, sharp inline images and focused workspace tabs, December 20, 2026 (UTC)
 
 - **Internal only.** At 14:40:23 UTC Apple confirmed one `COMPLETE` upload for iOS 1.0 build `42e517a7-289c-418d-9f1a-2b74a05aec5f`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. No public submission. The next ordinal advanced to `92`.
