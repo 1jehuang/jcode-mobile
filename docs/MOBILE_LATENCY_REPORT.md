@@ -279,6 +279,73 @@ within-pair saving of 111.5 ms. Only timings were recorded.
 In separate loopback tests, a 672-message phone fork needed two serial
 uploads instead of four (465.1 → 263.5 ms with 100 ms per acknowledgment).
 Direct Cloud fork history took 594 → 494 ms with simulated 80 ms round trips.
-Neither result should be added to the GPUI or live API measurements. Check
-the owning daemon's running version and collect new on-device samples before
-attributing an end-to-end improvement to either path.
+Neither result should be added to the GPUI or live API measurements.
+
+### What reached the laptop without a restart
+
+The laptop had eight independent daemons. Looking only at the two entries in
+the server registry missed the owner of the measured repo. Read-only checks
+of the local sockets, their peer PIDs and running binaries placed the project
+sessions on `c7eee1bd8` and `444db876c`. Only a daemon reporting the source
+can claim its action. A spare daemon cannot take its place.
+
+The laptop's `mobile_runner` log recorded 120 failed `event_connect` attempts
+from 19:11 to 19:26 UTC on December 20. After Worker 258 rolled out, four
+connections succeeded between 19:27:24 and 19:27:29. From 19:28 to 19:43
+there were no further connection attempts or logged disconnects. These are
+machine-wide counts. The log does not identify individual owners or give an
+HTTP status for every error.
+
+One **physical iPhone** repo start on internal build `1797794884` (#101)
+recorded these cumulative milestones after rollout:
+
+| Draft prepared | POST returned | Child ID confirmed | Bound | History available |
+| ---: | ---: | ---: | ---: | ---: |
+| 1.49 ms | 429.44 ms | 935.86 ms | 1,427 ms | 1,427.49 ms |
+
+The five events were in one run. Their inferred start times agreed within
+0.63 ms. In the same interval one account-scoped project start on the laptop
+was claimed after 379 ms and completed after 736 ms with a distinct local
+child. Those are server-side times from enqueue. The clocks and identifiers
+are not shared with device diagnostics. This was an organic action, not a
+test command. One observation is not a before/after comparison, a measure
+of screen presentation or a physical-device fork measurement.
+
+### Existing-owner replay with the old and deployed Workers
+
+The backend's `workers/api/scripts/replay-mobile-owner.sh` (`d99e372`) runs a
+native Linux daemon with the supplied frozen Worker in workerd and local D1.
+It uses a disposable filesystem, loopback-only network and dummy account.
+No model request is needed. For example, from `workers/api`, run each bundle
+with the **same** daemon executable:
+
+```sh
+bash scripts/replay-mobile-owner.sh "$DAEMON" "$WORKER_257" 4 250 repo
+bash scripts/replay-mobile-owner.sh "$DAEMON" "$WORKER_258" 4 250 repo
+```
+
+Four listeners subscribed before the actual owner. Eight paired runs per
+action used the two running binary versions above and delays of 250, 1,200,
+2,300 and 3,500 ms after the preceding readiness check. Worker order was
+counterbalanced and the first action alternated between repo and fork.
+Each run used a fresh process. The observation clock starts before enqueue
+and ends after reading the verified live child's newest window, including
+fixture polling time. It does not include an internet round trip or UI draw.
+
+| Action | Median enqueue to claim, 257 → 258 | Median observed through history, 257 → 258 |
+| --- | ---: | ---: |
+| New repo | 3,157.5 → 12 ms | 3,490 → 292.5 ms |
+| Fork of 672 messages | 3,085.5 → 11.5 ms | 3,619 → 436.5 ms |
+
+Worker 258 was faster in all 16 pairs. Both versions created distinct local
+children in the expected directory, with an empty repo history and the exact
+last 64 messages for the fork. With **no** preceding listeners, both Workers
+claimed within 5 to 14 ms. With seven preceding listeners, both old owner
+binaries still claimed within 21 ms on Worker 258. The large savings are
+specific to avoiding the five-second fallback when the old listener cap was
+exhausted, not a general speedup for every request.
+
+The separate `574b380b8` build also passed the eighth-listener replay. Its
+500-row first upload is **staged, not running** on the laptop. Neither the
+client launcher nor the shared-server channel was changed. The improvements
+above did not require interrupting any running session.
