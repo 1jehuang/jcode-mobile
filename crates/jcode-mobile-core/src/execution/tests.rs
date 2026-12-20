@@ -96,6 +96,8 @@ impl Server {
         let body: Value = if length == 0 { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
         let get = matches!(path.as_str(), "/health" | "/v1/cloud/execution") || path.ends_with("/result");
         assert_eq!(method, if get { "GET" } else { "POST" });
+        assert_eq!(headers.get("x-jcode-execution-environments").map(String::as_str),
+            path.ends_with("/result").then_some("1"));
         assert!(!path.contains(TOKEN) && !path.contains("connect") && !path.contains("broker"));
         assert!(body.get("id").is_none() && body.get("v").is_none(), "SDK frame leaked");
         if path != "/v1/auth/exchange" {

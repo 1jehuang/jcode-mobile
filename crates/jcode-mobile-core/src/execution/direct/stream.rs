@@ -217,7 +217,10 @@ impl Stream<'_> {
         let mut failures = 0;
         loop {
             self.current(|_| Ok(()))?;
-            let response = gateway.agent.get(&url).header(GRANT, self.link.grant(false)?).call();
+            let response = gateway.agent.get(&url)
+                .header(GRANT, self.link.grant(false)?)
+                .header("X-Jcode-Execution-Environments", "1")
+                .call();
             match response {
                 Ok(r) if r.status() == 200 => return self.complete(read(r, 200, LIMIT)?, true),
                 Ok(r) if r.status() == 202 => {
