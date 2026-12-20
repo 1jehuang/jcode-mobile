@@ -1,0 +1,12 @@
+{
+  "before": "build-1797801288",
+  "after": "build-1797803009",
+  "title": "Voice in dark mode",
+  "caption": "Green strokes vary less in width without flattening speech peaks.",
+  "alt_before": "Thin and thick green strokes lean in different directions on black.",
+  "alt_after": "The green strokes have more even widths and follow the same rise and fall.",
+  "fixture": "voice-signal",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [210, 1480, 360, 144]
+}

@@ -1,0 +1,12 @@
+{
+  "before": "build-1797801288",
+  "after": "build-1797803009",
+  "title": "Steadier voice strokes",
+  "caption": "The same peaks stand out with less bend and taper.",
+  "alt_before": "Dark strokes curve and narrow sharply beside the microphone.",
+  "alt_after": "The strokes stand straighter at the same heights, with gently rounded tips.",
+  "fixture": "voice-signal",
+  "appearance": "light",
+  "draft": "",
+  "crop": [210, 1480, 360, 144]
+}

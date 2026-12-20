@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797803009, keep dictation drafts and steady the waveform, December 20, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `3aac30e96855c9d43936c852fe8c3af08cfeab1e` on `0978b7c`, development `60a9534`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `108`. Managed build `20261220-214351700-15`, stamp `20261220-2128+3aac30e9`. IPA SHA-256 `5e579787d8206cc6d0e4a4352f1c81e5598a3205df3f99f02eaecae2049f6500`.
+- When cloud voice hits a limit, compatible iPhones with an installed English model can keep listening. **Draft only** means release will not send the words or photos. Review them before tapping Send. No automatic retry or quota change. The waveform keeps the measured peaks with less variation in stroke width and lean.
+- Locked serial workspaces: 1,285 passed on the signed source, 1,307 on development and 1,314 with pending edits. Each had 22 ignored. Both video tap checks that failed in earlier parallel runs passed without retries. Synthetic tests cover manual edits, overlapping drafts, photos and a press on Cancel lifting over Send.
+- A separate local fixture ran 400 loopback HTTP 429 cases through the Rust stream and Swift bridge with a mock recognizer. It checked corrections, retractions, cancellation and no retry or sendable final. Verified both archives, four executable signatures, three distribution profiles, 40 SHA-256 resource seals, the arm64 symbol UUID, all four speech preview exports and the on-device analyzer imports. Live speech and microphone behavior still need an iPhone check.
+- Rendered and replayed the signed #107 and #108 sources in the Linux GPUI phone preview. Reviewed all three pairs and PNG cards: light and dark speech with identical synthetic audio, plus the quiet baseline. These previews show the waveform, not iPhone transcription or send behavior.
+
 ## Build 1797801288, execution environment icons, December 20, 2026 (UTC)
 
 - **Internal only.** The upload reached `COMPLETE` at 21:40:20 UTC. At 21:40:21 UTC Apple reported iOS 1.0 build `4774831c-4916-47fe-a282-71a379f587cb` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `108`. No public submission.

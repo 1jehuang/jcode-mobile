@@ -1,0 +1,12 @@
+{
+  "before": "build-1797801288",
+  "after": "build-1797803009",
+  "title": "A quieter baseline",
+  "caption": "The dots beside the microphone are closer in size.",
+  "alt_before": "Gray dots on either side of the microphone vary slightly in size.",
+  "alt_after": "Two rows of more evenly sized gray dots flank the microphone.",
+  "fixture": "voice",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [210, 1554, 360, 84]
+}

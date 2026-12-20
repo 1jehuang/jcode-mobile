@@ -1,0 +1,14 @@
+[
+  {
+    "text": "Hit a cloud voice limit? When “Draft only” appears on a compatible iPhone, keep speaking. Release to review your words and photos, then tap Send when ready.",
+    "text_only": "The Linux phone preview cannot run iPhone speech recognition or reproduce a live cloud limit. The meter alone cannot show whether a draft was sent."
+  },
+  {
+    "scenes": [
+      "voice-light",
+      "voice-dark",
+      "voice-quiet"
+    ],
+    "text": "The waveform still follows your voice, with straighter strokes and more even dots during pauses."
+  }
+]
