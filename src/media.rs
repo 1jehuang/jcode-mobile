@@ -19,11 +19,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)] // Shared with Media.swift and AndroidServices.java.
 pub enum Source {
-    Camera,
-    Library,
-    #[cfg(target_os = "ios")]
-    Files,
+    Camera = 0,
+    Library = 1,
+    Files = 2,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -352,16 +352,11 @@ mod imp {
 
     pub(super) fn pick(request: u64, source: Source, limit: usize, _local: bool) -> bool {
         let Some(pick) = picker() else { return false };
-        let source = match source {
-            Source::Camera => 0,
-            Source::Library => 1,
-            Source::Files => 2,
-        };
         // SAFETY: called on the main thread, as UIKit presentation requires.
         unsafe {
             pick(
                 request,
-                source,
+                source as i32,
                 limit.min(i32::MAX as usize) as i32,
                 Some(on_media),
             ) == 1
@@ -374,7 +369,7 @@ mod imp {
     pub(super) use crate::android_services::{close_video, play_video};
 
     pub(super) fn pick(request: u64, source: super::Source, limit: usize, local: bool) -> bool {
-        crate::android_services::pick(request, source == super::Source::Camera, limit, local)
+        crate::android_services::pick(request, source, limit, local)
     }
 
     // Android keeps the system camera activity.

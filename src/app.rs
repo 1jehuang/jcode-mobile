@@ -3807,7 +3807,7 @@ impl MobileApp {
                     ))
                     .child(
                         round_button("attach-photo", "+", t.text_secondary, !preview, t)
-                            .a11y_button("Attach photo or video")
+                            .a11y_button("Add attachment")
                             .when(!preview, |d| {
                                 d.on_click(
                                     cx.listener(|this, _, _, cx| this.toggle_attach_menu(cx)),

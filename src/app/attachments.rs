@@ -17,7 +17,7 @@ use gpui::{AnyElement, Context, Pixels, RenderImage, Size, div, prelude::*, px, 
 use jcode_mobile_core::{LocalIntent, Request, SessionImage};
 
 use super::a11y::A11yExt as _;
-use super::{MobileApp, outline_button};
+use super::MobileApp;
 use crate::haptics::{self, Haptic};
 use crate::media::{self, Event, Source};
 use crate::theme::Theme;
@@ -51,7 +51,7 @@ pub(super) struct State {
     pub(super) pending: Vec<SessionImage>,
     /// Only an identity, never a second draft. Recheck it after a send or tab change.
     pub(super) viewer: Option<(u64, u64)>,
-    /// The camera / library choice is showing.
+    /// The camera, library and file choices are showing.
     pub(super) menu: bool,
     /// The inline viewfinder is open above the transcript.
     pub(super) camera: bool,
@@ -857,33 +857,29 @@ impl MobileApp {
             tray = tray.child(div().flex().flex_wrap().gap(px(8.)).children(chips));
         }
         if menu {
-            let choices = div()
-                .flex()
-                .gap(px(8.))
-                .child(
-                    outline_button("attach-camera", "Take Photo", true, t)
-                        .a11y_text_button()
-                        .when(cfg!(target_os = "ios"), |d| d.w(px(94.)).flex_none())
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.pick_media(Source::Camera, cx)),
-                        ),
-                )
-                .child(
-                    outline_button("attach-library", "Photos & Videos", true, t)
-                        .a11y_text_button()
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.pick_media(Source::Library, cx)),
-                        ),
-                );
-            #[cfg(target_os = "ios")]
-            let choices = choices.child(
-                outline_button("attach-video-file", "Video File", true, t)
-                    .w(px(88.))
-                    .flex_none()
-                    .a11y_text_button()
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_media(Source::Files, cx))),
-            );
-            tray = tray.child(choices);
+            let choices = [
+                (Source::Camera, "attach-camera", "icons/camera.svg", "Take photo or video"),
+                (Source::Library, "attach-library", "icons/gallery.svg", "Attach photo or video"),
+                (Source::Files, "attach-file", "icons/file.svg", "Attach file"),
+            ];
+            let buttons = choices.into_iter().map(|(source, id, icon, label)| {
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .flex_1()
+                    .h(px(44.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .ink_border(999., t.border_focus)
+                    .cursor_pointer()
+                    .active(|s| s.bg(t.surface))
+                    .a11y_button(label)
+                    .child(crate::ink_border::ink_icon(icon, 24., 24., t.text_strong))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_media(source, cx)))
+            });
+            tray = tray.child(div().flex().gap(px(8.)).children(buttons));
         }
         Some(tray)
     }

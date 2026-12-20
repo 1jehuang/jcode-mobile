@@ -312,6 +312,31 @@ fn photo_only_send_attaches_to_prompt_and_clears_draft(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn plus_shows_three_nonoverlapping_attachment_controls(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::draw;
+    let (view, cx) = mount(cx);
+    let choices = ["attach-camera", "attach-library", "attach-file"];
+    for (width, choice) in [320., 390., 430.].into_iter().zip(choices) {
+        cx.simulate_resize(size(px(width), px(844.)));
+        tap(cx, "attach-photo");
+        draw(cx);
+        let buttons = choices.map(|id| cx.debug_bounds(id).unwrap());
+        let mut right = px(0.);
+        for button in buttons {
+            assert!(button.size.width >= px(44.) && button.size.height >= px(44.));
+            assert_eq!(button.center().y, buttons[0].center().y);
+            assert!(button.left() >= right && button.right() <= px(width));
+            right = button.right();
+        }
+        assert!(cx.debug_bounds("attach-video-file").is_none());
+        tap(cx, choice);
+        draw(cx);
+        assert!(choices.iter().all(|id| cx.debug_bounds(id).is_none()));
+        view.read_with(cx, |app, _| assert!(!app.attach.menu));
+    }
+}
+
+#[gpui::test]
 fn attachment_menu_and_remove_work_through_controls(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     tap(cx, "attach-photo");

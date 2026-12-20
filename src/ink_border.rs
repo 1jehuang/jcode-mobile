@@ -735,6 +735,9 @@ mod tests {
     fn converted_control_icons_have_visible_ink() {
         for (name, w, h) in [
             ("icons/arrow-up.svg", 20, 20),
+            ("icons/camera.svg", 24, 24),
+            ("icons/gallery.svg", 24, 24),
+            ("icons/file.svg", 24, 24),
             ("icons/play.svg", 24, 24),
             ("icons/git-branch.svg", 13, 13),
             ("icons/cloud.svg", 13, 13),
