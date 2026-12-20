@@ -64,6 +64,28 @@ See `ANDROID_ACCESSIBILITY.md` and `ANDROID_PUBLISHING.md` for the separate
 accessibility and release evidence gates. Building an APK is not permission to
 publish it.
 
+## Attachment picker checks, December 20, 2026
+
+The composer **+** shows camera, gallery and file icons, in that order. The
+camera offers photo and video capture. The gallery accepts photos and videos
+together. Files accepts arbitrary types. Non-media files share a 64 KiB limit
+per message, and all attachments share four slots.
+
+Run `python3 scripts/android-media-acceptance.py --self-test` without a device.
+For shared-app acceptance, the emulator owner can use `--serial emulator-PORT
+--apk PATH --out DIR --camera` instead, with a matching GPUI debug build.
+The script checks the three accessible icon buttons, gallery and file drafts,
+and the external still camera. It does not record a video.
+
+On an isolated API 35 emulator, the production Java adapter from `eb07abe`
+ran with a test Activity and JNI recorder. The system camera returned a JPEG
+and a decodable MP4. DocumentsUI returned a photo and video together. Empty,
+CSV and 65,536-byte binary files matched exactly. A 65,537-byte file was
+rejected. Cancellation, camera cleanup and cross-UID grant revocation passed.
+The captured bytes were replayed separately through the Rust JNI picker and
+callback on Linux under `-Xcheck:jni`. These adapter checks do not establish
+an Android Rust build, an installed GPUI round trip or physical camera behavior.
+
 ## Immutable Android integration artifacts, November 15, 2026
 
 All four GPUI manifest specifications and the lockfile pin the published revision

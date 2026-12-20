@@ -42,7 +42,10 @@ def bounds_center(bounds):
 
 
 def find_node(xml, predicate):
-    nodes = [node for node in ET.fromstring(xml).iter("node") if predicate(node.attrib)]
+    return unique_node([node for node in ET.fromstring(xml).iter("node") if predicate(node.attrib)])
+
+
+def unique_node(nodes):
     if len(nodes) != 1:
         raise AssertionError(f"Expected exactly one matching UI node, found {len(nodes)}")
     bounds_center(nodes[0].get("bounds", ""))
@@ -71,15 +74,24 @@ def thumbnail_box(xml, index):
 
 
 def fixture_node(xml, filename=FIXTURE):
-    # The selectable file tile starts with the filename and metadata. Its
-    # nested preview action also mentions the filename, but opens a preview
-    # instead of selecting it. Require the tile shape, not any matching node.
-    return find_node(
-        xml, lambda a: a.get("package") in ("com.google.android.documentsui", "com.android.documentsui")
-        and a.get("class") in ("android.widget.LinearLayout", "android.widget.RelativeLayout", "android.widget.FrameLayout")
-        and a.get("enabled") == "true" and a.get("focusable") == "true"
-        and not a.get("resource-id", "").endswith(":id/preview_icon")
-        and bool(re.match(re.escape(filename) + r"(?:,|$)", a.get("content-desc", ""))))
+    # Some DocumentsUI versions describe the entire tile. API 35 uses a
+    # nested title in both grid and list views. Tap the tile, not its preview.
+    def selectable(node):
+        package = node.get("package")
+        if (package not in ("com.google.android.documentsui", "com.android.documentsui")
+                or node.get("enabled") != "true" or node.get("focusable") != "true"):
+            return False
+        resource = node.get("resource-id", "")
+        if resource == package + ":id/item_root":
+            titles = [child.get("text") for child in node.iter("node")
+                      if child.get("resource-id") == "android:id/title"]
+            if titles:
+                return node.get("clickable") == "true" and titles == [filename]
+        return (node.get("class") in ("android.widget.LinearLayout", "android.widget.RelativeLayout", "android.widget.FrameLayout")
+                and not resource.endswith(":id/preview_icon")
+                and re.match(re.escape(filename) + r"(?:,|$)", node.get("content-desc", "")))
+
+    return unique_node([node for node in ET.fromstring(xml).iter("node") if selectable(node)])
 
 
 def shared_activity_resumed(activities):
@@ -154,12 +166,19 @@ class Acceptance:
         return path, text, words
 
     def xml(self, name):
+        # A cold DocumentsUI can briefly have no root. Never read a previous
+        # screen's dump if uiautomator exits successfully without writing one.
         remote = "/sdcard/jcode-media-acceptance.xml"
-        self.adb("shell", "uiautomator", "dump", remote)
-        xml = self.text("shell", "cat", remote)
-        (self.out / f"{name}.xml").write_text(xml)
-        ET.fromstring(xml)
-        return xml
+        for attempt in range(3):
+            result = self.text("shell", "uiautomator", "dump", remote)
+            if remote in result:
+                xml = self.text("shell", "cat", remote)
+                (self.out / f"{name}.xml").write_text(xml)
+                ET.fromstring(xml)
+                return xml
+            if attempt < 2:
+                time.sleep(0.5)
+        raise AssertionError(f"No fresh UI hierarchy for {name}: {result}")
 
     def crop_rgb(self, path, box):
         x, y, width, height = box
@@ -210,6 +229,9 @@ class Acceptance:
             self.tap_node(node)
             time.sleep(1)
             xml = self.xml(name + "-roots")
+            if not any(n.get("text") == "Downloads" for n in ET.fromstring(xml).iter("node")):
+                time.sleep(1)
+                xml = self.xml(name + "-roots-loaded")
             self.capture(name + "-roots")
             self.tap_node(find_node(xml, lambda a: a.get("text") == "Downloads"))
             time.sleep(1)
@@ -365,6 +387,13 @@ def self_test():
     nested = "<hierarchy>" + node.replace("/>", ">" + preview + "</node>") + "</hierarchy>"
     assert fixture_node(nested)["bounds"] == "[1,2][5,8]"
     assert fixture_node(nested.replace(FIXTURE, FILE_FIXTURE), FILE_FIXTURE)["bounds"] == "[1,2][5,8]"
+    tile = ('<node package="com.google.android.documentsui" class="androidx.cardview.widget.CardView" '
+            'resource-id="com.google.android.documentsui:id/item_root" enabled="true" focusable="true" '
+            'clickable="true" bounds="[1,2][5,8]">' + preview +
+            f'<node resource-id="android:id/title" text="{FIXTURE}"/></node>')
+    assert fixture_node(tile)["bounds"] == "[1,2][5,8]"
+    row = tile.replace("androidx.cardview.widget.CardView", "android.widget.LinearLayout")
+    assert fixture_node(row.replace(FIXTURE, FILE_FIXTURE), FILE_FIXTURE)["bounds"] == "[1,2][5,8]"
     try:
         fixture_node("<hierarchy>" + preview + "</hierarchy>")
     except AssertionError:
@@ -373,6 +402,9 @@ def self_test():
         raise AssertionError("Preview-only action accepted as file tile")
     assert fixture_node("<hierarchy>" + node + "</hierarchy>")["bounds"] == "[1,2][5,8]"
     for xml in ("<hierarchy/>", "<hierarchy>" + node + node + "</hierarchy>",
+                "<hierarchy>" + node + tile + "</hierarchy>", tile.replace('enabled="true"', 'enabled="false"', 1),
+                row.replace('clickable="true"', 'clickable="false"', 1),
+                tile.replace(":id/item_root", ":id/preview_icon"), tile.replace(FIXTURE, FIXTURE + ".bak"),
                 "<hierarchy>" + node.replace(".jpg,", ".jpg.bak,") + "</hierarchy>",
                 "<hierarchy>" + node.replace("com.google.android.documentsui", "wrong.package") + "</hierarchy>"):
         try:
@@ -391,6 +423,27 @@ def self_test():
         calls = []
         runner.capture = lambda name: calls.append(("capture", name))
         runner.adb = lambda *args: calls.append(args)
+        def dump(*args):
+            calls.append(args)
+            return next(responses)
+
+        runner.text = dump
+        remote = "/sdcard/jcode-media-acceptance.xml"
+        responses = iter(("ERROR: null root node", "UI hierarchy dumped to: " + remote, menu))
+        with patch("time.sleep"):
+            assert runner.xml("cold") == menu
+        assert [args[1] for args in calls] == ["uiautomator", "uiautomator", "cat"]
+        calls.clear()
+        responses = iter(["ERROR: null root node"] * 3)
+        with patch("time.sleep"):
+            try:
+                runner.xml("missing")
+            except AssertionError as error:
+                assert "No fresh UI hierarchy" in str(error)
+            else:
+                raise AssertionError("Stale UI hierarchy accepted")
+        assert not any(args[1] == "cat" for args in calls)
+        calls.clear()
         states = iter(("mInputShown=true", "mInputShown=false"))
         runner.text = lambda *args: next(states)
         with patch("time.sleep"):
