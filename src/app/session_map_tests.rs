@@ -41,11 +41,15 @@ fn map_keeps_the_chat_strip_and_its_tab_and_plus_targets(cx: &mut TestAppContext
         "map-tab-mark-0", "map-tab-mark-1", "map-tab-mark-2"]
         .map(|key| cx.debug_bounds(key).unwrap());
     assert_eq!(chat, map, "opening the overview must not move tab marks or hit targets");
+    let number = cx.debug_bounds("map-tab-number-0-1").unwrap();
+    assert!(cx.debug_bounds("map-tab-number-2-2").is_none());
     tap(cx, "map-next");
     draw(cx);
     assert_eq!(cx.debug_bounds("map-tab-focus"), Some(chat[4]), "preview is not activation");
+    assert_eq!(cx.debug_bounds("map-tab-number-0-1"), Some(number));
     tap(cx, "map-tab-1");
     draw(cx);
+    assert!(cx.debug_bounds("tab-number-1-1").is_some());
     view.read_with(cx, |app, cx| {
         assert_eq!(app.active_tab, 1);
         assert!(!app.map.visible());

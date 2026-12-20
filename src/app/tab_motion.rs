@@ -124,6 +124,8 @@ mod tests {
             let lerp = |a: Pixels, b: Pixels| a + (b - a) * (i as f32 / 4.);
             assert!((focus_x(cx) - lerp(a.center().x, b.center().x)).abs() <= px(1.));
             assert_eq!(marks(cx), [a, b], "only the underline follows focus");
+            assert!(cx.debug_bounds("tab-number-5-6").is_some());
+            assert!(cx.debug_bounds("tab-number-6-7").is_none());
         }
         let landed = (marks(cx), focus_x(cx));
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
@@ -136,6 +138,8 @@ mod tests {
                 "lift or momentum moved focus"
             );
             view.read_with(cx, |app, _| assert_eq!(app.active_tab, 6));
+            assert!(cx.debug_bounds("tab-number-6-7").is_some());
+            assert!(cx.debug_bounds("tab-number-5-6").is_none());
         }
     }
 
@@ -223,7 +227,10 @@ mod tests {
         assert_eq!(cx.debug_bounds("tab-mark-0"), Some(busy));
         assert_eq!(cx.debug_bounds("tab-mark-1"), Some(selected));
         assert_eq!(cx.debug_bounds("tab-busy-0"), Some(dot));
-        assert!(busy.bottom() < cx.debug_bounds("tab-focus").unwrap().top());
+        let number = cx.debug_bounds("tab-number-0-1").unwrap();
+        assert!(busy.bottom() <= number.top());
+        assert!(number.bottom() <= cx.debug_bounds("tab-focus").unwrap().top());
+        assert!(cx.debug_bounds("tab-number-1-2").is_none());
     }
 
     #[gpui::test]
@@ -245,12 +252,17 @@ mod tests {
         };
         let original = hits(cx);
         let [a, b, c] = bars(cx);
+        assert!(cx.debug_bounds("tab-number-0-1").is_some());
+        assert!(cx.debug_bounds("tab-number-1-2").is_none());
+        assert!(cx.debug_bounds("tab-number-2-1").is_none());
         assert_eq!(a.size.width, b.size.width);
         assert!(a.size.width > c.size.width && a.size.height > b.size.height);
         tap(cx, "tab-2");
         draw(cx);
         assert_eq!(hits(cx), original);
         let [x, y, z] = bars(cx);
+        assert!(cx.debug_bounds("tab-number-0-1").is_none());
+        assert!(cx.debug_bounds("tab-number-2-1").is_some());
         assert_eq!(x.size.width, y.size.width);
         assert_eq!(x.size.width, c.size.width);
         assert_eq!(z.size.width, a.size.width);
@@ -258,5 +270,12 @@ mod tests {
             [x, y, z].map(|r| r.size.height),
             [a, b, c].map(|r| r.size.height)
         );
+        tap(cx, "tab-1");
+        draw(cx);
+        assert!(cx.debug_bounds("tab-number-1-2").is_some());
+        assert!(cx.debug_bounds("tab-number-2-1").is_none());
+        view.update(cx, |app, cx| app.close_tab(0, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("tab-number-1-1").is_some());
     }
 }

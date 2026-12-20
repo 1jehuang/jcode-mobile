@@ -2190,6 +2190,7 @@ impl MobileApp {
         const LEFT: f32 = 10.;
         const RIGHT: f32 = 2.;
         const ADD: f32 = 44.;
+        const BAR_CENTER: f32 = 17.; // 26pt bar plus activity dot above, number below.
         let viewport = (self.content_width() - LEFT - RIGHT - ADD).max(40.);
         let live = tab == self.active_tab;
         let slots = self.tab_strip_slots(tab, viewport, window, cx);
@@ -2212,23 +2213,30 @@ impl MobileApp {
                     .debug_selector(move || if overview { "map-tab-focus" } else { "tab-focus" }.into())
                     .absolute()
                     .left(px((x - width / 2.).clamp(0., viewport - width)))
-                    .bottom(px(4.)),
+                    .bottom_0(),
             );
         }
         // Snap shared edges, not each width independently. Otherwise a
         // fractional slot can steal a pixel from the next tap target.
         let scale = window.scale_factor();
         let snap = |x: f32| (x * scale).round() / scale;
+        // Count the active workspace in its displayed order, not by tab ID or
+        // animated swipe position. A cancelled swipe never renumbers the tab.
+        let mut number = 0usize;
         for slot in slots {
             let left = snap(slot.left);
             let right = snap(slot.left + slot.width);
             let id = slot.id;
             let focused = id == tab;
+            number += usize::from(slot.same_row);
             let tile = self.laptop_tile(id);
             let s = self.tab_session(id);
             let metrics = s.map(|session| tab_metrics::Metrics::read(session, self.computer_session(id)))
                 .unwrap_or_default();
             let mut title = s.and_then(|s| s.session_title.clone()).unwrap_or_else(|| "New session".into());
+            if focused {
+                title = format!("Tab {number} in this workspace, {title}");
+            }
             if let Some(tile) = tile {
                 title.push_str(", ");
                 title.push_str(&tile.description());
@@ -2248,7 +2256,7 @@ impl MobileApp {
             });
             let width = tab_metrics::mark_width(&slot);
             let height = metrics.height();
-            let ink = metrics.ink(t);
+            let opacity = if focused { 1. } else { 0.56 };
             strip = strip.child(
                 div()
                     .id(("tab", id))
@@ -2265,16 +2273,30 @@ impl MobileApp {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .pb(px(44. - 2. * BAR_CENTER))
                     .when(held, |d| d.rounded_full().bg(t.text_strong.opacity(0.12)))
                     .when(busy, |d| d.child(
-                        tab_mark(width.min(3.), 3., t.text_strong)
+                        tab_mark(width.min(3.), 3., t.text_strong.opacity(opacity))
                             .debug_selector(move || if overview { format!("map-tab-busy-{id}") } else { format!("tab-busy-{id}") })
-                            .absolute().top(px((44. - height) / 2. - 6.)),
+                            .absolute().top(px(BAR_CENTER - height / 2. - 4.)),
                     ))
                     .child(
-                        tab_mark(width, height, ink)
+                        tab_mark(width, height, metrics.ink(t).opacity(opacity))
                             .debug_selector(move || if overview { format!("map-tab-mark-{id}") } else { format!("tab-mark-{id}") }),
                     )
+                    .when(focused, |d| {
+                        // An absolute label never widens a crowded slot. Keep
+                        // both edge labels on screen even for tiny hit regions.
+                        let w = 8. * (number.ilog10() + 1) as f32;
+                        let x = ((left + right - w) / 2.).clamp(0., viewport - w);
+                        d.child(div()
+                            .debug_selector(move || if overview { format!("map-tab-number-{id}-{number}") } else { format!("tab-number-{id}-{number}") })
+                            .absolute().left(px(x - left)).bottom(px(2.))
+                            .w(px(w)).h(px(12.)).line_height(px(12.)).text_size(px(11.))
+                            .text_center().whitespace_nowrap().text_color(t.text_strong)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(number.to_string()))
+                    })
                     .when(live && !overview, |d| d.child(self.feel_tab_hit(id)))
                     // The root recognizer owns hold-to-scrub; quick taps switch.
                     .on_mouse_up(

@@ -826,6 +826,11 @@ pub(super) fn check_crowded_header(
                 if id == focus {
                     assert!(mark.bottom() < underline.top());
                     assert!((underline.center().x - mark.center().x).abs() <= px(1.));
+                    let n = if positioned { 1 } else { id };
+                    let key = Box::leak(format!("tab-number-{id}-{n}").into_boxed_str());
+                    let number = cx.debug_bounds(key).unwrap();
+                    assert_eq!(number.intersect(&bounds), number);
+                    assert!((number.center().x - mark.center().x).abs() <= px(1.));
                 }
             }
             tap(cx, TABS[neighbor as usize - 1]);
