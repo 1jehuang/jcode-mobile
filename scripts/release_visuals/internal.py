@@ -21,6 +21,7 @@ import time
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
 DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone')
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
+SANDBOX = ('sandbox-working', 'sandbox-sidebar')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 TAB_PLUS = ('tab-plus', 'tab-plus-map')
@@ -33,6 +34,8 @@ STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
 PENDING_INPUT = threading.Event()
 QUEUE_INPUTS = ('Check the ferry times', 'Add a picnic stop by the lake')
+REFRESH_PULL = ('mousemove', 380, 940, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 380, 1010,
+                'sleep', '0.09', 'mousemove', 380, 1400)
 CONTROL = '/model auto-account'
 DOCUMENT = {'name': 'routes.csv', 'text': 'trail,km\nPier,2\nRidge,5\n'}
 
@@ -200,7 +203,7 @@ def messages(action):
         add('user', 'What causes the red glow at sunset?')
         add('assistant', 'Sunlight travels through more air at sunset. \ue200cite\ue202turn0view0\ue201 '
             'Shorter blue wavelengths scatter away, leaving warm reds and oranges.')
-    elif action in ('voice', 'read-reply', 'reply-edge', 'glass-reply', *QUEUED):
+    elif action in ('voice', 'read-reply', 'reply-edge', 'glass-reply', *QUEUED, *SANDBOX):
         add('user', 'Plan a weekend by the lake.')
         add('assistant', '**Stop 1: Pine Ridge**\n\nFollow the marked trail beyond the old lookout. '
             'Bring a map, a windbreaker and plenty of water.\n\nAllow an hour for the walk and another '
@@ -216,6 +219,9 @@ def messages(action):
         if action == 'glass-reply':
             add('assistant', '**Return trip**\n\nThe last train leaves after sunset. Pick up your tickets '
                 'at the station before heading to the pier. Keep a light jacket handy for the ferry ride.')
+        if action in SANDBOX:
+            # End on the user's question: a busy assistant with text is already responding.
+            add('user', QUEUE_INPUTS[0])
     else:
         add('user', 'Where should we watch the sunset?')
         add('assistant', 'Try the west pier for a view across the lake.')
@@ -297,6 +303,10 @@ def inventory(action):
             rows = rows[:2]
         sessions[0]['busy'] = any(row['state'] == 'busy' for row in rows)
         sessions[0]['context']['execution_environments'] = rows
+    if action in SANDBOX:
+        # The laptop publishes this session, but tools run in the sandbox.
+        sessions[0]['context']['execution_machine'] = 'sandbox'
+        sessions[0].update(busy=True, message_count=len(messages(action)))
     if action in ('glass-reply', 'prompt-glass'):
         sessions[0]['todos'] = [dict(id='route', content='Plan the route', priority='high', status='completed'),
                                 dict(id='ferry', content='Check ferry times', priority='high', status='in_progress')]
@@ -560,6 +570,8 @@ def interact(action, touch):
         # keeping the pointer well above the bottom controls throughout.
         touch('mousemove', 710, 910, 'mousedown', 1, 'sleep', '0.1',
               'mousemove', 518, 630, 'sleep', '0.2', 'mouseup', 1)
+    elif action == 'pull-refresh':
+        touch(*REFRESH_PULL)  # Keep the indicator armed without releasing to reconnect.
     elif action == 'refresh-photo':
         from PIL import ImageGrab
         # Don't mistake a slow initial decode for an image lost to a refresh.
@@ -567,8 +579,7 @@ def interact(action, touch):
         if frame.tobytes().count(bytes.fromhex('309794')) < 1000:
             raise RuntimeError('The lake did not paint before the refresh')
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=True)))
-        touch('mousemove', 380, 940, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 380, 1010,
-              'sleep', '0.09', 'mousemove', 380, 1400, 'sleep', '0.15', 'mouseup', 1)
+        touch(*REFRESH_PULL, 'sleep', '0.15', 'mouseup', 1)
     elif action in ('tap-image', 'pan-image', 'fit-image'):
         touch('mousemove', 290, 600, 'click', 1, 'sleep', '0.4')
         if action == 'pan-image':
@@ -611,6 +622,8 @@ def interact(action, touch):
               'mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.06', 'mousemove', 372, 1495,
               'sleep', '0.08', 'mousemove', 372, 1448)
 
+    elif action == 'sandbox-sidebar':
+        interact('sidebar', touch)
     elif action in SIDEBAR:
         # Open from inside the leftmost tenth on both revisions.
         touch('mousemove', 24, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 125, 670,

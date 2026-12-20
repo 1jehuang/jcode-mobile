@@ -596,6 +596,33 @@ class InternalTests(unittest.TestCase):
             self.assertEqual('type' in gestures, action == 'repo-start')
             self.assertEqual(gestures[-1], 5 if action == 'more-folders' else 1)
 
+    def test_sandbox_composer_and_sidebar_share_one_live_turn_before_the_reply(self):
+        for action in ('sandbox-working', 'sandbox-sidebar'):
+            self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+        session, = internal.inventory('sandbox-working')
+        rows = internal.messages('sandbox-working')
+        self.assertEqual(internal.inventory('sandbox-sidebar'), [session])
+        self.assertEqual(internal.messages('sandbox-sidebar'), rows)
+        self.assertTrue(session['live'] and session['busy'] and session['layout']['focused'])
+        self.assertEqual((session['source'], session['host']), ('local', 'Laptop'))
+        context = session['context']
+        self.assertEqual((context['runtime'], context['execution_machine']), ('serverless', 'sandbox'))
+        self.assertEqual(session['message_count'], len(rows))
+        self.assertEqual(rows[:-1], internal.messages('read-reply'))
+        self.assertEqual(rows[-1], dict(seq=len(rows) - 1, role='user', text=internal.QUEUE_INPUTS[0]))
+        internal.interact('sandbox-working', self.fail)
+        sidebar, sandbox = Mock(), Mock()
+        internal.interact('sidebar', sidebar)
+        internal.interact('sandbox-sidebar', sandbox)
+        self.assertEqual(sandbox.call_args_list, sidebar.call_args_list)
+
+    def test_pull_refresh_holds_the_standard_drag_without_reconnecting(self):
+        self.assertEqual(phone.INTERNAL_DEVICES['pull-refresh'], phone.INTERNAL_DEVICES['refresh-photo'])
+        touch = Mock()
+        internal.interact('pull-refresh', touch)
+        touch.assert_called_once_with('mousemove', 380, 940, 'mousedown', 1, 'sleep', '0.08',
+                                      'mousemove', 380, 1010, 'sleep', '0.09', 'mousemove', 380, 1400)
+
     def test_refresh_starts_with_a_visible_photo_then_replays_its_same_tool_without_bytes(self):
         before = internal.photo_history(refreshed=False)
         after = internal.photo_history(refreshed=True)

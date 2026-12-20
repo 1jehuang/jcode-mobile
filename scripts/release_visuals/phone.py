@@ -17,6 +17,7 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset', 'voice-signal',
+    'sandbox-working', 'sandbox-sidebar', 'pull-refresh',
     'draft-video', 'chat-video',
     'attachment-menu', 'attachment-preview', 'attachment-snapshot', 'attachment-keyboard', 'draft-file', 'chat-file',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass',
