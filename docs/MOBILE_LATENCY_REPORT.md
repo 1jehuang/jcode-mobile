@@ -270,6 +270,12 @@ for metadata plus history was 440.5 ms over eight reads before rollout and
 instead of two. These are workstation HTTP timings. No live sessions were
 created for this comparison. Network conditions were not controlled.
 
+As a control, eight additional pairs alternated which path ran first on
+Worker 258. Every pair had the same revision, messages, prior prompt,
+prompt count and older-page flag. Medians were 425 ms for two requests and
+290.5 ms for one. The combined path won all eight pairs, with a median
+within-pair saving of 111.5 ms. Only timings were recorded.
+
 In separate loopback tests, a 672-message phone fork needed two serial
 uploads instead of four (465.1 → 263.5 ms with 100 ms per acknowledgment).
 Direct Cloud fork history took 594 → 494 ms with simulated 80 ms round trips.
