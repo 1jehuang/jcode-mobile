@@ -73,14 +73,64 @@ impl Metrics {
 }
 
 pub(super) fn mark_width(slot: &Slot) -> f32 {
-    // Fit even a dense strip without changing its tap targets or separators.
-    slot.width.min(10.) * if slot.same_row { 0.6 } else { 0.3 }
+    // Transfer emphasis to the whole workspace, not just the selected mark.
+    slot.width.min(10.) * (0.3 + 0.3 * slot.expansion)
+}
+
+/// Left edge and opacity of the single workspace number. A long incoming
+/// number waits for space between the actual strokes, not their tap targets.
+pub(super) fn workspace_label(slots: &[Slot], start: usize, width: f32) -> (f32, f32) {
+    let first = &slots[start];
+    let right = first.center - mark_width(first) / 2.;
+    let previous = slots[..start].last();
+    let left = previous.map_or(0., |s| s.center + mark_width(s) / 2.);
+    let space = (right - left - width).max(0.);
+    let gap = if previous.is_some() {
+        space / 2.
+    } else {
+        space
+    };
+    let x = (right - width - gap.min(9.)).max(0.);
+    // Even a very dense strip should reach full contrast at rest.
+    let fade = (space / (right - first.left).min(6.)).min(1.);
+    (x, first.expansion * fade)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_long_workspace_label_fades_in_only_as_room_opens() {
+        use crate::tabs::{Input, Motion, layout};
+        use std::time::{Duration, Instant};
+        let mut motion = Motion::default();
+        let now = Instant::now();
+        let rows = (0..11).map(|i| (i, i)).collect::<Vec<_>>();
+        let mut before = layout(264., rows.clone(), 0, 8.);
+        motion.animate(&mut before, 264., 0, Input::Idle, now, false);
+        let mut previous = 0.;
+        for ms in (0..=240).step_by(4) {
+            let mut slots = layout(264., rows.clone(), 10, 40.);
+            motion.animate(
+                &mut slots,
+                264.,
+                10,
+                Input::Idle,
+                now + Duration::from_millis(ms),
+                false,
+            );
+            let (x, opacity) = workspace_label(&slots, 10, 40.);
+            if opacity > 0. {
+                assert!(x >= slots[9].center + mark_width(&slots[9]) / 2.);
+                assert!(x + 40. <= slots[10].center - mark_width(&slots[10]) / 2.);
+            }
+            assert!((0.0..0.25).contains(&(opacity - previous)));
+            previous = opacity;
+        }
+        assert_eq!(previous, 1.);
+    }
 
     #[test]
     fn heights_are_bounded_and_distinguish_history_across_orders_of_magnitude() {

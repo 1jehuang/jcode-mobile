@@ -83,12 +83,13 @@ enum Pointer {
 
 type Contact = (Pointer, TouchPhase, Point<Pixels>);
 type Finger = (TouchId, Point<Pixels>);
+type Press = (Pointer, std::time::Instant, Point<Pixels>);
 
 #[derive(Clone, Default)]
 pub(crate) struct PanInput {
     contact: Rc<Cell<Option<Contact>>>,
     panning: Rc<Cell<Option<Pointer>>>,
-    pressed: Rc<Cell<Option<(Pointer, std::time::Instant)>>>,
+    pressed: Rc<Cell<Option<Press>>>,
     fingers: Rc<Cell<[Option<Finger>; 2]>>,
     map_tail: Rc<Cell<Option<Finger>>>,
 }
@@ -100,7 +101,12 @@ impl PanInput {
     /// press time to hit targets that can move during a background refresh.
     pub(crate) fn tap_started(&self) -> Option<std::time::Instant> {
         let (pointer, TouchPhase::Ended, _) = self.contact.get()? else { return None };
-        self.pressed.get().filter(|(id, _)| *id == pointer).map(|(_, at)| at)
+        self.pressed.get().filter(|(id, ..)| *id == pointer).map(|(_, at, _)| at)
+    }
+
+    /// Where a pending tap began, even between GPUI event dispatches.
+    pub(crate) fn press_origin(&self) -> Option<Point<Pixels>> {
+        self.pressed.get().map(|(_, _, position)| position)
     }
 
     /// GPUI deliberately ignores the remaining finger after a pinch. Only a
@@ -167,13 +173,14 @@ impl PanInput {
             // The desktop preview emulates a finger inside Window::dispatch_event.
             PlatformInput::MouseDown(e) if e.button == MouseButton::Left => Some((Pointer::Mouse, Started, e.position)),
             PlatformInput::MouseMove(e) if e.dragging() => Some((Pointer::Mouse, Moved, e.position)),
+            PlatformInput::MouseMove(e) if matches!(self.pressed.get(), Some((Pointer::Mouse, ..))) => Some((Pointer::Mouse, Cancelled, e.position)),
             PlatformInput::MouseUp(e) if e.button == MouseButton::Left => Some((Pointer::Mouse, Ended, e.position)),
             PlatformInput::MouseExited(e) => Some((Pointer::Mouse, Cancelled, e.position)),
             _ => None,
         };
         if let Some((pointer, phase, position)) = sample && phase != Moved {
             if phase == Started {
-                self.pressed.set(Some((pointer, std::time::Instant::now())));
+                self.pressed.set(Some((pointer, std::time::Instant::now(), position)));
             }
             // End a free pan at the real lift point. Cancel GPUI's underlying
             // axis-locked scroll so it won't fling and eat the next tap. For
@@ -191,6 +198,10 @@ impl PanInput {
         let previous = self.contact.replace(sample);
         let result = dispatch(event);
         self.contact.set(previous);
+        if let Some((pointer, Ended | Cancelled, _)) = sample
+            && self.pressed.get().is_some_and(|(id, ..)| id == pointer) {
+            self.pressed.set(None);
+        }
         result
     }
 }

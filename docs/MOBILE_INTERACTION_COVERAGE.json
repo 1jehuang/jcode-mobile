@@ -1426,13 +1426,14 @@
           "tests": [
             "src/app/navigation_coverage.rs::crowded_header_fits_and_switches_all_tabs",
             "src/app/niri_layout_tests.rs::crowded_header_keeps_all_workspaces_visible",
-            "src/app/tab_motion.rs::tests::workspace_switch_reweights_the_entire_row_without_reflow"
+            "src/app/niri_layout_tests.rs::workspace_number_matches_the_map_across_hosts_and_sparse_ids",
+            "src/app/tab_motion.rs::tests::workspace_switch_animates_groups_and_labels_only_the_active_one"
           ],
-          "note": "Only the selected tab shows its workspace position, including two digits. Switching rows and closing an earlier tab update the number. Full-height tap targets stay fixed on focus changes. Check dimmed colors on a device."
+          "note": "Only the active workspace is numbered, before its first mark. Check sparse phone rows, five-digit desktop numbers, repeated numbers on different hosts, animated group spacing and full-height tap targets that follow the marks. Check dimmed colors on a device."
         },
         {
           "kind": "hit_tested",
-          "note": "A positioned tab shows a mark without a title or workspace badge. Its accessibility label retains its title and location.",
+          "note": "Individual tabs show marks without per-tab titles or numbers. A positioned tab's accessibility label retains its title and location.",
           "tests": [
             "src/app/niri_layout_tests.rs::live_tabs_follow_computer_display_workspace_column_row_and_map_hits",
             "src/app/niri_layout_tests.rs::paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs",
@@ -1456,9 +1457,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Measure GPUI mark height, underline position and stable tap bounds through panel swipe, tap, momentum, interruption and reversal. Check busy tabs with reduced motion. Physical display frame pacing is not measured.",
+          "note": "Measure GPUI mark height, underline travel and stretch, and stable within-workspace tap bounds through panel swipe, tap, momentum, interruption and reversal. Check busy tabs with reduced motion. Physical display frame pacing is not measured.",
           "tests": [
             "src/app/tab_motion.rs::tests::tap_retargets_from_last_paint_and_header_cannot_fling_out_of_view",
+            "src/app/tab_motion.rs::tests::touch_during_workspace_switch_keeps_the_mark_under_the_finger",
             "src/app/tab_motion.rs::tests::drag_moves_focus_without_moving_hit_targets_or_jumping_on_lift",
             "src/app/tab_motion.rs::tests::busy_tabs_stay_compact_and_focus_snaps_with_reduced_motion",
             "src/app/tab_motion.rs::tests::raw_touch_reversal_returns_to_the_same_pixel_on_panel_and_header"
@@ -1478,7 +1480,7 @@
           "tests": [
             "src/app/session_map_tests.rs::map_keeps_the_chat_strip_and_its_tab_and_plus_targets"
           ],
-          "note": "A real tap on an overview tab opens the right draft. The top + opens one new tab. The focus marker and workspace number remain on the active tab when hovering over a different card."
+          "note": "A real tap on an overview tab opens the right draft. The top + opens one new tab. Hovering another card moves neither the underline nor the number at the start of the active workspace."
         }
       ],
       "coverage_scope": "partial",

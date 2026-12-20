@@ -1,8 +1,8 @@
-//! Drive the fitted session strip from the exact panel being exposed. Only the
-//! active chat advances the animation. A parked map panel is a settled snapshot.
+//! Drive the fitted strip from the exposed panel. Only the top-level header
+//! advances the animation. Projected map panels are settled snapshots.
 
 use super::MobileApp;
-use crate::tabs::{self, Slot};
+use crate::tabs::{self, Input, Slot};
 use gpui::{Context, Window};
 
 impl MobileApp {
@@ -10,31 +10,38 @@ impl MobileApp {
         &mut self,
         tab: u64,
         viewport: f32,
+        number_width: f32,
+        overview: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<Slot> {
-        // The overview also projects the active header onto a card. Neither
-        // copy should tick the chat swipe animator or select the preview cursor.
-        let live = tab == self.active_tab && !self.map.visible();
+        // Keep the same animator through a map landing. Never let a card or
+        // the preview cursor drive the stationary header.
+        let live = tab == self.active_tab && (overview || !self.map.visible());
         let reduce = crate::system::reduce_motion();
-        let drag = if live && !reduce && self.swipe.dragging() {
+        let input = if !live || overview || reduce {
+            Input::Idle
+        } else if self.swipe.dragging() {
             // Crossing zero during a reversal isn't a release.
-            Some(self.swipe_target().unwrap_or((tab, 0.)))
+            let (target, progress) = self.swipe_target().unwrap_or((tab, 0.));
+            Input::Swipe { target, progress }
+        } else if self.pressing_tab(cx) {
+            Input::Press
         } else {
-            None
+            Input::Idle
         };
         let rows = self
             .tab_order
             .iter()
             .map(|&id| (id, self.tab_workspace(id)))
             .collect();
-        let mut slots = tabs::layout(viewport, rows, drag.map_or(tab, |(id, _)| id));
+        let mut slots = tabs::layout(viewport, rows, tab, number_width);
         if live
             && self.tab_motion.animate(
                 &mut slots,
                 viewport,
                 tab,
-                drag.map(|(_, progress)| progress),
+                input,
                 cx.background_executor().now(),
                 reduce,
             )
@@ -112,6 +119,9 @@ mod tests {
         let panel = point(px(195.), px(260.));
         let targets = hits(cx);
         let [a, b] = marks(cx);
+        let number = cx.debug_bounds("workspace-number-1").unwrap();
+        assert!(number.right() < cx.debug_bounds("tab-mark-0").unwrap().left());
+        let resting = cx.debug_bounds("tab-focus").unwrap().size.width;
         assert!(
             a.size.height < b.size.height,
             "the longer parked chat is taller"
@@ -123,9 +133,14 @@ mod tests {
             assert_eq!(hits(cx), targets);
             let lerp = |a: Pixels, b: Pixels| a + (b - a) * (i as f32 / 4.);
             assert!((focus_x(cx) - lerp(a.center().x, b.center().x)).abs() <= px(1.));
-            assert_eq!(marks(cx), [a, b], "only the underline follows focus");
-            assert!(cx.debug_bounds("tab-number-5-6").is_some());
-            assert!(cx.debug_bounds("tab-number-6-7").is_none());
+            assert_eq!(
+                marks(cx),
+                [a, b],
+                "swiping within a group keeps its spacing"
+            );
+            assert_eq!(cx.debug_bounds("workspace-number-1"), Some(number));
+            let width = cx.debug_bounds("tab-focus").unwrap().size.width;
+            assert_eq!(width > resting, (1..4).contains(&i));
         }
         let landed = (marks(cx), focus_x(cx));
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 5));
@@ -138,8 +153,8 @@ mod tests {
                 "lift or momentum moved focus"
             );
             view.read_with(cx, |app, _| assert_eq!(app.active_tab, 6));
-            assert!(cx.debug_bounds("tab-number-6-7").is_some());
-            assert!(cx.debug_bounds("tab-number-5-6").is_none());
+            assert_eq!(cx.debug_bounds("workspace-number-1"), Some(number));
+            assert_eq!(cx.debug_bounds("tab-focus").unwrap().size.width, resting);
         }
     }
 
@@ -223,59 +238,118 @@ mod tests {
         tap(cx, "tab-0");
         draw(cx);
         assert_eq!(cx.debug_bounds("tab-0"), Some(target));
-        assert_eq!(focus_x(cx), target.center().x);
+        assert_eq!(focus_x(cx), busy.center().x);
         assert_eq!(cx.debug_bounds("tab-mark-0"), Some(busy));
         assert_eq!(cx.debug_bounds("tab-mark-1"), Some(selected));
         assert_eq!(cx.debug_bounds("tab-busy-0"), Some(dot));
-        let number = cx.debug_bounds("tab-number-0-1").unwrap();
-        assert!(busy.bottom() <= number.top());
-        assert!(number.bottom() <= cx.debug_bounds("tab-focus").unwrap().top());
-        assert!(cx.debug_bounds("tab-number-1-2").is_none());
+        let number = cx.debug_bounds("workspace-number-1").unwrap();
+        assert!(number.right() < busy.left());
+        assert!((number.center().y - busy.center().y).abs() <= px(1.));
+        assert!(busy.bottom() < cx.debug_bounds("tab-focus").unwrap().top());
     }
 
     #[gpui::test]
-    fn workspace_switch_reweights_the_entire_row_without_reflow(cx: &mut TestAppContext) {
+    fn touch_during_workspace_switch_keeps_the_mark_under_the_finger(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., false, false);
         let (view, cx) = mount(cx);
         view.update(cx, |app, cx| {
-            app.session.stored_transcript_bytes = 64 * 1024;
-            app.new_tab(cx);
-            app.new_tab(cx);
-            app.map.set_row(2, 1);
+            for _ in 1..9 {
+                app.new_tab(cx);
+            }
+            for id in 0..9 {
+                app.map.set_row(id, id as usize / 4);
+            }
             app.focus_tab(0, cx);
         });
         draw(cx);
+        tap(cx, "tab-mark-6");
+        draw(cx);
+        advance(cx, Duration::from_millis(32));
+        let at = cx.debug_bounds("tab-mark-1").unwrap().center();
+        touch_at(cx, 91, Started, at);
+        advance(cx, Duration::from_millis(80));
+        touch_at(cx, 91, Ended, at);
+        view.read_with(cx, |app, _| assert_eq!(app.active_tab, 1));
+        advance(cx, tabs::WORKSPACE_SETTLE);
+        assert_eq!(
+            focus_x(cx),
+            cx.debug_bounds("tab-mark-1").unwrap().center().x
+        );
+    }
+
+    #[gpui::test]
+    fn workspace_switch_animates_groups_and_labels_only_the_active_one(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., false, false);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.stored_transcript_bytes = 64 * 1024;
+            for _ in 0..3 {
+                app.new_tab(cx);
+            }
+            app.map.set_row(2, 2);
+            app.map.set_row(3, 2);
+            app.focus_tab(1, cx);
+        });
+        draw(cx);
         let bars = |cx: &mut VisualTestContext| {
-            ["tab-mark-0", "tab-mark-1", "tab-mark-2"].map(|id| cx.debug_bounds(id).unwrap())
+            ["tab-mark-0", "tab-mark-1", "tab-mark-2", "tab-mark-3"]
+                .map(|id| cx.debug_bounds(id).unwrap())
         };
         let hits = |cx: &mut VisualTestContext| {
-            ["tab-0", "tab-1", "tab-2"].map(|id| cx.debug_bounds(id).unwrap())
+            ["tab-0", "tab-1", "tab-2", "tab-3"].map(|id| cx.debug_bounds(id).unwrap())
         };
         let original = hits(cx);
-        let [a, b, c] = bars(cx);
-        assert!(cx.debug_bounds("tab-number-0-1").is_some());
-        assert!(cx.debug_bounds("tab-number-1-2").is_none());
-        assert!(cx.debug_bounds("tab-number-2-1").is_none());
+        let [a, b, c, d] = bars(cx);
+        let open = b.center().x - a.center().x;
+        let compact = d.center().x - c.center().x;
+        assert!(open < px(44.) && compact <= open / 2.);
+        assert!(c.center().x - b.center().x > open);
+        assert!(cx.debug_bounds("workspace-number-1").unwrap().right() < a.left());
+        assert!(cx.debug_bounds("workspace-number-3").is_none());
         assert_eq!(a.size.width, b.size.width);
         assert!(a.size.width > c.size.width && a.size.height > b.size.height);
-        tap(cx, "tab-2");
+        tap(cx, "tab-mark-3");
         draw(cx);
+        view.read_with(cx, |app, _| assert_eq!(app.active_tab, 3));
         assert_eq!(hits(cx), original);
-        let [x, y, z] = bars(cx);
-        assert!(cx.debug_bounds("tab-number-0-1").is_none());
-        assert!(cx.debug_bounds("tab-number-2-1").is_some());
-        assert_eq!(x.size.width, y.size.width);
+        assert_eq!(
+            bars(cx),
+            [a, b, c, d],
+            "switch starts at the previous paint"
+        );
+        advance(cx, Duration::from_millis(48));
+        let mid = bars(cx);
+        for pair in [&mid[..2], &mid[2..]] {
+            let pitch = pair[1].center().x - pair[0].center().x;
+            assert!(compact < pitch && pitch < open);
+        }
+        assert!(c.size.width < mid[0].size.width && mid[0].size.width < a.size.width);
+        for (mark, hit) in mid.into_iter().zip(hits(cx)) {
+            assert_eq!(mark.intersect(&hit), mark);
+        }
+        assert!(cx.debug_bounds("workspace-number-1").is_none());
+        assert!(cx.debug_bounds("workspace-number-3").unwrap().right() < mid[2].left());
+        advance(cx, tabs::WORKSPACE_SETTLE);
+        let [x, y, z, w] = bars(cx);
+        let label = cx.debug_bounds("workspace-number-3").unwrap();
+        assert!(label.left() > y.right() && label.right() < z.left());
+        assert_eq!(y.center().x - x.center().x, compact);
+        assert_eq!(w.center().x - z.center().x, open);
+        assert_eq!(focus_x(cx), w.center().x);
         assert_eq!(x.size.width, c.size.width);
         assert_eq!(z.size.width, a.size.width);
         assert_eq!(
             [x, y, z].map(|r| r.size.height),
             [a, b, c].map(|r| r.size.height)
         );
-        tap(cx, "tab-1");
+        tap(cx, "tab-mark-2");
         draw(cx);
-        assert!(cx.debug_bounds("tab-number-1-2").is_some());
-        assert!(cx.debug_bounds("tab-number-2-1").is_none());
-        view.update(cx, |app, cx| app.close_tab(0, cx));
+        assert_eq!(cx.debug_bounds("workspace-number-3"), Some(label));
+        view.update(cx, |app, cx| app.close_tab(3, cx));
         draw(cx);
-        assert!(cx.debug_bounds("tab-number-1-1").is_some());
+        assert!(
+            cx.debug_bounds("workspace-number-3").unwrap().right()
+                < cx.debug_bounds("tab-mark-2").unwrap().left()
+        );
     }
 }

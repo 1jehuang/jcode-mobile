@@ -90,6 +90,34 @@ fn crowded_header_keeps_all_workspaces_visible(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn workspace_number_matches_the_map_across_hosts_and_sparse_ids(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1.6, true, false);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(gpui::px(320.), gpui::px(720.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 720.));
+        begin(app, cx);
+        catalog(app, desktop(), false, cx);
+    });
+    draw(cx);
+    let initial = cx.debug_bounds("workspace-number-1").unwrap();
+    assert!(initial.right() < cx.debug_bounds("tab-mark-5").unwrap().left());
+    tap(cx, "tab-mark-6");
+    draw(cx);
+    let number = cx.debug_bounds("workspace-number-65535").unwrap();
+    assert!(cx.debug_bounds("workspace-number-1").is_none());
+    assert!(number.left() > cx.debug_bounds("tab-mark-4").unwrap().right());
+    assert!(number.right() < cx.debug_bounds("tab-mark-6").unwrap().left());
+    assert!(number.size.width >= gpui::px(5. * 7.));
+    tap(cx, "tab-mark-1");
+    draw(cx);
+    let other_host = cx.debug_bounds("workspace-number-1").unwrap();
+    assert!(cx.debug_bounds("workspace-number-65535").is_none());
+    assert!(other_host.left() > cx.debug_bounds("tab-mark-2").unwrap().right());
+    assert!(other_host.right() < cx.debug_bounds("tab-mark-1").unwrap().left());
+}
+
+#[gpui::test]
 fn live_tabs_follow_computer_display_workspace_column_row_and_map_hits(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -204,7 +232,9 @@ fn header_plus_stays_beside_the_active_window_in_chat_and_map(cx: &mut TestAppCo
         app.show_session_map(cx);
     });
     draw(cx);
-    assert!(cx.debug_bounds("map-tab-number-5-3").is_some());
+    let number = cx.debug_bounds("map-workspace-number-2").unwrap();
+    assert!(number.right() < cx.debug_bounds("map-tab-mark-1").unwrap().left());
+    assert!(cx.debug_bounds("map-workspace-number-3").is_none());
     let middle = cx.debug_bounds("map-card-2").unwrap();
     let new = cx.debug_bounds("map-card-5").unwrap();
     let right = cx.debug_bounds("map-card-3").unwrap();
@@ -219,7 +249,7 @@ fn header_plus_stays_beside_the_active_window_in_chat_and_map(cx: &mut TestAppCo
     cx.update(|window, _| window.set_emulate_touch_from_mouse(true));
     tap(cx, "map-new-session");
     draw(cx);
-    assert!(cx.debug_bounds("tab-number-6-4").is_some());
+    assert!(cx.debug_bounds("workspace-number-2").unwrap().right() < cx.debug_bounds("tab-mark-1").unwrap().left());
     view.update(cx, |app, cx| {
         assert!(!app.map.visible());
         assert_eq!(app.active_tab, 6);

@@ -31,6 +31,18 @@ pub(super) enum TabWorkspace<'a> {
     Computer((&'a str, u16, u16)),
     Phone(usize),
 }
+
+impl TabWorkspace<'_> {
+    /// Match the map even when some workspaces are empty or a phone tab
+    /// was inserted beside a computer window.
+    pub(super) fn number(self) -> usize {
+        match self {
+            Self::Computer((_, _, workspace)) => usize::from(workspace),
+            Self::Phone(row) => row + 1,
+        }
+    }
+}
+
 /// Mini panel size relative to the screen.
 const SCALE: f32 = 0.2;
 const GAP: f32 = 18.;
@@ -656,6 +668,11 @@ impl MobileApp {
             && let Some(id) = self.map.hover
             && self.tab_session(id).is_some()
         {
+            // The spread already presented this card's settled, full-size
+            // header. Don't replay the old workspace when the fingers lift.
+            if id != self.active_tab {
+                self.tab_motion = Default::default();
+            }
             self.focus_tab(id, cx);
         }
         if ev.phase == TouchPhase::Ended && self.map.open()

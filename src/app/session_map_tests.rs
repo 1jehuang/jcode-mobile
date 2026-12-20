@@ -41,8 +41,9 @@ fn map_keeps_the_chat_strip_and_its_tab_and_plus_targets(cx: &mut TestAppContext
         "map-tab-mark-0", "map-tab-mark-1", "map-tab-mark-2"]
         .map(|key| cx.debug_bounds(key).unwrap());
     assert_eq!(chat, map, "opening the overview must not move tab marks or hit targets");
-    let number = cx.debug_bounds("map-tab-number-0-1").unwrap();
-    assert!(cx.debug_bounds("map-tab-number-2-2").is_none());
+    let number = cx.debug_bounds("map-workspace-number-1").unwrap();
+    assert!(number.right() < map[6].left());
+    assert!(cx.debug_bounds("map-workspace-number-3").is_none());
     let other = cx.debug_bounds("map-card-2").unwrap();
     cx.update(|window, _| window.set_emulate_touch_from_mouse(false));
     input(cx, PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -51,10 +52,13 @@ fn map_keeps_the_chat_strip_and_its_tab_and_plus_targets(cx: &mut TestAppContext
     assert!(cx.debug_bounds("map-ring-2").is_some());
     cx.update(|window, _| window.set_emulate_touch_from_mouse(true));
     assert_eq!(cx.debug_bounds("map-tab-focus"), Some(chat[4]), "preview is not activation");
-    assert_eq!(cx.debug_bounds("map-tab-number-0-1"), Some(number));
+    assert_eq!(cx.debug_bounds("map-workspace-number-1"), Some(number));
     tap(cx, "map-tab-1");
     draw(cx);
-    assert!(cx.debug_bounds("tab-number-1-1").is_some());
+    assert!(cx.debug_bounds("workspace-number-1").is_none());
+    let number = cx.debug_bounds("workspace-number-3").unwrap();
+    assert!(number.right() < cx.debug_bounds("tab-mark-1").unwrap().left());
+    assert!(number.left() > cx.debug_bounds("tab-mark-0").unwrap().right());
     view.read_with(cx, |app, cx| {
         assert_eq!(app.active_tab, 1);
         assert!(!app.map.visible());
@@ -123,6 +127,7 @@ fn spreading_on_a_parked_card_previews_then_opens_that_card(cx: &mut TestAppCont
     view.update(cx, |app, cx| {
         app.composer.update(cx, |i, cx| i.set_text("original", cx));
         app.new_tab(cx);
+        app.map.set_row(1, 2);
         app.composer.update(cx, |i, cx| i.set_text("destination", cx));
         app.focus_tab(0, cx);
         app.show_session_map(cx);
@@ -132,6 +137,8 @@ fn spreading_on_a_parked_card_previews_then_opens_that_card(cx: &mut TestAppCont
     let at = card.center();
     let gap = point(px(8.), px(0.));
     for phase in [Cancelled, Ended] {
+        // Snap back on cancel, then exercise a real motion-enabled landing.
+        let _motion = settings_fixture(1., phase == Cancelled, false);
         touch_at(cx, 41, Started, at - gap);
         touch_at(cx, 42, Started, at + gap);
         let ring = cx.debug_bounds("map-ring-1").expect("the pinch owns the ring");
@@ -150,7 +157,12 @@ fn spreading_on_a_parked_card_previews_then_opens_that_card(cx: &mut TestAppCont
         if phase == Cancelled {
             assert_eq!(cx.debug_bounds("map-card-1"), Some(card));
             assert!(cx.debug_bounds("map-ring-0").is_some());
+            assert!(cx.debug_bounds("map-workspace-number-1").is_some());
             view.read_with(cx, |app, _| assert!(app.map.open() && app.active_tab == 0));
+        } else {
+            let mark = cx.debug_bounds("tab-mark-1").unwrap();
+            assert_eq!(cx.debug_bounds("tab-focus").unwrap().center().x, mark.center().x);
+            assert!(cx.debug_bounds("workspace-number-3").unwrap().right() < mark.left());
         }
     }
     view.update(cx, |app, cx| {

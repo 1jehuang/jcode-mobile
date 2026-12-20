@@ -811,7 +811,7 @@ pub(super) fn check_crowded_header(
         for (focus, neighbor) in [(1, 2), (6, 7), (11, 10)] {
             view.update(cx, |app, cx| app.focus_tab(focus, cx));
             draw(cx);
-            cx.executor().advance_clock(crate::swipe::SETTLE);
+            cx.executor().advance_clock(crate::tabs::WORKSPACE_SETTLE);
             cx.update(|window, cx| window.simulate_next_frame(cx));
             draw(cx);
             let viewport = cx.debug_bounds("session-tab-viewport").unwrap();
@@ -822,37 +822,48 @@ pub(super) fn check_crowded_header(
             assert_eq!(viewport.center().y, plus.center().y);
             assert!(plus.right() <= px(width) && plus.right() >= px(width - 4.));
             let targets = TABS.map(|id| cx.debug_bounds(id).unwrap());
-            assert_eq!(targets.first().unwrap().left(), viewport.left());
-            assert_eq!(targets.last().unwrap().right(), viewport.right());
-            assert_eq!(targets, *original.get_or_insert(targets));
+            if !positioned {
+                assert_eq!(targets, *original.get_or_insert(targets), "same workspace");
+            }
             let underline = cx.debug_bounds("tab-focus").unwrap();
+            let first = if positioned { focus as usize - 1 } else { 0 };
+            let key = match first {
+                0 => "workspace-number-1",
+                5 => "workspace-number-6",
+                10 => "workspace-number-11",
+                _ => unreachable!(),
+            };
+            let number = cx.debug_bounds(key).unwrap();
+            assert_eq!(number.intersect(&viewport), number);
+            assert!(number.right() < cx.debug_bounds(MARKS[first]).unwrap().left());
+            if first > 0 {
+                assert!(number.left() > cx.debug_bounds(MARKS[first - 1]).unwrap().right());
+            }
             let mut edge = viewport.left();
             for id in 1..=11 {
                 let bounds = targets[id as usize - 1];
                 assert_eq!(bounds.intersect(&viewport), bounds, "clipped tab {id} at {width}");
                 assert!(bounds.left() >= edge && bounds.size.height >= px(44.),
                     "tab {id} at {width}: {bounds:?} after {edge:?}");
-                assert!(bounds.size.width >= px(22.));
-                if id > 1 {
-                    assert_eq!(bounds.left() > edge, positioned, "group break at {id}");
+                assert!(bounds.size.width >= px(22.), "tab {id} at {width}: {bounds:?}");
+                if id > 1 && !positioned {
+                    assert_eq!(bounds.left(), edge, "adjacent targets in a workspace");
                 }
                 edge = bounds.right();
                 let mark = cx.debug_bounds(MARKS[id as usize - 1]).unwrap();
                 assert_eq!(mark.intersect(&bounds), mark);
-                assert!((mark.center().x - bounds.center().x).abs() <= px(1.));
+                if positioned || (2..11).contains(&id) {
+                    assert!((mark.center().x - bounds.center().x).abs() <= px(1.));
+                }
                 assert_eq!(mark.size.width, px(if positioned && id != focus { 3. } else { 6. }));
                 assert_eq!(mark.size.height, px(8.), "empty chat {id}");
                 if id == focus {
                     assert!(mark.bottom() < underline.top());
                     assert!((underline.center().x - mark.center().x).abs() <= px(1.));
-                    let n = if positioned { 1 } else { id };
-                    let key = Box::leak(format!("tab-number-{id}-{n}").into_boxed_str());
-                    let number = cx.debug_bounds(key).unwrap();
-                    assert_eq!(number.intersect(&bounds), number);
-                    assert!((number.center().x - mark.center().x).abs() <= px(1.));
+                    assert!((number.center().y - mark.center().y).abs() <= px(1.));
                 }
             }
-            tap(cx, TABS[neighbor as usize - 1]);
+            tap(cx, MARKS[neighbor as usize - 1]);
             view.read_with(cx, |app, _| assert_eq!(app.active_tab, neighbor));
             assert_eq!(cx.debug_bounds("session-tab-viewport"), Some(viewport));
         }

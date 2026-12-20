@@ -11,8 +11,8 @@ capture, library selection, swipe dismissal and real model delivery as device
 acceptance gaps. Assistant-image coverage additionally supplies a real encoded
 PNG in a synced snapshot and verifies a visible preview plus successful GPUI
 image decoding. The tests check the larger bitmap at first fit and after zoom,
-small map thumbnails, and a single workspace-relative tab number in chat and
-on the map. Live and restored SDK image-anchor reducer tests are separate
+small map thumbnails, and a single number to the left of the active workspace’s
+tabs in chat and on the map. Live and restored SDK image-anchor reducer tests are separate
 from that UI regression. Computer-synced photo submission also has HTTP contract and
 synthetic draft-ownership tests, which do not replace that device acceptance.
 

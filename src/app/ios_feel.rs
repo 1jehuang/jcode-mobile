@@ -443,6 +443,18 @@ impl MobileApp {
             .into_any_element()
     }
 
+    /// GPUI may synthesize both mouse events on lift. Until it resolves a
+    /// tap or captures a scrub, keep the last painted hit under the finger.
+    pub(super) fn pressing_tab(&self, cx: &Context<Self>) -> bool {
+        use crate::platform::PanInput;
+        self.feel.g.tab_scrub().is_none()
+            && cx.try_global::<PanInput>().and_then(PanInput::press_origin).is_some_and(|at| {
+                self.feel.rec.borrow().hits.iter().any(|(target, bounds)| {
+                    matches!(target, Target::Tab(_)) && bounds.contains(&at)
+                })
+            })
+    }
+
     /// Recorder for a tab (add as a child of the tab element).
     pub(super) fn feel_tab_hit(&self, id: u64) -> impl IntoElement {
         let rec = self.feel.rec.clone();
