@@ -202,6 +202,7 @@ with libx264 and `ffprobe`. Allow several GiB for uncompressed temporary frames.
 | `hold-draft`, `swipe-tabs` | `edit-menu`: hold the draft. `six-tabs`: swipe across chat. |
 | `swipe-to-close`, `drawer-edge` | Internal: open the sidebar and swipe a row, or compare the drawer edge. |
 | `tap-pan-fit`, `hold-chat`, `tap-tab` | Internal: inspect a reply image, hold a message, or switch tabs. |
+| `tap-workspace` | Internal `tab-focus`: tap the third tab in workspace 2, then the first tab in that same group. Both layouts share these tap points. |
 | `attach-video` | Internal `draft-video`: Add, then choose a generated MP4. `chat-video` shows the controls on a sent message and its reply. Neither simulates the native player. |
 
 [`gestures.py`](../scripts/release_visuals/gestures.py) defines allowed fixtures,

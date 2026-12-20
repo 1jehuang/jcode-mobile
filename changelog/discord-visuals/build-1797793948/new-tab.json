@@ -1,0 +1,13 @@
+{
+  "before": "build-1797791127",
+  "after": "build-1797793948",
+  "title": "A new tab in workspace 1",
+  "caption": "Tap + from the tall second bar. The underline marks the new third tab, and the number identifies its workspace.",
+  "alt_before": "The new tab beside the tall second bar has a 3 between the bar and its underline.",
+  "alt_after": "A 1 appears to the left of the four bars in the first group. The new third bar is underlined.",
+  "fixture": "tab-plus",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 84, 780, 126],
+  "focus": [120, 10, 230, 108]
+}

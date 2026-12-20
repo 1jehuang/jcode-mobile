@@ -1,0 +1,14 @@
+{
+  "before": "build-1797791127",
+  "after": "build-1797793948",
+  "title": "Switch workspaces, then tabs",
+  "caption": "The first tap opens workspace 2. On the second tap the underline moves to its first tab, but the 2 and the bars stay in place.",
+  "alt_before": "The bars keep their spacing. A 3 under the third tab changes to a 1 under the first tab.",
+  "alt_after": "The first group contracts as the second opens. A 2 stays at the left of the group while the underline slides to its first tab.",
+  "fixture": "tab-focus",
+  "video": "tap-workspace",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 90, 780, 110],
+  "focus": [268, 6, 260, 100]
+}

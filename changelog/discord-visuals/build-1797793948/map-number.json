@@ -1,0 +1,13 @@
+{
+  "before": "build-1797791127",
+  "after": "build-1797793948",
+  "title": "Match the row on the map",
+  "caption": "The selected chat is second in row 3. The number at the top now matches the row, not the tab’s position in it.",
+  "alt_before": "A 2 appears below the last bar, although the highlighted chat is in row 3 on the map.",
+  "alt_after": "A 3 precedes the last pair of bars, matching row 3 below. The last bar is still underlined.",
+  "fixture": "session-map",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 72, 780, 1550],
+  "focus": [403, 30, 220, 104]
+}

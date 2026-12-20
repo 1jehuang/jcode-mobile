@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797793948, workspace tab groups, December 20, 2026 (UTC)
+
+- **Internal only.** At 19:26:36 UTC Apple confirmed a `COMPLETE` upload for iOS 1.0 build `def67ac4-b73c-4321-98b4-e293d555feb5`, `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `101`. No public submission.
+- At 19:30:11 UTC the managed watcher posted Discord message `1584291850754465854`. Readback matched the reviewed internal-only text with no mentions or join link. The three PNGs matched byte for byte. Discord padded only the MP4's empty metadata block. The H.264 payload, all 90 decoded frames and their timestamps matched.
+- Signed Mobile `36e93bda933a981c71c7dafa9b43484df2623d5b` on `963d125`, development `a430595`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `100`. Managed build `20261220-191303624-15`, stamp `20261220-1910+36e93bda`. IPA SHA-256 `bbc969c672e519b6bded3efc130e23cb8445ccefe40a247392eb06055d3bdfe7`.
+- The active workspace expands, the others pack together and one number to the left matches the session map. Within a workspace, switching tabs moves the underline without shifting the bars or number.
+- Verified both source archives, four signatures, 40 resource seals, three distribution profiles and matching arm64 symbols. Locked workspace: 1,200 tests passed on signed source, 1,227 on development and 1,231 with concurrent edits, 21 ignored on each. All 45 focused checks passed in eight appearance, text scale and Reduce Motion settings.
+- Paired Linux GPUI phone previews against #99 passed duplicate capture and replay. Three stills show dark mode spacing, a new tab and the session map. A 90-frame clip shows the switch to workspace 2 followed by a tap within that group. These are synthetic previews, not device captures.
+
 ## Build 1797791127, camera, gallery and file icons, December 20, 2026 (UTC)
 
 - **Internal only.** The upload reached `COMPLETE` at 18:36:42 UTC. At 18:37:28 UTC Apple reported iOS 1.0 build `084863d6-5dc7-499f-84a6-d0aa5e84946f` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External status `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `100`. No public submission.

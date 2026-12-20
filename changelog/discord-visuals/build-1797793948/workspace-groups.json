@@ -1,0 +1,13 @@
+{
+  "before": "build-1797791127",
+  "after": "build-1797793948",
+  "title": "Spot the workspace boundaries",
+  "caption": "The first four tabs have room to spread out. The next four sit closer together, with a clear gap between the two groups.",
+  "alt_before": "The first tab has a 1 below it. The next group of four bars is spaced almost like the first.",
+  "alt_after": "A 1 sits to the left of the first group. The four thin bars in the next group are tightly packed together.",
+  "fixture": "tab-signals",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 84, 780, 126],
+  "focus": [338, 8, 246, 96]
+}

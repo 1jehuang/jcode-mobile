@@ -1,0 +1,10 @@
+[
+  {
+    "text": "Tabs now sit closer together within each workspace, with wider gaps between groups. Switch workspaces and the new group spreads out as the last one folds in.",
+    "scenes": ["workspace-groups", "switch-workspace"]
+  },
+  {
+    "text": "Only the active workspace shows its number, just to the left of its tabs. It matches the map and stays put as the underline glides between tabs.",
+    "scenes": ["switch-workspace", "new-tab", "map-number"]
+  }
+]
