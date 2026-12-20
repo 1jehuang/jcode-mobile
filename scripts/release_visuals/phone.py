@@ -21,6 +21,8 @@ INTERNAL_DEVICES = dict.fromkeys((
     'sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search', 'map-hold', 'map-target', 'map-draft',
     'read-reply', 'reply-edge', 'start-tab', 'map-typing',
 ), (390, 844))
+REPOS = ('common-repos', 'repo-start', 'more-folders')
+INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
 SIZES = DEVICES | INTERNAL_DEVICES
 
 
@@ -51,6 +53,8 @@ def sandbox(scene, binary, fixture):
         if fixture is None:
             raise ValueError('Missing verified simulator')
         args.extend(['--ro-bind', str(fixture), '/fixture'])
+    if action in REPOS:
+        env['JCODE_MOBILE_TEXT_SCALE'] = '0.8'
     if action in INTERNAL_DEVICES or action == 'connected-draft':
         env['JCODE_MOBILE_KEYBOARD'] = '0'
     elif action in PUBLIC_SYNC:

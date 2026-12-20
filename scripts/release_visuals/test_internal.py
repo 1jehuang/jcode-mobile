@@ -1,4 +1,5 @@
 """Check signed preview evidence and fixture isolation without a GUI or network."""
+from collections import Counter
 import io
 import json
 from pathlib import Path
@@ -78,6 +79,45 @@ class InternalTests(unittest.TestCase):
             record.write_text(invalid)
             with self.assertRaisesRegex(ValueError, 'internal-only'):
                 previews.internal_sources()
+
+    def test_common_repos_includes_repeat_cloud_use_and_a_live_computer(self):
+        catalog = internal.repo_catalog()
+        self.assertEqual(catalog['ev'], 'sessions')
+        cloud = catalog['sessions']
+        laptop = internal.inventory('common-repos')
+        self.assertEqual(len({s['session_id'] for s in cloud + laptop}), len(cloud + laptop))
+        self.assertEqual(sum(s['user_connected'] for s in cloud), 2)
+        self.assertFalse(any(s['status'] == 'running' for s in cloud))
+        counts = Counter(s['working_dir'] for s in cloud) + Counter(s['cwd'] for s in laptop)
+        self.assertEqual(counts.most_common(), [('/projects/trail-guide', 8), ('/projects/lake-map', 6),
+                                                ('/projects/ferry-times', 4), ('/projects/field-notes', 2)])
+        receiver, = [s for s in laptop if s['source'] == 'local' and s['live']]
+        self.assertTrue(receiver['context']['session_actions'])
+        self.assertEqual((receiver['host'], receiver['cwd']), ('Laptop', '/projects/lake-map'))
+        self.assertTrue(receiver['context']['account_usage'][0]['windows'])
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.start('common-repos', self.fail)
+        touch = Mock()
+        internal.interact('common-repos', touch)
+        touch.assert_called_once_with('mousemove', 830, 140, 'click', 1)
+
+    def test_repo_gestures_page_or_type_without_sending(self):
+        self.assertEqual(internal.REPOS, phone.REPOS)
+        catalog = internal.repo_catalog(long_list=True)['sessions']
+        self.assertGreater(len({row['working_dir'] for row in catalog}), 12)
+        receiver, = [s for s in internal.inventory('repo-start') if s['live']]
+        self.assertEqual(receiver['session_id'], 'map-0')
+        self.assertNotIn('account_usage', receiver['context'])
+        for action in ('more-folders', 'repo-start'):
+            with self.assertRaisesRegex(RuntimeError, 'namespace'):
+                internal.start(action, self.fail)
+            touch = Mock()
+            internal.interact(action, touch)
+            self.assertEqual(touch.call_args_list[0].args, ('mousemove', 830, 140, 'click', 1))
+            gestures = [item for call in touch.call_args_list for item in call.args]
+            self.assertNotIn('Return', gestures)
+            self.assertEqual('type' in gestures, action == 'repo-start')
+            self.assertEqual(gestures[-1], 5 if action == 'more-folders' else 1)
 
     def test_refresh_starts_with_a_visible_photo_then_replays_its_same_tool_without_bytes(self):
         before = internal.photo_history(refreshed=False)
