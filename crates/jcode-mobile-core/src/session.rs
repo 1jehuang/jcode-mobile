@@ -262,6 +262,8 @@ pub struct SessionImage {
     pub id: u64,
     pub media_type: String,
     pub bytes: std::sync::Arc<Vec<u8>>,
+    /// A photo swiped into the draft. The original bytes travel as ordinary media.
+    pub is_reply: bool,
     file_name: Option<String>,
 }
 
@@ -283,7 +285,7 @@ impl SessionImage {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hash);
-        Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes), file_name: None }
+        Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes), is_reply: false, file_name: None }
     }
 
     pub fn is_video(&self) -> bool {

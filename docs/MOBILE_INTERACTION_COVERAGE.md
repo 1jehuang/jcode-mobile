@@ -21,6 +21,12 @@ reply. They exercise the desktop fallback and microphone guard, not the native
 decoders. On both phones verify play, pause, seeking, replay, unsupported codecs,
 closing during load and backgrounding. Check audio again after voice capture.
 
+Rightward pulls on fitted prompt and assistant photos check the exact
+image, replacement, reversal, cancellation and per-tab draft ownership. The SDK
+loopback checks image bytes and queue recall. A separate HTTP test verifies
+computer delivery without a reply-specific wire field. Check the keyboard and
+selection haptic on device.
+
 A draft tap opens the selected photo at screen fit outside the chat gesture tree.
 GPUI checks detail resolution, pan, pinch, dismissal, tab changes and an unchanged
 caption. A loopback history test replaces a stale pin and jumps through two pages
@@ -36,7 +42,7 @@ Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
 The reviewed snapshot records **193 owners, 195 static event-call sites, and
-363 control/helper-family sites**. Of those owners, 180 have named regression
+365 control/helper-family sites**. Of those owners, 180 have named regression
 evidence and 13 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.

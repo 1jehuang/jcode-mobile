@@ -272,40 +272,78 @@ impl MobileApp {
         }
     }
 
-    fn add_attachment_to_tab(&mut self, tab: u64, local: bool, item: SessionImage) {
+    fn add_attachment_to_tab(&mut self, tab: u64, local: bool, item: SessionImage) -> bool {
         let pending = if tab == self.active_tab {
             &mut self.attach.pending
         } else if let Some(parked) = self.parked.iter_mut().find(|p| p.id == tab) {
             &mut parked.attachments
         } else {
-            return;
+            return false;
         };
-        // Recheck actual room at delivery. A paste or a restored draft may
-        // have taken a slot since the native picker was presented.
+        // Validate the candidate before changing the draft. A reply is always
+        // first and replaces only the old quote, never an unrelated attachment.
+        let mut next = pending.clone(); // SessionImage shares its bytes.
+        if item.is_reply {
+            next.retain(|p| !p.is_reply && p.id != item.id);
+        }
         if let Err(error) = item.validate_attachment() {
             self.attachment_error(tab, error);
-        } else if pending.iter().any(|old| old.id == item.id) {
+        } else if next.iter().any(|old| old.id == item.id) {
             self.attachment_error(tab, "Already attached to this message.");
-        } else if pending.len() >= MAX_ATTACHMENTS {
+        } else if next.len() >= MAX_ATTACHMENTS {
             self.attachment_error(tab, "Up to 4 attachments per message");
         } else {
-            pending.push(item);
+            next.insert(if item.is_reply { 0 } else { next.len() }, item);
             let result = if local {
-                jcode_mobile_core::mobile_sync::validate_message_images(pending)
+                jcode_mobile_core::mobile_sync::validate_message_images(&next)
             } else {
-                jcode_mobile_core::session::validate_file_budget(pending).map_err(String::from)
+                jcode_mobile_core::session::validate_file_budget(&next).map_err(String::from)
             };
             if let Err(error) = result {
-                pending.pop();
                 self.attachment_error(tab, &error);
+            } else {
+                *pending = next;
+                return true;
             }
         }
+        false
     }
 
     pub(super) fn paste_photo(&mut self, image: SessionImage, cx: &mut Context<Self>) {
         // A paste is a new draft edit, not completion of a pending picker.
         self.waking_draft = None;
         self.add_attachment_to_tab(self.active_tab, self.is_local_chat(), image);
+        cx.notify();
+    }
+
+    fn can_reply_to_photo(&self, tab: u64) -> bool {
+        tab == self.active_tab && self.camera_unobstructed() && !self.has_tab_interaction()
+            && !self.attach.camera && !self.attaching_media() && !self.voice.starting
+            && self.voice.recording.is_none() && !self.voice.busy && !self.voice.sending()
+    }
+
+    fn reply_to_photo(
+        &mut self,
+        tab: u64,
+        image: &SessionImage,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::Focusable as _;
+        // A swipe can outlive a transcript refresh. Never pick a replacement by row index.
+        if !self.can_reply_to_photo(tab)
+            || !self.session.images.values().flatten().any(|item| item.id == image.id)
+        {
+            return;
+        }
+        let mut reply = image.clone();
+        reply.is_reply = true;
+        if self.add_attachment_to_tab(tab, self.is_local_chat(), reply) {
+            self.waking_draft = None;
+            self.dismiss_attach_menu();
+            window.focus(&self.composer.focus_handle(cx), cx);
+            window.request_virtual_keyboard();
+        }
         cx.notify();
     }
 
@@ -844,6 +882,8 @@ impl MobileApp {
             return inline_photo::InlinePhoto {
                 tab: self.active_tab,
                 id: image.id,
+                reply: (matches!(frame, Frame::Prompt | Frame::Reply) && !self.map.visible())
+                    .then(|| (cx.entity().downgrade(), image.clone())),
                 // The map lays out every miniature at chat size before scaling.
                 // Its visible cards must not each start a full-size decode.
                 detail_bytes: (matches!(frame, Frame::Reply | Frame::Viewer) && !self.map.visible())
@@ -958,6 +998,11 @@ impl MobileApp {
                     .items_center()
                     .flex_none()
                     .child(thumbnail)
+                    .when(image.is_reply, |chip| {
+                        chip.child(super::label("Replying to image", t.text_secondary, 13.)
+                            .text_size(crate::system::fs(13.).min(px(15.)))
+                            .debug_selector(|| "image-reply".into()).ml(px(8.)))
+                    })
                     .when(!preview, |d| {
                         d.child(
                             div()
@@ -971,6 +1016,7 @@ impl MobileApp {
                                 .child("×")
                                 .cursor_pointer()
                                 .a11y_button(match image.file_name() {
+                                    _ if image.is_reply => "Cancel image reply".to_owned(),
                                     Some(name) => format!("Remove file {name}"),
                                     None if image.is_video() => format!("Remove video {}", i + 1),
                                     None => format!("Remove photo {}", i + 1),

@@ -1152,7 +1152,9 @@ mod tests {
                 "kind":"message", "session_id":"local-photo", "status":"queued"
             }}),
         );
-        let image = crate::SessionImage::new("image/jpeg", vec![1, 2, 3]);
+        // Reply state belongs to the local draft, not the computer command.
+        let mut image = crate::SessionImage::new("image/jpeg", vec![1, 2, 3]);
+        image.is_reply = true;
         assert!(
             !message_with_images(&account, &session, " Photo attached. ", &[image])
                 .unwrap()

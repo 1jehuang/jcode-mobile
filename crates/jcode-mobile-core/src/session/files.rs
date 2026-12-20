@@ -37,6 +37,7 @@ impl SessionImage {
             id: hash.finish(),
             media_type: "application/octet-stream".into(),
             bytes: bytes.into(),
+            is_reply: false,
             file_name: Some(name),
         }
     }
