@@ -297,10 +297,37 @@ def photo_history(*, refreshed):
     return dict(ev='history', messages=rows, images=images)
 
 
+def voice_pcm():
+    """One 50 ms window per level: a 400 Hz square wave, 16 kHz mono s16le."""
+    import struct
+    levels = (0, 100, 560, 2200, 7000, 3800, 860, 170, 0, 90, 700, 2400,
+              1300, 6500, 12000, 4300, 520, 90, 800, 3500, 1600, 390, 80, 0)
+    return b''.join((struct.pack('<h', a) * 20 + struct.pack('<h', -a) * 20) * 20 for a in levels)
+
+
 def start(action, profile):
     if __file__ != '/internal.py' or not Path('/preview').is_file():
         raise RuntimeError('Synthetic sessions require the phone capture namespace')
     ready = threading.Event()
+    if action == 'voice-signal':
+        import atexit
+        import socket
+        # The private tmpfs supplies PCM instead of a device. Keep the pipe
+        # open at the last sample until the private display is torn down.
+        source = Path('/tmp/audio')
+        source.mkdir()
+        (source / 'sample').write_bytes(voice_pcm())
+        reader = source / 'parec'
+        reader.write_text('#!/bin/sh\ncat /tmp/audio/sample && exec sleep 15\n')
+        reader.chmod(0o700)
+        os.environ['PATH'] = f"{source}:{os.environ['PATH']}"
+        # Hold setup pending on private loopback. No handshake or transcription.
+        listener = socket.create_server(('127.0.0.1', 0))
+        atexit.register(listener.close)
+        profile(dict(api_base=f'https://127.0.0.1:{listener.getsockname()[1]}',
+                     api_key='offline-sample', name='Offline preview'))
+        ready.set()
+        return ready
     if action == 'draft-video':
         # The private tmpfs and the whole picker input disappear at exit.
         path = Path('/tmp/sample.mp4')
@@ -462,6 +489,10 @@ def interact(action, touch):
         # Start 20% across: inside the older drawer zone but outside the new edge.
         touch('mousemove', 156, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 240, 670,
               'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1)
+    elif action == 'voice-signal':
+        # Keep the pull held. Never release to send.
+        touch('mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 372, 1495,
+              'sleep', '0.08', 'mousemove', 372, 1280)
     elif action == 'voice':
         # Hold below the 32 pt recording threshold. No microphone or submission.
         touch('mousemove', 380, 545, 'click', '--repeat', 24, '--delay', 25, 4, 'sleep', '0.7',

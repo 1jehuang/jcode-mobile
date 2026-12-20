@@ -50,7 +50,10 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    never UI pixels. For the photo-refresh fixture the disposable simulator
    serves the same tool first with the photo, then without its bytes after a
    real pull. Both app binaries are unmodified. No microphone, real chat, real
-   file or user account is needed. Never invent UI for unavailable gestures.
+   file or user account is needed. `voice` holds the pull below the recording
+   threshold. `voice-signal` feeds fixed PCM to the real Linux meter in the
+   private namespace while the loopback connection stays pending. It never
+   releases to send or tests transcription. Never invent UI for unavailable gestures.
 4. Render both sides twice and replay them. Use a fresh private directory:
 
    ```sh

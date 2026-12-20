@@ -16,7 +16,7 @@ PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-vi
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
 INTERNAL_DEVICES = dict.fromkeys((
-    'version-label', 'session-map-offset',
+    'version-label', 'session-map-offset', 'voice-signal',
     'draft-video', 'chat-video',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass',
     'draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit', 'control-receipt',

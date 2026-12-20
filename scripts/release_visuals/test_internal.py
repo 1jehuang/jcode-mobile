@@ -381,6 +381,21 @@ class InternalTests(unittest.TestCase):
         self.assertEqual(list(root.iterdir()), [binary])
         self.assertEqual(binary.read_bytes(), b'unchanged')
 
+    def test_voice_signal_uses_24_fixed_pcm_windows_and_never_releases(self):
+        import struct
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.start('voice-signal', self.fail)
+        self.assertEqual(phone.INTERNAL_DEVICES['voice-signal'], phone.INTERNAL_DEVICES['voice'])
+        frames = list(struct.iter_unpack('<800h', internal.voice_pcm()))
+        self.assertEqual(len(frames), 24)
+        self.assertEqual(max(map(abs, frames[0])), 0)
+        self.assertGreater(max(map(abs, frames[14])), 10000)
+        self.assertTrue(all(sum(frame) == 0 for frame in frames))
+        touch = Mock()
+        internal.interact('voice-signal', touch)
+        self.assertIn('mousedown', touch.call_args.args)
+        self.assertNotIn('mouseup', touch.call_args.args)
+
     def test_fitted_and_offset_maps_use_the_same_six_app_cards_without_a_server(self):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
