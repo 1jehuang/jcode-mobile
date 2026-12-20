@@ -1,10 +1,49 @@
 # Mobile cloud runtime boundary
 
-Mobile cloud inference must run in the shared Jcode serverless runtime, not in
-an account's persistent cloud VM. The VM is an interim workspace execution
-environment while the replacement kernel-backed environments are developed.
+Mobile cloud inference runs in the shared Jcode serverless runtime. The path
+to that runtime depends on the conversation's workspace.
 
-## Transitional connection
+## Direct Cloud sessions
+
+For a fresh Cloud chat, mobile checks enrollment with a read-only
+`GET https://api.jcode.sh/v1/cloud/execution`. Only an explicit negative answer
+selects the persistent workspace. Existing `session_exec-` IDs and an explicit
+`Workspace::Execution` go straight to the runtime. Opening, reconnecting,
+browsing the catalog and peeking at history do not admit a sandbox, register
+an SSH device or start a VM. A gateway failure does not select another workspace.
+
+```mermaid
+flowchart LR
+    Phone[Mobile SDK transport] -->|HTTPS metadata and SSE| Runtime[Shared serverless runtime]
+    Runtime -->|Tenant BYOK| Model[Model provider]
+```
+
+The only runtime origin is `https://runtime.jcode.sh`, with proxies and redirects
+disabled. `/health` must advertise `mobile.cloud.v1`, `turns.stream.v1`,
+`turns.cancel.v1` and `turn_context.v1`. The account exchange at `/v1/auth/exchange`
+uses empty credentials and requires an existing Anthropic or OpenAI default.
+Changing providers re-exchanges for the same tenant before the next turn.
+Grants belong to the connection, not the transcript cache or a guest.
+
+- `/v1/mobile/cloud` accepts the SDK request without its local frame envelope and
+  uses only the tenant grant. Runtime identity is checked before queued prompts.
+- `/v1/mobile/turn` gets a new UUID, the grant, the transient account bearer header
+  and the message including attachments. Only this runtime request gets a bearer
+  header. The client does not choose or request an execution environment.
+- SSE progress carries text, reasoning, tools, todo cards and interrupt receipts.
+  Stop and interleave address the exact active turn. Urgent injection and
+  withdrawing a queued interrupt are unavailable in v1, not silently acknowledged.
+- Ordinary turns run without a sandbox. Workspace tools report that no environment
+  is attached until the agent explicitly uses `env` with `action=start`. `action=list`
+  only reports status. Chats reuse the same account sandbox over independent
+  connections. The runtime releases each connection after 60 seconds with no
+  outstanding tool calls. The guest has a further 180-second idle grace period
+  and a four-hour maximum lifetime.
+- Losing the link does not cancel or replay a turn. A partial stream or active
+  attachment uses the read-only `/v1/sessions/{session}/turns/{turn}/result`
+  lookup. An unknown outcome is shown as such, not retried as a new prompt.
+
+## Persistent workspace connections
 
 ```mermaid
 flowchart LR
@@ -39,18 +78,9 @@ Queued mobile create, message, and local-to-cloud transfer commands must likewis
 invoke `jcode --serverless run`, never plain `jcode run`. The computer-local
 continuation runner is separate and must not be migrated to cloud implicitly.
 
-## What this does not claim
-
-This is not yet a VM-free mobile connection. SSH, the harness protocol relay,
-legacy session metadata/transcript synchronization, and the workspace still use
-the account's VM. This change does not destroy VMs, move files, migrate historical
-sessions between accounts, or implement the future kernel-backed pool. Existing
-sessions with explicit model/account pins that the gateway cannot represent are
-blocked without changing those pins or silently billing a different account.
-Removing the relay requires a directly authenticated mobile harness endpoint on the shared
-runtime, with session discovery, streaming, cancellation, attachments, and model
-selection parity. Do not replace that requirement with a fabricated hostname or
-a silent local fallback.
+The persistent VM route remains for existing machine sessions, explicitly chosen
+VMs and accounts without enrollment. This does not migrate files or historical
+sessions. Custom deployments and paired computers keep their existing transport.
 
 Mobile and the companion CLI changes must be deployed together. Building the
 mobile core does not update the companion on existing cloud machines, and a Git
@@ -66,16 +96,22 @@ python3 scripts/cloud-runtime-readiness.py
 python3 scripts/cloud-runtime-readiness.py --companion /path/to/candidate/jcode
 ```
 
-This performs only a public health GET and, optionally, a local CLI help check.
+This checks the direct Cloud and persistent relay prerequisites using only a
+public health GET and, optionally, a local CLI help check. Direct Cloud also
+checks the four runtime capabilities above on every connection.
 It never wakes a VM, starts a session, uploads credentials, or runs inference.
-A nonzero exit blocks rollout when the gateway lacks native context or explicit
-Stop support, or the companion lacks the guarded launcher flag. A successful
+A nonzero exit blocks rollout when the gateway lacks direct Cloud, streaming,
+native context, worker or explicit Stop support, or the companion lacks the
+guarded launcher flag. A successful
 result proves protocol compatibility, not a deployed mobile inference round trip.
 Upgrade the shared runtime first, then cloud companions, then the mobile app.
 Retain existing VMs and session state throughout this transition.
 
 ## Regression checks
 
+- `justrust test --offline -p jcode-mobile-core --lib execution::tests -- --test-threads=1`
+  exercises the Cloud connection and SDK with a local HTTP gateway fixture,
+  synthetic credentials and no VM, sandbox or production traffic.
 - `python3 scripts/cloud-runtime-readiness-test.py`
 
 - `justrust check -p jcode-mobile-core`

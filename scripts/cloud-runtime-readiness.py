@@ -10,6 +10,7 @@ import urllib.request
 
 REQUIRED_CAPABILITIES = frozenset({
     "turns.v1", "exec_worker.v1", "turn_context.v1", "turns.cancel.v1",
+    "mobile.cloud.v1", "turns.stream.v1",
 })
 MAX_HEALTH_BYTES = 65536
 

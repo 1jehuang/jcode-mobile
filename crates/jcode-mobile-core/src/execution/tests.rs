@@ -1,0 +1,708 @@
+//! Real TCP + ureq + the pinned SDK, with no remote service, credential store,
+//! SSH server, or sandbox. Any unplanned request (including a replay) fails.
+use super::*;
+use crate::{Config, Connection, ConnectionOutput, ConnectionPhase, Request};
+use jcode_sdk::api::TurnStopReason;
+use jcode_sdk::{ApiEvent as E, ApiRequest as A, EventStream};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread::{self, JoinHandle};
+
+const SID: &str = "session_exec-seal_1234567890123_ab";
+const OTHER: &str = "session_exec-frog_1234567890123_cd";
+const TOKEN: &str = "test-mobile-token";
+const PRIVATE: &str = "private-worker-error";
+const WAIT: Duration = Duration::from_secs(8);
+
+fn account() -> Account {
+    Account { given_name: None, name: None, email: None, api_key: TOKEN.into(), api_base: DEFAULT_API_BASE.into() }
+}
+
+fn config(port: u16) -> Config {
+    let mut config = Config::cloud(account());
+    config.gateway_loopback = Some(port);
+    config.max_reconnect_attempts = Some(0);
+    config
+}
+
+fn local(port: u16) -> Gateway {
+    Gateway::for_connection(&config(port))
+}
+
+fn sdk(port: u16) -> JcodeClient {
+    let (client, renew) = local(port)
+        .connect(
+            &account(),
+            &|phase| {
+                assert_eq!(phase, "Connecting to serverless…");
+            },
+            &|| false,
+        )
+        .unwrap();
+    assert!(renew > Instant::now());
+    client
+}
+
+struct Server(TcpListener);
+struct Http {
+    socket: TcpStream,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Value,
+}
+
+fn fixture(script: impl FnOnce(Server) + Send + 'static) -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    (port, thread::spawn(move || script(Server(listener))))
+}
+
+impl Server {
+    fn next(&self) -> Http {
+        let deadline = Instant::now() + WAIT;
+        let mut socket = loop {
+            if let Ok((socket, _)) = self.0.accept() {
+                break socket;
+            }
+            assert!(Instant::now() < deadline, "gateway request missing");
+            thread::sleep(Duration::from_millis(2));
+        };
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let mut reader = BufReader::new(&mut socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let mut first = line.split_whitespace();
+        let method = first.next().unwrap().to_string();
+        let path = first.next().unwrap().to_string();
+        let mut headers = HashMap::new();
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            let (key, val) = line.split_once(':').unwrap();
+            headers.insert(key.to_lowercase(), val.trim().to_owned());
+        }
+        let length = headers.get("content-length").map_or(0, |n| n.parse().unwrap());
+        let mut bytes = vec![0u8; length];
+        reader.read_exact(&mut bytes).unwrap();
+        let body: Value = if length == 0 { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+        let get = matches!(path.as_str(), "/health" | "/v1/cloud/execution") || path.ends_with("/result");
+        assert_eq!(method, if get { "GET" } else { "POST" });
+        assert!(!path.contains(TOKEN) && !path.contains("connect") && !path.contains("broker"));
+        assert!(body.get("id").is_none() && body.get("v").is_none(), "SDK frame leaked");
+        if path != "/v1/auth/exchange" {
+            assert!(!body.to_string().contains(TOKEN));
+        }
+        let grant = headers.get("x-jcode-tenant-grant");
+        match path.as_str() {
+            "/health" | "/v1/auth/exchange" | "/v1/cloud/execution" => assert!(grant.is_none()),
+            "/v1/mobile/cloud" | "/v1/mobile/turn" => assert!(grant.is_some()),
+            p if p.starts_with(&format!("/v1/sessions/{SID}/turns/")) => assert!(grant.is_some()),
+            _ => panic!("unplanned gateway route"),
+        }
+        if path == "/v1/mobile/turn" {
+            assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
+            assert_eq!(headers["x-jcode-stream-turn"], "1");
+            assert_eq!(headers["x-jcode-capabilities"], "turns.v1,turns.recovery.v1");
+            assert_eq!(uuid::Uuid::parse_str(&headers["x-jcode-turn-id"]).unwrap().get_version_num(), 4);
+            assert_eq!(body["req"], "send_message");
+            assert_eq!(body["session_id"], SID);
+        } else if path == "/v1/cloud/execution" {
+            assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
+        } else {
+            assert!(!headers.contains_key("authorization"));
+        }
+        Http { socket, path, headers, body }
+    }
+
+    fn expect(&self, path: &str) -> Http {
+        let req = self.next();
+        assert_eq!(req.path, path);
+        req
+    }
+
+    fn auth(&self, provider: &str) -> Http {
+        let req = self.expect("/v1/auth/exchange");
+        assert_eq!(req.body, json!({"account_token":TOKEN,"provider":provider,"credentials":{}}));
+        req
+    }
+
+    fn login(&self) {
+        self.expect("/health").ok(json!({"ok":true,"capabilities":REQUIRED}));
+        self.auth("anthropic").ok(grant("anthropic"));
+    }
+
+    fn rpc(&self, op: &str) -> Http {
+        let req = self.expect("/v1/mobile/cloud");
+        assert_eq!(req.body["req"], op);
+        assert_eq!(req.headers["x-jcode-tenant-grant"], "grant-anthropic");
+        req
+    }
+
+    fn attach(&self, active: Option<&str>) {
+        let req = self.rpc("attach_session");
+        assert_eq!(req.body["session_id"], SID);
+        req.ok(json!({"event": attached(), "provider":"anthropic", "active_turn_id":active}));
+    }
+}
+
+fn grant(provider: &str) -> Value {
+    json!({"tenant_id":"owner", "provider":provider, "grant":format!("grant-{provider}"),
+        "expires_in":3600, "imported_providers":0, "stored_providers":["anthropic", "openai", "openai:named"]})
+}
+
+fn attached() -> Value {
+    json!({"ev":"attached", "session":{"session_id":SID, "status":"idle"}})
+}
+
+fn runtime() -> Value {
+    json!({"ev":"runtime_info", "session_id":SID, "provider":"serverless", "model":"claude", "routes":[]})
+}
+
+fn history(id: &str, text: &str) -> Value {
+    json!({"ev":"history", "session_id":id, "messages":[{"role":"assistant","content":text}]})
+}
+
+impl Http {
+    fn respond(mut self, status: u16, body: Value) {
+        let body = body.to_string();
+        write!(self.socket, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    }
+    fn ok(self, body: Value) {
+        self.respond(200, body);
+    }
+    fn event(self, event: Value) {
+        self.ok(json!({"event":event,"provider":"anthropic"}));
+    }
+    fn stream(&mut self) {
+        write!(self.socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n: keepalive\n\n").unwrap();
+    }
+    fn sse(&mut self, payload: Value) {
+        write!(self.socket, "data: {payload}\n\n").unwrap();
+        self.socket.flush().unwrap();
+    }
+    fn end(&mut self, status: &str, body: String) {
+        self.sse(json!({"type":"end", "status":status, "body":body}));
+    }
+}
+
+fn next(events: &EventStream) -> E {
+    events.next_timeout(WAIT).expect("gateway event missing")
+}
+
+fn done(events: &EventStream) {
+    assert!(matches!(next(events), E::TurnDone { session_id, .. } if session_id == SID));
+}
+
+#[test]
+fn direct_loopback_catalog_create_history_model_and_stream_without_sandbox() {
+    let (port, server) = fixture(|s| {
+        s.login();
+        s.rpc("list_sessions").event(json!({"ev":"sessions", "sessions":[
+            {"session_id":OTHER,"status":"idle"}, {"session_id":"session_old_vm", "status":"idle"}]}));
+        let create = s.rpc("create_session");
+        assert_eq!(create.body, json!({"req":"create_session"}));
+        create.event(attached());
+        s.rpc("get_runtime_info").event(runtime());
+        s.rpc("get_history").event(history(SID, "previous"));
+        let rename = s.rpc("rename_session");
+        assert_eq!(rename.body["title"], "a title");
+        rename.event(json!({"ev":"session_renamed","session_id":SID,"title":"a title","display_title":"a title"}));
+        s.rpc("fork_session").event(json!({"ev":"session_forked","session":{"session_id":OTHER,"status":"idle"}}));
+        s.rpc("clear").event(json!({"ev":"ok"}));
+        s.rpc("set_reasoning_effort").event(json!({"ev":"ok"}));
+        let model = s.rpc("set_model");
+        assert_eq!(model.body["model"], "openai:gpt");
+        model.ok(json!({"event":{"ev":"ok"}, "provider":"openai"}));
+        let peek = s.rpc("peek_session");
+        assert_eq!(peek.body["limit"], 24);
+        peek.ok(json!({"event":history(OTHER, "peeked"), "provider":"anthropic", "active_turn_id":"not-ours"}));
+        s.auth("openai").ok(grant("openai"));
+        let mut post = s.expect("/v1/mobile/turn");
+        assert_eq!(post.headers["x-jcode-tenant-grant"], "grant-openai");
+        assert_eq!(post.body["images"], json!([["image/png", "AQID"]]));
+        assert_eq!(post.body["content"], "first");
+        let tid = post.headers["x-jcode-turn-id"].clone();
+        post.stream();
+        post.sse(json!({"type":"progress", "text":"not a second copy", "input_tokens":22,"output_tokens":3,
+            "vault_sync_requested":true,"served_account":PRIVATE, "events":[
+                {"kind":"reasoning","text":"plan"}, {"kind":"reasoning_done","duration_secs":1.25},
+                {"kind":"tool_start","id":"a","name":"todo"}, {"kind":"tool_input","delta":"{}"},
+                {"kind":"tool_exec","id":"a"}, {"kind":"tool_done","id":"a","output":"ok"},
+                {"kind":"todos","payload":"{\"todos\":[],\"plan\":{}}"}]}));
+        // Hold the response open until the phone injects a second prompt.
+        let interrupt = s.expect(&format!("/v1/sessions/{SID}/turns/{tid}/interleave"));
+        assert_eq!(
+            interrupt.body,
+            json!({"content":"second", "client_id":"ios-1", "display_role":"user", "images":[["image/jpeg","AQ=="]]})
+        );
+        assert_eq!(interrupt.headers["x-jcode-tenant-grant"], "grant-openai");
+        interrupt.respond(202, json!({"queued":true}));
+        post.sse(json!({"type":"progress","text":"Hello", "events":[
+            {"kind":"interleaved","content":"second","display_role":"user","client_ids":["ios-1"]},
+            {"kind":"text","text":"Hello"}]}));
+        post.end("200 OK", json!({"session_id":SID,"tenant_id":"owner","response":"Hello!"}).to_string());
+    });
+    let client = sdk(port);
+    assert!(client.supports("soft_interrupt_ids"));
+    client.ping().unwrap();
+    assert_eq!(client.list_sessions().unwrap().len(), 1);
+    let events = client.events(Some(SID));
+    assert_eq!(client.create_session(None).unwrap().session_id, SID);
+    let frame = client.request(A::GetRuntimeInfo { session_id: SID.into() }).unwrap();
+    crate::connection::require_serverless(&frame.event, SID).unwrap();
+    assert_eq!(client.get_history(SID).unwrap()[0].content, "previous");
+    client.rename_session(SID, Some("a title".into())).unwrap();
+    assert!(matches!(next(&events), E::SessionRenamed { .. }));
+    assert_eq!(client.fork_session(SID).unwrap().session_id, OTHER);
+    client.clear(SID).unwrap();
+    assert!(matches!(next(&events), E::History { messages, .. } if messages.is_empty()));
+    client.set_reasoning_effort(SID, "high").unwrap();
+    client.set_model(SID, "openai:gpt").unwrap();
+    assert_eq!(client.peek_session(OTHER, Some(24)).unwrap()[0].content, "peeked");
+    client.send_message(SID, "first", vec![("image/png".into(), "AQID".into())], None).unwrap();
+    assert!(matches!(next(&events), E::MessageAccepted { .. }));
+    assert!(matches!(next(&events), E::ReasoningDelta { text, .. } if text == "plan"));
+    assert!(matches!(next(&events), E::ReasoningDone { duration_secs: Some(1.25), .. }));
+    assert!(matches!(next(&events), E::ToolStart { name, .. } if name == "todo"));
+    assert!(matches!(next(&events), E::ToolInputDelta { call_id, delta, .. } if call_id == "a" && delta == "{}"));
+    assert!(matches!(next(&events), E::ToolExec { name, .. } if name == "todo"));
+    assert!(matches!(next(&events), E::ToolDone { name, output, .. } if name == "todo" && output == "ok"));
+    assert!(matches!(next(&events), E::TodoState { .. }));
+    assert!(matches!(next(&events), E::TokenUsage { input: 22, output: 3, .. }));
+    client
+        .soft_interrupt_with_id(SID, "second", vec![("image/jpeg".into(), "AQ==".into())], false, Some("ios-1"))
+        .unwrap();
+    assert!(matches!(next(&events), E::SoftInterruptInjected { client_ids, .. } if client_ids == ["ios-1"]));
+    assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "Hello"));
+    assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "!"));
+    assert!(matches!(next(&events), E::TextDone { .. }));
+    done(&events);
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_dropped_stream_recovers_only_the_same_result_once() {
+    let (port, server) = fixture(|s| {
+        s.login();
+        s.attach(None);
+        let mut post = s.expect("/v1/mobile/turn");
+        let tid = post.headers["x-jcode-turn-id"].clone();
+        post.stream();
+        post.sse(json!({"type":"progress", "events":[{"kind":"text","text":"a"}]}));
+        write!(post.socket, "data: {{\"type\":").unwrap();
+        drop(post);
+        let lookup = format!("/v1/sessions/{SID}/turns/{tid}/result");
+        s.expect(&lookup)
+            .respond(202, json!({"seq":2,"events":[{"kind":"text","text":"a"},{"kind":"text","text":"b"}]}));
+        s.expect(&lookup).ok(json!({"session_id":SID, "turn_id":tid,"response":"abc"}));
+    });
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    client.attach_session(SID).unwrap();
+    client.send_message(SID, "do once", vec![], None).unwrap();
+    assert!(matches!(next(&events), E::MessageAccepted { .. }));
+    for part in ["a", "b", "c"] {
+        assert!(matches!(next(&events), E::TextDelta { text, .. } if text == part));
+    }
+    assert!(matches!(next(&events), E::TextDone { .. }));
+    done(&events);
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_drop_and_reattach_active_turn_with_stop() {
+    let (port, server) = fixture(|s| {
+        s.login();
+        s.attach(None);
+        let mut post = s.expect("/v1/mobile/turn");
+        let tid = post.headers["x-jcode-turn-id"].clone();
+        post.stream();
+        post.sse(json!({"type":"progress", "text":"partial"}));
+        // Dropping the SDK must not send a Stop, fork, or another turn POST.
+        s.login();
+        s.attach(Some(&tid));
+        let prefix = format!("/v1/sessions/{SID}/turns/{tid}");
+        s.expect(&format!("{prefix}/result")).respond(202, json!({"seq":1,"text":"partial"}));
+        s.expect(&format!("{prefix}/cancel")).respond(202, json!({"cancelled":true}));
+        s.expect(&format!("{prefix}/result")).respond(404, json!({"error":PRIVATE}));
+        drop(post);
+    });
+    let first = sdk(port);
+    let old = first.events(Some(SID));
+    first.attach_session(SID).unwrap();
+    first.send_message(SID, "go", vec![], None).unwrap();
+    assert!(matches!(next(&old), E::MessageAccepted { .. }));
+    assert!(matches!(next(&old), E::TextDelta { .. }));
+    drop(first);
+    assert!(old.next_timeout(Duration::from_secs(1)).is_none());
+    let second = sdk(port);
+    let events = second.events(Some(SID));
+    assert_eq!(second.attach_session(SID).unwrap().status, "running");
+    assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "partial"));
+    second.cancel(SID).unwrap();
+    assert!(matches!(next(&events), E::TurnStopped { reason: TurnStopReason::Interrupted, .. }));
+    done(&events);
+    assert!(second.cancel(SID).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_errors_redact_bodies_and_unsupported_actions_never_succeed() {
+    let (port, server) = fixture(|s| {
+        s.login();
+        s.attach(None);
+        s.rpc("compact").event(json!({"ev":"error","code":"unknown_request","message":PRIVATE}));
+        let mut post = s.expect("/v1/mobile/turn");
+        post.stream();
+        post.end("502 Bad Gateway", PRIVATE.into());
+        let mut post = s.expect("/v1/mobile/turn");
+        post.stream();
+        post.end("200 OK", json!({"session_id":OTHER, "response":PRIVATE}).to_string());
+    });
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    client.attach_session(SID).unwrap();
+    assert!(client.cancel_soft_interrupts(SID).is_err());
+    assert!(client.peek_session("session_exec-../../invalid", Some(24)).is_err());
+    assert!(matches!(
+        client.request(A::SetApiKey { provider: "openai".into(), api_key: PRIVATE.into() }).unwrap().event,
+        E::Error { .. }
+    ));
+    assert!(!client.compact(SID).unwrap_err().message.contains(PRIVATE));
+    for _ in 0..2 {
+        client.send_message(SID, "hi", vec![], None).unwrap();
+        assert!(matches!(next(&events), E::MessageAccepted { .. }));
+        assert!(matches!(next(&events), E::Error { message, .. } if !message.contains(PRIVATE)));
+        done(&events);
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_capabilities_origin_and_default_slot_checks_fail_closed() {
+    let production = Gateway::for_connection(&Config::cloud(account()));
+    assert_eq!(production.url("/health"), "https://runtime.jcode.sh/health");
+    assert!(production.agent.config().https_only());
+    assert!(production.agent.config().proxy().is_none());
+    assert_eq!(production.agent.config().max_redirects(), 0);
+    let custom = Account { api_base: "https://example.invalid".into(), ..account() };
+    assert!(!production.enabled(&custom).unwrap());
+    assert!(production.connect(&custom, &|_| panic!(), &|| false).is_err());
+    assert!(matches!(
+        local(1).connect(&account(), &|_| panic!(), &|| true),
+        Err(Error { kind: ErrorKind::Cancelled, .. })
+    ));
+    let (port, server) = fixture(|s| {
+        for missing in REQUIRED {
+            let capabilities: Vec<_> = REQUIRED.iter().filter(|c| c != &missing).collect();
+            s.expect("/health").ok(json!({"ok":true,"capabilities":capabilities}));
+        }
+        let mut redirect = s.expect("/health");
+        write!(redirect.socket, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /broker\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        for (name, value) in [
+            ("expires_in", json!(30)),
+            ("stored_providers", json!(["openai:work"])),
+            ("imported_providers", json!(1)),
+            ("grant", json!("bad\r\nvalue")),
+            ("provider", json!("other")),
+        ] {
+            let mut reply = grant("anthropic");
+            reply[name] = value;
+            s.auth("anthropic").ok(reply);
+        }
+        let mut only_openai = grant("anthropic");
+        only_openai["stored_providers"] = json!(["openai"]);
+        s.auth("anthropic").ok(only_openai.clone());
+        let mut other = grant("openai");
+        other["tenant_id"] = json!("wrong-owner");
+        s.auth("openai").ok(other);
+        s.auth("anthropic").ok(only_openai);
+        s.auth("openai").ok(grant("openai"));
+    });
+    for _ in REQUIRED {
+        assert!(local(port).connect(&account(), &|_| {}, &|| false).is_err());
+    }
+    assert!(local(port).health().is_err());
+    for _ in 0..6 {
+        assert!(local(port).authorize(TOKEN, None, None).is_err());
+    }
+    assert!(local(port).authorize(TOKEN, None, None).unwrap().provider == Provider::Openai);
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_mobile_connection_renders_a_turn() {
+    // Same discovery, enrollment, runtime verification and command paths as
+    // the phone. Only the fixed test loopback and disk cache are substituted.
+    let (port, server) = fixture(|s| {
+        s.expect("/v1/cloud/execution").ok(json!({"enabled":true}));
+        s.login();
+        s.rpc("create_session").event(attached());
+        s.rpc("get_runtime_info").event(runtime());
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let rpc = s.expect("/v1/mobile/cloud");
+            let op = rpc.body["req"].as_str().unwrap().to_string();
+            assert!(!seen.contains(&op));
+            let event = match op.as_str() {
+                "get_history" => history(SID, "initial"),
+                "list_models" => json!({"ev":"models", "session_id":SID,"models":["anthropic:claude"]}),
+                "list_sessions" => {
+                    json!({"ev":"sessions", "sessions":[{"session_id":OTHER, "status":"idle", "transcript_bytes":65536}]})
+                }
+                _ => panic!("unexpected metadata action"),
+            };
+            seen.push(op);
+            rpc.event(event);
+        }
+        s.rpc("peek_session").event(history(OTHER, "peek"));
+        s.rpc("set_model").ok(json!({"provider":"openai", "event":{"ev":"ok"}}));
+        s.rpc("get_runtime_info").ok(json!({"provider":"openai", "event":runtime()}));
+        s.auth("openai").ok(grant("openai"));
+        let mut turn = s.expect("/v1/mobile/turn");
+        assert_eq!(turn.headers["x-jcode-tenant-grant"], "grant-openai");
+        assert_eq!(turn.body["content"], "hi from the phone");
+        turn.stream();
+        turn.sse(json!({"type":"progress", "events":[{"kind":"text","text":"live response"}]}));
+        turn.end("200 OK", json!({"session_id":SID,"response":"live response"}).to_string());
+    });
+    let (connection, rx) = Connection::start_with_channel(config(port), None);
+    let mut initial = 0;
+    let mut verified = false;
+    let mut connected = false;
+    let mut attached = false;
+    let mut live = false;
+    loop {
+        match rx.recv_timeout(WAIT).unwrap() {
+            ConnectionOutput::Event(E::RuntimeInfo { provider, .. }) => {
+                verified = provider.as_deref() == Some("serverless")
+            }
+            ConnectionOutput::Phase(ConnectionPhase::Connected) => {
+                assert!(verified && attached);
+                connected = true;
+            }
+            ConnectionOutput::Event(E::Attached { session }) => attached = session.session_id == SID,
+            ConnectionOutput::Event(E::History { messages, .. }) => {
+                assert!(connected && attached);
+                assert_eq!(messages[0].content, "initial");
+                initial += 1;
+            }
+            ConnectionOutput::Event(E::Sessions { .. } | E::Models { .. }) => initial += 1,
+            ConnectionOutput::Event(E::TextDelta { text, .. }) => {
+                assert!(!live);
+                live = text == "live response";
+            }
+            ConnectionOutput::Event(E::TurnDone { .. }) => break,
+            ConnectionOutput::Phase(ConnectionPhase::Failed { .. }) | ConnectionOutput::Event(E::Error { .. }) => {
+                panic!("direct connection failed")
+            }
+            _ => {}
+        }
+        if initial == 3 {
+            let ticket = connection.window_history(&account(), SID, OTHER).unwrap();
+            assert!(matches!(ticket.read(), Some(E::History { session_id, .. }) if session_id == OTHER));
+            connection.send(|id| Request::SetModel { id, model: "openai:gpt".into() });
+            connection.send(|id| Request::Message { id, content: "hi from the phone".into() });
+            initial += 1;
+        }
+    }
+    assert!(live);
+    connection.stop();
+    server.join().unwrap();
+}
+
+#[test]
+fn missing_direct_session_is_terminal_for_resume_and_fork() {
+    for fork in [false, true] {
+        let (port, server) = fixture(|s| {
+            s.login();
+            s.rpc("attach_session").event(json!({"ev":"error","code":"unknown_session","message":PRIVATE}));
+        });
+        let mut config = config(port);
+        config.max_reconnect_attempts = None;
+        config.base_backoff = Duration::from_millis(5);
+        config.fork_from = fork.then(|| SID.into());
+        let (_connection, rx) = Connection::start_with_channel(config, (!fork).then(|| SID.into()));
+        loop {
+            match rx.recv_timeout(WAIT).unwrap() {
+                ConnectionOutput::Phase(ConnectionPhase::Failed { reason }) => {
+                    assert!(reason.contains("Cloud session not found.") && !reason.contains(PRIVATE));
+                    break;
+                }
+                ConnectionOutput::Phase(ConnectionPhase::Connected | ConnectionPhase::Reconnecting { .. }) => {
+                    panic!("missing session was retried or replaced")
+                }
+                _ => {}
+            }
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn direct_loopback_resume_retries_same_gateway_and_rejects_non_serverless_before_send() {
+    let (port, server) = fixture(|s| {
+        // Existing execution ids skip enrollment entirely, even on retry.
+        s.expect("/health").respond(503, json!({"error":PRIVATE}));
+        s.login();
+        s.attach(None);
+        let mut wrong = runtime();
+        wrong["provider"] = json!("local");
+        s.rpc("get_runtime_info").event(wrong);
+    });
+    let mut config = config(port);
+    config.max_reconnect_attempts = Some(1);
+    config.base_backoff = Duration::from_millis(5);
+    let (connection, rx) = Connection::start_with_channel(config, Some(SID.into()));
+    connection.send(|id| Request::Message { id, content: "must not run".into() });
+    let mut retried = false;
+    loop {
+        match rx.recv_timeout(WAIT).unwrap() {
+            ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }) => retried = true,
+            ConnectionOutput::Phase(ConnectionPhase::Failed { reason }) => {
+                assert!(retried && reason.contains("No mobile prompt was sent") && !reason.contains(PRIVATE));
+                break;
+            }
+            ConnectionOutput::Phase(ConnectionPhase::Connected)
+            | ConnectionOutput::Event(E::MessageAccepted { .. }) => panic!("unverified runtime connected"),
+            _ => {}
+        }
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_history_joins_only_the_observed_turn_and_cancel_waits_for_terminal() {
+    let (port, server) = fixture(|s| {
+        s.login();
+        s.attach(None);
+        s.rpc("get_history").ok(json!({"event": history(SID, "initial"), "active_turn_id":"remote-turn"}));
+        s.expect(&format!("/v1/sessions/{SID}/turns/remote-turn/result")).ok(json!({
+            "session_id": SID, "turn_id":"remote-turn", "response":"persisted"
+        }));
+        let mut post = s.expect("/v1/mobile/turn");
+        let tid = post.headers["x-jcode-turn-id"].clone();
+        post.stream();
+        s.expect(&format!("/v1/sessions/{SID}/turns/{tid}/cancel")).respond(202, json!({"cancelled":true}));
+        post.end("409 Conflict", "turn execution or persistence failed: turn explicitly cancelled".into());
+    });
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    client.attach_session(SID).unwrap();
+    assert_eq!(client.get_history(SID).unwrap()[0].content, "initial");
+    assert!(matches!(next(&events), E::SessionStatus { status, .. } if status == "running"));
+    assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "persisted"));
+    assert!(matches!(next(&events), E::TextDone { .. }));
+    done(&events);
+    client.send_message(SID, "stop me", vec![], None).unwrap();
+    assert!(matches!(next(&events), E::MessageAccepted { .. }));
+    assert!(client.soft_interrupt(SID, "urgent", true).is_err());
+    client.cancel(SID).unwrap();
+    assert!(matches!(next(&events), E::TurnStopped { reason: TurnStopReason::Interrupted, .. }));
+    done(&events);
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_only_negative_enrollment_selects_vm_and_switch_cannot_change_tenant() {
+    let (port, server) = fixture(|s| {
+        s.expect("/v1/cloud/execution").ok(json!({"enabled":false}));
+        s.expect("/v1/cloud/execution").respond(502, json!({"error":PRIVATE}));
+        s.login();
+        s.rpc("attach_session").ok(json!({"event":attached(),"provider":"openai"}));
+        let mut other = grant("openai");
+        other["tenant_id"] = json!("wrong-tenant");
+        s.auth("openai").ok(other);
+        s.rpc("get_history").event(history(SID, "unchanged"));
+    });
+    assert!(!local(port).enabled(&account()).unwrap());
+    assert!(local(port).enabled(&account()).is_err());
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    client.attach_session(SID).unwrap();
+    client.send_message(SID, "must not dispatch", vec![], None).unwrap();
+    assert!(matches!(next(&events), E::Error { message, .. } if message == INVALID));
+    done(&events);
+    assert_eq!(client.get_history(SID).unwrap()[0].content, "unchanged");
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_only_an_injection_receipt_confirms_a_follow_up() {
+    use crate::{LocalIntent, SessionState};
+    let (port, server) = fixture(|s| {
+        s.login();
+        s.attach(None);
+        for id in 1..=4 {
+            let mut post = s.expect("/v1/mobile/turn");
+            let tid = post.headers["x-jcode-turn-id"].clone();
+            let path = format!("/v1/sessions/{SID}/turns/{tid}");
+            post.stream();
+            let follow = s.expect(&format!("{path}/interleave"));
+            assert_eq!(follow.body["client_id"], format!("ios-{id}"));
+            let result = json!({"session_id":SID, "turn_id":tid, "response":"finished"});
+            match id {
+                1 => post.sse(json!({"type":"progress","events":[
+                    {"kind":"interleaved","display_role":"user","client_ids":["ios-1"]}
+                ]})),
+                2 => post.sse(json!({"type":"progress","events":[
+                    {"kind":"interleaved","display_role":"system","client_ids":["ios-2"]},
+                    {"kind":"interleaved","client_ids":["ios-2"]},
+                    {"kind":"interleaved","display_role":"user","client_ids":["other-phone"]}
+                ]})),
+                3 => {
+                    // /result may contain only the final answer. Do not infer
+                    // injection from that answer or retry a possibly seen send.
+                    follow.respond(202, json!({"queued":true}));
+                    drop(post);
+                    s.expect(&format!("{path}/result")).ok(result);
+                    continue;
+                }
+                _ => {
+                    follow.respond(202, json!({"queued":true}));
+                    post.end("409 Conflict", "turn execution or persistence failed: turn explicitly cancelled".into());
+                    continue;
+                }
+            }
+            // A terminal SSE frame can beat the control POST's 202 response.
+            post.end("200 OK", result.to_string());
+            follow.respond(202, json!({"queued":true}));
+        }
+    });
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    let mut state = SessionState::default();
+    state.apply(ConnectionOutput::Event(E::HelloOk {
+        version: jcode_sdk::api::API_VERSION_MAJOR,
+        server: client.server.clone(),
+        capabilities: client.capabilities.clone(),
+    }));
+    state.apply(ConnectionOutput::Event(E::Attached { session: client.attach_session(SID).unwrap() }));
+    for id in 1..=4 {
+        state.apply_intent(LocalIntent::UserSentMessage("begin".into()));
+        client.send_message(SID, "begin", vec![], None).unwrap();
+        assert!(matches!(next(&events), E::MessageAccepted { .. }));
+        state.apply_intent(LocalIntent::UserQueuedInterrupt("again".into()));
+        state.bind_queued_interrupt(id);
+        let entry = state.transcript.last().unwrap().id;
+        client.soft_interrupt_with_id(SID, "again", vec![], false, Some(&format!("ios-{id}"))).unwrap();
+        loop {
+            let event = next(&events);
+            let done = matches!(event, E::TurnDone { .. });
+            state.apply(ConnectionOutput::Event(event));
+            if done { break; }
+        }
+        assert!(!state.is_processing && !state.has_pending_interrupts());
+        assert_eq!(state.interrupt_unconfirmed(entry), id != 1);
+        assert_eq!(state.transcript.iter().find(|e| e.id == entry).unwrap().is_prompt(), id == 1);
+        assert_eq!(state.error_banner.as_deref().is_some_and(|s| s.contains("before resending")), id != 1);
+    }
+    server.join().unwrap();
+}

@@ -23,7 +23,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.
-  Cloud inference uses the shared serverless runtime through a workspace relay.
+  Enrolled Cloud chats connect directly to the serverless runtime. No sandbox starts until the agent explicitly calls the **env** tool with **action=start** for workspace access. Existing Cloud VMs keep their separate relay.
   See [the runtime boundary and rollout requirements](docs/CLOUD_RUNTIME.md).
 - Mobile session synchronization and continuation.
 - iOS integrations for notifications, sharing, deep links, and extensions.
@@ -33,6 +33,8 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 Some capabilities require a configured account, a compatible Jcode server, or platform-specific provisioning. See the focused guides below for setup details and limitations.
 
 ### Moving between sessions
+
+In an empty chat, scroll through **Common directories**. **Resume** opens the most recent live chat in that folder on the named computer, or its latest synced chat if none is live. **Start** opens a new Cloud session in the listed folder. The directory picker below the editor only changes Cloud folders.
 
 Tabs show a single line of text. Pinch two fingers together in chat, away from a photo, to zoom out. Lift to keep that zoom. Pinch again to see more sessions, or spread to zoom back in. To see all sessions at once, hold a tab or chat message and choose **Show map**.
 

@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+const UNCONFIRMED_FOLLOW_UP: &str = "Follow-up delivery wasn't confirmed. Check the transcript before resending.";
+
 /// The daemon includes the absolute prompt offset in its leading history stub.
 /// Read the wire row before role repair, filtering or inserting image rows. A
 /// quoted marker in user/assistant text or a later notice is not metadata.
@@ -738,6 +740,9 @@ pub struct SessionState {
     /// Optimistic entry ID to transport receipt. Repeated prompts are distinct.
     interrupt_receipts: HashMap<u64, String>,
     supports_interrupt_ids: bool,
+    /// Direct Cloud only. These local rows are neither active queue items nor
+    /// delivered prompts. Keep their media and receipt IDs through reattach.
+    direct_unconfirmed: Option<HashSet<u64>>,
     /// System notifications for the shell to post (drain after `apply`).
     pub alerts: Vec<Alert>,
     local_turn: LocalTurn,
@@ -794,6 +799,7 @@ impl Default for SessionState {
             pending_interrupts: vec![],
             interrupt_receipts: HashMap::new(),
             supports_interrupt_ids: false,
+            direct_unconfirmed: None,
             alerts: vec![],
             local_turn: LocalTurn::default(),
             todo_state: None,
@@ -874,6 +880,10 @@ impl SessionState {
         !self.pending_interrupts.is_empty()
     }
 
+    pub fn interrupt_unconfirmed(&self, entry: u64) -> bool {
+        self.direct_unconfirmed.as_ref().is_some_and(|ids| ids.contains(&entry))
+    }
+
     pub fn turn_started(&self) -> Option<Instant> {
         self.local_turn.started
     }
@@ -935,6 +945,7 @@ impl SessionState {
                 self.transcript.retain(|e| !e.is_queued);
                 self.pending_interrupts.clear();
                 self.interrupt_receipts.clear();
+                if let Some(ids) = &mut self.direct_unconfirmed { ids.clear(); }
             }
             LocalIntent::DismissError => {
                 self.error_banner = None;
@@ -946,6 +957,7 @@ impl SessionState {
                 self.hidden_user_prompts = Some(0);
                 self.pending_interrupts.clear();
                 self.interrupt_receipts.clear();
+                if let Some(ids) = &mut self.direct_unconfirmed { ids.clear(); }
                 self.synced_todo_replay = None;
                 self.images.clear();
                 self.local_turn = LocalTurn::default();
@@ -978,6 +990,7 @@ impl SessionState {
         match phase {
             ConnectionPhase::Connected => self.error_banner = None,
             ConnectionPhase::Failed { reason } => {
+                self.mark_unconfirmed_interrupts();
                 self.error_banner = Some(reason);
                 self.local_turn = LocalTurn::default();
                 self.is_processing = false;
@@ -986,6 +999,7 @@ impl SessionState {
                 self.status_detail = None;
             }
             ConnectionPhase::Disconnected | ConnectionPhase::Sleeping | ConnectionPhase::Reconnecting { .. } => {
+                self.mark_unconfirmed_interrupts();
                 self.local_turn = LocalTurn::default();
                 self.is_processing = false;
                 self.is_reasoning = false;
@@ -1085,6 +1099,11 @@ impl SessionState {
             HelloOk { server, capabilities, .. } => {
                 self.server_version = Some(server);
                 self.supports_interrupt_ids = capabilities.iter().any(|s| s == "soft_interrupt_ids");
+                if capabilities.iter().any(|s| s == "mobile.cloud.v1") {
+                    self.direct_unconfirmed.get_or_insert_default();
+                } else {
+                    self.direct_unconfirmed = None;
+                }
             }
             TodoState { session_id, state } => {
                 if self.session_id.as_deref().is_none_or(|s| s == session_id) {
@@ -1241,6 +1260,7 @@ impl SessionState {
             MessageAccepted { .. } => self.is_processing = true,
             SoftInterruptInjected { session_id, client_ids, display_role, .. } => {
                 if self.session_id.as_deref().is_some_and(|id| id != session_id)
+                    || (self.direct_unconfirmed.is_some() && (client_ids.is_empty() || display_role.is_none()))
                     || !transcript::confirms_input(display_role.as_deref()) {
                     return;
                 }
@@ -1284,6 +1304,7 @@ impl SessionState {
                 }
             }
             Error { message, .. } => {
+                self.mark_unconfirmed_interrupts();
                 let turn = self.alert_turn().or_else(|| self.local_turn.stopped.take()
                     .filter(|_| self.error_banner.as_deref() == Some(&message)));
                 self.turn_over();
@@ -1412,7 +1433,8 @@ impl SessionState {
         self.session_id = Some(session_id);
         // An attach snapshot can race a newly queued interrupt. Keep the row,
         // local media and receipt until the daemon confirms or cancels it.
-        let queued: Vec<_> = if self.pending_interrupts.is_empty() {
+        let queued: Vec<_> = if self.pending_interrupts.is_empty()
+            && self.direct_unconfirmed.as_ref().is_none_or(HashSet::is_empty) {
             Vec::new()
         } else {
             self.transcript.extract_if(.., |e| e.is_queued).collect()
@@ -1592,7 +1614,7 @@ impl SessionState {
     /// client's injection. Older id-less servers can only acknowledge FIFO.
     fn take_pending_interrupt(&mut self, client_id: Option<&str>) -> Option<TranscriptEntry> {
         let (n, (index, _)) = self.transcript.iter().enumerate()
-            .filter(|(_, e)| e.is_queued).enumerate().find(|(_, (_, row))| {
+            .filter(|(_, e)| e.is_queued && !self.interrupt_unconfirmed(e.id)).enumerate().find(|(_, (_, row))| {
                 client_id.is_none_or(|id| self.interrupt_receipts.get(&row.id).is_some_and(|s| s == id))
             })?;
         let entry = self.transcript.remove(index);
@@ -1602,6 +1624,21 @@ impl SessionState {
     }
 
     fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) {
+        // A recovered progress snapshot can supply a missing receipt. Confirm
+        // it in place without ending a newer stream or consuming its queue.
+        if let (Some(ids), Some(client_id)) = (&mut self.direct_unconfirmed, client_id)
+            && let Some(id) = ids.iter().copied().find(|id| self.interrupt_receipts.get(id).is_some_and(|s| s == client_id))
+        {
+            ids.remove(&id);
+            self.interrupt_receipts.remove(&id);
+            if let Some(row) = self.transcript.iter_mut().find(|row| row.id == id) {
+                row.is_queued = false;
+            }
+            if ids.is_empty() && self.error_banner.as_deref() == Some(UNCONFIRMED_FOLLOW_UP) {
+                self.error_banner = None;
+            }
+            return;
+        }
         let Some(mut e) = self.take_pending_interrupt(client_id) else { return };
         e.is_queued = false;
         if Alert::apple_fallback() { self.local_turn.prompt_id = Some(e.id); }
@@ -1609,7 +1646,22 @@ impl SessionState {
         self.transcript.push(e);
     }
 
+    // A 202 only admits a message to this turn's inbox. Input arriving after
+    // the last injection point can be discarded, and a result lookup can miss
+    // the receipt. Neither outcome authorizes marking it delivered or replaying it.
+    fn mark_unconfirmed_interrupts(&mut self) {
+        let Some(ids) = &mut self.direct_unconfirmed else { return };
+        if self.pending_interrupts.is_empty() { return; }
+        ids.extend(self.transcript.iter().filter(|e| e.is_queued).map(|e| e.id));
+        self.pending_interrupts.clear();
+        self.error_banner.get_or_insert_with(|| UNCONFIRMED_FOLLOW_UP.into());
+    }
+
     fn drain_pending_interrupts(&mut self) {
+        if self.direct_unconfirmed.is_some() {
+            self.mark_unconfirmed_interrupts();
+            return;
+        }
         self.pending_interrupts.clear();
         self.interrupt_receipts.clear();
         for e in &mut self.transcript {
@@ -2668,6 +2720,46 @@ mod tests {
         assert_eq!(s.transcript.last().unwrap().id, first);
         assert!(s.transcript.last().unwrap().is_prompt());
         assert_eq!(s.images_for(first), [photo(1)]);
+    }
+
+    #[test]
+    fn direct_reattach_preserves_uncertain_media_and_matches_only_the_original_receipt() {
+        let mut s = SessionState { session_id: Some(sid()), is_processing: true, ..Default::default() };
+        let hello = || E::HelloOk {
+            version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into(), "soft_interrupt_ids".into()],
+        };
+        ev(&mut s, hello());
+        s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
+        s.bind_queued_interrupt(41);
+        let first = s.transcript[0].id;
+        s.attach_images_to_last_prompt(vec![photo(1)]);
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        ev(&mut s, hello());
+        s.apply_history(sid(), vec![hm("user", "same")], vec![]);
+        assert!(s.interrupt_unconfirmed(first));
+        assert_eq!(s.images_for(first), [photo(1)]);
+        assert!(!s.has_pending_interrupts());
+        for id in [42, 43] {
+            s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
+            s.bind_queued_interrupt(id);
+        }
+        ev(&mut s, injected("s", &["ios-43"], Some("user")));
+        assert_eq!(s.pending_interrupts, ["same"]);
+        ev(&mut s, E::TextDelta { session_id: sid(), message_id: None, text: "live".into() });
+        ev(&mut s, injected("other", &["ios-41"], Some("user")));
+        assert!(s.interrupt_unconfirmed(first));
+        ev(&mut s, injected("s", &["ios-41", "ios-41"], Some("user")));
+        assert!(!s.interrupt_unconfirmed(first));
+        assert!(s.transcript.last().unwrap().is_streaming);
+        assert_eq!(s.pending_interrupts, ["same"]);
+        assert_eq!(s.images_for(first), [photo(1)]);
+        ev(&mut s, E::Error { code: jcode_sdk::api::ErrorCode::Internal, message: "turn failed".into() });
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+        assert_eq!(s.error_banner.as_deref(), Some("turn failed"));
+        assert_eq!(s.transcript.iter().filter(|e| s.interrupt_unconfirmed(e.id)).count(), 1);
+        s.apply_intent(LocalIntent::ClearedConversation);
+        assert!(s.interrupt_receipts.is_empty() && s.images.is_empty());
+        assert!(s.direct_unconfirmed.unwrap().is_empty());
     }
 
     #[test]

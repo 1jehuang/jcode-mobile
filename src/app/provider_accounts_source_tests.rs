@@ -119,7 +119,7 @@ fn newest_workspace_report_wins_and_mask_collisions_never_select_a_quota(cx: &mu
         let groups = app.provider_groups(&app.session, now);
         assert_eq!(groups[0].source, "Cloud VM");
         assert_eq!(groups[0].active, None);
-        assert_eq!(groups[1].source, "Cloud sandbox");
+        assert_eq!(groups[1].source, "Cloud chat");
         assert_eq!(groups[1].active, Some(1));
         assert_eq!(groups[1].accounts[1].windows[0].left_pct, 25);
         app.synced.replace_sessions(vec![computer(
@@ -141,7 +141,7 @@ fn newest_workspace_report_wins_and_mask_collisions_never_select_a_quota(cx: &mu
             1,
             "a newer empty inventory revokes the older VM report"
         );
-        assert_eq!(groups[0].source, "Cloud sandbox");
+        assert_eq!(groups[0].source, "Cloud chat");
         assert_eq!(groups[0].active, None);
     });
 }

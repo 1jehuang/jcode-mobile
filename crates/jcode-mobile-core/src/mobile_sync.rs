@@ -98,6 +98,9 @@ fn optional_layout<'de, D: serde::Deserializer<'de>>(
 /// commands may execute on another machine. Neither follows from `source`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct LiveContext {
+    /// The live receiver can start idle sessions beside this conversation.
+    #[serde(default)]
+    pub session_actions: bool,
     pub runtime: Option<String>,
     pub execution_machine: Option<String>,
     pub model: Option<String>,
@@ -460,6 +463,10 @@ fn read_transcript(
 }
 
 impl SyncedSession {
+    pub fn supports_session_actions(&self) -> bool {
+        self.can_message() && self.context.as_ref().is_some_and(|c| c.session_actions)
+    }
+
     pub fn can_message(&self) -> bool {
         self.source == "local" && self.live
     }
@@ -490,6 +497,64 @@ impl SyncedSession {
                     .unwrap_or_default()
             })
             .unwrap_or_else(|| self.session_id.clone())
+    }
+}
+
+/// Resolved on the computer that owns the source, never from a phone-supplied
+/// path. Older servers reject these kinds rather than treating them as prompts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionShortcut {
+    Repo,
+    Home,
+    Fork,
+}
+
+impl SessionShortcut {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Repo => "local_repo",
+            Self::Home => "local_home",
+            Self::Fork => "local_fork",
+        }
+    }
+
+    pub fn start_on_computer(
+        self,
+        account: &Account,
+        source: &SyncedSession,
+    ) -> Result<Command, String> {
+        if !source.supports_session_actions() {
+            return Err("This computer isn't accepting new sessions".into());
+        }
+        transcript_path(&source.session_id)?;
+        let body = serde_json::json!({"kind": self.kind(), "session_id": source.session_id});
+        let mut value = request(account, "session_action", "/mobile/commands", Some(body))?;
+        let command: Command =
+            serde_json::from_value(value["command"].take()).map_err(|e| e.to_string())?;
+        validate_command_id(&command.command_id)?;
+        self.destination(&source.session_id, &command)?;
+        Ok(command)
+    }
+
+    pub fn destination(self, source: &str, command: &Command) -> Result<Option<String>, String> {
+        if command.kind != self.kind() || command.session_id.as_deref() != Some(source) {
+            return Err("Computer returned a different session or action".into());
+        }
+        match command.status.as_str() {
+            "queued" | "running" => Ok(None),
+            "done" => command
+                .result_session_id
+                .as_ref()
+                .filter(|id| id.as_str() != source && transcript_path(id).is_ok())
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| "Computer did not return a new session".into()),
+            "failed" => Err(command
+                .error
+                .clone()
+                .unwrap_or_else(|| "Could not start session".into())),
+            _ => Err("Unknown computer session status".into()),
+        }
     }
 }
 
@@ -1179,6 +1244,57 @@ mod tests {
             },
             task,
         )
+    }
+
+    #[test]
+    fn computer_shortcuts_send_only_the_action_and_source_and_validate_receipts() {
+        use serde_json::json;
+        let mut source: SyncedSession = serde_json::from_value(json!({
+            "session_id":"parent", "source":"local", "live":true, "cwd":"/private/repo",
+            "context":{"session_actions":true}
+        }))
+        .unwrap();
+        for (action, kind) in [
+            (SessionShortcut::Repo, "local_repo"),
+            (SessionShortcut::Home, "local_home"),
+            (SessionShortcut::Fork, "local_fork"),
+        ] {
+            let (account, request) = mock_response(
+                202,
+                json!({"command":{
+                    "command_id":"12345678-1234-1234-1234-123456789abc", "kind":kind,
+                    "session_id":"parent", "status":"queued"
+                }}),
+            );
+            let mut receipt = action.start_on_computer(&account, &source).unwrap();
+            let sent = request.join().unwrap();
+            assert!(sent.starts_with("POST /v1/mobile/commands HTTP/1.1"));
+            let body: serde_json::Value =
+                serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body, json!({"kind":kind,"session_id":"parent"}));
+            assert_eq!(action.destination("parent", &receipt), Ok(None));
+            receipt.status = "done".into();
+            for bad in [None, Some("parent"), Some("../elsewhere")] {
+                receipt.result_session_id = bad.map(str::to_owned);
+                assert!(action.destination("parent", &receipt).is_err());
+            }
+            receipt.result_session_id = Some("child".into());
+            assert_eq!(
+                action.destination("parent", &receipt),
+                Ok(Some("child".into()))
+            );
+            assert!(action.destination("other", &receipt).is_err());
+            receipt.kind = "transfer".into();
+            assert!(action.destination("parent", &receipt).is_err());
+        }
+        source.live = false;
+        assert!(!source.supports_session_actions());
+        source.live = true;
+        source.source = "cloud".into();
+        assert!(!source.supports_session_actions());
+        source.source = "local".into();
+        source.context = None;
+        assert!(!source.supports_session_actions());
     }
 
     #[test]
