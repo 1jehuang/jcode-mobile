@@ -14,9 +14,11 @@ pub(crate) const UNDERPAINT: f32 = 240.;
 /// Maximum 420pt board viewport, padding and margins. Keep the tool window
 /// and measured-row overscan large enough to cover it too.
 pub(crate) const BOARD_UNDERPAINT: f32 = 450.;
-const HEAD: f32 = 0.64;
+// The board and input faces add their own tint. Keep the wash beneath them
+// light enough to see a blurred line, and meet each fade at the same alpha.
+const HEAD: f32 = 0.56;
 const PAPER_EDGE: f32 = 0.97;
-const FOOT: f32 = 0.78;
+const FOOT: f32 = 0.68;
 
 // Contrast can gently fall off over a line of text. Defocus belongs *under*
 // the chrome: only the last, weak part of its ramp reaches into the reader.
@@ -37,7 +39,7 @@ pub(crate) fn wash(color: Hsla, from: f32, to: f32) -> Background {
 }
 
 pub(crate) fn editor(bg: Hsla) -> Background {
-    wash(bg, FOOT, 0.88)
+    wash(bg, FOOT, 0.78)
 }
 
 pub(crate) fn pill(surface: Hsla) -> Background {
@@ -97,7 +99,7 @@ impl Glass {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .bg(wash(bg, 0.70, HEAD))
+                    .bg(wash(bg, 0.62, HEAD))
                     .child(
                         gpui::canvas(
                             move |bounds, _, _| overlays.board.set(bounds.size.height),

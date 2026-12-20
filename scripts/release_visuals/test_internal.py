@@ -63,6 +63,17 @@ class InternalTests(unittest.TestCase):
                 self.assertEqual(env['JCODE_MOBILE_APPEARANCE'], appearance)
                 self.assertEqual(env['JCODE_MOBILE_SIZE'], '390x844')
 
+    def test_glass_reply_scrolls_a_long_answer_under_an_active_plan(self):
+        session, = internal.inventory('glass-reply')
+        self.assertEqual([t['status'] for t in session['todos']], ['completed', 'in_progress'])
+        self.assertNotIn('todos', internal.inventory('read-reply')[0])
+        rows = internal.messages('glass-reply')
+        self.assertEqual(rows[:-1], internal.messages('read-reply'))
+        self.assertEqual(rows[-1]['role'], 'assistant')
+        touch = Mock()
+        internal.interact('glass-reply', touch)
+        touch.assert_called_once_with('mousemove', 380, 545, 'click', '--repeat', 2, '--delay', 30, 4)
+
     def test_tab_phases_only_changes_the_focused_plan(self):
         sessions = internal.inventory('tab-phases')
         original = internal.inventory('tab-signals')

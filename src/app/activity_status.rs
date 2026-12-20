@@ -184,11 +184,11 @@ impl Line {
                 .map(|start| start.elapsed().as_secs()),
             Some(_) => agent.and_then(|a| a.since).map(|s| (now - s) as u64),
         };
-        // Opening a busy tab is not the start of its turn. Show a lower bound
-        // rather than timing from the last message, session creation or launch.
+        // Prefer the turn start. If we joined mid-turn, count only the time
+        // observed here and format it like any other elapsed duration.
         let time = elapsed
-            .map(format_elapsed)
-            .or_else(|| observed.map(|d| format!("≥{}", format_elapsed(d.as_secs()))));
+            .or_else(|| observed.map(|d| d.as_secs()))
+            .map(format_elapsed);
         let mut fields = Vec::new();
         if local.is_none() {
             if let Some((input, output)) = session.live_tokens() {
@@ -405,7 +405,7 @@ mod tests {
             )
         };
         assert_eq!(line(&s).phase, "running bash");
-        assert_eq!(line(&s).time.as_deref(), Some("≥1m 4s"));
+        assert_eq!(line(&s).time.as_deref(), Some("1m 4s"));
         assert_eq!(line(&s).fields, ["Check the build"]);
         s.transcript[0].tool_calls[0].status = ToolStatus::Succeeded;
         assert_eq!(line(&s).phase, "working");
@@ -427,7 +427,14 @@ mod tests {
             "items":[{"id":"local", "title":"Build", "origin":"laptop", "state":"running", "detail":"read", "since":1340}]
         })).unwrap();
         let agent = local_agent(&row, &s, &agents, 5000).unwrap();
-        let line = Line::new(&s, "working", Some(&row), Some(agent), 5000, None);
+        let line = Line::new(
+            &s,
+            "working",
+            Some(&row),
+            Some(agent),
+            5000,
+            Some(Duration::from_secs(2)),
+        );
         assert_eq!(line.time.as_deref(), Some("1h 1m"));
         assert_eq!(line.fields, ["read"]);
         assert!(local_agent(&row, &s, &agents, 5100).is_none());
@@ -435,7 +442,14 @@ mod tests {
         agents.items[0].since = Some(5001);
         assert!(local_agent(&row, &s, &agents, 5000).is_none());
         agents.items[0].since = None;
-        assert!(local_agent(&row, &s, &agents, 5000).is_some());
+        let agent = local_agent(&row, &s, &agents, 5000).unwrap();
+        let observed =
+            |duration| Line::new(&s, "working", Some(&row), Some(agent), 5000, duration).time;
+        assert_eq!(
+            observed(Some(Duration::from_secs(2))).as_deref(),
+            Some("2s")
+        );
+        assert_eq!(observed(None), None);
         agents.items[0].state = AgentState::Waiting;
         assert!(local_agent(&row, &s, &agents, 5000).is_none());
         agents.items[0].state = AgentState::Running;

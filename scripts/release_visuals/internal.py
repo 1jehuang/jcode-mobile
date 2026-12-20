@@ -94,7 +94,7 @@ def messages(action):
         add('user', 'What causes the red glow at sunset?')
         add('assistant', 'Sunlight travels through more air at sunset. \ue200cite\ue202turn0view0\ue201 '
             'Shorter blue wavelengths scatter away, leaving warm reds and oranges.')
-    elif action in ('voice', 'read-reply', 'reply-edge'):
+    elif action in ('voice', 'read-reply', 'reply-edge', 'glass-reply'):
         add('user', 'Plan a weekend by the lake.')
         add('assistant', '**Stop 1: Pine Ridge**\n\nFollow the marked trail beyond the old lookout. '
             'Bring a map, a windbreaker and plenty of water.\n\nAllow an hour for the walk and another '
@@ -107,6 +107,9 @@ def messages(action):
         add('assistant', '**The next morning**\n\nHead back early for a different view from the water. '
             'Rent a canoe at the dock or take the first ferry to the island.\n\nFinish with brunch at the '
             'bakery across from the station before taking the train home.')
+        if action == 'glass-reply':
+            add('assistant', '**Return trip**\n\nThe last train leaves after sunset. Pick up your tickets '
+                'at the station before heading to the pier. Keep a light jacket handy for the ferry ride.')
     else:
         add('user', 'Where should we watch the sunset?')
         add('assistant', 'Try the west pier for a view across the lake.')
@@ -159,6 +162,9 @@ def inventory(action):
                                   account_masked_email='a***z@example.invalid' if action == 'footer' else None),
                      layout=dict(output=1, workspace=1, column=i+1, row=1, active=i == 0, focused=i == 0))
                 for i, title in enumerate(titles)]
+    if action == 'glass-reply':
+        sessions[0]['todos'] = [dict(id='route', content='Plan the route', priority='high', status='completed'),
+                                dict(id='ferry', content='Check ferry times', priority='high', status='in_progress')]
     if action in TAB_SIGNALS:
         # Repeat the same history sizes in each workspace, but reverse the
         # progress gradient so completion and transcript length vary independently.
@@ -320,6 +326,9 @@ def interact(action, touch):
                   'sleep', '0.09', 'mousemove', 205, 482, 'sleep', '0.15')
             if action == 'sidebar-closed':
                 touch('mouseup', 1)
+    elif action == 'glass-reply':
+        # Stop mid-answer so real text scrolls behind both translucent faces.
+        touch('mousemove', 380, 545, 'click', '--repeat', 2, '--delay', 30, 4)
     elif action == 'read-reply':
         touch('mousemove', 380, 545, 'click', '--repeat', 9, '--delay', 30, 4)
     elif action in ('start-tab', *REPOS):

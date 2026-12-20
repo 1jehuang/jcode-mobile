@@ -1078,7 +1078,7 @@
             "src/app/activity_status.rs::tests::synced_tools_and_progress_never_borrow_cloud_metrics",
             "src/app/activity_status.rs::tests::only_fresh_matching_running_agents_supply_synced_turn_time"
           ],
-          "note": "Synthetic events scope Cloud phases and reported usage to one turn. Synced tool intent and progress use no Cloud metrics. A fresh matching running agent supplies turn time, otherwise the observed duration is a lower bound."
+          "note": "Synthetic events scope Cloud phases and reported usage to one turn. Synced tool intent and progress use no Cloud metrics. A matching agent's start time takes priority over locally observed time. Both display a plain duration, omitted when neither clock is available."
         }
       ]
     },
