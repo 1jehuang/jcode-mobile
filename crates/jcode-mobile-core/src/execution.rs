@@ -21,6 +21,11 @@ const LOGIN: &str = "Sync your provider logins from Jcode on your computer and r
 const SMALL: u64 = 64 * 1024;
 type Response = ureq::http::Response<ureq::Body>;
 
+// The SDK carries a fixed display message, never the gateway's error body.
+pub const VIDEO_UNSUPPORTED: &str = "Cloud couldn't read this video. Try sending still frames or remove the video.";
+pub const LOGIN_REFRESH_FAILED: &str =
+    "Cloud couldn't refresh the selected provider login. Sign in to that provider again or choose another model.";
+
 // Local display bridge through the pinned SDK, never an HTTP command or a worker name.
 pub(crate) const SANDBOX_ACTIVE: &str = "mobile_sandbox_active";
 

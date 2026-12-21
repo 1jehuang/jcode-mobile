@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 mod environments;
 mod fork;
 mod serving;
+mod rejections;
 
 const SID: &str = "session_exec-seal_1234567890123_ab";
 const OTHER: &str = "session_exec-frog_1234567890123_cd";
@@ -157,6 +158,22 @@ impl Server {
         let req = self.rpc("attach_session");
         assert_eq!(req.body["session_id"], SID);
         req.ok(json!({"event": attached(), "provider":"anthropic", "active_turn_id":active}));
+    }
+
+    fn resume(&self) {
+        self.login();
+        self.attach(None);
+        self.rpc("get_runtime_info").event(runtime());
+        for _ in 0..3 {
+            let rpc = self.expect("/v1/mobile/cloud");
+            let event = match rpc.body["req"].as_str().unwrap() {
+                "get_history" => history(SID, "initial"),
+                "list_models" => json!({"ev":"models", "session_id":SID, "models":["claude"]}),
+                "list_sessions" => json!({"ev":"sessions", "sessions":[{"session_id":SID, "status":"idle"}]}),
+                _ => panic!("unexpected metadata action"),
+            };
+            rpc.event(event);
+        }
     }
 }
 
@@ -980,19 +997,7 @@ fn direct_loopback_withdraws_only_the_waiting_middle_follow_up() {
     // the next follow-up until the test releases the current POST with a 202.
     let (wire, posts) = std::sync::mpsc::channel();
     let (port, server) = fixture(move |s| {
-        s.login();
-        s.attach(None);
-        s.rpc("get_runtime_info").event(runtime());
-        for _ in 0..3 {
-            let rpc = s.expect("/v1/mobile/cloud");
-            let event = match rpc.body["req"].as_str().unwrap() {
-                "get_history" => history(SID, "initial"),
-                "list_models" => json!({"ev":"models", "session_id":SID, "models":["claude"]}),
-                "list_sessions" => json!({"ev":"sessions", "sessions":[{"session_id":SID, "status":"idle"}]}),
-                _ => panic!("unexpected metadata action"),
-            };
-            rpc.event(event);
-        }
+        s.resume();
         let mut turn = s.expect("/v1/mobile/turn");
         let tid = turn.headers["x-jcode-turn-id"].clone();
         turn.stream();

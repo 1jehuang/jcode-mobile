@@ -5,6 +5,8 @@ use jcode_sdk::api::TurnStopReason;
 use std::collections::{HashMap, HashSet};
 
 const UNCERTAIN: &str = "Cloud turn outcome unknown. Check the transcript before resending.";
+// The gateway bounds unstructured error detail to 600 bytes plus its envelope.
+const REJECTION_LIMIT: u64 = 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -181,6 +183,9 @@ impl Stream<'_> {
         let Ok(response) = response else { return Ok(None) };
         let status = response.status().as_u16();
         if status != 200 {
+            if let Some(error) = http_rejection(response) {
+                return Err(error);
+            }
             if status >= 500 {
                 return Ok(None);
             }
@@ -217,6 +222,9 @@ impl Stream<'_> {
                         && body == "turn execution or persistence failed: turn explicitly cancelled"
                     {
                         return Ok(Some(Finish::Interrupted));
+                    }
+                    if let Some(error) = gateway_rejection(&status, &body) {
+                        return Err(error);
                     }
                     let code = status.split_whitespace().next().and_then(|code| code.parse().ok()).unwrap_or(0);
                     return Err(turn_error(code));
@@ -478,6 +486,48 @@ impl Stream<'_> {
             Ok(())
         });
     }
+}
+
+// A plain proxy 502 is still ambiguous. Only a complete gateway rejection
+// can bypass the read-only result lookup, never a prefix or a partial read.
+fn http_rejection(mut response: Response) -> Option<Error> {
+    let status = match response.status().as_u16() {
+        409 => "409 Conflict",
+        502 => "502 Bad Gateway",
+        _ => return None,
+    };
+    if response.body().mime_type()? != "text/plain"
+        || response.body().content_length().is_some_and(|size| size > REJECTION_LIMIT)
+    {
+        return None;
+    }
+    let body = response.body_mut().with_config().limit(REJECTION_LIMIT).read_to_vec().ok()?;
+    gateway_rejection(status, std::str::from_utf8(&body).ok()?)
+}
+
+// SSE end frames carry the same body as plain HTTP. Match the whole reason:
+// a provider quote or a committed-turn marker must not become a preflight error.
+fn gateway_rejection(status: &str, body: &str) -> Option<Error> {
+    const REFRESH: &str = "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model.";
+    const WORKER: &str = "Hosted video requires a compatible submitting worker. Upgrade your Jcode client and reconnect.";
+    const VIDEO_SUFFIX: &str = ") does not accept video. Choose GPT-6.3 Astra or a video-capable Gemini or OpenRouter model, or remove the attachment.";
+    if body.len() as u64 > REJECTION_LIMIT {
+        return None;
+    }
+    let detail = body.strip_prefix("turn execution or persistence failed: ")?;
+    let message = match (status, detail) {
+        ("409 Conflict", REFRESH) => LOGIN_REFRESH_FAILED,
+        ("502 Bad Gateway", WORKER) => VIDEO_UNSUPPORTED,
+        ("502 Bad Gateway", detail) => {
+            let model = detail.strip_prefix("The selected model or route (")?.strip_suffix(VIDEO_SUFFIX)?;
+            if model.is_empty() || !model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/@+".contains(&b)) {
+                return None;
+            }
+            VIDEO_UNSUPPORTED
+        }
+        _ => return None,
+    };
+    Some(Error::new(ErrorKind::Harness(ErrorCode::InvalidRequest), message))
 }
 
 fn turn_error(status: u16) -> Error {
