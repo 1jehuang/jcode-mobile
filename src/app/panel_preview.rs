@@ -85,7 +85,7 @@ impl MobileApp {
             for notice in &session.notices {
                 rows.push(self.render_live_notice(notice, &parked.expanded_notices, t, cx));
             }
-            if let Some(activity) = Self::activity_for(session) {
+            if let Some(activity) = self.panel_activity(session) {
                 parked.preview_activity_orb.update(cx, |orb, cx| orb.set_state(orb_state(activity), cx));
                 // A held swipe already redraws. Share the clock with the landing
                 // frame without arming a timer for an inactive tab or map card.
@@ -117,7 +117,7 @@ impl MobileApp {
                 .children(prompt)
                 .children(transcript_scrollbar(parked.scroll.bounds().size.height, max, offset, t))
                 .when(show_jump, |d| d.child(Self::jump_overlay()
-                    .child(Self::jump_pill(Self::jump_status_text_for(session), t, &glass))))
+                    .child(Self::jump_pill(self.jump_status_text_for(session), t, &glass))))
                 .into_any_element()
         };
         Some(div().id(("panel-preview", id)).debug_selector(move || format!("panel-preview-{id}"))

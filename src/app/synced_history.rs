@@ -314,8 +314,9 @@ impl MapRead {
 }
 
 impl MobileApp {
-    pub(in crate::app) fn review_preview_busy_at(&self, tab: u64) -> Option<u64> {
-        self.synced.chats.get(&tab)?.history.preview_busy_at
+    pub(in crate::app) fn review_busy_preview(&self, tab: u64) -> Option<(u64, Option<i64>)> {
+        let history = &self.synced.chats.get(&tab)?.history;
+        Some((history.preview_busy_at?, history.uploaded_at_ms))
     }
 
     pub(in crate::app) fn review_waiting_tail(&self, tab: u64) -> Option<&SyncedSnapshot> {
@@ -790,7 +791,11 @@ impl MobileApp {
             chat.session.message_count = tail.session.message_count;
             return changed;
         }
-        changed |= h.preview_busy_at.take().is_some();
+        // A metadata-only poll may have started before the preview. Its
+        // arrival alone must not clear newer activity from the same host.
+        if tail.session.host != chat.session.host || tail.session.updated_at_ms >= h.uploaded_at_ms {
+            changed |= h.preview_busy_at.take().is_some();
+        }
         // Conditional transcript hits can still change the pinned board. An
         // explicit empty snapshot clears it even if an old tool call remains.
         if chat.session.todos != tail.session.todos {

@@ -3016,7 +3016,7 @@ impl MobileApp {
                 })
                 .when((!at_bottom && max > px(0.)) || self.local_tail_waiting(), |d| {
                     let now = sidebar::now_ms();
-                    let (status, next) = Self::jump_status_at(&self.session, now);
+                    let (status, next) = self.panel_jump_status(&self.session, now);
                     let spoken: SharedString = if let Some(next) = next {
                         // Reuse one wakeup across redraws. GPUI drops this task when
                         // the pill disappears, changes age, or resumes live status.
@@ -3276,7 +3276,17 @@ impl MobileApp {
     }
 
     fn activity(&self) -> Option<&'static str> {
-        Self::activity_for(&self.session)
+        self.panel_activity(&self.session)
+    }
+
+    fn panel_activity(&self, session: &SessionState) -> Option<&'static str> {
+        // Both visible review panels passed the live readiness check. A
+        // computer seed can still have its original processing flag until
+        // its own poll arrives. Keep ordinary panels and the map unchanged.
+        if self.doom_scrolling() && !self.map.visible() {
+            return None;
+        }
+        Self::activity_for(session)
     }
 
     fn jump_overlay() -> gpui::Div {
@@ -3311,16 +3321,25 @@ impl MobileApp {
 
     #[cfg(test)]
     fn jump_status_text(&self) -> String {
-        Self::jump_status_text_for(&self.session)
+        self.jump_status_text_for(&self.session)
     }
 
-    fn jump_status_text_for(session: &SessionState) -> String {
-        Self::jump_status_at(session, sidebar::now_ms()).0
+    fn jump_status_text_for(&self, session: &SessionState) -> String {
+        self.panel_jump_status(session, sidebar::now_ms()).0
     }
 
     /// Preview panels share the label but never start timers.
+    fn panel_jump_status(&self, session: &SessionState, now: u64) -> (String, Option<u64>) {
+        Self::jump_label(session, now, self.panel_activity(session))
+    }
+
+    #[cfg(test)]
     fn jump_status_at(session: &SessionState, now: u64) -> (String, Option<u64>) {
-        let status = match Self::activity_for(session) {
+        Self::jump_label(session, now, Self::activity_for(session))
+    }
+
+    fn jump_label(session: &SessionState, now: u64, activity: Option<&str>) -> (String, Option<u64>) {
+        let status = match activity {
             None if let Some(end) = session.turn_finished_at_ms.filter(|&ms| ms > 0 && ms <= now) => {
                 let (age, next) = sidebar::time_ago_and_next(end, now);
                 return (format!("Latest · {age}"), Some(next));

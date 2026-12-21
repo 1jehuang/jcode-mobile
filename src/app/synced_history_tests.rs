@@ -846,6 +846,89 @@ fn earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail(
 }
 
 #[gpui::test]
+fn doom_scroll_busy_preview_outlives_older_inventory_and_namesakes(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let mut row = live();
+        row.host = Some("home".into());
+        row.updated_at_ms = Some(1);
+        app.seed_startup_local(&row, cx);
+        app.set_doom_scroll(true, cx);
+        assert_eq!(app.swipe_neighbors(), (Some(1), Some(1)));
+        let mut preview = tail(0, 2);
+        preview.session = row.clone();
+        preview.session.updated_at_ms = Some(3);
+        preview.session.busy = true;
+        preview.preview_only = true;
+        assert!(app.apply_local_tail(1, Ok(preview), None));
+        assert!(!app.computer_session(1).unwrap().busy);
+        assert!(!app.parked[0].session.is_processing);
+        assert_eq!(app.swipe_neighbors(), (None, None));
+
+        // Guarantee a later arrival even when the entire test fits into 1ms.
+        app.synced
+            .chats
+            .get_mut(&1)
+            .unwrap()
+            .history
+            .preview_busy_at = Some(crate::app::sidebar::now_ms() - 1);
+        row.updated_at_ms = Some(2);
+        app.synced.replace_sessions(vec![row.clone()]);
+        assert_eq!(app.swipe_neighbors(), (None, None));
+        app.apply_local_tail(1, Ok(Tail::metadata(row.clone())), None);
+        assert_eq!(app.swipe_neighbors(), (None, None));
+        row.updated_at_ms = Some(4);
+        let mut namesake = row.clone();
+        namesake.host = Some("work".into());
+        app.synced.replace_sessions(vec![namesake]);
+        assert_eq!(app.swipe_neighbors(), (None, None));
+        app.synced.replace_sessions(vec![row]);
+        assert_eq!(app.swipe_neighbors(), (Some(1), Some(1)));
+    });
+}
+
+#[gpui::test]
+fn doom_scroll_completed_computer_preview_does_not_paint_its_busy_seed(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let mut row = live();
+        row.updated_at_ms = Some(1);
+        row.busy = true;
+        app.seed_startup_local(&row, cx);
+        app.set_doom_scroll(true, cx);
+        assert_eq!(app.swipe_neighbors(), (None, None));
+        row.busy = false;
+        row.updated_at_ms = Some(2);
+        app.synced.replace_sessions(vec![row.clone()]);
+        let mut preview = tail(0, 2);
+        preview.session = row;
+        preview.preview_only = true;
+        assert!(app.apply_local_tail(1, Ok(preview), None));
+        cx.notify();
+    });
+    draw(cx);
+    view.update(cx, |app, cx| {
+        let parked = &app.parked[0].session;
+        assert!(parked.is_processing);
+        assert_eq!(app.panel_activity(parked), None);
+        assert_eq!(app.jump_status_text_for(parked), "Latest");
+        assert_eq!(app.swipe_neighbors(), (Some(1), Some(1)));
+        app.focus_tab(1, cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("entry-1").is_some());
+    assert!(cx.debug_bounds("transcript-activity").is_none());
+    view.update(cx, |app, cx| {
+        assert!(app.doom_scrolling() && app.session.is_processing);
+        assert_eq!(app.jump_status_text(), "Latest");
+        app.set_doom_scroll(false, cx);
+        assert_eq!(app.jump_status_text(), "Responding");
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("transcript-activity").is_some());
+}
+
+#[gpui::test]
 fn synced_latest_age_tracks_deferred_replies_while_reading_back(cx: &mut TestAppContext) {
     const NOW: u64 = 1_735_689_720_000; // 2025-01-01T00:02:00Z
     let mut messages = rows(0..66);

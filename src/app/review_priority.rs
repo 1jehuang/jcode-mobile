@@ -72,11 +72,6 @@ impl MobileApp {
     fn review_computer_busy(&self, id: u64, seed: &SyncedSession, now: u64) -> bool {
         let polled = self.computer_context_poll_ms(id);
         let seen = self.synced.last_live(&seed.session_id);
-        if self.review_preview_busy_at(id).is_some_and(|at| {
-            now.saturating_sub(at) <= LIVE_FOR_MS && Some(at) >= seen && Some(at) >= polled
-        }) {
-            return true;
-        }
         let row = seen
             .filter(|&at| now.saturating_sub(at) <= LIVE_FOR_MS)
             .and_then(|at| {
@@ -92,6 +87,16 @@ impl MobileApp {
                     })
                     .max_by_key(|row| row.updated_at_ms)
             });
+        // last_live alone is keyed by ID. A namesake on a different host
+        // or a late inventory older than the preview cannot make it ready.
+        if let Some((at, revision)) = self.review_busy_preview(id)
+            && now.saturating_sub(at) <= LIVE_FOR_MS
+            && !row.is_some_and(|r| {
+                r.updated_at_ms > revision || (r.updated_at_ms == revision && seen > Some(at))
+            })
+        {
+            return true;
+        }
         row.unwrap_or(seed).busy
     }
 
