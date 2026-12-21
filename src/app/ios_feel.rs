@@ -13,6 +13,15 @@ use std::time::{Duration, Instant};
 // Only an immediate return across STOP is an undo. A quick lift still sends.
 const VOICE_UNDO_WINDOW: Duration = Duration::from_millis(500);
 
+const TOAST_FADE_IN: Duration = Duration::from_millis(150);
+const TOAST_FADE_AT: Duration = Duration::from_millis(1300);
+const TOAST_DURATION: Duration = Duration::from_millis(1600);
+
+fn toast_opacity(age: Duration) -> f32 {
+    (age.as_secs_f32() / TOAST_FADE_IN.as_secs_f32()).min(1.)
+        * (TOAST_DURATION.saturating_sub(age).as_secs_f32() / (TOAST_DURATION - TOAST_FADE_AT).as_secs_f32()).min(1.)
+}
+
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, Entity, LongPressEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent, TouchDragEvent,
@@ -51,8 +60,8 @@ struct Recorded {
     screen: Option<Bounds<Pixels>>,
     sheet: Option<Bounds<Pixels>>,
     transcript: Option<Bounds<Pixels>>,
-    /// Stationary panel height and its active chat's vertical displacement.
-    review_panel: (f32, Pixels),
+    /// Stationary panel height and its active chat's displacement.
+    review_panel: (f32, Point<Pixels>),
     /// The composer's input line: the only place a voice swipe may start.
     composer: Option<Bounds<Pixels>>,
     hits: Vec<(Target, Bounds<Pixels>)>,
@@ -79,6 +88,7 @@ pub(super) struct Feel {
     rec: Rc<RefCell<Recorded>>,
     menu: Option<MsgMenu>,
     doom_scroll: Option<doom_scroll::Review>,
+    temporary_backlog: std::collections::HashSet<(u64, u64)>,
     /// Tab and next GPUI click count for a pair of unclaimed transcript taps.
     transcript_tap: Option<(u64, usize)>,
     menu_anim: f32,
@@ -828,6 +838,7 @@ impl MobileApp {
             r.hits.clear();
             r.sheet = None;
             r.transcript = None;
+            r.composer = None;
         }
         if self.feel.g.refreshing.is_some() {
             match self.session.phase {
@@ -863,7 +874,7 @@ impl MobileApp {
             .feel
             .toast
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() > 1.6)
+            .is_some_and(|(_, at)| at.elapsed() >= TOAST_DURATION)
         {
             self.feel.toast = None;
         }
@@ -998,6 +1009,7 @@ impl MobileApp {
                     }
                     let swallow = h
                         .update(cx, |this, cx| {
+                            this.lift_review_slide(e.position.x, cx);
                             this.finish_panel_lift(cx);
                             if this.git_info.open || this.synced.shortcut_sheet.is_some() {
                                 return false;
@@ -1080,7 +1092,10 @@ impl MobileApp {
                             // panel pan starts. Its terminal raw drag must still
                             // release the panel, even if no scroll-end follows.
                             match e.phase {
-                                TouchPhase::Ended => this.finish_panel_lift(cx),
+                                TouchPhase::Ended => {
+                                    this.lift_review_slide(e.position.x, cx);
+                                    this.finish_panel_lift(cx);
+                                }
                                 TouchPhase::Cancelled if this.swipe_engaged() => {
                                     this.cancel_panel_swipe();
                                     this.cancel_drawer_pull(cx);
@@ -1244,8 +1259,7 @@ impl MobileApp {
             })
             .children(self.render_shortcut_sheet(t, cx))
             .when_some(self.feel.toast.clone(), |d, (msg, at)| {
-                let age = at.elapsed().as_secs_f32();
-                let o = (age / 0.15).min(1.) * ((1.6 - age) / 0.3).clamp(0., 1.);
+                let o = toast_opacity(at.elapsed());
                 d.child(
                     div()
                         .absolute()
@@ -1359,7 +1373,8 @@ impl MobileApp {
         let can_close = self.tab_order.len() > 1;
         const ROW_HEIGHT: f32 = 44.;
         const INSET: f32 = 5.;
-        let rows = if can_close { 7. } else { 6. };
+        let actions = self.review_actions();
+        let rows = 6. + if can_close { 1. } else { 0. } + if actions.is_some() { 2. } else { 0. };
         let mh = (rows * ROW_HEIGHT + 2. * INSET).min((f(screen.size.height) - 20.).max(1.));
         let sx = f(m.at.x - screen.origin.x);
         let sy = f(m.at.y - screen.origin.y);
@@ -1482,6 +1497,28 @@ impl MobileApp {
                                 this.set_doom_scroll(!enabled, cx);
                             }),
                         )
+                    })
+                    .when_some(actions, |mut list, (show, transfer, arrow)| {
+                        for (id, text, glyph, move_chat) in [
+                            ("msg-review-stack", show, "↕", false),
+                            ("msg-review-move", transfer, arrow, true),
+                        ] {
+                            list = list.child(row(id, &text, glyph, !m.closing, false).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    if !owns_menu(this) || !this.doom_scrolling() { return; }
+                                    this.feel.menu = None;
+                                    this.feel.menu_anim = 0.;
+                                    window.blur(cx);
+                                    window.dismiss_virtual_keyboard();
+                                    if move_chat {
+                                        this.move_review_session(cx);
+                                    } else {
+                                        this.switch_review_stack(cx);
+                                    }
+                                }),
+                            ));
+                        }
+                        list
                     })
                     .child(
                         row("msg-map", "Show map", "⊞", !m.closing, false).on_click(

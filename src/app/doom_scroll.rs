@@ -8,6 +8,10 @@ use jcode_mobile_core::{Role, SessionState, agents::AgentState};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
+#[path = "review_stacks.rs"]
+mod stacks;
+use stacks::{Notice, Slide, Stack};
+
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Priority {
     Finished(Reverse<Option<u64>>),
@@ -52,6 +56,11 @@ pub(super) struct Review {
     // “previous” means, or swap a different panel in under a held finger.
     tabs: Vec<u64>,
     pan: Option<Pan>,
+    stack: Stack,
+    slide: Option<Slide>,
+    notice: Option<Notice>,
+    // No Inbox chat left. Leave the live session intact behind the empty state.
+    empty_for: Option<u64>,
 }
 
 struct Pan {
@@ -82,12 +91,13 @@ impl Review {
         let mut added: HashMap<_, _> = app
             .parked
             .iter()
-            .filter(|p| app.reviewable(p))
+            .filter(|p| app.reviewable(p) && app.review_stack(p.id, &p.session) == self.stack)
             .map(|p| (p.id, p))
             .collect();
+        let current = app.review_stack(app.active_tab, &app.session) == self.stack;
         self.tabs
-            .retain(|&id| id == app.active_tab || added.remove(&id).is_some());
-        if !self.tabs.contains(&app.active_tab) {
+            .retain(|&id| (current && id == app.active_tab) || added.remove(&id).is_some());
+        if current && !self.tabs.contains(&app.active_tab) {
             self.tabs.push(app.active_tab);
         }
         if added.is_empty() {
@@ -171,15 +181,18 @@ impl Review {
 
 impl MobileApp {
     fn reviewable(&self, tab: &ParkedTab) -> bool {
-        let session = &tab.session;
+        self.review_content(tab.id, &tab.session, tab.lazy_startup)
+    }
+
+    fn review_content(&self, id: u64, session: &SessionState, lazy: bool) -> bool {
         // A restored tab need not have loaded its rows yet. Don't wake
         // the placeholder for Cloud or an empty editor just to check.
         !session.transcript.is_empty()
             || session.is_processing
             || session.error_banner.is_some()
-            || match self.computer_session(tab.id) {
+            || match self.computer_session(id) {
                 Some(row) => row.has_history(),
-                None => tab.lazy_startup && session.session_id.is_some(),
+                None => lazy && session.session_id.is_some(),
             }
     }
 
@@ -208,18 +221,29 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn set_doom_scroll(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.keep_current_tab();
-        self.feel.transcript_tap = None;
-        self.feel.g.cancel();
-        self.swipe_reads.end_drag();
-        self.swipe = Default::default();
-        self.pan_origin = None;
-        self.feel.doom_scroll = enabled.then(|| {
-            let mut review = Review::default();
-            review.refresh(self);
-            review
-        });
-        haptics::play(Haptic::Selection);
+        if enabled {
+            self.open_review_stack(Stack::Inbox, "Doom Scroll Mode", cx);
+        } else {
+            self.reset_review_gesture();
+            self.feel.doom_scroll = None;
+            haptics::play(Haptic::Selection);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::app) fn review_landing_click(
+        &mut self,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.review_hit(event.position()) {
+            self.transcript_click(event, window, cx);
+        }
+        if let Some(review) = &mut self.feel.doom_scroll {
+            review.slide = None;
+        }
+        self.swipe.finish_settle();
         cx.notify();
     }
 
@@ -228,7 +252,12 @@ impl MobileApp {
             Some(review) => {
                 // A close during a drag must not silently retarget its lift.
                 let (prev, next) = review.neighbors(self.active_tab);
-                let open = |id: &u64| self.tab_order.contains(id);
+                let open = |id: &u64| {
+                    self.tab_order.contains(id)
+                        && self
+                            .tab_session(*id)
+                            .is_some_and(|s| self.review_stack(*id, s) == review.stack)
+                };
                 (prev.filter(open), next.filter(open))
             }
             None => self.tab_neighbors(),
@@ -243,7 +272,7 @@ impl MobileApp {
         }
     }
 
-    pub(in crate::app) fn review_panel_recorder(&self, offset: Pixels) -> impl IntoElement {
+    pub(in crate::app) fn review_panel_recorder(&self, offset: Point<Pixels>) -> impl IntoElement {
         let rec = self.feel.rec.clone();
         canvas(
             move |bounds, _, _| rec.borrow_mut().review_panel = (f(bounds.size.height), offset),
@@ -251,57 +280,6 @@ impl MobileApp {
         )
         .absolute()
         .inset_0()
-    }
-
-    pub(in crate::app) fn render_doom_scroll_bar(
-        &self,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // A tab can open, close or gain its first message between pans.
-        let hint = if self.parked.iter().any(|tab| self.reviewable(tab)) {
-            "↓ Next    ↑ Previous"
-        } else {
-            "No other chats to review"
-        };
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pl(px(14.))
-            .pr(px(4.))
-            .gap(px(8.))
-            .bg(t.surface)
-            .ink_bottom(t.input_border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .py(px(4.))
-                    .child(label("Doom Scroll Mode", t.text_strong, 13.).truncate())
-                    .child(label(hint, t.text_secondary, 11.).truncate()),
-            )
-            .child(
-                div()
-                    .id("doom-scroll-done")
-                    .debug_selector(|| "doom-scroll-done".into())
-                    .a11y_button("Exit Doom Scroll Mode")
-                    .flex_none()
-                    .h(px(44.))
-                    .min_w(px(56.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px(px(10.))
-                    .cursor_pointer()
-                    .active(|s| s.opacity(0.6))
-                    .child(label("Done", t.accent, 14.))
-                    .on_click(cx.listener(|this, _, _, cx| this.set_doom_scroll(false, cx))),
-            )
-            .into_any_element()
     }
 
     fn review_unobstructed(&self) -> bool {
@@ -327,7 +305,7 @@ impl MobileApp {
         let rec = self.feel.rec.borrow();
         // A new swipe can interrupt a landing. Hit-test the new chat where
         // it will rest, not the outgoing preview.
-        at.y += rec.review_panel.1;
+        at += rec.review_panel.1;
         rec.transcript.is_some_and(|b| b.contains(&at))
     }
 
@@ -338,6 +316,9 @@ impl MobileApp {
         e: &ScrollWheelEvent,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.continue_review_slide(e, cx) {
+            return true;
+        }
         let Some(review) = &mut self.feel.doom_scroll else {
             return false;
         };
@@ -380,6 +361,7 @@ impl MobileApp {
             let Some(mut review) = self.feel.doom_scroll.take() else {
                 return false;
             };
+            review.notice = None;
             review.refresh(self);
             review.pan = Some(Pan {
                 source: self.active_tab,

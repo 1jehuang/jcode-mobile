@@ -1510,7 +1510,8 @@
     },
     {
       "controls": {
-        "id:literal:chat-swipe": 1
+        "id:literal:chat-swipe": 1,
+        "id:literal:review-landing": 1
       },
       "coverage": [
         {
@@ -1541,11 +1542,22 @@
           "kind": "platform_device_required",
           "note": "Native pan velocity, interactive keyboard dismissal and simultaneous system gesture arbitration need device checks.",
           "tests": []
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/doom_scroll_tests.rs::double_tap_after_paging_returns_to_normal_scrolling",
+            "src/app/review_stack_tests.rs::defer_pages_only_the_inbox_then_restore_in_backlog",
+            "src/app/review_stack_tests.rs::springback_cannot_move_send_under_a_tap",
+            "src/app/review_stack_tests.rs::held_tab_scrub_keeps_its_origin_across_stacks"
+          ],
+          "note": "Landing taps cannot hit moving controls, a new horizontal drag can interrupt a vertical landing, and a held tab scrub can cross both stacks."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_scroll_wheel": 1
+        "on_click": 1,
+        "on_scroll_wheel": 2
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_chat",
@@ -1561,6 +1573,7 @@
         "id:literal:err": 1,
         "id:literal:err-empty": 1,
         "id:literal:jump": 1,
+        "id:literal:review-blank": 1,
         "id:literal:transcript-activity": 1,
         "id:tuple:literal:entry": 1,
         "id:tuple:literal:transcript": 1
@@ -1619,11 +1632,26 @@
           "kind": "gap",
           "tests": [],
           "note": "Jump status accessibility announcements, all tool/state fallback combinations, real streaming timing and native keyboard/safe-area transitions remain unverified and require focused/device checks."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/review_stack_tests.rs::manually_visited_blank_tab_can_exit_review",
+            "src/app/review_stack_tests.rs::sending_not_editing_returns_to_inbox_and_stays_on_the_same_chat"
+          ],
+          "note": "Even a connected blank tab is not deferred and can exit. Typed and attachment-only queued submissions return a deferred session to Inbox. A disconnected draft does not."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/synced_account_isolation_tests.rs::continuation_restores_only_its_computer_at_handoff_not_receipt"
+          ],
+          "note": "A continuation restores its computer at dispatch. Editing, parking, a fork and later receipts do not restore another chat or undo a new deferral."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 4,
+        "on_click": 5,
         "on_scroll_wheel": 1
       },
       "handler": false,
@@ -3014,7 +3042,7 @@
           "kind": "hit_tested",
           "tests": [
             "src/app/doom_scroll_tests.rs::raw_down_and_up_preview_then_restore_each_reader",
-            "src/app/doom_scroll_tests.rs::cancel_and_reversal_keep_the_reader_until_done_restores_navigation",
+            "src/app/doom_scroll_tests.rs::cancel_and_reversal_keep_the_reader_until_double_tap_restores_navigation",
             "src/app/doom_scroll_tests.rs::review_reserves_edge_drawer_and_input_camera",
             "src/app/doom_scroll_tests.rs::only_one_page_per_contact_and_no_scroll_or_momentum_leaks",
             "src/app/doom_scroll_tests.rs::visiting_a_blank_editor_does_not_add_it_to_review",
@@ -3024,6 +3052,17 @@
             "src/app/doom_scroll_tests.rs::newest_finished_reply_first_without_skipping_pending_work"
           ],
           "note": "Vertical pans reveal the next or previous conversation, including other workspaces. Blank editors are skipped. Cancellation, reversal, momentum and an overlay’s pan do not switch chats. Only the live composer owns its camera and voice gestures. Completed replies lead each pass, newest dated first. Changing status mid-pan cannot change the destination or the way back."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/review_stack_tests.rs::defer_pages_only_the_inbox_then_restore_in_backlog",
+            "src/app/review_stack_tests.rs::cancelled_diagonal_reversed_and_stale_drags_never_defer",
+            "src/app/review_stack_tests.rs::one_move_on_lift_no_momentum_or_stale_session_transfer",
+            "src/app/review_stack_tests.rs::raw_termination_or_map_takeover_retires_held_slide_once",
+            "src/app/review_stack_tests.rs::queued_prompt_swipe_keeps_priority_over_session_move"
+          ],
+          "note": "Only the claimed session moves on lift. The destination appears during the drag. Drawer, queue, cancellation, reversal, stale identity and trailing momentum cannot move another conversation."
         },
         {
           "kind": "state_model_mocked",
@@ -3042,25 +3081,115 @@
       ]
     },
     {
-      "owner": "src/app/doom_scroll.rs::impl:MobileApp::render_doom_scroll_bar",
+      "owner": "src/app.rs::impl:MobileApp::glass_pill",
       "renderer": true,
       "handler": false,
-      "events": {
-        "on_click": 1
-      },
+      "events": {},
       "controls": {
-        "debug_selector:literal:doom-scroll-done": 1,
-        "id:literal:doom-scroll-done": 1
+        "pill:dynamic:expression": 1
       },
       "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "hit_tested",
           "tests": [
-            "src/app/doom_scroll_tests.rs::message_hold_toggles_review_and_done_exits_single_chat",
-            "src/app/doom_scroll_tests.rs::cancel_and_reversal_keep_the_reader_until_done_restores_navigation"
+            "src/app/review_stack_tests.rs::glass_notice_fades_without_shifting_or_blocking_the_reader"
           ],
-          "note": "The fixed Done button exits even in a single chat. Normal vertical scrolling and horizontal paging resume."
+          "note": "The measured glass face matches the shared pill wash. It fades without shifting the reader or composer. A double tap through the notice still exits."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/jump_status_tests.rs::working_pill_has_a_compact_face_and_full_tap_area"
+          ],
+          "note": "The jump action retains its full hit target around the compact shared face."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/review_stacks.rs::impl:MobileApp::render_review_notice",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:review-notice": 1,
+        "id:literal:review-notice": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/review_stack_tests.rs::glass_notice_fades_without_shifting_or_blocking_the_reader"
+          ],
+          "note": "The measured glass face matches the shared pill wash. It fades without shifting the reader or composer. A double tap through the notice still exits."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/review_stacks.rs::impl:MobileApp::empty_review",
+      "renderer": false,
+      "handler": false,
+      "events": {
+        "on_click": 3
+      },
+      "controls": {
+        "debug_selector:literal:review-empty": 1,
+        "debug_selector:literal:review-exit": 1,
+        "id:literal:review-empty": 1,
+        "id:literal:review-exit": 1,
+        "outline_button:literal:review-show-backlog": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/review_stack_tests.rs::last_inbox_session_offers_backlog_without_reopening_it",
+            "src/app/review_stack_tests.rs::explicit_opens_reveal_a_deferred_chat_without_restoring_it",
+            "src/app/review_stack_tests.rs::same_session_reopens_in_backlog_but_account_reset_forgets_it"
+          ],
+          "note": "The last move leaves an empty Inbox with Backlog and Exit actions. Hidden composer gestures are inactive. Tab and notification opens reveal the chat without moving it. New review passes start in Inbox."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/review_slide.rs::impl:MobileApp::review_slide_cue",
+      "renderer": false,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:review-destination": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/review_stack_tests.rs::defer_pages_only_the_inbox_then_restore_in_backlog",
+            "src/app/review_stack_tests.rs::cancelled_diagonal_reversed_and_stale_drags_never_defer",
+            "src/app/review_stack_tests.rs::one_move_on_lift_no_momentum_or_stale_session_transfer",
+            "src/app/review_stack_tests.rs::raw_termination_or_map_takeover_retires_held_slide_once",
+            "src/app/review_stack_tests.rs::queued_prompt_swipe_keeps_priority_over_session_move"
+          ],
+          "note": "Only the claimed session moves on lift. The destination appears during the drag. Drawer, queue, cancellation, reversal, stale identity and trailing momentum cannot move another conversation."
+        }
+      ]
+    },
+    {
+      "owner": "src/session_scene/glass.rs::impl:Glass::notice_face",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/session_scene/glass.rs::notice_measures_its_fade_without_resizing_live_html"
+          ],
+          "note": "The extra glass measurement leaves the jump target and live HTML bounds unchanged."
         }
       ]
     },
@@ -3077,7 +3206,7 @@
           "tests": [
             "src/app/doom_scroll_tests.rs::raw_down_and_up_preview_then_restore_each_reader"
           ],
-          "note": "Rapid alternating raw touches use measured vertical panel bounds and keep the exit target stationary during previews and landings."
+          "note": "Rapid alternating raw contacts use the measured panel height without reserving a second header row."
         }
       ]
     },
@@ -3126,6 +3255,7 @@
         "id:dynamic:id": 1,
         "id:literal:msg-menu-dismiss": 1,
         "id:tuple:literal:msg-actions": 1,
+        "row:dynamic:id": 1,
         "row:dynamic:key": 1,
         "row:literal:msg-close": 1,
         "row:literal:msg-doom-scroll": 1,
@@ -3137,7 +3267,7 @@
           "kind": "hit_tested",
           "note": "Raw hold and tap close only the held tab and restore its neighbor's draft. A stale close cannot remove either tab. Loopback tests check computer commands, delayed results, and the separately confirmed Cloud copy. Cloud Home skips the saved directory.",
           "tests": [
-            "src/app/doom_scroll_tests.rs::message_hold_toggles_review_and_done_exits_single_chat",
+            "src/app/doom_scroll_tests.rs::message_hold_toggles_review_and_double_tap_exits_single_chat",
             "src/app/overlay_coverage.rs::transcript_menu_has_selection_fork_and_fresh_session_actions",
             "src/app/overlay_coverage.rs::message_shortcuts_start_fresh_and_preserve_the_source",
             "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
@@ -3170,11 +3300,18 @@
             "src/app/session_shortcut_tests.rs::losing_session_actions_never_retargets_a_laptop_tap_to_cloud"
           ],
           "note": "A long press on a busy computer chat creates an independent session through loopback POST, receipt and history. Losing the capability does not send a Cloud request. The original draft survives."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/review_stack_tests.rs::message_menu_switches_stacks_and_moves_without_swiping"
+          ],
+          "note": "A held message offers the other stack and a non-gesture move only while reviewing. The same menu still exits."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 6
+        "on_click": 7
       },
       "handler": false,
       "owner": "src/app/ios_feel.rs::impl:MobileApp::render_msg_menu",
@@ -4705,8 +4842,7 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:literal:jump-face": 1,
-        "pill:dynamic:expression": 1
+        "debug_selector:literal:jump-face": 1
       },
       "coverage_scope": "partial",
       "coverage": [

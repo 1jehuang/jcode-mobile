@@ -183,6 +183,69 @@ fn same_account_aba_transfer_cannot_clear_new_login_draft_or_install_old_command
 }
 
 #[gpui::test]
+fn continuation_restores_only_its_computer_at_handoff_not_receipt(cx: &mut TestAppContext) {
+    use jcode_mobile_core::startup_sessions::ReviewSession;
+
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let expected = account();
+        app.adopt_account(expected.clone(), cx);
+        app.synced = State::fixture();
+        let source = app.synced.sessions[0].clone();
+        let id = MobileApp::computer_review_id(&source);
+        let cloud = ReviewSession::Cloud(source.session_id.clone());
+        let other = ReviewSession::Computer {
+            host: Some("other".into()),
+            id: source.session_id.clone(),
+        };
+        let cloud_tab = app.active_tab;
+        app.session.session_id = Some(source.session_id.clone());
+        app.composer
+            .update(cx, |input, cx| input.set_text("same", cx));
+        app.open_local_chat(source.clone(), None, cx);
+        let tab = app.active_tab;
+        assert_ne!(tab, cloud_tab);
+        for key in [&id, &cloud, &other] {
+            app.synced.layout.history.set_backlog(key.clone(), true);
+        }
+        for park in [false, true] {
+            app.focus_tab(tab, cx);
+            app.composer
+                .update(cx, |input, cx| input.set_text("same", cx));
+            app.synced.submitted_chat = Some((tab, source.host.clone()));
+            app.record_cloud_transfer(&source, "same");
+            assert!(!app.synced.layout.history.in_backlog(&id));
+            app.composer
+                .update(cx, |input, cx| input.set_text("edited", cx));
+            if park {
+                app.focus_tab(cloud_tab, cx);
+            }
+            app.synced.layout.history.set_backlog(id.clone(), true);
+            app.complete_synced_transfer(&expected, app.auth_generation, Ok(command()), cx);
+            assert_eq!(
+                app.composer.read(cx).text(),
+                if park { "same" } else { "edited" }
+            );
+            for key in [&id, &cloud, &other] {
+                assert!(app.synced.layout.history.in_backlog(key));
+            }
+        }
+        // Starting a separate fork does not send to the original session.
+        app.synced.fork_editor = Some(app.transfer_input.entity_id());
+        app.record_cloud_transfer(&source, "first prompt in new chat");
+        assert!(app.synced.layout.history.in_backlog(&id));
+        app.complete_synced_transfer(&expected, app.auth_generation, Ok(command()), cx);
+        // A drawer continuation still identifies a parked source exactly.
+        app.record_cloud_transfer(&source, "same");
+        assert!(!app.synced.layout.history.in_backlog(&id));
+        assert!(app.synced.layout.history.in_backlog(&cloud));
+        assert!(app.synced.layout.history.in_backlog(&other));
+        app.complete_synced_transfer(&expected, app.auth_generation, Ok(command()), cx);
+        assert_eq!(app.composer.read(cx).text(), "same");
+    });
+}
+
+#[gpui::test]
 fn transfer_response_preserves_edited_or_other_session_drafts(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

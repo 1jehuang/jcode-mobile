@@ -1243,6 +1243,7 @@ impl MobileApp {
 
     fn focus_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         if id == self.active_tab {
+            self.reveal_review_tab(cx);
             self.keep_current_tab();
             self.remember_active_tab();
             return;
@@ -2461,10 +2462,12 @@ impl MobileApp {
 
     fn swipe_engaged(&self) -> bool {
         self.swipe.dragging() || self.swipe.finger_down() || self.drawer_pull.is_some()
+            || self.holding_review_slide()
     }
 
     fn cancel_panel_swipe(&mut self) {
         self.pan_origin = None;
+        self.cancel_review_slide();
         self.end_review_pan();
         self.swipe_reads.end_drag();
         self.swipe.touch_phase(gpui::TouchPhase::Cancelled);
@@ -2474,6 +2477,15 @@ impl MobileApp {
     /// Both the active viewport and the inert neighbor shield own the same
     /// drag. Crossing their boundary must not lose movement or cancellation.
     fn panel_wheel(&mut self, ev: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+        if self.review_is_empty() && self.drawer_pull.is_none() && !self.pull_opens_drawer(ev.position) {
+            // There is no scroller here. Cancel any fling at lift so the next
+            // tap can immediately show Backlog or leave review.
+            cx.try_global::<crate::platform::PanInput>().and_then(crate::platform::PanInput::free_pan);
+            return;
+        }
+        if self.begin_review_slide(ev, cx) {
+            return;
+        }
         self.panel_pan(ev, false, cx);
     }
 
@@ -2590,13 +2602,16 @@ impl MobileApp {
         if settling || self.swipe.dragging() {
             window.request_animation_frame();
         }
-        let inner = self.render_chat_inner(t, window, cx, !settling && offset == 0.);
+        let slide = self.review_slide_offset(window, cx);
+        let inner = self.empty_review(t, cx).unwrap_or_else(|| {
+            self.render_chat_inner(t, window, cx, !settling && offset == 0. && slide == 0.)
+        });
         let new_session_progress = self.can_overscroll_to_new_session()
             .then(|| self.swipe.new_session_preview(next.is_some())).flatten();
         let panels = div()
             .id("chat-swipe")
             .relative()
-            .when(vertical, |d| d.child(self.review_panel_recorder(px(-offset))))
+            .when(vertical, |d| d.child(self.review_panel_recorder(gpui::point(px(slide), px(-offset)))))
             .flex_1()
             .min_h_0()
             .flex()
@@ -2618,7 +2633,7 @@ impl MobileApp {
             .child(
                 div()
                     .relative()
-                    .when(vertical, |d| d.top(px(-offset)))
+                    .when(vertical, |d| d.top(px(-offset)).left(px(slide)))
                     .when(!vertical, |d| d.left(px(offset)))
                     .flex_1()
                     .min_h_0()
@@ -2639,6 +2654,17 @@ impl MobileApp {
                         .child(preview),
                 )
             })
+            .children(self.review_slide_cue(slide, t))
+            // A moving Jump or Send button can cross under the next tap.
+            // Finish the landing against the *resting* reader, like a new pan.
+            .when(vertical && (settling || slide != 0.), |d| d.child(
+                div().id("review-landing").absolute().inset_0().occlude()
+                    .on_scroll_wheel(cx.listener(|this, event, _, cx| {
+                        this.panel_wheel(event, cx);
+                        cx.stop_propagation();
+                    }))
+                    .on_click(cx.listener(Self::review_landing_click)),
+            ))
             .when_some(new_session_progress, |d, progress| {
                 d.child(self.render_new_session_overscroll(progress, t, cx))
             })
@@ -2650,7 +2676,6 @@ impl MobileApp {
             .flex_col()
             .relative()
             .child(self.render_header(self.active_tab, t, window, cx))
-            .when(vertical, |d| d.child(self.render_doom_scroll_bar(t, cx)))
             .child(panels)
             .when(self.git_info.open, |d| {
                 d.child(self.render_git_panel(t, cx))
@@ -3018,8 +3043,14 @@ impl MobileApp {
                             })),
                     ))
                 })
+                .children(self.render_review_notice(t, &glass, window, cx))
                 .into_any_element()
         };
+        // An explicitly selected blank tab has no message to hold for Exit.
+        let body = if empty && self.doom_scrolling() {
+            div().id("review-blank").flex_1().min_h_0().flex().flex_col()
+                .on_click(cx.listener(Self::transcript_click)).child(body).into_any_element()
+        } else { body };
         let camera = self.render_camera_pane(self.camera_unobstructed(), cx);
         let body = self.feel_transcript(body, t, !empty && camera.is_none());
         let content = div()
@@ -3249,6 +3280,17 @@ impl MobileApp {
         div().absolute().left(px(14.)).right(px(14.)).bottom_0().flex().justify_center()
     }
 
+    /// Floating transcript feedback shares a single face. Hit targets and
+    /// backdrop measurements belong to the caller, not the pill's text.
+    fn glass_pill(t: &Theme) -> gpui::Div {
+        div().relative().min_w_0().max_w_full().min_h(px(26.))
+            .px(px(10.)).py(px(4.)).gap(px(5.)).rounded_full()
+            .flex().items_center().bg(glass::pill(t.surface)).shadow_sm()
+            .child(crate::ink_border::ink_frame(999., t.border_focus.opacity(0.8)))
+            .text_color(t.text_strong).text_size(crate::system::fs(11.))
+            .line_height(crate::system::fs(16.))
+    }
+
     fn jump_pill(status: String, t: &Theme, glass: &glass::Glass) -> gpui::Div {
         // Bias the visible face down, leaving the extra hit area above it
         // rather than extending it into the Git controls or composer.
@@ -3256,15 +3298,9 @@ impl MobileApp {
             .min_h(px(44.)).max_w_full().min_w_0()
             .flex().items_end().justify_center().pb(px(4.))
             .child(
-                div()
+                Self::glass_pill(t)
                     .debug_selector(|| "jump-face".into())
-                    .relative().min_w_0().max_w_full().min_h(px(26.))
-                    .px(px(10.)).py(px(4.)).gap(px(5.)).rounded_full()
-                    .flex().items_center().bg(glass::pill(t.surface)).shadow_sm()
                     .child(glass.jump_face())
-                    .child(crate::ink_border::ink_frame(999., t.border_focus.opacity(0.8)))
-                    .text_color(t.text_strong).text_size(crate::system::fs(11.))
-                    .line_height(crate::system::fs(16.))
                     .child(div().flex_none().child("↓"))
                     .child(div().min_w_0().truncate().child(status)),
             )
@@ -4476,8 +4512,12 @@ impl Render for MobileApp {
                 &format!("entries={}", self.session.transcript.len()),
             );
         }
+        if self.screen == Screen::Chat {
+            self.sync_review_stack(cx);
+        }
         if !self.offline {
-            crate::notify::set_visible_session(self.session.session_id.clone());
+            let visible = self.session.session_id.clone().filter(|_| !self.review_is_empty());
+            crate::notify::set_visible_session(visible);
         }
         self.system_tick(window, cx);
         self.sync_spinner_tick(cx);

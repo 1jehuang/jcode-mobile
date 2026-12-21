@@ -46,6 +46,8 @@ pub(super) struct State {
     submitting: bool,
     /// Only the submitted draft may be cleared by its asynchronous response.
     submitted_draft: Option<(String, String)>,
+    /// A failover comes from a specific computer tab, not the drawer editor.
+    submitted_chat: Option<(u64, Option<String>)>,
     /// The independent Cloud fork input owns neither the drawer nor chat draft.
     fork_editor: Option<gpui::EntityId>,
     uncertain_submission: bool,
@@ -812,7 +814,17 @@ impl MobileApp {
             return;
         }
         self.session.error_banner = None;
+        self.synced.submitted_chat = Some((self.active_tab, session.host.clone()));
         self.start_cloud_transfer(account, session, text, cx);
+    }
+
+    fn record_cloud_transfer(&mut self, session: &SyncedSession, text: &str) {
+        self.synced.submitting = true;
+        self.synced.submitted_draft = Some((session.session_id.clone(), text.to_owned()));
+        // A fork sends its first prompt to a new chat, not the original one.
+        if self.synced.fork_editor.is_none() {
+            self.prompt_returns_to_inbox(Self::computer_review_id(session));
+        }
     }
 
     fn start_cloud_transfer(
@@ -822,8 +834,7 @@ impl MobileApp {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        self.synced.submitting = true;
-        self.synced.submitted_draft = Some((session.session_id.clone(), text.clone()));
+        self.record_cloud_transfer(&session, &text);
         let generation = self.auth_generation;
         haptics::play(Haptic::Light);
         self.synced.error = None;
@@ -996,6 +1007,7 @@ impl MobileApp {
         }
         self.synced.submitting = false;
         let submitted_draft = self.synced.submitted_draft.take();
+        let submitted_chat = self.synced.submitted_chat.take();
         let fork_editor = self.synced.fork_editor.take();
         match result {
             Ok(command) => {
@@ -1004,13 +1016,17 @@ impl MobileApp {
                         self.dismiss_shortcut(cx);
                     }
                 } else if let Some((source, text)) = submitted_draft.as_ref() {
-                    if self.synced.selected.as_deref() == Some(source.as_str())
+                    if submitted_chat.is_none()
+                        && self.synced.selected.as_deref() == Some(source.as_str())
                         && self.transfer_input.read(cx).text() == *text
                     {
                         self.transfer_input
                             .update(cx, |input, cx| input.set_text("", cx));
                     }
-                    if self.session.session_id.as_deref() == Some(source.as_str())
+                    if let Some((tab, host)) = submitted_chat
+                        && self.active_tab == tab
+                        && self.computer_session(tab).is_some_and(|s| s.host == host && s.session_id == *source)
+                        && self.session.session_id.as_deref() == Some(source.as_str())
                         && self.composer.read(cx).text().trim() == text.trim()
                     {
                         self.composer.update(cx, |input, cx| input.set_text("", cx));

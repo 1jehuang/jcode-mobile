@@ -5,7 +5,7 @@ use futures::StreamExt;
 use gpui::{AppContext as _, Context};
 use jcode_mobile_core::agents;
 use jcode_mobile_core::cloud::{self, PushDevice};
-use jcode_mobile_core::{ConnectionPhase, LocalIntent, Request, SessionState};
+use jcode_mobile_core::{ConnectionPhase, SessionState};
 
 use super::MobileApp;
 use crate::notify::{self, PushEvent};
@@ -387,18 +387,8 @@ impl MobileApp {
                 if self.session.phase == ConnectionPhase::Sleeping && let Some(c) = &self.connection {
                     c.resume();
                 }
-            } else if self.session.is_processing {
-                self.session
-                    .apply_intent(LocalIntent::UserQueuedInterrupt(text.clone()));
-                self.send(|id| Request::SoftInterrupt {
-                    id,
-                    content: text,
-                    urgent: false,
-                });
             } else {
-                self.session
-                    .apply_intent(LocalIntent::UserSentMessage(text.clone()));
-                self.send(|id| Request::Message { id, content: text });
+                self.send_prompt(text, Vec::new());
             }
         }
         self.follow = true;

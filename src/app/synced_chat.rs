@@ -394,6 +394,11 @@ impl MobileApp {
         reply: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Drawer and notification opens both pass here before taking their
+        // same-ID shortcut. A deferred session behind an empty Inbox is hidden.
+        if self.session.session_id.as_deref() == Some(id) {
+            self.reveal_review_tab(cx);
+        }
         let session = self
             .synced
             .chats
@@ -944,6 +949,7 @@ impl MobileApp {
         chat.delivery_error = None;
         self.session.error_banner = None;
         let session = chat.session.clone();
+        self.prompt_returns_to_inbox(Self::computer_review_id(&session));
         let generation = self.auth_generation;
         let expected = account.clone();
         let task = cx.background_spawn(async move {

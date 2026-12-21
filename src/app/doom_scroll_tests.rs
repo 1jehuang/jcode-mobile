@@ -11,6 +11,9 @@ use gpui::{
 use jcode_mobile_core::{Role, TranscriptEntry};
 use std::time::Duration;
 
+#[path = "review_stack_tests.rs"]
+mod stacks;
+
 fn answer(id: u64, paragraphs: usize) -> TranscriptEntry {
     TranscriptEntry {
         id,
@@ -48,9 +51,9 @@ fn double_tap_toggles_review_on_text_and_transcript_space(cx: &mut TestAppContex
     assert!(!row.contains(&space));
     for (at, enabled) in [(text, true), (space, false), (space, true), (space, false)] {
         finger_tap(cx, at);
-        assert_eq!(cx.debug_bounds("doom-scroll-done").is_some(), !enabled);
+        assert_eq!(cx.debug_bounds("review-notice").is_some(), !enabled);
         finger_tap(cx, at + point(px(4.), px(1.)));
-        assert_eq!(cx.debug_bounds("doom-scroll-done").is_some(), enabled);
+        assert_eq!(cx.debug_bounds("review-notice").is_some(), enabled);
         view.read_with(cx, |app, cx| {
             assert_eq!(app.doom_scrolling(), enabled);
             assert_eq!(app.composer.read(cx).text(), "Draft");
@@ -74,13 +77,13 @@ fn review_taps_do_not_cross_a_control_overlay_or_scroll(cx: &mut TestAppContext)
     finger_tap(cx, banner);
     assert!(cx.debug_bounds("err").is_none());
     finger_tap(cx, banner);
-    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    assert!(cx.debug_bounds("review-notice").is_none());
     let at = point(px(170.), px(420.));
     finger_tap(cx, at);
     wheel(cx, Started, 420., -32.);
     wheel(cx, Ended, 420., 0.);
     finger_tap(cx, at);
-    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    assert!(cx.debug_bounds("review-notice").is_none());
     view.update(cx, |app, cx| {
         app.model_picker = true;
         cx.notify();
@@ -107,12 +110,12 @@ fn review_pairs_belong_to_one_transcript_not_the_editor_or_notice(cx: &mut TestA
     view.update(cx, |app, cx| app.focus_tab(1, cx));
     draw(cx);
     finger_tap(cx, at);
-    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    assert!(cx.debug_bounds("review-notice").is_none());
     for expanded in [true, false] {
         let at = cx.debug_bounds("notice-2").unwrap().center();
         finger_tap(cx, at);
         assert_eq!(cx.debug_bounds("notice-detail-2").is_some(), expanded);
-        assert!(cx.debug_bounds("doom-scroll-done").is_none());
+        assert!(cx.debug_bounds("review-notice").is_none());
     }
     let composer = cx.debug_bounds("composer-input").unwrap().center();
     finger_tap(cx, composer);
@@ -121,7 +124,7 @@ fn review_pairs_belong_to_one_transcript_not_the_editor_or_notice(cx: &mut TestA
 }
 
 #[gpui::test]
-fn message_hold_toggles_review_and_done_exits_single_chat(cx: &mut TestAppContext) {
+fn message_hold_toggles_review_and_double_tap_exits_single_chat(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.session.transcript.push(answer(1, 1));
@@ -130,7 +133,7 @@ fn message_hold_toggles_review_and_done_exits_single_chat(cx: &mut TestAppContex
         cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    assert!(cx.debug_bounds("review-notice").is_none());
     for enabled in [true, false, true] {
         let at = cx.debug_bounds("entry-1").unwrap().center();
         touch_at(cx, 1, Started, at);
@@ -145,7 +148,7 @@ fn message_hold_toggles_review_and_done_exits_single_chat(cx: &mut TestAppContex
             assert_eq!(app.doom_scrolling(), enabled);
         });
         draw(cx);
-        assert_eq!(cx.debug_bounds("doom-scroll-done").is_some(), enabled);
+        assert_eq!(cx.debug_bounds("review-notice").is_some(), enabled);
     }
 
     // Both exceed the normal new-session threshold. Neither should create a tab.
@@ -153,10 +156,11 @@ fn message_hold_toggles_review_and_done_exits_single_chat(cx: &mut TestAppContex
     vertical(cx, Moved, 280.);
     view.read_with(cx, |app, _| assert!(!app.feel_reconnect_visible()));
     vertical(cx, Ended, 280.);
-    swipe_chat(cx, 370., 90.);
-    tap(cx, "doom-scroll-done");
+    swipe_chat(cx, 90., 370.); // Wrong direction cannot restore an Inbox session.
+    finger_tap(cx, point(px(195.), px(360.)));
+    finger_tap(cx, point(px(195.), px(360.)));
     draw(cx);
-    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    assert!(cx.debug_bounds("review-notice").is_none());
     view.read_with(cx, |app, cx| {
         assert!(!app.doom_scrolling());
         assert_eq!(app.tab_order, [0]);
@@ -212,7 +216,8 @@ fn double_tap_after_paging_returns_to_normal_scrolling(cx: &mut TestAppContext) 
     for _ in 0..2 {
         finger_tap(cx, point(px(195.), px(360.)));
     }
-    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    view.read_with(cx, |app, _| assert!(!app.doom_scrolling()));
+    assert!(cx.debug_bounds("review-notice").is_none());
     assert_reader(&view, cx, 1);
     vertical(cx, Started, 0.);
     vertical(cx, Moved, -150.);
@@ -226,7 +231,7 @@ fn double_tap_after_paging_returns_to_normal_scrolling(cx: &mut TestAppContext) 
 #[gpui::test]
 fn raw_down_and_up_preview_then_restore_each_reader(cx: &mut TestAppContext) {
     let (view, cx) = readers(cx);
-    let done = cx.debug_bounds("doom-scroll-done").unwrap();
+    let top = view.read_with(cx, |app, _| app.transcript_scroll.bounds().top());
     for (from, dy, to, panel, row) in [
         (0, 195., 1, "panel-preview-1", "preview-entry-2"),
         (1, -195., 0, "panel-preview-0", "preview-entry-1"),
@@ -236,11 +241,7 @@ fn raw_down_and_up_preview_then_restore_each_reader(cx: &mut TestAppContext) {
         vertical(cx, Started, 0.);
         vertical(cx, Moved, dy);
         let preview = cx.debug_bounds(panel).expect("neighbor before lift");
-        let exposed = if dy > 0. {
-            done.bottom() + px(60.)
-        } else {
-            px(780.)
-        };
+        let exposed = if dy > 0. { top + px(60.) } else { px(780.) };
         assert!(
             preview.contains(&point(px(195.), exposed)),
             "{panel}: {preview:?}"
@@ -250,13 +251,19 @@ fn raw_down_and_up_preview_then_restore_each_reader(cx: &mut TestAppContext) {
         assert_reader(&view, cx, from);
         vertical(cx, Ended, dy);
         assert_reader(&view, cx, to);
-        assert_eq!(cx.debug_bounds("doom-scroll-done"), Some(done));
+        assert!(
+            cx.debug_bounds("review-notice").is_none(),
+            "paging must not replay entry"
+        );
+        view.read_with(cx, |app, _| assert!(app.doom_scrolling()));
     }
     view.read_with(cx, |app, _| assert_eq!(app.tab_order, [0, 1, 2, 3]));
 }
 
 #[gpui::test]
-fn cancel_and_reversal_keep_the_reader_until_done_restores_navigation(cx: &mut TestAppContext) {
+fn cancel_and_reversal_keep_the_reader_until_double_tap_restores_navigation(
+    cx: &mut TestAppContext,
+) {
     let (view, cx) = readers(cx);
     for (phase, dy) in [(Cancelled, 190.), (Ended, 25.)] {
         vertical(cx, Started, 0.);
@@ -268,9 +275,10 @@ fn cancel_and_reversal_keep_the_reader_until_done_restores_navigation(cx: &mut T
         vertical(cx, phase, dy);
         assert_reader(&view, cx, 0);
     }
-    swipe_chat(cx, 320., 100.);
+    swipe_chat(cx, 320., 265.);
     assert_reader(&view, cx, 0);
-    tap(cx, "doom-scroll-done");
+    finger_tap(cx, point(px(195.), px(360.)));
+    finger_tap(cx, point(px(195.), px(360.)));
     draw(cx);
     vertical(cx, Started, 0.);
     vertical(cx, Moved, -160.);

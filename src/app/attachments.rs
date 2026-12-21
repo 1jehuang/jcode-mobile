@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui::{AnyElement, Context, Pixels, RenderImage, Size, div, prelude::*, px, size};
-use jcode_mobile_core::{LocalIntent, Request, SessionImage};
+use jcode_mobile_core::{LocalIntent, Request, SessionImage, startup_sessions::ReviewSession};
 
 use super::a11y::A11yExt as _;
 use super::MobileApp;
@@ -688,6 +688,11 @@ impl MobileApp {
         });
         self.session.attach_images_to_last_prompt(images.clone());
         if attachment_only { self.session.prompt_without_caption(); }
+        if (self.offline || self.connection.is_some()) && !text.trim().is_empty()
+            && let Some(id) = &self.session.session_id
+        {
+            self.prompt_returns_to_inbox(ReviewSession::Cloud(id.clone()));
+        }
         self.sync_turn_keepalive();
         if self.offline { return; }
         let Some(conn) = &self.connection else { return };

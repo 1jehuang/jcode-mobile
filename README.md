@@ -52,9 +52,11 @@ The pinned todo bar matches the tab's overall progress color. Each segment fills
 
 Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer, tap the dimmed chat or swipe left outside an open tab.
 
-- **Doom Scroll Mode:** Double-tap the transcript to enter. Swipe **down** for the next conversation or **up** for the previous one. Lift to switch, or slide back to cancel. Double-tap again or tap **Done** to restore normal scrolling and sideways paging. You can also hold a message to enter or exit from its menu.
+- **Doom Scroll Mode:** Double-tap the transcript to enter or exit. A glass pill appears briefly without moving the conversation. Swipe **down** for the next chat or **up** for the previous one. Lift to switch, or slide back to cancel.
 
-  Review starts from your current chat and skips blank tabs across workspaces. Finished replies come first, newest first when dated. An unopened computer chat with a completed plan counts as finished even before its messages load. Next are chats waiting for input, errors, other idle chats, then running jobs. Ties follow tab order. The order stays fixed so swiping up retraces your steps. Exit and re-enter to refresh it. Each chat keeps its draft and reading position.
+  Each pass starts in **Inbox**. Swipe **left** to set a conversation aside in **Backlog**. In Backlog, swipe **right** to return it to Inbox. Hold a message to switch lists, move the chat, or enter or exit the mode. An empty Inbox offers **Show Backlog**. Sending a new prompt brings a deferred conversation back to Inbox. Typing a draft or receiving an update does not. Backlog is saved for this account on this phone.
+
+  If your current chat is in Inbox, you start there. Review skips blank tabs across workspaces. Finished replies come first, newest first when dated. An unopened computer chat with a completed plan counts as finished even before its messages load. Next are chats waiting for input, errors, other idle chats, then running jobs. Ties follow tab order. The order stays fixed so swiping up retraces your steps. Exit and re-enter to refresh it. Each chat keeps its draft and reading position.
 
 - **Close a tab:** In the sidebar, swipe left on an open session until **Close tab** fills in, then lift. Slide back to cancel. The sidebar stays open, saved history is not deleted, and the last tab stays open.
 
