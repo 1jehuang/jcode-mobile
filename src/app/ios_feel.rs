@@ -79,6 +79,8 @@ pub(super) struct Feel {
     rec: Rc<RefCell<Recorded>>,
     menu: Option<MsgMenu>,
     doom_scroll: Option<doom_scroll::Review>,
+    /// Tab and next GPUI click count for a pair of unclaimed transcript taps.
+    transcript_tap: Option<(u64, usize)>,
     menu_anim: f32,
     rename: Option<(u64, Entity<TextInput>)>,
     selection: Option<Entity<TextInput>>,
@@ -934,6 +936,9 @@ impl MobileApp {
                     }
                     let (p, b) = (e.position, e.button);
                     h.update(cx, |this, cx| {
+                        if e.click_count == 1 || b != MouseButton::Left {
+                            this.feel.transcript_tap = None;
+                        }
                         if this.git_info.open || this.synced.shortcut_sheet.is_some() {
                             return;
                         }
@@ -1006,6 +1011,7 @@ impl MobileApp {
                     let p = e.position;
                     let consumed = h
                         .update(cx, |this, cx| {
+                            this.feel.transcript_tap = None;
                             // The feed can reorder between the initial hit and lift.
                             if this.continue_queue_swipe(e, cx) || this.continue_drawer_tab_swipe(e, cx) {
                                 return true;

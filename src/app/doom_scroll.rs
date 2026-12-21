@@ -146,8 +146,29 @@ impl MobileApp {
         self.feel.doom_scroll.is_some()
     }
 
+    pub(in crate::app) fn transcript_click(
+        &mut self,
+        event: &gpui::ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // GPUI checks time and distance, but counts taps across the whole window.
+        // Both must reach this transcript, not a photo, link or dismissed control.
+        let pending = self.feel.transcript_tap.take();
+        if !event.standard_click() || event.is_keyboard() || !self.review_unobstructed() {
+            return;
+        }
+        let count = event.click_count();
+        if pending == Some((self.active_tab, count)) {
+            self.set_doom_scroll(!self.doom_scrolling(), cx);
+        } else {
+            self.feel.transcript_tap = Some((self.active_tab, count + 1));
+        }
+    }
+
     pub(in crate::app) fn set_doom_scroll(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.keep_current_tab();
+        self.feel.transcript_tap = None;
         self.feel.g.cancel();
         self.swipe_reads.end_drag();
         self.swipe = Default::default();

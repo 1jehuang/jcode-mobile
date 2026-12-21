@@ -1330,6 +1330,16 @@
       "coverage": [
         {
           "kind": "hit_tested",
+          "tests": [
+            "src/app/doom_scroll_tests.rs::double_tap_toggles_review_on_text_and_transcript_space",
+            "src/app/doom_scroll_tests.rs::double_tap_after_paging_returns_to_normal_scrolling",
+            "src/app/doom_scroll_tests.rs::review_taps_do_not_cross_a_control_overlay_or_scroll",
+            "src/app/doom_scroll_tests.rs::review_pairs_belong_to_one_transcript_not_the_editor_or_notice"
+          ],
+          "note": "Raw contacts on text or open transcript space toggle Doom Scroll Mode in pairs. Draft and position survive. Scrolls, other tabs, editor taps, overlays and control taps do not complete a pair."
+        },
+        {
+          "kind": "hit_tested",
           "note": "Jump-to-latest and both visible/empty error banners are tapped in offline rendered fixtures; local follow and draft state are asserted.",
           "tests": [
             "src/app/composer_coverage.rs::transcript_jump_control_restores_follow_without_discarding_draft",
@@ -1375,7 +1385,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 3,
+        "on_click": 4,
         "on_scroll_wheel": 1
       },
       "handler": false,
@@ -5227,7 +5237,7 @@
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
     "control_site_count": 373,
-    "event_site_count": 199,
+    "event_site_count": 200,
     "owner_count": 197
   }
 }

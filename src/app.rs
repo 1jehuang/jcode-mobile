@@ -2843,6 +2843,7 @@ impl MobileApp {
                     .id("err")
                     .debug_selector(|| "err".into())
                     .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
                         this.dismiss_chat_error(false, window, cx);
                     }))
                     .into_any_element(),
@@ -2907,6 +2908,7 @@ impl MobileApp {
                         // Session paging owns horizontal deltas, including its fling.
                         .restrict_scroll_to_axis()
                         .track_scroll(&self.transcript_scroll)
+                        .on_click(cx.listener(Self::transcript_click))
                         .on_scroll_wheel(cx.listener(
                             |this, ev: &gpui::ScrollWheelEvent, window, cx| {
                                 let _perf = crate::perf::span("transcript.scroll_input");
@@ -2986,6 +2988,7 @@ impl MobileApp {
                             .id("jump")
                             .debug_selector(|| "jump".into())
                             .a11y_button(spoken)
+                            .block_mouse_except_scroll()
                             .cursor_pointer()
                             .active(|s| s.opacity(0.7))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -3075,6 +3078,7 @@ impl MobileApp {
                 let description = if finished { "Completed todos" } else { "Todo list" };
                 d.a11y_button(description).cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         if this.active_tab != tab { return; }
                         if inline { this.blur_on_render = true; }
                         if finished {
@@ -3422,6 +3426,7 @@ impl MobileApp {
                     .text_size(crate::system::fs(12.))
                     .text_color(t.text_secondary)
                     .when(expandable, |row| row.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         this.stream_motion.release(&this.transcript_scroll);
                         this.follow = false;
                         if !this.expanded_notices.remove(&key) {

@@ -541,6 +541,7 @@ impl MobileApp {
                     d.cursor_pointer()
                         .active(|s| s.bg(t.surface))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
                             if let Some(seq) = target {
                                 this.show_prior_prompt(tab, seq, cx);
                             } else {
