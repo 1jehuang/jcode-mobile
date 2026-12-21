@@ -14,6 +14,9 @@ use gpui::{
     canvas, div, point, px, size,
 };
 
+mod flow;
+pub(crate) use flow::inkflow;
+
 /// Logical px from the card edge to the stroke centre.
 const STROKE_INSET: f32 = 1.75;
 const RULE_WIDTH: f32 = 4.;
@@ -25,6 +28,7 @@ enum Stroke {
     Horizontal,
     Vertical,
     TabMark,
+    Flow { animated: bool },
     Voice(u8),
 }
 
@@ -54,18 +58,22 @@ fn image(w: u32, h: u32, stroke: Stroke, ink: Hsla, window: &mut Window) -> Arc<
                 STROKE_INSET * scale,
                 if focused { scale } else { 0. },
             ),
-            Stroke::TabMark => tab_mask(w as usize, h as usize, scale),
+            Stroke::TabMark | Stroke::Flow { .. } => tab_mask(w as usize, h as usize, scale),
             Stroke::Voice(slot) => crate::ink::voice_stroke(w as usize, h as usize, slot),
             Stroke::Horizontal | Stroke::Vertical => {
                 crate::ink::rule(w as usize, h as usize, stroke == Stroke::Vertical)
             }
         };
-        let mut buf = image::RgbaImage::new(w, h);
-        for (px, a) in buf.pixels_mut().zip(alpha) {
-            // GPUI sprites are BGRA, straight alpha.
-            *px = image::Rgba([color[0], color[1], color[2], (a * color[3] as f32).round() as u8]);
-        }
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+        let image = Arc::new(if let Stroke::Flow { animated } = stroke {
+            flow::stamps(w, h, color, &alpha, animated)
+        } else {
+            let mut buf = image::RgbaImage::new(w, h);
+            for (px, a) in buf.pixels_mut().zip(alpha) {
+                // GPUI sprites are BGRA, straight alpha.
+                *px = image::Rgba([color[0], color[1], color[2], (a * color[3] as f32).round() as u8]);
+            }
+            RenderImage::new(vec![image::Frame::new(buf)])
+        });
         // A resizing control should not evict the entire, still-visible UI.
         if frames.len() >= MAX_CACHED && let Some((_, old)) = frames.pop_front() {
             let _ = window.drop_image(old);
@@ -479,7 +487,7 @@ impl Spinner {
 }
 
 /// One timer per window at the existing frame boundaries (~22 Hz). Dropping
-/// the last painted spinner cancels the timer with its element state.
+/// the last painted spinner or Inkflow mark cancels it with its element state.
 fn next_frame(window: &mut Window, cx: &mut gpui::App) -> usize {
     #[derive(Default)]
     struct Tick {

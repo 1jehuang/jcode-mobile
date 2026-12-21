@@ -228,10 +228,9 @@ mod tests {
         let target = cx.debug_bounds("tab-0").unwrap();
         let busy = cx.debug_bounds("tab-mark-0").unwrap();
         let selected = cx.debug_bounds("tab-mark-1").unwrap();
-        let dot = cx.debug_bounds("tab-busy-0").unwrap();
-        assert!(dot.bottom() < busy.top() && dot.top() >= target.top());
-        assert!((dot.center().x - busy.center().x).abs() <= px(1.));
-        assert!(cx.debug_bounds("tab-busy-1").is_none());
+        assert_eq!(cx.debug_bounds("tab-flow-0"), Some(busy));
+        assert!(cx.debug_bounds("tab-busy-0").is_none());
+        assert!(cx.debug_bounds("tab-flow-1").is_none());
         assert!(busy.size.height > selected.size.height);
         assert!(selected.size.width < target.size.width / 4.);
         assert_eq!(focus_x(cx), selected.center().x);
@@ -241,11 +240,53 @@ mod tests {
         assert_eq!(focus_x(cx), busy.center().x);
         assert_eq!(cx.debug_bounds("tab-mark-0"), Some(busy));
         assert_eq!(cx.debug_bounds("tab-mark-1"), Some(selected));
-        assert_eq!(cx.debug_bounds("tab-busy-0"), Some(dot));
+        assert_eq!(cx.debug_bounds("tab-flow-0"), Some(busy));
         let number = cx.debug_bounds("workspace-number-1").unwrap();
         assert!(number.right() < busy.left());
         assert!((number.center().y - busy.center().y).abs() <= px(1.));
         assert!(busy.bottom() < cx.debug_bounds("tab-focus").unwrap().top());
+    }
+
+    #[gpui::test]
+    fn only_connected_processing_tabs_have_flow_in_chat_and_overview(cx: &mut TestAppContext) {
+        use jcode_mobile_core::ConnectionPhase;
+        let _settings = crate::system::settings_fixture(1., true, false);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.is_processing = true;
+            app.new_tab(cx);
+            app.session.phase = ConnectionPhase::Disconnected;
+            app.session.is_processing = true;
+            app.new_tab(cx);
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.is_processing = true;
+            app.map.set_row(2, 1);
+        });
+        draw(cx);
+        let hits = ["tab-0", "tab-1", "tab-2"].map(|id| cx.debug_bounds(id).unwrap());
+        let marks =
+            ["tab-mark-0", "tab-mark-1", "tab-mark-2"].map(|id| cx.debug_bounds(id).unwrap());
+        assert_eq!(cx.debug_bounds("tab-flow-0"), Some(marks[0]));
+        assert_eq!(cx.debug_bounds("tab-flow-2"), Some(marks[2]));
+        assert!(cx.debug_bounds("tab-flow-1").is_none());
+        view.update(cx, |app, cx| app.show_session_map(cx));
+        draw(cx);
+        assert_eq!(cx.debug_bounds("map-tab-flow-0"), Some(marks[0]));
+        assert_eq!(cx.debug_bounds("map-tab-flow-2"), Some(marks[2]));
+        assert!(cx.debug_bounds("map-tab-flow-1").is_none());
+        tap(cx, "map-tab-2");
+        view.update(cx, |app, cx| {
+            app.session.is_processing = false;
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("tab-flow-2").is_none());
+        assert_eq!(cx.debug_bounds("tab-mark-2"), Some(marks[2]));
+        assert_eq!(
+            ["tab-0", "tab-1", "tab-2"].map(|id| cx.debug_bounds(id).unwrap()),
+            hits
+        );
     }
 
     #[gpui::test]

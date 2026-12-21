@@ -2204,7 +2204,7 @@ impl MobileApp {
         const LEFT: f32 = 10.;
         const RIGHT: f32 = 2.;
         const ADD: f32 = 44.;
-        const BAR_CENTER: f32 = 21.; // Leave room for the activity dot and underline.
+        const BAR_CENTER: f32 = 21.; // Centre above the focus underline.
         let viewport = (self.content_width() - LEFT - RIGHT - ADD).max(40.);
         let live = tab == self.active_tab;
         let number = self.tab_workspace(tab).number();
@@ -2285,6 +2285,16 @@ impl MobileApp {
             let height = metrics.height();
             let opacity = 0.56 + 0.44 * slot.focus;
             let center = slot.center - left;
+            let mark = if busy {
+                let animate = live && (overview || !self.map.visible());
+                div().flex_none().w(px(width)).h(px(height)).child(
+                    div().size_full()
+                        .debug_selector(move || if overview { format!("map-tab-flow-{id}") } else { format!("tab-flow-{id}") })
+                        .child(crate::ink_border::inkflow(id, metrics.ink(t), animate)),
+                )
+            } else {
+                tab_mark(width, height, metrics.ink(t))
+            };
             strip = strip.child(
                 div()
                     .id(("tab", id))
@@ -2299,14 +2309,8 @@ impl MobileApp {
                     .h(px(44.))
                     .cursor_pointer()
                     .when(held, |d| d.rounded_full().bg(t.text_strong.opacity(0.12)))
-                    .when(busy, |d| d.child(
-                        tab_mark(width.min(3.), 3., t.text_strong).opacity(opacity)
-                            .debug_selector(move || if overview { format!("map-tab-busy-{id}") } else { format!("tab-busy-{id}") })
-                            .absolute().left(px(center - width.min(3.) / 2.))
-                            .top(px(BAR_CENTER - height / 2. - 4.)),
-                    ))
                     .child(
-                        tab_mark(width, height, metrics.ink(t)).opacity(opacity)
+                        mark.opacity(opacity)
                             .debug_selector(move || if overview { format!("map-tab-mark-{id}") } else { format!("tab-mark-{id}") })
                             .absolute().left(px(center - width / 2.)).top(px(BAR_CENTER - height / 2.)),
                     )

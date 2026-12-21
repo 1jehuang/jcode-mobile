@@ -1,5 +1,5 @@
-//! The session mark describes the conversation. Focus and activity are
-//! separate strokes so neither can change the apparent size or progress.
+//! The session mark describes the conversation. Pen pressure indicates work
+//! without changing the mark's length, pigment or focus underline.
 use crate::{tabs::Slot, theme::Theme};
 use gpui::Hsla;
 use jcode_mobile_core::{SessionState, mobile_sync::SyncedSession, todos};
@@ -55,7 +55,7 @@ impl Metrics {
 
     pub(super) fn height(&self) -> f32 {
         // A fixed scale keeps an unrelated tab opening or closing from
-        // resizing every mark. Leave clearance for the dot and underline.
+        // resizing every mark. Leave clearance for the underline.
         (8. + 1.5 * (1. + self.bytes as f32 / 1024.).log2()).min(26.)
     }
 
