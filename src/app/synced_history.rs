@@ -335,12 +335,12 @@ impl MobileApp {
     /// screen the persistent sync notice owns this error. Keep delivery,
     /// rate limit and first-open errors actionable in their original place.
     pub(in crate::app) fn cached_sync_outage(&self, tab: u64, session: &SessionState) -> bool {
+        let Some(error) = session.error_banner.as_deref() else { return false };
         session.phase == ConnectionPhase::Disconnected
             && !session.transcript.is_empty()
-            && self.synced.chats.contains_key(&tab)
-            && session.error_banner.as_deref().is_some_and(|e| {
-                e.starts_with(POLL_ERROR) && !jcode_mobile_core::account_usage::is_rate_limit(e)
-            })
+            && error.starts_with(POLL_ERROR)
+            && !jcode_mobile_core::account_usage::is_rate_limit(error)
+            && self.synced.chats.get(&tab).is_some_and(|chat| chat.delivery_error.as_deref() != Some(error))
     }
 
     pub(in crate::app) fn has_local_history(&self, tab: u64) -> bool {
@@ -753,7 +753,9 @@ impl MobileApp {
         };
         let mut tail = match result {
             Err(e) => {
-                let banner = Some(format!("{POLL_ERROR}{e}"));
+                // The sync badge already reports this outage. An independent
+                // delivery rejection still needs its own message and action.
+                let banner = Some(chat.delivery_error.clone().unwrap_or_else(|| format!("{POLL_ERROR}{e}")));
                 let changed =
                     state.phase != ConnectionPhase::Disconnected || state.error_banner != banner;
                 chat.native.relay(None);
