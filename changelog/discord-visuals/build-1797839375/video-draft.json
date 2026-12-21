@@ -1,0 +1,13 @@
+{
+  "before": "build-1797838234",
+  "after": "build-1797839375",
+  "alt_after": "A MOV tile with a play button and a separate remove control sits above the message field.",
+  "alt_before": "A still image of the lake sits above the message field.",
+  "appearance": "light",
+  "caption": "Play the video from the draft or tap × to remove it.",
+  "crop": [0, 1286, 780, 344],
+  "draft": "",
+  "fixture": "attachment-recorded",
+  "focus": [16, 12, 148, 136],
+  "title": "Review the clip before sending"
+}

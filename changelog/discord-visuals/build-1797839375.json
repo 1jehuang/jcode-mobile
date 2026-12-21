@@ -1,0 +1,19 @@
+[
+  {
+    "scenes": [
+      "hold-shutter",
+      "recording"
+    ],
+    "text": "Hold the camera preview in the + menu to record video. A quick tap still takes a photo."
+  },
+  {
+    "scenes": [
+      "video-draft"
+    ],
+    "text": "Lift your finger to attach the clip without sending it. You can play it back or remove it from the draft."
+  },
+  {
+    "text": "If iOS asks for microphone access, hold again after answering. Without access, videos record without sound.",
+    "text_only": "The microphone prompt and muted recording indicator are native iOS controls that the offline phone preview does not reproduce."
+  }
+]

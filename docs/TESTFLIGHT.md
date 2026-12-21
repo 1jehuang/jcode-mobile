@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797839375, hold the camera preview to record video, December 21, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `ecce68008c9febaa36e0f5ae9173f4e5e13c58d7` on `f5bef11`, development `85da657`, `4a5b771` and `607fae4`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `110`. Managed build `20261221-074956527-15`, stamp `20261221-0740+ecce6800`. IPA SHA-256 `5e57a8641c790de396446980b66f518bf582aed5159ea4202cbb35aa711411ea`.
+- Tap the + menu camera preview for a photo or hold for half a second to start a video. Lift to attach the clip to the original draft, even if you lift over Send. The larger shutter supports the same gestures. If iOS asks about the microphone, answer and hold again. Videos can record without sound.
+- Locked workspaces: 1,296 passed on the signed source and 1,316 on development, 22 ignored each. Nine focused checks passed in each of eight appearance, text size and Reduce Motion combinations. The Swift harness passed 505 assertions in 29 simulated scenarios, including cancellation, file limits and temporary MOV cleanup. Interruption probes discarded capped clips on a same-turn lift. Physical iPhone capture, permissions, orientation and audio still need device checks.
+- Verified the unchanged archives, four executable signatures, three distribution profiles, 40 SHA-256 resource seals, matching arm64 symbols, all eight camera and media bridge entries and AVFoundation movie recording with a file size limit.
+- Rendered and replayed the #109 and #110 Linux GPUI phone previews with the same synthetic lake scene. Reviewed the 3.5-second hold and lift comparison (84 frames), the recording indicator and the released MOV tile. The previews use synthetic inputs, not iPhone captures.
+
 ## Build 1797838234, double-tap Doom Scroll Mode and finished chats first, December 21, 2026 (UTC)
 
 - **Internal only.** The upload reached `COMPLETE` at 07:48:31 UTC. At 07:48:32 UTC Apple reported iOS 1.0 build `844b199d-61cc-44da-b2aa-55f48bab4dd6` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `110`. No public submission.

@@ -1,0 +1,12 @@
+{
+  "before": "build-1797838234",
+  "after": "build-1797839375",
+  "alt_after": "REC appears on the left and the shutter turns into a red square. Release to attach video appears above the preview.",
+  "alt_before": "The camera preview shows a white shutter while the finger is down.",
+  "appearance": "dark",
+  "caption": "Look for REC and the red square while you hold the preview.",
+  "crop": [0, 844, 780, 796],
+  "draft": "",
+  "fixture": "attachment-recording",
+  "title": "Recording in the preview"
+}

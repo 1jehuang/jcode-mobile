@@ -1,0 +1,14 @@
+{
+  "before": "build-1797838234",
+  "after": "build-1797839375",
+  "alt_after": "A hold turns the shutter red. Releasing adds a video with a play button to the unsent draft.",
+  "alt_before": "Holding the camera preview leaves the white shutter unchanged. Releasing adds a still photo.",
+  "appearance": "dark",
+  "caption": "The same long press that took a photo now records a video and adds it to your draft.",
+  "crop": [0, 844, 780, 796],
+  "draft": "",
+  "fixture": "attachment-recording",
+  "focus": [16, 450, 152, 150],
+  "title": "Hold to record, lift to attach",
+  "video": "hold-shutter"
+}
