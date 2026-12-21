@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -88,10 +89,44 @@ def _ledger(directory, lengths):
         yield version, pin, section[0] if section else ''
 
 
+def _confirmed_internal(section):
+    return ('**Internal only.**' in section and '`IN_BETA_TESTING`' in section
+            and re.search(r'\b(?:no|zero) external groups\b', section, re.I))
+
+
+def _promotion_history(version, revision, section):
+    """Separate one later release of the same signed build from its original evidence."""
+    initial, _, tail = section.partition('\n- **External release.** ')
+    release, _, rest = tail.partition('\n')
+    day = r'([A-Z][a-z]+ [0-9]{1,2}, [0-9]{4})'
+    clock = r'([0-9]{2}:[0-9]{2}:[0-9]{2}) UTC'
+    uuid = r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+    date = re.search(day + r' \(UTC\)$', initial.partition('\n')[0])
+    status = re.search(r'^- \*\*Internal only\.\*\* .+$', initial, re.M)
+    times = re.findall(clock, status[0]) if status else []
+    proof = re.fullmatch(rf'At {clock} on {day}, App Store Connect confirmed Public Beta membership '
+                         rf'and external `IN_BETA_TESTING` for build `({uuid})`, mobile source `{revision}`\.',
+                         release)
+    if not (proof and date and status and times and _confirmed_internal(status[0])
+            and section.count('**External release.**') == 1 and section.count('**Internal only.**') == 1
+            and re.findall(rf'`({uuid})`', status[0]) == [proof[3]]
+            and re.findall(r'^- Signed Mobile `([^`]+)`', initial[status.end():], re.M) == [revision]):
+        raise ValueError(f'No matching Public Beta promotion for {version}')
+    # Some status lines give upload completion first and internal availability second.
+    stamp = '%B %d, %Y %H:%M:%S'
+    confirmed = datetime.strptime(f'{date[1]} {times[-1]}', stamp)
+    promoted = datetime.strptime(f'{proof[2]} {proof[1]}', stamp)
+    if promoted <= confirmed:
+        raise ValueError(f'Public Beta promotion must follow internal confirmation for {version}')
+    return initial + '\n' + rest
+
+
 def sources():
     """A build number isn't proof of a public release. Check its own ledger section."""
     pins = {}
     for version, pin, section in _ledger(SCENES, PIN_LENGTHS):
+        if '**Internal only.**' in section or '**External release.**' in section:
+            _promotion_history(version, pin['revision'], section)
         if not ('Public Beta' in section
                 and re.search(r'\bexternal\s+`IN_BETA_TESTING`', section, re.I)
                 and f"mobile source `{pin['revision']}`" in section.lower()):
@@ -104,13 +139,14 @@ def internal_sources():
     """Opt-in review of signed internal builds. Never a fallback for sources()."""
     pins = {}
     for version, pin, section in _ledger(INTERNAL_SCENES, PIN_LENGTHS | {'ipa_sha256': 64}):
+        if '**External release.**' in section:
+            section = _promotion_history(version, pin['revision'], section)
         signed = f"Signed Mobile `{pin['revision']}`"
         staged = bool(re.search(r'^- \*\*Signed for internal testing\.\*\*$', section, re.M))
         if staged:
             evidence = not re.search(r'Internal only\.|IN_BETA_TESTING|\bexternal\b', section, re.I)
         else:
-            evidence = ('**Internal only.**' in section and '`IN_BETA_TESTING`' in section
-                        and re.search(r'\b(?:no|zero) external groups\b', section, re.I))
+            evidence = _confirmed_internal(section)
         if not (evidence and not re.search(r'public beta|\bexternal\s+`IN_BETA_TESTING`', section, re.I)
                 and signed in section
                 and re.search(rf"\b(?:Jcode(?: iOS dependency)?|iOS dependency) `{pin['jcode_revision']}`", section)

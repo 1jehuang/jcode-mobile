@@ -688,6 +688,58 @@ class InternalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'internal-only'):
                 previews.internal_sources()
 
+    def test_later_public_release_preserves_the_exact_signed_internal_baseline(self):
+        record, pins, section, _, staged = self.signed_records()
+        old, new = self.scene['before'], self.scene['after']
+        bid = '11111111-2222-4333-8444-555555555555'
+        revision = pins[old]['revision']
+        status = (f'- **Internal only.** At 09:02:29 UTC Apple confirmed iOS 1.0 build `{bid}` as '
+                  '`VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups.')
+        initial = section(old, status, ' JcodeTestFlightOrdinal `112`.').replace(
+            '## Build 1', '## Build 1, example, December 21, 2026 (UTC)')
+        promotion = ('- **External release.** At 12:13:14 UTC on December 21, 2026, App Store Connect '
+                     'confirmed Public Beta membership and external `IN_BETA_TESTING` '
+                     f'for build `{bid}`, mobile source `{revision}`.\n')
+        next_build = section(new, staged)
+        record.write_text(initial + next_build)
+        before = previews.internal_sources()
+        record.write_text(initial + promotion + next_build)
+        self.assertEqual(previews.internal_sources(), before)
+        self.assertEqual(before[old]['testflight_ordinal'], '112')
+        render.validate(self.scene, previews.internal_sources(), internal=True)
+
+        # Even with a verified promotion the internal ledger cannot be used as public pins.
+        with (patch.object(previews, 'SCENES', previews.INTERNAL_SCENES),
+              self.assertRaisesRegex(ValueError, 'Invalid source pins')):
+            previews.sources()
+        public = record.parent / 'public'
+        public.mkdir()
+        self.enterContext(patch.object(previews, 'SCENES', public))
+        public_pin = {k: pins[old][k] for k in previews.PIN_LENGTHS}
+        (public / 'sources.json').write_text(json.dumps({old: public_pin}))
+        self.assertEqual(previews.sources(), {old: public_pin})
+        self.assertNotIn('ipa_sha256', previews.sources()[old])
+
+        for wrong in (promotion.replace(bid, '99999999-2222-4333-8444-555555555555'),
+                      promotion.replace(revision, pins[new]['revision']),
+                      promotion.replace('12:13:14', '09:02:29'), promotion.replace('21,', '20,'),
+                      promotion.replace('12:13:14', '25:00:00'), promotion + promotion,
+                      promotion.replace('**External release.** ', ''),
+                      promotion.replace('external `IN_BETA_TESTING`', 'external `IN_BETA_REVIEW`')):
+            with self.subTest(wrong=wrong):
+                record.write_text(initial + wrong + next_build)
+                with self.assertRaises(ValueError):
+                    previews.internal_sources()
+                with self.assertRaises(ValueError):
+                    previews.sources()
+        for wrong in (initial.replace(status, staged), initial.replace('no external', 'one external'),
+                      initial.replace(revision, 'invalid'), initial.replace(bid, 'invalid'),
+                      initial + f'- Signed Mobile `{pins[new]["revision"]}`.\n',
+                      initial.replace('IPA SHA-256', 'wrong digest'), initial.replace('Jcode `', 'other `')):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                record.write_text(wrong + promotion + next_build)
+                previews.internal_sources()
+
     def test_version_label_uses_only_the_signed_ordinal_of_each_build(self):
         record, _, section, confirmed, staged = self.signed_records()
         scene = self.scene | {'fixture': 'version-label'}
