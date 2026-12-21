@@ -141,7 +141,16 @@ class ReviewTests(unittest.TestCase):
         visuals.package(*args, None)
         self.assertFalse(output.exists())
         visuals.package(*args, output)
-        self.assertEqual(json.loads(output.read_text()), record)
+        self.assertEqual(json.loads(output.read_text()), dict(record, public_discord_ui=True))
+        # A different audience or a different signed artifact needs a fresh preview.
+        with self.assertRaisesRegex(ValueError, 'Review files changed'):
+            visuals.package(*args, root / 'bad', internal_only=True)
+        with self.assertRaisesRegex(ValueError, 'Review files changed'):
+            visuals.package(BUILD_ID, 'a' * 64, *args[2:], root / 'bad')
+        restricted = (*args[:-1], root / 'restricted')
+        visuals.package(*restricted, None, internal_only=True)
+        visuals.package(*restricted, root / 'private', internal_only=True)
+        self.assertEqual(json.loads((root / 'private').read_text()), record)
         self.assertEqual(output.stat().st_mode & 0o077, 0)
         for file in (args[-1] / 'notes.txt', args[-1] / 'embeds.json', next(args[-1].glob('*.png'))):
             before = file.read_bytes()
@@ -153,6 +162,7 @@ class ReviewTests(unittest.TestCase):
 
     def test_invalid_bundle_or_png_rejected_before_staging(self):
         for field, value in [('build_number', '103'), ('ipa_sha256', 'x'), ('notes', ''), ('reviewed', False),
+                             ('public_discord_ui', 1), ('public_discord_ui', 'true'),
                              ('cards', []), ('cards', [card()] * 11), ('cards', [dict(card(), sha256='1' * 64)]),
                              ('cards', [dict(card(), url='https://other.example')]), ('cards', [card('bad\nname')])]:
             with self.subTest(field=field), self.assertRaises(ValueError):
@@ -182,7 +192,7 @@ class ReviewTests(unittest.TestCase):
             path.write_bytes(saved)
         output = root / 'bundle.json'
         visuals.package(*args, output)
-        self.assertEqual(record, json.loads(output.read_bytes()))
+        self.assertEqual(dict(record, public_discord_ui=True), json.loads(output.read_bytes()))
 
     def test_native_clip_reserves_a_slot_and_never_enters_png_composition(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -380,7 +390,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(json.loads(self.receipt.read_text())['visuals_sha256'], legacy)
         self.catalog.assert_not_called()
 
-    def test_reviewed_mixed_post_uses_native_video_then_clears_it_on_promotion(self):
+    def test_legacy_mixed_post_uses_native_video_then_clears_it_on_promotion(self):
         staged = dict(bundle(), schema=2, cards=[card(), clip(), card('menu', 'blue')])
         expected = media.unpack(staged, BUILD)
         with contextlib.redirect_stdout(io.StringIO()) as preview:
@@ -412,6 +422,131 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn('.mp4', json.dumps(self.message))
         self.assertIn(PUBLIC_LINK, self.message['content'])
         self.assertEqual(json.loads(self.receipt.read_text())['visual_count'], 2)
+
+    def stage_ui(self, *cards):
+        staged = dict(bundle(), schema=2 if any('mp4' in c for c in cards) else 1,
+                      public_discord_ui=True, cards=list(cards))
+        watch.prepare(self.root, BUILD, bundle=staged, execute=True)
+        return media.unpack(staged, BUILD, public_ui_only=True)
+
+    def test_keep_mixed_files_on_public_promotion_even_with_gallery_and_lost_receipt(self):
+        original = self.stage_ui(card(), clip(), card('menu', 'blue'))
+        self.poll()
+        self.public()
+        self.publish_cards()
+        # Discord returns signed CDN URLs, not attachment://, and omits embedded PNGs.
+        for embed in self.message['embeds']:
+            name = embed['image']['url'].removeprefix('attachment://')
+            embed['image']['url'] = f'https://cdn.discordapp.com/attachments/1/2/{name}?ex=123'
+        self.message['attachments'] = [dict(original['videos'][0], id='987', content_type='video/mp4')]
+        with patch.object(tf, 'save_state', wraps=tf.save_state) as save:
+            def interrupted(path, data, **kwargs):
+                if kwargs.get('replace'):
+                    raise OSError('response received, receipt lost')
+                raise FileExistsError
+            save.side_effect = interrupted
+            self.poll(1)
+        self.assertEqual(json.loads(self.receipt.read_text())['audience'], 'internal')
+        self.poll()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(set(self.calls[1][1]), {'content', 'allowed_mentions'})
+        self.assertEqual(self.calls[1][2], [])
+        self.assertIn('Faster chat', self.message['content'])
+        self.assertNotIn('More room', self.message['content'])
+        self.assertIn(PUBLIC_LINK, self.message['content'])
+        self.assertTrue(media.matches(self.message, original['embeds'], original['videos']))
+        saved = json.loads(self.receipt.read_text())
+        self.assertEqual((saved['message_id'], saved['native_ui'], saved['visual_count']), ('1234', True, 3))
+        self.assertEqual(saved['visuals_sha256'], media.fingerprint(original))
+        self.catalog.assert_not_called()
+
+    def test_public_first_and_late_gallery_do_not_downgrade_native_video(self):
+        self.public()
+        approved = self.stage_ui(clip())
+        self.poll()
+        self.assertEqual(self.calls[0][2], approved['files'])
+        self.assertIn(PUBLIC_LINK, self.message['content'])
+        self.publish_cards()
+        self.poll()
+        (self.root / f'{BUILD_ID}.notes').unlink()
+        self.poll()
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(media.matches(self.message, [], approved['videos']))
+
+    def test_restore_public_text_post_in_place_even_with_different_apple_copy(self):
+        self.public()
+        self.poll()
+        before = self.message['content']
+        approved = self.stage_ui(clip(), card())
+        self.asc.responses[MEMBERS][1]['data'] = []
+        self.poll()
+        self.assertEqual(len(self.calls), 1)
+        self.asc.responses[MEMBERS][1]['data'] = [{'id': BUILD_ID}]
+        self.poll()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(self.message['content'], before)
+        self.assertNotIn('content', self.calls[-1][1])
+        self.assertEqual(self.calls[-1][2], approved['files'])
+        self.assertTrue(json.loads(self.receipt.read_text())['native_ui'])
+        watch.prepare(self.root, BUILD, execute=True)
+        self.stage_ui(card())
+        self.poll()
+        self.assertEqual(len(self.calls), 2)
+
+    def test_explicit_queue_promotes_ui_not_internal_measurements(self):
+        approved = self.stage_ui(card('perf-bars'), card('menu'), dict(clip(), slug='perf-race'), clip())
+        self.poll()
+        self.assertEqual(len(self.calls[0][2]), 4)
+        self.public()
+        tf.queue_release(BUILD_ID, BUILD, WEBHOOK, self.root)
+        self.assertEqual(tf.drain_pending(self.asc, WEBHOOK, True, self.root), 0)
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        self.assertEqual(self.calls[-1][2], approved['files'])
+        self.assertEqual(len(approved['files']), 2)
+        self.assertNotIn('perf-', json.dumps(self.message))
+        self.assertIn(PUBLIC_LINK, self.message['content'])
+
+    def test_do_not_promote_wrong_build_unapproved_media_or_changed_message(self):
+        approved = self.stage_ui(card())
+        self.poll()
+        self.public()
+        current = self.root / f'{BUILD_ID}.notes'
+        original = current.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'different signed IPA'):
+            watch.prepare(self.root, BUILD, bundle=dict(bundle(), ipa_sha256='0' * 64), execute=True)
+        self.assertEqual(current.read_bytes(), original)
+        for change in ({'build_number': '103'}, {'reviewed': False}, {'cards': [dict(card(), sha256='a'*64)]}):
+            current.write_text(json.dumps(dict(json.loads(original), **change)))
+            self.poll(1)
+        current.write_bytes(original)
+        for changes in ({'content': 'Edited elsewhere'}, {'attachments': [{'filename': 'unrelated.png'}]}):
+            with patch.dict(self.message, changes):
+                self.poll(1)
+        with self.assertRaisesRegex(ValueError, 'reviewed build'):
+            tf.deliver(tf.load_release(BUILD, self.asc), 'unchecked', WEBHOOK, self.root, media=approved)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_missing_video_after_content_edit_retries_by_replacing_only_on_original_id(self):
+        approved = self.stage_ui(clip())
+        self.poll()
+        self.public()
+        old_receipt = self.receipt.read_bytes()
+        def lose_clip(request, timeout):
+            if request.get_method() == 'PATCH':
+                self.message['attachments'] = []
+            return self.request(request, timeout)
+        self.transport.side_effect = lose_clip
+        self.poll(1)
+        self.assertEqual(self.receipt.read_bytes(), old_receipt)
+        self.transport.side_effect = self.request
+        self.poll()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH', 'PATCH'])
+        self.assertEqual(self.calls[-1][2], approved['files'])
+        self.assertEqual(json.loads(self.receipt.read_text())['visual_count'], 1)
 
     def test_video_only_must_be_acknowledged_and_ambiguous_post_is_not_retried(self):
         staged = dict(bundle(), schema=2, cards=[clip()])

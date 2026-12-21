@@ -150,16 +150,24 @@ def compose(website, folders, pins):
     return sorted(cards + singles, key=lambda item: order[item[0]['slug']])
 
 
-def package(build, ipa_sha256, notes, cards, review, output):
+def package(build, ipa_sha256, notes, cards, review, output, *, internal_only=False):
     encoded = []
     for meta, data in cards:
         kind = 'mp4' if data[4:8] == b'ftyp' else 'png'
         encoded.append({**meta, kind: base64.b64encode(data).decode('ascii')})
     bundle = {'schema': 2 if any('mp4' in c for c in encoded) else 1, 'build_number': build[6:],
               'ipa_sha256': ipa_sha256, 'notes': notes, 'reviewed': True, 'cards': encoded}
+    if not internal_only and any(not c['slug'].startswith('perf-') for c in encoded):
+        bundle['public_discord_ui'] = True
     media = discord_media.unpack(bundle, build[6:])
     files = {name: data for name, data in media['files']}
     files['notes.txt'] = (notes + '\n').encode()
+    # Changing scope between preview and --reviewed requires a fresh review.
+    if bundle.get('public_discord_ui'):
+        files['public-discord-ui.txt'] = (
+            f'{build}\nIPA SHA-256: {ipa_sha256}\n'
+            'Keep reviewed UI on Discord after Public Beta promotion. Excludes perf-* measurements.\n'
+        ).encode()
     files['embeds.json'] = (json.dumps(media['embeds'], indent=2, ensure_ascii=False) + '\n').encode()
     if 'videos' in media:
         files['videos.json'] = (json.dumps(media['videos'], indent=2, ensure_ascii=False) + '\n').encode()
@@ -169,6 +177,8 @@ def package(build, ipa_sha256, notes, cards, review, output):
             (review / name).write_bytes(data)
         print(f"Review PNGs: {len(media['embeds'])}, videos: {len(media.get('videos', []))}. "
               f"Check all files in {review} before using --reviewed.")
+        if bundle.get('public_discord_ui'):
+            print('Review UI for both internal and public TestFlight announcements on Discord.')
         return
     if (review.is_symlink() or {p.name for p in review.iterdir()} != set(files)
             or any((review / name).is_symlink() or (review / name).read_bytes() != data
@@ -188,7 +198,9 @@ def main(argv=None):
     parser.add_argument('--website', type=Path, default=previews.ROOT.parent / 'jcode-website',
                         help='Trusted Jcode website checkout containing the card compositor')
     parser.add_argument('--review', type=Path, help='New folder for previews, or reviewed folder for --reviewed')
-    parser.add_argument('--reviewed', action='store_true', help='Confirm public-safe, reviewed copy and frames')
+    parser.add_argument('--reviewed', action='store_true', help='Approve copy and UI for Discord, including Public Beta')
+    parser.add_argument('--internal-visuals-only', action='store_true',
+                        help='Do not carry these UI comparisons into the Public Beta announcement')
     parser.add_argument('--output', type=Path, help='New JSON bundle file outside the review directory')
     args = parser.parse_args(argv)
     if args.build is not None and not re.fullmatch(r'[0-9]+', args.build):
@@ -222,7 +234,8 @@ def main(argv=None):
                 with tempfile.TemporaryDirectory() as tmp:
                     folders = [performance.render(path, scene, pins, Path(tmp)) for path, scene in scenes]
                     cards = compose(args.website, folders, pins)
-            package(build, pins[build]['ipa_sha256'], notes, cards, args.review, args.output)
+            package(build, pins[build]['ipa_sha256'], notes, cards, args.review, args.output,
+                    internal_only=args.internal_visuals_only)
     except (ImportError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.error(str(error))
 

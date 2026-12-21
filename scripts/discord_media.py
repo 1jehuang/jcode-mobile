@@ -17,7 +17,21 @@ MAX_FILE = 10 * 1024 * 1024
 MAX_BUNDLE = 28 * 1024 * 1024  # JSON with up to 20 MiB of base64-encoded media
 
 
-def public_media(number):
+def public_media(number, *, root=None):
+    """Prefer the exact release's reviewed Discord UI, not website thumbnails.
+
+    Only the designated TestFlight sender supplies its staging directory. GitHub
+    releases, legacy internal bundles and text-only builds still use the gallery.
+    """
+    if root is not None and re.fullmatch(r'[0-9]+', number):
+        path = root / f'build-{number}.notes'
+        if path.is_file():
+            with path.open('rb') as stream:
+                bundle = read_bundle(stream)
+            if isinstance(bundle, dict) and bundle.get('public_discord_ui') is True:
+                media = unpack(bundle, number, public_ui_only=True)
+                if media:
+                    return media
     embeds = release_embeds('mobile', f'build-{number}')
     return {'embeds': embeds} if embeds else {}
 
@@ -66,7 +80,7 @@ def matches(message, embeds, videos=None):
             if item.get('content_type', 'video/mp4') != 'video/mp4':
                 return False
             clips.append({'filename': name, 'description': item.get('description')})
-        elif videos and f'attachment://{name}' not in images:
+        elif f'attachment://{name}' not in images:
             return False
     return clips == (videos or [])
 
@@ -245,14 +259,18 @@ def check_mp4(data):
         raise ValueError('Malformed MP4 comparison') from None
 
 
-def unpack(bundle, number):
+def unpack(bundle, number, *, public_ui_only=False):
     """Revalidate on the client, at the SSH boundary, and when using staged notes."""
-    if (not isinstance(bundle, dict) or set(bundle) != {'schema', 'build_number', 'ipa_sha256', 'notes', 'cards', 'reviewed'}
+    keys = {'schema', 'build_number', 'ipa_sha256', 'notes', 'cards', 'reviewed'}
+    if (not isinstance(bundle, dict) or set(bundle) - {'public_discord_ui'} != keys
+            or type(bundle.get('public_discord_ui', False)) is not bool
             or type(bundle['schema']) is not int or bundle['reviewed'] is not True or bundle['build_number'] != number
             or not isinstance(bundle['ipa_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', bundle['ipa_sha256'])
             or not re.fullmatch('[0-9]+', number) or not isinstance(bundle['notes'], str)
             or not 1 <= len(bundle['notes']) <= 4000 or not bundle['notes'].strip()):
         raise ValueError('Expected a reviewed visual bundle for this exact TestFlight build')
+    if public_ui_only and not bundle.get('public_discord_ui'):
+        raise ValueError('No public Discord review for these comparisons')
     cards = bundle['cards']
     if not isinstance(cards, list) or not 1 <= len(cards) <= 10 or not all(isinstance(c, dict) for c in cards):
         raise ValueError('Missing comparison files')
@@ -269,15 +287,23 @@ def unpack(bundle, number):
         total += len(data)
         if total > 20 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != card['sha256']:
             raise ValueError('Oversized or altered comparison files')
+        if fmt == 'mp4':
+            check_mp4(data)
+        else:
+            check_png(data)
+        # The compositor never groups performance graphics with UI stills.
+        # Measurements need an independent review against *public* baselines.
+        if public_ui_only and card['slug'].startswith('perf-'):
+            continue
         name = f"mobile-{number}-{card['slug']}-{card['sha256'][:16]}.{fmt}"
         files.append((name, data))
         if fmt == 'mp4':
-            check_mp4(data)
             videos.append({'filename': name, 'description': card['description']})
         else:
-            check_png(data)
             embeds.append({'title': card['title'], 'description': card['description'],
                            'image': {'url': f'attachment://{name}'}})
+    if not files:
+        return {}
     media = {'files': files, 'embeds': embeds}
     if videos:
         media['videos'] = videos

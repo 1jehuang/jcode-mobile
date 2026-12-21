@@ -71,7 +71,13 @@ def prepare(root, number, notes=None, *, bundle=None, execute=False):
         if not (root / 'watch').is_file():
             raise ValueError('Stage notes and opt-outs on the configured TestFlight watcher or its managed client')
         suffix = 'skip' if notes is None else 'notes'
-        tf.save_state(root / f'build-{number}.{suffix}', bundle or {'notes': notes}, replace=True)
+        path = root / f'build-{number}.{suffix}'
+        if bundle and path.is_file():
+            with path.open('rb') as stream:
+                prior = discord_media.read_bundle(stream)
+            if prior.get('ipa_sha256', bundle['ipa_sha256']) != bundle['ipa_sha256']:
+                raise ValueError('Visuals are for a different signed IPA than the staged build')
+        tf.save_state(path, bundle or {'notes': notes}, replace=True)
     print(f'Discord {action} for TestFlight build {number}')
 
 
@@ -116,8 +122,10 @@ def check_build(root, build, included, call, webhook, execute):
     external = detail.get('externalBuildState')
     refresh = previous is not None
     if external == 'IN_BETA_TESTING':
-        media = discord_media.public_media(number)
+        media = discord_media.public_media(number, root=root)
         refresh = refresh and previous.get('audience') != 'internal'
+        if refresh and previous.get('native_ui') and not media.get('files'):
+            return  # A missing bundle or a late website gallery must not evict native clips.
         if refresh and (not media or previous.get('visuals_sha256') == discord_media.fingerprint(media)):
             return  # No new pictures. Avoid re-reading every release from Apple.
         # Even a build live in some other external group is not necessarily a
@@ -142,7 +150,9 @@ def check_build(root, build, included, call, webhook, execute):
         return
     content = tf.format_message(release)
     if execute:
-        tf.deliver(release, content, webhook, root, media=media, visuals_only=refresh)
+        # Public files are resolved again from the reviewed bundle under the delivery lock.
+        tf.deliver(release, content, webhook, root, media=None if release.get('public_link') else media,
+                   visuals_only=refresh)
     else:
         if refresh:
             print(f"Update comparisons only on Discord message {previous['message_id']}")
