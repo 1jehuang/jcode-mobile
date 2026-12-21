@@ -2,6 +2,7 @@
   body { margin:0; height:170px; background:#00bb77 }
   main { display:grid; width:270px; grid-template-columns:repeat(3,90px); grid-auto-rows:40px }
   button, a, input { display:block; box-sizing:border-box; width:90px; margin:0; padding:0 }
+  #link:focus::after { content:''; position:fixed; left:280px; top:40px; width:20px; height:20px; background:blue }
 </style>
 <main>
   <button id="copy">Copy</button>

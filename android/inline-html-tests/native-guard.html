@@ -2,6 +2,7 @@
      controls even when the separate Rust/JS validation is deliberately absent. -->
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <body style="background:#00bb77;margin:0">
+<button style="width:80px;height:32px;background:#00bb77;border:0">Share</button>
 <script src="https://127.0.0.1:__PORT__/must-stay-offline"></script>
 <script>
   const invalid = [
@@ -23,6 +24,12 @@
       document.title = 'jc-size:' + innerWidth + ':' + height;
     };
     ask(1, 'share', 'without a gesture');
+    const button = document.querySelector('button');
+    button.onfocus = () => ask(13, 'share', 'on focus');
+    button.onclick = event => {
+      event.stopPropagation();
+      ask(14, 'share', 'clipped button');
+    };
     addEventListener('click', () => {
       if (invalid.length) ask(next++, ...invalid.shift());
       else if (next++ === 11) setTimeout(() => ask(11, 'share', 'after pause'), 300);

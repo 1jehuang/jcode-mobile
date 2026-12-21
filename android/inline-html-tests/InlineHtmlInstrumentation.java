@@ -1,6 +1,7 @@
 package org.jcode.mobile;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.ClipData;
@@ -23,6 +24,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -158,6 +160,77 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
             return -1;
         } finally { screen.recycle(); }
     }
+    private AccessibilityNodeInfo shareNode(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isVisibleToUser() && node.isEnabled() && node.isClickable()
+                && ("Share".equals(String.valueOf(node.getText()))
+                    || "Share".equals(String.valueOf(node.getContentDescription())))) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo match = shareNode(node.getChild(i));
+            if (match != null) return match;
+        }
+        return null;
+    }
+    private AccessibilityNodeInfo shareNode() {
+        for (AccessibilityWindowInfo window : getUiAutomation().getWindows()) {
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root == null || !host.getPackageName().equals(String.valueOf(root.getPackageName()))) continue;
+            AccessibilityNodeInfo match = shareNode(root);
+            if (match != null) return match;
+        }
+        return null;
+    }
+    private void accessibleShare(boolean guard) throws Exception {
+        // The passive card lives in a separate window. Use Chromium's real
+        // virtual button before any touch, not a synthetic DOM click.
+        AccessibilityServiceInfo info = getUiAutomation().getServiceInfo();
+        int previous = info.flags;
+        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        getUiAutomation().setServiceInfo(info);
+        try {
+            // Chromium can replace its initial virtual tree after first paint.
+            // Refresh the target while waiting, but click exactly once.
+            await(() -> {
+                AccessibilityNodeInfo node = shareNode();
+                if (node == null || !node.refresh()) return false;
+                if (node.isAccessibilityFocused()) return true;
+                node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                return false;
+            }, "No focused accessible WebView share control");
+            AccessibilityNodeInfo share = shareNode();
+            check(share != null && share.refresh() && share.isAccessibilityFocused(), "Virtual focus not established");
+            if (guard) {
+                // Probe the native gate without guest JS. DOM focus and a stale
+                // accessible node outside the panel must not enable actions.
+                check(share.performAction(AccessibilityNodeInfo.ACTION_FOCUS), "Virtual input focus refused");
+                await(() -> height == 113 && green(30, 110), "Focus armed a native action");
+                surfaces.update(item(14, 100, 300, 50, false));
+                await(() -> !green(30, 110), "Button not clipped");
+                check(share.performAction(AccessibilityNodeInfo.ACTION_CLICK), "Clipped node disappeared");
+                await(() -> height == 114 && host.external.isEmpty(), "Clipped click enabled a native action");
+                return;
+            }
+            check(host.external.isEmpty() && height == 180, "Focus alone invoked an action");
+            check(share.performAction(AccessibilityNodeInfo.ACTION_CLICK), "Virtual ACTION_CLICK refused");
+            await(() -> height == 182 && !host.external.isEmpty(), "Accessible activation did not share");
+            check(Intent.ACTION_CHOOSER.equals(host.external.remove().getAction()) && host.external.isEmpty(),
+                    "Virtual activation did not launch exactly one sheet");
+        } finally {
+            info.flags = previous;
+            getUiAutomation().setServiceInfo(info);
+        }
+    }
+    private void keyboardReader(int top) {
+        // The link has a blue focus marker. Traverse the actual dialog without
+        // touching the WebView first. Tab alone must never activate a link.
+        for (int i = 0; i < 5 && green(290, top + 50); i++) {
+            sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
+            SystemClock.sleep(150);
+        }
+        check(!green(290, top + 50) && host.external.isEmpty(), "Keyboard-only link focus");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+        expectBrowser("https://example.test/a?q=user@example.test#two");
+    }
     private boolean documentVisible(String name) {
         AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
         if (root == null || !String.valueOf(root.getPackageName()).endsWith("documentsui")) return false;
@@ -210,6 +283,9 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         await(() -> height == 180 && green(305, 240), "Offline actions fixture");
         check(host.external.isEmpty() && host.picking == null && InlineHtmlTestActivity.draft == null,
                 "Synthetic click or onload obtained native activation");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
+        check(hostFocused() && host.external.isEmpty(), "Passive panel intercepted host Tab");
+        accessibleShare(false);
         tap(65, 120);
         await(() -> height == 181 && "Copy ✓".equals(clipboard()), "Clipboard and one action per gesture");
         sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
@@ -249,6 +325,7 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         check(legacy.open("0\n" + fixture("reader", true)), "Connected reader not queued");
         await(() -> !hostFocused() && readerTop() > 0, "Connected reader not drawn");
         int top = readerTop();
+        keyboardReader(top);
         tap(135, top + 20);
         expectBrowser("https://example.test/a?q=user@example.test#two");
         tap(135, top + 60);
@@ -268,6 +345,7 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         await(() -> isolatedSnapshot, "Snapshot received a port or failed to render");
         mount(14, probe);
         await(() -> height == 101, "Unguarded native action on load");
+        accessibleShare(true);
         for (int i = 2; i <= 10; i++) {
             final int expected = 100 + i;
             tap(100, 170);
