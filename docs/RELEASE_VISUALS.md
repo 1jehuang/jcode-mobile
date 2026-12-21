@@ -90,6 +90,30 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    unchanged copy and actual PNG and MP4 counts. Do not commit the bundle,
    binaries, setup output or internal captures. This tooling is not a reason to ship an IPA.
 
+### Photo feedback and provider login
+
+Use the normal internal commands above. `--prepare` builds one disposable
+variant of the **before** build's `mobile_latency_fixture` for both apps.
+It has its own receipt. Neither app nor its SDK is modified. Each launch
+generates a night-sky PNG on private tmpfs and picks it with Add → Photos.
+
+| Fixture | Matched input and review target |
+| --- | --- |
+| `media-draft` | Let the photo decode. Check its black edges against the dark composer. |
+| `media-loading` | Pick the larger PNG and check the draft tile once Remove appears, before thumbnail decoding finishes. |
+| `media-submitted` | Type the same caption, pick the large PNG and tap Send. Check the prompt tile above the text. Crop out the elapsed time for a still. |
+| `media-login` | Send the small PNG and caption. Compare the banner after the same sanitized SDK login error. |
+| `media-models` | Tap that banner once. Review the model sheet or its absence, without selecting a model or resending. |
+
+The loopback simulator checks the attached session, caption and exact PNG
+bytes. It holds the submission open except for the login scenes, which
+return `MessageAccepted`, `Error(InvalidRequest)` and `TurnDone` with an
+alternative model available. This exercises shared UI on the **Cloud VM**
+transport. It does not contact a provider, measure upload speed, or exercise
+the direct Cloud gateway. Do not attribute the direct-only upload phase,
+rejected-prompt Edit control or iOS video sampling to these captures.
+The desktop loopback simulator is not an execution workspace.
+
 ### Execution environment previews
 
 For the FrameKernel comparison, `start-tab` and `sandbox-working` support
@@ -384,6 +408,7 @@ with libx264 and `ffprobe`. Allow several GiB for uncompressed temporary frames.
 | `swipe-queued` | Internal `queued-inputs` or `queued-photo`: hold the first request on private loopback, then swipe left on the second message and lift. The photo variant attaches the same synthetic lake image to the second message using the desktop picker. Neither fixture acknowledges a send. |
 | `tap-workspace` | Internal `tab-focus`: tap the third tab in workspace 2, then the first tab in that same group. Both layouts share these tap points. |
 | `attach-video` | Internal `draft-video`: Add, then choose a generated MP4. `chat-video` shows the controls on a sent message and its reply. Neither simulates the native player. |
+| `send-photo` | Internal `media-submitted`: after a short synthetic exchange, tap Send with the loading photo in the draft. Keep both the composer and the submitted thumbnail in view. Check that the poster still shows the loading tile and the moon appears by the end. |
 
 For internal Inkflow comparisons, use `observe` with `tab-activity` (chat) or
 `tab-activity-map` (session map). Keep all four tabs in workspace 2 in frame.

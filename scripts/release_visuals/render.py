@@ -63,6 +63,8 @@ def validate(scene, pins, *, internal=False):
     if x + w > width * 2 or y + h > height * 2:
         raise ValueError('Crop extends beyond native phone pixels')
     if 'video' in scene:
+        if fixture in phone.MEDIA and scene['video'] != 'send-photo':
+            raise ValueError('Media clips must use the matched Send gesture')
         gestures.timeline(scene['video'], fixture, scene['crop'])
 
 
@@ -151,6 +153,8 @@ def main(argv=None):
                 versions.add(previews.FIXTURE_SOURCE)
             versions.update(previews.PHOTO_PREFIX + scene['after'] for scene in phones
                             if scene['fixture'] == 'refresh-photo')
+            versions.update(previews.MEDIA_PREFIX + scene['before'] for scene in phones
+                            if scene['fixture'] in phone.MEDIA)
             previews.prepare(args.artifacts, args.jcode, versions, pins)
             return
 
@@ -168,6 +172,10 @@ def main(argv=None):
                 ref = scene['after']
                 fixture, _ = previews.verified(args.artifacts, previews.PHOTO_PREFIX + ref,
                                                pins[ref], previews.PHOTO_FIXTURE)
+            elif scene['fixture'] in phone.MEDIA:
+                ref = scene['before']
+                fixture, _ = previews.verified(args.artifacts, previews.MEDIA_PREFIX + ref,
+                                               pins[ref], previews.MEDIA_FIXTURE)
             return phone.capture(scene, binary, fixture, frames=frames), proof
 
         for path, scene in scenes:

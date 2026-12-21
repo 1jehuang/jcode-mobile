@@ -15,8 +15,9 @@ import time
 PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-viewer': (375, 667)}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
+MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
 INTERNAL_DEVICES = dict.fromkeys((
-    'version-label', 'session-map-offset', 'voice-signal',
+    'version-label', 'session-map-offset', 'voice-signal', *MEDIA,
     'sandbox-working', 'sandbox-sidebar', 'pull-refresh',
     'sandbox-availability', 'environment-sidebar',
     'draft-video', 'chat-video',
@@ -70,7 +71,7 @@ def sandbox(scene, binary, fixture):
         # Bubblewrap consumes stdin into a read-only file beside /preview.
         # No file is ever placed in the shared hosted artifact directory.
         args.extend(['--ro-bind-data', '0', '/Info.plist'])
-    if action in ('connected-draft', 'refresh-photo'):
+    if action in ('connected-draft', 'refresh-photo', *MEDIA):
         if fixture is None:
             raise ValueError('Missing verified simulator')
         args.extend(['--ro-bind', str(fixture), '/fixture'])
@@ -176,9 +177,11 @@ def _inside(action, video=None, *coordinates):
         # The historical TABS hook checks for a profile, even for blank tabs.
         # Empty key, unserved loopback, no requests to an actual service.
         _profile({'api_key': '', 'name': 'Offline preview', 'api_base': 'http://127.0.0.1:9'})
-    if action in ('connected-draft', 'refresh-photo'):
-        # Stock simulator or its two-snapshot History fixture. No message is sent.
-        fixture = subprocess.Popen(['/fixture', '--history-size', '0', '--duration-secs', '30',
+    if action in ('connected-draft', 'refresh-photo', *MEDIA):
+        # Stock simulator or an isolated History / pending photo variant.
+        # A short exchange keeps the empty-chat dev version out of the clip.
+        history_size = '2' if video == 'send-photo' else '0'
+        fixture = subprocess.Popen(['/fixture', '--history-size', history_size, '--duration-secs', '30',
                                     '--log', '/tmp/stages'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         account = json.loads(fixture.stdout.readline())['account']
         if not (re.fullmatch(r'http://127\.0\.0\.1:[0-9]+', account['api_base']) and
@@ -196,7 +199,7 @@ def _inside(action, video=None, *coordinates):
         raise RuntimeError('GPUI did not fill the private 2x display')
     if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC) and not ready.wait(timeout=8):
         raise RuntimeError('Synthetic chat did not load')
-    if action == 'connected-draft':
+    if action in ('connected-draft', *MEDIA):
         _wait_stage(fixture, 'api_history')
     elif action == 'refresh-photo':
         _wait_stage(fixture, 'photo_initial')
@@ -211,6 +214,8 @@ def _inside(action, video=None, *coordinates):
             internal['open_viewfinder'](_xdotool)
         if video == 'restore-review':
             internal['start_review'](_xdotool)
+        if video == 'send-photo':
+            internal['pick_night_photo'](action, _xdotool)
         if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'start-tab', 'pull-refresh',
                       'tab-activity', 'tab-activity-map', 'route-live', 'route-running'):
             # Complete the identical setup on both builds before recording.
@@ -223,11 +228,17 @@ def _inside(action, video=None, *coordinates):
             # chat finish painting before frame zero, just as for stills.
             time.sleep(1.2)
         gestures.record(plan, crop, app, _xdotool)
+        if video == 'send-photo':
+            _wait_stage(fixture, 'photo_submitted')
         return
     if action in INTERNAL_DEVICES:
         internal['interact'](action, _xdotool)
         if action == 'refresh-photo':
             _wait_stage(fixture, 'photo_refresh')
+        if action == 'media-submitted':
+            _wait_stage(fixture, 'photo_submitted')
+        if action in ('media-login', 'media-models'):
+            _wait_stage(fixture, 'login_failure')
     elif action == 'git-clean':
         _xdotool('mousemove', 210, 1320, 'click', 1)  # Dismiss the stock Git panel.
     elif action == 'edit-menu':
@@ -235,8 +246,11 @@ def _inside(action, video=None, *coordinates):
     elif action in PUBLIC_SYNC:
         public_sync.interact(action, _xdotool)
     # Capture the stack change well before the cue starts fading at 1.3 s.
-    time.sleep(0.7 if action in ('doom-backlog', 'doom-send') else 1.2)
+    settle = 0.7 if action in ('doom-backlog', 'doom-send') else 1.2
+    time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+    if action in MEDIA:
+        internal['check_media'](action, frame)
     low, high = frame.convert('L').getextrema()
     if app.poll() is not None or high - low < 50:
         raise RuntimeError('Preview exited or did not paint')

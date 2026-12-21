@@ -51,7 +51,7 @@ class InternalTests(unittest.TestCase):
                     self.assertNotIn('/fixtures/public_sync.py', args)
                     self.assertNotIn('JCODE_MOBILE_SEND', env)
                     self.assertNotIn('JCODE_MOBILE_USE_CLI_ACCOUNT', env)
-                    self.assertEqual('/simulator' in args, scene['fixture'] == 'refresh-photo')
+                    self.assertEqual('/simulator' in args, fixture in ('refresh-photo', *phone.MEDIA))
                     self.assertEqual('/Info.plist' in args, fixture == 'version-label')
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             internal.start('refresh-photo', self.fail)
@@ -872,6 +872,100 @@ class InternalTests(unittest.TestCase):
         self.assertTrue(before['images'][0]['data'])
         self.assertEqual(after['images'], [])
         self.assertEqual(after['messages'][-1]['role'], 'assistant')
+
+    def test_media_scenes_require_the_private_picker_and_use_the_exact_generated_photo(self):
+        self.assertEqual(phone.MEDIA, internal.MEDIA)
+        for action in internal.MEDIA:
+            with self.assertRaisesRegex(RuntimeError, 'namespace'):
+                internal.interact(action, self.fail)
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.dict(internal.os.environ, {}, clear=True))
+        self.enterContext(patch.object(internal, '_wait_for_ink'))
+        for action in internal.MEDIA:
+            with self.subTest(action=action), patch.object(Path, 'write_bytes') as write, \
+                    patch.object(Path, 'write_text') as submit:
+                self.assertTrue(internal.start(action, self.fail).is_set())
+                self.assertEqual(internal.os.environ, {'JCODE_MOBILE_ATTACH': '/tmp/night.png'})
+                data, = write.call_args.args
+                with Image.open(io.BytesIO(data), formats=['PNG']) as image:
+                    large = action in ('media-loading', 'media-submitted')
+                    self.assertEqual(image.size, (5040, 3780) if large else (336, 252))
+                    self.assertEqual(image.getpixel((0, 0)), (0, 0, 0))
+                touch = Mock()
+                internal.interact(action, touch)
+                steps = [call.args for call in touch.call_args_list]
+                sending = action in internal.MEDIA_SEND
+                self.assertEqual(steps.count(('mousemove', 710, 1524, 'click', 1)), int(sending))
+                self.assertEqual(steps[-1][-4:] == (340, 524, 'click', 1), action == 'media-models')
+                if not sending:
+                    submit.assert_not_called()
+                    continue
+                body, = submit.call_args.args
+                self.assertLess(len(body), 250 * 1024)  # Leave room for SDK fields under LIMIT.
+                self.assertEqual(json.loads(body), dict(content=internal.MEDIA_TEXT,
+                    images=[['image/png', base64.b64encode(data).decode('ascii')]],
+                    login_failure=action in ('media-login', 'media-models')))
+
+    def test_media_simulator_is_a_private_variant_of_the_baseline_only(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        examples = root / 'crates/jcode-mobile-core/examples'
+        examples.mkdir(parents=True)
+        stock = examples / (previews.FIXTURE + '.rs')
+        stock.write_text('unexpected simulator')
+        with self.assertRaisesRegex(ValueError, 'simulator'):
+            previews._media_example(root)
+        original = (previews.ROOT / 'crates/jcode-mobile-core/examples' / stock.name).read_text()
+        stock.write_text(original)
+        previews._media_example(root)
+        self.assertEqual(stock.read_text(), original)
+        variant = (examples / (previews.MEDIA_FIXTURE + '.rs')).read_text()
+        self.assertIn(previews.MEDIA_REQUEST, variant)
+        self.assertNotIn('session_exec-', variant)
+        self.assertLess(variant.index('message_accepted'), variant.index('invalid_request'))
+        self.assertLess(variant.index('invalid_request'), variant.index('turn_done'))
+        self.enterContext(patch.object(previews, 'internal_sources', return_value=self.pins))
+        prepare = self.enterContext(patch.object(previews, 'prepare'))
+        paths = []
+        folder = root / self.scene['after']
+        folder.mkdir()
+        for fixture in phone.MEDIA:
+            recipe = self.scene | dict(fixture=fixture, title='Night', caption='Caption',
+                                       alt_before='Before', alt_after='After')
+            path = folder / f'{fixture}.json'
+            path.write_text(json.dumps(recipe))
+            paths.append(str(path))
+        render.main(['--internal', '--prepare', '--jcode', 'sibling', '--artifacts', 'bins', *paths])
+        prepare.assert_called_once_with(Path('bins'), Path('sibling'),
+            {'build-1', 'build-2', previews.MEDIA_PREFIX + 'build-1'}, self.pins)
+
+    def test_media_stills_reject_blank_or_mistimed_thumbnails(self):
+        frame = Image.new('RGB', (780, 1688), 'black')
+        with self.assertRaisesRegex(RuntimeError, 'loading state'):
+            internal.check_media('media-loading', frame)
+        frame.putpixel((80, 1368), (255, 255, 255))
+        internal.check_media('media-loading', frame)
+        with self.assertRaisesRegex(RuntimeError, 'loading state'):
+            internal.check_media('media-draft', frame)
+        with Image.open(io.BytesIO(internal._night_png(large=False))) as art:
+            frame.paste(art.resize((112, 84)), (32, 1326))
+            frame.paste(art.resize((192, 144)), (80, 222))
+        internal.check_media('media-draft', frame)
+        internal.check_media('media-login', frame)
+        for action in ('media-loading', 'media-submitted'):
+            with self.assertRaisesRegex(RuntimeError, 'loading state'):
+                internal.check_media(action, frame)
+
+    def test_only_the_held_submission_can_record_the_matched_send(self):
+        scene = self.scene | dict(fixture='media-submitted', video='send-photo', crop=[0, 196, 780, 1428])
+        render.validate(scene, self.pins, internal=True)
+        plan = render.gestures.timeline('send-photo', scene['fixture'], scene['crop'])
+        self.assertEqual([p for p in plan.samples if p], [(710, 1524)] * 2)
+        self.assertLess(max(i for i, p in enumerate(plan.samples) if p), plan.poster)
+        for change in (dict(fixture='media-login'), dict(fixture='media-draft'),
+                       dict(video='observe'), dict(crop=[0, 196, 780, 500])):
+            with self.assertRaises(ValueError):
+                render.validate(scene | change, self.pins, internal=True)
 
     def test_queue_holds_only_the_first_fixed_input_without_echoing_a_message(self):
         action = 'queued-inputs'

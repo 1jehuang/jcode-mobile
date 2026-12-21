@@ -34,6 +34,40 @@ PHOTO_REPLY = '''
                     reply
 '''
 PHOTO_PREFIX = PHOTO_FIXTURE + '-' + hashlib.sha256(PHOTO_REPLY.encode()).hexdigest()[:16] + '-'
+# A separate simulator holds a synthetic photo before acknowledgement or
+# returns the sanitized SDK login failure. Never patch the app or its SDK.
+MEDIA_FIXTURE = 'mobile_media_fixture'
+MEDIA_REQUEST = '''                "send_message" => {
+                    let expected: Value = serde_json::from_slice(
+                        &std::fs::read("/tmp/submission.json").unwrap()).unwrap();
+                    if self.attached.get(&channel) != Some(&sid)
+                        || req["content"] != expected["content"] || req["images"] != expected["images"] {
+                        return Err(russh::Error::Disconnect);
+                    }
+                    self.state.stage("photo_submitted");
+                    if expected["login_failure"] == true {
+                        delayed_frames(session.handle(), channel, vec![
+                            (id, json!({"ev":"message_accepted", "session_id":sid})),
+                            (None, json!({"ev":"error", "code":"invalid_request",
+                                "message":"Cloud couldn't refresh the selected provider login. Sign in to that provider again or choose another model."})),
+                            (None, json!({"ev":"turn_done", "session_id":sid})),
+                        ], 0, self.pending.clone())?;
+                        self.state.stage("login_failure");
+                    }
+                    continue;
+                }
+'''
+MEDIA_INPUTS = {
+    '                "get_history" => {': MEDIA_REQUEST + '                "get_history" => {',
+    '"messages":messages': '''"messages":(if messages.is_empty() { messages } else { vec![
+                        json!({"role":"user", "content":"Help me write captions for a sky guide."}),
+                        json!({"role":"assistant", "content":"What does the first picture show?"}),
+                    ] })''',
+    '"working_dir":"/fixture"': '"working_dir":"/projects/sky-guide"',
+    '"fixture-model"': '"gpt-5.1"',
+    '"routes":[]': '"routes":[{"model":"gpt-5.2", "provider":"OpenAI", "api_method":"serverless:openai", "available":true, "detail":""}]',
+}
+MEDIA_PREFIX = MEDIA_FIXTURE + '-' + hashlib.sha256(json.dumps(MEDIA_INPUTS).encode()).hexdigest()[:16] + '-'
 APP = 'jcode-mobile'
 PIN_LENGTHS = {'revision': 40, 'jcode_revision': 40, 'gpui_revision': 40, 'lock_sha256': 64}
 
@@ -163,6 +197,19 @@ def _photo_example(mobile):
     (examples / (PHOTO_FIXTURE + '.rs')).write_text(variant)
 
 
+def _media_example(mobile):
+    examples = mobile / 'crates/jcode-mobile-core/examples'
+    variant = (examples / (FIXTURE + '.rs')).read_text()
+    if '"send_message" =>' in variant:
+        raise ValueError('Unexpected latency simulator. Review its message handling separately')
+    for marker, replacement in MEDIA_INPUTS.items():
+        # The model appears in runtime info, the model list and its selection.
+        if variant.count(marker) != (3 if marker == '"fixture-model"' else 1):
+            raise ValueError('Unexpected latency simulator. Review its photo fixture inputs separately')
+        variant = variant.replace(marker, replacement)
+    (examples / (MEDIA_FIXTURE + '.rs')).write_text(variant)
+
+
 def prepare(artifacts, jcode, versions, pins):
     """Explicit opt-in. Only this step runs JustRust. Never reuse an unverified binary."""
     import tomllib
@@ -170,10 +217,15 @@ def prepare(artifacts, jcode, versions, pins):
     artifacts.mkdir(parents=True, exist_ok=True)
     for version in sorted(versions):
         target = artifacts / version
-        photo = version.startswith(PHOTO_PREFIX)
-        pin = _linux_pin(pins[version.removeprefix(PHOTO_PREFIX)])
+        example = None
+        source = version
+        if version.startswith(PHOTO_PREFIX):
+            source, example = version.removeprefix(PHOTO_PREFIX), PHOTO_FIXTURE
+        elif version.startswith(MEDIA_PREFIX):
+            source, example = version.removeprefix(MEDIA_PREFIX), MEDIA_FIXTURE
+        pin = _linux_pin(pins[source])
         if target.exists():
-            verified(artifacts, version, pin, PHOTO_FIXTURE if photo else APP)
+            verified(artifacts, version, pin, example or APP)
             if version == FIXTURE_SOURCE:
                 verified(artifacts, version, pin, FIXTURE)
             continue
@@ -190,9 +242,12 @@ def prepare(artifacts, jcode, versions, pins):
             ready = stage / 'ready'
             ready.mkdir()
             builds = {APP: ['--bin', APP]}
-            if photo:
-                _photo_example(mobile)
-                builds = {'examples/' + PHOTO_FIXTURE: ['-p', 'jcode-mobile-core', '--example', PHOTO_FIXTURE]}
+            if example:
+                if example == PHOTO_FIXTURE:
+                    _photo_example(mobile)
+                else:
+                    _media_example(mobile)
+                builds = {'examples/' + example: ['-p', 'jcode-mobile-core', '--example', example]}
             elif version == FIXTURE_SOURCE:
                 builds['examples/' + FIXTURE] = ['-p', 'jcode-mobile-core', '--example', FIXTURE]
             hashes = {}

@@ -41,6 +41,10 @@ ROUTE = ('route-cost', 'route-price-tap', 'route-keyboard', 'route-unknown', 'ro
          'route-running', 'route-unpriced', 'route-partial')
 REFRESH_ROUTE = threading.Event()
 DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
+MEDIA_LOGIN = ('media-login', 'media-models')
+MEDIA_SEND = ('media-submitted', *MEDIA_LOGIN)
+MEDIA = ('media-draft', 'media-loading', *MEDIA_SEND)
+MEDIA_TEXT = 'Describe this night sky'
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
 PENDING_INPUT = threading.Event()
@@ -102,6 +106,22 @@ def _poster_png(*, banner=False, sheet=False, portrait=False):
 def illustration(*, banner=False, sheet=False):
     png = _poster_png(banner=banner, sheet=sheet)
     return {'media_type': 'image/png', 'data': base64.b64encode(png).decode('ascii')}
+
+
+def _night_png(*, large):
+    """Black edges blend into the dark composer unless the app frames them."""
+    from PIL import Image, ImageDraw
+
+    scale = 15 if large else 1
+    art = Image.new('RGB', (336 * scale, 252 * scale), 'black')
+    draw = ImageDraw.Draw(art)
+    for x, y, size, color in [(167, 126, 74, '#ffdc87'), (200, 105, 69, 'black'),
+                              (57, 89, 6, '#fff4cd'), (107, 202, 4, '#ffc96d'),
+                              (255, 175, 5, '#fff4cd'), (267, 61, 7, '#ffc96d')]:
+        draw.ellipse(tuple(v * scale for v in (x-size, y-size, x+size, y+size)), color)
+    buf = io.BytesIO()
+    art.save(buf, format='PNG')
+    return buf.getvalue()
 
 
 def _video(*, camera=False):
@@ -449,6 +469,17 @@ def start(action, profile):
     if __file__ != '/internal.py' or not Path('/preview').is_file():
         raise RuntimeError('Synthetic sessions require the phone capture namespace')
     ready = threading.Event()
+    if action in MEDIA:
+        path = Path('/tmp/night.png')
+        png = _night_png(large=action in ('media-loading', 'media-submitted'))
+        path.write_bytes(png)
+        os.environ['JCODE_MOBILE_ATTACH'] = str(path)
+        if action in MEDIA_SEND:
+            expected = dict(content=MEDIA_TEXT, images=[['image/png', base64.b64encode(png).decode('ascii')]],
+                            login_failure=action in MEDIA_LOGIN)
+            Path('/tmp/submission.json').write_text(json.dumps(expected))
+        ready.set()  # phone.py waits separately for the private SDK simulator.
+        return ready
     if action == 'voice-signal':
         import atexit
         import socket
@@ -604,6 +635,43 @@ def _attach_photo(touch):
     _wait_for_lake((32, 1312, 144, 1424), 'draft thumbnail')
 
 
+def _wait_for_ink(box, name):
+    from PIL import ImageGrab
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        frame = ImageGrab.grab(bbox=box, xdisplay=os.environ['DISPLAY'])
+        low, high = frame.convert('L').getextrema()
+        if high - low > 128:
+            return
+        time.sleep(0.03)
+    raise RuntimeError(f'Did not find the {name} in the media preview')
+
+
+def pick_night_photo(action, touch):
+    if __file__ != '/internal.py' or not Path('/preview').is_file():
+        raise RuntimeError('Synthetic media inputs require the phone capture namespace')
+    if action in MEDIA_SEND:
+        touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', MEDIA_TEXT)
+        touch('sleep', '0.3', 'mousemove', 540, 800, 'click', 1, 'sleep', '0.3')
+    touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
+          'mousemove', 616, 1432, 'click', 1)
+    # The desktop picker validates and decodes the original before the app
+    # can display its separate thumbnail. Wait for the real Remove control,
+    # not the transient "Preparing attachment" row or a decode duration.
+    _wait_for_ink((180, 1362, 196, 1378), 'Remove control')
+
+
+def check_media(action, frame):
+    if action == 'media-models':
+        return  # The model sheet can cover the prompt.
+    box = (80, 222, 272, 366) if action in MEDIA_SEND else (32, 1312, 144, 1424)
+    image = frame.crop(box).convert('RGB')
+    low, high = image.convert('L').getextrema()
+    has_moon = image.tobytes().count(bytes.fromhex('ffdc87')) > 250
+    if high - low < 50 or has_moon != (action in ('media-draft', 'media-login')):
+        raise RuntimeError('Did not capture the expected photo or loading state')
+
+
 def open_viewfinder(touch):
     # Start both the stills and the timed hold from a painted inline camera.
     if __file__ != '/internal.py' or not Path('/preview').is_file():
@@ -624,6 +692,15 @@ def interact(action, touch):
         REFRESH_ROUTE.set()
     elif action in ('route-price-tap', 'route-partial'):
         touch('mousemove', 710, 1596, 'click', 1)
+    elif action in MEDIA:
+        pick_night_photo(action, touch)
+        if action in MEDIA_SEND:
+            touch('mousemove', 710, 1524, 'click', 1)
+        if action in MEDIA_LOGIN:
+            _wait_for_ink((45, 478, 67, 498), 'login error icon')
+            if action == 'media-models':
+                # Both banners share this hit point. No model row or Send tap.
+                touch('sleep', '0.35', 'mousemove', 340, 524, 'click', 1)
     elif action in ('execution-keyboard', 'route-keyboard'):
         touch('mousemove', 260, 992, 'click', 1)
     elif action == 'execution-parked':
