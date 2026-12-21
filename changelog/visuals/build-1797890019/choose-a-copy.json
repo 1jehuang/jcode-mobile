@@ -1,0 +1,25 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "published_at": "2026-12-21T22:37:41Z",
+  "entry": "Create Cloud copy is a separate option in the sidebar. It uses the last computer sync and may miss newer replies.",
+  "title": "Choose a separate Cloud copy",
+  "caption": "Open Book club in the sidebar. The copy option explains which replies may be missing and where running tools stay.",
+  "alt_before": "The Book club sidebar shows Synced and a “Continue in cloud” button.",
+  "alt_after": "The sidebar marks Book club as Serverless. A warning about the last computer sync appears above “Create Cloud copy”.",
+  "fixture": "library-copy",
+  "draft": "",
+  "appearance": "light",
+  "crop": [
+    0,
+    286,
+    650,
+    520
+  ],
+  "focus": [
+    12,
+    452,
+    600,
+    58
+  ]
+}

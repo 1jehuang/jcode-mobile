@@ -1,0 +1,26 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "published_at": "2026-12-21T22:37:41Z",
+  "entry": "Keep reading a serverless reply on your phone even if your computer goes offline.",
+  "title": "Read the rest of the reply",
+  "caption": "The computer is offline. Watch the answer about opening the discussion finish in the same chat.",
+  "alt_before": "The book club conversation stops at the question about starting the discussion. The composer says “Sends to Cloud”.",
+  "alt_after": "The answer suggests picking a line and sharing why it stood out. The status changes from working to text only.",
+  "fixture": "library-reply",
+  "draft": "",
+  "appearance": "dark",
+  "crop": [
+    0,
+    976,
+    780,
+    656
+  ],
+  "focus": [
+    20,
+    101,
+    729,
+    120
+  ],
+  "video": "observe"
+}

@@ -1,0 +1,26 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "published_at": "2026-12-21T22:37:41Z",
+  "entry": "If delivery is uncertain, sending pauses and your draft stays in place. Jcode checks instead of sending it again.",
+  "title": "Keep a draft while delivery is checked",
+  "caption": "The same tap gets no confirmation. The question stays visible while the phone checks that turn.",
+  "alt_before": "The question remains in the composer with a message about waiting to send.",
+  "alt_after": "The Send arrow dims. “Delivery uncertain · checking this turn” appears above the question.",
+  "fixture": "library-uncertain",
+  "draft": "",
+  "appearance": "dark",
+  "crop": [
+    0,
+    1320,
+    780,
+    320
+  ],
+  "focus": [
+    20,
+    30,
+    720,
+    48
+  ],
+  "video": "send-text"
+}

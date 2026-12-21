@@ -1,0 +1,26 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "published_at": "2026-12-21T22:37:41Z",
+  "entry": "Once the reply finishes, send a text follow-up in the same chat.",
+  "title": "Ask a follow-up in place",
+  "caption": "One tap sends the question about two readers choosing the same line. Look for the reply just below it.",
+  "alt_before": "The composer clears. A notice says “Moving session to cloud…” below the discussion advice.",
+  "alt_after": "The new question appears in the conversation. The reply suggests asking what each person noticed.",
+  "fixture": "library-send",
+  "draft": "",
+  "appearance": "light",
+  "crop": [
+    0,
+    976,
+    780,
+    656
+  ],
+  "focus": [
+    16,
+    198,
+    742,
+    185
+  ],
+  "video": "send-text"
+}
