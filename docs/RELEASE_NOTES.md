@@ -168,16 +168,39 @@ public post or edit, even for builds submitted directly in App Store Connect:
 - Public Beta has an enabled, valid TestFlight join link.
 - The exact Apple build ID belongs to that group, following pagination.
 
-The public message uses those Apple notes and the verified join link, not the
-staged summary or internal attachments. It includes every card for the exact
-`mobile/build-<number>` in `https://jcode.sh/release-visuals/discord.json`.
-Each opens its own changelog comparison. If the website is offline or its
-reviews finish later, text goes first. Discovery checks again for changed
-visuals and revalidates public eligibility before an image-only edit. A missing
-index never clears public images. There is no search by marketing version,
-timestamp or latest build. If there is no internal message, the first post is public.
 Pending review or group assignment is not public availability. Wait for the
 timer rather than repeating distribution. No GitHub token or release is needed.
+
+## Public Discord visuals
+
+**The TestFlight audience changes, not the Discord channel.** Public text
+comes from Apple's en-US notes and the verified join link. The watcher keeps
+the reviewed UI comparisons from the exact signed build on the same message.
+It checks that the original text, PNG embeds and native MP4s match, edits just
+the text when possible, then checks the response. Missing or changed media
+are replaced as a complete set, not appended. If Apple approves the build
+before the first announcement, the first public post includes the files too.
+
+The [Discord review](RELEASE_VISUALS.md#internal-testflight-announcements)
+records `public_discord_ui: true` for approved UI. This never authorizes
+internal `perf-` measurements, private notes, raw frames or a website export.
+Legacy and restricted bundles do not have this approval. When there is no
+approved native UI, the fallback is the exact `mobile/build-<number>` gallery
+in `https://jcode.sh/release-visuals/discord.json`, then plain text. The
+watcher can add later gallery cards to a plain release, but a late gallery
+or website outage never replaces approved native clips with thumbnails.
+
+**Recover an existing post:** check the original receipt, live Discord ID,
+build number, IPA digest and opt-outs. Recheck all comparisons and captions
+with the current packager, including the review scope. Keep the original
+Discord plan text even if Apple uses different wording. Use the two
+`--prepare-visuals` commands [above](#upload-an-ios-build) with the reviewed
+bundle. Never add approval by hand, remove a receipt, or resubmit to Apple.
+Preview `jcode-mobile-testflight-watch --poll` on the watcher host. It
+should name the original message ID. The next pass rechecks Public Beta,
+matches Apple text against the public receipt and the live message, then
+edits only media. Check `native_ui: true`, `visual_count`, the join link and
+actual attachments. A repeated pass should not edit the message again.
 
 ## Single watcher on Linux
 
