@@ -1120,6 +1120,41 @@ mod inline {
         visible_prompt_tile(&view, cx, frame);
         visible_prompt_tile(&view, cx, clip);
         assert!(cx.debug_bounds("activity-uploading").is_some());
+
+        // The wake snapshot can arrive after the local handoff. An earlier
+        // attachment-only turn has the exact same generated caption.
+        view.update(cx, |app, cx| {
+            let sent = app.session.transcript.last().unwrap().id;
+            app.session.apply(ConnectionOutput::Event(ApiEvent::History {
+                session_id: DIRECT.into(),
+                messages: serde_json::from_value(serde_json::json!([
+                    {"role":"user", "content":"Photos and videos attached."},
+                    {"role":"assistant", "content":"Earlier answer"}
+                ])).unwrap(),
+                images: vec![],
+            }));
+            assert_eq!(app.session.transcript.last().unwrap().id, sent);
+            assert_eq!(app.session.images_for(sent).len(), 2);
+            cx.notify();
+        });
+        draw(cx);
+        visible_prompt_tile(&view, cx, frame);
+        assert!(cx.debug_bounds("activity-uploading").is_some());
+        view.update(cx, |app, _| {
+            app.session.apply(ConnectionOutput::Event(ApiEvent::MessageAccepted { session_id: DIRECT.into() }));
+            app.session.apply(ConnectionOutput::Event(ApiEvent::History {
+                session_id: DIRECT.into(),
+                messages: serde_json::from_value(serde_json::json!([
+                    {"role":"user", "content":"Photos and videos attached."},
+                    {"role":"assistant", "content":"Earlier answer"},
+                    {"role":"user", "content":"Photos and videos attached."}
+                ])).unwrap(),
+                images: vec![],
+            }));
+            assert_eq!(app.session.transcript.len(), 3, "accepted prompt was duplicated");
+            assert!(app.session.images_for(app.session.transcript[0].id).is_empty());
+            assert_eq!(app.session.images_for(app.session.transcript[2].id).len(), 2);
+        });
     }
 
     #[gpui::test]

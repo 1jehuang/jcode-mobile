@@ -1033,7 +1033,7 @@ impl SessionState {
         }
         if let Some(e) = self.transcript.iter().rev().find(|e| e.role == Role::User) {
             // A queued interrupt has its own receipt, not MessageAccepted.
-            if !e.is_queued && self.live_direct_turn() && self.local_turn.started.is_some()
+            if self.local_turn.outgoing == Some(e.id) && self.live_direct_turn()
                 && images.iter().any(|image| image.is_photo() || image.is_video())
             {
                 self.local_turn.uploading = self.session_id.clone().map(|id| (id, self.connection_epoch));
@@ -1953,6 +1953,9 @@ impl SessionState {
         // Optimistic prompts the snapshot now contains. Their photos carry over
         // when the snapshot has none (cached history, or a server omitting them).
         let mut confirmed: Vec<(String, Vec<SessionImage>)> = Vec::new();
+        // A wake snapshot can contain the same caption (e.g. "Photo attached.")
+        // from a previous turn. It cannot confirm a still-uploading prompt.
+        let uploading = self.local_turn.outgoing.filter(|_| self.uploading_media());
         let (history_user, history_assistant, history_tools) = history_tail_indexes(&messages, !tail.is_empty());
         let tail: Vec<_> = tail
             .into_iter()
@@ -1967,7 +1970,7 @@ impl SessionState {
             })
             .filter(|e| match e.role {
                 Role::User => {
-                    let keep = !history_user.contains(e.text.as_str());
+                    let keep = Some(e.id) == uploading || !history_user.contains(e.text.as_str());
                     if !keep && let Some(photos) = local_images.remove(&e.id) {
                         confirmed.push((e.text.clone(), photos));
                     }
