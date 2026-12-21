@@ -94,12 +94,12 @@ def illustration(*, banner=False, sheet=False):
     return {'media_type': 'image/png', 'data': base64.b64encode(png).decode('ascii')}
 
 
-def _video():
+def _video(*, camera=False):
     """One second of silent, synthetic H.264, never a real file or recording."""
     return subprocess.check_output([
         'ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24',
         '-frames:v', '24', '-an', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p',
-        '-bsf:v', 'filter_units=remove_types=6', '-fflags', '+bitexact', '-f', 'mp4',
+        '-bsf:v', 'filter_units=remove_types=6', '-fflags', '+bitexact', '-f', 'mov' if camera else 'mp4',
         '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'], timeout=10)
 
 
@@ -425,9 +425,11 @@ def start(action, profile):
     if action == 'draft-video' or action in CAMERA_RECORDINGS:
         # For inline recording use a separate hook so both builds keep the
         # lake as their viewfinder and the input for a normal photo tap.
-        path = Path('/tmp/sample.mp4')
-        path.write_bytes(_video())
-        key = 'JCODE_MOBILE_ATTACH' if action == 'draft-video' else 'JCODE_MOBILE_INLINE_VIDEO'
+        camera = action in CAMERA_RECORDINGS
+        # Match AVCaptureMovieFileOutput so the app labels the new tile MOV.
+        path = Path('/tmp/sample.mov' if camera else '/tmp/sample.mp4')
+        path.write_bytes(_video(camera=camera))
+        key = 'JCODE_MOBILE_INLINE_VIDEO' if camera else 'JCODE_MOBILE_ATTACH'
         os.environ[key] = str(path)
     if action == 'refresh-photo':
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=False)))
