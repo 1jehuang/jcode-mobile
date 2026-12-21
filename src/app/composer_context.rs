@@ -299,7 +299,8 @@ impl MobileApp {
         // sizes prefer the destination to several ellipses.
         let show_route = !hosted && !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
         let show_machine = !has_environments && (!failover || room >= 8.);
-        let show_provider = show_route && !saved && !facts.provider.is_empty() && room >= 25.;
+        let show_provider = (show_route || hosted && !self.keyboard_up)
+            && !saved && !facts.provider.is_empty() && room >= 25.;
         let runtime_caption = if has_environments && show_route && room >= 40. && cost.is_none() {
             Runtime::Serverless.label()
         } else { "" };
@@ -496,9 +497,6 @@ impl MobileApp {
                         || line.runtime != Some(RuntimeMark::Cloud)).then_some(machine_icon),
                 ))
             })
-            .when(hosted && !self.keyboard_up && !facts.provider.is_empty(), |d| {
-                d.child(pill("pill-provider", "Provider", &facts.provider, &facts.provider, 40., None).ml_auto())
-            })
             .when(show_route, |d| {
                 d.child(pill(
                     "pill-model",
@@ -518,19 +516,20 @@ impl MobileApp {
                         None,
                     ))
                 })
-                .when(show_provider, |d| {
-                    d.child(pill("pill-provider", "Provider", &facts.provider, &facts.provider, 40., None))
-                })
-                .when(!line.method.is_empty(), |d| {
-                    d.child(pill(
-                        "pill-account",
-                        "Authentication",
-                        facts.method,
-                        line.method,
-                        (5. * cell).ceil().max(32.),
-                        None,
-                    ))
-                })
+            })
+            .when(show_provider, |d| {
+                d.child(pill("pill-provider", "Provider", &facts.provider, &facts.provider, 40., None)
+                    .when(hosted, |p| p.ml_auto()))
+            })
+            .when(show_route && !line.method.is_empty(), |d| {
+                d.child(pill(
+                    "pill-account",
+                    "Authentication",
+                    facts.method,
+                    line.method,
+                    (5. * cell).ceil().max(32.),
+                    None,
+                ))
             })
             .when_some(cost.as_ref(), |d, c| {
                 d.child(pill("pill-cost", "", &c.detail, &c.text, 0., None)

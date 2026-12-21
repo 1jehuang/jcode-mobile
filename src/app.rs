@@ -3816,7 +3816,7 @@ impl MobileApp {
         };
         let spare = spare - camera_height;
         let draft_space = line_height * if self.keyboard_up { 6. } else { 1. };
-        let usage = if !compact && spare >= usage_height + draft_space {
+        let usage = if hosted.is_none() && !compact && spare >= usage_height + draft_space {
             self.render_composer_usage(session, preview_tab, t, window, cx)
         } else {
             None
@@ -3920,7 +3920,7 @@ impl MobileApp {
                         } else {
                             "Connecting… You can keep typing."
                         },
-                        t.text_muted,
+                        if hosted.is_some() { t.text_secondary } else { t.text_muted },
                         10.5,
                     )
                     .debug_selector(|| "composer-connection-status".into())
