@@ -790,7 +790,7 @@ def interact(action, touch):
               'mousemove', 225, 280, 'sleep', '0.08', 'mousemove', 375, 280, 'sleep', '0.3', 'mouseup', 1)
     elif action in MERMAID_TAPS:
         # The decision, its Yes label, or the long return path far from No.
-        x, y = {'md-mermaid-edge': (402, 1054), 'md-mermaid-line': (526, 794)}.get(action, (402, 962))
+        x, y = {'md-mermaid-edge': (402, 1054), 'md-mermaid-line': (618, 794)}.get(action, (402, 962))
         touch('mousemove', x, y, 'click', 1, 'sleep', '0.35')
         if action in ('md-mermaid-copy', 'md-mermaid-focus'):
             touch('mousemove', 604 if action == 'md-mermaid-copy' else 698, 1244, 'click', 1)
