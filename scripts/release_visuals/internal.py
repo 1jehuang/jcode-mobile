@@ -26,7 +26,8 @@ REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
 TAB_PLUS = ('tab-plus', 'tab-plus-map')
 QUEUED = ('queued-inputs', 'queued-photo')
-CAMERA_PREVIEWS = ('attachment-preview', 'attachment-snapshot', 'attachment-keyboard')
+CAMERA_RECORDINGS = ('attachment-recording', 'attachment-recorded')
+CAMERA_PREVIEWS = ('attachment-preview', 'attachment-snapshot', 'attachment-keyboard', *CAMERA_RECORDINGS)
 EXECUTION = ('execution-mixed', 'execution-device', 'execution-idle', 'execution-empty',
              'execution-parked', 'execution-keyboard', 'execution-large')
 DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
@@ -400,11 +401,6 @@ def start(action, profile):
         path = Path('/tmp') / DOCUMENT['name']
         path.write_text(DOCUMENT['text'])
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
-    elif action == 'draft-video':
-        # The private tmpfs and the whole picker input disappear at exit.
-        path = Path('/tmp/sample.mp4')
-        path.write_bytes(_video())
-        os.environ['JCODE_MOBILE_ATTACH'] = str(path)
     elif action in (*DRAFT_PHOTOS, 'queued-photo', *CAMERA_PREVIEWS):
         # The desktop picker and optional static preview share the private tmpfs.
         path = Path('/tmp/lake.png')
@@ -412,6 +408,13 @@ def start(action, profile):
         os.environ['JCODE_MOBILE_ATTACH'] = str(path)
         if action in CAMERA_PREVIEWS:
             os.environ['JCODE_MOBILE_INLINE_CAMERA'] = '1'
+    if action == 'draft-video' or action in CAMERA_RECORDINGS:
+        # For inline recording use a separate hook so both builds keep the
+        # lake as their viewfinder and the input for a normal photo tap.
+        path = Path('/tmp/sample.mp4')
+        path.write_bytes(_video())
+        key = 'JCODE_MOBILE_ATTACH' if action == 'draft-video' else 'JCODE_MOBILE_INLINE_VIDEO'
+        os.environ[key] = str(path)
     if action == 'refresh-photo':
         Path('/tmp/history.json').write_text(json.dumps(photo_history(refreshed=False)))
         ready.set()  # phone.py waits separately for the native simulator.
@@ -506,15 +509,27 @@ def _lake_visible(box):
     return thumb.convert('RGB').tobytes().count(bytes.fromhex('309794')) >= 250
 
 
+def _wait_for_lake(box, location):
+    for _ in range(30):
+        if _lake_visible(box):
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f'The lake did not paint in the {location}')
+
+
 def _attach_photo(touch):
     # Add > Photos & Videos, then wait for the lake in the draft.
     touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.7',
           'mousemove', 570, 1380, 'click', 1, 'sleep', '0.5')
-    for _ in range(30):
-        if _lake_visible((32, 1312, 144, 1424)):
-            return
-        time.sleep(0.1)
-    raise RuntimeError('The lake did not paint in the draft thumbnail')
+    _wait_for_lake((32, 1312, 144, 1424), 'draft thumbnail')
+
+
+def open_viewfinder(touch):
+    # Start both the stills and the timed hold from a painted inline camera.
+    if __file__ != '/internal.py' or not Path('/preview').is_file():
+        raise RuntimeError('Inline camera holds require the phone capture namespace')
+    touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.8')
+    _wait_for_lake((72, 944, 628, 1324), 'camera preview')
 
 
 def interact(action, touch):
@@ -552,6 +567,13 @@ def interact(action, touch):
         if not RECEIPT.wait(timeout=3):
             raise RuntimeError('Preview did not reach the synthetic control receipt')
         touch('mousemove', 500, 800, 'click', 1)
+    elif action in CAMERA_RECORDINGS:
+        open_viewfinder(touch)
+        # Match hold-shutter. The held still keeps contact through phone.py's
+        # 1.2 s settling period and capture, then its private display exits.
+        touch('mousemove', 540, 1143, 'mousedown', 1)
+        if action == 'attachment-recorded':
+            touch('sleep', '1.5', 'mouseup', 1)
     elif action in ('attachment-menu', *CAMERA_PREVIEWS):
         # + moves up by the keyboard height minus the bottom safe area.
         touch('mousemove', 68, 920 if action == 'attachment-keyboard' else 1524, 'click', 1)

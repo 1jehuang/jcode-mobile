@@ -77,6 +77,9 @@ TIMELINES = {
                               + hold(3, 330, 142) + rest(36), 36),
     'attach-video': Timeline(('draft-video',), rest(12) + hold(3, 68, 1524) + rest(21)
                              + hold(3, 570, 1380) + rest(45), 65),
+    # Press inside the viewfinder without obscuring the shutter's color with
+    # the contact marker. Use the draft after lifting as the poster.
+    'hold-shutter': Timeline(('attachment-recording',), rest(12) + hold(36, 540, 1143) + rest(36), 70),
 }
 
 

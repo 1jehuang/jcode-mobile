@@ -92,6 +92,19 @@ class GestureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
             gestures.timeline('tap-environment', 'execution-keyboard', crop)
 
+    def test_camera_hold_shows_the_shutter_then_the_released_draft(self):
+        crop = [0, 882, 780, 748]
+        plan = gestures.timeline('hold-shutter', 'attachment-recording', crop)
+        self.assertEqual(plan.fixtures, ('attachment-recording',))
+        self.assertIn('attachment-recording', phone.INTERNAL_DEVICES)
+        self.assertEqual(plan.samples, gestures.rest(12) + gestures.hold(36, 540, 1143) + gestures.rest(36))
+        self.assertEqual(36 / gestures.FPS, 1.5)
+        self.assertIn(plan.poster, range(48 + 6, len(plan.samples) - 6))
+        with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+            gestures.timeline('hold-shutter', 'attachment-preview', crop)
+        with self.assertRaisesRegex(ValueError, 'entire gesture'):
+            gestures.timeline('hold-shutter', 'attachment-recording', [0, 1286, 780, 344])
+
     def test_queue_swipe_holds_110_points_left_of_q2_before_lifting(self):
         crop = [0, 1242, 780, 332]
         plan = gestures.timeline('swipe-queued', 'queued-inputs', crop)

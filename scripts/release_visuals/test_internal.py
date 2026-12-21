@@ -176,6 +176,52 @@ class InternalTests(unittest.TestCase):
                     })
 
     @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg required')
+    def test_camera_holds_keep_the_photo_input_and_add_a_separate_private_mp4(self):
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
+        self.enterContext(patch.object(internal.threading, 'Thread'))
+        lake, clip = internal._poster_png(), internal._video()
+        for action in ('attachment-recording', 'attachment-recorded', 'draft-video'):
+            with (self.subTest(action=action), patch.dict(internal.os.environ, {}, clear=True),
+                  patch.object(Path, 'write_bytes', autospec=True) as write):
+                self.assertEqual(internal.inventory(action), internal.inventory('attachment-preview'))
+                self.assertEqual(internal.messages(action), internal.messages('attachment-preview'))
+                internal.start(action, Mock())
+                if action == 'draft-video':
+                    write.assert_called_once_with(Path('/tmp/sample.mp4'), clip)
+                    self.assertEqual(dict(internal.os.environ), {'JCODE_MOBILE_ATTACH': '/tmp/sample.mp4'})
+                else:
+                    self.assertEqual([call.args for call in write.call_args_list], [
+                        (Path('/tmp/lake.png'), lake), (Path('/tmp/sample.mp4'), clip)])
+                    self.assertEqual(dict(internal.os.environ), {
+                        'JCODE_MOBILE_ATTACH': '/tmp/lake.png', 'JCODE_MOBILE_INLINE_CAMERA': '1',
+                        'JCODE_MOBILE_INLINE_VIDEO': '/tmp/sample.mp4',
+                    })
+
+    def test_camera_hold_stills_require_painted_lake_and_only_lift_for_the_draft(self):
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.open_viewfinder(self.fail)
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal.time, 'sleep'))
+        lake = self.enterContext(patch.object(internal, '_lake_visible', return_value=False))
+        steps = [('mousemove', 68, 1524, 'click', 1, 'sleep', '0.8'),
+                 ('mousemove', 540, 1143, 'mousedown', 1), ('sleep', '1.5', 'mouseup', 1)]
+        touch = Mock()
+        with self.assertRaisesRegex(RuntimeError, 'camera preview'):
+            internal.interact('attachment-recorded', touch)
+        self.assertEqual(lake.call_count, 30)
+        touch.assert_called_once_with(*steps[0])
+        for action, count in [('attachment-recording', 2), ('attachment-recorded', 3)]:
+            with self.subTest(action=action):
+                touch.reset_mock()
+                lake.side_effect = [False, True]
+                internal.interact(action, touch)
+                lake.assert_called_with((72, 944, 628, 1324))
+                self.assertEqual([call.args for call in touch.call_args_list], steps[:count])
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg required')
     def test_video_tiles_use_the_same_private_clip_on_both_builds(self):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             internal.start('draft-video', self.fail)

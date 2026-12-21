@@ -20,7 +20,8 @@ INTERNAL_DEVICES = dict.fromkeys((
     'sandbox-working', 'sandbox-sidebar', 'pull-refresh',
     'sandbox-availability', 'environment-sidebar',
     'draft-video', 'chat-video',
-    'attachment-menu', 'attachment-preview', 'attachment-snapshot', 'attachment-keyboard', 'draft-file', 'chat-file',
+    'attachment-menu', 'attachment-preview', 'attachment-snapshot', 'attachment-keyboard',
+    'attachment-recording', 'attachment-recorded', 'draft-file', 'chat-file',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass', 'reply-prompt',
     'draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit', 'control-receipt',
     'reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
@@ -201,6 +202,8 @@ def _inside(action, video=None, *coordinates):
         import gestures
         crop = tuple(map(int, coordinates))
         plan = gestures.timeline(video, action, crop)
+        if video == 'hold-shutter':
+            internal['open_viewfinder'](_xdotool)
         if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'start-tab', 'pull-refresh'):
             # Complete the identical setup on both builds before recording.
             internal['interact'](action, _xdotool)
