@@ -12,7 +12,7 @@ use gpui::{AppContext, Context};
 use jcode_mobile_core::{
     SessionImage,
     mobile_sync::{self, Command, SyncedSession},
-    session::{ConnectionPhase, SessionState},
+    session::{ConnectionPhase, LinkHealth, SessionState},
 };
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,37 @@ impl ComputerStart {
 impl From<SyncedSession> for ComputerStart {
     fn from(session: SyncedSession) -> Self {
         Self { session, initial: None }
+    }
+}
+
+// Relay history and the follow-up hosted read can each stall. Race only
+// the existing GET against a timer, never a probe or a second request. The
+// command loop remains independent so receipts can arrive while we wait.
+async fn observe_read<T: Unpin + 'static>(
+    request: gpui::Task<T>,
+    this: &gpui::WeakEntity<MobileApp>,
+    cx: &mut gpui::AsyncApp,
+    tab: u64,
+    account: &jcode_mobile_core::Account,
+    generation: u64,
+    poll_generation: u64,
+) -> T {
+    use futures::future::{Either, select};
+    let delay = cx.background_executor().timer(crate::app::connection_feedback::SLOW_AFTER);
+    match select(request, delay).await {
+        Either::Left((result, _)) => result,
+        Either::Right((_, pending)) => {
+            let _ = this.update(cx, |app, cx| {
+                if app.active_tab == tab && app.local_chat_current(tab, account, generation)
+                    && app.synced.chats[&tab].poll_generation == poll_generation
+                    && app.session.phase == ConnectionPhase::Connected
+                {
+                    app.session.link_health = LinkHealth::Slow;
+                    cx.notify();
+                }
+            });
+            pending.await
+        }
     }
 }
 
@@ -650,6 +681,10 @@ impl MobileApp {
         }
     }
 
+    pub(in crate::app) fn local_poll_generation(&self) -> Option<u64> {
+        self.synced.chats.get(&self.active_tab).map(|chat| chat.poll_generation)
+    }
+
     pub(in crate::app) fn reconnect_local_chat(&mut self, cx: &mut Context<Self>) {
         if self.offline || self.account.is_none() || !self.synced.chats.contains_key(&self.active_tab) {
             return;
@@ -688,6 +723,7 @@ impl MobileApp {
         chat.native.end_poll(false);
         chat.history.loading_before = None;
         if self.active_tab == tab {
+            self.session.link_health = LinkHealth::Healthy;
             chat.history.begin_open(initial.as_ref().map_or_else(Instant::now, |(at, _)| *at));
         }
         // Joining requests would still block receipts behind slow history.
@@ -732,16 +768,14 @@ impl MobileApp {
                     };
                     if !offline && !std::mem::take(&mut seeded) && (!command_poll || pending.is_some()) {
                         let request_account = account.clone();
-                        let result = cx
-                            .background_spawn(fetch_local_poll(
-                                request_account,
-                                id,
-                                pending,
-                                command_poll,
-                                metadata_only,
-                                revision,
-                            ))
-                            .await;
+                        let request = cx.background_spawn(fetch_local_poll(
+                            request_account, id, pending, command_poll, metadata_only, revision,
+                        ));
+                        let result = if command_poll {
+                            request.await
+                        } else {
+                            observe_read(request, &this, cx, tab, &account, generation, poll_generation).await
+                        };
                         let next = this
                             .update(cx, |this, cx| {
                                 if !this.local_chat_current(tab, &account, generation)
@@ -773,7 +807,8 @@ impl MobileApp {
                         let Some(read) = next else { break };
                         if let Some(read) = read {
                             let owner = account.clone();
-                            let update = cx.background_spawn(async move { read.fetch(&owner) }).await;
+                            let request = cx.background_spawn(async move { read.fetch(&owner) });
+                            let update = observe_read(request, &this, cx, tab, &account, generation, poll_generation).await;
                             if !this.update(cx, |this, cx| {
                                 if !this.local_chat_current(tab, &account, generation)
                                     || this.synced.chats[&tab].poll_generation != poll_generation

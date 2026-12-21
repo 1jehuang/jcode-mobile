@@ -1,6 +1,90 @@
 {
   "entries": [
     {
+      "owner": "src/app/connection_feedback.rs::impl:MobileApp::connection_panel",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:literal:connection-status": 1,
+        "id:literal:connection-status": 1,
+        "outline_button:literal:retry-connection": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_chat_poll_task_tests.rs::offline_open_reconnect_restarts_read_only_delivery_polls"
+          ],
+          "note": "Tap Try again after a delayed computer open. A gated HTTP fixture requires exactly one history GET and one receipt GET, with the draft intact and a fresh deadline. No Cloud attach or command POST is allowed."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::a_slow_open_replaces_the_spinner_once_even_with_reduce_motion",
+            "src/app/connection_feedback_tests.rs::small_keyboard_keeps_retry_and_editing_separate",
+            "src/app/connection_feedback_tests.rs::retry_is_not_an_option_for_an_ambiguous_create_or_pending_send",
+            "src/app/connection_feedback_tests.rs::a_replacement_open_gets_its_own_deadline_and_rejects_old_failures",
+            "src/app/connection_feedback_tests.rs::no_path_interrupts_an_open_immediately_but_recovery_is_not_an_attach"
+          ],
+          "note": "Check idle and timed-out opens, offline interruption, a new pump, empty or hidden history, and specific terminal errors. Large-type status and retry targets must fit above the composer."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/connection_feedback.rs::impl:Notice::render_pill",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:composer-connection-status": 1,
+        "debug_selector:literal:connection-status": 1,
+        "id:literal:connection-status": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::offline_reader_keeps_its_position_and_draft_until_an_explicit_send",
+            "src/app/connection_feedback_tests.rs::offline_with_photo_keeps_keyboard_draft_and_attachment_targets",
+            "src/app/git_info_tests.rs::connection_feedback_leaves_git_and_the_reader_in_place"
+          ],
+          "note": "With the noninteractive glass status in the folder row, tap disabled Send, Jump, Git and the folder, check the transcript and editor bounds at 320 points, restore connectivity and send the unchanged draft explicitly."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::a_quiet_turn_is_not_a_disconnect_and_interruption_is_not_a_failed_turn",
+            "src/app/connection_feedback_tests.rs::cached_reader_stays_put_across_connect_slow_and_recovery",
+            "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery",
+            "src/app/panel_preview.rs::tests::parked_reconnect_keeps_the_destination_in_place_until_focus",
+            "src/app/synced_chat_poll_task_tests.rs::production_poll_tasks_acknowledge_before_gated_history",
+            "src/app/synced_chat_poll_task_tests.rs::production_poll_tasks_fence_late_auth_account_tab_and_poll_completions"
+          ],
+          "note": "Check interruptions, quiet work and a held computer history read despite an independent successful delivery receipt. Verify that a poll failure, path loss and recovery never move the cached transcript, Jump or draft. Cloud transport and heartbeat tests live in the core suite."
+        }
+      ]
+    },
+    {
+      "owner": "src/ios_ext.rs::imp::monitor_network::on_path",
+      "renderer": false,
+      "handler": true,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Check actual NWPathMonitor loss, handoff and foreground return on iOS, plus default-network changes on Android. Mock lifecycle callbacks and injected app events do not test phone radios or screen-reader delivery."
+        }
+      ]
+    },
+    {
       "owner": "src/app/queue_swipe.rs::impl:MobileApp::edit_rejected_prompt",
       "renderer": true,
       "handler": false,
@@ -4383,6 +4467,15 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::no_path_interrupts_an_open_immediately_but_recovery_is_not_an_attach",
+            "src/app/voice_live_tests.rs::going_offline_during_voice_keeps_caption_and_media_for_review",
+            "src/app/account_coverage.rs::deferred_prompt_dispatch_waits_for_ready_session_and_preserves_live_draft"
+          ],
+          "note": "Injected path changes pause pending submissions and keep voice and media drafts. A route returning alone never proves attachment or dispatches the pending input."
+        },
+        {
+          "kind": "state_model_mocked",
           "note": "Fake Token/Foreground/Open/Reply events exercise offline local state, active/parked routing, optimistic send/queue and deferred reply ownership without sockets or OS channels.",
           "tests": [
             "src/push_glue.rs::tests::offline_token_and_foreground_are_local_only_even_with_account",
@@ -5756,8 +5849,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 385,
-    "event_site_count": 208,
-    "owner_count": 209
+    "control_site_count": 407,
+    "event_site_count": 218,
+    "owner_count": 218
   }
 }

@@ -1299,10 +1299,20 @@ impl MobileApp {
     pub(super) fn drawer_sync_status(
         &self,
         t: &Theme,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        let delayed = (self.synced.loading || self.synced.external_loading)
+            && super::connection_feedback::slow_wait(
+                SharedString::from(format!("sync-wait-{}-{}-{}", self.auth_generation, self.synced.refresh_epoch, self.synced.external_open)),
+                window, cx,
+            );
         let status = self.synced.error.clone().unwrap_or_else(|| {
-            if self.synced.external_loading {
+            if self.network_unavailable {
+                "You're offline".into()
+            } else if delayed {
+                super::connection_feedback::Notice::Slow.title().into()
+            } else if self.synced.external_loading {
                 "Finding notification's session…".into()
             } else if self.synced.loading {
                 if self.synced.sessions.is_empty() {
@@ -1319,6 +1329,8 @@ impl MobileApp {
             div()
                 .id("drawer-local-status")
                 .debug_selector(|| "drawer-local-status".into())
+                .aria_label(status.clone())
+                .role(if self.synced.external_retry.is_some() && !self.synced.external_loading { gpui::Role::Button } else { gpui::Role::Status })
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some((id, reply)) = this
                         .synced
@@ -1339,9 +1351,11 @@ impl MobileApp {
                         .synced
                         .error
                         .as_deref()
-                        .is_some_and(|e| e != mobile_sync::SYNC_UNAVAILABLE)
+                        .is_some_and(|e| e != mobile_sync::SYNC_UNAVAILABLE) || self.network_unavailable
                     {
                         t.error
+                    } else if delayed {
+                        t.warning
                     } else {
                         t.text_muted
                     },

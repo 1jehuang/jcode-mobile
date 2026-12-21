@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::navigation_coverage::{draw, tap};
+use jcode_mobile_core::connection::SLOW_AFTER;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -155,13 +157,26 @@ fn production_poll_tasks_acknowledge_before_gated_history(cx: &mut gpui::TestApp
         assert_eq!(app.attach.pending.len(), 1);
         assert_eq!(app.attach.pending[0].bytes.as_ref(), &vec![2]);
     });
-    // History has no response yet. This ordering, rather than a timing
-    // threshold, is the regression assertion for the production task loops.
+    // A successful receipt does not make the held transcript GET healthy.
+    // Only advance simulated time, while the actual loopback socket is gated.
+    cx.executor().advance_clock(SLOW_AFTER - Duration::from_millis(1));
+    view.read_with(cx, |app, _| assert_eq!(app.session.link_health, LinkHealth::Healthy));
+    cx.executor().advance_clock(Duration::from_millis(1));
+    draw(cx);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.session.link_health, LinkHealth::Slow);
+        assert_eq!(app.session.transcript[1].text, "Old snapshot");
+    });
+    assert!(cx.debug_bounds("connection-status").is_some());
+    assert!(cx.debug_bounds("retry-connection").is_none());
     fixture.history.send(()).unwrap();
     pump_until(cx, |cx| {
         view.update(cx, |app, _| app.session.transcript.len() == 1)
     });
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_none());
     view.update(cx, |app, _| {
+        assert_eq!(app.session.link_health, LinkHealth::Healthy);
         assert_eq!(app.session.transcript[0].text, "Network rewrite");
         app.auth_generation += 1;
         app.offline = true;
@@ -188,11 +203,21 @@ fn offline_open_reconnect_restarts_read_only_delivery_polls(cx: &mut gpui::TestA
         chat.pending = Some(command("queued").command_id);
         assert_eq!(chat.poll_generation, 0, "offline open must not poll");
         app.offline = false;
-        app.reconnect(cx);
-        assert_eq!(app.synced.chats[&tab].poll_generation, 1);
+        cx.notify();
         tab
     });
+    draw(cx);
+    assert!(cx.debug_bounds("loading-screen").is_some());
+    cx.dispatcher.run_until_parked();
+    cx.executor().advance_clock(SLOW_AFTER);
+    draw(cx);
+    assert!(cx.debug_bounds("loading-screen").is_none());
+    tap(cx, "retry-connection");
     pump_until(cx, |_| fixture.started.load(Ordering::SeqCst) == 3);
+    view.read_with(cx, |app, _| assert_eq!(app.synced.chats[&tab].poll_generation, 1));
+    draw(cx);
+    assert!(cx.debug_bounds("loading-screen").is_some(), "read retry gets a fresh deadline");
+    assert!(cx.debug_bounds("retry-connection").is_none());
     fixture.status.send(()).unwrap();
     fixture.history.send(()).unwrap();
     pump_until(cx, |cx| {
@@ -211,6 +236,61 @@ fn offline_open_reconnect_restarts_read_only_delivery_polls(cx: &mut gpui::TestA
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.dispatcher.run_until_parked();
     fixture.server.join().unwrap();
+}
+
+#[gpui::test]
+fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::mount;
+    use crate::notify::PushEvent;
+    use gpui::{point, px, size};
+
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(size(px(320.), px(568.)));
+    let answer = "Cached computer history.\n".repeat(80);
+    let scroll = view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.open_local_chat(live(), Some("Unsent draft".into()), cx);
+        app.apply_local_poll(app.active_tab, snapshot(true, false, &answer), None);
+        app.follow = false;
+        cx.notify();
+        app.transcript_scroll.clone()
+    });
+    draw(cx);
+    scroll.set_offset(point(px(0.), px(-180.)));
+    draw(cx);
+    let before = (scroll.bounds(), scroll.offset(), scroll.max_offset());
+    let editor = cx.debug_bounds("composer-input").unwrap();
+    let jump = cx.debug_bounds("jump").unwrap();
+    for step in ["failed GET", "path lost", "path returned", "history restored"] {
+        view.update(cx, |app, cx| {
+            match step {
+                "failed GET" => app.apply_local_poll(app.active_tab, Err("timeout".into()), None),
+                "history restored" => app.apply_local_poll(app.active_tab, snapshot(true, false, &answer), None),
+                _ => app.on_push(PushEvent::NetworkUnavailable(step == "path lost"), cx),
+            }
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(cx.debug_bounds("connection-status").is_none(), step == "history restored", "{step}");
+        assert!(cx.debug_bounds("err").is_none(), "no duplicate error in the transcript: {step}");
+        assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before, "{step}");
+        assert_eq!(cx.debug_bounds("composer-input"), Some(editor), "{step}");
+        assert_eq!(cx.debug_bounds("jump"), Some(jump), "{step}");
+        view.read_with(cx, |app, cx| {
+            assert!(!app.follow && app.connection.is_none());
+            assert_eq!(app.composer.read(cx).text(), "Unsent draft");
+        });
+    }
+    // A separate delivery error is actionable even while sync is paused.
+    view.update(cx, |app, cx| {
+        app.apply_local_poll(app.active_tab, Err("timeout".into()), None);
+        app.apply_local_command(app.active_tab, Some(Err("Check message delivery".into())));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("err").is_some());
+    assert!(cx.debug_bounds("connection-status").is_some());
 }
 
 #[gpui::test]
@@ -252,6 +332,8 @@ fn production_poll_tasks_fence_late_auth_account_tab_and_poll_completions(
             }
             app.offline = true;
         });
+        cx.executor().advance_clock(SLOW_AFTER);
+        view.read_with(cx, |app, _| assert_eq!(app.session.link_health, LinkHealth::Healthy, "{fence}"));
         fixture.status.send(()).unwrap();
         fixture.history.send(()).unwrap();
         // Await both real production loop tasks. Both HTTP completions have

@@ -547,6 +547,28 @@ fn auto_send_sends_only_authoritative_voice_and_restores_typed_draft(cx: &mut Te
 }
 
 #[gpui::test]
+fn going_offline_during_voice_keeps_caption_and_media_for_review(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("known".into());
+        seed(app, "Typed", cx);
+        let photo = SessionImage::new("image/png", vec![3]);
+        app.paste_photo(photo.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        revision(app, "partial", cx);
+        app.on_push(crate::notify::PushEvent::NetworkUnavailable(true), cx);
+        app.finish_dictation(app.voice.generation, app.active_tab, Ok("voice".into()), cx);
+        assert_eq!(app.voice.status().as_deref(), Some("Offline. Voice kept in draft."));
+        app.on_push(crate::notify::PushEvent::NetworkUnavailable(false), cx);
+        assert_eq!(app.composer.read(cx).text(), "Typed voice");
+        assert_eq!(app.attach.pending, [photo]);
+        assert!(!app.voice.auto_send && app.session.transcript.is_empty());
+    });
+}
+
+#[gpui::test]
 fn stream_final_errors_keep_reviewable_speech(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);

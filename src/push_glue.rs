@@ -195,6 +195,21 @@ impl MobileApp {
 
     pub(super) fn on_push(&mut self, event: PushEvent, cx: &mut Context<Self>) {
         match event {
+            PushEvent::NetworkUnavailable(unavailable) => {
+                if self.network_unavailable != unavailable {
+                    self.network_unavailable = unavailable;
+                    if unavailable {
+                        self.revoke_native_preflights();
+                    }
+                    // A route returning is not a successful connection. Only
+                    // shorten an existing backoff or probe a live socket, never
+                    // start a session, wake a sleeping workspace or replay input.
+                    if !unavailable && !self.offline && let Some(link) = &self.connection {
+                        link.wake();
+                    }
+                    cx.notify();
+                }
+            }
             PushEvent::Token(token) => {
                 self.push_token = Some(token);
                 self.register_push(cx);

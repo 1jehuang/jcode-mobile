@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 
 mod environments;
 mod fork;
+mod health;
 mod serving;
 mod rejections;
 mod uploads;

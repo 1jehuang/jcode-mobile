@@ -13,16 +13,25 @@ impl MobileApp {
         // The preview has its own history, but must never mark a parked
         // transport connected just to hide a transient opening indicator.
         let loaded = self.has_local_history(id) || !session.transcript.is_empty();
-        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded;
-        let mut status = Self::connection_status_text_for(session)
-            .filter(|_| !(parked.lazy_startup && loaded))
-            .map(|text| orb_row(text, t.text_muted));
+        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded && !self.network_unavailable;
+        let mut status = if self.network_unavailable && !loaded {
+            Some(label(connection_feedback::Notice::Offline.title(), t.error, 12.).text_center())
+        } else {
+            Self::connection_status_text_for(session)
+                .filter(|_| !(parked.lazy_startup && loaded))
+                .map(|text| orb_row(text, t.text_muted))
+        };
         let earlier = self.earlier_preview_label(id);
         let glass = glass::Glass::default();
         let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
         let empty = earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
+        let feedback = if !empty && (!parked.lazy_startup || self.network_unavailable) {
+            self.link_notice(id, session).map(connection_feedback::Placement::Docked)
+        } else {
+            None
+        };
         let body = if empty && opening {
-            loading_screen("Opening session…", t, self.started).into_any_element()
+            loading_screen("Opening session…", t, self.started, self.open_space(window) != connection_feedback::OpenSpace::Full).into_any_element()
         } else if empty {
             let recent = if local { None } else { self.render_recent_dirs_for(session, t, cx) };
             self.empty_panel(recent, t)
@@ -92,7 +101,7 @@ impl MobileApp {
                 let observed = (!self.map.visible()).then(|| Self::observe_activity(id, session, false, window, cx));
                 rows.push(self.activity_row(id, session, activity, observed, t).into_any_element());
             }
-            if let Some(error) = &session.error_banner {
+            if let Some(error) = &session.error_banner && !self.cached_sync_outage(id, session) {
                 rows.push(banner(error, t.error, t).into_any_element());
                 if rate_limit { rows.push(account_router_card(session, t).into_any_element()); }
             }
@@ -122,7 +131,7 @@ impl MobileApp {
         };
         Some(div().id(("panel-preview", id)).debug_selector(move || format!("panel-preview-{id}"))
             .relative().size_full().flex().flex_col()
-            .when_some(status.filter(|_| !empty), |d, status| {
+            .when_some(status.filter(|_| !empty && feedback.is_none()), |d, status| {
                 d.child(div().px(px(14.)).py(px(6.)).ink_bottom(t.text_muted).child(status))
             })
             // Match the destination even on a lazy tab whose summary arrived
@@ -132,7 +141,7 @@ impl MobileApp {
                 todos.pinned, t.background,
             ))
             .child(div().id("preview-composer").debug_selector(|| "preview-composer".into())
-                .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, Some(parked.id), t, window, cx)))
+                .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, Some(parked.id), feedback, t, window, cx)))
             // Paint an opaque hit-test layer last. The matching visuals are not
             // live controls until navigation commits, and never take IME focus.
             .child(div().absolute().inset_0().occlude()
@@ -426,6 +435,38 @@ Third output line".into(),
         near(preview.top(), before.top(), "parked prompt");
         assert!(cx.debug_bounds("pinned-prompt-0-1").is_none());
         view.read_with(cx, |app, _| assert_eq!(app.parked[0].scroll.offset().y, px(-180.)));
+    }
+
+    #[gpui::test]
+    fn parked_reconnect_keeps_the_destination_in_place_until_focus(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1.6, true, true);
+        let (view, cx) = mount(cx);
+        prepare_destination(&view, cx);
+        let scroll = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+        let before = (scroll.bounds(), scroll.offset(), scroll.max_offset());
+        park_and_preview(&view, cx);
+        view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.parked[0].session.apply(ConnectionOutput::Phase(
+                ConnectionPhase::Reconnecting { attempt: 1 },
+            ));
+            cx.notify();
+        });
+        draw(cx);
+        let preview = preview_scroll();
+        assert_eq!(preview.bounds().size, before.0.size);
+        assert_eq!(preview.offset(), before.1);
+        assert_eq!(preview.max_offset(), before.2);
+        assert!(cx.debug_bounds("connection-status").is_none(), "neighbor is inert");
+        view.update(cx, |app, cx| {
+            app.swipe = Default::default();
+            app.focus_tab(0, cx);
+            assert_eq!(app.composer.read(cx).text(), DRAFT);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("connection-status").is_some());
+        assert!(cx.debug_bounds("retry-connection").is_none());
+        assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before);
     }
 
     #[gpui::test]

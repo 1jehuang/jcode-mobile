@@ -287,6 +287,18 @@ impl Read {
 }
 
 impl MobileApp {
+    // A brief path loss can start and end before the preflight returns.
+    // Revoke the tap, not the editor or a receipt for an actual POST. Keep
+    // the slot occupied until its owner returns so an old result cannot
+    // borrow a new tap on an unchanged draft.
+    pub(in crate::app) fn revoke_native_preflights(&mut self) {
+        for chat in self.synced.chats.values_mut() {
+            if matches!(chat.native.delivery, Some(Delivery::Waiting(_) | Delivery::Preparing)) {
+                chat.native.submitted = None;
+            }
+        }
+    }
+
     pub(in crate::app) fn native_draft_changed(&mut self, cx: &Context<Self>) {
         if let Some(chat) = self.synced.chats.get_mut(&self.active_tab)
             && chat
@@ -386,7 +398,7 @@ impl MobileApp {
         {
             return Some(Status::Waiting);
         }
-        if self.offline
+        if self.offline || self.network_unavailable
             || !self.account.as_ref().is_some_and(continuity::eligible)
             || !chat.session.native_serverless()
             || native.failed
@@ -467,6 +479,19 @@ impl MobileApp {
         if !std::mem::take(&mut native.refreshing) {
             return;
         }
+        // End this read's timer even on an error or conditional hit. A
+        // rejected response is not necessarily a loss of device connectivity.
+        let state = if tab == self.active_tab {
+            &mut self.session
+        } else if let Some(p) = self.parked.iter_mut().find(|p| p.id == tab) {
+            &mut p.session
+        } else {
+            return;
+        };
+        if state.link_health == LinkHealth::Slow {
+            state.link_health = LinkHealth::Healthy;
+            cx.notify();
+        }
         let waiting = if matches!(native.delivery, Some(Delivery::Waiting(_))) {
             native.delivery.take().zip(native.submitted.take())
         } else {
@@ -520,13 +545,6 @@ impl MobileApp {
             at: now_ms(),
             live: chat.session.live,
         });
-        let state = if tab == self.active_tab {
-            &mut self.session
-        } else if let Some(p) = self.parked.iter_mut().find(|p| p.id == tab) {
-            &mut p.session
-        } else {
-            return;
-        };
         if let Some(mut history) = history {
             history.session_title = state.session_title.take();
             history.working_dir = state.working_dir.take();

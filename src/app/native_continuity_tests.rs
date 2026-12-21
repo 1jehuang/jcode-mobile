@@ -279,6 +279,108 @@ fn tap_during_read_rechecks_revision_editor_voice_and_attachments(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn slow_hosted_read_keeps_the_editor_and_only_its_result_clears_the_wait(cx: &mut gpui::TestAppContext) {
+    use crate::app::connection_feedback::SLOW_AFTER;
+    use gpui::{px, size};
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(size(px(320.), px(568.)));
+    let (tx, rx) = futures::channel::oneshot::channel::<()>();
+    let scroll = view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        let tab = open(app, cx);
+        receive(app, tab, active(), cx);
+        let account = app.account.clone().unwrap();
+        let generation = app.auth_generation;
+        let poll = app.synced.chats[&tab].poll_generation;
+        let read = app.begin_native_read(tab, &account).unwrap();
+        let mut next = active();
+        next.history = None; // conditional hit, no page replacement
+        let request = cx.background_spawn(async move {
+            rx.await.unwrap();
+            read.reduce(next)
+        });
+        app.offline = true;
+        cx.spawn(async move |this, cx| {
+            let result = observe_read(request, &this, cx, tab, &account, generation, poll).await;
+            this.update(cx, |app, cx| {
+                app.offline = false;
+                app.finish_native_read(tab, result, cx);
+                app.offline = true;
+            }).unwrap();
+        }).detach();
+        app.transcript_scroll.clone()
+    });
+    draw(cx);
+    let editor = cx.debug_bounds("composer-input").unwrap();
+    let before = (scroll.bounds(), scroll.offset(), scroll.max_offset());
+    cx.dispatcher.run_until_parked();
+    cx.executor().advance_clock(SLOW_AFTER - Duration::from_millis(1));
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_none());
+    cx.executor().advance_clock(Duration::from_millis(1));
+    draw(cx);
+    let status = cx.debug_bounds("connection-status").unwrap();
+    assert!(!status.intersects(&editor));
+    assert!(cx.debug_bounds("retry-connection").is_none());
+    assert_eq!(cx.debug_bounds("composer-input"), Some(editor));
+    assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before);
+    tx.send(()).unwrap();
+    cx.dispatcher.run_until_parked();
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_none());
+    assert_eq!(cx.debug_bounds("composer-input"), Some(editor));
+    assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before);
+    view.read_with(cx, |app, cx| {
+        assert!(app.session.is_processing);
+        assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+    });
+}
+
+#[gpui::test]
+fn path_loss_revokes_preflight_but_not_a_posted_receipt(cx: &mut gpui::TestAppContext) {
+    use crate::notify::PushEvent::NetworkUnavailable;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let account = app.account.clone().unwrap();
+        app.on_push(NetworkUnavailable(true), cx);
+        assert_paused(app, Status::Unavailable);
+        app.on_push(NetworkUnavailable(false), cx);
+
+        let read = app.begin_native_read(tab, &account).unwrap();
+        app.send_draft(cx);
+        assert_paused(app, Status::Sending);
+        app.on_push(NetworkUnavailable(true), cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        app.finish_native_read(tab, read.reduce(ready()), cx);
+        assert!(app.native_text_ready());
+        assert!(!app.pending_computer_delivery(tab));
+
+        let owner = pending(app, tab, Delivery::Preparing);
+        app.on_push(NetworkUnavailable(true), cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        app.send_draft(cx);
+        assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));
+        assert!(app.synced.chats[&tab].native.posted.is_empty());
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+
+        let owner = pending(app, tab, Delivery::Posting(TURN.into()));
+        app.on_push(NetworkUnavailable(true), cx);
+        assert!(app.finish_native_send(&owner, TURN, SendOutcome::Uncertain, cx));
+        app.on_push(NetworkUnavailable(false), cx);
+        assert_paused(app, Status::Uncertain);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        receive(app, tab, active(), cx);
+        assert!(!app.pending_computer_delivery(tab));
+        assert!(app.composer.read(cx).text().is_empty());
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
 fn lost_response_is_not_resolved_by_text_failure_or_an_unrelated_revision(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

@@ -17,6 +17,7 @@ use std::time::Instant;
 // A tool-heavy 64-message window can be shorter than one phone screen.
 // Bound the work even for a long run of messages with no visible rows.
 const PREFETCH_PAGES: u8 = 3;
+const POLL_ERROR: &str = "Computer sync unavailable: ";
 
 #[derive(Default)]
 pub(super) struct History {
@@ -330,6 +331,18 @@ impl MobileApp {
         self.synced.chats.get(&tab)?.history.waiting.as_ref()
     }
 
+    /// A failed refresh is not a new transcript item. With messages on
+    /// screen the persistent sync notice owns this error. Keep delivery,
+    /// rate limit and first-open errors actionable in their original place.
+    pub(in crate::app) fn cached_sync_outage(&self, tab: u64, session: &SessionState) -> bool {
+        session.phase == ConnectionPhase::Disconnected
+            && !session.transcript.is_empty()
+            && self.synced.chats.contains_key(&tab)
+            && session.error_banner.as_deref().is_some_and(|e| {
+                e.starts_with(POLL_ERROR) && !jcode_mobile_core::account_usage::is_rate_limit(e)
+            })
+    }
+
     pub(in crate::app) fn has_local_history(&self, tab: u64) -> bool {
         self.synced
             .chats
@@ -505,14 +518,25 @@ impl MobileApp {
     pub(in crate::app) fn earlier_history_control(
         &self,
         t: &Theme,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let tab = self.active_tab;
         let h = &self.synced.chats.get(&tab)?.history;
         let cursor = h.pages.first_seq()?;
         let loading = h.loading_before.is_some();
-        let auto = !loading && !h.retry && h.prefetched < PREFETCH_PAGES && !self.offline;
-        let label = if auto { "Loading earlier messages…" } else { h.earlier_label() };
+        let auto = !loading && !h.retry && h.prefetched < PREFETCH_PAGES && !self.offline && !self.network_unavailable;
+        let label = if self.network_unavailable {
+            "You're offline"
+        } else if loading && crate::app::connection_feedback::slow_wait(
+            gpui::SharedString::from(format!("earlier-{tab}-{}", h.load_number)), window, cx,
+        ) {
+            crate::app::connection_feedback::Notice::Slow.title()
+        } else if auto {
+            "Loading earlier messages…"
+        } else {
+            h.earlier_label()
+        };
         // When the page is short the pager itself may never scroll off the
         // top. Use it for the same jump rather than obscuring it with a pin.
         let prior = self.earlier_prompt_preview(tab, t);
@@ -524,7 +548,7 @@ impl MobileApp {
             div()
                 .id(("earlier-history", tab))
                 .debug_selector(|| "earlier-history".into())
-                .when(!loading && (!auto || target.is_some()), |d| d.a11y_text_button())
+                .when(!self.network_unavailable && !loading && (!auto || target.is_some()), |d| d.a11y_text_button())
                 .w_full()
                 .h(px(44.))
                 .flex_none()
@@ -556,7 +580,7 @@ impl MobileApp {
                 })
                 .when(prior.is_none(), |d| d.child(label))
                 .children(prior)
-                .when(!loading && (!auto || target.is_some()), |d| {
+                .when(!self.network_unavailable && !loading && (!auto || target.is_some()), |d| {
                     d.cursor_pointer()
                         .active(|s| s.bg(t.surface))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -729,12 +753,13 @@ impl MobileApp {
         };
         let mut tail = match result {
             Err(e) => {
-                let banner = Some(format!("Computer sync unavailable: {e}"));
+                let banner = Some(format!("{POLL_ERROR}{e}"));
                 let changed =
                     state.phase != ConnectionPhase::Disconnected || state.error_banner != banner;
                 chat.native.relay(None);
                 chat.environments_until_ms = None;
                 state.phase = ConnectionPhase::Disconnected;
+                state.link_health = LinkHealth::Healthy;
                 state.error_banner = banner;
                 return changed;
             }
@@ -750,7 +775,9 @@ impl MobileApp {
         let wrong_hit = tail.snapshot.is_none() && tail.revision != h.revision;
         if window && (stale || wrong_hit) {
             if !tail.preview_only { chat.native.relay(None); }
-            return false;
+            // A valid but outdated response ends this read's slow warning.
+            // A speculative preview cannot speak for the active poll.
+            return !tail.preview_only && std::mem::take(&mut state.link_health) != LinkHealth::Healthy;
         }
         if !tail.preview_only {
             chat.native.relay(Some(&tail.session));
@@ -766,12 +793,13 @@ impl MobileApp {
             } else {
                 // Keep observing real presence and outstanding deliveries, but
                 // never replace a hosted turn with the last laptop upload.
-                let changed = state.phase != ConnectionPhase::Connected
+                let recovered = std::mem::take(&mut state.link_health) != LinkHealth::Healthy;
+                let changed = recovered || state.phase != ConnectionPhase::Connected
                     || chat.session.live != tail.session.live || chat.session.busy != tail.session.busy
                     || chat.session.pending_delivery != tail.session.pending_delivery
                     || chat.session.runtime != tail.session.runtime;
                 state.phase = ConnectionPhase::Connected;
-                if state.error_banner.as_deref().is_some_and(|e| e.starts_with("Computer sync unavailable:")) {
+                if state.error_banner.as_deref().is_some_and(|e| e.starts_with(POLL_ERROR)) {
                     state.error_banner = chat.delivery_error.clone();
                 }
                 chat.context_poll_ms = None;
@@ -871,6 +899,7 @@ impl MobileApp {
             .or_else(|| chat.delivery_error.clone())
             .or_else(|| chat.uncertain.then(|| DELIVERY_UNCERTAIN.into()));
         changed |= state.phase != ConnectionPhase::Connected
+            || state.link_health != LinkHealth::Healthy
             || state.session_title != title
             || state.is_processing != busy
             || state.error_banner != banner
@@ -882,6 +911,7 @@ impl MobileApp {
             || chat.session.pending_delivery != tail.session.pending_delivery
             || chat.session.live != tail.session.live;
         state.phase = ConnectionPhase::Connected;
+        state.link_health = LinkHealth::Healthy;
         state.session_title = title;
         state.working_dir.clone_from(&tail.session.cwd);
         state.is_processing = busy;

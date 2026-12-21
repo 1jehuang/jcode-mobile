@@ -262,6 +262,8 @@ impl MobileApp {
         preview: bool,
         failover: bool,
         environments: Option<&[jcode_mobile_core::ExecutionEnvironment]>,
+        problem: Option<connection_feedback::Notice>,
+        show_repository: bool,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, gpui::Stateful<gpui::Div>) {
@@ -285,7 +287,13 @@ impl MobileApp {
         let em = f32::from(crate::system::fs(FONT_SIZE));
         let cell = em * 0.6;
         let gap = cell.clamp(4., 6.);
-        let available = (self.content_width() - 24.).max(0.);
+        let total = (self.content_width() - 24.).max(0.);
+        // The keyboard can leave room for only the editor, a photo and
+        // metadata. In that case use the space vacated by the model controls
+        // rather than pushing the attachment or input under the keyboard.
+        let mut badge = problem.map(|p| p.render_pill(total - 132., preview, t));
+        let lower_badge = if !show_repository || (!preview && self.attach.menu) { badge.take() } else { None };
+        let available = total - lower_badge.as_ref().map_or(0., |(w, _)| w + gap);
         let cost = api_cost(session, computer).filter(|_| !hosted).map(|c| CostLabel::new(c, em, available));
         let cost_room = cost.as_ref().map_or(0., |c| c.width + gap);
         let saved = facts.runtime == Some(Runtime::Synced);
@@ -337,10 +345,13 @@ impl MobileApp {
         // even for long paths, and give the folder the whole row without Git.
         // The metadata row below the input still gets the full width.
         let repo_room = if !preview && self.attach.menu {
-            (available - attachments::ACTIONS_WIDTH - attachments::ACTION_GAP).max(0.)
+            (total - attachments::ACTIONS_WIDTH - attachments::ACTION_GAP).max(0.)
         } else {
-            available
+            total
         };
+        // Preserve both the folder and Git buttons even at 1.6x text. A
+        // warning shares this row rather than covering a pinned prompt.
+        let repo_room = repo_room - badge.as_ref().map_or(0., |(width, _)| width + gap);
         let repo_width = (text_width(&facts.repo) + 18.)
             .max(64.)
             .min((repo_room * 0.4).floor());
@@ -459,7 +470,8 @@ impl MobileApp {
                 .when(git.is_some(), |d| d.w(px(repo_width)).flex_none())
                 .when(git.is_none(), |d| d.flex_1()),
             )
-            .children(git);
+            .children(git)
+            .children(badge.map(|(_, pill)| pill));
         let machine_icon = facts.machine.icon();
         let metadata = div()
             .id("chat-metadata")
@@ -536,7 +548,8 @@ impl MobileApp {
                     .flex_none().w(px(c.width))
                     .when(!show_route && !has_environments, |p| p.ml_auto())
                     .when(self.keyboard_up && !preview, |p| p.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())))
-            });
+            })
+            .children(lower_badge.map(|(_, pill)| pill));
         (repository, metadata)
     }
 }

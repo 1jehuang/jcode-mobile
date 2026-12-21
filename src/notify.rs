@@ -19,7 +19,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use jcode_mobile_core::session::Alert;
 use std::sync::Mutex;
 
-/// What the notification layer needs the app to do.
+/// Notification and lifecycle signals delivered to the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushEvent {
     /// Fresh APNs token (hex). Register it with the account.
@@ -30,6 +30,9 @@ pub enum PushEvent {
     Reply { session_id: String, text: String },
     /// The app came to the foreground.
     Foreground,
+    /// True only when the OS reports no default path. False clears that hint
+    /// without implying that any particular server is reachable.
+    NetworkUnavailable(bool),
 }
 
 static TX: Mutex<Option<UnboundedSender<PushEvent>>> = Mutex::new(None);
@@ -47,6 +50,11 @@ fn emit(event: PushEvent) {
         let mut pending = PENDING.lock().unwrap();
         if pending.len() < 32 { pending.push(event); }
     }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub(crate) fn network_unavailable(unavailable: bool) {
+    emit(PushEvent::NetworkUnavailable(unavailable));
 }
 
 /// Install handlers. Call once from the main thread at startup.
@@ -285,6 +293,9 @@ mod imp {
 
     pub fn install() {
         let Some(mtm) = MainThreadMarker::new() else { return };
+        if UIApplication::sharedApplication(mtm).applicationState() != UIApplicationState::Background {
+            crate::ios_ext::monitor_network(true);
+        }
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let delegate: Retained<PushDelegate> = unsafe { msg_send![PushDelegate::alloc(), init] };
         center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -297,6 +308,7 @@ mod imp {
         // Foregrounding resets the badge and lets the app refresh state.
         let block = RcBlock::new(|_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
             jcode_mobile_core::timing::event("ios foreground", "");
+            crate::ios_ext::monitor_network(true);
             emit(PushEvent::Foreground);
         });
         let token = unsafe {
@@ -310,11 +322,12 @@ mod imp {
         KEEP.with(|k| k.borrow_mut().push(unsafe { Retained::cast_unchecked(token) }));
 
         // Observe lifecycle signals only. Never inspect notification userInfo.
-        for (notification, label) in [
-            ("UIApplicationDidEnterBackgroundNotification", "ios background"),
-            ("UIApplicationDidReceiveMemoryWarningNotification", "ios memory warning"),
+        for (notification, label, stop_monitor) in [
+            ("UIApplicationDidEnterBackgroundNotification", "ios background", true),
+            ("UIApplicationDidReceiveMemoryWarningNotification", "ios memory warning", false),
         ] {
             let block = RcBlock::new(move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                if stop_monitor { crate::ios_ext::monitor_network(false); }
                 jcode_mobile_core::timing::event(label, "");
             });
             let token = unsafe {
@@ -339,7 +352,6 @@ mod imp {
                 E::Received { .. } => {}
             }
         });
-        let _ = mtm;
     }
 
     pub fn request_permission() {

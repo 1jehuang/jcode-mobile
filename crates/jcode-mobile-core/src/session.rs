@@ -169,9 +169,22 @@ pub enum ConnectionPhase {
     Failed { reason: String },
 }
 
+/// A live link can stop delivering updates while the turn is still running.
+/// This is display-only evidence, never a receipt or permission to resend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkHealth {
+    #[default]
+    Healthy,
+    Slow,
+    Interrupted,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionOutput {
     Phase(ConnectionPhase),
+    LinkHealth(LinkHealth),
+    /// The initial read failed, not the attachment or the user's turn.
+    HistoryUnavailable,
     Event(ApiEvent),
     /// Direct Cloud display metadata. Not an SDK command or transcript entry.
     ExecutionEnvironments { session_id: String, environments: Vec<crate::ExecutionEnvironment> },
@@ -809,6 +822,8 @@ struct PendingRecall {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionState {
     pub phase: ConnectionPhase,
+    pub link_health: LinkHealth,
+    pub history_unavailable: bool,
     pub transcript: Vec<TranscriptEntry>,
     /// Whole Cloud record, even when only a tail is loaded on the phone.
     pub stored_transcript_bytes: u64,
@@ -911,6 +926,8 @@ impl Default for SessionState {
     fn default() -> Self {
         Self {
             phase: ConnectionPhase::Disconnected,
+            link_health: LinkHealth::Healthy,
+            history_unavailable: false,
             transcript: vec![],
             stored_transcript_bytes: 0,
             hidden_user_prompts: Some(0),
@@ -1301,6 +1318,18 @@ impl SessionState {
 
     pub fn apply(&mut self, output: ConnectionOutput) {
         match output {
+            ConnectionOutput::LinkHealth(health) => {
+                if self.phase == ConnectionPhase::Connected {
+                    self.link_health = health;
+                }
+                return;
+            }
+            ConnectionOutput::HistoryUnavailable => {
+                if self.phase == ConnectionPhase::Connected {
+                    self.history_unavailable = true;
+                }
+                return;
+            }
             ConnectionOutput::InterruptQueueChanged => return,
             ConnectionOutput::ServingRoute { session_id, route } => {
                 if self.phase == ConnectionPhase::Connected && !session_id.is_empty()
@@ -1339,6 +1368,8 @@ impl SessionState {
 
     fn apply_phase(&mut self, phase: ConnectionPhase) {
         if phase != ConnectionPhase::Connected {
+            self.link_health = LinkHealth::Healthy;
+            self.history_unavailable = false;
             self.serving_route = None;
             self.local_turn.sandbox = None;
             self.local_turn.uploading = None;
@@ -1610,7 +1641,10 @@ impl SessionState {
                     }
                 }
             }
-            History { session_id, messages, images } => self.apply_history(session_id, messages, images),
+            History { session_id, messages, images } => {
+                self.history_unavailable = false;
+                self.apply_history(session_id, messages, images);
+            }
             SidePaneImages { session_id, images }
                 if self.session_id.as_ref().is_none_or(|id| id == &session_id) => {
                 self.session_id.get_or_insert(session_id);

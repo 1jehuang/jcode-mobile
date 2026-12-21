@@ -458,7 +458,7 @@ impl MobileApp {
             .flex_col()
             .overflow_hidden()
             .child(list)
-            .children(self.drawer_sync_status(t, cx))
+            .children(self.drawer_sync_status(t, window, cx))
     }
 
     fn render_drawer_row(
