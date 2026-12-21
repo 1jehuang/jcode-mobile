@@ -19,7 +19,7 @@ import threading
 import time
 
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
-DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone')
+DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority')
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 SANDBOX = ('sandbox-working', 'sandbox-sidebar')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
@@ -34,6 +34,7 @@ DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
 PENDING_INPUT = threading.Event()
+REVIEW_LOADED = threading.Event()
 QUEUE_INPUTS = ('Check the ferry times', 'Add a picnic stop by the lake')
 REFRESH_PULL = ('mousemove', 380, 940, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 380, 1010,
                 'sleep', '0.09', 'mousemove', 380, 1400)
@@ -229,8 +230,21 @@ def messages(action):
     return rows
 
 
-def _scroll_messages(session):
+def _scroll_messages(action, session):
     # Reuse the held reply, but give each neighboring chat its own history.
+    if action == 'doom-priority':
+        # Tab order: unanswered question, older answer, newest answer.
+        # Only real assistant rows supply the two fixed completion dates.
+        if session['title'] == 'Lake map':
+            return messages('prompts')[:1]
+        if session['title'] == 'Packing list':
+            return [dict(seq=0, role='user', text='What should we pack?'),
+                    dict(seq=1, role='assistant', text='Bring water, a map and a rain jacket.',
+                         created_at='2025-01-01T10:00:00Z')]
+        if session['title'] == 'Ferry times':
+            return [dict(seq=0, role='user', text='When is the last ferry?'),
+                    dict(seq=1, role='assistant', text='The last ferry leaves at 6 PM.',
+                         created_at='2025-01-01T11:00:00Z')]
     fixture = {'Trail guide': 'chat-hold', 'Lake map': 'prompts',
                'Packing list': 'md-outline', 'Ferry times': 'searches'}[session['title']]
     return messages(fixture)
@@ -288,7 +302,7 @@ def inventory(action):
                 for i, title in enumerate(titles)]
     if action in DOOM:
         for session in sessions:
-            session['message_count'] = len(_scroll_messages(session))
+            session['message_count'] = len(_scroll_messages(action, session))
     if action in QUEUED:
         sessions[0]['busy'] = True
     if action in EXECUTION:
@@ -433,6 +447,7 @@ def start(action, profile):
     sessions = inventory(action)
     rows = messages(action)
     history = {'/mobile/sessions/' + s['session_id']: s for s in sessions}
+    pending_review = set(history) if action == 'doom-priority' else set()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -480,13 +495,17 @@ def start(action, profile):
                 answer = {'name': 'Offline preview'}
             elif path in history:
                 session = history[path]
-                transcript = _scroll_messages(session) if action in DOOM else rows
+                transcript = _scroll_messages(action, session) if action in DOOM else rows
                 answer = {'session': session, 'messages': transcript, 'more': False}
             else:
                 self.send_error(404)
                 return
             self.reply(answer)
             if path in history:
+                if pending_review:
+                    pending_review.discard(path)
+                    if not pending_review:
+                        REVIEW_LOADED.set()
                 ready.set()
 
         def reply(self, answer):
@@ -627,7 +646,17 @@ def interact(action, touch):
                   'sleep', '0.08', 'mousemove', 300, 600, 'sleep', '0.3', 'mouseup', 1)
         elif action == 'fit-image':
             touch('click', 1)
+    elif action == 'doom-toggle':
+        # The video uses the full two-pair timeline instead of this entry still.
+        touch('mousemove', 300, 334, 'click', '--repeat', 2, '--delay', 200, 1)
     elif action in ('chat-hold', *MAP, *DOOM):
+        if action == 'doom-priority':
+            # Load actual transcripts, not just lazy tab summaries, and return
+            # to Trail guide before the menu freezes the review order.
+            for x in (284, 340, 396, 228):
+                touch('mousemove', x, 140, 'click', 1, 'sleep', '0.5')
+            if not REVIEW_LOADED.wait(timeout=3):
+                raise RuntimeError('Not all review chats loaded before the swipe')
         touch('mousemove', 255, 360, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
         enter_review = action in DOOM and action != 'doom-menu'
         if action in MAP or enter_review:
@@ -639,6 +668,12 @@ def interact(action, touch):
             touch('mousemove', 312 if action == 'doom-alone' else 228, 140, 'click', 1, 'sleep', '0.5')
         if action == 'doom-exit':
             touch('mousemove', 255, 360, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
+        elif action == 'doom-tap-exit':
+            touch('mousemove', 300, 424, 'click', '--repeat', 2, '--delay', 200, 1)
+        elif action == 'doom-priority':
+            # One downward swipe. Let each build pick its own next chat.
+            touch('mousemove', 486, 420, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 486, 480,
+                  'sleep', '0.08', 'mousemove', 486, 900, 'sleep', '0.15', 'mouseup', 1)
         if action == 'map-target':
             touch('mousemove', 300, 739)
         elif action in ('map-draft', 'map-typing'):

@@ -66,6 +66,11 @@ TIMELINES = {
                            + rest(17) + drag(16, (510, 600), (300, 600)) + rest(24)
                            + hold(3, 290, 600) + rest(33), 60),
     'hold-chat': Timeline(('chat-hold',), rest(12) + hold(24, 255, 360) + rest(36), 49),
+    # Tap the sunset reply, then its position below the mode bar. The poster
+    # is between the two pairs, after the first finger markers have faded.
+    'double-tap-review': Timeline(('doom-toggle',), rest(12)
+                                  + hold(2, 300, 334) + rest(3) + hold(2, 300, 334) + rest(39)
+                                  + hold(2, 300, 424) + rest(3) + hold(2, 300, 424) + rest(31), 38),
     # From the original tab: down to Lake map, up to return, tap Done.
     'swipe-sessions': Timeline(('doom-scroll',), rest(10)
                                + drag(14, (486, 420), (486, 740)) + rest(44)
