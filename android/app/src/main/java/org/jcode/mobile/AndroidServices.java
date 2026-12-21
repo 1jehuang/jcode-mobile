@@ -66,14 +66,18 @@ public final class AndroidServices {
     private static final String ACCOUNT_KEY = "jcode.accounts.aes-gcm.v1";
     private static final int MAX_ACCOUNT = 1024 * 1024;
     private final InlineHtml previews;
+    private final InlineHtmlSurfaces surfaces;
     public AndroidServices(Activity activity) {
         this.activity = activity;
         previews = new InlineHtml(activity, this::nativeHtmlFrame);
+        surfaces = new InlineHtmlSurfaces(activity, AndroidServices::nativeHtmlSurface);
         nativeInit();
     }
     private native void nativeHtmlFrame(long request, byte[] png);
+    private static native void nativeHtmlSurface(long id, int kind, float x, float y);
     public boolean supportsInlineHtml(String unused) { return InlineHtml.available(); }
     public boolean inlineHtml(String payload) { return previews.open(payload); }
+    public boolean inlineHtmlSurfaces(String json) { return surfaces.update(json); }
     private native void nativeInit();
     private native void nativeMedia(long request, int status, byte[] data, String mimeOrName);
     private native void nativeResume(String url);
@@ -92,6 +96,7 @@ public final class AndroidServices {
     }
     public void onResume(Intent intent) {
         foreground = true;
+        surfaces.setPaused(false);
         TurnKeepAliveService.checkLease(activity);
         observeSettings();
         // Handle SEND before RemoteInput or data deep links. Rejected payloads
@@ -109,9 +114,10 @@ public final class AndroidServices {
         // Consume launch/new Intents exactly once, not every foreground transition.
         if (intent != null) intent.setData(null);
     }
-    public void onPause() { foreground = false; closeVideo(); stopObservingSettings(); audioStop(); }
+    public void onPause() { foreground = false; surfaces.setPaused(true); closeVideo(); stopObservingSettings(); audioStop(); }
     public void onDestroy() { foreground = false; TurnKeepAliveService.cancel(activity);
         closeVideo();
+        surfaces.closeAll();
         previews.closeAll();
         stopObservingSettings(); audioStop();
         if (picking) finishMedia(mediaRequest, 2);
