@@ -399,6 +399,48 @@ class InternalTests(unittest.TestCase):
                 expected('mousemove', 300, y, 'click', '--repeat', 2, '--delay', 200, 1)
                 self.assertEqual(touch.call_args_list, expected.call_args_list)
 
+    def test_backlog_stills_defer_then_hold_the_next_message_and_choose_row_six(self):
+        for action in ('doom-backlog-menu', 'doom-backlog'):
+            self.assertEqual(internal.inventory(action), internal.inventory('doom-toggle'))
+            self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+        menu, switch, enter, hold = Mock(), Mock(), Mock(), Mock()
+        internal.interact('doom-backlog-menu', menu)
+        internal.interact('doom-backlog', switch)
+        internal.interact('doom-toggle', enter)
+        internal.interact('chat-hold', hold)
+        tap, settle, swipe, press = [call.args for call in menu.call_args_list]
+        self.assertEqual(tap, enter.call_args.args)
+        self.assertEqual(settle, ('sleep', '2.1'))
+        self.assertEqual(swipe[:5], ('mousemove', 548, 510, 'mousedown', 1))
+        self.assertEqual(swipe[-9:], ('mousemove', 228, 510, 'sleep', '0.12', 'mouseup', 1, 'sleep', '1.9'))
+        self.assertEqual(press, hold.call_args.args)
+        self.assertEqual(switch.call_args_list[:-1], menu.call_args_list)
+        # Native row center: 14 pt below the hold + 5 pt inset + 5.5 rows.
+        y = press[2] + 2 * (14 + 5 + 5 * 44 + 22)
+        switch.assert_called_with('sleep', '0.35', 'mousemove', 151, y, 'click', 1)
+
+    def test_backlog_send_uses_the_single_chat_button_and_requires_the_held_post(self):
+        action = 'doom-send'
+        self.assertEqual(internal.inventory(action), internal.inventory('doom-alone'))
+        self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.interact(action, self.fail)
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        pending = self.enterContext(patch.object(internal.PENDING_INPUT, 'wait', return_value=False))
+        with self.assertRaisesRegex(RuntimeError, 'review input'):
+            internal.interact(action, Mock())
+        pending.return_value = True
+        touch, menu = Mock(), Mock()
+        internal.interact(action, touch)
+        internal.interact('doom-backlog-menu', menu)
+        self.assertEqual(touch.call_args_list[:3], menu.call_args_list[:3])
+        self.assertEqual([call.args for call in touch.call_args_list[3:]], [
+            ('mousemove', 390, 905, 'click', 1, 'sleep', '1.9'),
+            ('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', internal.QUEUE_INPUTS[0]),
+            ('sleep', '0.35', 'mousemove', 710, 1524, 'click', 1)])
+        pending.assert_called_with(timeout=3)
+
     def test_review_priority_loads_dated_answers_then_swipes_once_from_the_original_chat(self):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
@@ -818,6 +860,16 @@ class InternalTests(unittest.TestCase):
         self.assertEqual(internal.messages(action), internal.messages('read-reply'))
         for text in internal.QUEUE_INPUTS:
             self.assertNotIn(text, str(internal.messages(action)))
+        self._check_held_input(action, session)
+
+    def test_backlog_holds_only_the_same_fixed_input_without_echo_or_receipt(self):
+        action = 'doom-send'
+        session, = internal.inventory(action)
+        self.assertTrue(session['live'] and not session.get('busy'))
+        self.assertEqual(internal.messages(action), internal.messages('chat-hold'))
+        self._check_held_input(action, session)
+
+    def _check_held_input(self, action, session):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
         self.enterContext(patch.object(internal.threading, 'Thread'))
@@ -847,6 +899,9 @@ class InternalTests(unittest.TestCase):
             self.assertTrue(pending.is_set())
             post(data)
             event.return_value.wait.assert_called_once_with(15)
+        req = Mock(path='/mobile/sessions/' + session['session_id'])
+        handler.do_GET(req)
+        self.assertEqual(req.reply.call_args.args[0]['messages'], internal.messages(action))
 
     def test_queue_setup_requires_a_pending_post_and_the_painted_second_input(self):
         action = 'queued-inputs'

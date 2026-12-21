@@ -4,7 +4,7 @@ Only the app paints the UI. This fixture supplies the same read-only loopback
 inventory, transcript bytes and gestures to both unmodified builds. The map
 and repo start scenes hold a synthetic start request open without fulfilling it.
 The receipt scene returns a canned response to one fixed input, without a daemon.
-The queue scene holds the first typed input open so the app queues the second.
+The queue and review scenes can hold one fixed input open without acknowledging it.
 """
 from __future__ import annotations
 
@@ -19,7 +19,9 @@ import threading
 import time
 
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
-DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority')
+BACKLOG = ('doom-backlog-menu', 'doom-backlog', 'doom-send')
+DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
+        *BACKLOG)
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 SANDBOX = ('sandbox-working', 'sandbox-sidebar')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
@@ -309,7 +311,7 @@ def inventory(action):
         titles = titles[:2]
     elif action == 'environment-sidebar':
         titles = titles[:3]
-    elif action == 'doom-alone' or action not in ('drawer', *SIDEBAR, *MAP, *TAB_PLUS, *DOOM):
+    elif action in ('doom-alone', 'doom-send') or action not in ('drawer', *SIDEBAR, *MAP, *TAB_PLUS, *DOOM):
         titles = titles[:1]
     sessions = [dict(session_id=f'trail-{i}', title=title, source='local', host='Laptop', live=True,
                      context=dict(runtime='serverless', execution_machine='Laptop', repo='trails',
@@ -478,11 +480,11 @@ def start(action, profile):
 
         def do_POST(self):
             size = int(self.headers.get('Content-Length', 0))
-            if (action in QUEUED and self.path == '/mobile/commands'
+            if (action in (*QUEUED, 'doom-send') and self.path == '/mobile/commands'
                     and not PENDING_INPUT.is_set() and 0 < size < 192):
                 expected = dict(kind='message', session_id='trail-0', text=QUEUE_INPUTS[0])
                 if json.loads(self.rfile.read(size)) in (expected, expected | {'supports_inline_html': True}):
-                    # Never acknowledge or echo the input. Q2 stays local behind Q1.
+                    # Never acknowledge or echo the input. Only the queue scenes type Q2.
                     PENDING_INPUT.set()
                     threading.Event().wait(15)
             if (action == 'control-receipt' and self.path == '/mobile/commands'
@@ -572,6 +574,12 @@ def open_viewfinder(touch):
         raise RuntimeError('Inline camera holds require the phone capture namespace')
     touch('mousemove', 68, 1524, 'click', 1, 'sleep', '0.8')
     _wait_for_lake((72, 944, 628, 1324), 'camera preview')
+
+
+def start_review(touch):
+    # Same double tap as the entry clip. Wait past the cue before swiping.
+    interact('doom-toggle', touch)
+    touch('sleep', '2.1')
 
 
 def interact(action, touch):
@@ -684,8 +692,30 @@ def interact(action, touch):
         elif action == 'fit-image':
             touch('click', 1)
     elif action == 'doom-toggle':
-        # The video uses the full two-pair timeline instead of this entry still.
+        # Videos starting outside review replay their own timed pair.
         touch('mousemove', 300, 334, 'click', '--repeat', 2, '--delay', 200, 1)
+    elif action in BACKLOG:
+        if action == 'doom-send' and (__file__ != '/internal.py' or not Path('/preview').is_file()):
+            raise RuntimeError('Synthetic review input requires the phone capture namespace')
+        start_review(touch)
+        # Match REVIEW_LEFT in gestures.py. Let the next chat settle and
+        # the move cue disappear before holding a message or choosing Backlog.
+        touch('mousemove', 548, 510, 'mousedown', 1, 'sleep', '0.12', 'mousemove', 488, 510,
+              'sleep', '0.15', 'mousemove', 348, 510, 'sleep', '0.15', 'mousemove', 228, 510,
+              'sleep', '0.12', 'mouseup', 1, 'sleep', '1.9')
+        if action == 'doom-send':
+            # Single chat: Show Backlog on the empty Inbox, blank space on
+            # the baseline. Wait out the switch cue to isolate the send cue.
+            touch('mousemove', 390, 905, 'click', 1, 'sleep', '1.9')
+            touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', QUEUE_INPUTS[0])
+            touch('sleep', '0.35', 'mousemove', 710, 1524, 'click', 1)
+            if not PENDING_INPUT.wait(timeout=3):
+                raise RuntimeError('The review input did not reach the private queue')
+        else:
+            interact('chat-hold', touch)
+            if action == 'doom-backlog':
+                # Row six: Show Backlog in review, Show map on the baseline.
+                touch('sleep', '0.35', 'mousemove', 151, 882, 'click', 1)
     elif action in ('chat-hold', *MAP, *DOOM):
         if action == 'doom-priority':
             # Load actual transcripts, not just lazy tab summaries, and return

@@ -40,6 +40,10 @@ class Timeline:
 
 
 OPEN_DRAWER = drag(16, (24, 670), (630, 670)) + rest(15)
+REVIEW_TAPS = hold(2, 300, 334) + rest(3) + hold(2, 300, 334)
+# Clear of the drawer and the reply on either layout. Pause at both ends
+# so the measured 160 pt travel, not a fling, commits each move.
+REVIEW_LEFT = hold(2, 548, 510) + drag(12, (548, 510), (228, 510)) + hold(2, 228, 510)
 TIMELINES = {
     'observe': Timeline((), rest(72), 36),
     # Same footer point on both apps, safely below the editor and Send.
@@ -68,9 +72,16 @@ TIMELINES = {
     'hold-chat': Timeline(('chat-hold',), rest(12) + hold(24, 255, 360) + rest(36), 49),
     # Tap the sunset reply, then its position below the mode bar. The poster
     # is between the two pairs, after the first finger markers have faded.
-    'double-tap-review': Timeline(('doom-toggle',), rest(12)
-                                  + hold(2, 300, 334) + rest(3) + hold(2, 300, 334) + rest(39)
+    'double-tap-review': Timeline(('doom-toggle',), rest(12) + REVIEW_TAPS + rest(39)
                                   + hold(2, 300, 424) + rest(3) + hold(2, 300, 424) + rest(31), 38),
+    # Keep the entry poster, then watch the 1.6 s cue disappear before moving
+    # Trail guide to Backlog. Leave time to read the next Inbox chat.
+    'defer-review': Timeline(('doom-toggle',), rest(12) + REVIEW_TAPS + rest(53)
+                             + REVIEW_LEFT + rest(52), 38),
+    # Already reviewing one chat. Pause on the empty Inbox, tap Show Backlog
+    # halfway down the review panel (y=190..1620), then return the same chat.
+    'restore-review': Timeline(('doom-alone',), rest(8) + REVIEW_LEFT + rest(32)
+                               + hold(3, 390, 905) + rest(39) + REVIEW_LEFT[::-1] + rest(30), 40),
     # From the original tab: down to Lake map, up to return, tap Done.
     'swipe-sessions': Timeline(('doom-scroll',), rest(10)
                                + drag(14, (486, 420), (486, 740)) + rest(44)

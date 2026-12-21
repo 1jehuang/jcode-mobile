@@ -157,6 +157,36 @@ class GestureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
             gestures.timeline('double-tap-review', 'doom-tap-exit', crop)
 
+    def test_review_entry_fades_before_the_deliberate_left_swipe(self):
+        crop = [0, 94, 780, 944]
+        plan = gestures.timeline('defer-review', 'doom-toggle', crop)
+        old = gestures.timeline('double-tap-review', 'doom-toggle', crop)
+        self.assertEqual(plan.samples[:58], old.samples[:58])
+        self.assertEqual(plan.poster, old.poster)
+        self.assertLess((plan.poster + 6 - 19) / gestures.FPS, 1.3)
+        swipe_at = next(i for i, point in enumerate(plan.samples) if i >= 19 and point)
+        self.assertGreater((swipe_at - 19) / gestures.FPS, 1.6)
+        left = plan.samples[72:88]
+        self.assertEqual((left[0], left[-1]), ((548, 510), (228, 510)))
+        self.assertTrue(all(x0 >= x1 and y0 == y1 for (x0, y0), (x1, y1) in zip(left, left[1:])))
+        self.assertGreaterEqual(left[0][0] - left[-1][0], 120 * 2)
+        self.assertEqual(plan.samples[88:], gestures.rest(52))
+        with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+            gestures.timeline('defer-review', 'doom-alone', crop)
+
+    def test_single_chat_uses_the_empty_inbox_button_then_swipes_right(self):
+        crop = [0, 94, 780, 1032]
+        plan = gestures.timeline('restore-review', 'doom-alone', crop)
+        left = gestures.timeline('defer-review', 'doom-toggle', crop).samples[72:88]
+        center_y = (47 + 48) + (844 - 34)  # Midpoint at 2x, between the tabs and home bar.
+        self.assertEqual(plan.samples, gestures.rest(8) + left + gestures.rest(32)
+                         + gestures.hold(3, 390, center_y) + gestures.rest(39) + left[::-1] + gestures.rest(30))
+        self.assertIn(plan.poster, range(24 + 6, 56 - 6))
+        with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+            gestures.timeline('restore-review', 'doom-toggle', crop)
+        with self.assertRaisesRegex(ValueError, 'entire gesture'):
+            gestures.timeline('restore-review', 'doom-alone', [0, 94, 780, 720])
+
     def test_session_swipes_return_after_the_lake_map_poster_then_exit(self):
         crop = [0, 94, 780, 1526]
         plan = gestures.timeline('swipe-sessions', 'doom-scroll', crop)

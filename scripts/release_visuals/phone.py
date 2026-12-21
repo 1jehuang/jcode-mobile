@@ -32,6 +32,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'read-reply', 'reply-edge', 'glass-reply', 'start-tab', 'map-typing', 'tab-signals', 'tab-phases', 'tab-focus',
     'tab-plus', 'tab-plus-map', 'tab-activity', 'tab-activity-map', 'queued-inputs', 'queued-photo',
     'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
+    'doom-backlog-menu', 'doom-backlog', 'doom-send',
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
 ), (390, 844))
 INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'execution-large'), (320, 568)))
@@ -206,6 +207,8 @@ def _inside(action, video=None, *coordinates):
         plan = gestures.timeline(video, action, crop)
         if video == 'hold-shutter':
             internal['open_viewfinder'](_xdotool)
+        if video == 'restore-review':
+            internal['start_review'](_xdotool)
         if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'start-tab', 'pull-refresh',
                       'tab-activity', 'tab-activity-map'):
             # Complete the identical setup on both builds before recording.
@@ -229,7 +232,8 @@ def _inside(action, video=None, *coordinates):
         _xdotool('mousemove', 510, 1494, 'mousedown', 1, 'sleep', '0.95', 'mouseup', 1)
     elif action in PUBLIC_SYNC:
         public_sync.interact(action, _xdotool)
-    time.sleep(1.2)
+    # Capture the stack change well before the cue starts fading at 1.3 s.
+    time.sleep(0.7 if action in ('doom-backlog', 'doom-send') else 1.2)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
     low, high = frame.convert('L').getextrema()
     if app.poll() is not None or high - low < 50:
