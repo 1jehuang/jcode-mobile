@@ -301,7 +301,12 @@ PNG from Discord to the figure. Never relabel a development or internal result.
    `revision` is the frozen Mobile commit. `gpui_revision` must match its
    workspace manifest. `jcode_revision` pins the sibling crates used by this
    Linux preview, not an assertion about the signed IPA. November uses the
-   recorded voice revisions. December uses each app's pinned SDK revision.
+   recorded voice revisions. Use the app's pinned SDK revision when it also
+   supplies the sibling crates. For apps that require `jcode-gpui-components`
+   and predate its inclusion on the SDK branch, independently pin a public
+   Jcode commit that provides all the path dependencies. Check each path
+   crate in the resolved lock against the release sources. Do not change
+   the app's separate Git SDK dependencies or patch either source archive.
    `lock_sha256` is the **resolved Linux** `Cargo.lock` digest, not necessarily
    the checked-in lock. For a new pin, first use the committed lock digest.
    If resolution changes, inspect the dependency diff in a separate disposable
@@ -383,6 +388,19 @@ serves only the two read-only lookup and transcript GETs on loopback. Both
 versions receive the same synthetic messages and empty-key profile. The image
 is the unmodified `AppIcon.png` from both December pins, checked by SHA-256.
 No real account, linked computer or host clipboard is involved.
+
+For Doom Scroll comparisons, [public_review.py](../scripts/release_visuals/public_review.py)
+serves four synthetic market conversations on loopback with an empty key.
+Use an empty draft. The setup opens each transcript, returns to Market, then
+double-taps into review. The same inputs run on both public builds, with no
+version checks, sends or forced destination selections.
+
+| Fixture | Required video | What to check |
+| --- | --- | --- |
+| `market-swipe` | `swipe-ready` | Swipe up past a busy Bakery chat to the bus answer, then down to Market. |
+| `market-fresh` | `swipe-live` | A parked poll completes Bakery while Market stays open. Swipe up for the new answer. |
+| `market-followup` | `review-update` | A follow-up arrives in Market. Watch the reader advance without a touch. |
+| `market-wait` | `review-update` | Start with all four tabs working. Watch the empty Inbox open the first reply on its own. |
 
 Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
 named fixture, not arbitrary shell commands or side-dependent scene options.

@@ -89,13 +89,13 @@ TIMELINES = {
                                + drag(14, (486, 740), (486, 420)) + rest(20)
                                + hold(3, 716, 234) + rest(18), 57),
     # Start in Trail guide. Pause on the first destination, then reverse.
-    'swipe-ready': Timeline(('doom-ready',), rest(16) + REVIEW_UP + rest(48)
+    'swipe-ready': Timeline(('doom-ready', 'market-swipe'), rest(16) + REVIEW_UP + rest(48)
                             + REVIEW_UP[::-1] + rest(36), 52),
     # Both working tabs are visible before the parked Lake map poll returns.
     # Give the destination time to load its latest transcript before the poster.
-    'swipe-live': Timeline(('doom-live',), rest(48) + REVIEW_UP + rest(56), 96),
+    'swipe-live': Timeline(('doom-live', 'market-fresh'), rest(48) + REVIEW_UP + rest(56), 96),
     # No finger on the display. Allow the arriving chat's cue to fade.
-    'review-update': Timeline(('doom-advance', 'doom-resume'), rest(108), 90),
+    'review-update': Timeline(('doom-advance', 'doom-resume', 'market-followup', 'market-wait'), rest(108), 90),
     'tap-tab': Timeline(('tab-focus',), rest(12) + hold(3, 493, 142) + rest(45), 44),
     # Shared hit targets in both layouts: Picnic, then Weather in workspace 2.
     'tap-workspace': Timeline(('tab-focus',), rest(12) + hold(3, 466, 142) + rest(36)

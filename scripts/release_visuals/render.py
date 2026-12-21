@@ -56,7 +56,10 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Use a short, synthetic draft')
     if internal and draft:
         raise ValueError('Internal fixtures require an empty draft')
-    if not internal and (fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC) != (not draft.strip()):
+    if fixture in phone.PUBLIC_REVIEW and (draft or scene.get('video') != phone.PUBLIC_REVIEW[fixture]):
+        raise ValueError('Expected an empty draft and the matched market review timeline')
+    empty = fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC or fixture in phone.PUBLIC_REVIEW
+    if not internal and empty != (not draft.strip()):
         raise ValueError('Use an empty draft for tabs and synced sessions, a nonempty draft for composer fixtures')
     x, y, w, h = scene['crop']
     width, height = devices[fixture]

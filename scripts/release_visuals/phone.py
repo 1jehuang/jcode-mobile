@@ -13,8 +13,11 @@ import time
 # Only named actions, never scene-supplied commands, environment, or URLs.
 # Geometry is in points. X11 draws at 2x, including text and vector icons.
 PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-viewer': (375, 667)}
+PUBLIC_REVIEW = {'market-swipe': 'swipe-ready', 'market-fresh': 'swipe-live',
+                 'market-followup': 'review-update', 'market-wait': 'review-update'}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
-           'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC}
+           'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
+           **dict.fromkeys(PUBLIC_REVIEW, (390, 844))}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset', 'voice-signal', *MEDIA,
@@ -89,6 +92,10 @@ def sandbox(scene, binary, fixture):
         env['JCODE_MOBILE_TEXT_SCALE'] = '1.8'
     if action in INTERNAL_DEVICES or action == 'connected-draft':
         env['JCODE_MOBILE_KEYBOARD'] = '1' if action in ('attachment-keyboard', 'execution-keyboard', 'route-keyboard') else '0'
+    elif action in PUBLIC_REVIEW:
+        helper = Path(__file__).resolve().with_name('public_review.py')
+        args.extend(['--ro-bind', str(helper), '/fixtures/public_review.py'])
+        env['JCODE_MOBILE_KEYBOARD'] = '0'
     elif action in PUBLIC_SYNC:
         script = Path(__file__).resolve()
         args.extend(['--ro-bind', str(script.with_name('public_sync.py')), '/fixtures/public_sync.py'])
@@ -201,6 +208,11 @@ def _inside(action, video=None, *coordinates):
         sys.path.insert(0, '/fixtures')  # Only the read-only helper is mounted here.
         import public_sync
         ready = public_sync.start(action, _profile)
+    elif action in PUBLIC_REVIEW:
+        sys.path.insert(0, '/fixtures')
+        import public_review
+        market = public_review.start(action, _profile)
+        ready = market.ready
     elif action in INTERNAL_DEVICES:
         import runpy
         internal = runpy.run_path('/internal.py')
@@ -221,7 +233,7 @@ def _inside(action, video=None, *coordinates):
             raise ValueError('Expected the loopback-only simulator fixture')
         _profile(account)
     app = launch(w, h)
-    if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC) and not ready.wait(timeout=8):
+    if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC or action in PUBLIC_REVIEW) and not ready.wait(timeout=8):
         raise RuntimeError('Synthetic chat did not load')
     if action in ('connected-draft', *MEDIA):
         _wait_stage(fixture, 'api_history')
@@ -252,7 +264,11 @@ def _inside(action, video=None, *coordinates):
             # Row five opened the map on older builds. Let the return to
             # chat finish painting before frame zero, just as for stills.
             time.sleep(1.2)
+        if action in PUBLIC_REVIEW:
+            market.enter(_xdotool)
         gestures.record(plan, crop, app, _xdotool)
+        if action in PUBLIC_REVIEW and action != 'market-swipe' and not market.updated.is_set():
+            raise RuntimeError('No live update during market review')
         if action in INTERNAL_DEVICES and action in internal['REVIEW_UPDATES'] and not internal['REVIEW_FINISHED'].is_set():
             raise RuntimeError('Did not deliver the session update during review')
         if video == 'send-photo':
