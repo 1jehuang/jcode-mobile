@@ -423,17 +423,16 @@ class InternalTests(unittest.TestCase):
         for action in ('doom-backlog-menu', 'doom-backlog'):
             self.assertEqual(internal.inventory(action), internal.inventory('doom-toggle'))
             self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
-        menu, switch, enter, hold = Mock(), Mock(), Mock(), Mock()
+        menu, switch, enter = Mock(), Mock(), Mock()
         internal.interact('doom-backlog-menu', menu)
         internal.interact('doom-backlog', switch)
         internal.interact('doom-toggle', enter)
-        internal.interact('chat-hold', hold)
         tap, settle, swipe, press = [call.args for call in menu.call_args_list]
         self.assertEqual(tap, enter.call_args.args)
         self.assertEqual(settle, ('sleep', '2.1'))
         self.assertEqual(swipe[:5], ('mousemove', 548, 510, 'mousedown', 1))
         self.assertEqual(swipe[-9:], ('mousemove', 228, 510, 'sleep', '0.12', 'mouseup', 1, 'sleep', '1.9'))
-        self.assertEqual(press, hold.call_args.args)
+        self.assertEqual(press, ('mousemove', 255, 334, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1))
         self.assertEqual(switch.call_args_list[:-1], menu.call_args_list)
         # Native row center: 14 pt below the hold + 5 pt inset + 5.5 rows.
         y = press[2] + 2 * (14 + 5 + 5 * 44 + 22)

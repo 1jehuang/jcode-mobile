@@ -830,10 +830,12 @@ def interact(action, touch):
             if not PENDING_INPUT.wait(timeout=3):
                 raise RuntimeError('The review input did not reach the private queue')
         else:
-            interact('chat-hold', touch)
+            # The old first prompt and the new first reply overlap here.
+            # The generic chat-hold point is below the new reply's text.
+            touch('mousemove', 255, 334, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
             if action == 'doom-backlog':
                 # Row six: Show Backlog in review, Show map on the baseline.
-                touch('sleep', '0.35', 'mousemove', 151, 882, 'click', 1)
+                touch('sleep', '0.35', 'mousemove', 151, 856, 'click', 1)
     elif action in ('chat-hold', *MAP, *DOOM):
         if action == 'doom-priority':
             # Load actual transcripts, not just lazy tab summaries, and return
