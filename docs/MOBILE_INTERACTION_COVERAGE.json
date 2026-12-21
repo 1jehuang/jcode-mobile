@@ -3050,6 +3050,10 @@
             "src/app/doom_scroll_tests.rs::preview_cannot_steal_the_camera_or_voice_input_line",
             "src/app/doom_scroll_tests.rs::finished_before_attention_and_idle_without_running_across_workspaces",
             "src/app/doom_scroll_tests.rs::newest_finished_reply_first_without_running_work",
+            "src/app/doom_scroll_tests.rs::unopened_cloud_turns_wait_for_live_catalog_evidence",
+            "src/app/doom_scroll_tests.rs::completion_during_a_back_swipe_never_repaints_the_departing_panel",
+            "src/app/doom_scroll_tests.rs::completion_after_a_forward_wrap_preserves_the_way_back",
+            "src/app/review_stack_tests.rs::held_tab_scrub_skips_busy_tabs_and_drops_a_reader_that_starts",
             "src/app/niri_layout_tests.rs::doom_scroll_follows_a_new_computer_completion_across_workspaces",
             "src/app/niri_layout_tests.rs::doom_scroll_cancels_a_held_page_when_an_open_computer_tab_goes_busy"
           ],
@@ -3071,7 +3075,9 @@
           "tests": [
             "src/app/doom_scroll_tests.rs::stale_review_cannot_switch_another_tab_or_survive_an_account_change",
             "src/app/niri_layout_tests.rs::doom_scroll_ranks_fresh_computer_activity_without_waking_tabs",
-            "src/app/niri_layout_tests.rs::doom_scroll_prefers_completed_plans_on_unopened_computer_tabs"
+            "src/app/niri_layout_tests.rs::doom_scroll_prefers_completed_plans_on_unopened_computer_tabs",
+            "src/app/synced_history_tests.rs::doom_scroll_busy_preview_outlives_older_inventory_and_namesakes",
+            "src/app/synced_history_tests.rs::doom_scroll_completed_computer_preview_does_not_paint_its_busy_seed"
           ],
           "note": "A mid-pan change of tab invalidates its preview and lift. System Back dismisses overlays first, and changing accounts forgets the mode. Fresh live inventory ranks unopened computer tabs without waking them. A completed plan on an idle computer tab ranks ahead of unknown or fully cancelled plans without fetching history."
         },
@@ -3148,10 +3154,22 @@
           "kind": "hit_tested",
           "tests": [
             "src/app/review_stack_tests.rs::last_inbox_session_offers_backlog_without_reopening_it",
+            "src/app/review_stack_tests.rs::running_entry_skips_to_newest_and_all_busy_waits_for_a_real_reply",
+            "src/app/review_stack_tests.rs::running_backlog_is_hidden_without_changing_membership",
+            "src/app/review_stack_tests.rs::live_advance_never_sends_the_next_draft_on_lift",
             "src/app/review_stack_tests.rs::explicit_opens_reveal_a_deferred_chat_without_restoring_it",
             "src/app/review_stack_tests.rs::same_session_reopens_in_backlog_but_account_reset_forgets_it"
           ],
-          "note": "The last move leaves an empty Inbox with Backlog and Exit actions. Hidden composer gestures are inactive. Tab and notification opens reveal the chat without moving it. New review passes start in Inbox."
+          "note": "When only running chats remain, hide the composer and wait for a turn to finish. Offer Backlog only if ready. A press on the old composer cannot send the next draft. Tab and notification opens preserve the requested chat."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/review_stack_tests.rs::same_id_reply_behind_busy_inbox_never_targets_a_newly_ready_neighbor",
+            "src/app/review_stack_tests.rs::live_advance_never_retargets_a_picker_or_notification_lookup",
+            "src/app/review_stack_tests.rs::explicit_busy_computer_open_reveals_its_own_draft"
+          ],
+          "note": "An explicit open or pending picker keeps its original session. Notification replies cannot be redirected by an automatic advance."
         }
       ]
     },

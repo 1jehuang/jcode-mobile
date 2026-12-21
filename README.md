@@ -56,7 +56,7 @@ Tap a mark to switch tabs, or swipe across the chat away from the left edge to m
 
   Each pass starts in **Inbox**. Swipe **left** to set a conversation aside in **Backlog**. In Backlog, swipe **right** to return it to Inbox. Hold a message to switch lists, move the chat, or enter or exit the mode. An empty Inbox offers **Show Backlog** when there’s something ready there. Sending a new prompt brings a deferred conversation back to Inbox. Typing a draft or receiving an update does not. Backlog is saved for this account on this phone.
 
-  Stay on your current Inbox chat if it’s ready. Otherwise, start with the newest finished reply. Both lists skip running chats and blank tabs across workspaces. If nothing is ready, you can wait here or exit. Tap a running tab to open it outside review.
+  Stay on your current Inbox chat if it’s ready. Otherwise, start with the newest finished reply. Both lists skip running chats and blank tabs across workspaces. If the chat you’re reading starts working, review moves on. When nothing is ready, wait here for a reply or exit. Tap a running tab to open it outside review.
 
   New replies move ahead of the remaining chats without interrupting what you’re reading. A swipe already in progress won’t change destinations. Finished replies come first, newest dated first, then chats waiting for input, errors and other idle chats. An unopened computer chat with a completed plan counts as finished. Ties follow tab order. Each chat keeps its draft and reading position.
 
