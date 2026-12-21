@@ -28,6 +28,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - The managed external service submitted this build to TestFlight review. Review `APPROVED`. Verified the four en-US What to Test lines, enabled group link and automatic notifications.
 - At 18:20:19 UTC the watcher updated Discord message `1584635380731486450` in place. The public text matched the Apple notes and join link. Verified no mentions, embeds or internal attachments.
 - Public changelog review: four fresh Linux GPUI phone comparisons against #114, one per public note, with synthetic market chats. All four passed independent replay. Local website commit `667ef09` passed narrow and wide browser checks, including all 468 video frames, stills, direct links and legacy links. This handoff did not deploy the website.
+- At 21:45:14 UTC the watcher restored the separately reviewed Discord UI on the same public post. Verified the original PNG and four native videos (468 frames), unchanged text and join link, and no mentions.
 
 ## Build 1797845168, Doom Scroll Inbox and Backlog, December 21, 2026 (UTC)
 
@@ -41,6 +42,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - **External release.** At 17:14:37 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `76340368-13ef-41c6-a6b9-8e5e831ebd76`, mobile source `4528132ffc35ad900a394b3d7b6d5ff42f38850e`.
 - First submission from the managed external review service (`cdc88e7`). Review `APPROVED`. Verified the en-US notes, enabled group link, automatic notifications and all three releases from #112 through #114. No earlier uploads were submitted by this rollout.
 - At 17:15:16 UTC the independent announcement watcher updated Discord message `1584507030473941093` in place. Public text matched the exact Apple notes and join link. No mentions, embeds or internal attachments.
+- At 21:50:20 UTC the watcher restored three reviewed PNGs and two native videos on that post. Verified all 284 frames, unchanged public text and join link, and no mentions.
 
 ## Build 1797843729, Cloud attachments and send recovery, December 21, 2026 (UTC)
 
@@ -52,6 +54,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - Replayed five stills and a 60-frame Send clip against #112. The matched Linux GPUI phone previews cover the draft, loading tile, submitted photo, sign-in warning and model picker, not direct upload timing, the Edit control or native video conversion.
 - **External release.** At 17:09:44 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `22be94d1-c2ef-498d-86b8-c480fa294b6e`, mobile source `df5e3a9a72e2b61e8ebc008eae8e7aedbfb5187a`.
 - Review `APPROVED`. Verified the public notes and join link on the same Discord message `1584501994029326436`, edited at 17:02:03 UTC. No internal files or mentions.
+- At 21:50:17 UTC the watcher restored five reviewed PNGs and the 60-frame Send clip on that post. Verified all files, unchanged public text and join link, and no mentions.
 
 ## Build 1797842895, live session estimates in the composer, December 21, 2026 (UTC)
 
@@ -65,6 +68,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - Verified both source archives, matching arm64 symbols, all four signatures, three distribution profiles and 40 SHA-256 resource seals. No server deployment is included in the app upload. Price and provider reporting depend on compatible services.
 - **External release.** At 17:09:44 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `2360d19f-9b7d-4aa7-8ea2-3c284be07eb4`, mobile source `71e527c3a9eafad9107fc32c128a03982ce2078f`.
 - Review `APPROVED`. Verified the public notes and join link on the same Discord message `1584496972914499584`, edited at 17:01:32 UTC. No internal files or mentions.
+- At 21:50:14 UTC the watcher restored seven reviewed PNGs and two native videos on that post. Verified all 144 frames, unchanged public text and join link, and no mentions.
 
 ## Build 1797840411, interactive HTML previews and Inkflow, December 21, 2026 (UTC)
 

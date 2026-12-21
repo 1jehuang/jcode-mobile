@@ -327,6 +327,16 @@ jcode-mobile-release-notes --queue BUILD --execute  # follow review or deliver i
 To pause scheduled checks use `systemctl --user disable --now jcode-mobile-discord.timer`.
 Resume with `systemctl --user enable --now jcode-mobile-discord.timer`.
 
+**Public Discord UI (December 21, 2026):** `jcode-cloud` and its managed
+client installed `1961dc9` without changing discovery or the Apple review
+queue. Rechecked the original signed-build comparisons and restored 16 PNGs
+and nine native MP4s on #112–115 without changing their public text, links
+or IDs. #116 went public before its first announcement. Message
+`1584689523525165076` included three PNGs and two native clips immediately.
+All 19 downloaded PNGs matched exactly. Only empty metadata padding changed
+in the 11 MP4s. All 1,244 H.264 packets, decoded frames and timestamps matched.
+The next discovery preview checked 39 builds and proposed no posts or edits.
+
 **Mixed-media upgrade (December 20, 2026):** `jcode-cloud` and its managed
 client switched together to `4df47c0` without changing the discovery boundary.
 The previous PNG-only receipt fingerprint was unchanged. Build `1797781439`
