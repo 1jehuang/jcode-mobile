@@ -1,0 +1,23 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "Above the keyboard",
+  "caption": "The estimate stays visible on a small screen. Here, priced calls total less than a tenth of a cent.",
+  "alt_before": "The cloud and idle Sandbox 1 appear above the keyboard.",
+  "alt_after": "A sub-cent estimate with a plus sign appears between the cloud and Sandbox 1.",
+  "fixture": "route-keyboard",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    274,
+    640,
+    386
+  ],
+  "focus": [
+    0,
+    138,
+    640,
+    52
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "OAuth stays separate",
+  "caption": "OAuth usage does not count toward the API estimate.",
+  "alt_before": "The row shows GPT-5.1 and OAuth.",
+  "alt_after": "The provider OpenAI appears between GPT-5.1 and OAuth, with no dollar amount.",
+  "fixture": "route-oauth",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    1420,
+    780,
+    214
+  ],
+  "focus": [
+    0,
+    146,
+    780,
+    68
+  ]
+}

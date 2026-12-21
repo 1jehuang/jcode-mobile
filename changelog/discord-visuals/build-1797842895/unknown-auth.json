@@ -1,0 +1,23 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "No guess about billing",
+  "caption": "If the chat does not report how it signed in, the row says so.",
+  "alt_before": "The last label says Account.",
+  "alt_after": "The row names OpenAI and ends with Auth unknown.",
+  "fixture": "route-unknown",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    1420,
+    780,
+    214
+  ],
+  "focus": [
+    0,
+    146,
+    780,
+    68
+  ]
+}

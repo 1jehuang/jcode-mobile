@@ -1,0 +1,23 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "Tap for more precision",
+  "caption": "Tap the amount to read the session estimate before rounding.",
+  "alt_before": "The same tap explains the API key sign-in method.",
+  "alt_after": "The message shows the estimated session cost of $1.23456789.",
+  "fixture": "route-price-tap",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    192,
+    780,
+    214
+  ],
+  "focus": [
+    0,
+    8,
+    780,
+    114
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "The running API estimate",
+  "caption": "The same conversation stays open as its reported estimate changes.",
+  "alt_before": "GPT-5.1 and API key stay still beneath the editor.",
+  "alt_after": "The OpenAI API key estimate moves from about $0.084 to $1.58.",
+  "fixture": "route-running",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    1420,
+    780,
+    214
+  ],
+  "focus": [
+    0,
+    146,
+    780,
+    68
+  ],
+  "video": "observe"
+}

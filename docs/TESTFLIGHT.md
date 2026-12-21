@@ -1,5 +1,12 @@
 # TestFlight release record
 
+## Build 1797842895, live session estimates in the composer, December 21, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `71e527c3a9eafad9107fc32c128a03982ce2078f` on `0ce820e` with the changes in `a8600c9`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `112`. Managed build `20261221-084845616-14`, stamp `20261221-0845+71e527c3`. IPA SHA-256 `285a9026fe72f9c0cbdf98f68470f92f8824ff38f38d6e612b19487af9a5bc84`.
+- The row below the editor updates the reported execution locations, model, provider and authentication. An API key can show a running estimate. Tap for more digits and the meaning of a partial amount. OAuth, unpriced and unknown routes display no dollar estimate. The app does not infer account credit usage or change billing.
+- Verified both source archives, matching arm64 symbols, all four signatures, three distribution profiles and 40 SHA-256 resource seals. No server deployment is included in the app upload. Price and provider reporting depend on compatible services.
+
 ## Build 1797840411, interactive HTML previews and Inkflow, December 21, 2026 (UTC)
 
 - **Internal only.** App Store Connect reported the upload `COMPLETE` with no warnings or errors. At 08:19:58 UTC Apple listed iOS 1.0 build `96efa693-774c-4219-ac20-026f19140444` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `112`. No public submission.
