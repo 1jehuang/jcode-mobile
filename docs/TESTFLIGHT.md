@@ -14,6 +14,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - At 22:35:12 UTC the managed watcher posted Discord message `1584700797973958747` for internal testers. Verified the exact notes, no mentions or invite link, five identical PNGs and three playable clips against the reviewed #116/#117 bundle. All 264 decoded frames, timestamps and H.264 streams matched.
 - **External release.** At 22:37:41 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `a90e54e4-b675-45a7-acb2-fc07261a5907`, mobile source `e3550e55ab4d790dc7fc01c1fab87bdb28309741`.
 - The managed service reported this build live. Review `APPROVED`. Confirmed automatic notification, the enabled group link and all four en-US What to Test lines.
+- At 22:40:16 UTC the watcher updated Discord message `1584700797973958747` in place. The live post matched the approved notes and join link, with no mentions. The same five images, three playable videos and all 264 decoded frames and timestamps survived the edit.
 
 ## Build 1797888433, interactive Mermaid flowcharts, December 21, 2026 (UTC)
 
