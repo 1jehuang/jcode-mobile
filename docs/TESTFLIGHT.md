@@ -1,5 +1,15 @@
 # TestFlight release record
 
+## Build 1797840411, interactive HTML previews and Inkflow, December 21, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `0ce820e8ce2635ead9740cd8534895249d51a888` on `ecce680`, development `4819980`, `7ac0d34`, `1914bec` through `e32bf3c` and `cfd9d76`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `111`. Managed build `20261221-080715905-15`, stamp `20261221-0804+0ce820e8`. IPA SHA-256 `bbb63a3608cb0e892c36de159b0250f5e40f62c04165155375f7f3c80e3ea0c8`.
+- Tap controls and type directly inside an offline HTML card. Only its header opens the separate reader. The body follows the document height up to about 87% of the usable transcript including the header and border, leaving the prompt, jump control and composer accessible. Start a drag at a page edge to scroll the chat.
+- Working sessions show a traveling swell of ink, without a dot or glow. The bar keeps its progress color, transcript height and focus underline. Reduce Motion leaves the swell in the center.
+- Locked serial workspaces: 1,305 passed on the signed source and 1,339 on development, 22 ignored each. All 18 focused checks passed in each of eight appearance, text size and motion configurations. Three Swift host suites passed. Android API 26 and 35 emulator runs covered live controls, edge scrolling, clipping, input and teardown. Chromium exercised repeated resizing and rotation. WebKitGTK with the signed-source sandbox reported 96, 720 and 96 pixels on successive button states, 160 after typing, 443 to 230 and back on resize, then 1,314 for the tall document. Native first-touch input and scrolling still need an iPhone check.
+- Verified both source archives, four arm64 signatures, three distribution profiles, 40 SHA-256 resource seals, matching symbols and both HTML entry points and dynamic lookups.
+- Rendered and replayed three matched Linux GPUI pairs from the signed #110 and #111 sources. Reviewed the dark chat and light map videos (72 frames each) plus the still Reduce Motion comparison. The desktop preview has no native web view, so no simulated HTML screenshot was used.
+
 ## Build 1797839375, hold the camera preview to record video, December 21, 2026 (UTC)
 
 - **Internal only.** The upload reached `COMPLETE` at 08:01:30 UTC. At 08:01:42 UTC Apple reported iOS 1.0 build `8edbb08c-726c-49bc-815f-6c7549099cb2` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `111`. No public submission.

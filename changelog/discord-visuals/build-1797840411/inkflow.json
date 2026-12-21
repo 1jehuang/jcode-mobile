@@ -1,0 +1,18 @@
+{
+  "before": "build-1797839375",
+  "after": "build-1797840411",
+  "alt_after": "On a dark background, the first three bars widen and narrow in turn. The underline and the fourth bar stay still.",
+  "alt_before": "On a dark background, a small dot sits above each of the first three bars. The first bar is underlined.",
+  "appearance": "dark",
+  "caption": "Watch the first three tabs in workspace 2 swell and release at different times. The fourth tab is idle.",
+  "crop": [
+    228,
+    90,
+    320,
+    108
+  ],
+  "draft": "",
+  "fixture": "tab-activity",
+  "title": "Inkflow on working tabs",
+  "video": "observe"
+}

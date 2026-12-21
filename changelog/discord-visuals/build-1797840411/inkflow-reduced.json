@@ -1,0 +1,17 @@
+{
+  "before": "build-1797839375",
+  "after": "build-1797840411",
+  "alt_after": "The first three bars each have a fixed, wider section. The fourth bar and the underline stay unchanged.",
+  "alt_before": "In the light tab strip, dots sit above the first three bars. The taller fourth bar has no dot.",
+  "appearance": "light",
+  "caption": "With Reduce Motion on, each working tab keeps a steady swell instead of pulsing.",
+  "crop": [
+    228,
+    90,
+    320,
+    108
+  ],
+  "draft": "",
+  "fixture": "tab-activity",
+  "title": "Inkflow with Reduce Motion"
+}

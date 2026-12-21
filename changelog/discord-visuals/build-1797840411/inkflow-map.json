@@ -1,0 +1,18 @@
+{
+  "before": "build-1797839375",
+  "after": "build-1797840411",
+  "alt_after": "The first three bars in workspace 2 swell at different times. The selection in the light minimap stays put.",
+  "alt_before": "Above the light minimap, dots mark three working tabs in workspace 2. The first tab is selected.",
+  "appearance": "light",
+  "caption": "The same working tabs pulse in the fixed header while the session map is open.",
+  "crop": [
+    252,
+    90,
+    528,
+    360
+  ],
+  "draft": "",
+  "fixture": "tab-activity-map",
+  "title": "Inkflow on the session map",
+  "video": "observe"
+}
