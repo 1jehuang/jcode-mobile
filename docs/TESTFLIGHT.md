@@ -2,7 +2,7 @@
 
 ## Build 1797838234, double-tap Doom Scroll Mode and finished chats first, December 21, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** The upload reached `COMPLETE` at 07:48:31 UTC. At 07:48:32 UTC Apple reported iOS 1.0 build `844b199d-61cc-44da-b2aa-55f48bab4dd6` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `110`. No public submission.
 - Signed Mobile `f5bef11a16457fbb5f22f0b4db3015e4a1b174d3` on `3aac30e`, development `3ba4bc4` and `62e11ec`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `109`. Managed build `20261221-073108946-15`, stamp `20261221-0726+f5bef11a`. IPA SHA-256 `aef32866924d5975d2835701cc7c038144a239a8a0cfe26aafb12e2a898583b8`.
 - Double-tap the transcript to enter or exit. Links, photos, controls and the composer keep their own taps. The message menu and Done still work.
 - Swipe down for a finished reply, newest dated first. Undated replies and unopened computer chats with a confirmed completed plan follow in tab order. Next come chats waiting for input, errors, other idle chats and running jobs. Blank tabs are skipped. Each pass keeps the order stable so swiping up retraces your steps.
