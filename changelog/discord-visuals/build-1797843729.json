@@ -1,0 +1,30 @@
+[
+  {
+    "text": "Attachments get a visible border as soon as you tap Send, even before the preview loads. Dark photos are easier to see in drafts, too.",
+    "scenes": [
+      "after-send",
+      "send-photo",
+      "loading",
+      "draft"
+    ]
+  },
+  {
+    "text": "In direct Cloud chats, your phone sends up to six timestamped frames from a video. The original video and audio stay on your phone.",
+    "text_only": "The Linux phone preview cannot pick or decode an iOS movie or show the direct Cloud video disclosure."
+  },
+  {
+    "text": "Direct Cloud shows “uploading media…” until it accepts the attachment. You can take back waiting follow-ups.",
+    "text_only": "The matched preview uses Cloud VM rather than direct Cloud. It cannot reproduce direct upload acceptance, Stop, or the waiting queue. This is feedback, not a measured speed change."
+  },
+  {
+    "text": "If a provider sign-in fails, sign in again on your computer or tap the warning to switch models when available.",
+    "scenes": [
+      "login",
+      "models"
+    ]
+  },
+  {
+    "text": "Tap Edit on a “Not sent” message to restore the text and attachments. Newer drafts are protected. Messages with uncertain delivery aren’t resent automatically.",
+    "text_only": "The preview simulator supplies a login error after acceptance. Only direct Cloud can produce the confirmed rejection, Edit action and uncertain-delivery states."
+  }
+]

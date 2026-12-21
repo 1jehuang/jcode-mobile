@@ -1,0 +1,17 @@
+{
+  "before": "build-1797842895",
+  "after": "build-1797843729",
+  "title": "While the photo loads",
+  "caption": "The draft shows what is happening before the preview is ready.",
+  "alt_before": "A faint ellipsis sits inside a thin outline next to Remove.",
+  "alt_after": "A stronger border surrounds the word Loading next to Remove.",
+  "fixture": "media-loading",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    8,
+    1290,
+    240,
+    144
+  ]
+}

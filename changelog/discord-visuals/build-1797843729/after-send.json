@@ -1,0 +1,17 @@
+{
+  "before": "build-1797842895",
+  "after": "build-1797843729",
+  "title": "After Send",
+  "caption": "A clear frame and a picture icon mark the attachment above your caption while the preview loads.",
+  "alt_before": "A thin outline and faint loading text sit above the caption.",
+  "alt_after": "A bright outline, picture icon and Loading label mark the photo above the same caption.",
+  "fixture": "media-submitted",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    198,
+    510,
+    288
+  ]
+}

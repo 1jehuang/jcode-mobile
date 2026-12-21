@@ -1,0 +1,23 @@
+{
+  "before": "build-1797842895",
+  "after": "build-1797843729",
+  "title": "Sign-in help",
+  "caption": "The warning tells you where to sign in and how to switch models.",
+  "alt_before": "The warning suggests signing in or choosing another model.",
+  "alt_after": "The warning says to tap for another model or sign in again on the computer.",
+  "fixture": "media-login",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    196,
+    780,
+    454
+  ],
+  "focus": [
+    70,
+    310,
+    634,
+    45
+  ]
+}

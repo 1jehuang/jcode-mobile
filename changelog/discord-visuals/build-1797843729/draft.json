@@ -1,0 +1,17 @@
+{
+  "before": "build-1797842895",
+  "after": "build-1797843729",
+  "title": "Dark photos",
+  "caption": "A border separates dark photos from the background in the message box.",
+  "alt_before": "The black edges of the night sky blend into the message box.",
+  "alt_after": "A rounded outline shows the edges of the night sky.",
+  "fixture": "media-draft",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    8,
+    1290,
+    240,
+    144
+  ]
+}

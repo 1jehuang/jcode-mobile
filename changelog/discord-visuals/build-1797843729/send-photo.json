@@ -1,0 +1,24 @@
+{
+  "before": "build-1797842895",
+  "after": "build-1797843729",
+  "title": "Sending a photo",
+  "caption": "Watch the attachment move from the draft into the chat, then fill in with the photo.",
+  "alt_before": "The loading tile is a faint outline between the draft and the finished photo.",
+  "alt_after": "The loading tile has a clear border, a picture icon and a short label.",
+  "fixture": "media-submitted",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    196,
+    780,
+    1380
+  ],
+  "focus": [
+    66,
+    174,
+    226,
+    218
+  ],
+  "video": "send-photo"
+}

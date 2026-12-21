@@ -1,5 +1,13 @@
 # TestFlight release record
 
+## Build 1797843729, Cloud attachments and send recovery, December 21, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `df5e3a9a72e2b61e8ebc008eae8e7aedbfb5187a` on `71e527c`. Development integration `7ab8ab5`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `113`. Managed build `20261221-090215376-15`, stamp `20261221-0850+df5e3a9a`. IPA SHA-256 `32d8c7f284d929c20c95787e98261a9e5235a392aa3ec67505dd0d4b0cc1ad66`.
+- An outlined attachment and loading label appear at Send. Direct Cloud sends up to six timestamped frames from iOS videos, not the movie or audio. Follow-ups wait for acceptance. Confirmed rejections can be edited with the original attachments in an empty draft. No automatic replay of uncertain sends.
+- The locked candidate passed 1,328 tests (22 ignored). Verified both source archives, symbol copy, four arm64 signatures, three distribution profiles, 40 SHA-256 resource seals and the native frame sampler reference and export. Swift and loopback checks do not replace MOV decoding on a physical iPhone.
+- Matched Linux GPUI phone previews cover the photo and provider warning, not direct upload timing, the Edit control or native video conversion.
+
 ## Build 1797842895, live session estimates in the composer, December 21, 2026 (UTC)
 
 - **Internal only.** At 09:02:29 UTC App Store Connect reported the upload `COMPLETE` and iOS 1.0 build `2360d19f-9b7d-4aa7-8ea2-3c284be07eb4` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `113`. No public submission.

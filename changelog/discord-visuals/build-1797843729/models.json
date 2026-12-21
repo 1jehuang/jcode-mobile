@@ -1,0 +1,23 @@
+{
+  "before": "build-1797842895",
+  "after": "build-1797843729",
+  "title": "Tap the warning",
+  "caption": "Tap the sign-in warning to see other available models.",
+  "alt_before": "After a tap, the warning disappears and the message box stays visible.",
+  "alt_after": "The same tap opens the Model sheet with an alternative.",
+  "fixture": "media-models",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    1250,
+    780,
+    390
+  ],
+  "focus": [
+    16,
+    156,
+    209,
+    68
+  ]
+}
