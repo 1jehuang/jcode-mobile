@@ -113,9 +113,49 @@ struct InlineHTMLTests {
         }
     }
 
+    static func deferredMounts() {
+        func item(_ frame: String, clip: String = "[0,0,844,844]", document: String? = nil, id: UInt64 = 42) -> HTMLSurfaceItem {
+            let source = document.map { #", "source":{"title":"Card","document":"\#($0)","web":true}"# } ?? ""
+            let batch = #"[{"id":\#(id),"frame":\#(frame),"clip":\#(clip)\#(source)}]"#
+            return decode(batch)!.first!
+        }
+        let portrait = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let landscape = CGRect(x: 0, y: 0, width: 844, height: 390)
+        let fresh = item("[10,80,320,200]", document: "keep")
+        var pending = fresh.updating(nil)!
+        // No active scene at insertion. Multiple source-less moves supersede
+        // the geometry without losing the only copy of the document.
+        precondition(pending.layout(in: nil) == nil)
+        let moving = item("[5,120,320,200]")
+        pending = moving.updating(pending)!
+        pending = item("[400,65,320,200]").updating(pending)!
+        precondition(pending.layout(in: portrait) == nil && pending.layout(in: .zero) == nil)
+        precondition(pending.layout(in: landscape)?.visible == CGRect(x: 400, y: 65, width: 320, height: 200))
+        let source = pending.takeSource()!
+        precondition(source.policy() == .web && source.document == "keep")
+        // A running card keeps its WKWebView across external-browser handoff
+        // and a temporary clip mismatch. No move may resurrect a consumed source.
+        pending = moving.updating(pending)!
+        precondition(pending.layout(in: nil) == nil && pending.source == nil)
+        pending = item("[5,120,320,200]", clip: "[0,330,390,80]").updating(pending)!
+        precondition(pending.layout(in: portrait) == nil)
+        pending = moving.updating(pending)!
+        precondition(pending.layout(in: portrait)?.body == CGRect(x: 5, y: 120, width: 320, height: 200))
+        precondition(pending.takeSource() == nil)
+        // An explicit new insertion starts afresh. An orphaned move, empty
+        // document or malformed rectangle remains a hard error, even inactive.
+        precondition(fresh.updating(pending)?.source?.document == "keep")
+        precondition(moving.updating(nil) == nil)
+        precondition(item("[0,0,10,10]", id: 43).updating(pending) == nil)
+        precondition(item("[0,0,10,10]", document: "").updating(nil) == nil)
+        precondition(item("[0,0,0,10]").updating(pending) == nil)
+        precondition(item("[0,0,10,10]", clip: "[0,0,-1,1]").updating(pending) == nil)
+    }
+
     static func main() {
         policies()
         actions()
+        deferredMounts()
         let window = CGRect(x: 0, y: 0, width: 390, height: 844)
         let inserted = decode(#"[{"id":18446744073709551615,"frame":[10.5,-70,360,320],"clip":[0,90,390,600],"source":{"title":"Café","document":"<p>☕</p>"}}]"#)!.first!
         // Rust may free both the JSON and its document as soon as the call returns.

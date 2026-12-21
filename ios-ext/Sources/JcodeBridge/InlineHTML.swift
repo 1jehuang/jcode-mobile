@@ -120,7 +120,7 @@ enum HTMLAction: Equatable {
 // Wire format and layout math are also exercised by the host-side Swift tests.
 struct HTMLSurfaceItem: Decodable {
     let id: UInt64
-    let source: PreviewSource?
+    private(set) var source: PreviewSource?
     private let frame: [CGFloat]
     private let clip: [CGFloat]
 
@@ -132,15 +132,36 @@ struct HTMLSurfaceItem: Decodable {
         return items
     }
 
-    // Both rectangles are absolute window points. Only the outer crop changes
-    // as a card crosses a chat edge, not the browser's layout viewport.
-    func layout(in window: CGRect) -> (body: CGRect, visible: CGRect)? {
+    private var rectangles: (body: CGRect, crop: CGRect)? {
         func rect(_ values: [CGFloat]) -> CGRect? {
             guard values.count == 4, values.allSatisfy({ abs($0) <= 65_535 }),
                   values[2] > 0, values[3] > 0 else { return nil }
             return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
         }
         guard let body = rect(frame), let crop = rect(clip) else { return nil }
+        return (body, crop)
+    }
+
+    // Rust sends source exactly once per mount. A move can arrive before the
+    // first visible layout, while inactive, or during rule compilation.
+    func updating(_ previous: Self?) -> Self? {
+        guard rectangles != nil else { return nil }
+        if let source { return source.document.isEmpty ? nil : self }
+        guard let previous, previous.id == id else { return nil }
+        var next = self
+        next.source = previous.source
+        return next
+    }
+
+    mutating func takeSource() -> PreviewSource? {
+        defer { source = nil }
+        return source
+    }
+
+    // Both rectangles are absolute window points. Only the outer crop changes
+    // as a card crosses a chat edge, not the browser's layout viewport.
+    func layout(in window: CGRect?) -> (body: CGRect, visible: CGRect)? {
+        guard let window, let (body, crop) = rectangles else { return nil }
         let visible = body.intersection(crop).intersection(window)
         guard !visible.isEmpty else { return nil }
         return (body, visible)
@@ -282,6 +303,12 @@ private final class PreviewWebView: WKWebView, WKNavigationDelegate {
         return true
     }
 
+    func suspendInput() {
+        actions?.cancelActivation()
+        awaitingTouch = true
+        endEditing(true)
+    }
+
     func deactivate() {
         actions?.detach()
         actions = nil
@@ -341,18 +368,21 @@ private final class SnapshotPanels: PreviewPanels {
 @MainActor
 private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
     private static var mounted: [UInt64: LiveHTML] = [:]
-    private let id: UInt64
+    private var item: HTMLSurfaceItem
+    private var id: UInt64 { item.id }
     private let event: HTMLSurfaceEvent
     private var browser: PreviewWebView?
     private var browserFrame = CGRect.zero
-    private var pendingDocument: String?
+    private var compiling = false
+    private var timeout: DispatchWorkItem?
+    private var boundsObservation: NSKeyValueObservation?
     private var titleObservation: NSKeyValueObservation?
     private var lastSize: CGSize?
     private let chatPan = UIPanGestureRecognizer()
     private var loaded = false
 
-    private init(_ id: UInt64, _ event: @escaping HTMLSurfaceEvent) {
-        self.id = id
+    private init(_ item: HTMLSurfaceItem, _ event: @escaping HTMLSurfaceEvent) {
+        self.item = item
         self.event = event
         super.init(frame: .zero)
         clipsToBounds = true
@@ -364,6 +394,11 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
         chatPan.delaysTouchesBegan = false
         chatPan.delaysTouchesEnded = false
         addGestureRecognizer(chatPan)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(cancelWatchdog(_:)), name: UIScene.willDeactivateNotification, object: nil)
+        for name in [UIScene.didActivateNotification, UIWindow.didBecomeKeyNotification, UIWindow.didBecomeVisibleNotification] {
+            center.addObserver(self, selector: #selector(windowReady(_:)), name: name, object: nil)
+        }
     }
     required init?(coder: NSCoder) { nil }
 
@@ -375,43 +410,82 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
         for item in items {
             // Source marks an insertion, including reappearance after removal.
             if item.source != nil { mounted[item.id]?.remove() }
-            guard let window, let parent = window.rootViewController?.viewIfLoaded,
-                  let layout = item.layout(in: window.bounds),
-                  item.source != nil || mounted[item.id] != nil else {
+            guard let next = item.updating(mounted[item.id]?.item) else {
                 mounted[item.id]?.remove()
                 event(item.id, 2, 0, 0)
                 continue
             }
-            let card = mounted[item.id] ?? LiveHTML(item.id, event)
+            let card = mounted[item.id] ?? LiveHTML(next, event)
+            card.item = next
             mounted[item.id] = card
-            // Above GPUI, but inside the presenting view so Open and other
-            // UIKit modals always cover the cards. Never reparent on a move.
-            if card.superview !== parent { parent.addSubview(card) }
-            let body = parent.convert(layout.body, from: window)
-            let visible = parent.convert(layout.visible, from: window)
-            card.frame = visible
-            card.bounds.origin = CGPoint(x: visible.minX - body.minX, y: visible.minY - body.minY)
-            card.browserFrame = CGRect(origin: .zero, size: body.size)
-            if card.browser?.frame != card.browserFrame { card.browser?.frame = card.browserFrame }
-            if let source = item.source { card.start(source) }
+            card.place(in: window)
         }
     }
 
-    private func start(_ source: PreviewSource) {
-        guard !source.document.isEmpty else { fail(); return }
+    @objc private func cancelWatchdog(_ notification: Notification? = nil) {
+        if let scene = notification?.object as? UIScene, let current = window?.windowScene, scene !== current { return }
+        timeout?.cancel()
+        timeout = nil
+    }
+
+    @objc private func windowReady(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.resume() }
+    }
+
+    private func resume() {
+        guard Self.mounted[id] === self, isHidden || (!loaded && timeout == nil) else { return }
+        place(in: previewWindow())
+    }
+
+    private func place(in window: UIWindow?) {
+        // A queued move can land after handing a link to the system browser,
+        // or before UIKit has caught up with GPUI's resized viewport. Rust
+        // deduplicates positions, so retry the latest one without reloading.
+        guard let window, let parent = window.rootViewController?.viewIfLoaded,
+              let layout = item.layout(in: window.bounds) else {
+            cancelWatchdog()
+            if !isHidden { browser?.suspendInput(); isHidden = true }
+            boundsObservation = window?.layer.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.resume() }
+            }
+            return
+        }
+        boundsObservation = nil
+        // Above GPUI, but inside the presenting view so Open and other
+        // UIKit modals always cover the cards. Never reparent on a move.
+        if superview !== parent { parent.addSubview(self) }
+        let body = parent.convert(layout.body, from: window)
+        let visible = parent.convert(layout.visible, from: window)
+        frame = visible
+        bounds.origin = CGPoint(x: visible.minX - body.minX, y: visible.minY - body.minY)
+        browserFrame = CGRect(origin: .zero, size: body.size)
+        if browser?.frame != browserFrame { browser?.frame = browserFrame }
+        if isHidden { isHidden = false; measure() }
+        guard !loaded, timeout == nil else { return }
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, !self.loaded, Self.mounted[self.id] === self else { return }
+            let window = previewWindow()
+            if window?.rootViewController?.viewIfLoaded == nil || self.item.layout(in: window?.bounds) == nil {
+                self.place(in: window)
+            } else { self.fail() }
+        }
+        timeout = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: watchdog)
+        if !compiling, let source = item.source { start(source.policy()) }
+    }
+
+    private func start(_ policy: HTMLPolicy) {
         // The rules may still be compiling when the user scrolls past a card.
         // Keep its document on the card, not in the shared callback queue.
-        pendingDocument = source.document
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            if let self, !self.loaded { self.fail() }
-        }
-        let policy = source.policy()
+        compiling = true
         PreviewWebView.withRules(policy) { [weak self] rules in
             guard let self, Self.mounted[self.id] === self else { return }
-            guard let rules, let document = self.pendingDocument else { self.fail(); return }
-            self.pendingDocument = nil
+            self.compiling = false
+            guard let rules else { self.fail(); return }
+            guard self.timeout != nil else { return } // Paused before the rules arrived.
+            guard let document = self.item.takeSource()?.document else { self.fail(); return }
             let web = PreviewWebView(frame: self.browserFrame, rules: rules, policy: policy, inline: true) { [weak self] success in
-                if success { self?.loaded = true } else { self?.fail() }
+                if success { self?.loaded = true; self?.cancelWatchdog() } else { self?.fail() }
             }
             self.browser = web
             web.scrollView.scrollsToTop = false
@@ -429,7 +503,7 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
     }
 
     private func measure() {
-        guard Self.mounted[id] === self, let size = HTMLSurfaceItem.measurement(browser?.title),
+        guard Self.mounted[id] === self, !isHidden, let size = HTMLSurfaceItem.measurement(browser?.title),
               size != lastSize else { return }
         lastSize = size
         event(id, 1, Float(size.width), Float(size.height))
@@ -446,7 +520,8 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func pan(_ gesture: UIPanGestureRecognizer) {
-        guard Self.mounted[id] === self, gesture.state == .began || gesture.state == .changed || gesture.state == .ended
+        guard Self.mounted[id] === self, !isHidden,
+              gesture.state == .began || gesture.state == .changed || gesture.state == .ended
         else { return }
         // The clipped card itself moves under the finger. Measure in window
         // coordinates so that motion isn't subtracted again on the next event.
@@ -463,7 +538,9 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
 
     private func remove() {
         Self.mounted[id] = nil
-        pendingDocument = nil
+        NotificationCenter.default.removeObserver(self)
+        cancelWatchdog()
+        boundsObservation = nil
         titleObservation?.invalidate()
         titleObservation = nil
         browser?.endEditing(true)

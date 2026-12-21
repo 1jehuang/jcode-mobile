@@ -26,9 +26,12 @@ final class HTMLActions: NSObject, WKScriptMessageHandlerWithReply, UIGestureRec
         observer.delaysTouchesEnded = false
         browser.addGestureRecognizer(observer)
         browser.configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "jcode")
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelActivation(_:)),
+            name: UIScene.willDeactivateNotification, object: nil)
     }
 
     func detach() {
+        NotificationCenter.default.removeObserver(self)
         browser?.configuration.userContentController.removeScriptMessageHandler(forName: "jcode", contentWorld: .page)
         browser?.removeGestureRecognizer(observer)
         browser = nil
@@ -37,6 +40,8 @@ final class HTMLActions: NSObject, WKScriptMessageHandlerWithReply, UIGestureRec
     // The wrapper checks the actual trusted click or key. WKScriptMessage has
     // no public user-gesture flag, so independently require recent native input.
     func beginActivation() { activation.begin() }
+
+    @objc func cancelActivation(_ notification: Notification? = nil) { activation = HTMLActivation() }
 
     // Always decline recognition to leave WebKit and the chat pan untouched.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
