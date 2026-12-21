@@ -45,6 +45,7 @@ impl std::fmt::Debug for Endpoint {
 
 mod upload;
 pub use upload::{VIDEO_PREVIEW_FAILED, VIDEO_SHEET_MAX_BYTES, VideoSheet};
+pub(crate) use upload::UPLOAD_STOPPED;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -949,22 +950,26 @@ fn session_loop(
     let ordered = renewal.map(|_| {
         let owner = Arc::new(client.clone());
         let weak = Arc::downgrade(&owner);
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel::<upload::Command>();
         let (sid, results) = (sid.to_owned(), results.clone());
         let sends = sends.clone();
         let changed = changes.clone();
         std::thread::spawn(move || {
-            for mut request in rx {
+            for (mut request, ticket) in rx {
                 if weak.strong_count() == 0 { break; }
-                if let Some(id) = Request::interrupt_id(&request) {
+                let follow_up = request.interrupt_id();
+                if let Some(id) = &follow_up && !sends.lock().unwrap().contains_key(id) { continue; }
+                let prepared = video_sheet.map_or(Ok(()), |sample| upload::prepare(&mut request, sample));
+                // Do not cross the SDK boundary if Stop, Take back, or a
+                // terminal event won the ticket during native decoding.
+                if ticket.is_some_and(|t| !t.claim()) { continue; }
+                if let Some(id) = follow_up {
                     if sends.lock().unwrap().remove(&id) != Some(InterruptSend::Waiting) {
                         continue;
                     }
                     let _ = changed.send(());
                 }
-                if let Some(sample) = video_sheet
-                    && let Err(message) = upload::prepare(&mut request, sample)
-                {
+                if let Err(message) = prepared {
                     // A failed local decode cannot end another prompt's turn.
                     if let Some(client_id) = request.interrupt_id() {
                         let _ = replies.send(ConnectionOutput::FollowUpNotSent {
@@ -1076,6 +1081,15 @@ fn session_loop(
                 history_superseded = true;
             }
             if let Some((_, tx)) = &ordered && request.interactive() {
+                if matches!(request, Request::Cancel { .. }) && upload.stop_before_send() {
+                    upload.reject(sid, &sends, emit);
+                    busy = false;
+                    emit(ConnectionOutput::Event(ApiEvent::Error {
+                        code: jcode_sdk::api::ErrorCode::InvalidRequest,
+                        message: UPLOAD_STOPPED.into(),
+                    }));
+                    continue;
+                }
                 if let Some(id) = request.interrupt_id() {
                     sends.lock().unwrap().insert(id, InterruptSend::Waiting);
                     emit(ConnectionOutput::InterruptQueueChanged);
@@ -1104,7 +1118,7 @@ fn session_loop(
         while let Ok(event) = outcomes.try_recv() {
             if matches!(event, ApiEvent::Error { .. }) { busy = false; }
             if matches!(event, ApiEvent::RuntimeInfo { .. } | ApiEvent::ModelInfo { .. }) { facts.invalidate(); }
-            if matches!(event, ApiEvent::Error { code: jcode_sdk::api::ErrorCode::InvalidRequest, .. }) {
+            if ordered.is_some() && matches!(event, ApiEvent::Error { code: jcode_sdk::api::ErrorCode::InvalidRequest, .. }) {
                 upload.reject(sid, &sends, emit);
             }
             emit(ConnectionOutput::Event(event));

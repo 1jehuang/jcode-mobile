@@ -1,7 +1,7 @@
 //! Confirmed preflight rejections stay with their exact local row, not the
 //! transient banner. An ambiguous result is never an invitation to resend.
 use super::{Role, SessionImage, SessionState};
-use crate::connection::VIDEO_PREVIEW_FAILED;
+use crate::connection::{UPLOAD_STOPPED, VIDEO_PREVIEW_FAILED};
 use crate::execution::{LOGIN_REFRESH_FAILED, VIDEO_UNSUPPORTED};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,7 @@ impl SessionState {
             return;
         }
         let reason = match message {
+            UPLOAD_STOPPED => UPLOAD_STOPPED,
             VIDEO_PREVIEW_FAILED => VIDEO_PREVIEW_FAILED,
             VIDEO_UNSUPPORTED => VIDEO_UNSUPPORTED,
             LOGIN_REFRESH_FAILED => LOGIN_REFRESH_FAILED,

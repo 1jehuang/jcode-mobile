@@ -24,8 +24,15 @@ fn jpeg(n: u8) -> (String, String) {
 }
 
 fn ready(port: u16) -> (Connection, mpsc::Receiver<ConnectionOutput>, SessionState) {
+    with_decoder(port, sample)
+}
+
+fn with_decoder(
+    port: u16,
+    decoder: crate::connection::VideoSheet,
+) -> (Connection, mpsc::Receiver<ConnectionOutput>, SessionState) {
     let mut cfg = config(port);
-    cfg.direct_video_sheet = Some(sample);
+    cfg.direct_video_sheet = Some(decoder);
     let (conn, rx) = Connection::start_with_channel(cfg, Some(SID.into()));
     let mut state = SessionState::default();
     while state.transcript.is_empty()
@@ -49,6 +56,68 @@ fn queue(conn: &Connection, state: &mut SessionState, n: u8) -> u64 {
     });
     state.bind_queued_interrupt(id);
     state.transcript.last().unwrap().id
+}
+
+#[test]
+fn direct_loopback_stop_during_local_decode_never_starts_the_cancelled_upload() {
+    use std::sync::OnceLock;
+    static STARTED: OnceLock<mpsc::Sender<mpsc::Sender<()>>> = OnceLock::new();
+    fn blocked(clip: &SessionImage) -> Option<Vec<u8>> {
+        let (release, wait) = mpsc::channel();
+        STARTED.get().unwrap().send(release).unwrap();
+        wait.recv_timeout(WAIT).unwrap();
+        sample(clip)
+    }
+    let (sender, started) = mpsc::channel();
+    STARTED.set(sender).unwrap();
+    let (port, server) = fixture(|s| {
+        s.resume();
+        // Neither an original, a control for a nonexistent turn nor the
+        // follow-up may reach the network after a local Stop.
+        let mut next = s.expect("/v1/mobile/turn");
+        assert_eq!(next.body["content"], "separate task");
+        next.stream();
+        next.end(
+            "200 OK",
+            json!({"session_id":SID,"response":"done"}).to_string(),
+        );
+    });
+    let (conn, rx, mut state) = with_decoder(port, blocked);
+    state.apply_intent(LocalIntent::UserSentMessage("cancel me".into()));
+    state.attach_images_to_last_prompt(vec![clip(2)]);
+    let root = state.transcript.last().unwrap().id;
+    conn.send(|id| Request::MessageWithImages {
+        id,
+        content: "cancel me".into(),
+        images: vec![clip(2)],
+    });
+    let release = started.recv_timeout(WAIT).unwrap();
+    let later = queue(&conn, &mut state, 3);
+    conn.send(|id| Request::Cancel { id });
+    while state.is_processing {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert!(!state.uploading_media() && !state.has_pending_interrupts());
+    assert_eq!(
+        state.take_rejected_prompt(root),
+        Some(("cancel me".into(), vec![clip(2)]))
+    );
+    assert_eq!(
+        state.take_rejected_prompt(later),
+        Some(("again".into(), vec![clip(3)]))
+    );
+    state.apply_intent(LocalIntent::UserSentMessage("separate task".into()));
+    conn.send(|id| Request::Message {
+        id,
+        content: "separate task".into(),
+    });
+    release.send(()).unwrap();
+    while state.is_processing {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert_eq!(state.transcript.last().unwrap().text, "done");
+    conn.stop();
+    server.join().unwrap();
 }
 
 #[test]
