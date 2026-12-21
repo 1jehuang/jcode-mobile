@@ -1,0 +1,23 @@
+{
+  "after": "build-1797888433",
+  "alt_after": "The keyboard is open. A horizontal diagram shows all three checks and the path back to Fix.",
+  "alt_before": "The keyboard is open below a block of source code and the message field.",
+  "appearance": "dark",
+  "before": "build-1797875561",
+  "caption": "The same checks now run across the screen so the full chart fits above the keyboard.",
+  "crop": [
+    0,
+    286,
+    780,
+    936
+  ],
+  "draft": "",
+  "fixture": "md-mermaid-keyboard",
+  "focus": [
+    26,
+    62,
+    728,
+    392
+  ],
+  "title": "Room for the keyboard"
+}

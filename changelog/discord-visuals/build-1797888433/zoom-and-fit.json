@@ -1,0 +1,24 @@
+{
+  "after": "build-1797888433",
+  "alt_after": "Zoom centers on the highlighted decision. A drag reveals the steps above it, and Fit restores the full diagram.",
+  "alt_before": "The build instructions stay in a code block during the taps and drag.",
+  "appearance": "dark",
+  "before": "build-1797875561",
+  "caption": "Select All pass?, tap Zoom, drag to see the earlier checks, then tap Fit.",
+  "crop": [
+    0,
+    292,
+    780,
+    1100
+  ],
+  "draft": "",
+  "fixture": "md-mermaid",
+  "focus": [
+    26,
+    164,
+    728,
+    846
+  ],
+  "title": "Zoom in and return to the full chart",
+  "video": "zoom-checks"
+}
