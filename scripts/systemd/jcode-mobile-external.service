@@ -1,0 +1,12 @@
+[Unit]
+Description=Poll Jcode Mobile TestFlight builds for external beta distribution
+ConditionPathExists=%h/.local/share/jcode-mobile/testflight-announcements/external/config.json
+ConditionPathExists=%h/.local/share/jcode-mobile/testflight-announcements/watch
+ConditionPathExists=!%h/.local/share/jcode-mobile/testflight-announcements/managed-host
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/jcode-mobile-external-beta --poll --execute
+TimeoutStartSec=4min
+UMask=0077
+NoNewPrivileges=yes

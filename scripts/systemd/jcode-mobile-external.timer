@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Jcode Mobile TestFlight external beta every five minutes
+
+[Timer]
+OnCalendar=*:2/5
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
