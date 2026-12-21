@@ -1,0 +1,23 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "title": "When this chat can’t continue",
+  "caption": "An older serverless chat can still show its synced messages. The composer no longer offers to send your draft to a different chat.",
+  "alt_before": "The draft has an active Send arrow with “Sends to Cloud” below it.",
+  "alt_after": "The draft stays visible under “Serverless continuation unavailable”. The Send arrow is dimmed.",
+  "fixture": "same-chat-blocked",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    1360,
+    780,
+    280
+  ],
+  "focus": [
+    20,
+    25,
+    720,
+    50
+  ]
+}

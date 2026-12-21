@@ -1,0 +1,30 @@
+[
+  {
+    "text": "Keep reading a serverless reply on your phone even if your computer goes offline.",
+    "scenes": [
+      "same-chat-finish"
+    ]
+  },
+  {
+    "text": "Once the reply finishes, send a text follow-up in the same chat.",
+    "scenes": [
+      "same-chat-ready",
+      "same-chat-send"
+    ]
+  },
+  {
+    "text": "If delivery is uncertain, sending pauses and your draft stays in place. Jcode checks instead of sending it again.",
+    "scenes": [
+      "same-chat-uncertain",
+      "same-chat-waiting",
+      "same-chat-unknown"
+    ]
+  },
+  {
+    "text": "Create Cloud copy is a separate option in the sidebar. It uses the last computer sync and may miss newer replies.",
+    "scenes": [
+      "same-chat-blocked",
+      "same-chat-copy"
+    ]
+  }
+]

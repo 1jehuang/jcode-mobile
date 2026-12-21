@@ -1,0 +1,23 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "title": "Ready for a text follow-up",
+  "caption": "Check the destination before sending. The same chat accepts text while the attachment control is dimmed.",
+  "alt_before": "The ferry question is in the composer. “Sends to Cloud” and a laptop label appear below it.",
+  "alt_after": "The same ferry question is ready to send. “Serverless · same chat · text only” appears above the composer.",
+  "fixture": "same-chat-ready",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    1360,
+    780,
+    280
+  ],
+  "focus": [
+    20,
+    25,
+    720,
+    50
+  ]
+}

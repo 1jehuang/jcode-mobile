@@ -1,0 +1,24 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "title": "A reply finishes in the same chat",
+  "caption": "The computer is offline. Watch the picnic answer finish on the phone without a tap, then look for the text-only status above the draft.",
+  "alt_before": "The chat stops at the question about a picnic spot. The empty composer says “Sends to Cloud”.",
+  "alt_after": "The answer about tables by the west pier adds a sentence about shade. “Working on serverless…” changes to “Serverless · same chat · text only”.",
+  "fixture": "same-chat-finish",
+  "video": "observe",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    976,
+    780,
+    656
+  ],
+  "focus": [
+    16,
+    98,
+    736,
+    112
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "title": "Check an uncertain send",
+  "caption": "Tap Send once with no delivery confirmation. The draft stays visible while Jcode checks the original message.",
+  "alt_before": "The ferry question stays in the composer with “Waiting to send. Your draft stays here.”",
+  "alt_after": "The same draft stays in the composer with “Delivery uncertain · checking this turn” and a dimmed Send arrow.",
+  "fixture": "same-chat-uncertain",
+  "video": "send-text",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    1360,
+    780,
+    280
+  ],
+  "focus": [
+    20,
+    25,
+    720,
+    50
+  ]
+}

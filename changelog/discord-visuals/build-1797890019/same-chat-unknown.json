@@ -1,0 +1,23 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "title": "An earlier turn is unconfirmed",
+  "caption": "Open a chat with an unresolved turn. You can still draft the next question, but sending is paused.",
+  "alt_before": "The ferry question has an active Send arrow with “Sends to Cloud” below the composer.",
+  "alt_after": "The draft reads “When is the last ferry?” under “Last turn unconfirmed · send paused”. The Send arrow is dimmed.",
+  "fixture": "same-chat-unknown",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    1360,
+    780,
+    280
+  ],
+  "focus": [
+    20,
+    25,
+    720,
+    50
+  ]
+}
