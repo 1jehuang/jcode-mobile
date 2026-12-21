@@ -1,6 +1,7 @@
 use super::*;
-use crate::app::navigation_coverage::{mount, tap};
+use crate::app::navigation_coverage::{draw, mount, tap, touch_at};
 use gpui::TestAppContext;
+use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
 use jcode_mobile_core::ConnectionPhase;
 
 fn photo() -> SessionImage {
@@ -409,6 +410,108 @@ fn tray_camera_is_passive_until_a_live_tile_tap_and_never_sends(cx: &mut TestApp
         assert_eq!(app.session.transcript[0].text, "Keep my caption");
         assert_eq!(app.session.images_for(app.session.transcript[0].id), [video(), photo()]);
     });
+}
+
+fn press_tray_preview(
+    view: &gpui::Entity<MobileApp>,
+    cx: &mut gpui::VisualTestContext,
+    millis: u64,
+) -> (u64, gpui::Point<Pixels>) {
+    tap(cx, "attach-photo");
+    draw(cx);
+    let request = view.read_with(cx, |app, _| app.attach.tray_camera.unwrap());
+    let at = cx.debug_bounds("attach-preview").unwrap().center();
+    touch_at(cx, 7, Started, at);
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(millis));
+    cx.run_until_parked();
+    draw(cx);
+    (request, at)
+}
+
+#[gpui::test]
+fn tray_video_short_touch_still_takes_a_photo_on_lift(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let (request, at) = press_tray_preview(&view, cx, 499);
+    view.read_with(cx, |app, _| assert!(app.attach.menu && app.attach.target.is_none()));
+    touch_at(cx, 7, Ended, at);
+    view.update(cx, |app, cx| {
+        assert!(!app.attach.menu && app.attaching_media());
+        app.on_media(request, Event::Attachment(photo()), cx);
+        app.on_media(request, Event::Done, cx);
+        assert_eq!(app.attach.pending, [photo()]);
+        assert!(app.session.transcript.is_empty());
+    });
+}
+
+#[gpui::test]
+fn tray_video_lift_over_send_appends_once_without_sending(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("tray-video".into());
+        app.composer.update(cx, |t, cx| t.set_text("Keep my caption", cx));
+        app.attach.pending.push(photo());
+        app.active_tab
+    });
+    let (request, _) = press_tray_preview(&view, cx, 501);
+    let send = cx.debug_bounds("send").unwrap().center();
+    touch_at(cx, 7, Moved, send);
+    assert!(cx.debug_bounds("attachment-menu").is_some());
+    assert!(cx.debug_bounds("attach-preview").is_some());
+    assert!(cx.debug_bounds("attaching-photo-indicator").is_none());
+    view.read_with(cx, |app, _| {
+        let pick = app.attach.target.expect("hold must claim the draft before lift");
+        assert_eq!((pick.request, pick.tab, pick.source), (request, tab, Source::Camera));
+        assert!(app.attach.menu && app.attaching_media());
+    });
+    touch_at(cx, 7, Ended, send);
+    assert!(cx.debug_bounds("attachment-menu").is_none());
+    assert!(cx.debug_bounds("attach-preview").is_none());
+    assert!(cx.debug_bounds("attaching-photo-indicator").is_some());
+    view.update(cx, |app, cx| {
+        assert!(!app.attach.menu && app.attaching_media());
+        assert_eq!(app.attach.target.unwrap().request, request);
+        assert_eq!(app.attach.pending, [photo()]);
+        app.on_media(request, Event::Attachment(video()), cx);
+        assert!(app.attaching_media());
+        app.on_media(request, Event::Done, cx);
+        assert!(app.attach.target.is_none() && app.attach.tray_camera.is_none());
+        assert_eq!(app.attach.pending, [photo(), video()]);
+        assert_eq!(app.composer.read(cx).text(), "Keep my caption");
+        assert!(app.session.transcript.is_empty());
+    });
+}
+
+#[gpui::test]
+fn tray_video_cancel_or_tab_switch_discards_late_capture(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    for switch in [false, true] {
+        let (request, at) = press_tray_preview(&view, cx, 501);
+        view.read_with(cx, |app, _| assert!(app.attach.menu && app.attaching_media()));
+        if switch {
+            view.update(cx, |app, cx| {
+                let owner = app.active_tab;
+                app.new_tab(cx);
+                assert_ne!(app.active_tab, owner);
+                assert!(app.attach.target.is_none(), "cancel before the old finger lifts");
+            });
+            draw(cx);
+            touch_at(cx, 7, Ended, at);
+        } else {
+            touch_at(cx, 7, Cancelled, at);
+        }
+        assert!(cx.debug_bounds("attach-preview").is_none());
+        assert!(cx.debug_bounds("attaching-photo-indicator").is_none());
+        view.update(cx, |app, cx| {
+            assert!(!app.attach.menu && app.attach.tray_camera.is_none());
+            assert!(app.attach.target.is_none(), "must not fall through to a photo");
+            app.on_media(request, Event::Attachment(video()), cx);
+            app.on_media(request, Event::Done, cx);
+            assert!(app.attach.pending.is_empty() && app.session.transcript.is_empty());
+            assert!(app.parked.iter().all(|tab| tab.attachments.is_empty()));
+        });
+    }
 }
 
 #[gpui::test]
