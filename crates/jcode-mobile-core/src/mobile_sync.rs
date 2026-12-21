@@ -1523,6 +1523,13 @@ mod tests {
         assert!(single.offline_for_native());
         assert!(!single.can_message() && single.context.is_none());
         assert!(request.join().unwrap().starts_with("GET /v1/mobile/sessions/session_native_1?metadata=1&"));
+        let revision = "a".repeat(64);
+        let (account, request) = mock_response(200, json!({
+            "session":row,"messages":[],"revision":revision,"unchanged":true,"more":false,"older":false
+        }));
+        let window = transcript_window(&account, "session_native_1", None, Some(&revision)).unwrap();
+        assert!(window.messages.is_none() && window.session.offline_for_native());
+        assert!(request.join().unwrap().contains("&if_window="));
         for (field, invalid) in [
             ("runtime", json!(null)), ("runtime", json!("local")), ("runtime", json!("future")),
             ("runtime", json!({})), ("live", json!(true)), ("busy", json!(true)),

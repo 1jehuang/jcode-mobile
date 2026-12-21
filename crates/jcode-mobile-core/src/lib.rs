@@ -41,7 +41,7 @@ pub use cloud::{Account, AccountStore};
 pub use connection::{Config, Connection, Endpoint, Request, TransportFactory, Workspace};
 pub use credentials::{CredentialStore, FileCredentialStore, ServerCredential};
 pub use environments::{EnvironmentKind, EnvironmentState, ExecutionEnvironment};
-pub use execution::{LOGIN_REFRESH_FAILED, VIDEO_UNSUPPORTED};
+pub use execution::{LOGIN_REFRESH_FAILED, VIDEO_UNSUPPORTED, continuity};
 pub use gateway::{Gateway, PairPayload, PairResponse, parse_pair_uri};
 pub use jcode_sdk::ApiEvent;
 pub use prefs::{Prefs, PrefsStore};

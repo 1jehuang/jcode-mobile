@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use ureq::http::HeaderValue;
 
+pub mod continuity;
 mod direct;
 pub(crate) use direct::Lease;
 #[cfg(test)]
 mod tests;
 
-const DISCOVERY: &str = "https://api.jcode.sh/v1/cloud/execution";
 const ORIGIN: &str = "https://runtime.jcode.sh";
 const REQUIRED: &[&str] = &["mobile.cloud.v1", "turns.stream.v1", "turns.cancel.v1", "turn_context.v1"];
 const CONTACT: &str = "Could not reach the Jcode serverless runtime.";
@@ -177,6 +177,8 @@ pub(crate) struct Gateway {
     fork_source: Option<String>,
     #[cfg(test)]
     loopback: Option<u16>,
+    #[cfg(test)]
+    api_loopback: Option<u16>,
 }
 
 impl Gateway {
@@ -195,6 +197,8 @@ impl Gateway {
             fork_source: config.fork_from.clone(),
             #[cfg(test)]
             loopback: config.gateway_loopback,
+            #[cfg(test)]
+            api_loopback: config.gateway_loopback,
         }
     }
 
@@ -207,17 +211,25 @@ impl Gateway {
         struct Availability {
             enabled: bool,
         }
-        let url = DISCOVERY.to_owned();
-        #[cfg(test)]
-        let url = if self.loopback.is_some() { self.url("/v1/cloud/execution") } else { url };
         let info: Availability = crate::timing::timed("execution discovery", || {
             read(
-                self.agent.get(url).header("Authorization", bearer(&account.api_key)?).call().map_err(unreachable)?,
+                self.agent.get(self.api_url("/cloud/execution"))
+                    .header("Authorization", bearer(&account.api_key)?)
+                    .header("Cache-Control", "no-cache, no-store")
+                    .call().map_err(unreachable)?,
                 200,
                 SMALL,
             )
         })?;
         Ok(info.enabled)
+    }
+
+    fn api_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(port) = self.api_loopback {
+            return format!("http://127.0.0.1:{port}/v1{path}");
+        }
+        format!("{DEFAULT_API_BASE}{path}")
     }
 
     fn url(&self, path: &str) -> String {
@@ -228,14 +240,20 @@ impl Gateway {
         format!("{ORIGIN}{path}")
     }
 
-    fn health(&self) -> Result<()> {
+    fn supports(&self, required: &[&str]) -> Result<bool> {
         #[derive(Deserialize)]
         struct Health {
             ok: bool,
             capabilities: Vec<String>,
         }
-        let health: Health = read(self.agent.get(self.url("/health")).call().map_err(unreachable)?, 200, SMALL)?;
-        if !health.ok || !REQUIRED.iter().all(|name| health.capabilities.iter().any(|c| c == name)) {
+        let response = self.agent.get(self.url("/health")).header("Cache-Control", "no-cache, no-store")
+            .call().map_err(unreachable)?;
+        let health: Health = read(response, 200, SMALL)?;
+        Ok(health.ok && required.iter().all(|name| health.capabilities.iter().any(|c| c == name)))
+    }
+
+    fn health(&self) -> Result<()> {
+        if !self.supports(REQUIRED)? {
             return Err(fatal(
                 "The Jcode serverless runtime does not support direct mobile chats. No prompt was sent.",
             ));
@@ -245,7 +263,7 @@ impl Gateway {
 
     // The exchange is the only request body containing the account token.
     // Never upload provider credentials or send an account token in an SDK frame.
-    fn authorize(&self, token: &str, selected: Option<Provider>, tenant: Option<&str>) -> Result<Grant> {
+    fn exchange(&self, token: &str, provider: Provider, tenant: Option<&str>) -> Result<(Grant, Vec<String>)> {
         #[derive(Deserialize)]
         struct Exchange {
             tenant_id: String,
@@ -256,10 +274,10 @@ impl Gateway {
             stored_providers: Vec<String>,
         }
         let start = Instant::now();
-        let provider = selected.unwrap_or(Provider::Anthropic);
         let response: Exchange = read(
             self.agent
                 .post(self.url("/v1/auth/exchange"))
+                .header("Cache-Control", "no-store")
                 .send_json(serde_json::json!({"account_token": token, "provider": provider, "credentials": {}}))
                 .map_err(unreachable)?,
             200,
@@ -273,22 +291,27 @@ impl Gateway {
         {
             return Err(fatal(INVALID));
         }
-        let header = sensitive(&response.grant, "")?;
-        let has = |name: &str| response.stored_providers.iter().any(|slot| slot == name);
-        match provider {
-            Provider::Anthropic if !has("anthropic") && has("openai") && selected.is_none() => {
-                return self.authorize(token, Some(Provider::Openai), Some(&response.tenant_id));
-            }
-            Provider::Anthropic if !has("anthropic") => return Err(fatal(LOGIN)),
-            Provider::Openai if !has("openai") => return Err(fatal(LOGIN)),
-            _ => {}
-        }
-        Ok(Grant {
+        let grant = Grant {
             tenant: response.tenant_id,
             provider,
-            header,
+            header: sensitive(&response.grant, "")?,
             renew_at: start + Duration::from_secs(response.expires_in - 180),
-        })
+        };
+        Ok((grant, response.stored_providers))
+    }
+
+    fn authorize(&self, token: &str, selected: Option<Provider>, tenant: Option<&str>) -> Result<Grant> {
+        let provider = selected.unwrap_or(Provider::Anthropic);
+        let (grant, stored) = self.exchange(token, provider, tenant)?;
+        let has = |name: &str| stored.iter().any(|slot| slot == name);
+        match provider {
+            Provider::Anthropic if !has("anthropic") && has("openai") && selected.is_none() => {
+                self.authorize(token, Some(Provider::Openai), Some(&grant.tenant))
+            }
+            Provider::Anthropic if !has("anthropic") => Err(fatal(LOGIN)),
+            Provider::Openai if !has("openai") => Err(fatal(LOGIN)),
+            _ => Ok(grant),
+        }
     }
 
     fn authorized(&self, account: &Account, cancel: &dyn Fn() -> bool) -> Result<Grant> {
