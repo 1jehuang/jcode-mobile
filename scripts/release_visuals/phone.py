@@ -34,8 +34,10 @@ INTERNAL_DEVICES = dict.fromkeys((
     'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
     'doom-backlog-menu', 'doom-backlog', 'doom-send',
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
+    'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
+    'route-running', 'route-unpriced', 'route-partial',
 ), (390, 844))
-INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'execution-large'), (320, 568)))
+INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'execution-large', 'route-keyboard'), (320, 568)))
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
 SIZES = DEVICES | INTERNAL_DEVICES
@@ -77,7 +79,7 @@ def sandbox(scene, binary, fixture):
     if action == 'execution-large':
         env['JCODE_MOBILE_TEXT_SCALE'] = '1.8'
     if action in INTERNAL_DEVICES or action == 'connected-draft':
-        env['JCODE_MOBILE_KEYBOARD'] = '1' if action in ('attachment-keyboard', 'execution-keyboard') else '0'
+        env['JCODE_MOBILE_KEYBOARD'] = '1' if action in ('attachment-keyboard', 'execution-keyboard', 'route-keyboard') else '0'
     elif action in PUBLIC_SYNC:
         script = Path(__file__).resolve()
         args.extend(['--ro-bind', str(script.with_name('public_sync.py')), '/fixtures/public_sync.py'])
@@ -210,7 +212,7 @@ def _inside(action, video=None, *coordinates):
         if video == 'restore-review':
             internal['start_review'](_xdotool)
         if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'start-tab', 'pull-refresh',
-                      'tab-activity', 'tab-activity-map'):
+                      'tab-activity', 'tab-activity-map', 'route-live', 'route-running'):
             # Complete the identical setup on both builds before recording.
             internal['interact'](action, _xdotool)
         if action in ('start-tab', 'pull-refresh'):

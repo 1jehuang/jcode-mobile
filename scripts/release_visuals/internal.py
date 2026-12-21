@@ -37,6 +37,9 @@ CAMERA_RECORDINGS = ('attachment-recording', 'attachment-recorded')
 CAMERA_PREVIEWS = ('attachment-preview', 'attachment-snapshot', 'attachment-keyboard', *CAMERA_RECORDINGS)
 EXECUTION = ('execution-mixed', 'execution-device', 'execution-idle', 'execution-empty',
              'execution-parked', 'execution-keyboard', 'execution-large')
+ROUTE = ('route-cost', 'route-price-tap', 'route-keyboard', 'route-unknown', 'route-oauth', 'route-live',
+         'route-running', 'route-unpriced', 'route-partial')
+REFRESH_ROUTE = threading.Event()
 DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
@@ -123,7 +126,7 @@ def messages(action):
         add('assistant', '', tool_calls=[dict(id=key, name=name, input=inputs)])
         add('tool', '', tool_results=[dict(tool_use_id=key, content=result)], **fields)
 
-    if action in EXECUTION:
+    if action in (*EXECUTION, *ROUTE):
         add('user', 'Check the trail map before we publish it.')
         add('assistant', 'The trail names match the guide. The route checks passed.')
     elif action == 'control-receipt':
@@ -288,6 +291,35 @@ def repo_catalog(*, long_list=False):
     return dict(ev='sessions', sessions=sessions)
 
 
+def serving_context(action, *, refreshed=False):
+    # Synthetic estimates are cumulative, with the same transcript on both
+    # sides. Neither a real account nor an inference request is involved.
+    context = dict(provider='openai', auth_method='api_key', model='gpt-5.1',
+                   session_api_cost=dict(nanos='1234567890', partial=False))
+    if action == 'route-running':
+        context['session_api_cost'] = dict(nanos='1578000000' if refreshed else '84000000', partial=False)
+    elif action == 'route-unpriced':
+        del context['session_api_cost']
+    elif action == 'route-partial':
+        context['session_api_cost'] = dict(nanos='5234000', partial=True)
+    elif action in ('route-oauth', 'route-unknown'):
+        del context['session_api_cost']
+        context['auth_method'] = 'oauth' if action == 'route-oauth' else None
+    elif action == 'route-keyboard':
+        context.update(session_api_cost=dict(nanos='750000', partial=True),
+                       execution_environments=[dict(kind='sandbox', name='Sandbox 1', state='idle')])
+    elif action == 'route-live':
+        if refreshed:
+            context.update(provider='anthropic', model='claude-opus-5-5',
+                           session_api_cost=dict(nanos='1578000000', partial=False),
+                           execution_environments=[dict(kind='sandbox', name='Sandbox 1', state='idle')])
+        else:
+            del context['session_api_cost']
+            context.update(auth_method='oauth',
+                           execution_environments=[dict(kind='device', name='Laptop', state='idle')])
+    return context
+
+
 def inventory(action):
     if action in REPOS:
         # One live receiver plus older chats put this computer second by use.
@@ -324,6 +356,8 @@ def inventory(action):
             session['message_count'] = len(_scroll_messages(action, session))
     if action in QUEUED:
         sessions[0]['busy'] = True
+    if action in ROUTE:
+        sessions[0]['context'].update(serving_context(action))
     if action in EXECUTION:
         # The same live context reaches both apps. An older build ignores
         # the optional snapshot, leaving only its single executor label.
@@ -512,6 +546,8 @@ def start(action, profile):
 
         def do_GET(self):
             path = self.path.partition('?')[0]
+            if action in ('route-live', 'route-running') and REFRESH_ROUTE.is_set():
+                sessions[0]['context'].update(serving_context(action, refreshed=True))
             if path == '/mobile/sessions':
                 answer = {'sessions': sessions}
             elif path == '/mobile/commands':
@@ -583,7 +619,12 @@ def start_review(touch):
 
 
 def interact(action, touch):
-    if action == 'execution-keyboard':
+    if action in ('route-live', 'route-running'):
+        # Reveal new metadata only on the next real app poll after setup.
+        REFRESH_ROUTE.set()
+    elif action in ('route-price-tap', 'route-partial'):
+        touch('mousemove', 710, 1596, 'click', 1)
+    elif action in ('execution-keyboard', 'route-keyboard'):
         touch('mousemove', 260, 992, 'click', 1)
     elif action == 'execution-parked':
         # Hold at the split. The right half previews the other tab's activity.
