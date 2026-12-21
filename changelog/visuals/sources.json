@@ -22,5 +22,17 @@
     "jcode_revision": "5e60d7d1e97e345e2aaa4b3eb41c8c8187a403ef",
     "gpui_revision": "3589779ef865497a475632dd6be232d6bfc1a97c",
     "lock_sha256": "73c4004baa7f98fd361397f16a0e8c886110e48144f927f920073699653009c3"
+  },
+  "build-1797845168": {
+    "revision": "4528132ffc35ad900a394b3d7b6d5ff42f38850e",
+    "jcode_revision": "6f3dd2be37d30f494f3ac2ffc6ee0e6d66a18c95",
+    "gpui_revision": "3589779ef865497a475632dd6be232d6bfc1a97c",
+    "lock_sha256": "473a83b85fd9d55bf31427adc2fbcaa32ac7ef8856687f336cdcf4e4e7794398"
+  },
+  "build-1797875561": {
+    "revision": "5a2b9555aa83a66d1008f1baa8d2a354ba02a607",
+    "jcode_revision": "6f3dd2be37d30f494f3ac2ffc6ee0e6d66a18c95",
+    "gpui_revision": "3589779ef865497a475632dd6be232d6bfc1a97c",
+    "lock_sha256": "473a83b85fd9d55bf31427adc2fbcaa32ac7ef8856687f336cdcf4e4e7794398"
   }
 }
