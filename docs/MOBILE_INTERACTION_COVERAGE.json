@@ -1,6 +1,37 @@
 {
   "entries": [
     {
+      "owner": "src/app/queue_swipe.rs::impl:MobileApp::edit_rejected_prompt",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click": 1},
+      "controls": {
+        "debug_selector:macro:format:literal:edit-rejected-{id}": 1,
+        "id:tuple:literal:edit-rejected": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/cloud_recovery_tests.rs::cloud_edit_recovers_original_movie_only_after_the_new_draft_is_clear",
+            "src/app/cloud_recovery_tests.rs::cloud_login_review_chooses_a_route_without_resubmitting_the_rejected_prompt"
+          ],
+          "note": "Tap Edit with a new caption, then a new photo, then an empty draft. Only the third tap restores the original clip. Opening the account picker and choosing another model does not resend the failed text."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": ["src/app/cloud_recovery_tests.rs::cloud_edit_never_offers_to_resend_an_uncertain_delivery"],
+          "note": "An ambiguous error with identical copy grants no Edit action for the original or the unconfirmed follow-up."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Real provider renewal and device playback of a restored camera movie are outside the offline touch fixture."
+        }
+      ]
+    },
+    {
       "owner": "src/app/queue_swipe.rs::impl:MobileApp::swipe_to_recall",
       "renderer": true,
       "handler": false,
@@ -783,10 +814,15 @@
   "renderer": true,
   "handler": false,
   "events": {"on_click": 1},
-  "controls": {"debug_selector:dynamic:block": 1, "debug_selector:macro:format:literal:file-{id}": 1, "debug_selector:macro:format:literal:video-{id}": 1, "id:tuple:literal:play-video": 1},
+  "controls": {"debug_selector:macro:format:literal:file-{id}": 1, "debug_selector:macro:format:literal:image-loading-{id}": 1, "debug_selector:macro:format:literal:image-placeholder-{id}": 1, "debug_selector:macro:format:literal:video-{id}": 1, "id:tuple:literal:play-video": 1},
   "owner": "src/app/attachments.rs::impl:MobileApp::photo",
   "coverage_scope": "partial",
   "coverage": [
+    {
+      "kind": "hit_tested",
+      "tests": ["src/app/attachment_tests.rs::inline::first_frame_send_reuses_dark_thumbnail_and_frames_loading_photo"],
+      "note": "The first draw inside touch release includes a loading frame and the already decoded black photo, without a network response or timer tick."
+    },
     {
       "kind": "state_model_mocked",
       "tests": ["src/app/attachment_tests.rs::undecodable_image_settles_to_explicit_unavailable_state", "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview", "src/app/attachment_tests.rs::video_picker_keeps_valid_items_and_sends_without_image_decoding"],
@@ -1438,11 +1474,21 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:literal:activity-elapsed": 1
+        "debug_selector:literal:activity-elapsed": 1,
+        "debug_selector:literal:activity-uploading": 1
       },
       "owner": "src/app/activity_status.rs::impl:MobileApp::activity_row",
       "coverage_scope": "partial",
       "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/attachment_tests.rs::inline::media_upload_is_only_the_live_unaccepted_direct_turn",
+            "src/app/attachment_tests.rs::inline::first_frame_woken_media_moves_from_draft_to_upload",
+            "src/app/attachment_tests.rs::inline::first_frame_voice_photo_is_visible_before_and_after_transcription"
+          ],
+          "note": "The direct upload activity belongs to the initiating attachment only. Cover wake history with a repeated caption, dictation handoff, unrelated session events, matching acceptance and terminal failure."
+        },
         {
           "kind": "state_model_mocked",
           "tests": [
@@ -1613,6 +1659,7 @@
       "controls": {
         "debug_selector:dynamic:block": 2,
         "debug_selector:literal:composer-connection-status": 1,
+        "debug_selector:literal:video-frames-disclosure": 1,
         "debug_selector:literal:voice-status": 1,
         "id:literal:chat-composer": 1,
         "id:literal:chat-metadata": 1,
