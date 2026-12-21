@@ -1,10 +1,120 @@
-// The live cards, v1 snapshot and full-screen reader all use the same offline
-// WebKit policy. Only Rust supplies documents. There is no script message bridge.
+// Only Rust supplies the outer document. The web bit opts in to network
+// resources, not to navigation or privileges for the sandboxed child frame.
 import Foundation
 
 struct PreviewSource: Decodable {
     let title: String
     let document: String
+    private let web: Bool?
+
+    func policy(snapshot: Bool = false) -> HTMLPolicy {
+        if snapshot { return .snapshot }
+        return web == true ? .web : .offline
+    }
+}
+
+enum HTMLPolicy {
+    case snapshot, offline, web
+
+    var interactive: Bool { self != .snapshot }
+
+    // No popup targets or replacement of the original trusted document.
+    // Resources may use HTTPS, but frames must always stay local.
+    static func allowsNavigation(_ url: String?, mainFrame: Bool?, committed: Bool) -> Bool {
+        guard let mainFrame else { return false }
+        if mainFrame { return !committed && url == "about:blank" }
+        return url == "about:blank" || url == "about:srcdoc"
+    }
+
+    // In addition to the inherited CSP, deny these schemes in WebKit itself.
+    // Its content filter regex language does not support disjunction.
+    var rules: String {
+        let network = self == .web ? ["^http:", "^ws:"] : ["^https?:", "^wss?:"]
+        let blocked = network + ["^ftp:", "^file:", "^content:"]
+        return "[" + blocked.map {
+            #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"block"}}"#
+        }.joined(separator: ",") + "]"
+    }
+}
+
+// WKScriptMessageHandlerWithReply is visible to all frames. A child message
+// must neither spend a tap nor reach the decoder, even during a valid gesture.
+struct HTMLActivation {
+    private var interval: ClosedRange<DispatchTime>?
+
+    mutating func begin(at time: DispatchTime = .now()) {
+        interval = time...(time + .milliseconds(1500))
+    }
+
+    mutating func consume(mainFrame: Bool, at time: DispatchTime = .now()) -> Bool {
+        guard mainFrame, let interval else { return false }
+        self.interval = nil
+        return interval.contains(time)
+    }
+}
+
+public typealias HTMLDraft = @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32
+
+enum HTMLAction: Equatable {
+    case openURL(URL), share(String), copyToClipboard(String), sendPrompt(String)
+
+    private struct Request: Decodable {
+        let id: Int32
+        let action: String
+        let value: String
+    }
+
+    init?(_ body: Any) {
+        guard let text = body as? String, text.utf8.count <= 32 * 1024,
+              let request = try? JSONDecoder().decode(Request.self, from: Data(text.utf8)),
+              request.id > 0, request.value.utf8.count <= 4096,
+              !request.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        switch request.action {
+        case "openURL":
+            guard let url = Self.browserURL(request.value) else { return nil }
+            self = .openURL(url)
+        case "share": self = .share(request.value)
+        case "copyToClipboard": self = .copyToClipboard(request.value)
+        case "sendPrompt": self = .sendPrompt(request.value)
+        default: return nil
+        }
+    }
+
+    // Rust copies the bytes during this call. Only a queued, unsent draft
+    // counts as success, not a missing callback or a rejected request.
+    func queueDraft(using callback: HTMLDraft?) -> Bool {
+        guard case .sendPrompt(let value) = self, let callback else { return false }
+        return Array(value.utf8).withUnsafeBufferPointer { callback($0.baseAddress, $0.count) == 1 }
+    }
+
+    private static func browserURL(_ value: String) -> URL? {
+        // Foundation may silently escape bad input. Check before parsing and
+        // reject ambiguous authorities that a browser could interpret differently.
+        guard value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let decoded = value.removingPercentEncoding, !decoded.contains("\\"),
+              decoded.rangeOfCharacter(from: .controlCharacters) == nil,
+              let parts = URLComponents(string: value), let scheme = parts.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", parts.user == nil, parts.password == nil,
+              parts.rangeOfPort == nil || (1...65535).contains(parts.port ?? 0),
+              let url = parts.url, let host = url.host, !host.isEmpty else { return nil }
+        let authority = value.dropFirst(scheme.count + 3).prefix { !"/?#".contains($0) }
+        guard !authority.isEmpty, !authority.hasSuffix(":"), !authority.contains("%") else { return nil }
+        if authority.hasPrefix("[") {
+            var address = in6_addr()
+            return inet_pton(AF_INET6, host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")), &address) == 1 ? url : nil
+        }
+        let name = host.hasSuffix(".") ? host.dropLast() : host[...]
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard name.utf8.count <= 253, labels.allSatisfy({ label in
+            (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-" &&
+            label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }) else { return nil }
+        if labels.last?.allSatisfy(\.isNumber) == true {
+            var address = in_addr()
+            guard inet_pton(AF_INET, String(name), &address) == 1 else { return nil }
+        }
+        return url
+    }
 }
 
 // Wire format and layout math are also exercised by the host-side Swift tests.
@@ -93,32 +203,35 @@ public func jcodeInlineSurfaces(_ bytes: UnsafePointer<UInt8>?, _ length: Int,
 }
 
 @MainActor
-private final class OfflineWebView: WKWebView, WKNavigationDelegate, WKUIDelegate {
-    private static var rules: WKContentRuleList?
-    private static var waiting: [(WKContentRuleList?) -> Void] = []
+private final class PreviewWebView: WKWebView, WKNavigationDelegate {
+    private static var rules: [String: WKContentRuleList] = [:]
+    private static var waiting: [String: [(WKContentRuleList?) -> Void]] = [:]
+    private let policy: HTMLPolicy
+    private let panels: PreviewPanels
     private let navigation: (Bool) -> Void
     private var awaitingTouch: Bool
+    private var committed = false
+    private var actions: HTMLActions?
 
-    static func withRules(_ ready: @escaping (WKContentRuleList?) -> Void) {
-        if let rules { ready(rules); return }
-        waiting.append(ready)
-        guard waiting.count == 1 else { return }
-        // In addition to the inherited CSP and opaque, scripts-only srcdoc,
-        // deny network and filesystem resources at the WebKit process boundary.
-        // Content filters use WebKit's restricted regex language, not ICU.
-        // A disjunction rejects the entire list and would leave the reader closed.
-        let deny = #"[{"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^ftp:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^file:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^content:"},"action":{"type":"block"}}]"#
-        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "JcodeOfflinePreviewV1",
-            encodedContentRuleList: deny) { rules, _ in
-                Self.rules = rules
-                let callbacks = Self.waiting
-                Self.waiting.removeAll()
+    static func withRules(_ policy: HTMLPolicy, _ ready: @escaping (WKContentRuleList?) -> Void) {
+        // Network-enabled cards and offline snapshots may start simultaneously.
+        let key = policy == .web ? "JcodeWebPreviewV1" : "JcodeOfflinePreviewV1"
+        if let cached = rules[key] { ready(cached); return }
+        waiting[key, default: []].append(ready)
+        guard waiting[key]?.count == 1 else { return }
+        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: key,
+            encodedContentRuleList: policy.rules) { rules, _ in
+                Self.rules[key] = rules
+                let callbacks = Self.waiting.removeValue(forKey: key) ?? []
                 for callback in callbacks { callback(rules) }
             }
     }
 
-    init(frame: CGRect, rules: WKContentRuleList, inline: Bool = false, navigation: @escaping (Bool) -> Void) {
-        self.awaitingTouch = inline
+    init(frame: CGRect, rules: WKContentRuleList, policy: HTMLPolicy, inline: Bool = false,
+         onDraft: @escaping () -> Void = {}, navigation: @escaping (Bool) -> Void) {
+        self.policy = policy
+        self.panels = policy.interactive ? PreviewPanels() : SnapshotPanels()
+        self.awaitingTouch = inline || !policy.interactive
         self.navigation = navigation
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -126,14 +239,22 @@ private final class OfflineWebView: WKWebView, WKNavigationDelegate, WKUIDelegat
         config.userContentController.add(rules)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = .all
+        config.allowsInlineMediaPlayback = policy.interactive
         config.allowsAirPlayForMediaPlayback = false
         config.allowsPictureInPictureMediaPlayback = false
-        config.userContentController.addUserScript(WKUserScript(source:
-            "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','WebTransport']) Object.defineProperty(window,k,{value:undefined});",
-            injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        // Mask WebKit's page-world handler in children as a courtesy. The
+        // authoritative frame check is native, independent of this script.
+        config.userContentController.addUserScript(WKUserScript(source: """
+            for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','WebTransport']) {
+                try { Object.defineProperty(window,k,{value:undefined,configurable:false}); } catch {}
+            }
+            if (window !== top) { try { Object.defineProperty(window,'webkit',{value:undefined,configurable:false}); } catch {} }
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         super.init(frame: frame, configuration: config)
         navigationDelegate = self
-        uiDelegate = self
+        uiDelegate = panels
+        isUserInteractionEnabled = policy.interactive
+        if policy.interactive { actions = HTMLActions(browser: self, onDraft: onDraft) }
         allowsLinkPreview = false
         allowsBackForwardNavigationGestures = false
         scrollView.contentInsetAdjustmentBehavior = .never
@@ -150,32 +271,69 @@ private final class OfflineWebView: WKWebView, WKNavigationDelegate, WKUIDelegat
         return hit
     }
 
+    // Assistive activation can arrive without a touch. Preserve WebKit's own
+    // accessibility tree and default action. Focus alone is not activation.
+    override func accessibilityActivate() -> Bool {
+        guard policy.interactive, isUserInteractionEnabled, window?.isKeyWindow == true else { return false }
+        let wasAwaitingTouch = awaitingTouch
+        awaitingTouch = false
+        guard super.accessibilityActivate() else { awaitingTouch = wasAwaitingTouch; return false }
+        actions?.beginActivation()
+        return true
+    }
+
+    func deactivate() {
+        actions?.detach()
+        actions = nil
+        isUserInteractionEnabled = false
+        stopLoading()
+    }
+
     func detach() {
         navigationDelegate = nil
         uiDelegate = nil
-        stopLoading()
+        deactivate()
         removeFromSuperview()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let url = action.request.url?.absoluteString ?? ""
-        let local = url == "about:blank" || url == "about:srcdoc"
-        decisionHandler(local && action.navigationType == .other && action.targetFrame != nil ? .allow : .cancel)
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        // Links and window.open go through the activated action, not here.
+        let local = HTMLPolicy.allowsNavigation(action.request.url?.absoluteString,
+            mainFrame: action.targetFrame?.isMainFrame, committed: committed)
+        decisionHandler(local && action.navigationType == .other ? .allow : .cancel)
     }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { self.navigation(true) }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        committed = true
+        // A slow script, image or streaming request must not keep the reader's
+        // placeholder up or trigger the card watchdog. Size still follows title.
+        if policy == .web { self.navigation(true) }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if policy != .web { self.navigation(true) }
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { self.navigation(false) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { self.navigation(false) }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { navigation(false) }
+}
+
+// On iOS, leaving runOpenPanel unimplemented gives a real file input Safari's
+// own user-activated picker. No JS file bridge or direct filesystem access.
+@MainActor
+private class PreviewPanels: NSObject, WKUIDelegate {
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-                 decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
     func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo,
-                 decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+}
+
+@MainActor
+private final class SnapshotPanels: PreviewPanels {
     @available(iOS 18.4, *)
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
         completionHandler(nil)
     }
 }
@@ -185,7 +343,7 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
     private static var mounted: [UInt64: LiveHTML] = [:]
     private let id: UInt64
     private let event: HTMLSurfaceEvent
-    private var browser: OfflineWebView?
+    private var browser: PreviewWebView?
     private var browserFrame = CGRect.zero
     private var pendingDocument: String?
     private var titleObservation: NSKeyValueObservation?
@@ -247,11 +405,12 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             if let self, !self.loaded { self.fail() }
         }
-        OfflineWebView.withRules { [weak self] rules in
+        let policy = source.policy()
+        PreviewWebView.withRules(policy) { [weak self] rules in
             guard let self, Self.mounted[self.id] === self else { return }
             guard let rules, let document = self.pendingDocument else { self.fail(); return }
             self.pendingDocument = nil
-            let web = OfflineWebView(frame: self.browserFrame, rules: rules, inline: true) { [weak self] success in
+            let web = PreviewWebView(frame: self.browserFrame, rules: rules, policy: policy, inline: true) { [weak self] success in
                 if success { self?.loaded = true } else { self?.fail() }
             }
             self.browser = web
@@ -320,7 +479,7 @@ private final class HTMLReader: UIViewController {
     private let id: UInt64
     private let source: PreviewSource
     private let callback: HTMLFrame
-    private var browser: OfflineWebView?
+    private var browser: PreviewWebView?
     private var finished = false
     private let placeholder = UILabel()
 
@@ -343,6 +502,9 @@ private final class HTMLReader: UIViewController {
             reader.navigationItem.rightBarButtonItem = UIBarButtonItem(
                 barButtonSystemItem: .done, target: reader, action: #selector(close))
             root.present(navigation, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak reader] in
+                if let reader, !reader.placeholder.isHidden { reader.finish(nil) }
+            }
         } else {
             // Mount below the opaque GPUI surface, never above its hit targets.
             pending[id] = reader
@@ -352,9 +514,10 @@ private final class HTMLReader: UIViewController {
             window.insertSubview(reader.view, at: 0)
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak reader] in reader?.finish(nil) }
         }
-        OfflineWebView.withRules { [weak reader] rules in
+        let policy = source.policy(snapshot: id != 0)
+        PreviewWebView.withRules(policy) { [weak reader] rules in
             guard let rules else { reader?.finish(nil); return }
-            reader?.load(rules)
+            reader?.load(rules, policy)
         }
     }
 
@@ -369,10 +532,11 @@ private final class HTMLReader: UIViewController {
         view.addSubview(placeholder)
     }
 
-    private func load(_ rules: WKContentRuleList) {
+    private func load(_ rules: WKContentRuleList, _ policy: HTMLPolicy) {
         guard !finished else { return }
         loadViewIfNeeded()
-        let web = OfflineWebView(frame: view.bounds, rules: rules) { [weak self] success in
+        let web = PreviewWebView(frame: view.bounds, rules: rules, policy: policy,
+                                 onDraft: { [weak self] in self?.close() }) { [weak self] success in
             if success { self?.loaded() } else { self?.finish(nil) }
         }
         browser = web
@@ -392,7 +556,9 @@ private final class HTMLReader: UIViewController {
 
     @objc private func close() {
         finished = true
-        browser?.stopLoading()
+        // Disable the bridge immediately, but keep the page visible throughout
+        // UIKit's dismissal animation.
+        browser?.deactivate()
         dismiss(animated: true)
     }
 
