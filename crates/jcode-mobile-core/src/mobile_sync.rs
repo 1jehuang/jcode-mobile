@@ -815,6 +815,9 @@ pub fn message(account: &Account, session: &SyncedSession, text: &str) -> Result
     message_with_images(account, session, text, &[])
 }
 
+/// Total decoded attachment bytes that fit in one synced command.
+pub const MAX_ATTACHMENT_BYTES: usize = 1024 * 1024;
+
 /// Keep base64 command data below the synced store's per-row budget.
 pub fn validate_message_images(images: &[crate::SessionImage]) -> Result<(), String> {
     if images.len() > 4 {
@@ -825,7 +828,7 @@ pub fn validate_message_images(images: &[crate::SessionImage]) -> Result<(), Str
     for image in images {
         image.validate_attachment()?;
         total = total.saturating_add(image.bytes.len());
-        if total > 1024 * 1024 {
+        if total > MAX_ATTACHMENT_BYTES {
             return Err("Computer sync allows 1 MiB of attachments per message.".into());
         }
     }

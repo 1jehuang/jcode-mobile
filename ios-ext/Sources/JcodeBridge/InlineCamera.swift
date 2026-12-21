@@ -21,14 +21,22 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     private let compact: Bool
     private let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
+    private let movie = AVCaptureMovieFileOutput()
     // Stop the previous session before configuring a replacement, even on a
     // quick close/reopen or a swipe from the tray to the large viewfinder.
     static let queue = DispatchQueue(label: "sh.jcode.mobile.inline-camera")
     private let view = PreviewView()
     private let shutter = UIButton(type: .custom)
     private let close = UIButton(type: .system)
-    private var finished = false
-    private var capturing = false
+    private let badge = UILabel()
+    private let stopMark = UIView()
+    // Main-thread only. The capture queue never decides whether a lift,
+    // cancellation or a late device callback still belongs to this view.
+    private enum Capture {
+        case preview, photo, configuring, movie, saving, capped(PickedMedia), finished
+    }
+    private var state = Capture.preview
+    private var finished: Bool { if case .finished = state { return true }; return false }
     /// Slot from Rust. It can arrive before the permission prompt is answered.
     private var slot: CGRect?
     private var started = false
@@ -40,19 +48,41 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(cancel(_:)),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
+        for name in [UIApplication.willResignActiveNotification, AVCaptureSession.wasInterruptedNotification,
+                     AVCaptureSession.runtimeErrorNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(interrupted), name: name,
+                object: name == UIApplication.willResignActiveNotification ? nil : session)
+        }
     }
 
     /// At most one terminal status per camera, then the view goes away.
     /// `notify` is false when Rust closed it and already knows.
     func finish(_ status: Int32, notify: Bool = true) {
         guard !finished else { return }
-        finished = true
+        state = .finished
         NotificationCenter.default.removeObserver(self)
         view.removeFromSuperview()
-        let session = self.session
-        Self.queue.async { if session.isRunning { session.stopRunning() } }
+        Self.queue.async { [movie, session] in
+            if movie.isRecording { movie.stopRecording() }
+            if session.isRunning { session.stopRunning() }
+        }
         if InlineCamera.current === self { InlineCamera.current = nil }
         if notify { callback(request, status, nil, 0, nil) }
+    }
+
+    @objc private func interrupted(_ notification: Notification) {
+        DispatchQueue.main.async {
+            // A permission prompt can interrupt an idle preview. It must not
+            // resume a recording after the user's finger is gone.
+            if case .preview = self.state, notification.name != AVCaptureSession.runtimeErrorNotification { return }
+            self.finish(2)
+        }
+    }
+
+    private func complete(_ item: PickedMedia) {
+        guard !finished else { return }
+        item.deliver(request, callback)
+        finish(1)
     }
 
     func start() {
@@ -94,7 +124,7 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         view.layer.cornerRadius = 14
         view.isHidden = true
 
-        // The whole small tile is a single GPUI button. Its tap must claim
+        // The whole small tile is a single GPUI button. A tap or hold must claim
         // the draft in Rust *before* the shutter fires. Don't steal gestures
         // or expose a second accessibility target here.
         view.isUserInteractionEnabled = !compact
@@ -103,10 +133,27 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         shutter.layer.borderColor = UIColor(white: 0, alpha: 0.35).cgColor
         shutter.layer.borderWidth = 3
         shutter.accessibilityLabel = "Take photo"
+        shutter.accessibilityHint = "Hold to record video. Release to attach."
         shutter.addTarget(self, action: #selector(capture), for: .touchUpInside)
+        stopMark.isUserInteractionEnabled = false
+        stopMark.backgroundColor = .systemRed
+        stopMark.layer.cornerRadius = 4
+        stopMark.isHidden = true
+        shutter.addSubview(stopMark)
         view.addSubview(shutter)
 
-        if !compact { addCloseButton() }
+        badge.isHidden = true
+        badge.font = .systemFont(ofSize: 12, weight: .semibold)
+        badge.textColor = .white
+        badge.textAlignment = .center
+        badge.layer.cornerRadius = 12
+        badge.clipsToBounds = true
+        view.addSubview(badge)
+        if !compact {
+            // UIKit cancels touchUpInside once the hold wins over a tap.
+            shutter.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(holdShutter)))
+            addCloseButton()
+        }
         window.addSubview(view)
         Self.queue.async {
             self.session.startRunning()
@@ -137,21 +184,27 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         guard started else { return }
         if rect.width < 1 || rect.height < 1 {
             view.isHidden = true
+            switch state {
+            case .configuring, .movie, .capped: finish(2)
+            default: break
+            }
             return
         }
+        if case .saving = state { return }
         view.frame = rect
         let side: CGFloat = compact ? 40 : 58
         let x = compact ? rect.width - side - 12 : (rect.width - side) / 2
         let y = compact ? (rect.height - side) / 2 : rect.height - side - 12
         shutter.frame = CGRect(x: x, y: y, width: side, height: side)
         shutter.layer.cornerRadius = side / 2
+        stopMark.frame = shutter.bounds.insetBy(dx: side * 0.275, dy: side * 0.275)
         close.frame = CGRect(x: 4, y: 4, width: 44, height: 44)
         view.isHidden = false
         view.superview?.bringSubviewToFront(view)
     }
 
     func snapshot(_ token: UInt64) -> Bool {
-        guard compact, token == request, started, !finished, !capturing,
+        guard compact, token == request, started, case .preview = state,
               !view.isHidden, UIApplication.shared.applicationState == .active else { return false }
         view.isHidden = true
         capture()
@@ -159,8 +212,8 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     }
 
     @objc private func capture() {
-        guard !finished, !capturing else { return }
-        capturing = true
+        guard case .preview = state else { return }
+        state = .photo
         shutter.alpha = 0.5
         let settings = AVCapturePhotoSettings()
         let output = self.output
@@ -178,33 +231,168 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let data = error == nil ? photo.fileDataRepresentation().flatMap(encodePhoto) : nil
         DispatchQueue.main.async {
-            guard !self.finished else { return }
-            if let data {
-                data.withUnsafeBytes { raw in
-                    "image/jpeg".withCString { type in
-                        self.callback(self.request, 0, raw.bindMemory(to: UInt8.self).baseAddress, data.count, type)
-                    }
-                }
-            } else {
-                self.callback(self.request, 6, nil, 0, nil)
-            }
-            self.finish(1)
+            self.complete(data.map { .file($0, "image/jpeg") } ?? .invalidPhoto)
         }
     }
 
     // An interrupted capture may never deliver didFinishProcessingPhoto.
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
         guard error != nil else { return }
-        DispatchQueue.main.async {
-            guard !self.finished else { return }
-            self.callback(self.request, 6, nil, 0, nil)
-            self.finish(1)
-        }
+        DispatchQueue.main.async { self.complete(.invalidPhoto) }
     }
 
     private func keyWindow() -> UIWindow? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.flatMap { $0.windows }.first
+    }
+}
+
+extension InlineCamera: AVCaptureFileOutputRecordingDelegate {
+    @objc private func holdShutter(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began: _ = beginMovie(limit: Int64(maxVideoBytes))
+        case .ended: _ = endMovie()
+        case .cancelled:
+            if case .preview = state { return } // microphone prompt
+            finish(2)
+        default: break
+        }
+    }
+
+    func movieCommand(_ token: UInt64, limit: Int64) -> Int32 {
+        guard compact, token == request, limit >= 0 else { return 0 }
+        return limit == 0 ? endMovie() : beginMovie(limit: limit)
+    }
+
+    private func showBadge(_ text: String, recording: Bool = false) {
+        badge.text = text
+        badge.backgroundColor = recording ? UIColor(red: 0.73, green: 0.11, blue: 0.09, alpha: 1)
+                                          : UIColor(white: 0, alpha: 0.75)
+        let width = max(48, badge.intrinsicContentSize.width + 16)
+        badge.frame = CGRect(x: compact ? 10 : 52, y: 10, width: width, height: 24)
+        badge.isHidden = false
+    }
+
+    private func beginMovie(limit: Int64) -> Int32 {
+        guard case .preview = state, started, !view.isHidden,
+              UIApplication.shared.applicationState == .active else { return 0 }
+        let audio = AVCaptureDevice.authorizationStatus(for: .audio)
+        if audio == .notDetermined {
+            // The prompt interrupts the touch. Never start recording from
+            // the permission callback, even if it arrives immediately.
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                DispatchQueue.main.async {
+                    guard let self, case .preview = self.state else { return }
+                    self.showBadge(granted ? "Hold again for video" : "Hold for muted video")
+                }
+            }
+            return 2
+        }
+        state = .configuring
+        shutter.backgroundColor = UIColor(white: 0, alpha: 0.4)
+        shutter.layer.borderColor = UIColor.white.cgColor
+        stopMark.isHidden = false
+        showBadge("Starting…")
+        let orientation = view.previewLayer.connection?.videoOrientation ?? .portrait
+        Self.queue.async {
+            self.configureMovie(audio: audio == .authorized, limit: min(limit, Int64(maxVideoBytes)))
+            let video = self.movie.connection(with: .video)
+            if video?.isVideoOrientationSupported == true { video?.videoOrientation = orientation }
+            let ready = self.session.isRunning && video?.isActive == true
+            DispatchQueue.main.async {
+                // A fast lift or a closed tab can win while hardware is changing modes.
+                guard case .configuring = self.state else { return }
+                guard ready else { self.movieFailed(); return }
+                guard UIApplication.shared.applicationState == .active else { self.finish(2); return }
+                self.state = .movie
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+                Self.queue.async { self.movie.startRecording(to: url, recordingDelegate: self) }
+            }
+        }
+        return 1
+    }
+
+    // Keep full-quality photo mode and the microphone off until an actual hold.
+    private func configureMovie(audio: Bool, limit: Int64) {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        session.removeOutput(output)
+        let preset: AVCaptureSession.Preset = limit < Int64(maxVideoBytes) ? .medium : .hd1280x720
+        guard session.canSetSessionPreset(preset) else { return }
+        session.sessionPreset = preset
+        if audio, let mic = AVCaptureDevice.default(for: .audio),
+           let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
+            session.addInput(input)
+        }
+        guard session.canAddOutput(movie) else { return }
+        session.addOutput(movie)
+        // Allow space for MOV metadata. The bounded reader and Rust still
+        // enforce the exact attachment and computer-sync limits at delivery.
+        movie.maxRecordedFileSize = limit - min(limit / 8, 64 * 1024)
+    }
+
+    private func endMovie() -> Int32 {
+        switch state {
+        case .configuring:
+            movieFailed() // never begin a delayed recording after lift
+        case .movie:
+            state = .saving
+            view.isHidden = true
+            Self.queue.async { self.movie.stopRecording() }
+        case .capped(let item):
+            complete(item)
+        default: return 0
+        }
+        return 1
+    }
+
+    private func movieFailed() {
+        guard !finished else { return }
+        callback(request, 11, nil, 0, nil)
+        finish(1)
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL,
+                    from connections: [AVCaptureConnection]) {
+        let sound = connections.contains { $0.inputPorts.contains { $0.mediaType == .audio } }
+        DispatchQueue.main.async {
+            if case .movie = self.state {
+                self.showBadge(sound ? "REC" : "REC · Muted", recording: true)
+                self.shutter.accessibilityLabel = "Recording video. Release to attach."
+            } else {
+                // Lift can arrive between startRecording and the first sample.
+                Self.queue.async { if self.movie.isRecording { self.movie.stopRecording() } }
+            }
+        }
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo url: URL,
+                    from connections: [AVCaptureConnection], error: Error?) {
+        // File finalization is asynchronous. Always delete the private MOV,
+        // including after a cancellation, interruption or rejected clip.
+        Self.queue.async {
+            defer { try? FileManager.default.removeItem(at: url) }
+            if self.session.isRunning { self.session.stopRunning() }
+            let capped = (error as? AVError)?.code == .maximumFileSizeReached
+            let saved = (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
+            let item = error == nil || (capped && saved) ? readVideo(url) : PickedMedia.invalidVideo
+            DispatchQueue.main.async {
+                guard !self.finished else { return }
+                if case .invalidVideo = item { self.movieFailed(); return }
+                if case .saving = self.state {
+                    self.complete(item)
+                } else if capped, case .movie = self.state {
+                    // Reaching the limit is not consent to attach. The finger
+                    // still owns the gesture and cancellation must discard it.
+                    self.state = .capped(item)
+                    self.stopMark.isHidden = true
+                    self.showBadge("Limit reached")
+                } else {
+                    self.finish(2)
+                }
+            }
+        }
     }
 }
 
@@ -222,7 +410,7 @@ public func jcode_camera_open_v2(_ request: UInt64, _ callback: MediaCallback?) 
     openCamera(request, callback, compact: false)
 }
 
-/// No system-camera fallback and no photo until the preview is explicitly tapped.
+/// No system-camera fallback and no capture until the preview is tapped or held.
 @_cdecl("jcode_camera_preview")
 public func jcode_camera_preview(_ request: UInt64, _ callback: MediaCallback?) -> Int32 {
     openCamera(request, callback, compact: true)
@@ -231,6 +419,13 @@ public func jcode_camera_preview(_ request: UInt64, _ callback: MediaCallback?) 
 @_cdecl("jcode_camera_snapshot")
 public func jcode_camera_snapshot(_ request: UInt64) -> Int32 {
     InlineCamera.current?.snapshot(request) == true ? 1 : 0
+}
+
+/// Positive limit starts a hold, zero releases it. 1 accepted, 2 ask for
+/// microphone permission and retry with a fresh hold, 0 unavailable.
+@_cdecl("jcode_camera_movie")
+public func jcode_camera_movie(_ request: UInt64, _ limit: Int64) -> Int32 {
+    InlineCamera.current?.movieCommand(request, limit: limit) ?? 0
 }
 
 private func openCamera(_ request: UInt64, _ callback: MediaCallback?, compact: Bool) -> Int32 {

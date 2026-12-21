@@ -378,7 +378,8 @@ fn tray_camera_is_passive_until_a_live_tile_tap_and_never_sends(cx: &mut TestApp
     let current = view.update(cx, |app, cx| {
         let current = app.attach.tray_camera.unwrap();
         assert_ne!(current, first);
-        app.take_tray_photo(first, cx);
+        app.begin_tray_capture(first, false, cx);
+        app.begin_tray_capture(first, true, cx);
         app.on_media(first, Event::Unavailable, cx);
         assert!(!app.attaching_media());
         assert_eq!(app.attach.tray_camera, Some(current));
@@ -460,10 +461,13 @@ fn tray_video_lift_over_send_appends_once_without_sending(cx: &mut TestAppContex
     assert!(cx.debug_bounds("attachment-menu").is_some());
     assert!(cx.debug_bounds("attach-preview").is_some());
     assert!(cx.debug_bounds("attaching-photo-indicator").is_none());
-    view.read_with(cx, |app, _| {
+    view.update(cx, |app, cx| {
         let pick = app.attach.target.expect("hold must claim the draft before lift");
         assert_eq!((pick.request, pick.tab, pick.source), (request, tab, Source::Camera));
         assert!(app.attach.menu && app.attaching_media());
+        // The clip is not authorized to enter the draft before release.
+        app.on_media(request, Event::Attachment(video()), cx);
+        assert_eq!(app.attach.pending, [photo()]);
     });
     touch_at(cx, 7, Ended, send);
     assert!(cx.debug_bounds("attachment-menu").is_none());
@@ -510,6 +514,51 @@ fn tray_video_cancel_or_tab_switch_discards_late_capture(cx: &mut TestAppContext
             app.on_media(request, Event::Done, cx);
             assert!(app.attach.pending.is_empty() && app.session.transcript.is_empty());
             assert!(app.parked.iter().all(|tab| tab.attachments.is_empty()));
+        });
+    }
+}
+
+#[gpui::test]
+fn tray_video_rejected_hold_never_falls_through_to_snapshot(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(serde_json::from_value(serde_json::json!({
+            "session_id": "full-draft", "source": "local", "live": true, "busy": false
+        })).unwrap(), None, cx);
+        let limit = jcode_mobile_core::mobile_sync::MAX_ATTACHMENT_BYTES;
+        app.attach.pending.push(SessionImage::new("image/jpeg", vec![1; limit]));
+    });
+    let (request, at) = press_tray_preview(&view, cx, 501);
+    touch_at(cx, 7, Ended, at);
+    view.read_with(cx, |app, _| {
+        assert!(app.test_toast().unwrap().contains("No room for video"));
+        assert_eq!(app.attach.tray_camera, Some(request));
+        assert!(app.attach.menu && !app.attaching_media());
+        assert_eq!(app.attach.pending.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn tray_video_hidden_or_failed_recording_unlocks_draft(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    for hidden in [false, true] {
+        let (request, at) = press_tray_preview(&view, cx, 501);
+        view.update(cx, |app, cx| {
+            assert!(app.attach.holding_video());
+            if hidden {
+                app.model_picker = true;
+                cx.notify();
+            } else {
+                app.on_media(request, media::picker_status(11), cx);
+                app.on_media(request, Event::Done, cx);
+                assert!(app.test_toast().unwrap().contains("Could not record video"));
+            }
+        });
+        draw(cx);
+        touch_at(cx, 7, Ended, at);
+        view.read_with(cx, |app, _| {
+            assert!(!app.attach.menu && !app.attaching_media());
+            assert!(app.attach.tray_camera.is_none() && app.attach.pending.is_empty());
         });
     }
 }

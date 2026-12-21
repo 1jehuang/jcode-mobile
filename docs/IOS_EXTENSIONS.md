@@ -24,6 +24,14 @@ extensions come from `scripts/asc_extensions.py`.
 The composer `+` shows three icons: camera, gallery and file. Only VoiceOver
 announces their labels. The camera offers photo and movie capture when supported.
 Attach or remove up to four items and send with or without text.
+On iOS, tap the live preview above the buttons for a photo or hold it for
+half a second to start a video. The larger viewfinder's shutter works the
+same way. Wait for **REC**, then lift to attach the clip to the draft, not send it.
+Switching tabs, closing the camera or backgrounding during a hold discards it.
+The first microphone prompt interrupts the hold. Hold again after answering.
+Without microphone access the badge says **REC · Muted**. Previewing and
+taking stills never request microphone access.
+
 Camera access is requested on opening the camera. The library uses
 PHPicker, so it does not request access to the user's whole photo library.
 The Swift bridge in `Sources/JcodeBridge/Media.swift` normalizes orientation,
@@ -49,8 +57,9 @@ Computer sync enforces **1 MiB decoded total** across all four slots. Video
 requires a compatible sync service, computer daemon and model.
 `JCODE_MOBILE_ATTACH=/path/to/clip.mp4` supplies a desktop preview picker result.
 
-Device acceptance still required: allow/deny camera and microphone, capture or
-retake a photo and movie, multi-select from Photos, select a document in Files,
+Device acceptance still required: allow/deny camera and microphone, tap and
+hold both shutters, check clip orientation and sound, release at the size
+limit, retake a photo and movie, multi-select from Photos, select a document in Files,
 cancel or background while picking, and send to a compatible model.
 
 ## Deep links: `jcode://`
