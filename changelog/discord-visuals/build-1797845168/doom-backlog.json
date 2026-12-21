@@ -1,0 +1,23 @@
+{
+  "before": "build-1797843729",
+  "after": "build-1797845168",
+  "title": "Open the chat you set aside",
+  "caption": "Choose Show Backlog from the message menu to reopen the sunset conversation.",
+  "alt_before": "The same tap opens the session map, with its overview in the upper right.",
+  "alt_after": "A Backlog pill appears above the original sunset conversation and its west pier reply.",
+  "fixture": "doom-backlog",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    190,
+    780,
+    288
+  ],
+  "focus": [
+    0,
+    0,
+    780,
+    254
+  ]
+}

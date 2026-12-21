@@ -1,0 +1,24 @@
+{
+  "before": "build-1797843729",
+  "after": "build-1797845168",
+  "title": "Swipe right to bring a chat back",
+  "caption": "When Inbox is empty, tap Show Backlog. Swipe right on the last deferred chat to return it to Inbox.",
+  "alt_before": "The single sunset chat stays open under the fixed Doom Scroll Mode bar.",
+  "alt_after": "A left swipe empties Inbox. Show Backlog opens the sunset chat, and a right swipe brings that chat back to Inbox.",
+  "fixture": "doom-alone",
+  "video": "restore-review",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    94,
+    780,
+    1032
+  ],
+  "focus": [
+    84,
+    640,
+    612,
+    344
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "before": "build-1797843729",
+  "after": "build-1797845168",
+  "title": "Find deferred chats in the message menu",
+  "caption": "Hold a message in Doom Scroll Mode to see how many chats are in Backlog or move this one there.",
+  "alt_before": "The message menu goes from Exit Doom Scroll Mode to Show map and Close tab.",
+  "alt_after": "The menu adds Show Backlog (1) and Move to Backlog below Exit Doom Scroll Mode.",
+  "fixture": "doom-backlog-menu",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    94,
+    780,
+    1160
+  ],
+  "focus": [
+    38,
+    718,
+    502,
+    176
+  ]
+}

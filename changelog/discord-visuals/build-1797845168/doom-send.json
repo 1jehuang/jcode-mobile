@@ -1,0 +1,23 @@
+{
+  "before": "build-1797843729",
+  "after": "build-1797845168",
+  "title": "Sending a follow-up returns a chat to Inbox",
+  "caption": "Send a new prompt in Backlog to bring the same conversation back to Inbox without switching chats.",
+  "alt_before": "The fixed Doom Scroll Mode bar stays above the sunset conversation while the ferry prompt is sending.",
+  "alt_after": "An Inbox pill appears above the sunset conversation while the ferry prompt is sending.",
+  "fixture": "doom-send",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    94,
+    780,
+    560
+  ],
+  "focus": [
+    12,
+    96,
+    756,
+    110
+  ]
+}

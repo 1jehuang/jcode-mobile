@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797845168, Doom Scroll Inbox and Backlog, December 21, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `4528132ffc35ad900a394b3d7b6d5ff42f38850e` on `df5e3a9`. Main changes `2201d8e`, `64d6394` and `e42a693`, with the prompt handoff on the signed computer outbox. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `114`. Managed build `20261221-092638933-15`, stamp `20261221-0910+4528132f`. IPA SHA-256 `d851002ad387faed2e01f59277fec678945616b92d0c5e7b8e6bb2633f3d8421`.
+- Double-tap to review Inbox with a fading glass pill instead of a fixed bar. Swipe left to defer, right in Backlog to restore. Hold a message to switch lists or move a chat. A new prompt returns the conversation to Inbox. Draft edits and background updates do not.
+- Locked tests: 1,345 on this exact source, 1,392 on the isolated development revision and 1,402 in the combined checkout, each with 22 ignored. All 47 focused tests passed in eight combinations of light and dark appearance, text size and accessibility settings.
+- Verified both source archives, matching arm64 symbols, four signatures, three distribution profiles and 40 SHA-256 resource seals. The offline suite passed 92 visual tests, 142 release tests and 10 ordinal tests.
+- Rendered and replayed five matched Linux GPUI phone comparisons against #113. Three stills show the message menu, the Backlog switch and the pending follow-up. The two clips show entry, the fading pill, deferral, empty Inbox and the return swipe. These are synthetic chats, not iPhone captures.
+
 ## Build 1797843729, Cloud attachments and send recovery, December 21, 2026 (UTC)
 
 - **Internal only.** App Store Connect reported the upload `COMPLETE` with no errors or warnings. At 09:20:52 UTC Apple listed iOS 1.0 build `22be94d1-c2ef-498d-86b8-c480fa294b6e` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`.

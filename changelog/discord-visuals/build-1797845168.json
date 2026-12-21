@@ -1,0 +1,28 @@
+[
+  {
+    "text": "Double-tap a chat to enter Doom Scroll Mode. A glass pill fades away instead of taking up a row above the conversation.",
+    "scenes": [
+      "doom-defer"
+    ]
+  },
+  {
+    "text": "Each review starts in Inbox. Swipe left to save a chat in Backlog. Hold a message to switch lists or move the chat without swiping.",
+    "scenes": [
+      "doom-defer",
+      "doom-backlog-menu",
+      "doom-backlog"
+    ]
+  },
+  {
+    "text": "When Inbox is empty, tap Show Backlog. Swipe right in Backlog to return a chat to Inbox.",
+    "scenes": [
+      "doom-restore"
+    ]
+  },
+  {
+    "text": "Sending a new prompt also returns that chat to Inbox. Editing a draft or getting a reply leaves it in Backlog.",
+    "scenes": [
+      "doom-send"
+    ]
+  }
+]

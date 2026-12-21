@@ -1,0 +1,24 @@
+{
+  "before": "build-1797843729",
+  "after": "build-1797845168",
+  "title": "Swipe left to save a chat for later",
+  "caption": "Double-tap to enter Doom Scroll Mode. The glass pill fades, then a left swipe moves this chat to Backlog and opens the next Inbox chat.",
+  "alt_before": "A fixed Doom Scroll Mode bar appears above the sunset chat. Swiping left leaves the sunset reply in place.",
+  "alt_after": "The Doom Scroll Mode pill fades above the sunset reply. A left swipe reveals Backlog and opens the next conversation about a lakeside walk.",
+  "fixture": "doom-toggle",
+  "video": "defer-review",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    94,
+    780,
+    944
+  ],
+  "focus": [
+    12,
+    96,
+    756,
+    110
+  ]
+}
