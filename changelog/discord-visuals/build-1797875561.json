@@ -1,0 +1,27 @@
+[
+  {
+    "text": "Doom Scroll Mode skips chats that are still working. Swipe up for the next reply and down to go back.",
+    "scenes": [
+      "doom-ready"
+    ]
+  },
+  {
+    "text": "New replies move to the front without interrupting what you’re reading.",
+    "scenes": [
+      "doom-live"
+    ]
+  },
+  {
+    "text": "If your current chat starts working, review moves to the next ready chat.",
+    "scenes": [
+      "doom-advance"
+    ]
+  },
+  {
+    "text": "When every chat is busy, the first reply opens automatically when it’s ready.",
+    "scenes": [
+      "doom-working",
+      "doom-resume"
+    ]
+  }
+]

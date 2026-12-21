@@ -1,0 +1,24 @@
+{
+  "before": "build-1797845168",
+  "after": "build-1797875561",
+  "title": "The first reply opens automatically",
+  "caption": "All four chats start out busy. When Lake map turns green, its answer appears without a tap or swipe.",
+  "alt_before": "The day trip stays open with Trail guide at 0/1 and a pending question about ferry times, even after the second tab turns green.",
+  "alt_after": "The empty Inbox gives way to Lake map and an answer about following the west shore from the dock.",
+  "appearance": "dark",
+  "crop": [
+    0,
+    94,
+    780,
+    928
+  ],
+  "fixture": "doom-resume",
+  "video": "review-update",
+  "draft": "",
+  "focus": [
+    8,
+    96,
+    764,
+    156
+  ]
+}

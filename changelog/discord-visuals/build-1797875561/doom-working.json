@@ -1,0 +1,23 @@
+{
+  "before": "build-1797845168",
+  "after": "build-1797875561",
+  "title": "When every chat is still working",
+  "caption": "Enter Doom Scroll Mode while all four chats are working. Instead of opening an unfinished chat, the empty Inbox offers a way out.",
+  "alt_before": "The Doom Scroll Mode cue appears above the day trip conversation. Its Trail guide task is still at 0/1 and a question about ferry times is unanswered.",
+  "alt_after": "The four tabs stay visible above “Nothing ready in Inbox” and the single “Exit Doom Scroll Mode” control.",
+  "fixture": "doom-working",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    94,
+    780,
+    928
+  ],
+  "focus": [
+    8,
+    710,
+    764,
+    206
+  ]
+}

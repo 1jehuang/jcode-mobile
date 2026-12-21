@@ -1,0 +1,24 @@
+{
+  "before": "build-1797845168",
+  "after": "build-1797875561",
+  "title": "Swipe up for the newest reply, down to go back",
+  "caption": "From the sunset tip, swipe up to skip the walk still in progress and read the latest answer about the ferry. Swipe down to return.",
+  "alt_before": "Swiping up opens Lake map, still working on a lakeside walk. Swiping down returns to the sunset tip about the west pier.",
+  "alt_after": "Swiping up opens Ferry times with the answer that the last ferry leaves at 6 PM. Swiping down returns to the west pier tip.",
+  "fixture": "doom-ready",
+  "video": "swipe-ready",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    94,
+    780,
+    700
+  ],
+  "focus": [
+    8,
+    96,
+    764,
+    156
+  ]
+}

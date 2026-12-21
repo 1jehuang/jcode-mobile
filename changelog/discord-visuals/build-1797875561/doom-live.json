@@ -1,0 +1,24 @@
+{
+  "before": "build-1797845168",
+  "after": "build-1797875561",
+  "title": "A new reply moves to the front",
+  "caption": "Watch the second tab turn green as Lake map finishes during review. Swipe up to see its new answer ahead of the earlier ferry reply.",
+  "alt_before": "The second tab turns green while the sunset tip stays open. Swiping up lands on the third tab, Packing list, still working on what to pack.",
+  "alt_after": "The second tab turns green while the sunset tip stays open. Swiping up opens that tab, Lake map, with a new suggestion to follow the west shore from the dock.",
+  "fixture": "doom-live",
+  "video": "swipe-live",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    94,
+    780,
+    700
+  ],
+  "focus": [
+    8,
+    96,
+    764,
+    156
+  ]
+}
