@@ -1532,6 +1532,7 @@ impl MobileApp {
                         {
                             return false;
                         }
+                        this.note_review_cloud_activity(&batch);
                         // Apply the whole batch first: Attached can arrive with the
                         // catalog, and the foreground session must not seed itself.
                         let catalog = if this.startup_cloud_seeded {

@@ -454,6 +454,82 @@ fn finished_before_attention_and_idle_without_running_across_workspaces(cx: &mut
 }
 
 #[gpui::test]
+fn unopened_cloud_turns_wait_for_live_catalog_evidence(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    view.update(cx, |app, cx| {
+        app.pump(app.active_tab, rx, cx);
+        app.session.session_id = Some("reader".into());
+        app.session.transcript.push(answer(1, 1));
+    });
+    let at = crate::app::sidebar::now_ms();
+    let rows = |states: &[(&str, &str)]| {
+        states
+            .iter()
+            .map(|(id, status)| {
+                serde_json::from_value(serde_json::json!({
+                    "session_id": id, "status": status, "last_active_at_ms": at
+                }))
+                .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    tx.unbounded_send(ConnectionOutput::StartupSessions(rows(&[
+        ("a", "running"),
+        ("b", "processing"),
+    ])))
+    .unwrap();
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.tab_order, [0, 1, 2]);
+        assert!(
+            app.parked
+                .iter()
+                .all(|p| p.lazy_startup && !p.session.is_processing)
+        );
+        app.set_doom_scroll(true, cx);
+    });
+    draw(cx);
+    tx.unbounded_send(ConnectionOutput::CachedSessions(rows(&[("a", "idle")])))
+        .unwrap();
+    let refresh = |states| {
+        tx.unbounded_send(ConnectionOutput::Event(ApiEvent::Sessions {
+            sessions: rows(states),
+        }))
+        .unwrap()
+    };
+    refresh(&[("other", "idle")]);
+    cx.run_until_parked();
+    draw(cx);
+    view.read_with(cx, |app, _| assert_eq!(app.swipe_neighbors(), (None, None)));
+    refresh(&[("b", "idle")]);
+    cx.run_until_parked();
+    draw(cx);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.swipe_neighbors(), (Some(2), Some(2)));
+        assert!(
+            app.parked
+                .iter()
+                .all(|p| p.lazy_startup && p.connection.is_none())
+        );
+    });
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, -175.);
+    assert!(cx.debug_bounds("panel-preview-2").is_some());
+    refresh(&[("b", "processing")]);
+    cx.run_until_parked();
+    draw(cx);
+    assert!(cx.debug_bounds("panel-preview-2").is_none());
+    vertical(cx, Ended, -175.);
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 0));
+    refresh(&[("a", "idle")]);
+    cx.run_until_parked();
+    draw(cx);
+    page(cx, -175.);
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 1));
+}
+
+#[gpui::test]
 fn completion_during_a_back_swipe_never_repaints_the_departing_panel(cx: &mut TestAppContext) {
     let _settings = crate::system::settings_fixture(1., false, false);
     let (view, cx) = readers(cx);

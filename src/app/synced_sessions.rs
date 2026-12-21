@@ -684,6 +684,7 @@ impl MobileApp {
         if remaining.is_zero() {
             if self.doom_scrolling() {
                 self.refresh_agents_status(cx);
+                self.refresh_review_cloud();
             }
             self.refresh_connected_limits();
             self.refresh_synced_sessions(cx);

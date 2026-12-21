@@ -2,7 +2,10 @@
 //! neither wrapping, attention flags nor a completed plan can surface it.
 use super::*;
 use crate::app::{sidebar::now_ms, synced_sessions::LIVE_FOR_MS, tab_metrics::Metrics};
-use jcode_mobile_core::{agents::AgentState, mobile_sync::SyncedSession, session::ToolStatus};
+use jcode_mobile_core::{
+    ApiEvent, ConnectionOutput, agents::AgentState, connection::session_is_busy,
+    mobile_sync::SyncedSession, session::ToolStatus,
+};
 use std::cmp::Reverse;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -14,6 +17,55 @@ pub(super) enum Priority {
 }
 
 impl MobileApp {
+    /// A catalog can be the only evidence of a running Cloud turn before
+    /// attach. A partial list omitting an ID is not evidence that it stopped.
+    pub(in crate::app) fn note_review_cloud_activity(&mut self, batch: &[ConnectionOutput]) {
+        let busy = &mut self.feel.review_busy_cloud;
+        for output in batch {
+            match output {
+                ConnectionOutput::StartupSessions(rows)
+                | ConnectionOutput::Event(ApiEvent::Sessions { sessions: rows }) => {
+                    for row in rows {
+                        if session_is_busy(&row.status) {
+                            busy.insert(row.session_id.clone());
+                        } else {
+                            busy.remove(&row.session_id);
+                        }
+                    }
+                }
+                ConnectionOutput::Event(ApiEvent::Attached { session }) => {
+                    // SessionState owns the attached tab's processing flag.
+                    busy.remove(&session.session_id);
+                }
+                ConnectionOutput::Event(ApiEvent::TurnDone { session_id, .. }) => {
+                    busy.remove(session_id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Reuse the inventory timer and an already connected Cloud socket. Never
+    /// start a connection or wake a sleeping VM to check an unopened tab.
+    pub(in crate::app) fn refresh_review_cloud(&self) {
+        if !self.parked.iter().any(|p| {
+            p.lazy_startup
+                && p.session.session_id.is_some()
+                && self.computer_session(p.id).is_none()
+        }) && self.feel.review_busy_cloud.is_empty()
+        {
+            return;
+        }
+        let links = std::iter::once((&self.session, &self.connection))
+            .chain(self.parked.iter().map(|p| (&p.session, &p.connection)));
+        if let Some(link) = links
+            .filter(|(s, _)| s.phase == ConnectionPhase::Connected)
+            .find_map(|(_, link)| link.as_ref())
+        {
+            link.send(|id| Request::ListSessions { id });
+        }
+    }
+
     /// A parked computer tab may have no history poll. Prefer a newer live
     /// report from that computer, even after the first focus clears lazy_startup.
     /// Do not rewrite the seed, the outbox or the poll's delivery flags.
@@ -85,7 +137,13 @@ impl MobileApp {
         let computer = self.computer_session(id);
         if session.is_reasoning
             || match computer {
-                None => session.is_processing,
+                None => {
+                    session.is_processing
+                        || session
+                            .session_id
+                            .as_ref()
+                            .is_some_and(|sid| self.feel.review_busy_cloud.contains(sid))
+                }
                 Some(seed) => {
                     (session.is_processing && !seed.busy)
                         || self.review_computer_busy(id, seed, now)

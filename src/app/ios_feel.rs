@@ -88,6 +88,9 @@ pub(super) struct Feel {
     rec: Rc<RefCell<Recorded>>,
     menu: Option<MsgMenu>,
     doom_scroll: Option<doom_scroll::Review>,
+    // Lazy Cloud tabs have no event pump yet. Only live catalogs can mark
+    // them busy, never the disk cache. Cleared with the account workspace.
+    review_busy_cloud: std::collections::HashSet<String>,
     temporary_backlog: std::collections::HashSet<(u64, u64)>,
     /// Tab and next GPUI click count for a pair of unclaimed transcript taps.
     transcript_tap: Option<(u64, usize)>,
