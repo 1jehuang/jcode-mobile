@@ -5612,10 +5612,18 @@
           "tests": [
             "src/app/inline_html/live_tests.rs::mounts_without_opening_and_only_the_title_can_expand",
             "src/app/inline_html/live_tests.rs::web_access_is_local_reversible_and_never_restored_from_html",
+            "src/app/inline_html/live_tests.rs::identical_neighbors_do_not_share_web_access",
             "src/app/inline_html/live_tests.rs::web_and_reader_have_separate_tap_targets_at_large_type",
             "src/app/inline_html/live_tests.rs::replacement_and_render_failure_keep_the_full_screen_escape"
           ],
-          "note": "GPUI taps distinguish the body, Open and Web even at large type. Switching Web replaces the mount, not the reader. Changed HTML starts offline. Reader fallback after a failed mount uses a simulated native boundary."
+          "note": "GPUI taps distinguish the body, Open and Web even at large type. Switching Web replaces only the selected mount, not an identical neighbor. Changed HTML starts offline. Reader fallback after a failed mount uses a simulated native boundary."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/inline_html/live_tests.rs::legacy_snapshots_finish_even_without_a_decodable_frame"
+          ],
+          "note": "Inject cancellation, invalid bytes and a real PNG into the async snapshot decoder. A failed snapshot stops loading and a good fallback does not revive a failed live view."
         },
         {
           "kind": "state_model_mocked",
