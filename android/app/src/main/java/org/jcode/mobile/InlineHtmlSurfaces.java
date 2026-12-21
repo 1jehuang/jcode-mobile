@@ -11,6 +11,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager.LayoutParams;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
@@ -28,6 +29,7 @@ import org.json.JSONObject;
 final class InlineHtmlSurfaces {
     interface Events { void send(long id, int kind, float x, float y); }
     private static final int SIZE = 1, UNAVAILABLE = 2, DRAG = 3;
+    private static final int PASSIVE = LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_ALT_FOCUSABLE_IM;
     private static final Pattern SIZE_TITLE = Pattern.compile("jc-size:([1-9][0-9]{0,4}):([1-9][0-9]{0,4})");
     private final Activity activity;
     private final Events events;
@@ -111,6 +113,7 @@ final class InlineHtmlSurfaces {
         final Runnable timeout = this::failed;
         final LayoutParams window = new LayoutParams();
         Clip panel;
+        String pendingDocument;
         boolean attached, removed;
         float density;
         int width, height;
@@ -118,18 +121,26 @@ final class InlineHtmlSurfaces {
 
         Card(long id) { this.id = id; }
 
+        @SuppressWarnings("deprecation") // FLAG_LAYOUT_ATTACHED_IN_DECOR for older Android versions.
         void place(JSONObject item) throws JSONException {
             density = activity.getResources().getDisplayMetrics().density;
             Rect frame = pixels(item.getJSONArray("frame"), density);
             Rect clip = pixels(item.getJSONArray("clip"), density);
             View decor = activity.getWindow().getDecorView();
-            if (!clip.intersect(frame) || !clip.intersect(0, 0, decor.getWidth(), decor.getHeight())) {
-                throw new JSONException("No visible surface");
+            if (!attached && pendingDocument == null) {
+                pendingDocument = item.getJSONObject("source").getString("document");
+                if (pendingDocument.isEmpty() || !InlineHtml.available()) throw new JSONException("No document");
             }
-            String document = null;
+            // A visible sliver can round to zero pixels. Don't turn that or a
+            // one-frame viewport mismatch during resize into permanent fallback.
+            if (!clip.intersect(frame) || !clip.intersect(0, 0, decor.getWidth(), decor.getHeight())) {
+                if (attached) {
+                    focus(false);
+                    panel.setVisibility(View.INVISIBLE);
+                }
+                return;
+            }
             if (!attached) {
-                document = item.getJSONObject("source").getString("document");
-                if (document.isEmpty() || !InlineHtml.available()) throw new JSONException("No document");
                 createWeb(activity);
                 web.setFocusable(false);
                 web.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -141,9 +152,8 @@ final class InlineHtmlSurfaces {
                 window.token = decor.getWindowToken();
                 window.gravity = Gravity.TOP | Gravity.LEFT;
                 window.format = PixelFormat.TRANSLUCENT;
-                window.flags = LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-                        | LayoutParams.FLAG_HARDWARE_ACCELERATED | LayoutParams.FLAG_LAYOUT_ATTACHED_IN_DECOR
-                        | LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+                window.flags = LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_HARDWARE_ACCELERATED
+                        | LayoutParams.FLAG_LAYOUT_ATTACHED_IN_DECOR | PASSIVE;
                 window.softInputMode = LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
                 // GPUI coordinates are already in the native window, including its safe area.
                 if (Build.VERSION.SDK_INT >= 30) window.setFitInsetsTypes(0);
@@ -157,6 +167,7 @@ final class InlineHtmlSurfaces {
             }
             web.setTranslationX(frame.left - clip.left);
             web.setTranslationY(frame.top - clip.top);
+            panel.setVisibility(View.VISIBLE);
             if (attached && window.x == clip.left && window.y == clip.top
                     && window.width == clip.width() && window.height == clip.height()) return;
             window.x = clip.left;
@@ -168,7 +179,8 @@ final class InlineHtmlSurfaces {
             } else {
                 activity.getWindowManager().addView(panel, window);
                 attached = true;
-                loadDocument(document);
+                loadDocument(pendingDocument);
+                pendingDocument = null;
                 setPaused(paused);
             }
         }
@@ -205,6 +217,7 @@ final class InlineHtmlSurfaces {
         }
 
         void setPaused(boolean value) {
+            if (!attached) return;
             if (value) {
                 main.removeCallbacks(timeout);
                 focus(false);
@@ -216,22 +229,38 @@ final class InlineHtmlSurfaces {
         }
 
         void focus(boolean value) {
-            if (removed || web.isFocusable() == value) return;
+            boolean focused = (window.flags & LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+            if (removed || focused == value) return;
             // Never let page autofocus summon an IME or displace GPUI's editor on mount.
             web.setFocusable(value);
             web.setFocusableInTouchMode(value);
-            int passive = LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_ALT_FOCUSABLE_IM;
-            if (value) window.flags &= ~passive;
-            else window.flags |= passive;
+            if (value) window.flags = (window.flags & ~PASSIVE) | LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+            else window.flags = (window.flags & ~LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) | PASSIVE;
             activity.getWindowManager().updateViewLayout(panel, window);
         }
 
         private final class Clip extends FrameLayout {
             final int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
             float startX, startY, lastY;
-            boolean deciding, dragging, canUp, canDown;
+            boolean deciding, dragging, canUp, canDown, tapped;
 
             Clip() { super(activity); }
+
+            // On a quick first tap Chromium can ask for the IME before Android
+            // serves this newly focusable window. Retry only a tapped editor.
+            @Override public void onWindowFocusChanged(boolean focused) {
+                super.onWindowFocusChanged(focused);
+                if (focused && tapped) postOnAnimation(this::showEditor);
+            }
+            void showEditor() {
+                if (removed || !tapped || !web.hasWindowFocus()) return;
+                tapped = false;
+                if (!web.hasFocus() || !web.onCheckIsTextEditor()) return;
+                WebView.HitTestResult hit = web.getHitTestResult();
+                if (hit == null || hit.getType() != WebView.HitTestResult.EDIT_TEXT_TYPE) return;
+                InputMethodManager ime = activity.getSystemService(InputMethodManager.class);
+                if (ime != null && ime.isActive(web)) ime.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
+            }
 
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 if (removed) return false;
@@ -243,6 +272,7 @@ final class InlineHtmlSurfaces {
                 // Screen coordinates remain stable while GPUI moves this very window.
                 float x = event.getRawX(), y = event.getRawY();
                 if (action == MotionEvent.ACTION_DOWN) {
+                    tapped = false;
                     focus(true);
                     startX = x;
                     lastY = startY = y;
@@ -264,10 +294,18 @@ final class InlineHtmlSurfaces {
                             cancel.setAction(MotionEvent.ACTION_CANCEL);
                             super.dispatchTouchEvent(cancel);
                             cancel.recycle();
+                            focus(false);
                         }
                     }
                 }
-                if (!dragging) return super.dispatchTouchEvent(event);
+                if (!dragging) {
+                    boolean handled = super.dispatchTouchEvent(event);
+                    if (handled && deciding && action == MotionEvent.ACTION_UP) {
+                        tapped = true;
+                        postOnAnimation(this::showEditor);
+                    }
+                    return handled;
+                }
                 if (action == MotionEvent.ACTION_MOVE && lastY != y) {
                     events.send(id, DRAG, 0, (y - lastY) / density);
                     lastY = y;
