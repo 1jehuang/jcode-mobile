@@ -252,8 +252,14 @@ impl MobileApp {
             return;
         }
         let mut review = self.feel.doom_scroll.take().unwrap();
+        let prior = review.neighbors(self.active_tab);
         let target = review.refresh(self);
         if target == Some(self.active_tab) && review.empty_for.is_none() {
+            // A landing or springback must not paint a newly ranked chat in
+            // place of the outgoing panel, even for a single frame.
+            if prior != review.neighbors(self.active_tab) {
+                self.swipe.finish_settle();
+            }
             self.feel.doom_scroll = Some(review);
             return;
         }

@@ -454,6 +454,74 @@ fn finished_before_attention_and_idle_without_running_across_workspaces(cx: &mut
 }
 
 #[gpui::test]
+fn completion_during_a_back_swipe_never_repaints_the_departing_panel(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., false, false);
+    let (view, cx) = readers(cx);
+    view.update(cx, |app, cx| {
+        let pending = &mut app.parked.iter_mut().find(|p| p.id == 3).unwrap().session;
+        pending.session_id = Some("pending".into());
+        pending.is_processing = true;
+        cx.notify();
+    });
+    draw(cx);
+    page(cx, -170.);
+    page(cx, -170.);
+    assert_reader(&view, cx, 2);
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, 170.);
+    view.update(cx, |app, cx| {
+        finish(&mut app.parked.iter_mut().find(|p| p.id == 3).unwrap().session);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("panel-preview-1").is_some());
+    vertical(cx, Ended, 170.);
+    assert_reader(&view, cx, 1);
+    assert!(cx.debug_bounds("panel-preview-3").is_none());
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.swipe_neighbors(), (Some(0), Some(3)))
+    });
+    page(cx, -170.);
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 3));
+}
+
+#[gpui::test]
+fn completion_after_a_forward_wrap_preserves_the_way_back(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    view.update(cx, |app, cx| {
+        for id in [2, 3] {
+            let s = &mut app.parked.iter_mut().find(|p| p.id == id).unwrap().session;
+            s.session_id = Some(format!("pending-{id}"));
+            s.is_processing = true;
+        }
+        cx.notify();
+    });
+    draw(cx);
+    page(cx, -170.);
+    assert_reader(&view, cx, 1);
+    for id in [2, 3] {
+        view.update(cx, |app, cx| {
+            finish(&mut app.parked.iter_mut().find(|p| p.id == id).unwrap().session);
+            cx.notify();
+        });
+        draw(cx);
+        if id == 2 {
+            page(cx, -170.);
+            assert_reader(&view, cx, 2);
+            page(cx, -170.);
+            assert_reader(&view, cx, 0);
+        }
+    }
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.swipe_neighbors(), (Some(2), Some(3)))
+    });
+    page(cx, 170.);
+    assert_reader(&view, cx, 2);
+    page(cx, 170.);
+    assert_reader(&view, cx, 1);
+}
+
+#[gpui::test]
 fn newest_finished_reply_first_without_running_work(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

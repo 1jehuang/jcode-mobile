@@ -193,6 +193,7 @@ fn doom_scroll_follows_a_new_computer_completion_across_workspaces(cx: &mut Test
 #[gpui::test]
 fn doom_scroll_cancels_a_held_page_when_an_open_computer_tab_goes_busy(cx: &mut TestAppContext) {
     use gpui::TouchPhase::*;
+    let _settings = crate::system::settings_fixture(1., false, false);
     let (view, cx) = mount(cx);
     let mut target = tile("target", "alpha", [1, 1, 1, 1], "");
     let other = tile("other", "alpha", [1, 1, 2, 1], "");
@@ -216,6 +217,7 @@ fn doom_scroll_cancels_a_held_page_when_an_open_computer_tab_goes_busy(cx: &mut 
     review_touch(cx, Moved, -230.);
     view.read_with(cx, |app, _| assert!(app.swipe_target().is_none()));
     review_touch(cx, Ended, -230.);
+    assert!(cx.debug_bounds("panel-preview-2").is_none(), "no replacement on springback");
     view.read_with(cx, |app, _| {
         assert_eq!(app.active_tab, 0);
         assert_eq!(app.swipe_neighbors(), (Some(2), Some(2)));

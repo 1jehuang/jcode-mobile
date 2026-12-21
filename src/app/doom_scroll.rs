@@ -137,6 +137,17 @@ impl MobileApp {
         self.feel.doom_scroll.is_some()
     }
 
+    pub(in crate::app) fn record_review_page(&mut self, direction: i32, to: u64) {
+        if direction > 0
+            && let Some(review) = &mut self.feel.doom_scroll
+            && review.tabs.first() == Some(&to)
+        {
+            // A committed forward wrap visits the first tab *after* the last.
+            // Keep that history before a fresh completion reorders the rest.
+            review.tabs.rotate_left(1);
+        }
+    }
+
     pub(in crate::app) fn transcript_click(
         &mut self,
         event: &gpui::ClickEvent,

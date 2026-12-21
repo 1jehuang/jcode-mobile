@@ -2416,6 +2416,7 @@ impl MobileApp {
                 .release(extent, prev.is_some(), next.is_some(), now)
         {
             if let Some(id) = if dir < 0 { prev } else { next } {
+                self.record_review_page(dir, id);
                 self.focus_tab(id, cx);
                 navigated = true;
             }
