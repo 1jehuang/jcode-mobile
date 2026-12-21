@@ -166,7 +166,7 @@ def checked(response, action):
         raise Blocked(f'{action} failed (HTTP {status}). Recheck on next poll.')
 
 
-def distribute(root, call, build, config, execute, now):
+def distribute(root, call, build, config, execute, clock):
     # Recheck the exact app-scoped binary, including eligibility, immediately
     # before writing. Never publish another upload with the same build number.
     if builds(call, build.number) != [build]:
@@ -187,6 +187,9 @@ def distribute(root, call, build, config, execute, now):
     if status not in (200, 404):
         raise Blocked(f'Cannot confirm review state (HTTP {status})')
     if status == 200 and response['data'] is not None:
+        config['attempts'].setdefault(bid, clock().isoformat())
+        config['acknowledged'].append(bid)
+        tf.save_state(root / 'external/config.json', config, replace=True)
         print(f'{build.number}: review already exists')
         return
     detail = tf.get_page(call, f'/v1/builds/{bid}/buildBetaDetail')['data']['attributes']
@@ -196,9 +199,13 @@ def distribute(root, call, build, config, execute, now):
     # replay the submission or lose its place in the rolling 24-hour budget.
     if bid in config['attempts']:
         config['previous'].append(config['attempts'][bid])
-    config['attempts'][bid] = now.isoformat()
+    config['attempts'][bid] = clock().isoformat()
     tf.save_state(root / 'external/config.json', config, replace=True)
     checked(beta.submit_review(call, bid), 'Submit beta review')
+    # A successful response is definitive even if a later GET is stale.
+    config['attempts'][bid] = clock().isoformat()
+    config['acknowledged'].append(bid)
+    tf.save_state(root / 'external/config.json', config, replace=True)
     print(f'{build.number}: submitted to TestFlight review. External access not yet confirmed.')
 
 
@@ -209,10 +216,11 @@ def run(root, call, *, enable=False, include_from=None, execute=False, now=None)
     # timer invocations on this host without creating any files in preview mode.
     with (root / 'watch').open('rb') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return reconcile(root, call, enable, include_from, execute, now or datetime.now(timezone.utc))
+        return reconcile(root, call, enable, include_from, execute, lambda: now or datetime.now(timezone.utc))
 
 
-def reconcile(root, call, enable, include_from, execute, now):
+def reconcile(root, call, enable, include_from, execute, clock):
+    now = clock()
     path = root / 'external/config.json'
     if enable and path.exists():
         raise Blocked('Already enabled. Do not reset the boundary.')
@@ -224,7 +232,8 @@ def reconcile(root, call, enable, include_from, execute, now):
         raise Blocked('Public Beta is not an external group')
     all_builds = builds(call)
     if enable:
-        config = {'app': tf.APP, 'group': gid, 'since': now.isoformat(), 'attempts': {}, 'previous': []}
+        config = {'app': tf.APP, 'group': gid, 'since': now.isoformat(),
+                  'attempts': {}, 'previous': [], 'acknowledged': []}
         if include_from:
             matches = [b for b in all_builds if b.number == include_from]
             if len(matches) != 1:
@@ -240,13 +249,14 @@ def reconcile(root, call, enable, include_from, execute, now):
     assigned = members(call, gid)
     busy = {b.version for b in all_builds if b.pending()}
     attempts = config['attempts']
+    acknowledged = set(config['acknowledged'])
     cutoff = now - timedelta(days=1)
     config['previous'] = [t for t in config['previous'] if timestamp(t) > cutoff]
     # Review capacity is app-wide. An older upload can be submitted by hand
     # today without becoming eligible for automatic distribution.
     for b in all_builds:
-        if b.submitted and timestamp(b.submitted) > cutoff:
-            attempts.setdefault(b.bid, b.submitted)
+        if b.submitted and timestamp(b.submitted) > timestamp(attempts.get(b.bid, cutoff.isoformat())):
+            attempts[b.bid] = b.submitted
         if (not b.review and b.bid in attempts and b.external == READY
                 and now - timestamp(attempts[b.bid]) < timedelta(minutes=30)):
             busy.add(b.version)  # Unknown POST result, even if an earlier upload just finished processing.
@@ -257,6 +267,7 @@ def reconcile(root, call, enable, include_from, execute, now):
         # Apple may omit submittedDate even on a newly approved submission.
         if b.review:
             attempts.setdefault(b.bid, b.submitted or now.isoformat())
+            acknowledged.add(b.bid)
         if b.external == LIVE and b.bid in assigned:
             live += 1
             if not execute:
@@ -265,12 +276,15 @@ def reconcile(root, call, enable, include_from, execute, now):
             print(f'{b.number}: held by operator')
         elif b.pending():
             print(f'{b.number}: in review')
+        elif b.bid in acknowledged and b.external == READY:
+            print(f'{b.number}: review acknowledged, awaiting Apple state. Not resubmitting.')
         elif (b.audience == 'APP_STORE_ELIGIBLE' and b.internal == LIVE and b.external == READY
               and b.review is None and b.notify is True):
             ready.append(b)
         else:
             print(f'{b.number}: needs attention ({b.audience}, {b.external}, notify={b.notify}, '
                   f'review={b.review}, assigned={b.bid in assigned})')
+    config['acknowledged'] = sorted(acknowledged)
     recent = sum(timestamp(t) > cutoff for t in attempts.values()) + len(config['previous'])
     print(f'Public Beta since {config["since"]}: {live}/{len(current)} live, '
           f'{len(ready)} queued, {recent}/6 recent submissions or reservations')
@@ -292,7 +306,7 @@ def reconcile(root, call, enable, include_from, execute, now):
             print(f'{b.number}: waiting one announcement interval')
             continue
         try:
-            distribute(root, call, b, config, execute, now)
+            distribute(root, call, b, config, execute, clock)
         except InvalidRequest as exc:
             tf.save_state(path.parent / f'hold-{b.number}', {'reason': str(exc)})
             raise Blocked(f'{b.number}: held until resolved: {exc}') from None

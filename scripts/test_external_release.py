@@ -270,6 +270,28 @@ class ExternalReleaseTests(unittest.TestCase):
         self.poll(now=NOW + timedelta(hours=7))
         self.assertEqual(len(self.apple.submissions), 6)
 
+    def test_successful_request_is_not_replayed_when_apple_reads_are_stale(self):
+        self.apple.add(112)
+        self.enable()
+        self.poll()
+        self.poll(now=NOW + timedelta(hours=1))
+        self.poll(now=NOW + timedelta(days=2))
+        self.assertEqual(self.apple.submissions, ['id-112'])
+        self.assertIn('Not resubmitting', self.out.getvalue())
+
+    def test_later_apple_timestamp_supersedes_earlier_reservation(self):
+        self.apple.add(112)
+        self.enable()
+        self.poll()
+        for n in range(112, 118):
+            self.apple.add(n, state=external.LIVE, review='APPROVED',
+                           submitted=(NOW + timedelta(seconds=n-92)).isoformat())
+        self.apple.add(118)
+        self.poll(now=NOW + timedelta(days=1))
+        self.assertEqual(self.apple.submissions, ['id-112'])
+        self.poll(now=NOW + timedelta(days=1, seconds=21))
+        self.assertEqual(self.apple.submissions, ['id-112', 'id-118'])
+
     def test_validation_error_quarantines_one_candidate_not_the_whole_queue(self):
         self.apple.add(112)
         self.apple.add(113)
