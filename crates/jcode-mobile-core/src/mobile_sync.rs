@@ -107,6 +107,10 @@ pub struct LiveContext {
     #[serde(default, deserialize_with = "crate::environments::snapshot")]
     pub execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
     pub model: Option<String>,
+    #[serde(default, deserialize_with = "crate::serving::optional_provider")]
+    pub provider: Option<String>,
+    #[serde(default, deserialize_with = "crate::serving::optional_cost")]
+    pub session_api_cost: Option<crate::SessionApiCost>,
     pub account_masked_email: Option<String>,
     pub auth_method: Option<String>,
     pub repo: Option<String>,

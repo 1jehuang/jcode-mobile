@@ -173,6 +173,8 @@ pub enum ConnectionOutput {
     Event(ApiEvent),
     /// Direct Cloud display metadata. Not an SDK command or transcript entry.
     ExecutionEnvironments { session_id: String, environments: Vec<crate::ExecutionEnvironment> },
+    /// Display-only, scoped to a verified link. Never an instruction to reroute.
+    ServingRoute { session_id: String, route: crate::ServingRoute },
     /// Repaint after the device worker claims a send or the SDK acknowledges it.
     /// This is not a receipt and has no authority to change transcript state.
     InterruptQueueChanged,
@@ -832,6 +834,8 @@ pub struct SessionState {
     pub turn_finished_at_ms: Option<u64>,
     pub model_name: Option<String>,
     pub provider_name: Option<String>,
+    /// Current serving receipt, separate from the launch runtime and picker selection.
+    pub serving_route: Option<crate::ServingRoute>,
     pub available_models: Vec<String>,
     /// Every (model, provider, auth) route the session can switch to.
     pub routes: Vec<jcode_sdk::ModelRouteInfo>,
@@ -916,6 +920,7 @@ impl Default for SessionState {
             turn_finished_at_ms: None,
             model_name: None,
             provider_name: None,
+            serving_route: None,
             working_dir: None,
             repo_root: None,
             git_branch: None,
@@ -1240,6 +1245,7 @@ impl SessionState {
             }
             LocalIntent::DismissNotice(id) => self.notices.retain(|n| n.id != id),
             LocalIntent::ClearedConversation => {
+                self.serving_route = None;
                 if let Some(rows) = &mut self.execution_environments { rows.clear(); }
                 self.context_window = ContextWindow::default();
                 self.turn_finished_at_ms = None;
@@ -1266,6 +1272,14 @@ impl SessionState {
     pub fn apply(&mut self, output: ConnectionOutput) {
         match output {
             ConnectionOutput::InterruptQueueChanged => return,
+            ConnectionOutput::ServingRoute { session_id, route } => {
+                if self.phase == ConnectionPhase::Connected && !session_id.is_empty()
+                    && self.session_id.as_ref() == Some(&session_id)
+                {
+                    self.serving_route = Some(route);
+                }
+                return;
+            }
             ConnectionOutput::ExecutionEnvironments { session_id, environments } => {
                 if self.phase == ConnectionPhase::Connected && !session_id.is_empty()
                     && self.session_id.as_ref() == Some(&session_id)
@@ -1291,6 +1305,7 @@ impl SessionState {
 
     fn apply_phase(&mut self, phase: ConnectionPhase) {
         if phase != ConnectionPhase::Connected {
+            self.serving_route = None;
             self.local_turn.sandbox = None;
             crate::environments::settle(&mut self.execution_environments);
             self.context_window = ContextWindow::default();
@@ -1417,11 +1432,13 @@ impl SessionState {
     }
 
     fn forget_session(&mut self) {
+        self.serving_route = None;
         self.execution_environments = None;
         self.clear_transcript();
         self.context_window = ContextWindow::default();
         self.provider_name = None;
         self.model_name = None;
+        self.reasoning_effort = None;
         self.auth_method = None;
         self.account_label = None;
         self.account_masked_email = None;
@@ -1441,13 +1458,19 @@ impl SessionState {
         // Identity events are authoritative snapshots. An absent account
         // means the route has none (API key, or no OAuth).
         let email = account_masked_email.filter(|_| auth_method.as_deref() != Some("api_key"));
-        if (provider.is_some() && provider != self.provider_name)
-            || (model.is_some() && model != self.model_name)
+        let changed_model = (provider.is_some() && provider != self.provider_name)
+            || (model.is_some() && model != self.model_name);
+        if changed_model
             || auth_method != self.auth_method
             || account_label != self.account_label
             || email != self.account_masked_email
         {
             self.context_window = ContextWindow::default();
+            // Direct Cloud serializes its own display snapshots with the
+            // stream. A persistent daemon's push supersedes its previous poll.
+            if self.direct_unconfirmed.is_none() {
+                self.serving_route = None;
+            }
         }
         self.auth_method = auth_method;
         self.account_label = account_label;
@@ -1458,7 +1481,7 @@ impl SessionState {
         if model.is_some() {
             self.model_name = model;
         }
-        if reasoning_effort.is_some() {
+        if changed_model || reasoning_effort.is_some() {
             self.reasoning_effort = reasoning_effort;
         }
     }
@@ -1492,6 +1515,7 @@ impl SessionState {
                 }
             }
             Attached { session } => {
+                self.serving_route = None;
                 // Even a busy reattach to the same session needs a fresh live report.
                 self.local_turn.sandbox = None;
                 // An optional one-shot request on this attachment. It neither
@@ -1759,7 +1783,9 @@ impl SessionState {
             }
             Models { models, current, .. } => {
                 self.available_models = models;
-                if current.is_some() && current != self.model_name {
+                // A catalog requested on attach can arrive after a switch or
+                // stream update. Only use its selection as a legacy fallback.
+                if current.is_some() && self.model_name.is_none() && self.serving_route.is_none() {
                     self.context_window = ContextWindow::default();
                     self.model_name = current;
                 }

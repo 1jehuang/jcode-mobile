@@ -7,6 +7,7 @@ use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+mod serving;
 mod stream;
 
 const GRANT: &str = "X-Jcode-Tenant-Grant";
@@ -28,6 +29,16 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
+    pub(crate) fn take_route(&self, sid: &str) -> Option<crate::ConnectionOutput> {
+        let link = self.link.upgrade()?;
+        let mut state = link.state.lock().unwrap();
+        let state = state.as_mut()?;
+        if state.attached.as_deref() != Some(sid) || !std::mem::take(&mut state.route_changed) {
+            return None;
+        }
+        Some(crate::ConnectionOutput::ServingRoute { session_id: sid.into(), route: state.route.clone() })
+    }
+
     pub(crate) fn take_environments(&self, sid: &str) -> Option<crate::ConnectionOutput> {
         let link = self.link.upgrade()?;
         let mut state = link.state.lock().unwrap();
@@ -60,6 +71,9 @@ struct State {
     active: Option<Arc<Turn>>,
     environments: Option<Vec<crate::ExecutionEnvironment>>,
     environments_changed: bool,
+    route: crate::ServingRoute,
+    route_changed: bool,
+    selection: u64,
     // Fence slow History replies against intervening local turns and reattachments.
     generation: u64,
 }
@@ -107,6 +121,7 @@ impl Direct {
             frames: tx, token, provider: grant.provider, grant, inline_html: false, attached: None,
             fork_source: gateway.fork_source.take(), active: None, generation: 0,
             environments: None, environments_changed: false,
+            route: Default::default(), route_changed: false, selection: 0,
         };
         Self { link: Arc::new(Link { gateway, state: Mutex::new(Some(state)) }), frames }
     }
@@ -284,6 +299,7 @@ impl Link {
             | A::GetHistory { .. }
             | A::ListModels { .. }
             | A::RuntimeCommand { command: RuntimeCommand::Usage, .. } => return self.snapshot(frame),
+            A::RuntimeCommand { command: RuntimeCommand::Info, ref args, .. } if args.is_empty() => return self.snapshot(frame),
             // Serialize attachment and route changes with the next turn.
             A::AttachSession { .. }
             | A::CreateSession { .. }
@@ -357,6 +373,8 @@ impl Link {
             event: ApiEvent,
             provider: Option<Provider>,
             active_turn_id: Option<String>,
+            #[serde(flatten)]
+            serving: serving::Metadata,
             #[serde(default, deserialize_with = "crate::environments::snapshot")]
             execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
         }
@@ -388,16 +406,21 @@ impl Link {
         } else {
             None
         };
-        let reply: Reply = read(
-            self.gateway
-                .agent
-                .post(self.gateway.url("/v1/mobile/cloud"))
-                .header(GRANT, self.grant(false)?)
-                .send_json(request)
-                .map_err(unreachable)?,
-            200,
-            LIMIT,
-        )?;
+        let passive = matches!(request, A::RuntimeCommand { command: RuntimeCommand::Info, .. });
+        let read_generation = if passive || matches!(request, A::GetRuntimeInfo { .. }) {
+            self.state(|s| Ok(s.active.is_none().then_some((s.generation, s.selection))))?
+        } else { None };
+        if passive && read_generation.is_none() {
+            return Ok(E::Ok);
+        }
+        // A passive observation is not authority to renew or exchange a grant.
+        let grant = if passive { self.state(|s| Ok(s.grant.header.clone()))? } else { self.grant(false)? };
+        let response = self.gateway.agent.post(self.gateway.url("/v1/mobile/cloud"))
+            .header(GRANT, grant).send_json(request).map_err(unreachable)?;
+        if passive && matches!(response.status().as_u16(), 400 | 405 | 422 | 501) {
+            return Err(Error::new(ErrorKind::Harness(ErrorCode::UnknownRequest), UNSUPPORTED));
+        }
+        let reply: Reply = read(response, 200, LIMIT)?;
         // Validate RPC type and session before exposing content to SDK errors,
         // the local transcript cache or an attached conversation's reducer.
         let mut event = reply.event;
@@ -424,6 +447,8 @@ impl Link {
                     // Never inherit the transient fork source's environments.
                     s.environments = reply.execution_environments;
                     s.environments_changed = s.environments.is_some();
+                    s.route = reply.serving.route(reply.provider, None, None, None);
+                    s.route_changed = s.route != crate::ServingRoute::default();
                     s.provider = reply.provider.unwrap_or(s.grant.provider);
                     s.active = active.clone();
                     Ok(s.fork_source.as_ref() == Some(&session.session_id))
@@ -459,19 +484,38 @@ impl Link {
                     }
                 }
             }
-            (A::PeekSession { .. }, E::History { session_id, .. })
-            | (A::GetRuntimeInfo { .. }, E::RuntimeInfo { session_id, .. })
+            (A::GetRuntimeInfo { .. } | A::RuntimeCommand { command: RuntimeCommand::Info, .. },
+                E::RuntimeInfo { session_id, provider, model, auth_method, reasoning_effort, .. })
+                if requested == Some(session_id) && provider.as_deref() == Some("serverless") => {
+                self.state(|s| {
+                    if read_generation == Some((s.generation, s.selection)) && s.attached.as_ref() == Some(session_id) {
+                        let mut route = reply.serving.route(reply.provider, model.as_deref(), auth_method.as_deref(), reasoning_effort.clone());
+                        route.provider = route.provider.or(s.route.provider);
+                        s.set_route(route);
+                        if let Some(rows) = reply.execution_environments { s.update_environments(rows); }
+                    }
+                    Ok(())
+                })?;
+                // The optional observation isn't an SDK runtime or routing command.
+                if passive { return Ok(E::Ok); }
+            }
+            (A::GetRuntimeInfo { .. }, E::RuntimeInfo { session_id, .. })
+            | (A::PeekSession { .. }, E::History { session_id, .. })
             | (A::ListModels { .. }, E::Models { session_id, .. })
             | (A::Compact { .. }, E::Compacted { session_id, .. })
             | (A::RuntimeCommand { .. }, E::RuntimeCommandResult { session_id, command: RuntimeCommand::Usage, .. })
                 if requested == Some(session_id) => {}
-            (A::SetModel { .. } | A::SetReasoningEffort { .. }, E::Ok) => {}
+            (A::SetModel { .. } | A::SetReasoningEffort { .. }, E::Ok) => {
+                self.state(|s| { s.selection += 1; Ok(()) })?;
+            }
             (A::RenameSession { .. }, E::SessionRenamed { session_id, .. }) if requested == Some(session_id) => {
                 self.send(ServerFrame::event(event.clone()))?;
             }
             (A::Clear { session_id }, E::Ok) => {
                 self.state(|s| {
                     s.generation += 1;
+                    s.route.session_api_cost = None;
+                    s.route_changed = true;
                     s.update_environments(Vec::new());
                     Ok(())
                 })?;

@@ -10,12 +10,15 @@
 
 use crate::session::{ConnectionOutput, ConnectionPhase, SessionImage};
 use jcode_sdk::{ApiEvent, ConnectOptions, ErrorKind, JcodeClient, Transport};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 #[path = "cloud_runtime.rs"]
 mod cloud_runtime;
+#[path = "composer_poll.rs"]
+mod composer_poll;
 pub(crate) use cloud_runtime::require_serverless;
 pub use crate::execution::CloudPreparation;
 
@@ -155,6 +158,7 @@ pub struct Connection {
     next_id: Arc<Mutex<u64>>,
     windows: WindowCatalog,
     recall: RecallLink,
+    composer: Arc<AtomicBool>,
 }
 
 /// Unlike normal commands, a take-back must never queue across a reconnect.
@@ -264,14 +268,27 @@ impl Connection {
         let published = windows.clone();
         let recall = RecallLink::default();
         let target = recall.clone();
+        let composer = Arc::new(AtomicBool::new(false));
+        let visible = composer.clone();
         std::thread::Builder::new()
             .name("jcode-connection".into())
-            .spawn(move || run(config, resume_session_id, rx, on_output, published, target))
+            .spawn(move || run(config, resume_session_id, rx, on_output, published, target, visible))
             .expect("spawn connection thread");
         // Receipts are visible to other phones attached to the same session.
         // Never restart two links at the same predictable ios-1, ios-2, ...
         let first = rand::random::<u64>() >> 1;
-        Connection { commands: tx, next_id: Arc::new(Mutex::new(first)), windows, recall }
+        Connection { commands: tx, next_id: Arc::new(Mutex::new(first)), windows, recall, composer }
+    }
+
+    /// One foreground composer per link. Drop the callback on tab change.
+    /// Occlusion can happen without another draw, so it can also pause the
+    /// watch explicitly. This never queues work or keeps the link alive.
+    #[must_use]
+    pub fn watch_composer(&self) -> impl Fn(bool) + 'static {
+        let watch = Arc::downgrade(&self.composer);
+        move |visible| {
+            if let Some(flag) = watch.upgrade() { flag.store(visible, Ordering::Relaxed); }
+        }
     }
 
     /// No command is queued: a sleeping or reconnecting workspace stays that way.
@@ -560,6 +577,7 @@ fn run(
     emit: impl Fn(ConnectionOutput),
     windows: WindowCatalog,
     recall: RecallLink,
+    composer: Arc<AtomicBool>,
 ) {
     // Covers every exit, including fatal errors and exhausted retries.
     struct Stopped;
@@ -754,6 +772,7 @@ fn run(
                 if let Some(lease) = &renewal {
                     phase(ConnectionPhase::Connected);
                     if let Some(output) = lease.take_environments(&sid) { emit(output); }
+                    if let Some(output) = lease.take_route(&sid) { emit(output); }
                 }
                 let emit_live = |output| {
                     if let Some(source) = WindowSource::live(&config.endpoint, &client, &sid, &output, listed_this_link) {
@@ -775,7 +794,7 @@ fn run(
                 if renewal.is_none() { fetch_todo_state(&client, &sid, &snapshots); }
                 drop(snapshots);
                 let end = session_loop(&client, &sid, busy, &stream, &inbox, &emit_live, started,
-                    std::mem::take(&mut showed_cached), initial, renewal, &recall);
+                    std::mem::take(&mut showed_cached), initial, renewal, &recall, &composer);
                 *windows.lock().unwrap() = None;
                 match end {
                     LinkEnd::Stopped => break,
@@ -878,8 +897,10 @@ fn session_loop(
     initial: Receiver<ApiEvent>,
     lease: Option<crate::execution::Lease>,
     recall: &RecallLink,
+    composer: &Arc<AtomicBool>,
 ) -> LinkEnd {
     let renewal = lease.as_ref().map(|link| link.renew_at);
+    let mut facts = composer_poll::Poll::new(lease.is_some());
     let (replies, recalls) = mpsc::channel();
     let (changes, changed) = mpsc::channel();
     // Direct Cloud v1 supports only local tickets before HTTP handoff. The
@@ -1008,6 +1029,9 @@ fn session_loop(
             }
         }
         for request in queued {
+            if matches!(request, Request::SetModel { .. } | Request::SetReasoningEffort { .. } | Request::Clear { .. }) {
+                facts.invalidate();
+            }
             if request.interactive() { last_action = std::time::SystemTime::now(); }
             if matches!(request, Request::Message { .. } | Request::MessageWithImages { .. }) {
                 busy = true;
@@ -1052,7 +1076,11 @@ fn session_loop(
         }
         while let Ok(event) = outcomes.try_recv() {
             if matches!(event, ApiEvent::Error { .. }) { busy = false; }
+            if matches!(event, ApiEvent::RuntimeInfo { .. } | ApiEvent::ModelInfo { .. }) { facts.invalidate(); }
             emit(ConnectionOutput::Event(event));
+        }
+        if Arc::weak_count(composer) > 0 && composer.load(Ordering::Relaxed) {
+            facts.tick(client, sid, busy, emit);
         }
         if runtime_info_due.is_some_and(|due| std::time::Instant::now() >= due) {
             runtime_info_due = None;
@@ -1068,6 +1096,9 @@ fn session_loop(
         // Even an activity-only progress frame must reach the composer. Drain
         // the coalesced snapshot before any corresponding terminal SDK event.
         if let Some(output) = lease.as_ref().and_then(|link| link.take_environments(sid)) {
+            emit(output);
+        }
+        if let Some(output) = lease.as_ref().and_then(|link| link.take_route(sid)) {
             emit(output);
         }
         match next {
@@ -1104,6 +1135,9 @@ fn session_loop(
                     resync_at_turn_end = !history_superseded && (!initial_history_seen || joined_busy);
                 }
                 let turn_ended = matches!(&event, ApiEvent::TurnDone { .. } | ApiEvent::TurnStopped { .. });
+                if turn_ended || matches!(event, ApiEvent::ModelInfo { .. } | ApiEvent::RuntimeInfo { .. }) {
+                    facts.invalidate();
+                }
                 if turn_ended || matches!(&event, ApiEvent::Error { .. })
                     || matches!(&event, ApiEvent::SessionStatus { status, .. } if matches!(status.as_str(), "idle" | "cancelled")) {
                     if busy { last_action = std::time::SystemTime::now(); }
@@ -1483,7 +1517,7 @@ mod tests {
         assert!(catalog(ConnectionOutput::StartupSessions(rows.clone()), false).is_none());
         let source = catalog(ConnectionOutput::StartupSessions(rows), true).unwrap();
         let (commands, queued) = mpsc::channel();
-        let conn = Connection { commands, next_id: Default::default(), windows: Arc::new(Mutex::new(Some(Arc::new(source)))), recall: Default::default() };
+        let conn = Connection { commands, next_id: Default::default(), windows: Arc::new(Mutex::new(Some(Arc::new(source)))), recall: Default::default(), composer: Default::default() };
         for id in ["owner", "absent", "archived", execution] {
             assert!(conn.window_history(&account, "owner", id).is_none());
         }

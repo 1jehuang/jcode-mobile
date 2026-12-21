@@ -2199,7 +2199,8 @@
       "renderer": true,
       "handler": false,
       "events": {
-        "on_click": 1
+        "on_click": 1,
+        "on_mouse_down": 1
       },
       "controls": {
         "debug_selector:dynamic:id": 1,
@@ -2209,14 +2210,24 @@
         "id:literal:chat-metadata": 1,
         "pill:literal:location": 1,
         "pill:literal:pill-account": 1,
+        "pill:literal:pill-cost": 1,
         "pill:literal:pill-effort": 1,
         "pill:literal:pill-machine": 1,
         "pill:literal:pill-model": 1,
+        "pill:literal:pill-provider": 1,
         "pill:literal:pill-runtime": 1
       },
       "owner": "src/app/composer_context.rs::impl:MobileApp::render_composer_context",
       "coverage_scope": "partial",
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Tap the estimate without losing focus or the draft. Replace live provider, model, authentication and price with no transcript changes. Hide amounts for unpriced or non-API routes.",
+          "tests": [
+            "src/app/composer_context.rs::tests::live_api_cost_stays_inside_one_row_and_follows_only_this_route",
+            "src/app/synced_history_tests.rs::unchanged_transcript_repaints_for_cost_provider_and_auth_alone"
+          ]
+        },
         {
           "kind": "hit_tested",
           "note": "The ink cloud and executor align left. Model, reasoning and method align right with no address. Tapping Cloud pickers preserves drafts. Preview and keyboard layouts retain the correct destination.",
@@ -5502,8 +5513,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 383,
-    "event_site_count": 207,
+    "control_site_count": 385,
+    "event_site_count": 208,
     "owner_count": 209
   }
 }

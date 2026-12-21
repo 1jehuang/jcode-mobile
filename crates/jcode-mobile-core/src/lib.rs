@@ -23,6 +23,7 @@ pub mod inline_html;
 pub mod mobile_sync;
 pub mod prefs;
 pub mod routes;
+mod serving;
 pub mod session;
 pub mod startup_sessions;
 pub mod timing;
@@ -43,6 +44,7 @@ pub use environments::{EnvironmentKind, EnvironmentState, ExecutionEnvironment};
 pub use gateway::{Gateway, PairPayload, PairResponse, parse_pair_uri};
 pub use jcode_sdk::ApiEvent;
 pub use prefs::{Prefs, PrefsStore};
+pub use serving::{ServingRoute, SessionApiCost};
 pub use session::{
     ConnectionOutput, ConnectionPhase, LocalIntent, Role, SessionImage, SessionState, ToolCall,
     ToolStatus, TranscriptEntry,

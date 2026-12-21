@@ -141,7 +141,22 @@ impl MobileApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<&'a [ExecutionEnvironment]> {
-        let Some(row) = computer else { return rows(session, None) };
+        let Some(row) = computer else {
+            // GPUI drops the subscription when this composer leaves the frame.
+            // Neither a parked preview nor a sleeping workspace polls metadata.
+            if preview_tab.is_none() && self.screen == Screen::Chat && !self.offline
+                && session.phase == ConnectionPhase::Connected && session.computer_draft.is_none()
+                && window.is_window_active()
+                && let Some(link) = &self.connection
+            {
+                window.use_keyed_state(("composer-watch", session.connection_epoch), cx, |window, _| {
+                    let show = link.watch_composer();
+                    show(window.is_visible());
+                    window.observe_window_visibility(move |visibility, _, _| show(visibility.is_visible()))
+                });
+            }
+            return rows(session, None);
+        };
         let snapshot = row.live_environments();
         if snapshot.is_none() && !session_facts::live_legacy_sandbox(row) { return None; }
         let now = sidebar::now_ms();
@@ -169,7 +184,13 @@ impl MobileApp {
         let em = f32::from(crate::system::fs(FONT_SIZE));
         // Same 12pt insets as the editor. While typing leave the cloud mark
         // and the route row's gap untouched.
-        let reserved = if self.keyboard_up { (em * 1.6).max(20.) + 6. } else { 0. };
+        let reserved = if self.keyboard_up {
+            let tab = preview_tab.unwrap_or(self.active_tab);
+            let cost = self.tab_session(tab).and_then(|session| composer_context::api_cost(session, self.computer_session(tab)));
+            (em * 1.6).max(20.) + 6. + cost.map_or(0., |c| {
+                composer_context::cost_width(c, em, self.content_width() - 24.) + 6.
+            })
+        } else { 0. };
         let mut layout = Layout::fit(rows, (self.content_width() - 24. - reserved).max(0.), em);
         let count = layout.pages.len();
         let pager = (count > 1 && !preview)

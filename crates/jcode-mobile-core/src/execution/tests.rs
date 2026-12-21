@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 
 mod environments;
 mod fork;
+mod serving;
 
 const SID: &str = "session_exec-seal_1234567890123_ab";
 const OTHER: &str = "session_exec-frog_1234567890123_cd";
@@ -255,7 +256,7 @@ fn prepared_create_still_discovers_and_verifies_runtime_without_a_second_login()
                 break;
             }
             ConnectionOutput::Phase(ConnectionPhase::Connected) | ConnectionOutput::Event(E::Attached { .. })
-            | ConnectionOutput::ExecutionEnvironments { .. } =>
+            | ConnectionOutput::ExecutionEnvironments { .. } | ConnectionOutput::ServingRoute { .. } =>
                 panic!("unverified runtime was published"),
             _ => {}
         }

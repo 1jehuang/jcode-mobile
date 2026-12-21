@@ -15,6 +15,8 @@ enum Frame {
 
 #[derive(Deserialize)]
 struct Progress {
+    #[serde(flatten)]
+    receipt: serving::Receipt,
     #[serde(default)]
     events: Vec<Event>,
     #[serde(default)]
@@ -84,6 +86,8 @@ enum Event {
 
 #[derive(Deserialize)]
 struct Reply {
+    #[serde(flatten)]
+    receipt: serving::Receipt,
     session_id: String,
     turn_id: Option<String>,
     tenant_id: Option<String>,
@@ -231,6 +235,8 @@ impl Stream<'_> {
             let response = gateway.agent.get(&url)
                 .header(GRANT, self.link.grant(false)?)
                 .header("X-Jcode-Execution-Environments", "1")
+                .header("X-Jcode-Serving-Model", "1")
+                .header("X-Jcode-Session-Api-Cost", "1")
                 .call();
             match response {
                 Ok(r) if r.status() == 200 => return self.complete(read(r, 200, LIMIT)?, true),
@@ -264,7 +270,7 @@ impl Stream<'_> {
         self.push(ApiEvent::TextDelta { session_id: self.turn.session.clone(), message_id: None, text })
     }
 
-    fn update_environments(&mut self, progress: &mut Progress) -> Result<()> {
+    fn update_display(&mut self, progress: &mut Progress) -> Result<()> {
         // A stale or invalid sequence must not rewind replaceable display
         // state, but cannot discard this frame's independent events or usage.
         if let Some(value) = &progress.seq {
@@ -272,6 +278,7 @@ impl Stream<'_> {
             if self.display.seq.is_some_and(|last| seq <= last) { return Ok(()); }
             self.display.seq = Some(seq);
         }
+        self.current(|s| Ok(s.observe(std::mem::take(&mut progress.receipt))))?;
         // The whole list (even []) supersedes a legacy selection. Old servers
         // still emit only execution_machine, and only during an active turn.
         if let Some(rows) = progress.execution_environments.take() {
@@ -292,7 +299,7 @@ impl Stream<'_> {
     }
 
     fn progress(&mut self, mut progress: Progress, snapshot: bool) -> Result<()> {
-        self.update_environments(&mut progress)?;
+        self.update_display(&mut progress)?;
         // SSE frames are deltas. A result lookup instead includes every prior
         // event. The parallel text field is for old clients, not extra output.
         if self.display.seen == 0 && progress.events.is_empty() {
@@ -401,9 +408,11 @@ impl Stream<'_> {
         {
             return Err(fatal(INVALID));
         }
-        if let Some(rows) = reply.execution_environments {
-            self.current(|s| Ok(s.update_environments(rows)))?;
-        }
+        self.current(|s| {
+            s.observe(reply.receipt);
+            if let Some(rows) = reply.execution_environments { s.update_environments(rows); }
+            Ok(())
+        })?;
         let session_id = self.turn.session.clone();
         if let Some(tail) = reply.response.strip_prefix(&self.display.segment) {
             self.text(tail.into())?;

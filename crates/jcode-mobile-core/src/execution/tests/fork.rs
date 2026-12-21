@@ -89,6 +89,11 @@ fn overlapping_history_is_published_once_only_after_child_runtime_validation() {
                     assert!(attached);
                     connected = true;
                 }
+                ConnectionOutput::ServingRoute { session_id, route } => {
+                    assert!(verified && connected && session_id == SID);
+                    assert_ne!(route.provider, Some("openai"), "inherited the fork source's provider");
+                    assert!(route.session_api_cost.is_none());
+                }
                 ConnectionOutput::Event(E::History { session_id, messages, .. }) => {
                     assert!(connected && !inherited && session_id == SID);
                     assert_eq!(messages[0].content, "inherited");

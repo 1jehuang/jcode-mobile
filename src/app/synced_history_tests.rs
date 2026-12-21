@@ -1084,6 +1084,53 @@ fn unchanged_messages_refresh_context_and_pinned_board_without_replacing_history
 }
 
 #[gpui::test]
+fn unchanged_transcript_repaints_for_cost_provider_and_auth_alone(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let mut row = live();
+    row.context = Some(serde_json::from_value(json!({
+        "runtime":"serverless", "execution_machine":"desk", "provider":"openai",
+        "model":"gpt-5.1", "auth_method":"api_key", "session_api_cost":{"nanos":"140000000"}
+    })).unwrap());
+    let (tab, ptr) = view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        assert!(app.apply_local_tail(tab, Ok(tail(40, 50)), None));
+        (tab, app.session.transcript.as_ptr())
+    });
+    let poll = |row: &jcode_mobile_core::mobile_sync::SyncedSession, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |app, cx| {
+            assert!(app.apply_local_tail(tab, Ok(Tail::metadata(row.clone())), None));
+            assert!(!app.apply_local_tail(tab, Ok(Tail::metadata(row.clone())), None));
+            assert_eq!(app.session.transcript.as_ptr(), ptr);
+            cx.notify();
+        });
+        draw(cx);
+    };
+    poll(&row, cx);
+    tap(cx, "pill-cost");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Estimated API cost this session: $0.14")));
+    row.context.as_mut().unwrap().session_api_cost.as_mut().unwrap().nanos = 240_000_000;
+    poll(&row, cx);
+    tap(cx, "pill-cost");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Estimated API cost this session: $0.24")));
+    row.context.as_mut().unwrap().provider = Some("anthropic".into());
+    poll(&row, cx);
+    tap(cx, "pill-provider");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Provider: Anthropic")));
+    row.context.as_mut().unwrap().model = Some("claude-opus-5-5".into());
+    poll(&row, cx);
+    tap(cx, "pill-model");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Model: Opus 5.5")));
+    for auth in [Some("oauth".to_owned()), None] {
+        row.context.as_mut().unwrap().auth_method = auth;
+        poll(&row, cx);
+        assert!(cx.debug_bounds("pill-cost").is_none());
+    }
+    tap(cx, "pill-account");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Authentication method not reported")));
+}
+
+#[gpui::test]
 fn legacy_sandbox_expires_without_renewing_typed_activity(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let mut row = live();

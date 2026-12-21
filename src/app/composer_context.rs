@@ -3,7 +3,8 @@
 use super::session_facts::{Ink, Location, Machine, Runtime, clean};
 use super::*;
 use crate::ink_border::Icon;
-use crate::labels::pretty_model;
+use crate::labels::{pretty_model, pretty_provider};
+use jcode_mobile_core::SessionApiCost;
 use jcode_mobile_core::mobile_sync::SyncedSession;
 
 #[derive(Debug, PartialEq)]
@@ -12,6 +13,7 @@ struct Labels<'a> {
     machine: Machine<'a>,
     repo: String,
     model: String,
+    provider: String,
     method: &'static str,
 }
 
@@ -19,8 +21,70 @@ fn method_label(method: Option<&str>) -> &'static str {
     match method {
         Some("api_key") => "API key",
         Some("oauth") => "OAuth",
-        _ => "Account",
+        _ => "Auth unknown",
     }
+}
+
+fn provider_label(name: Option<&str>) -> String {
+    // Some runtimes identify themselves as the provider. Never display an
+    // endpoint, credential-qualified route, account label or raw fallback.
+    let name = pretty_provider(name.unwrap_or_default());
+    match name.as_str() {
+        "OpenAI" | "Anthropic" | "Gemini" | "Copilot" | "OpenRouter" | "Antigravity"
+        | "Cursor" | "Bedrock" | "xAI" | "Jcode" => name,
+        _ => String::new(),
+    }
+}
+
+pub(super) fn api_cost(session: &SessionState, computer: Option<&SyncedSession>) -> Option<SessionApiCost> {
+    let sid = session.session_id.as_deref()?;
+    if sid.is_empty() || session.phase != ConnectionPhase::Connected || session.computer_draft.is_some() {
+        return None;
+    }
+    if let Some(row) = computer {
+        let c = row.context.as_ref().filter(|_| row.can_message() && row.session_id == sid)?;
+        return c.session_api_cost.filter(|_| c.auth_method.as_deref() == Some("api_key"));
+    }
+    let route = session.serving_route.as_ref()?;
+    route.session_api_cost.filter(|_| route.auth_method == Some("api_key"))
+}
+
+struct CostLabel {
+    text: String,
+    detail: String,
+    width: f32,
+    size: f32,
+}
+
+impl CostLabel {
+    fn new(cost: SessionApiCost, em: f32, available: f32) -> Self {
+        let n = cost.nanos;
+        // Keep small changes visible and never round positive spend to zero.
+        let amount = match n {
+            0 => "$0.00".into(),
+            1..1_000_000 => "<$0.001".into(),
+            1_000_000..100_000_000 => format!("~${:.3}", n as f64 / 1e9),
+            100_000_000..1_000_000_000_000 => format!("~${:.2}", n as f64 / 1e9),
+            1_000_000_000_000..1_000_000_000_000_000 => format!("~${:.1}k", n as f64 / 1e12),
+            1_000_000_000_000_000..1_000_000_000_000_000_000 => format!("~${:.1}M", n as f64 / 1e15),
+            _ => format!("~${:.1}B", n as f64 / 1e18),
+        };
+        let text = if cost.partial { format!("{amount}+") } else { amount };
+        let digits = format!("{:09}", n % 1_000_000_000);
+        let cents = &digits[..digits.trim_end_matches('0').len().max(2)];
+        let coverage = if cost.partial { " (partial, priced calls only)" } else { "" };
+        let detail = format!("Estimated API cost this session: ${}.{cents}{coverage}", n / 1_000_000_000);
+        // Don't truncate a dollar amount into a different number, even at
+        // accessibility sizes. The tap/VoiceOver description stays exact.
+        let advance = text.len() as f32 * 0.6;
+        let size = em.min((available * 0.45 - 3.).max(1.) / advance);
+        let width = (size * advance).ceil() + 3.;
+        Self { text, detail, width, size }
+    }
+}
+
+pub(super) fn cost_width(cost: SessionApiCost, em: f32, available: f32) -> f32 {
+    CostLabel::new(cost, em, available).width
 }
 
 impl<'a> Labels<'a> {
@@ -35,6 +99,7 @@ impl<'a> Labels<'a> {
                 machine: place.machine,
                 repo: place.repo.unwrap_or_else(|| "No folder".into()),
                 model: model.map_or_else(|| "Model".into(), |name| pretty_model(Some(name))),
+                provider: provider_label(live.and_then(|c| c.provider.as_deref())),
                 method: method_label(live.and_then(|c| c.auth_method.as_deref())),
             };
         }
@@ -46,12 +111,17 @@ impl<'a> Labels<'a> {
                 .or(session.working_dir.as_deref()),
             session.sandbox_active(),
         );
+        let route = session.serving_route.as_ref();
+        let model = route.and_then(|r| r.model.as_deref()).or(session.model_name.as_deref());
+        let provider = route.and_then(|r| r.provider).or(session.provider_name.as_deref());
+        let method = route.map_or(session.auth_method.as_deref(), |r| r.auth_method);
         Self {
             runtime: place.runtime,
             machine: place.machine,
             repo: place.repo.unwrap_or_else(|| "Choose folder".into()),
-            model: pretty_model(clean(session.model_name.as_deref())),
-            method: method_label(session.auth_method.as_deref()),
+            model: pretty_model(clean(model)),
+            provider: provider_label(provider),
+            method: method_label(method),
         }
     }
 }
@@ -151,7 +221,7 @@ impl<'a> Line<'a> {
         }
         if crowded(&line) {
             line.method = match line.method {
-                "Account" => "Acct",
+                "Auth unknown" => "Auth ?",
                 "API key" => "API",
                 other => other,
             };
@@ -210,8 +280,10 @@ impl MobileApp {
         let cell = em * 0.6;
         let gap = cell.clamp(4., 6.);
         let available = (self.content_width() - 24.).max(0.);
+        let cost = api_cost(session, computer).map(|c| CostLabel::new(c, em, available));
+        let cost_room = cost.as_ref().map_or(0., |c| c.width + gap);
         let saved = facts.runtime == Some(Runtime::Synced);
-        let room = available / cell
+        let room = (available - cost_room) / cell
             - if failover {
                 SENDS_TO_CLOUD.len() as f32
             } else {
@@ -221,24 +293,27 @@ impl MobileApp {
         // sizes prefer the destination to several ellipses.
         let show_route = !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
         let show_machine = !has_environments && (!failover || room >= 8.);
-        let runtime_caption = if has_environments && show_route && room >= 40. {
+        let show_provider = show_route && !saved && !facts.provider.is_empty() && room >= 25.;
+        let runtime_caption = if has_environments && show_route && room >= 40. && cost.is_none() {
             Runtime::Serverless.label()
         } else { "" };
-        let effort = clean(session.reasoning_effort.as_deref())
-            .filter(|_| show_route && cloud && session.model_name.is_some());
+        let effort = session.serving_route.as_ref().and_then(|r| r.reasoning_effort.as_deref())
+            .or_else(|| clean(session.reasoning_effort.as_deref()))
+            .filter(|_| show_route && cloud && session.model_name.is_some() && (cost.is_none() || room >= 23.));
         let fields = usize::from(show_machine)
             + usize::from(show_route)
+            + usize::from(show_provider)
             + usize::from(show_route && !saved)
             + usize::from(effort.is_some());
         let gaps = (fields + usize::from(facts.runtime.is_some() || failover)).saturating_sub(1);
         let caption_width = if runtime_caption.is_empty() { 0. } else { (runtime_caption.len() as f32 * cell).ceil() + 4. };
-        let width = (available - gap * gaps as f32 - caption_width).max(0.);
+        let width = (available - cost_room - gap * gaps as f32 - caption_width).max(0.);
         let line = Line::fit(
             &facts,
             failover,
             show_route,
             effort,
-            (width / cell) as usize,
+            ((width / cell) as usize).saturating_sub(if show_provider { facts.provider.len() } else { 0 }),
         );
         // Leave the destination intact. In extreme widths even minimum tap
         // widths must yield, rather than pushing a neighbor off the screen.
@@ -283,8 +358,10 @@ impl MobileApp {
             let destination = id == "pill-runtime" && failover;
             let detail = if destination {
                 CLOUD_DETAIL.to_owned()
-            } else if id == "pill-machine" && facts.machine == Machine::Empty {
+            } else if id == "pill-cost" || (id == "pill-machine" && facts.machine == Machine::Empty) {
                 full.to_owned()
+            } else if id == "pill-account" && facts.method == "Auth unknown" {
+                "Authentication method not reported".to_owned()
             } else {
                 format!("{kind}: {full}")
             };
@@ -295,9 +372,10 @@ impl MobileApp {
                 "pill-machine" => ink.machine,
                 "location" => ink.repo,
                 "pill-model" => ink.model,
+                "pill-cost" => t.text_strong,
                 _ => t.text_secondary,
             };
-            let interactive = cloud && matches!(id, "location" | "pill-model" | "pill-account");
+            let interactive = cloud && matches!(id, "location" | "pill-model" | "pill-provider" | "pill-account");
             let min_width = min_width.min(text_width(text).max(24.));
             div()
                 .id(id)
@@ -324,6 +402,7 @@ impl MobileApp {
                         label(text.to_owned(), color, FONT_SIZE)
                             .min_w_0()
                             .truncate()
+                            .when_some(cost.as_ref().filter(|_| id == "pill-cost"), |d, c| d.text_size(px(c.size)))
                             .when(destination || id == "pill-model", |d| {
                                 d.font_weight(gpui::FontWeight::BOLD)
                             })
@@ -430,6 +509,9 @@ impl MobileApp {
                         None,
                     ))
                 })
+                .when(show_provider, |d| {
+                    d.child(pill("pill-provider", "Provider", &facts.provider, &facts.provider, 40., None))
+                })
                 .when(!line.method.is_empty(), |d| {
                     d.child(pill(
                         "pill-account",
@@ -440,6 +522,12 @@ impl MobileApp {
                         None,
                     ))
                 })
+            })
+            .when_some(cost.as_ref(), |d, c| {
+                d.child(pill("pill-cost", "", &c.detail, &c.text, 0., None)
+                    .flex_none().w(px(c.width))
+                    .when(!show_route && !has_environments, |p| p.ml_auto())
+                    .when(self.keyboard_up && !preview, |p| p.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())))
             });
         (repository, metadata)
     }
@@ -476,6 +564,7 @@ mod tests {
                 machine: Machine::Named("buildbox"),
                 repo: "/widgets".into(),
                 model: "Opus 5.5".into(),
+                provider: String::new(),
                 method: "OAuth"
             }
         );
@@ -490,7 +579,7 @@ mod tests {
         computer.live = false;
         let facts = Labels::for_session(&session, Some(&computer));
         assert_eq!(facts.runtime, Some(Runtime::Synced));
-        assert_eq!(facts.method, "Account");
+        assert_eq!(facts.method, "Auth unknown");
         let old: SyncedSession =
             serde_json::from_value(json!({"session_id":"old", "source":"local", "live":true,
             "model":"gpt-5.1", "cwd":"/src/other/", "context":{"runtime":5}}))
@@ -499,7 +588,7 @@ mod tests {
         assert_eq!(facts.runtime, None);
         assert_eq!(facts.repo, "/other");
         assert_eq!(facts.model, "GPT-5.1");
-        assert_eq!(facts.method, "Account");
+        assert_eq!(facts.method, "Auth unknown");
     }
 
     #[test]
@@ -596,6 +685,88 @@ mod tests {
     }
 
     const COMPUTER: &[&str] = &["pill-runtime", "pill-machine", "pill-model", "pill-account"];
+
+    #[test]
+    fn api_price_distinguishes_unknown_zero_tiny_and_incomplete_costs() {
+        for (nanos, text) in [(0, "$0.00"), (1, "<$0.001"), (5_200_000, "~$0.005"),
+            (1_254_000_000, "~$1.25"), (u64::MAX, "~$18.4B")] {
+            let label = CostLabel::new(SessionApiCost { nanos, partial:false }, 10.5, 296.);
+            assert_eq!(label.text, text);
+        }
+        let label = CostLabel::new(SessionApiCost { nanos:12_340_000, partial:true }, 10.5, 296.);
+        assert_eq!(label.text, "~$0.012+");
+        assert_eq!(label.detail, "Estimated API cost this session: $0.01234 (partial, priced calls only)");
+        for method in [None, Some("paid"), Some("subscription"), Some("credits")] {
+            assert_eq!(method_label(method), "Auth unknown");
+        }
+        for provider in ["serverless", "openai:private", "a@example.com", "sk-private"] {
+            assert_eq!(provider_label(Some(provider)), "");
+        }
+    }
+
+    #[gpui::test]
+    fn live_api_cost_stays_inside_one_row_and_follows_only_this_route(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        let update = |id: &str, method, nanos: Option<u64>| ConnectionOutput::ServingRoute {
+            session_id: id.into(),
+            route: jcode_mobile_core::ServingRoute {
+                provider: Some("anthropic"), model: Some("claude-opus-5-5".into()), auth_method: method,
+                reasoning_effort: Some("medium".into()),
+                session_api_cost: nanos.map(|nanos| SessionApiCost { nanos, partial: false }),
+            },
+        };
+        let sid = "session_exec-cost";
+        view.update(cx, |app, cx| {
+            app.session = session_facts::sandbox_session(sid);
+            app.session.model_name = Some("old".into());
+            app.session.provider_name = Some("serverless".into());
+            app.session.auth_method = Some("oauth".into());
+            app.session.apply(update(sid, Some("api_key"), Some(172_000_000)));
+            app.session.apply(update("other", Some("oauth"), None));
+            let labels = Labels::for_session(&app.session, None);
+            assert_eq!((labels.provider.as_str(), labels.model.as_str(), labels.method), ("Anthropic", "Opus 5.5", "API key"));
+            cx.notify();
+        });
+        for scale in [1., 1.6, 2., 3.1] {
+            let _settings = crate::system::settings_fixture(scale, false, false);
+            for width in [280., 320., 390., 430., 700.] {
+                resize(&view, cx, width);
+                assert_line(cx, &["pill-runtime", "pill-machine", "pill-model", "pill-account", "pill-cost"]);
+                if scale == 1. { assert_line(cx, &["pill-provider", "pill-account", "pill-cost"]); }
+                let amount = cx.debug_bounds("pill-cost").unwrap();
+                assert_eq!(amount.right(), cx.debug_bounds("chat-metadata").unwrap().right());
+            }
+        }
+        let _settings = crate::system::settings_fixture(1., false, false);
+        resize(&view, cx, 320.);
+        tap(cx, "pill-cost");
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.test_toast(), Some("Estimated API cost this session: $0.172"));
+            assert!(!app.model_picker);
+        });
+        view.update(cx, |app, cx| {
+            app.session.apply(update(sid, Some("api_key"), Some(1_543_000_000)));
+            app.session.execution_environments = Some(vec![jcode_mobile_core::ExecutionEnvironment {
+                kind:jcode_mobile_core::EnvironmentKind::Device, name:"workstation".into(), state:jcode_mobile_core::EnvironmentState::Busy,
+            }]);
+            app.composer.update(cx, |input, cx| input.set_text("draft", cx));
+            cx.notify();
+        });
+        tap(cx, "composer-input");
+        draw(cx);
+        assert_line(cx, &["pill-runtime", "pill-cost", "chat-environments"]);
+        tap(cx, "pill-cost");
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.test_toast(), Some("Estimated API cost this session: $1.543"));
+            assert!(app.keyboard_up && !app.model_picker);
+            assert_eq!(app.composer.read(cx).text(), "draft");
+        });
+        for (auth, cost) in [(Some("oauth"),Some(300)), (None,Some(80)), (Some("api_key"),None)] {
+            view.update(cx, |app, cx| { app.session.apply(update(sid,auth,cost)); cx.notify(); });
+            draw(cx);
+            assert!(cx.debug_bounds("pill-cost").is_none());
+        }
+    }
 
     #[gpui::test]
     fn sandbox_changes_only_the_machine_mark_and_tap_description(cx: &mut TestAppContext) {
