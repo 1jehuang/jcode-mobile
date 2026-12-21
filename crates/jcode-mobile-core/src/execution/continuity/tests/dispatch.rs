@@ -195,3 +195,48 @@ fn none_of_the_authenticated_origins_follow_redirects() {
     task.join().unwrap();
     assert_eq!(trap.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }
+
+#[cfg(all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux"))]
+#[test]
+fn dev_bridge_binds_only_an_explicit_synthetic_login() {
+    use std::env::{current_exe, var};
+    if var("JCODE_CONTINUITY_FIXTURE_CHILD").as_deref() == Ok("yes") {
+        let port: u16 = var("JCODE_CONTINUITY_RELAY_PORT").unwrap().parse().unwrap();
+        let local = Account { api_base: format!("http://127.0.0.1:{port}/v1"), ..account() };
+        assert!(!eligible(&local), "environment alone must never enable an endpoint");
+        let login = install_test_loopback().unwrap();
+        assert!(eligible(&login));
+        assert!(!eligible(&Account { api_key: "different".into(), ..login.clone() }));
+        assert!(!eligible(&Account { api_base: "http://localhost/v1".into(), ..login.clone() }));
+        assert!(test_ports(&account()).is_none());
+        let production = Gateway::for_connection(&crate::Config::cloud(account()));
+        assert!(!production.account_origin(&login));
+        assert!(production.loopback.is_none());
+        let snapshot = refresh(&login, SID, None).unwrap();
+        let ticket = prepare_send(&login, &snapshot, "from phone").unwrap();
+        let id = ticket.turn_id().to_owned();
+        assert_eq!(ticket.submit(&login), SendOutcome::Accepted);
+        assert!(refresh(&login, SID, Some(&snapshot)).unwrap().confirms(&id));
+        return;
+    }
+    // Never mutate process-wide environment variables in a parallel test run.
+    let (view, task) = serve(|s| {
+        s.open(ready());
+        s.prepare();
+        let (req, id) = s.post("from phone");
+        req.reply(202, receipt(&id));
+        s.get(VIEW, Some(CURSOR)).ok(committed(&id));
+    });
+    let (runtime, relay) = view.gateway.loopback.unwrap();
+    let child = std::process::Command::new(current_exe().unwrap())
+        .arg("dev_bridge_binds_only_an_explicit_synthetic_login")
+        .env("JCODE_CONTINUITY_FIXTURE_CHILD", "yes")
+        .env("JCODE_TEST_SESSION", "1")
+        .env("JCODE_CONTINUITY_TOKEN", TOKEN)
+        .env("JCODE_CONTINUITY_GATEWAY_PORT", runtime.to_string())
+        .env("JCODE_CONTINUITY_RELAY_PORT", relay.to_string())
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+    task.join().unwrap();
+}

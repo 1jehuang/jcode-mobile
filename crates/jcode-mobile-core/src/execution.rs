@@ -175,10 +175,8 @@ pub(crate) struct Gateway {
     agent: ureq::Agent,
     prepared: Option<CloudPreparation>,
     fork_source: Option<String>,
-    #[cfg(test)]
-    loopback: Option<u16>,
-    #[cfg(test)]
-    api_loopback: Option<u16>,
+    #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
+    loopback: Option<(u16, u16)>,
 }
 
 impl Gateway {
@@ -187,24 +185,38 @@ impl Gateway {
         // Each tab still has a distinct SDK link, grant, session and turn.
         static HTTPS: OnceLock<ureq::Agent> = OnceLock::new();
         let agent = HTTPS.get_or_init(|| agent_config().build().into()).clone();
-        #[cfg(test)]
-        let agent = if config.gateway_loopback.is_some() {
-            agent_config().https_only(false).build().into()
-        } else { agent };
-        Self {
+        let gateway = Self {
             agent,
             prepared: config.prepared.clone(),
             fork_source: config.fork_from.clone(),
-            #[cfg(test)]
-            loopback: config.gateway_loopback,
-            #[cfg(test)]
-            api_loopback: config.gateway_loopback,
+            #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
+            loopback: None,
+        };
+        #[cfg(test)]
+        if let Some(port) = config.gateway_loopback {
+            return gateway.for_test_ports((port, port));
         }
+        gateway
+    }
+
+    #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
+    fn for_test_ports(mut self, ports: (u16, u16)) -> Self {
+        self.loopback = Some(ports);
+        self.agent = agent_config().https_only(false).build().into();
+        self
+    }
+
+    fn account_origin(&self, account: &Account) -> bool {
+        #[cfg(all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux"))]
+        if self.loopback.is_some() && self.loopback == continuity::test_ports(account) {
+            return true;
+        }
+        production(account)
     }
 
     pub(crate) fn enabled(&self, account: &Account) -> Result<bool> {
         // Never send a custom deployment's credentials to production.
-        if !production(account) {
+        if !self.account_origin(account) {
             return Ok(false);
         }
         #[derive(Deserialize)]
@@ -225,16 +237,16 @@ impl Gateway {
     }
 
     fn api_url(&self, path: &str) -> String {
-        #[cfg(test)]
-        if let Some(port) = self.api_loopback {
+        #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
+        if let Some((_, port)) = self.loopback {
             return format!("http://127.0.0.1:{port}/v1{path}");
         }
         format!("{DEFAULT_API_BASE}{path}")
     }
 
     fn url(&self, path: &str) -> String {
-        #[cfg(test)]
-        if let Some(port) = self.loopback {
+        #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
+        if let Some((port, _)) = self.loopback {
             return format!("http://127.0.0.1:{port}{path}");
         }
         format!("{ORIGIN}{path}")
@@ -333,7 +345,7 @@ impl Gateway {
         progress("Connecting to serverless…");
         let prepared = self.prepared.take().and_then(|slot| {
             #[cfg(test)]
-            if slot.loopback != self.loopback { return None; }
+            if slot.loopback != self.loopback.map(|(port, _)| port) { return None; }
             slot.take(account)
         });
         let grant = match prepared {

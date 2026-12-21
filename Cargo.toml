@@ -74,5 +74,8 @@ tokio = { version = "1", features = ["test-util"] }
 gpui = { workspace = true, features = ["test-support"] }
 syn = { version = "2", features = ["full", "visit"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+jcode-mobile-core = { workspace = true, features = ["continuity-loopback-test"] }
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(verus_keep_ghost)'] }

@@ -139,7 +139,7 @@ impl PreparedSend {
         // Start on a fresh connection. No stale pooled socket replay, shared
         // account state, proxy or redirect may carry this request a second time.
         let config = agent_config();
-        #[cfg(test)]
+        #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
         let config = config.https_only(self.view.gateway.loopback.is_none());
         let agent: ureq::Agent = config.build().into();
         let response = agent

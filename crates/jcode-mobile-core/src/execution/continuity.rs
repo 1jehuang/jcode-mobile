@@ -10,6 +10,12 @@ use uuid::Uuid;
 
 mod send;
 pub use send::{PreparedSend, SendOutcome, prepare_send};
+#[cfg(all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux"))]
+mod fixture;
+#[cfg(all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux"))]
+pub use fixture::install_test_loopback;
+#[cfg(all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux"))]
+pub(super) use fixture::test_ports;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +28,10 @@ const UNSUPPORTED: &str = "This chat isn't available for serverless continuation
 /// A local prerequisite, not authorization. Health and a verified tenant grant
 /// are required even to view a session. Never forward a custom server's key.
 pub fn eligible(account: &Account) -> bool {
+    #[cfg(all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux"))]
+    if test_ports(account).is_some() {
+        return true;
+    }
     production(account) && bearer(&account.api_key).is_ok()
 }
 
@@ -206,7 +216,12 @@ struct Proof {
 
 impl View {
     fn new(account: &Account, id: &str, gateway: Gateway) -> Result<Arc<Self>> {
-        if !eligible(account) || !native_session_id(id) {
+        #[cfg(all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux"))]
+        let gateway = match test_ports(account) {
+            Some(ports) => gateway.for_test_ports(ports),
+            None => gateway,
+        };
+        if !gateway.account_origin(account) || !eligible(account) || !native_session_id(id) {
             return Err(fatal(UNSUPPORTED));
         }
         Ok(Arc::new(Self { gateway, account: account.clone(), id: id.to_owned(), fence: Mutex::default() }))

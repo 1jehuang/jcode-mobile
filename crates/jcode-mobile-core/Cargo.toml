@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "GPUI-free core of jcode mobile: wire protocol, session reducer, pairing, connection. Port of the Swift JCodeKit."
 
+[features]
+# The GPUI test binary links this crate as a dependency (without cfg(test)).
+# Also gated in Rust to Linux debug builds, never a phone or release binary.
+continuity-loopback-test = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

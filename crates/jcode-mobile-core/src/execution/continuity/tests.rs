@@ -22,10 +22,8 @@ fn account() -> Account {
 
 fn loopback(account: &Account, id: &str, gateway: u16, relay: u16) -> Result<Arc<View>> {
     assert!(gateway > 0 && relay > 0);
-    let mut config = crate::Config::cloud(account.clone());
-    config.gateway_loopback = Some(gateway);
-    let mut client = Gateway::for_connection(&config);
-    client.api_loopback = Some(relay);
+    let config = crate::Config::cloud(account.clone());
+    let client = Gateway::for_connection(&config).for_test_ports((gateway, relay));
     View::new(account, id, client)
 }
 
