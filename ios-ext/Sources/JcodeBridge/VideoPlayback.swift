@@ -2,7 +2,7 @@
 // including seeks, without ever creating a file or handing a URL to another app.
 import Foundation
 
-final class VideoResource: NSObject {
+final class VideoResource: NSObject, Sendable {
     let url: URL
     let data: Data
 
@@ -36,6 +36,16 @@ import UIKit
 import UniformTypeIdentifiers
 
 extension VideoResource: AVAssetResourceLoaderDelegate {
+    // The asset holds its loader delegate weakly. Keep this resource alive for
+    // the entire playback or sampling operation, including asynchronous seeks.
+    func makeAsset() -> AVURLAsset {
+        let asset = AVURLAsset(url: url, options: [
+            AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue),
+        ])
+        asset.resourceLoader.setDelegate(self, queue: DispatchQueue(label: "sh.jcode.mobile.video"))
+        return asset
+    }
+
     func resourceLoader(_ loader: AVAssetResourceLoader,
                         shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
         guard request.request.url == url, !request.isCancelled else { return false }
@@ -128,11 +138,7 @@ private final class VideoPreview: UIViewController, @MainActor AVPlayerViewContr
     func start() {
         // A Rust cancellation may have arrived during the presentation animation.
         guard let resource else { close(); return }
-        let asset = AVURLAsset(url: resource.url, options: [
-            AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue),
-        ])
-        asset.resourceLoader.setDelegate(resource, queue: DispatchQueue(label: "sh.jcode.mobile.video"))
-        let item = AVPlayerItem(asset: asset)
+        let item = AVPlayerItem(asset: resource.makeAsset())
         let player = AVPlayer(playerItem: item)
         player.allowsExternalPlayback = false
         player.automaticallyWaitsToMinimizeStalling = false
