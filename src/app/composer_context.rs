@@ -266,6 +266,12 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> (gpui::Div, gpui::Stateful<gpui::Div>) {
         let mut facts = Labels::for_session(session, computer);
+        let hosted = computer.is_some() && self.native_status_for(session).is_some();
+        if hosted {
+            facts.runtime = Some(Runtime::Serverless);
+            facts.machine = Machine::Empty;
+            facts.provider = provider_label(session.provider_name.as_deref());
+        }
         // Even an explicit [] supersedes both the old executor and publisher
         // name. Only a nonempty activity strip takes the frame's place.
         if environments.is_some() {
@@ -280,7 +286,7 @@ impl MobileApp {
         let cell = em * 0.6;
         let gap = cell.clamp(4., 6.);
         let available = (self.content_width() - 24.).max(0.);
-        let cost = api_cost(session, computer).map(|c| CostLabel::new(c, em, available));
+        let cost = api_cost(session, computer).filter(|_| !hosted).map(|c| CostLabel::new(c, em, available));
         let cost_room = cost.as_ref().map_or(0., |c| c.width + gap);
         let saved = facts.runtime == Some(Runtime::Synced);
         let room = (available - cost_room) / cell
@@ -291,7 +297,7 @@ impl MobileApp {
             };
         // The last-used model is optional on a saved chat. At accessibility
         // sizes prefer the destination to several ellipses.
-        let show_route = !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
+        let show_route = !hosted && !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
         let show_machine = !has_environments && (!failover || room >= 8.);
         let show_provider = show_route && !saved && !facts.provider.is_empty() && room >= 25.;
         let runtime_caption = if has_environments && show_route && room >= 40. && cost.is_none() {
@@ -337,7 +343,7 @@ impl MobileApp {
         let repo_width = (text_width(&facts.repo) + 18.)
             .max(64.)
             .min((repo_room * 0.4).floor());
-        let git = if preview {
+        let git = if preview || hosted {
             None
         } else {
             self.render_git_summary(repo_room - repo_width - gap, t, cx)
@@ -489,6 +495,9 @@ impl MobileApp {
                     (machine_icon != Icon::Svg("icons/cloud.svg") || line.machine.is_empty()
                         || line.runtime != Some(RuntimeMark::Cloud)).then_some(machine_icon),
                 ))
+            })
+            .when(hosted && !self.keyboard_up && !facts.provider.is_empty(), |d| {
+                d.child(pill("pill-provider", "Provider", &facts.provider, &facts.provider, 40., None).ml_auto())
             })
             .when(show_route, |d| {
                 d.child(pill(

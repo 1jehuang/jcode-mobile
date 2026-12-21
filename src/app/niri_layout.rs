@@ -256,6 +256,7 @@ impl MobileApp {
                     .is_some_and(|&opened| opened >= at)
                 || self.media_owns_tab(tab)
                 || self.pending_computer_delivery(tab)
+                || self.hosted_computer(tab)
             {
                 continue;
             }

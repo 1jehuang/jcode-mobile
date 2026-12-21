@@ -106,6 +106,7 @@ impl<'a> Location<'a> {
         let runtime = match clean(live.and_then(|c| c.runtime.as_deref())) {
             Some("serverless") => Some(Runtime::Serverless),
             Some("local") => Some(Runtime::Local),
+            _ if row.runtime.as_deref() == Some("serverless") => Some(Runtime::Serverless),
             _ if !row.live => Some(Runtime::Synced),
             _ => None,
         };
@@ -113,7 +114,7 @@ impl<'a> Location<'a> {
         let host = clean(row.host.as_deref());
         // A computer named "sandbox" is still a computer. A serverless
         // publisher can fall back to its own host in the execution field.
-        let machine = if row.live_environments().is_some() {
+        let machine = if row.live_environments().is_some() || (!row.live && runtime == Some(Runtime::Serverless)) {
             // Callers supply fresh rows or show the empty frame, never a
             // stale selection underneath an authoritative typed report.
             Machine::Empty

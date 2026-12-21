@@ -541,18 +541,16 @@ impl MobileApp {
                     self.toast("Enter a first message");
                 } else if self.offline {
                     self.toast("Connect to fork in Cloud");
-                } else if self.synced.submitting
-                    || self.synced.uncertain_submission
-                    || self.synced.polling.is_some()
-                    || self.local_transfer_in_flight(&session.session_id)
-                {
-                    self.toast("Check the pending Cloud copy first");
+                } else if !self.copy_available(&session) {
+                    self.toast("Wait for this chat to finish syncing");
                 } else {
                     self.synced.fork_editor = self.shortcut_input().map(Entity::entity_id);
                     self.blur_on_render = true;
-                    self.focus_tab(tab, cx);
-                    self.start_cloud_transfer(account, session, text, cx);
-                    self.toast("Forking in Cloud…");
+                    if !self.synced.known_serverless(&session) {
+                        self.focus_tab(tab, cx);
+                    }
+                    self.start_explicit_copy(account, session, text, cx);
+                    self.toast("Preparing Cloud copy…");
                 }
                 cx.notify();
                 return;
@@ -579,6 +577,11 @@ impl MobileApp {
             .as_ref()
             .is_some_and(|i| self.synced.fork_editor == Some(i.entity_id()));
         let (title, note, button) = match shortcut.action {
+            SessionShortcut::Fork if self.hosted_computer(shortcut.tab) => (
+                "Copy to Cloud",
+                "Start a separate chat from the last computer sync. Newer replies may be missing. Files and running tools stay where they are.",
+                "Create Cloud copy",
+            ),
             SessionShortcut::Fork => (
                 "Fork in Cloud",
                 "Send a first message to copy the synced text. Files and tools stay on your computer.",

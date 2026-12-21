@@ -486,6 +486,8 @@ impl MobileApp {
         if self.is_local_chat() {
             if self.local_delivery_uncertain(&self.session) {
                 "Voice kept in draft. Check the previous delivery first."
+            } else if self.native_status_for(&self.session).is_some() {
+                "Voice kept in draft. Review before sending on serverless."
             } else if self.local_chat_cloud_failover(&self.session) {
                 "Voice kept in draft, not sent to Cloud."
             } else if matches!(self.session.phase, ConnectionPhase::Provisioning { .. }) {

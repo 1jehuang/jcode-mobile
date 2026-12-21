@@ -159,6 +159,13 @@ impl Row<'_> {
     fn details<'a>(&'a self, app: &'a MobileApp, now: u64) -> Details<'a> {
         let mut details = self.source.details(self.tab.map(|(_, state)| state));
         let Source::Computer(s) = self.source else { return details };
+        if let Some((tab, state)) = self.tab.filter(|(_, state)| app.native_status_for(state).is_some()) {
+            details.runtime = Some(Runtime::Serverless);
+            details.machine_until = app.native_deadline(tab, now).filter(|_| !app.offline);
+            details.machine = details.machine_until.and(state.execution_environments.as_deref())
+                .map_or(Machine::Empty, Machine::summary);
+            return details;
+        }
         if details.runtime != Some(Runtime::Serverless) { return details; }
         // The open chat can have a newer snapshot than the sidebar catalog.
         // Never give either source extra lifetime just because it was drawn.
@@ -312,7 +319,8 @@ impl MobileApp {
                 Source::Tab(id, state) => Some((id, state)),
                 _ => id.and_then(|id| open.get(id).copied()),
             };
-            let branch = source.branch(tab);
+            let hosted = tab.is_some_and(|(_, state)| self.native_status_for(state).is_some());
+            let branch = source.branch(tab).filter(|_| !hosted);
             if !source.matches(query) && !branch.is_some_and(|b| b.to_lowercase().contains(query)) {
                 continue;
             }
@@ -320,7 +328,9 @@ impl MobileApp {
             let connected = tab.is_some_and(|(_, s)| s.phase == ConnectionPhase::Connected);
             let (live, working, activity) = match source {
                 Source::Computer(s) => {
-                    let live = s.can_message();
+                    let live = if hosted {
+                        tab.and_then(|(tab, _)| self.computer_session(tab)).is_some_and(SyncedSession::can_message)
+                    } else { s.can_message() };
                     let updated = timestamp(s.updated_at_ms);
                     // Older sync servers don't expose the last heartbeat time.
                     // Prefer observed presence to a possibly much older message.
@@ -329,7 +339,7 @@ impl MobileApp {
                     } else {
                         updated.max(self.synced.last_live(&s.session_id))
                     };
-                    (live, live && s.busy, activity)
+                    (live, if hosted { processing } else { live && s.busy }, activity)
                 }
                 Source::Cloud(s) => {
                     let working = processing || s.status == "running";
@@ -613,6 +623,11 @@ impl MobileApp {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.screen = Screen::Chat;
                 if let Some(id) = tab {
+                    if this.computer_session(id).is_some() && let Some(sid) = &sid
+                        && this.route_known_local_chat(sid, None, cx)
+                    {
+                        return;
+                    }
                     if id != this.active_tab {
                         this.focus_tab(id, cx);
                     }

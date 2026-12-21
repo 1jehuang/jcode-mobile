@@ -157,6 +157,15 @@ impl MobileApp {
             }
             return rows(session, None);
         };
+        if self.native_status_for(session).is_some() {
+            let now = sidebar::now_ms();
+            let Some(end) = self.native_deadline(preview_tab.unwrap_or(self.active_tab), now)
+                .filter(|_| !self.offline && live_chat(session, row)) else { return Some(&[]) };
+            if preview_tab.is_none() {
+                composer_context::expire_at("serverless-expiry", now, end, window, cx);
+            }
+            return Some(session.execution_environments.as_deref().unwrap_or_default());
+        }
         let snapshot = row.live_environments();
         if snapshot.is_none() && !session_facts::live_legacy_sandbox(row) { return None; }
         let now = sidebar::now_ms();

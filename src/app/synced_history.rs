@@ -62,6 +62,12 @@ fn matches_hint(hint: &mobile_sync::PriorPrompt, id: u64, text: &str) -> bool {
 }
 
 impl History {
+    pub(super) fn hosted(&mut self) {
+        // Gateway history has a different cursor and no relay sequence
+        // numbers. Cancel pending prefixes and reader-mode jump snapshots.
+        *self = Self { validated: Some(Instant::now()), ..Self::default() };
+    }
+
     // Reuse an ordinal only when the old window actually numbered that
     // prompt. Compare the whole human overlap, including attachment identity.
     // No session-wide index, guessed seq offset, or extra read is needed.
@@ -274,6 +280,7 @@ impl MapRead {
             && app.synced.chats.get(&self.tab).is_some_and(|chat| {
                 chat.session.session_id == self.id
                     && chat.session.can_transfer()
+                    && !chat.native.projected()
                     && chat.poll_generation == self.poll
                     && chat.history.validated == self.validated
             })
@@ -697,6 +704,11 @@ impl MobileApp {
         result: Result<Tail, String>,
         error: Option<String>,
     ) -> bool {
+        if let Ok(tail) = &result
+            && self.synced.chats.get(&tab).is_some_and(|c| c.session.session_id == tail.session.session_id)
+        {
+            self.synced.remember_runtime(&tail.session);
+        }
         let Some(chat) = self.synced.chats.get_mut(&tab) else {
             return false;
         };
@@ -720,6 +732,7 @@ impl MobileApp {
                 let banner = Some(format!("Computer sync unavailable: {e}"));
                 let changed =
                     state.phase != ConnectionPhase::Disconnected || state.error_banner != banner;
+                chat.native.relay(None);
                 chat.environments_until_ms = None;
                 state.phase = ConnectionPhase::Disconnected;
                 state.error_banner = banner;
@@ -727,6 +740,7 @@ impl MobileApp {
             }
             Ok(tail) => tail,
         };
+        if chat.native.projected() && tail.preview_only { return false; }
         let h = &mut chat.history;
         let window = tail.snapshot.is_some() || tail.revision.is_some();
         // An equal timestamp is not a validator: a count-only correction
@@ -735,7 +749,36 @@ impl MobileApp {
             && tail.session.updated_at_ms < h.uploaded_at_ms;
         let wrong_hit = tail.snapshot.is_none() && tail.revision != h.revision;
         if window && (stale || wrong_hit) {
+            if !tail.preview_only { chat.native.relay(None); }
             return false;
+        }
+        if !tail.preview_only {
+            chat.native.relay(Some(&tail.session));
+        }
+        if chat.native.projected() {
+            if !chat.uncertain && !chat.submitting && chat.pending.is_none()
+                && chat.native.caught_up(&tail.session, state, tail.snapshot.as_ref())
+            {
+                chat.native = native::NativeChat::default();
+                state.execution_environments = None;
+                state.provider_name = None;
+                *h = History::default();
+            } else {
+                // Keep observing real presence and outstanding deliveries, but
+                // never replace a hosted turn with the last laptop upload.
+                let changed = state.phase != ConnectionPhase::Connected
+                    || chat.session.live != tail.session.live || chat.session.busy != tail.session.busy
+                    || chat.session.pending_delivery != tail.session.pending_delivery
+                    || chat.session.runtime != tail.session.runtime;
+                state.phase = ConnectionPhase::Connected;
+                if state.error_banner.as_deref().is_some_and(|e| e.starts_with("Computer sync unavailable:")) {
+                    state.error_banner = chat.delivery_error.clone();
+                }
+                chat.context_poll_ms = None;
+                chat.environments_until_ms = None;
+                chat.session = tail.session;
+                return changed;
+            }
         }
         let mut changed = false;
         if let Some(snapshot) = tail.snapshot {
@@ -805,10 +848,13 @@ impl MobileApp {
         // A successful read (including an unchanged window) is a working sync
         // connection. `live` only says whether this particular session can
         // accept a command, not whether its computer is online.
-        tail.session.busy &= tail.session.can_message();
-        if tail.session.busy && !state.is_processing {
+        // A contradictory offline/busy report cannot authorize a native send.
+        // Keep it for the gate without claiming an expired laptop is working.
+        let busy = tail.session.busy && tail.session.can_message();
+        if !tail.session.native_serverless() { tail.session.busy = busy; }
+        if busy && !state.is_processing {
             state.turn_finished_at_ms = None;
-        } else if state.is_processing && !tail.session.busy && tail.session.can_message()
+        } else if state.is_processing && !busy && tail.session.can_message()
             && state.phase == ConnectionPhase::Connected && state.turn_finished_at_ms.is_none()
         {
             // Older computers may omit message dates. Only count an observed
@@ -826,17 +872,19 @@ impl MobileApp {
             .or_else(|| chat.uncertain.then(|| DELIVERY_UNCERTAIN.into()));
         changed |= state.phase != ConnectionPhase::Connected
             || state.session_title != title
-            || state.is_processing != tail.session.busy
+            || state.is_processing != busy
             || state.error_banner != banner
             || chat.session.context != tail.session.context
             || chat.session.model != tail.session.model
             || state.working_dir != tail.session.cwd
             || chat.session.host != tail.session.host
+            || chat.session.runtime != tail.session.runtime
+            || chat.session.pending_delivery != tail.session.pending_delivery
             || chat.session.live != tail.session.live;
         state.phase = ConnectionPhase::Connected;
         state.session_title = title;
         state.working_dir.clone_from(&tail.session.cwd);
-        state.is_processing = tail.session.busy;
+        state.is_processing = busy;
         state.error_banner = banner;
         chat.context_poll_ms = live.then_some(now);
         chat.session = tail.session;

@@ -35,6 +35,9 @@ pub(super) struct State {
     last_request: Option<std::time::Instant>,
     inventory_timer: bool,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
+    // A missing hint on a later response must not silently turn Send into
+    // Transfer. This is a negative guard, never authority to send or attach.
+    hosted: std::collections::HashSet<String>,
     pub(super) shortcut_sheet: Option<shortcuts::Sheet>,
     // A source can be closed and reopened under another tab ID mid-command.
     starting_sessions: std::collections::HashSet<String>,
@@ -65,6 +68,21 @@ pub(super) struct State {
 }
 
 impl State {
+    fn serverless_hint(row: &SyncedSession) -> bool {
+        row.can_transfer() && (row.runtime.as_deref() == Some("serverless")
+            || (row.live && row.context.as_ref().and_then(|c| c.runtime.as_deref()) == Some("serverless")))
+    }
+
+    fn remember_runtime(&mut self, row: &SyncedSession) {
+        if Self::serverless_hint(row) {
+            self.hosted.insert(row.session_id.clone());
+        }
+    }
+
+    fn known_serverless(&self, row: &SyncedSession) -> bool {
+        Self::serverless_hint(row) || self.hosted.contains(&row.session_id)
+    }
+
     /// Preserve stable input order for ties. The drawer sorts the merged feed
     /// by presence and activity without reordering the underlying inventories.
     pub(super) fn replace_sessions(&mut self, sessions: Vec<SyncedSession>) {
@@ -78,6 +96,9 @@ impl State {
             .into_iter()
             .filter(SyncedSession::can_transfer)
             .collect();
+        for session in &sessions {
+            self.remember_runtime(session);
+        }
         sessions.sort_by_key(|s| order.get(&s.session_id).copied().unwrap_or(usize::MAX));
         let now = super::sidebar::now_ms();
         self.last_live = sessions
@@ -783,18 +804,14 @@ impl MobileApp {
         else {
             return;
         };
-        if self.synced.commands.iter().any(|c| {
-            c.kind == "transfer"
-                && c.session_id.as_deref() == Some(&session.session_id)
-                && matches!(c.status.as_str(), "queued" | "running")
-        }) {
+        if !self.copy_available(&session) {
             return;
         }
         let draft = self.transfer_input.read(cx).text().to_string();
         if draft.trim().is_empty() {
             return;
         }
-        self.start_cloud_transfer(account, session, draft, cx);
+        self.start_explicit_copy(account, session, draft, cx);
     }
 
     /// Continue a synced session that has no live computer receiver.
@@ -804,7 +821,14 @@ impl MobileApp {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        if self.offline || self.synced.submitting || self.synced.uncertain_submission {
+        if self.offline || self.synced.submitting || self.synced.uncertain_submission
+            || self.synced.known_serverless(&session)
+            || !self.local_chat_cloud_failover(&self.session)
+            || self.session.session_id.as_ref() != Some(&session.session_id)
+            || !self.computer_session(self.active_tab).is_some_and(|s| {
+                s.session_id == session.session_id && s.host == session.host && !s.live
+            })
+        {
             return;
         }
         let Some(account) = self.account.clone() else {
@@ -819,14 +843,70 @@ impl MobileApp {
         }
         self.session.error_banner = None;
         self.synced.submitted_chat = Some((self.active_tab, session.host.clone()));
-        self.start_cloud_transfer(account, session, text, cx);
+        self.start_cloud_transfer(account, session, text, false, cx);
+    }
+
+    fn copy_available(&self, session: &SyncedSession) -> bool {
+        if !session.can_transfer() || self.local_transfer_in_flight(&session.session_id)
+            || self.synced.uncertain_submission || self.synced.submitting || self.synced.polling.is_some()
+            || self.synced.chats.keys().any(|&tab| {
+                self.computer_session(tab).is_some_and(|s| s.session_id == session.session_id)
+                    && self.pending_computer_delivery(tab)
+            })
+        {
+            return false;
+        }
+        !self.synced.known_serverless(session) || self.native_copy_check(session).is_some()
+    }
+
+    fn start_explicit_copy(&mut self, account: Account, session: SyncedSession, text: String, cx: &mut Context<Self>) {
+        if !self.synced.known_serverless(&session) {
+            // Older servers retain their existing protocol. An unknown row
+            // can never opt into copying a hosted session by mistake.
+            self.start_cloud_transfer(account, session, text, false, cx);
+            return;
+        }
+        let Some(check) = self.native_copy_check(&session) else {
+            self.synced.fork_editor = None;
+            self.toast("Wait for this chat to finish syncing");
+            return;
+        };
+        let editor = self.synced.fork_editor;
+        let generation = self.auth_generation;
+        self.synced.submitting = true;
+        self.synced.submitted_draft = Some((session.session_id.clone(), text.clone()));
+        let task = cx.background_spawn(async move { (check.verify(), check) });
+        cx.spawn(async move |this, cx| {
+            let (verified, check) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if !app.synced_request_current(&account, generation) { return; }
+                app.synced.submitting = false;
+                app.synced.submitted_draft = None;
+                let same_input = if let Some(editor) = editor {
+                    app.shortcut_input().is_some_and(|input| {
+                        input.entity_id() == editor && input.read(cx).text().trim() == text
+                    })
+                } else {
+                    app.synced.selected.as_ref() == Some(&session.session_id)
+                        && app.transfer_input.read(cx).text() == text
+                };
+                if !verified || !same_input || !check.current(app) || !app.copy_available(&session) {
+                    app.synced.fork_editor = None;
+                    app.toast("Chat changed. No copy was made.");
+                    cx.notify();
+                    return;
+                }
+                app.start_cloud_transfer(account, session, text, true, cx);
+            });
+        }).detach();
+        cx.notify();
     }
 
     fn record_cloud_transfer(&mut self, session: &SyncedSession, text: &str) {
         self.synced.submitting = true;
         self.synced.submitted_draft = Some((session.session_id.clone(), text.to_owned()));
         // A fork sends its first prompt to a new chat, not the original one.
-        if self.synced.fork_editor.is_none() {
+        if self.synced.fork_editor.is_none() && !self.synced.known_serverless(session) {
             self.prompt_returns_to_inbox(Self::computer_review_id(session));
         }
     }
@@ -836,6 +916,7 @@ impl MobileApp {
         account: Account,
         session: SyncedSession,
         text: String,
+        explicit_copy: bool,
         cx: &mut Context<Self>,
     ) {
         self.record_cloud_transfer(&session, &text);
@@ -843,10 +924,13 @@ impl MobileApp {
         haptics::play(Haptic::Light);
         self.synced.error = None;
         let request_account = account.clone();
-        let task =
-            cx.background_spawn(
-                async move { mobile_sync::transfer(&request_account, &session, &text) },
-            );
+        let task = cx.background_spawn(async move {
+            if explicit_copy {
+                mobile_sync::explicit_copy(&request_account, &session, &text)
+            } else {
+                mobile_sync::transfer(&request_account, &session, &text)
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1106,6 +1190,7 @@ impl MobileApp {
                 self.synced.polling = None;
                 self.synced.error = None;
                 let active_source = self.session.session_id.as_deref() == Some(source)
+                    && !self.synced.hosted.contains(source)
                     && (!self.drawer_open || self.synced.selected.as_deref() == Some(source));
                 if active_source {
                     self.synced.selected = None;
@@ -1260,7 +1345,12 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let sid = &session.session_id;
-        let selected = self.synced.selected.as_ref() == Some(sid) && !session.can_message();
+        let hosted = self.synced.known_serverless(session);
+        let native = hosted.then(|| self.tab_order.iter().find_map(|&tab| {
+            let state = self.tab_session(tab)?;
+            (state.session_id.as_ref() == Some(sid)).then(|| self.native_status_for(state)).flatten()
+        })).flatten();
+        let selected = self.synced.selected.as_ref() == Some(sid) && (!session.can_message() || native.is_some());
         let latest = self
             .synced
             .commands
@@ -1278,7 +1368,7 @@ impl MobileApp {
         }
         let mut row = div().flex_none().px(px(18.)).flex().flex_col().gap(px(4.));
         // Keep the list dense. Selecting a continuation reveals its preview.
-        if let Some(preview) = session.last_message_preview.as_ref().filter(|_| selected) {
+        if let Some(preview) = session.last_message_preview.as_ref().filter(|_| selected && !hosted) {
             row = row.child(
                 div()
                     .max_h(px(60.))
@@ -1301,7 +1391,7 @@ impl MobileApp {
                     .text_size(crate::system::fs(12.))
                     .cursor_pointer()
                     .text_color(t.accent)
-                    .child("Open cloud continuation")
+                    .child(if hosted { "Open Cloud copy" } else { "Open cloud continuation" })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.screen = Screen::Chat;
@@ -1322,20 +1412,27 @@ impl MobileApp {
                     ),
             );
         }
+        let offer_copy = selected && (!hosted || self.copy_available(session));
         if selected {
             row = row.child(
                 div()
                     .text_size(crate::system::fs(12.))
                     .text_color(t.text_muted)
-                    .child("Synced conversation · read-only on this phone"),
+                    .child(if hosted {
+                        native.map_or("Checking serverless chat…", |status| status.label())
+                    } else { "Synced conversation · read-only on this phone" }),
             );
+        }
+        if offer_copy {
             // Transcript content belongs in the shared chat viewport, not
             // flattened into the narrow session drawer. The row opens that
             // read-only view, while continuation stays an explicit action.
-            row = row.child(div().text_size(crate::system::fs(12.)).text_color(t.text_secondary).child("Creates a new cloud session from synced text. Local files and running tools are not moved. The original stays intact."))
+            row = row.child(div().text_size(crate::system::fs(12.)).text_color(t.text_secondary).child(if hosted {
+                "Optional: copy the last computer sync into a separate Cloud chat. Newer replies may be missing. Files and running tools stay where they are."
+            } else { "Creates a new cloud session from synced text. Local files and running tools are not moved. The original stays intact." }))
             .child(self.transfer_input.clone());
         }
-        if selected || pending {
+        if offer_copy || pending {
             let sid = sid.clone();
             row = row.child(
                 div()
@@ -1349,7 +1446,11 @@ impl MobileApp {
                     .text_size(crate::system::fs(12.))
                     .cursor_pointer()
                     .text_color(if pending { t.text_muted } else { t.accent })
-                    .child(if pending {
+                    .child(if hosted && pending {
+                        "Checking Cloud copy…"
+                    } else if hosted {
+                        "Create Cloud copy"
+                    } else if pending {
                         "Continuing in cloud…"
                     } else {
                         "Continue in cloud"

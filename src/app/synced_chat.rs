@@ -2,6 +2,8 @@
 use super::{MobileApp, same_account};
 #[path = "synced_history.rs"]
 mod history;
+#[path = "native_continuity.rs"]
+mod native;
 use history::{History, Tail};
 #[cfg(test)]
 use jcode_mobile_core::mobile_sync::SyncedTranscript;
@@ -66,7 +68,7 @@ async fn fetch_local_poll(
     id: String,
     pending: Option<String>,
     command_poll: bool,
-    parked: bool,
+    metadata_only: bool,
     revision: Option<String>,
 ) -> LocalPoll {
     let request = move || {
@@ -76,8 +78,8 @@ async fn fetch_local_poll(
                 result: mobile_sync::command(&account, &expected),
                 expected,
             }
-        } else if parked {
-            // Observe completion for Android keepalive without paging history.
+        } else if metadata_only {
+            // Parked chats and verified hosted histories only need presence.
             LocalPoll::Transcript(mobile_sync::lookup(&account, &id).map(Tail::metadata))
         } else {
             LocalPoll::Transcript(mobile_sync::transcript_window(
@@ -118,6 +120,7 @@ pub(super) struct LocalChat {
     delivery_error: Option<String>,
     poll_generation: u64,
     history: History,
+    native: native::NativeChat,
     submitted_images: Vec<SessionImage>,
     // A pulled message, unlike a typed one, never borrows the composer.
     // Preserve the single submission until receipt or explicit review.
@@ -143,6 +146,7 @@ impl LocalChat {
             delivery_error: None,
             poll_generation: 0,
             history: History::default(),
+            native: native::NativeChat::default(),
             submitted_images: Vec::new(),
             submitted_voice: None,
             voice_review: None,
@@ -212,6 +216,7 @@ impl MobileApp {
         let now = crate::app::sidebar::now_ms();
         for parked in &mut self.parked {
             let Some(chat) = self.synced.chats.get_mut(&parked.id) else { continue };
+            if chat.native.protected() { continue; }
             let Some(row) = by_id.get(chat.session.session_id.as_str()) else {
                 chat.environments_until_ms = None;
                 continue;
@@ -287,6 +292,7 @@ impl MobileApp {
         }
         let state = self.local_session_mut(tab).ok_or("Session closed")?;
         *state = Self::opening_computer_session(&session);
+        self.synced.remember_runtime(&session);
         let mut chat = LocalChat::new(session, crate::app::sidebar::now_ms());
         chat.tile = discovered_tile.or(chat.tile);
         self.synced.chats.insert(tab, chat);
@@ -299,6 +305,7 @@ impl MobileApp {
     }
 
     pub(super) fn seed_startup_local(&mut self, session: &SyncedSession, cx: &mut Context<Self>) {
+        self.synced.remember_runtime(session);
         let state = Self::opening_computer_session(session);
         // An unresolved send can retain ownership even after its tab closes.
         if self
@@ -343,10 +350,13 @@ impl MobileApp {
             // A retained send does not retain the displayed transcript. Never
             // validate a newly created, empty tab with the discarded page.
             chat.history = History::default();
+            chat.native.end_poll(true);
             if chat.submitting {
                 chat.submission_closed = true;
             }
-            if chat.submitting || chat.pending.is_some() || chat.uncertain || chat.voice_review.is_some() {
+            if chat.submitting || chat.pending.is_some() || chat.uncertain || chat.voice_review.is_some()
+                || chat.native.protected()
+            {
                 return;
             }
         }
@@ -361,7 +371,7 @@ impl MobileApp {
 
     pub(in crate::app) fn pending_computer_delivery(&self, tab: u64) -> bool {
         self.synced.chats.get(&tab).is_some_and(|chat| {
-            chat.uncertain || chat.submitting || chat.pending.is_some()
+            chat.uncertain || chat.submitting || chat.pending.is_some() || chat.native.pending()
                 || self.local_transfer_in_flight(&chat.session.session_id)
                 || (self.synced.uncertain_submission
                     && (self.synced.submitted_draft.as_ref()
@@ -459,6 +469,7 @@ impl MobileApp {
             .find(|chat| session.session_id.as_ref() == Some(&chat.session.session_id))
             .is_some_and(|chat| {
                 !chat.session.live
+                    && !self.synced.known_serverless(&chat.session)
                     && chat.session.can_transfer()
                     && !chat.submitting
                     && chat.pending.is_none()
@@ -467,6 +478,9 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn local_chat_ready(&self, session: &SessionState) -> bool {
+        if let Some(status) = self.native_status_for(session) {
+            return status.ready();
+        }
         if !matches!(
             session.phase,
             ConnectionPhase::Connected | ConnectionPhase::Provisioning { .. }
@@ -484,6 +498,7 @@ impl MobileApp {
                     && (chat.session.can_message()
                         || (session.phase == ConnectionPhase::Connected
                             && chat.session.can_transfer()
+                            && !self.synced.known_serverless(&chat.session)
                             && !self.synced.submitting
                             && !self.synced.uncertain_submission
                             && !self.local_transfer_in_flight(&chat.session.session_id)))
@@ -508,10 +523,11 @@ impl MobileApp {
         if self.account.is_none() || !session.can_transfer() {
             return;
         }
+        self.synced.remember_runtime(&session);
         self.keep_current_tab();
         // Archived sessions use the same transcript renderer as live/cloud
         // chats. Sending remains separately gated on the computer being live.
-        if !session.can_message() {
+        if !session.can_message() || self.synced.known_serverless(&session) {
             self.synced.selected = Some(session.session_id.clone());
         }
         let existing = self
@@ -667,6 +683,7 @@ impl MobileApp {
         };
         chat.poll_generation = chat.poll_generation.wrapping_add(1);
         let poll_generation = chat.poll_generation;
+        chat.native.end_poll(false);
         chat.history.loading_before = None;
         if self.active_tab == tab {
             chat.history.begin_open(initial.as_ref().map_or_else(Instant::now, |(at, _)| *at));
@@ -693,7 +710,7 @@ impl MobileApp {
                             let needed_while_parked = if command_poll {
                                 chat.submitting || chat.pending.is_some()
                             } else {
-                                chat.session.busy
+                                chat.session.busy || chat.native.keep_polling()
                             };
                             if parked && !needed_while_parked {
                                 return None;
@@ -702,13 +719,13 @@ impl MobileApp {
                                 chat.session.session_id.clone(),
                                 chat.pending.clone(),
                                 this.offline,
-                                parked,
+                                parked || (chat.native.projected() && !chat.session.live),
                                 chat.history.revision.clone(),
                             ))
                         })
                         .ok()
                         .flatten();
-                    let Some((id, pending, offline, parked, revision)) = state else {
+                    let Some((id, pending, offline, metadata_only, revision)) = state else {
                         break;
                     };
                     if !offline && !std::mem::take(&mut seeded) && (!command_poll || pending.is_some()) {
@@ -719,37 +736,53 @@ impl MobileApp {
                                 id,
                                 pending,
                                 command_poll,
-                                parked,
+                                metadata_only,
                                 revision,
                             ))
                             .await;
-                        let keep = this
+                        let next = this
                             .update(cx, |this, cx| {
                                 if !this.local_chat_current(tab, &account, generation)
                                     || this.synced.chats[&tab].poll_generation != poll_generation
                                 {
-                                    return false;
+                                    return None;
                                 }
                                 match result {
                                     LocalPoll::Transcript(transcript) => {
-                                        if !this.apply_local_tail(tab, transcript, None) {
-                                            return true;
+                                        if this.apply_local_tail(tab, transcript, None) {
+                                            cx.notify();
                                         }
+                                        // Even an unchanged relay transcript can accompany a
+                                        // new hosted turn. Read only after rechecking ownership.
+                                        Some(this.begin_native_read(tab, &account))
                                     }
                                     LocalPoll::Command { expected, result } => {
                                         if this.synced.chats[&tab].pending.as_ref()
                                             == Some(&expected)
                                         {
                                             this.apply_local_command(tab, Some(result));
+                                            cx.notify();
                                         }
+                                        Some(None)
                                     }
                                 }
-                                cx.notify();
-                                true
                             })
-                            .unwrap_or(false);
-                        if !keep {
-                            break;
+                            .ok().flatten();
+                        let Some(read) = next else { break };
+                        if let Some(read) = read {
+                            let owner = account.clone();
+                            let update = cx.background_spawn(async move { read.fetch(&owner) }).await;
+                            if !this.update(cx, |this, cx| {
+                                if !this.local_chat_current(tab, &account, generation)
+                                    || this.synced.chats[&tab].poll_generation != poll_generation
+                                {
+                                    return false;
+                                }
+                                this.finish_native_read(tab, update, cx);
+                                true
+                            }).unwrap_or(false) {
+                                break;
+                            }
                         }
                     }
                     cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -863,6 +896,7 @@ impl MobileApp {
 
     pub(in crate::app) fn local_voice_ready(&self) -> bool {
         !self.offline && self.account.is_some()
+            && self.native_status_for(&self.session).is_none()
             && self.session.phase == ConnectionPhase::Connected
             && !self.session.is_processing
             && !self.pending_computer_delivery(self.active_tab)
@@ -883,6 +917,10 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn send_local_draft(&mut self, cx: &mut Context<Self>) {
+        if self.native_status_for(&self.session).is_some() {
+            self.send_native_draft(cx);
+            return;
+        }
         let submitted = self.composer.read(cx).text().trim().to_string();
         self.submit_local_message(submitted, self.attach.pending.clone(), false, cx);
     }
@@ -894,7 +932,7 @@ impl MobileApp {
         voice: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.offline || !self.local_chat_ready(&self.session)
+        if self.offline || self.native_status_for(&self.session).is_some() || !self.local_chat_ready(&self.session)
             || (submitted.is_empty() && images.is_empty())
         {
             return false;

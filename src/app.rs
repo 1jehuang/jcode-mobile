@@ -1633,6 +1633,8 @@ impl MobileApp {
     /// External prompts belong to their tab and must not overwrite work typed
     /// while that tab was connecting. Preserve selection and scroll as well.
     fn flush_pending_send(&mut self, cx: &mut Context<Self>) {
+        // Cloud wakeups and notification auto-send never own local editors.
+        if self.is_local_chat() { return; }
         if matches!(self.session.phase, ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected) {
             self.waking_draft = None;
         }
@@ -3734,6 +3736,8 @@ impl MobileApp {
         let pending = editable.as_deref().unwrap_or(pending);
         let computer = self.computer_session(preview_tab.unwrap_or(self.active_tab));
         let local = session.computer_draft.is_some() || computer.is_some();
+        let hosted = computer.and_then(|_| self.native_status_for(session));
+        let text_only = hosted.is_some() && !pending.is_empty();
         let moving_to_cloud = local
             && session
                 .session_id
@@ -3742,7 +3746,7 @@ impl MobileApp {
         let processing = session.is_processing;
         let sleeping = !local && session.phase == ConnectionPhase::Sleeping;
         let attaching = !preview && self.attaching_media();
-        let ready = !attaching
+        let ready = !attaching && !text_only
             && session.session_id.is_some()
             && (sleeping
                 || (session.phase == ConnectionPhase::Connected
@@ -3792,8 +3796,9 @@ impl MobileApp {
         // Reserve both the full button targets and the bare input’s 10pt
         // insets on the first frame after a Dynamic Type change.
         let editor_height = (line_height + 20.).max(44.);
+        let show_status = !ready || hosted.is_some();
         let reserve = editor_height + context_height
-            + if !ready { line_height + gap } else { 0. } + tray + menu;
+            + if show_status { line_height + gap } else { 0. } + tray + menu;
         // In a very short landscape keyboard viewport, keep the editable
         // line, send button and routing warning ahead of the repository.
         let show_repository = choosing || !compact || available >= reserve;
@@ -3886,13 +3891,19 @@ impl MobileApp {
                 },
             )
             .when(!preview && session.has_recalled_prompt(), |d| d.child(self.recalled_control(t, cx)))
-            .when(!ready, |d| {
+            .when(show_status, |d| {
                 d.child(
                     label(
                         if attaching && self.attach.holding_video() {
                             "Release to attach video"
                         } else if attaching {
                             "Preparing attachment…"
+                        } else if hosted.is_some() && moving_to_cloud {
+                            "Creating separate Cloud copy…"
+                        } else if text_only {
+                            "Serverless accepts text only. Remove attachments."
+                        } else if let Some(status) = hosted {
+                            status.label()
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
                         } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
@@ -3962,9 +3973,9 @@ impl MobileApp {
                         if focused { t.text } else { t.text_muted },
                     ))
                     .child(
-                        round_button("attach-photo", if choosing { "×" } else { "+" }, t.text_secondary, !preview, t)
+                        round_button("attach-photo", if choosing { "×" } else { "+" }, t.text_secondary, !preview && (choosing || hosted.is_none()), t)
                             .a11y_button(if choosing { "Close attachments" } else { "Add attachment" })
-                            .when(!preview, |d| {
+                            .when(!preview && (choosing || hosted.is_none()), |d| {
                                 d.on_click(
                                     cx.listener(|this, _, _, cx| this.toggle_attach_menu(cx)),
                                 )
@@ -4016,6 +4027,10 @@ impl MobileApp {
                             )
                             .a11y_button(if attaching {
                                 "Preparing attachment"
+                            } else if text_only {
+                                "Remove attachments to send on serverless"
+                            } else if let Some(status) = hosted {
+                                if status.ready() { "Send in this serverless chat" } else { status.label() }
                             } else if !ready {
                                 "Waiting for connection"
                             } else if sleeping && !has_text {
