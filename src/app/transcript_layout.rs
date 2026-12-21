@@ -428,6 +428,15 @@ impl Key {
     /// picture. Never fold an analysis of an uploaded file or a read-tool result.
     pub(super) fn with_media(mut self, session: &jcode_mobile_core::SessionState, index: usize) -> Self {
         let entry = &session.transcript[index];
+        if entry.is_queued && let Some(reason) = session.rejection(entry.id) {
+            // A pending follow-up can acquire the Edit row without a change
+            // to its text, attachment IDs, or position in the queue.
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            self.fingerprint.hash(&mut hash);
+            reason.hash(&mut hash);
+            self.fingerprint = hash.finish();
+            self.shareable = false;
+        }
         let images = session.images_for(entry.id);
         if !images.is_empty() {
             return self.with_images(images);

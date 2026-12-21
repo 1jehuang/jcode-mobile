@@ -1,0 +1,201 @@
+//! Hold the first upload before the gateway has created its follow-up inbox.
+//! Only the platform decoder is synthetic; these tests use the full TCP path.
+use super::*;
+use crate::{LocalIntent, SessionImage, SessionState, connection::VIDEO_PREVIEW_FAILED};
+use std::sync::mpsc;
+
+fn clip(n: u8) -> SessionImage {
+    let mut data = b"\0\0\0\x18ftypqt  ".to_vec();
+    data.push(n);
+    SessionImage::new("video/quicktime", data)
+}
+
+fn sample(video: &SessionImage) -> Option<Vec<u8>> {
+    assert_eq!(video.media_type, "video/quicktime");
+    match *video.bytes.last()? {
+        0 => None,
+        1 => Some(video.bytes.as_ref().clone()), // bad decoder returning raw bytes
+        n => Some(vec![0xff, 0xd8, 0xff, n, 0xff, 0xd9]),
+    }
+}
+
+fn jpeg(n: u8) -> (String, String) {
+    SessionImage::new("image/jpeg", sample(&clip(n)).unwrap()).wire()
+}
+
+fn ready(port: u16) -> (Connection, mpsc::Receiver<ConnectionOutput>, SessionState) {
+    let mut cfg = config(port);
+    cfg.direct_video_sheet = Some(sample);
+    let (conn, rx) = Connection::start_with_channel(cfg, Some(SID.into()));
+    let mut state = SessionState::default();
+    while state.transcript.is_empty()
+        || state.session_list.is_empty()
+        || state.available_models.is_empty()
+    {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    (conn, rx, state)
+}
+
+fn queue(conn: &Connection, state: &mut SessionState, n: u8) -> u64 {
+    let media = vec![clip(n)];
+    state.apply_intent(LocalIntent::UserQueuedInterrupt("again".into()));
+    state.attach_images_to_last_prompt(media.clone());
+    let id = conn.send(|id| Request::SoftInterruptWithImages {
+        id,
+        content: "again".into(),
+        images: media,
+        urgent: false,
+    });
+    state.bind_queued_interrupt(id);
+    state.transcript.last().unwrap().id
+}
+
+#[test]
+fn direct_loopback_upload_preserves_media_order_holds_and_withdraws_before_acceptance() {
+    let (uploaded, held) = mpsc::channel();
+    let (open, gate) = mpsc::channel();
+    let (port, server) = fixture(move |s| {
+        s.resume();
+        let mut first = s.expect("/v1/mobile/turn");
+        let tid = first.headers["x-jcode-turn-id"].clone();
+        assert_eq!(first.body["content"], "look here");
+        assert_eq!(
+            first.body["images"],
+            json!([jpeg(2), ["image/png", "AQID"], jpeg(3)])
+        );
+        uploaded.send(()).unwrap();
+        gate.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            s.0.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        first.stream();
+        let mut ids = vec![];
+        for n in [4, 6] {
+            let post = s.expect(&format!("/v1/sessions/{SID}/turns/{tid}/interleave"));
+            assert_eq!(post.body["images"], json!([jpeg(n)]));
+            ids.push(post.body["client_id"].clone());
+            post.respond(202, json!({"queued":true}));
+        }
+        first.sse(json!({"type":"progress","events":[{"kind":"interleaved","display_role":"user","client_ids":ids}]}));
+        first.end(
+            "200 OK",
+            json!({"session_id":SID,"turn_id":tid,"response":"seen"}).to_string(),
+        );
+    });
+    let (conn, rx, mut state) = ready(port);
+    let originals = vec![
+        clip(2),
+        SessionImage::new("image/png", vec![1, 2, 3]),
+        clip(3),
+    ];
+    state.apply_intent(LocalIntent::UserSentMessage("look here".into()));
+    state.attach_images_to_last_prompt(originals.clone());
+    let root = state.transcript.last().unwrap().id;
+    conn.send(|id| Request::MessageWithImages {
+        id,
+        content: "look here".into(),
+        images: originals.clone(),
+    });
+    held.recv_timeout(WAIT).unwrap();
+    let [a, b, c] = [4, 5, 6].map(|n| queue(&conn, &mut state, n));
+    while !state.can_recall_now(c, &conn) {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert!(state.can_recall_now(a, &conn));
+    assert_eq!(
+        state.take_waiting_interrupt(b, &conn),
+        Some(("again".into(), vec![clip(5)]))
+    );
+    open.send(()).unwrap();
+    while state.is_processing {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert_eq!(state.images_for(root), originals);
+    assert_eq!(state.images_for(a), [clip(4)]);
+    assert_eq!(state.images_for(c), [clip(6)]);
+    assert!(
+        state
+            .transcript
+            .iter()
+            .filter(|e| e.is_prompt())
+            .map(|e| e.id)
+            .eq([root, a, c])
+    );
+    assert!(state.error_banner.is_none());
+    conn.stop();
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_upload_decode_failure_is_not_a_partial_send_or_a_false_turn_end() {
+    let (port, server) = fixture(|s| {
+        s.resume();
+        // No requests from the two bad drafts or a bad follow-up may leak.
+        let mut good = s.expect("/v1/mobile/turn");
+        assert_eq!(good.body["content"], "new task");
+        good.stream();
+        s.rpc("rename_session").event(json!({
+            "ev":"session_renamed", "session_id":SID, "title":"ok", "display_title":"ok"
+        }));
+        good.end(
+            "200 OK",
+            json!({"session_id":SID,"response":"done"}).to_string(),
+        );
+    });
+    let (conn, rx, mut state) = ready(port);
+    for n in [0, 1] {
+        let originals = vec![clip(2), clip(n)];
+        state.apply_intent(LocalIntent::UserSentMessage("2 videos attached.".into()));
+        state.attach_images_to_last_prompt(originals.clone());
+        if n == 0 {
+            state.prompt_without_caption();
+        }
+        let row = state.transcript.last().unwrap().id;
+        conn.send(|id| Request::MessageWithImages {
+            id,
+            content: "2 videos attached.".into(),
+            images: originals.clone(),
+        });
+        while state.is_processing {
+            state.apply(rx.recv_timeout(WAIT).unwrap());
+        }
+        assert_eq!(state.rejection(row), Some(VIDEO_PREVIEW_FAILED));
+        let expected = if n == 0 { "" } else { "2 videos attached." };
+        assert_eq!(
+            state.take_rejected_prompt(row),
+            Some((expected.into(), originals))
+        );
+    }
+    state.apply_intent(LocalIntent::UserSentMessage("new task".into()));
+    conn.send(|id| Request::Message {
+        id,
+        content: "new task".into(),
+    });
+    let accepted = rx.recv_timeout(WAIT).unwrap();
+    assert!(matches!(
+        accepted,
+        ConnectionOutput::Event(E::MessageAccepted { .. })
+    ));
+    state.apply(accepted);
+    let bad = queue(&conn, &mut state, 0);
+    while state.rejection(bad).is_none() {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert!(state.is_processing && !state.has_pending_interrupts());
+    assert_eq!(
+        state.take_rejected_prompt(bad),
+        Some(("again".into(), vec![clip(0)]))
+    );
+    conn.send(|id| Request::RenameSession {
+        id,
+        title: Some("ok".into()),
+    });
+    while state.is_processing {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert_eq!(state.transcript.last().unwrap().text, "done");
+    conn.stop();
+    server.join().unwrap();
+}

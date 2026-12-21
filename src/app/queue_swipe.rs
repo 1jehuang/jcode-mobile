@@ -178,6 +178,42 @@ impl MobileApp {
         cx.notify();
     }
 
+    /// Rejection is terminal, not an uncertain receipt. Restore only after a
+    /// deliberate tap, and never merge it into a newer draft or auto-send it.
+    pub(super) fn edit_rejected_prompt(
+        &self, id: u64, reason: &'static str, active: bool, t: &Theme, cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tab = self.active_tab;
+        let generation = self.auth_generation;
+        let owner = self.session.session_id.clone();
+        let title = match reason {
+            jcode_mobile_core::LOGIN_REFRESH_FAILED => "Not sent: sign-in failed",
+            jcode_mobile_core::VIDEO_UNSUPPORTED | jcode_mobile_core::connection::VIDEO_PREVIEW_FAILED =>
+                "Not sent: unreadable video",
+            _ => "Not sent",
+        };
+        div().id(("edit-rejected", id)).debug_selector(move || format!("edit-rejected-{id}"))
+            .pl(px(30.)).min_h(px(44.)).flex().items_center().gap(px(10.))
+            .child(label(title, t.warning, 12.).min_w_0())
+            .child(label("Edit", t.text_strong, 13.).flex_none().underline())
+            .when(active, |row| row.a11y_button(format!("{title}. Edit message")).cursor_pointer()
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    cx.stop_propagation();
+                    if tab != app.active_tab || generation != app.auth_generation
+                        || owner != app.session.session_id || app.is_local_chat() || !app.camera_unobstructed()
+                    { return; }
+                    if !app.draft_available(cx) || app.session.has_recalled_prompt() || app.voice.sending() {
+                        app.toast("Finish your draft before editing this message.");
+                        cx.notify();
+                        return;
+                    }
+                    if let Some((text, images)) = app.session.take_rejected_prompt(id) {
+                        app.put_back(text, images, cx);
+                    }
+                })))
+            .into_any_element()
+    }
+
     pub(super) fn restore_recalled_prompt(&mut self, cx: &mut Context<Self>) {
         if self.session.has_recalled_prompt() && !self.voice.sending() && self.draft_available(cx)
             && let Some((text, images)) = self.session.take_recalled_prompt() {

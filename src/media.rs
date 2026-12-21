@@ -251,6 +251,28 @@ pub fn format(media_type: &str) -> Option<gpui::ImageFormat> {
 #[cfg(target_os = "ios")]
 pub(crate) use imp::symbol;
 
+/// Called on the direct connection's worker. The synchronous bridge writes
+/// one bounded, labelled JPEG, never an intermediate URL or a movie copy.
+#[cfg(target_os = "ios")]
+pub(crate) fn video_sheet(clip: &SessionImage) -> Option<Vec<u8>> {
+    use std::ffi::{CString, c_char, c_void};
+    type Sheet = unsafe extern "C" fn(*const u8, usize, *const c_char, *mut u8, usize) -> usize;
+    static SHEET: std::sync::OnceLock<Option<Sheet>> = std::sync::OnceLock::new();
+    // SAFETY: the signature is JcodeBridge's jcode_video_sheet. Both slices
+    // and the MIME string remain alive until the synchronous call returns.
+    let sample = (*SHEET.get_or_init(|| unsafe {
+        Some(std::mem::transmute::<*mut c_void, Sheet>(symbol(c"jcode_video_sheet")?))
+    }))?;
+    let mime = CString::new(clip.media_type.as_str()).ok()?;
+    let mut output = vec![0; jcode_mobile_core::connection::VIDEO_SHEET_MAX_BYTES];
+    let len = unsafe {
+        sample(clip.bytes.as_ptr(), clip.bytes.len(), mime.as_ptr(), output.as_mut_ptr(), output.len())
+    };
+    if len == 0 || len > output.len() { return None; }
+    output.truncate(len);
+    Some(output)
+}
+
 #[cfg(target_os = "ios")]
 mod imp {
     use super::{Event, Source, emit};

@@ -14,6 +14,7 @@ mod environments;
 mod fork;
 mod serving;
 mod rejections;
+mod uploads;
 
 const SID: &str = "session_exec-seal_1234567890123_ab";
 const OTHER: &str = "session_exec-frog_1234567890123_cd";

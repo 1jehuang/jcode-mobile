@@ -11,6 +11,8 @@ use std::time::Instant;
 mod citations;
 pub use citations::assistant_display_text;
 mod files;
+mod rejected;
+use rejected::DirectIssue;
 pub use files::{FILE_TOO_LARGE, MAX_FILE_BYTES, validate_file_budget};
 pub(crate) use files::prepare_attachments;
 
@@ -178,6 +180,8 @@ pub enum ConnectionOutput {
     /// Repaint after the device worker claims a send or the SDK acknowledges it.
     /// This is not a receipt and has no authority to change transcript state.
     InterruptQueueChanged,
+    /// Local proof that this specific follow-up never went to the gateway.
+    FollowUpNotSent { session_id: String, client_id: String, message: &'static str },
     /// Local correlation, absent from a bare SoftInterruptsCancelled event.
     InterruptRecall { session_id: String, request_id: u64, client_id: String, cancelled: bool },
     /// Disk replay can paint the sidebar but cannot authorize startup discovery.
@@ -766,6 +770,10 @@ struct LocalTurn {
     /// Display only. Public session/epoch fields can change before the next attachment.
     sandbox: Option<(String, u64)>,
     prompt_id: Option<u64>,
+    /// The initiating local row, independent of notification preferences.
+    /// A joined turn or a later injected follow-up is never this row.
+    outgoing: Option<u64>,
+    generated_caption: bool,
     /// The wire reports TurnStopped before the terminal Error on failure.
     stopped: Option<AlertTurn>,
 }
@@ -877,7 +885,7 @@ pub struct SessionState {
     recalled_prompts: HashMap<String, (String, Vec<SessionImage>)>,
     /// Direct Cloud only. These local rows are neither active queue items nor
     /// delivered prompts. Keep their media and receipt IDs through reattach.
-    direct_unconfirmed: Option<HashSet<u64>>,
+    direct_unconfirmed: Option<HashMap<u64, DirectIssue>>,
     /// System notifications for the shell to post (drain after `apply`).
     pub alerts: Vec<Alert>,
     local_turn: LocalTurn,
@@ -1029,9 +1037,13 @@ impl SessionState {
         self.images.get(&entry).map_or(&[], Vec::as_slice)
     }
 
-    pub fn queued_without_caption(&mut self) {
-        if let Some(row) = self.transcript.last().filter(|e| e.is_queued && self.images.contains_key(&e.id)) {
-            self.attachment_only.insert(row.id);
+    pub fn prompt_without_caption(&mut self) {
+        if let Some(row) = self.transcript.last().filter(|e| self.images.contains_key(&e.id)) {
+            if row.is_queued {
+                self.attachment_only.insert(row.id);
+            } else if self.local_turn.outgoing == Some(row.id) {
+                self.local_turn.generated_caption = true;
+            }
         }
     }
 
@@ -1151,7 +1163,7 @@ impl SessionState {
     }
 
     pub fn interrupt_unconfirmed(&self, entry: u64) -> bool {
-        self.direct_unconfirmed.as_ref().is_some_and(|ids| ids.contains(&entry))
+        self.direct_unconfirmed.as_ref().is_some_and(|ids| ids.contains_key(&entry))
     }
 
     pub fn turn_started(&self) -> Option<Instant> {
@@ -1215,6 +1227,7 @@ impl SessionState {
                 self.local_turn = LocalTurn {
                     started: Some(Instant::now()),
                     prompt_id: Alert::apple_fallback().then_some(e.id),
+                    outgoing: self.direct_unconfirmed.is_some().then_some(e.id),
                     ..Default::default()
                 };
                 self.server_phase = None;
@@ -1278,6 +1291,10 @@ impl SessionState {
                 {
                     self.serving_route = Some(route);
                 }
+                return;
+            }
+            ConnectionOutput::FollowUpNotSent { session_id, client_id, message } => {
+                self.reject_follow_up(&session_id, &client_id, message);
                 return;
             }
             ConnectionOutput::ExecutionEnvironments { session_id, environments } => {
@@ -1746,10 +1763,13 @@ impl SessionState {
                     }
                 }
             }
-            Error { message, .. } => {
+            Error { code, message } => {
                 self.mark_unconfirmed_interrupts();
                 let turn = self.alert_turn().or_else(|| self.local_turn.stopped.take()
                     .filter(|_| self.error_banner.as_deref() == Some(&message)));
+                if code == jcode_sdk::api::ErrorCode::InvalidRequest {
+                    self.reject_direct_prompt(&message);
+                }
                 self.turn_over();
                 self.alert(format!("Error: {message}"), turn);
                 self.want_usage_for(&message);
@@ -1862,7 +1882,7 @@ impl SessionState {
         // An attach snapshot can race a newly queued interrupt. Keep the row,
         // local media and receipt until the daemon confirms or cancels it.
         let queued: Vec<_> = if self.pending_interrupts.is_empty()
-            && self.direct_unconfirmed.as_ref().is_none_or(HashSet::is_empty) {
+            && self.direct_unconfirmed.as_ref().is_none_or(HashMap::is_empty) {
             Vec::new()
         } else {
             self.transcript.extract_if(.., |e| e.is_queued).collect()
@@ -2112,14 +2132,15 @@ impl SessionState {
         // A recovered progress snapshot can supply a missing receipt. Confirm
         // it in place without ending a newer stream or consuming its queue.
         if let (Some(ids), Some(client_id)) = (&mut self.direct_unconfirmed, client_id)
-            && let Some(id) = ids.iter().copied().find(|id| self.interrupt_receipts.get(id).is_some_and(|s| s == client_id))
+            && let Some(id) = ids.keys().copied().find(|id| self.interrupt_receipts.get(id).is_some_and(|s| s == client_id))
         {
             ids.remove(&id);
             self.interrupt_receipts.remove(&id);
             if let Some(row) = self.transcript.iter_mut().find(|row| row.id == id) {
                 row.is_queued = false;
             }
-            if ids.is_empty() && self.error_banner.as_deref() == Some(UNCONFIRMED_FOLLOW_UP) {
+            if !ids.values().any(|issue| *issue == DirectIssue::Unknown)
+                && self.error_banner.as_deref() == Some(UNCONFIRMED_FOLLOW_UP) {
                 self.error_banner = None;
             }
             return;
@@ -2143,7 +2164,9 @@ impl SessionState {
         let Some(ids) = &mut self.direct_unconfirmed else { return };
         if self.pending_interrupts.is_empty() { return; }
         self.attachment_only.clear();
-        ids.extend(self.transcript.iter().filter(|e| e.is_queued).map(|e| e.id));
+        for row in self.transcript.iter().filter(|e| e.is_queued) {
+            ids.entry(row.id).or_insert(DirectIssue::Unknown);
+        }
         self.pending_interrupts.clear();
         self.error_banner.get_or_insert_with(|| UNCONFIRMED_FOLLOW_UP.into());
     }
@@ -3518,7 +3541,7 @@ mod tests {
         let mut s = SessionState::default();
         s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
         let old = s.transcript[0].id;
-        s.direct_unconfirmed = Some(HashSet::new());
+        s.direct_unconfirmed = Some(HashMap::new());
         s.mark_unconfirmed_interrupts();
         for tag in [1, 2] {
             s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));

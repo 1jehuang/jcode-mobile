@@ -43,6 +43,9 @@ impl std::fmt::Debug for Endpoint {
     }
 }
 
+mod upload;
+pub use upload::{VIDEO_PREVIEW_FAILED, VIDEO_SHEET_MAX_BYTES, VideoSheet};
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub endpoint: Endpoint,
@@ -63,6 +66,9 @@ pub struct Config {
     pub fork_from: Option<String>,
     /// Optional single-use preflight. Never chooses the destination workspace.
     pub prepared: Option<CloudPreparation>,
+    /// Native decoder for direct Cloud only. Runs on the ordered send
+    /// worker, never the UI thread or a computer chat.
+    pub direct_video_sheet: Option<VideoSheet>,
     /// Exercise the real Cloud lifecycle without a production endpoint or disk cache.
     #[cfg(test)]
     pub(crate) gateway_loopback: Option<u16>,
@@ -107,6 +113,7 @@ impl Config {
             startup_tabs: Default::default(),
             fork_from: None,
             prepared: None,
+            direct_video_sheet: None,
             #[cfg(test)]
             gateway_loopback: None,
         }
@@ -794,7 +801,7 @@ fn run(
                 if renewal.is_none() { fetch_todo_state(&client, &sid, &snapshots); }
                 drop(snapshots);
                 let end = session_loop(&client, &sid, busy, &stream, &inbox, &emit_live, started,
-                    std::mem::take(&mut showed_cached), initial, renewal, &recall, &composer);
+                    std::mem::take(&mut showed_cached), initial, renewal, &recall, &composer, config.direct_video_sheet);
                 *windows.lock().unwrap() = None;
                 match end {
                     LinkEnd::Stopped => break,
@@ -898,6 +905,7 @@ fn session_loop(
     lease: Option<crate::execution::Lease>,
     recall: &RecallLink,
     composer: &Arc<AtomicBool>,
+    video_sheet: Option<VideoSheet>,
 ) -> LinkEnd {
     let renewal = lease.as_ref().map(|link| link.renew_at);
     let mut facts = composer_poll::Poll::new(lease.is_some());
@@ -909,7 +917,7 @@ fn session_loop(
     let can_recall = renewal.is_none() && client.supports("soft_interrupt_ids") && !client.supports("mobile.cloud.v1");
     if can_recall || renewal.is_some() {
         *recall.lock().unwrap() = Some(RecallTarget {
-            session_id: sid.to_owned(), client: client.clone(), replies, sends: sends.clone(),
+            session_id: sid.to_owned(), client: client.clone(), replies: replies.clone(), sends: sends.clone(),
         });
     }
     let (results, outcomes) = mpsc::channel::<ApiEvent>();
@@ -946,19 +954,38 @@ fn session_loop(
         let sends = sends.clone();
         let changed = changes.clone();
         std::thread::spawn(move || {
-            for request in rx {
-                let Some(client) = weak.upgrade() else { break };
+            for mut request in rx {
+                if weak.strong_count() == 0 { break; }
                 if let Some(id) = Request::interrupt_id(&request) {
                     if sends.lock().unwrap().remove(&id) != Some(InterruptSend::Waiting) {
                         continue;
                     }
                     let _ = changed.send(());
                 }
+                if let Some(sample) = video_sheet
+                    && let Err(message) = upload::prepare(&mut request, sample)
+                {
+                    // A failed local decode cannot end another prompt's turn.
+                    if let Some(client_id) = request.interrupt_id() {
+                        let _ = replies.send(ConnectionOutput::FollowUpNotSent {
+                            session_id: sid.clone(), client_id, message,
+                        });
+                    } else {
+                        let _ = results.send(ApiEvent::Error {
+                            code: jcode_sdk::api::ErrorCode::InvalidRequest, message: message.into(),
+                        });
+                    }
+                    continue;
+                }
+                // Closing a tab or signing out during decoding revokes this
+                // link. Do not hold its SDK client across the native call.
+                let Some(client) = weak.upgrade() else { break };
                 run_request(&client, &sid, request, &results);
             }
         });
         (owner, tx)
     });
+    let mut upload = upload::Pending::default();
     let mut busy = attached_busy;
     // Include time spent suspended on phones whose monotonic clock pauses.
     let mut last_action = std::time::SystemTime::now();
@@ -1053,7 +1080,7 @@ fn session_loop(
                     sends.lock().unwrap().insert(id, InterruptSend::Waiting);
                     emit(ConnectionOutput::InterruptQueueChanged);
                 }
-                if tx.send(request).is_err() { break 'session LinkEnd::Lost; }
+                if upload.dispatch(request, tx).is_err() { break 'session LinkEnd::Lost; }
                 continue;
             }
             let sending = request.interrupt_id().filter(|_| can_recall).map(|id| {
@@ -1077,6 +1104,9 @@ fn session_loop(
         while let Ok(event) = outcomes.try_recv() {
             if matches!(event, ApiEvent::Error { .. }) { busy = false; }
             if matches!(event, ApiEvent::RuntimeInfo { .. } | ApiEvent::ModelInfo { .. }) { facts.invalidate(); }
+            if matches!(event, ApiEvent::Error { code: jcode_sdk::api::ErrorCode::InvalidRequest, .. }) {
+                upload.reject(sid, &sends, emit);
+            }
             emit(ConnectionOutput::Event(event));
         }
         if Arc::weak_count(composer) > 0 && composer.load(Ordering::Relaxed) {
@@ -1110,6 +1140,17 @@ fn session_loop(
                     | ApiEvent::MessageAccepted { session_id, .. } | ApiEvent::SessionStatus { session_id, .. }
                     | ApiEvent::SoftInterruptInjected { session_id, .. } if session_id != sid) {
                     continue;
+                }
+                if let Some((_, tx)) = &ordered {
+                    match &event {
+                        ApiEvent::MessageAccepted { .. } => {
+                            if upload.accept(tx).is_err() { break LinkEnd::Lost; }
+                        }
+                        ApiEvent::TurnDone { .. } | ApiEvent::TurnStopped { .. } | ApiEvent::Error { .. } => {
+                            upload.reject(sid, &sends, emit);
+                        }
+                        _ => {}
+                    }
                 }
                 match &event {
                     ApiEvent::SoftInterruptInjected { session_id, client_ids, .. } if session_id == sid => {

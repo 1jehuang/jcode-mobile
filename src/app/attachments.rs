@@ -687,7 +687,7 @@ impl MobileApp {
             LocalIntent::UserSentMessage(text.clone())
         });
         self.session.attach_images_to_last_prompt(images.clone());
-        if queued && attachment_only { self.session.queued_without_caption(); }
+        if attachment_only { self.session.prompt_without_caption(); }
         self.sync_turn_keepalive();
         if self.offline { return; }
         let Some(conn) = &self.connection else { return };

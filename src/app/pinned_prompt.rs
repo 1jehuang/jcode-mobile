@@ -48,7 +48,7 @@ fn badge_text(number: usize, status: Option<&str>) -> String {
         None => "",
         Some("Queued" | "Taking back…") => "Q",
         Some("Transcribing…") => "…",
-        Some("Needs review" | "Delivery unconfirmed") => "!",
+        Some("Not sent" | "Needs review" | "Delivery unconfirmed") => "!",
         Some(_) => "↑",
     };
     format!("{prefix}{number}")
@@ -57,7 +57,7 @@ fn badge_text(number: usize, status: Option<&str>) -> String {
 fn prompt_ink(status: Option<&str>, t: &Theme) -> Hsla {
     match status {
         None | Some("Sent") => t.text_strong,
-        Some("Needs review" | "Delivery unconfirmed") => t.warning,
+        Some("Not sent" | "Needs review" | "Delivery unconfirmed") => t.warning,
         Some(_) => gpui::rgb(if t.background.l < 0.5 { 0x91cfff } else { 0x125b84 }).into(),
     }
 }

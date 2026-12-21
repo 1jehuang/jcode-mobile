@@ -37,6 +37,8 @@ mod apple_sign_in;
 mod citation_tests;
 mod cloud_machine;
 #[cfg(test)]
+mod cloud_recovery_tests;
+#[cfg(test)]
 mod composer_coverage;
 #[cfg(test)]
 mod coverage_inventory;
@@ -1049,6 +1051,8 @@ impl MobileApp {
             self.session.working_dir = working_dir.clone();
         }
         let mut config = Config::cloud(account);
+        #[cfg(target_os = "ios")]
+        { config.direct_video_sheet = Some(crate::media::video_sheet); }
         config.workspace = workspace;
         if !startup && resume.is_none() && fork_from.is_none() && workspace != Workspace::Persistent {
             config.prepared = self.synced.next_cloud.take();
@@ -1111,9 +1115,10 @@ impl MobileApp {
     fn can_review_cloud_account(&self) -> bool {
         !self.is_local_chat()
             && self.session.phase == ConnectionPhase::Connected
-            && !self.session.routes.is_empty()
+            && self.session.routes.iter().any(|r| r.available)
             && self.session.error_banner.as_deref().is_some_and(|error| {
                 error.contains("selected serverless account is not in the uploaded vault")
+                    || error == jcode_mobile_core::LOGIN_REFRESH_FAILED
             })
     }
 
@@ -2839,7 +2844,11 @@ impl MobileApp {
         for card in voice_cards {
             rows.push(card.into_any_element());
         }
-        let chat_error = if self.can_review_cloud_account() {
+        let chat_error = if self.can_review_cloud_account()
+            && self.session.error_banner.as_deref() == Some(jcode_mobile_core::LOGIN_REFRESH_FAILED)
+        {
+            Some("Cloud couldn't refresh the provider login. Tap to choose another model, or sign in again on your computer.".to_owned())
+        } else if self.can_review_cloud_account() {
             Some("This cloud account is unavailable. Tap to choose a model and account.".to_owned())
         } else {
             self.session.error_banner.clone()
@@ -3526,8 +3535,10 @@ impl MobileApp {
             Role::User if e.is_queued => {
                 let id = e.id;
                 let active = std::ptr::eq(session, &self.session);
+                let rejected = session.rejection(id);
                 let ready = active && self.cloud_swipe_ready(id);
-                let stage = if session.interrupt_unconfirmed(id) { "Delivery unconfirmed" }
+                let stage = if rejected.is_some() { "Not sent" }
+                    else if session.interrupt_unconfirmed(id) { "Delivery unconfirmed" }
                     else if session.recalling_interrupt(id) { "Taking back…" }
                     else if ready || !active { "Queued" } else { "Submitted" };
                 Self::pending_card(
@@ -3535,6 +3546,9 @@ impl MobileApp {
                     stage, &e.text, self.render_prompt_photos(images, t, cx), t,
                 )
                 .debug_selector(move || format!("cloud-queued-{id}"))
+                .when_some(rejected, |row, reason| {
+                    row.child(self.edit_rejected_prompt(id, reason, active, t, cx))
+                })
                 .when(ready, |row| self.swipe_to_recall(row, queue_swipe::Source::Cloud(id), t, cx))
                 .into_any_element()
             }
@@ -3694,7 +3708,14 @@ impl MobileApp {
         let compact = self.keyboard_up && available < 240.;
         let line_height = f32::from(crate::system::fs(20.));
         // Reserve composer chrome and metadata before budgeting visible rows.
-        let tray = if pending.is_empty() { 0. } else { 64. };
+        // The phone can play the original movie, but direct Cloud has no
+        // submitting computer for video reads. Disclose what leaves the phone
+        // before Send, including on a sleeping tab or a parked preview.
+        let video_frames = (cfg!(target_os = "ios") || (cfg!(target_os = "linux") && self.offline))
+            && !local && session.cloud_workspace() == Workspace::Execution
+            && pending.iter().any(|item| item.is_video());
+        let tray = if pending.is_empty() { 0. } else { 64. }
+            + if video_frames { line_height } else { 0. };
         let choosing = !preview && self.attach.menu;
         // The attachment icons share the repository row. Only reserve the
         // extra height for their touch targets, not a separate toolbar.
@@ -3766,6 +3787,11 @@ impl MobileApp {
         div()
             .id("chat-composer")
             .children(self.render_attachment_tray(pending, preview, t, cx))
+            .when(video_frames, |d| d.child(
+                label("Cloud gets video frames only, no audio", t.text_secondary, 11.)
+                    .debug_selector(|| "video-frames-disclosure".into())
+                    .px(px(4.)).min_w_0().flex_none()
+            ))
             .debug_selector(move || {
                 if preview {
                     "preview-chat-composer"
