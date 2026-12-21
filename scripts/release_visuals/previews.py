@@ -121,12 +121,26 @@ def _promotion_history(version, revision, section):
     return initial + '\n' + rest
 
 
-def sources():
+def _signed_ordinal(version, revision, section):
+    if 'JcodeTestFlightOrdinal' not in section:
+        return None
+    lines = [line for line in section.splitlines() if line.startswith(f'- Signed Mobile `{revision}`')]
+    marker = re.search(r'\bJcodeTestFlightOrdinal `([1-9][0-9]{0,8})`', lines[0]) if len(lines) == 1 else None
+    if not marker or section.count('JcodeTestFlightOrdinal') != 1:
+        raise ValueError(f'Expected one signed JcodeTestFlightOrdinal for {version}')
+    return marker[1]
+
+
+def sources(*, labels=False):
     """A build number isn't proof of a public release. Check its own ledger section."""
     pins = {}
     for version, pin, section in _ledger(SCENES, PIN_LENGTHS):
         if '**Internal only.**' in section or '**External release.**' in section:
-            _promotion_history(version, pin['revision'], section)
+            history = _promotion_history(version, pin['revision'], section)
+            # Display only. Never copy an IPA pin into the public ledger or
+            # infer an ordinal from upload order or a different build.
+            if labels and (ordinal := _signed_ordinal(version, pin['revision'], history)):
+                pin = pin | {'display_ordinal': ordinal}
         if not ('Public Beta' in section
                 and re.search(r'\bexternal\s+`IN_BETA_TESTING`', section, re.I)
                 and f"mobile source `{pin['revision']}`" in section.lower()):
@@ -155,12 +169,8 @@ def internal_sources():
         pins[version] = pin | {'staged': staged}
         # Only the signed build's own record can supply an installed ordinal.
         # Earlier IPAs had CFBundleVersion alone. Never infer an ordinal for them.
-        if 'JcodeTestFlightOrdinal' in section:
-            line = next(line for line in section.splitlines() if signed in line)
-            marker = re.search(r'\bJcodeTestFlightOrdinal `([^`]*)`', line)
-            if not marker or section.count('JcodeTestFlightOrdinal') != 1:
-                raise ValueError(f'Expected one signed JcodeTestFlightOrdinal for {version}')
-            pins[version]['testflight_ordinal'] = marker[1]
+        if ordinal := _signed_ordinal(version, pin['revision'], section):
+            pins[version]['testflight_ordinal'] = ordinal
         elif marker := re.search(r'\bsigned ordinal was `([1-9][0-9]{0,8})`', section):
             # Some confirmation records give the signed value in prose. This
             # is for captions only, not permission to change the plist fixture.

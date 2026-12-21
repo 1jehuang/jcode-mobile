@@ -719,6 +719,15 @@ class InternalTests(unittest.TestCase):
         (public / 'sources.json').write_text(json.dumps({old: public_pin}))
         self.assertEqual(previews.sources(), {old: public_pin})
         self.assertNotIn('ipa_sha256', previews.sources()[old])
+        labeled = previews.sources(labels=True)[old]
+        self.assertEqual(labeled, public_pin | {'display_ordinal': '112'})
+        self.assertEqual(previews._linux_pin(labeled), public_pin)
+        for invalid in ('`0112`', '`112` JcodeTestFlightOrdinal `113`', '`unknown`'):
+            record.write_text(initial.replace('`112`', invalid) + promotion + next_build)
+            with self.assertRaisesRegex(ValueError, 'JcodeTestFlightOrdinal'):
+                previews.sources(labels=True)
+        record.write_text(initial.replace(' JcodeTestFlightOrdinal `112`.', '') + promotion + next_build)
+        self.assertEqual(previews.sources(labels=True), {old: public_pin})
 
         for wrong in (promotion.replace(bid, '99999999-2222-4333-8444-555555555555'),
                       promotion.replace(revision, pins[new]['revision']),

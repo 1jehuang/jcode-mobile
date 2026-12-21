@@ -135,7 +135,7 @@ def main(argv=None):
     if not (args.prepare or args.validate or args.output):
         parser.error('Rendering and --check require --output')
     try:
-        pins = previews.internal_sources() if args.internal else previews.sources()
+        pins = previews.internal_sources() if args.internal else previews.sources(labels=True)
         root = previews.INTERNAL_SCENES if args.internal else previews.SCENES
         scenes = recipes(args.scenes or sorted(root.glob('*/*.json')), pins, internal=args.internal)
         if args.validate:
