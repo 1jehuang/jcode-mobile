@@ -586,6 +586,17 @@ class InternalTests(unittest.TestCase):
         self.assertIn('```mermaid\nflowchart LR', mixed)
         self.assertIn('```mermaid\nsequenceDiagram', mixed)
 
+    def test_mermaid_keyboard_changes_only_reader_height(self):
+        plain, keyboard = 'md-mermaid', 'md-mermaid-keyboard'
+        self.assertEqual(internal.messages(plain), internal.messages(keyboard))
+        self.assertEqual(phone.INTERNAL_DEVICES[plain], phone.INTERNAL_DEVICES[keyboard])
+        with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+            for fixture, visible in ((plain, '0'), (keyboard, '1')):
+                internal.interact(fixture, self.fail)
+                _, env = phone.sandbox(self.scene | {'fixture': fixture}, '/app', None)
+                self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], visible)
+                self.assertNotIn('JCODE_MOBILE_TEXT_SCALE', env)
+
     def test_markdown_preserves_nested_blocks_and_code_whitespace(self):
         outline = internal.messages('md-outline')[1]['text']
         self.assertTrue(outline.startswith('# '))

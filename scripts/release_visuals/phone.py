@@ -27,7 +27,8 @@ INTERNAL_DEVICES = dict.fromkeys((
     'attachment-menu', 'attachment-preview', 'attachment-snapshot', 'attachment-keyboard',
     'attachment-recording', 'attachment-recorded', 'draft-file', 'chat-file',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass', 'reply-prompt',
-    'md-mermaid', 'md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit', 'md-mermaid-fallback',
+    'md-mermaid', 'md-mermaid-keyboard', 'md-mermaid-fallback',
+    'md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit',
     'md-mermaid-node', 'md-mermaid-edge', 'md-mermaid-line', 'md-mermaid-copy', 'md-mermaid-focus',
     'draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit', 'control-receipt',
     'reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
@@ -91,7 +92,8 @@ def sandbox(scene, binary, fixture):
     if action == 'execution-large':
         env['JCODE_MOBILE_TEXT_SCALE'] = '1.8'
     if action in INTERNAL_DEVICES or action == 'connected-draft':
-        env['JCODE_MOBILE_KEYBOARD'] = '1' if action in ('attachment-keyboard', 'execution-keyboard', 'route-keyboard') else '0'
+        env['JCODE_MOBILE_KEYBOARD'] = '1' if action in (
+            'attachment-keyboard', 'execution-keyboard', 'route-keyboard', 'md-mermaid-keyboard') else '0'
     elif action in PUBLIC_REVIEW:
         helper = Path(__file__).resolve().with_name('public_review.py')
         args.extend(['--ro-bind', str(helper), '/fixtures/public_review.py'])
