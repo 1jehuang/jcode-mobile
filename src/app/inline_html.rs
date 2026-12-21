@@ -52,6 +52,34 @@ struct Preview {
     failed: bool,
 }
 
+impl Preview {
+    fn await_snapshot(
+        &mut self,
+        result: futures::channel::oneshot::Receiver<Vec<u8>>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.requested = true;
+        cx.spawn(async move |this, cx| {
+            let image = match result.await {
+                Ok(bytes) => {
+                    cx.background_spawn(async move {
+                        super::attachments::thumbnail(&bytes, 960).map(Arc::new)
+                    })
+                    .await
+                }
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |s, cx| {
+                // A successful fallback must not revive a failed live view.
+                s.failed |= image.is_none();
+                s.image = image;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
 impl RenderOnce for Card {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme;
@@ -240,24 +268,7 @@ impl RenderOnce for Card {
                                         // will repaint and let the next visible card try.
                                         return;
                                     };
-                                    s.requested = true;
-                                    cx.spawn(async move |this, cx| {
-                                        let image = match result.await {
-                                            Ok(bytes) => {
-                                                cx.background_spawn(async move {
-                                                    super::attachments::thumbnail(&bytes, 960)
-                                                        .map(Arc::new)
-                                                })
-                                                .await
-                                            }
-                                            Err(_) => None,
-                                        };
-                                        let _ = this.update(cx, |s, cx| {
-                                            s.image = image;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
+                                    s.await_snapshot(result, cx);
                                 });
                             },
                         )

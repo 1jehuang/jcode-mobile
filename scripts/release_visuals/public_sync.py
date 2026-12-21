@@ -26,6 +26,18 @@ def snapshot(action):
                     dict(role='user', text='Run the tests.'),
                     dict(role='assistant', text='🔧 bash: cargo test', display_text='', tool_calls=[
                         dict(id='tests', name='bash', input=dict(command='cargo test'))])]
+    elif action in ('trail-chart', 'trail-keyboard'):
+        messages = [dict(role='user', text='How do we choose a trail?'),
+                    dict(role='assistant', text=(
+                        '### Hiking plan\n\n```mermaid\nflowchart TD\n'
+                        'A[Pick a trail] --> B{Open?}\nB -->|Yes| C[Pack lunch]\n'
+                        'C --> D[Go hiking]\nB -->|No| E[Try another]\nE --> B\n```'))]
+    elif action == 'trail-syntax':
+        messages = [dict(role='user', text='Show the route and our check-in.'),
+                    dict(role='assistant', text=(
+                        '### Route\n\n```mermaid\nflowchart LR\nCabin --> Lake --> Ridge\n```\n\n'
+                        '### Check-in\n\n```mermaid\nsequenceDiagram\n'
+                        'Lee->>Sam: At the lake\nSam-->>Lee: See you soon\n```'))]
     elif action == 'image-viewer':
         icon = Path('/icon.png').read_bytes()
         if hashlib.sha256(icon).hexdigest() != '41acb36df334869f37df6dc1d354211b3a3373cf78b9eefb0963a977378c000f':
@@ -44,12 +56,23 @@ def start(action, profile):
         raise RuntimeError('Linked sessions require the private phone sandbox')
     page = snapshot(action)
     ready = threading.Event()
+    # Old snapshots predate session metadata and the optional tail protocol.
+    # The trail examples use the newer client, with a complete two-row page.
+    lookup = {'/mobile/sessions/preview?limit=1&after_seq=-1'}
+    transcript = {'/mobile/sessions/preview?after_seq=-1'}
+    trail = action in ('trail-chart', 'trail-keyboard', 'trail-syntax')
+    if trail:
+        meta = '/mobile/sessions/preview?metadata=1&limit=1&after_seq=-1'
+        lookup.update((meta, meta + '&live_tail=1&prompt_hint=1'))
+        transcript.add('/mobile/sessions/preview?after_seq=-1&tail=1&prompt_hint=1')
 
     class Session(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == '/mobile/sessions/preview?limit=1&after_seq=-1':
+            if trail and self.path == '/mobile/sessions':
+                body = dict(sessions=[page['session']])
+            elif self.path in lookup:
                 body = dict(session=page['session'])
-            elif self.path == '/mobile/sessions/preview?after_seq=-1':
+            elif self.path in transcript:
                 body = page
             else:
                 self.send_error(404)

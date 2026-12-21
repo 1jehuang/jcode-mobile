@@ -5592,15 +5592,17 @@
       "renderer": true,
       "handler": false,
       "events": {
-        "on_click": 1,
+        "on_click": 2,
         "on_release": 1
       },
       "controls": {
         "debug_selector:macro:format:literal:html-body-{body}": 1,
         "debug_selector:macro:format:literal:html-open-{head}": 1,
         "debug_selector:macro:format:literal:html-preview-{}": 1,
+        "debug_selector:macro:format:literal:html-web-{web_call}": 1,
         "id:tuple:literal:html-open": 1,
-        "id:tuple:literal:html-preview": 1
+        "id:tuple:literal:html-preview": 1,
+        "id:tuple:literal:html-web": 1
       },
       "owner": "src/app/inline_html.rs::impl:RenderOnce for Card::render",
       "coverage_scope": "partial",
@@ -5609,9 +5611,19 @@
           "kind": "hit_tested",
           "tests": [
             "src/app/inline_html/live_tests.rs::mounts_without_opening_and_only_the_title_can_expand",
+            "src/app/inline_html/live_tests.rs::web_access_is_local_reversible_and_never_restored_from_html",
+            "src/app/inline_html/live_tests.rs::identical_neighbors_do_not_share_web_access",
+            "src/app/inline_html/live_tests.rs::web_and_reader_have_separate_tap_targets_at_large_type",
             "src/app/inline_html/live_tests.rs::replacement_and_render_failure_keep_the_full_screen_escape"
           ],
-          "note": "GPUI taps distinguish the body from Open and exercise reader fallback after a failed live mount. The native mount and reader are simulated."
+          "note": "GPUI taps distinguish the body, Open and Web even at large type. Switching Web replaces only the selected mount, not an identical neighbor. Changed HTML starts offline. Reader fallback after a failed mount uses a simulated native boundary."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/inline_html/live_tests.rs::legacy_snapshots_finish_even_without_a_decodable_frame"
+          ],
+          "note": "Inject cancellation, invalid bytes and a real PNG into the async snapshot decoder. A failed snapshot stops loading and a good fallback does not revive a failed live view."
         },
         {
           "kind": "state_model_mocked",
@@ -5633,7 +5645,30 @@
         {
           "kind": "platform_device_required",
           "tests": [],
-          "note": "Verify initial WebView touch, editing with the software keyboard, nested scrolling, reader dismissal, offline isolation and teardown on iOS and Android. Android instrumentation lives under android/inline-html-tests."
+          "note": "On phones check initial touch, editing, nested scrolling, returning from the browser, reader dismissal, native pickers and teardown. Verify accessibility activation with VoiceOver and TalkBack. Android instrumentation lives under android/inline-html-tests."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/inline_html/document.rs::render",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/inline_html/document.rs::tests::only_the_host_can_grant_network_access",
+            "src/app/inline_html/live_tests.rs::preview_prompt_is_a_bounded_unsent_draft_not_a_url"
+          ],
+          "note": "Check wrapper escaping and the two network policies. Inject a prompt callback into the rendered app to verify size, text, draft ownership and no automatic send. These Rust tests do not execute JavaScript."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Verify offline isolation, Web resources and one action per gesture in each native browser. scripts/test_inline_html_webkit.py uses WebKitGTK with a simulated receiver, not a device share sheet."
         }
       ]
     },

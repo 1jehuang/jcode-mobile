@@ -1,0 +1,25 @@
+{
+  "before": "build-1797875561",
+  "after": "build-1797888433",
+  "published_at": "2026-12-21T21:47:30Z",
+  "entry": "Supported Mermaid flowcharts now appear as diagrams in chat. Other diagram types stay readable as code.",
+  "title": "A route and a check-in",
+  "caption": "The route becomes a diagram. The sequence below it stays readable as code.",
+  "alt_before": "Two Mermaid blocks show the route and a check-in between Lee and Sam.",
+  "alt_after": "Arrows connect Cabin, Lake and Ridge above the unchanged check-in code.",
+  "fixture": "trail-syntax",
+  "draft": "",
+  "appearance": "light",
+  "crop": [
+    0,
+    292,
+    780,
+    574
+  ],
+  "focus": [
+    26,
+    64,
+    728,
+    228
+  ]
+}

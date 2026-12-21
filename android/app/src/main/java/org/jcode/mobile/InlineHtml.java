@@ -9,6 +9,7 @@ import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -24,18 +25,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import org.json.JSONObject;
 
-/** A fresh offline WebView per document. No JS bridge, native URL loader,
- * persistent origin or web permissions. */
+/** A fresh opaque WebView per document. Rust owns the sandbox and network opt-in. */
 final class InlineHtml {
     interface Result { void frame(long id, byte[] png); }
+    private static native boolean nativeHtmlDraft(String text);
     private final Activity activity;
+    private final InlineHtmlPicker picker;
     private final Result result;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ArrayList<Reader> active = new ArrayList<>();
-    private boolean closed;
+    private boolean closed, paused;
 
-    InlineHtml(Activity activity, Result result) {
+    InlineHtml(Activity activity, InlineHtmlPicker picker, Result result) {
         this.activity = activity;
+        this.picker = picker;
         this.result = result;
     }
 
@@ -62,9 +65,18 @@ final class InlineHtml {
             active.add(reader);
             try {
                 JSONObject source = new JSONObject(payload.substring(split + 1));
-                reader.load(source.getString("title"), source.getString("document"));
+                boolean connected = Boolean.TRUE.equals(source.opt("web"));
+                // Snapshots must also have Rust's offline CSP (including WebSockets).
+                if (id != 0 && connected) reader.dispose(null);
+                else reader.load(source.getString("title"), source.getString("document"), connected);
             } catch (Exception invalid) { reader.dispose(null); }
         });
+    }
+
+    void setPaused(boolean value) {
+        if (paused == value) return;
+        paused = value;
+        for (Reader reader : active) if (reader.id == 0) reader.pauseWeb(value);
     }
 
     void closeAll() {
@@ -73,16 +85,39 @@ final class InlineHtml {
     }
 
     /** Shared by the reader, snapshots and clipped inline surfaces. */
-    abstract static class Offline extends WebViewClient {
+    abstract static class Page extends WebViewClient {
         WebView web;
+        private String initialUrl;
+        private InlineHtmlActions actions;
+        private InlineHtmlPicker files;
+        boolean connected;
         abstract void failed();
         void receivedTitle(String title) {}
+        void ready() {}
+        void drafted() {}
 
         @SuppressWarnings("deprecation")
-        final void createWeb(Activity activity) {
-            web = new WebView(activity);
+        final void createWeb(Activity activity, InlineHtmlPicker picker, boolean network) {
+            web = new WebView(activity) {
+                // Chromium can handle a key before View.OnKeyListener sees it.
+                @Override public boolean dispatchKeyEvent(KeyEvent event) {
+                    if (actions != null) actions.key(event);
+                    return super.dispatchKeyEvent(event);
+                }
+                @Override public void onWindowFocusChanged(boolean focused) {
+                    if (!focused) clearGesture();
+                    super.onWindowFocusChanged(focused);
+                }
+            };
+            files = picker; // null for non-interactive snapshots
+            connected = network && picker != null;
+            if (picker != null) actions = new InlineHtmlActions(activity, web, text -> {
+                if (!nativeHtmlDraft(text)) return false;
+                web.post(this::drafted); // Allow the port to acknowledge before dismissing a reader.
+                return true;
+            });
             WebSettings settings = web.getSettings();
-            settings.setBlockNetworkLoads(true);
+            settings.setBlockNetworkLoads(!connected);
             settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
             settings.setAllowContentAccess(false);
             settings.setAllowFileAccess(false);
@@ -105,8 +140,12 @@ final class InlineHtml {
                 // for benign warnings. Keep all preview content out of logcat.
                 @Override public boolean onConsoleMessage(ConsoleMessage message) { return true; }
                 @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
-                @Override public boolean onShowFileChooser(WebView view, ValueCallback<android.net.Uri[]> files,
-                        FileChooserParams params) { files.onReceiveValue(null); return true; }
+                @Override public boolean onShowFileChooser(WebView view, ValueCallback<android.net.Uri[]> callback,
+                        FileChooserParams params) {
+                    if (view == web && actions != null && actions.consumeGesture()) files.show(view, callback, params);
+                    else callback.onReceiveValue(null);
+                    return true;
+                }
             });
             web.setDownloadListener((url, agent, disposition, mime, size) -> {});
             web.setOnLongClickListener(view -> true);
@@ -115,8 +154,39 @@ final class InlineHtml {
         final void loadDocument(String document) {
             // A data URL never grants an HTTP or file origin. Rust supplies the
             // immutable sandbox and escapes the source into the opaque srcdoc.
-            web.loadData(Base64.encodeToString(document.getBytes(StandardCharsets.UTF_8),
-                    Base64.NO_WRAP), "text/html;charset=utf-8", "base64");
+            String data = Base64.encodeToString(document.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            String mime = "text/html;charset=utf-8";
+            initialUrl = "data:" + mime + ";base64," + data;
+            web.loadData(data, mime, "base64");
+        }
+
+        @Override public final void onPageStarted(WebView view, String url, Bitmap icon) {
+            // Never keep a port or picker for a second main-frame navigation.
+            if (view == web && (initialUrl == null || !initialUrl.equals(url))) failed();
+        }
+        @Override public final void onPageCommitVisible(WebView view, String url) {
+            // Do not wait for slow subresources to make a live page interactive.
+            if (actions != null) committed(view, url);
+        }
+        @Override public final void onPageFinished(WebView view, String url) {
+            committed(view, url); // Fallback for providers without a visible-commit callback.
+        }
+        private void committed(WebView view, String url) {
+            if (view != web || initialUrl == null) return;
+            if (!initialUrl.equals(url) || !initialUrl.equals(view.getUrl())) {
+                failed();
+                return;
+            }
+            initialUrl = null;
+            if (actions != null) actions.connect();
+            ready();
+        }
+        final void pauseWeb(boolean paused) {
+            if (actions != null) actions.setPaused(paused);
+            if (paused) web.onPause(); else web.onResume();
+        }
+        final void clearGesture() {
+            if (actions != null) actions.reset();
         }
 
         @Override public final boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -125,6 +195,8 @@ final class InlineHtml {
         @Override public final WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             String url = request.getUrl().toString();
             if (url.startsWith("data:") || url.equals("about:srcdoc") || url.equals("about:blank")) return null;
+            // Let Chromium enforce TLS, CORS and cookies. No native URL loader.
+            if (connected && !request.isForMainFrame() && (url.startsWith("https:") || url.startsWith("wss:"))) return null;
             return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
         }
         @Override public final boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
@@ -133,13 +205,16 @@ final class InlineHtml {
         }
         final void destroyWeb() {
             if (web == null) return;
+            if (actions != null) actions.close();
+            if (files != null) files.cancel(web);
+            initialUrl = null;
             if (web.getParent() instanceof ViewGroup) ((ViewGroup)web.getParent()).removeView(web);
             web.destroy();
             web = null;
         }
     }
 
-    private final class Reader extends Offline {
+    private final class Reader extends Page {
         final long id;
         Dialog dialog;
         ProgressBar progress;
@@ -148,8 +223,9 @@ final class InlineHtml {
         Reader(long id) { this.id = id; }
 
         @Override void failed() { dispose(null); }
-        void load(String title, String document) {
-            createWeb(activity);
+        @Override void drafted() { dispose(null); }
+        void load(String title, String document, boolean network) {
+            createWeb(activity, id == 0 ? picker : null, network);
             if (id == 0) {
                 present(title);
             } else {
@@ -162,6 +238,7 @@ final class InlineHtml {
                 main.postDelayed(timeout, 6000);
             }
             loadDocument(document);
+            if (id == 0 && paused) pauseWeb(true);
         }
 
         void present(String title) {
@@ -196,9 +273,9 @@ final class InlineHtml {
             dialog.getWindow().setLayout(-1, -1);
         }
 
-        @Override public void onPageFinished(WebView view, String url) {
+        @Override void ready() {
             if (finished) return;
-            view.postVisualStateCallback(id, new WebView.VisualStateCallback() {
+            web.postVisualStateCallback(id, new WebView.VisualStateCallback() {
                 @Override public void onComplete(long request) {
                     if (finished) return;
                     if (id == 0) progress.setVisibility(View.GONE);

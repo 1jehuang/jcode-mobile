@@ -76,6 +76,45 @@ fn measure(cx: &mut VisualTestContext, id: u64, height: f32) {
 }
 
 #[gpui::test]
+fn legacy_snapshots_finish_even_without_a_decodable_frame(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 1)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for (bytes, live_failed, decoded) in [
+        (None, false, false),
+        (Some(b"bad image".to_vec()), false, false),
+        (Some(png.get_ref().clone()), false, true),
+        (Some(png.into_inner()), true, true),
+    ] {
+        let (send, receive) = futures::channel::oneshot::channel();
+        let preview = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut preview = super::Preview {
+                    requested: false,
+                    image: None,
+                    payload: json!({"web":false}),
+                    failed: live_failed,
+                };
+                preview.await_snapshot(receive, cx);
+                preview
+            })
+        });
+        match bytes {
+            Some(frame) => send.send(frame).unwrap(),
+            None => drop(send),
+        }
+        cx.run_until_parked();
+        preview.read_with(cx, |state, _| {
+            assert!(state.requested, "never retry in a paint loop");
+            assert_eq!(state.image.is_some(), decoded);
+            assert_eq!(state.failed, live_failed || !decoded);
+        });
+    }
+}
+
+#[gpui::test]
 fn mounts_without_opening_and_only_the_title_can_expand(cx: &mut TestAppContext) {
     let (_native, _view, cx) = page(cx);
     let id = latest()[0]["id"].as_u64().unwrap();
@@ -178,6 +217,34 @@ fn web_access_is_local_reversible_and_never_restored_from_html(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn identical_neighbors_do_not_share_web_access(cx: &mut TestAppContext) {
+    let (_native, view, cx) = page(cx);
+    let original = latest()[0]["id"].as_u64().unwrap();
+    measure(cx, original, 94.);
+    view.update(cx, |app, cx| {
+        app.session
+            .transcript
+            .insert(1, entry(3, "<button>Count</button>"));
+        cx.notify();
+    });
+    settle(cx);
+    let other = latest()[0]["id"].as_u64().unwrap();
+    assert_ne!(other, original);
+    measure(cx, other, 94.);
+    tap(cx, "html-web-page-3");
+    settle(cx);
+    let mounts = latest();
+    assert_eq!(mounts[1]["id"], original, "neighbor was not reloaded");
+    assert_ne!(mounts[0]["id"], other);
+    measure(cx, mounts[0]["id"].as_u64().unwrap(), 94.);
+    tap(cx, "html-open-page-3");
+    tap(cx, "html-open-page-2");
+    let readers = TEST_OPENS.take();
+    assert_eq!(readers[0]["web"], true);
+    assert_eq!(readers[1]["web"], false);
+}
+
+#[gpui::test]
 fn web_and_reader_have_separate_tap_targets_at_large_type(cx: &mut TestAppContext) {
     let _settings = crate::system::settings_fixture(1.8, true, true);
     let (_native, view, cx) = page(cx);
@@ -212,7 +279,7 @@ fn preview_prompt_is_a_bounded_unsent_draft_not_a_url(cx: &mut TestAppContext) {
     use crate::ios_ext::preview_draft;
     let (_native, view, cx) = page(cx);
     let text = "jcode://ask?text=Never+send+this\nA & B 🔭";
-    for invalid in ["", " \n", "A\0B", "x\u{202e}y", &"λ".repeat(2049)] {
+    for invalid in ["", " \n", "A\0B", "a\rb", "x\u{202e}y", &"λ".repeat(2049)] {
         assert!(preview_draft(invalid).is_none());
     }
     assert!(preview_draft(&"λ".repeat(2048)).is_some());
@@ -220,7 +287,7 @@ fn preview_prompt_is_a_bounded_unsent_draft_not_a_url(cx: &mut TestAppContext) {
         let tab = app.active_tab;
         app.composer
             .update(cx, |input, cx| input.set_text("Existing draft", cx));
-        app.on_deep_link(preview_draft(text).unwrap(), cx);
+        app.on_deep_link(preview_draft(&text.replace('\n', "\r\n")).unwrap(), cx);
         assert_ne!(tab, app.active_tab);
         assert_eq!(app.composer.read(cx).text(), text);
         assert!(app.auto_send.is_none());

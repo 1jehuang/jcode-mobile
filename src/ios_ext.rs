@@ -58,13 +58,17 @@ pub(crate) fn queue_preview_draft(text: &str) -> bool {
 
 #[cfg(any(test, target_os = "ios", target_os = "android"))]
 pub(crate) fn preview_draft(text: &str) -> Option<DeepLink> {
-    if text.len() > 4096 || text.trim().is_empty() || text.chars().any(|c| {
+    if text.len() > 4096 || text.trim().is_empty() {
+        return None;
+    }
+    let text = text.replace("\r\n", "\n");
+    if text.chars().any(|c| {
         (c.is_control() && c != '\n' && c != '\t') || matches!(c,
             '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     }) {
         return None;
     }
-    Some(DeepLink::NewDraft { text: text.to_owned() })
+    Some(DeepLink::NewDraft { text })
 }
 
 /// Platform URL callback (registered on the Application before `run`).

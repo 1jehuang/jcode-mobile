@@ -65,12 +65,14 @@ public final class AndroidServices {
     private static final Object ACCOUNT_LOCK = new Object();
     private static final String ACCOUNT_KEY = "jcode.accounts.aes-gcm.v1";
     private static final int MAX_ACCOUNT = 1024 * 1024;
+    private final InlineHtmlPicker htmlPicker;
     private final InlineHtml previews;
     private final InlineHtmlSurfaces surfaces;
     public AndroidServices(Activity activity) {
         this.activity = activity;
-        previews = new InlineHtml(activity, this::nativeHtmlFrame);
-        surfaces = new InlineHtmlSurfaces(activity, AndroidServices::nativeHtmlSurface);
+        htmlPicker = new InlineHtmlPicker(activity);
+        previews = new InlineHtml(activity, htmlPicker, this::nativeHtmlFrame);
+        surfaces = new InlineHtmlSurfaces(activity, htmlPicker, AndroidServices::nativeHtmlSurface);
         nativeInit();
     }
     private native void nativeHtmlFrame(long request, byte[] png);
@@ -96,6 +98,7 @@ public final class AndroidServices {
     }
     public void onResume(Intent intent) {
         foreground = true;
+        previews.setPaused(false);
         surfaces.setPaused(false);
         TurnKeepAliveService.checkLease(activity);
         observeSettings();
@@ -114,7 +117,12 @@ public final class AndroidServices {
         // Consume launch/new Intents exactly once, not every foreground transition.
         if (intent != null) intent.setData(null);
     }
-    public void onPause() { foreground = false; surfaces.setPaused(true); closeVideo(); stopObservingSettings(); audioStop(); }
+    public void onPause() {
+        foreground = false;
+        previews.setPaused(true);
+        surfaces.setPaused(true);
+        closeVideo(); stopObservingSettings(); audioStop();
+    }
     public void onDestroy() { foreground = false; TurnKeepAliveService.cancel(activity);
         closeVideo();
         surfaces.closeAll();
@@ -394,6 +402,7 @@ public final class AndroidServices {
         });
     }
     public boolean onActivityResult(int requestCode, int result, Intent data) {
+        if (htmlPicker.result(requestCode, result, data)) return true;
         if (!picking || mediaResultCode < 0 || requestCode != mediaResultCode) return false;
         mediaResultCode = -1; // Ignore duplicate replies while decoding.
         final long request = mediaRequest;
