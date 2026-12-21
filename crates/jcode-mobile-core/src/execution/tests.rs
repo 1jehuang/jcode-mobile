@@ -897,6 +897,58 @@ fn direct_loopback_history_joins_only_the_observed_turn_and_cancel_waits_for_ter
 }
 
 #[test]
+fn direct_loopback_new_chat_uses_gateway_provider_once_without_sandbox() {
+    for same_tenant in [true, false] {
+        let (port, server) = fixture(move |s| {
+            s.login();
+            let create = s.rpc("create_session");
+            assert_eq!(create.body, json!({"req":"create_session"}));
+            create.ok(json!({"event":attached(), "provider":"openai", "execution_environments":[]}));
+
+            // Only CreateSession selected OpenAI. No SetModel or first attempt on Anthropic.
+            let mut selected = grant("openai");
+            if !same_tenant {
+                selected["tenant_id"] = json!("wrong-tenant");
+            }
+            s.auth("openai").ok(selected);
+            if same_tenant {
+                let mut post = s.expect("/v1/mobile/turn");
+                assert_eq!(post.headers["x-jcode-tenant-grant"], "grant-openai");
+                assert_eq!(post.body, json!({"req":"send_message", "session_id":SID, "content":"hello"}));
+                post.stream();
+                post.sse(json!({"type":"progress", "text":"Hi"}));
+                post.end(
+                    "200 OK",
+                    json!({"session_id":SID, "tenant_id":"owner", "response":"Hi", "execution_environments":[]})
+                        .to_string(),
+                );
+            }
+
+            // A read after TurnDone fences the request sequence: no replay or fallback POST.
+            let check = s.expect("/v1/mobile/cloud");
+            assert_eq!(check.body, json!({"req":"get_history", "session_id":SID}));
+            let expected_grant = if same_tenant { "grant-openai" } else { "grant-anthropic" };
+            assert_eq!(check.headers["x-jcode-tenant-grant"], expected_grant);
+            check.ok(json!({"event":history(SID, "checked"), "provider":"openai"}));
+        });
+        let client = sdk(port);
+        let events = client.events(Some(SID));
+        assert_eq!(client.create_session(None).unwrap().session_id, SID);
+        client.send_message(SID, "hello", vec![], None).unwrap();
+        if same_tenant {
+            assert!(matches!(next(&events), E::MessageAccepted { .. }));
+            assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "Hi"));
+            assert!(matches!(next(&events), E::TextDone { .. }));
+        } else {
+            assert!(matches!(next(&events), E::Error { message, .. } if message == INVALID));
+        }
+        done(&events);
+        assert_eq!(client.get_history(SID).unwrap()[0].content, "checked");
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn direct_loopback_only_negative_enrollment_selects_vm_and_switch_cannot_change_tenant() {
     let (port, server) = fixture(|s| {
         s.expect("/v1/cloud/execution").ok(json!({"enabled":false}));
