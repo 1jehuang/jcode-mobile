@@ -122,6 +122,15 @@ class MobileTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual(calls[0][3:], ['--bin', 'jcode-mobile'])
             self.assertEqual(calls[1][3:], ['-p', 'jcode-mobile-core', '--example', previews.FIXTURE])
+            runner = previews.CONTINUITY_PREFIX + 'build-2'
+            for _ in range(2):
+                previews.prepare(self.root, self.root, [runner], {'build-2': pin})
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[2][3:], ['-p', previews.APP, '--example', previews.CONTINUITY_FIXTURE])
+            binary, _ = previews.verified(self.root, runner, pin, previews.CONTINUITY_FIXTURE)
+            binary.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'hosted build receipt'):
+                previews.prepare(self.root, self.root, [runner], {'build-2': pin})
             wrong = pin | {'lock_sha256': '0' * 64}
             with self.assertRaisesRegex(ValueError, 'resolved Cargo.lock'):
                 previews.prepare(self.root, self.root, ['build-1'], {'build-1': wrong})

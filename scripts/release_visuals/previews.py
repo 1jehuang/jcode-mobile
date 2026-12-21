@@ -69,6 +69,18 @@ MEDIA_INPUTS = {
     '"routes":[]': '"routes":[{"model":"gpt-5.2", "provider":"OpenAI", "api_method":"serverless:openai", "available":true, "detail":""}]',
 }
 MEDIA_PREFIX = MEDIA_FIXTURE + '-' + hashlib.sha256(json.dumps(MEDIA_INPUTS).encode()).hexdigest()[:16] + '-'
+# The production app cannot select another gateway. Only this disposable
+# Linux debug example links the pinned source's test-only loopback installer.
+# Run the same application entry point. No SDK, state or UI patches.
+CONTINUITY_FIXTURE = 'mobile_continuity_fixture'
+CONTINUITY_RUNNER = '''fn main() {
+    assert!(std::path::Path::new("/fixtures/continuity.py").is_file());
+    jcode_mobile_core::continuity::install_test_loopback().expect("private loopback profile");
+    std::fs::File::create_new("/tmp/expect-continuity").unwrap();
+    jcode_mobile::run();
+}
+'''
+CONTINUITY_PREFIX = CONTINUITY_FIXTURE + '-' + hashlib.sha256(CONTINUITY_RUNNER.encode()).hexdigest()[:16] + '-'
 APP = 'jcode-mobile'
 PIN_LENGTHS = {'revision': 40, 'jcode_revision': 40, 'gpui_revision': 40, 'lock_sha256': 64}
 
@@ -256,6 +268,13 @@ def _media_example(mobile):
     (examples / (MEDIA_FIXTURE + '.rs')).write_text(variant)
 
 
+def _continuity_example(mobile):
+    examples = mobile / 'examples'
+    examples.mkdir(exist_ok=True)
+    with (examples / (CONTINUITY_FIXTURE + '.rs')).open('x') as runner:
+        runner.write(CONTINUITY_RUNNER)
+
+
 def prepare(artifacts, jcode, versions, pins):
     """Explicit opt-in. Only this step runs JustRust. Never reuse an unverified binary."""
     import tomllib
@@ -269,6 +288,8 @@ def prepare(artifacts, jcode, versions, pins):
             source, example = version.removeprefix(PHOTO_PREFIX), PHOTO_FIXTURE
         elif version.startswith(MEDIA_PREFIX):
             source, example = version.removeprefix(MEDIA_PREFIX), MEDIA_FIXTURE
+        elif version.startswith(CONTINUITY_PREFIX):
+            source, example = version.removeprefix(CONTINUITY_PREFIX), CONTINUITY_FIXTURE
         pin = _linux_pin(pins[source])
         if target.exists():
             verified(artifacts, version, pin, example or APP)
@@ -288,7 +309,10 @@ def prepare(artifacts, jcode, versions, pins):
             ready = stage / 'ready'
             ready.mkdir()
             builds = {APP: ['--bin', APP]}
-            if example:
+            if example == CONTINUITY_FIXTURE:
+                _continuity_example(mobile)
+                builds = {'examples/' + example: ['-p', APP, '--example', example]}
+            elif example:
                 if example == PHOTO_FIXTURE:
                     _photo_example(mobile)
                 else:

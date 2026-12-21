@@ -37,6 +37,8 @@ class InternalTests(unittest.TestCase):
         with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
             for fixture in phone.INTERNAL_DEVICES:
                 scene = self.scene | dict(fixture=fixture)
+                if video := phone.CONTINUITY.get(fixture):
+                    scene.update(video=video, crop=[0, 1300, 780, 360])
                 with self.subTest(fixture=fixture):
                     render.validate(scene, self.pins, internal=True)
                     with self.assertRaisesRegex(ValueError, 'public release time'):
