@@ -105,6 +105,8 @@ TIMELINES = {
     # Start at the draft's Remove control, not during picker validation.
     # Only the Send button is tapped. The simulator withholds the response.
     'send-photo': Timeline(('media-submitted',), rest(8) + hold(2, 710, 1524) + rest(50), 16),
+    # A single explicit Send, then enough time to see another real history poll.
+    'send-text': Timeline(('same-chat-send', 'same-chat-uncertain'), rest(16) + hold(3, 710, 1524) + rest(77), 84),
     # Press inside the viewfinder without obscuring the shutter's color with
     # the contact marker. Use the draft after lifting as the poster.
     'hold-shutter': Timeline(('attachment-recording',), rest(12) + hold(36, 540, 1143) + rest(36), 70),

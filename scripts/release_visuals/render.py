@@ -56,6 +56,8 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Use a short, synthetic draft')
     if internal and draft:
         raise ValueError('Internal fixtures require an empty draft')
+    if fixture in phone.CONTINUITY and scene.get('video') != phone.CONTINUITY[fixture]:
+        raise ValueError('Expected the matched same-chat timeline')
     if fixture in phone.PUBLIC_REVIEW and (draft or scene.get('video') != phone.PUBLIC_REVIEW[fixture]):
         raise ValueError('Expected an empty draft and the matched market review timeline')
     empty = fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC or fixture in phone.PUBLIC_REVIEW
@@ -119,6 +121,15 @@ def release_plan(number):
     print(f'Render and verify changelog/visuals/build-{number}/*.json as in docs/RELEASE_VISUALS.md')
 
 
+def _preview(scene, side):
+    # The earlier app has no native reader. The candidate's separately
+    # receipted debug runner enables only its Linux test transport.
+    version = scene[side]
+    if scene['fixture'] in phone.CONTINUITY and side == 'after':
+        return previews.CONTINUITY_PREFIX + version, previews.CONTINUITY_FIXTURE
+    return version, previews.APP
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
@@ -151,7 +162,7 @@ def main(argv=None):
                 return
             if not args.jcode:
                 parser.error('--prepare requires --jcode')
-            versions = {scene[side] for scene in phones for side in common.SIDES}
+            versions = {_preview(scene, side)[0] for scene in phones for side in common.SIDES}
             if any(scene['fixture'] == 'connected-draft' for scene in phones):
                 versions.add(previews.FIXTURE_SOURCE)
             versions.update(previews.PHOTO_PREFIX + scene['after'] for scene in phones
@@ -163,8 +174,8 @@ def main(argv=None):
 
         def capture(scene, side, *, frames=None):
             validate(scene, pins, internal=args.internal)
-            version = scene[side]
-            binary, proof = previews.verified(args.artifacts, version, pins[version])
+            version, name = _preview(scene, side)
+            binary, proof = previews.verified(args.artifacts, version, pins[scene[side]], name)
             fixture = None
             if scene['fixture'] == 'version-label':
                 fixture = previews.installed_plist(scene, side, pins)
