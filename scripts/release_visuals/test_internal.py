@@ -176,12 +176,13 @@ class InternalTests(unittest.TestCase):
                     })
 
     @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg required')
-    def test_camera_holds_keep_the_photo_input_and_add_a_separate_private_mp4(self):
+    def test_camera_holds_keep_the_photo_input_and_add_a_separate_private_mov(self):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
         self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
         self.enterContext(patch.object(internal.threading, 'Thread'))
-        lake, clip = internal._poster_png(), internal._video()
+        lake, clip = internal._poster_png(), internal._video(camera=True)
+        self.assertEqual(clip[4:12], b'ftypqt  ')
         for action in ('attachment-recording', 'attachment-recorded', 'draft-video'):
             with (self.subTest(action=action), patch.dict(internal.os.environ, {}, clear=True),
                   patch.object(Path, 'write_bytes', autospec=True) as write):
@@ -189,14 +190,14 @@ class InternalTests(unittest.TestCase):
                 self.assertEqual(internal.messages(action), internal.messages('attachment-preview'))
                 internal.start(action, Mock())
                 if action == 'draft-video':
-                    write.assert_called_once_with(Path('/tmp/sample.mp4'), clip)
+                    write.assert_called_once_with(Path('/tmp/sample.mp4'), internal._video())
                     self.assertEqual(dict(internal.os.environ), {'JCODE_MOBILE_ATTACH': '/tmp/sample.mp4'})
                 else:
                     self.assertEqual([call.args for call in write.call_args_list], [
-                        (Path('/tmp/lake.png'), lake), (Path('/tmp/sample.mp4'), clip)])
+                        (Path('/tmp/lake.png'), lake), (Path('/tmp/sample.mov'), clip)])
                     self.assertEqual(dict(internal.os.environ), {
                         'JCODE_MOBILE_ATTACH': '/tmp/lake.png', 'JCODE_MOBILE_INLINE_CAMERA': '1',
-                        'JCODE_MOBILE_INLINE_VIDEO': '/tmp/sample.mp4',
+                        'JCODE_MOBILE_INLINE_VIDEO': '/tmp/sample.mov',
                     })
 
     def test_camera_hold_stills_require_painted_lake_and_only_lift_for_the_draft(self):
