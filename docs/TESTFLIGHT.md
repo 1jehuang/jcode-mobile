@@ -13,6 +13,9 @@ tester access. Check App Store Connect for current availability and expiration.
 - Locked tests: 1,345 on this exact source, 1,392 on the isolated development revision and 1,402 in the combined checkout, each with 22 ignored. All 47 focused tests passed in eight combinations of light and dark appearance, text size and accessibility settings.
 - Verified both source archives, matching arm64 symbols, four signatures, three distribution profiles and 40 SHA-256 resource seals. The offline suite passed 92 visual tests, 142 release tests and 10 ordinal tests.
 - Rendered and replayed five matched Linux GPUI phone comparisons against #113. Three stills show the message menu, the Backlog switch and the pending follow-up. The two clips show entry, the fading pill, deferral, empty Inbox and the return swipe. These are synthetic chats, not iPhone captures.
+- **External release.** At 17:14:37 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `76340368-13ef-41c6-a6b9-8e5e831ebd76`, mobile source `4528132ffc35ad900a394b3d7b6d5ff42f38850e`.
+- First submission from the managed external review service (`cdc88e7`). Review `APPROVED`. Verified the en-US notes, enabled group link, automatic notifications and all three releases from #112 through #114. No earlier uploads were submitted by this rollout.
+- At 17:15:16 UTC the independent announcement watcher updated Discord message `1584507030473941093` in place. Public text matched the exact Apple notes and join link. No mentions, embeds or internal attachments.
 
 ## Build 1797843729, Cloud attachments and send recovery, December 21, 2026 (UTC)
 

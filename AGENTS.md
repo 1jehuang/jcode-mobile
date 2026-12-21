@@ -16,7 +16,12 @@ without waiting to be asked:
 
 1. Commit your changes.
 2. Build and sign: `scripts/ios-bundle.sh --testflight`
-3. Write short, public-safe notes about **user-visible changes only**. For
+3. Every eligible Jcode iOS upload from #112 onward goes to the existing
+   **Public Beta** group through the [managed review queue](docs/RELEASE_NOTES.md#automatic-public-beta-distribution).
+   Treat the staged summary as public **What to Test** copy. If the user
+   explicitly wants an internal-only build, place the separate external hold
+   **before uploading**. `--no-discord` only affects announcements.
+4. Write short, public-safe notes about **user-visible changes only**. For
    **every** item that can be shown, [review and bundle a comparison](docs/RELEASE_VISUALS.md#internal-testflight-announcements)
    against the prior signed build. Include each distinct state, not just one
    hero screenshot. For performance changes, measure both versions under
@@ -35,12 +40,15 @@ without waiting to be asked:
    and use `--prepare-visuals` for that same build and wording. Honor an explicit
    opt-out with `--no-discord` **instead of** either flag. A plain upload still
    triggers a notice. Fix staging failures rather than dropping the flag.
-4. Report the build number and commit. Check the [delivery receipt](docs/RELEASE_NOTES.md#diagnostics-and-recovery)
+5. Report the build number and commit. Check the [delivery receipt](docs/RELEASE_NOTES.md#diagnostics-and-recovery)
    and verify the Discord message for that build when available. Report the
    confirmed message ID and comparison count, pending delivery or the explicit opt-out.
 
-Do not post manually or distribute to Public Beta as part of this workflow.
-The watcher announces internal availability without a join link.
+Do not post manually or race the external review queue with a second submission.
+Report internal, queued, in review or externally available accurately. Confirm
+the exact Apple build ID is in Public Beta **and** the external state is
+`IN_BETA_TESTING` before reporting external access. The announcement watcher
+updates the existing message with the join link only after confirmation.
 
 Skip only if the change is docs-only or the build fails (then fix it first).
 

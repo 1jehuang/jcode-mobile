@@ -30,6 +30,11 @@ access, writes notes to Apple or submits a build for review.
 
 ## Upload an iOS build
 
+**Uploads now target external testers by default.** Starting with #112,
+the [external review queue](#automatic-public-beta-distribution) covers every
+eligible Jcode iOS upload, including uploads made outside these scripts.
+For an explicit internal-only exception, set the hold below **before** upload.
+
 Write a short, public-safe UTF-8 summary of **user-visible changes only**.
 Put the most important change first. Omit links, private tester notes, commit
 messages, logs and implementation details. Pass the exact signed IPA:
@@ -77,9 +82,62 @@ another uploader. Omitting notes is **not** an opt-out. A skip suppresses
 both discovery and queued announcements for that build, including later
 public updates. It cannot retract a message already sent.
 
+## Automatic Public Beta distribution
+
+`jcode-cloud` runs a separate Apple writer every five minutes. The Discord
+watcher remains read-only toward Apple. The writer checks the complete active
+iOS inventory for app `6830033634` and pins the existing external **Public Beta**
+group by ID. It never creates groups, changes the join link or invites new
+testers. The cutover includes build `1797842895` (#112) and later uploads,
+not the historical backlog. No uploader flag or repeat submission is needed.
+
+- Each pass picks at most one eligible build, oldest first. A new upload can
+  wait six minutes for an internal announcement. Discord delivery isn't required.
+- The public-safe staged summary becomes en-US **What to Test** without the
+  internal performance section, files or comments. Without a summary or with
+  `--no-discord`, a standard testing checklist is used. Conflicting Apple notes
+  require review and are never overwritten automatically.
+- The writer checks processing, expiry, audience, internal readiness, automatic
+  notification, group membership and submission state. It submits to **TestFlight
+  App Review**, never to App Store production review. It respects [Apple's limits](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/):
+  one build per version in review and six submissions in 24 hours. Additional
+  builds stay in the queue while eligible, even across restarts. Apple controls
+  approval and expiration. A sustained upload rate over the limit creates a backlog.
+- Report **live** only when the exact ID belongs to Public Beta and the external
+  state is `IN_BETA_TESTING`. Approval alone is insufficient. Check the managed
+  host with `jcode-mobile-external-beta --poll` (no writes), then
+  `jcode-mobile-release-notes --build BUILD` for the live public copy. Preserve
+  the original internal evidence in `docs/TESTFLIGHT.md` and append a dated
+  `**External release.**` line like #112 with the same UUID and signed SHA.
+  Public comparisons still require independent public pins and review.
+
+**Operator controls on `jcode-cloud`:**
+
+```sh
+state=$HOME/.local/share/jcode-mobile/testflight-announcements/external
+# Explicit internal-only exception, before upload. BUILD is CFBundleVersion.
+touch "$state/hold-${BUILD:?set the exact build number}"
+# Read-only status and diagnostics
+jcode-mobile-external-beta --poll
+systemctl --user list-timers jcode-mobile-external.timer
+journalctl --user -u jcode-mobile-external.service -n 20
+```
+
+`--no-discord` is **not** an external hold. A hold does not withdraw an existing
+submission or revoke access. For an emergency pause, disable the timer with
+`systemctl --user disable --now jcode-mobile-external.timer` and check for an
+in-flight service. A 422 validation error creates a per-build hold. Resolve the
+cause before lifting a hold with the owner's approval. Check rejected builds,
+disabled automatic notifications, internal-only binaries, compliance and note
+conflicts in App Store Connect. Never reset `external/config.json` to retry:
+it records the group, boundary, acknowledgments and rolling reservations.
+Uncertain submissions are rechecked against Apple before retrying, with at
+least 30 minutes between attempts. Accepted submissions are not replayed.
+
 ## Approved Public Beta distribution
 
-Only for an approved, tested and processed candidate, attach the public
+**Manual recovery only.** Do not race the automatic writer. Pause it and
+verify state first. For an approved, tested and processed candidate, attach the public
 **What to Test** notes to the exact build and distribute it:
 
 ```sh
@@ -141,7 +199,8 @@ rev=$(git rev-parse HEAD)
 git archive -o "$rev.tar" "$rev" -- scripts/asc.py scripts/asc_public_beta.py \
   scripts/discord_gallery.py scripts/discord_media.py \
   scripts/post_discord_release.py scripts/testflight_release.py scripts/testflight_watch.py \
-  scripts/install-release-announcer.sh scripts/systemd/jcode-mobile-discord.*
+  scripts/testflight_external.py scripts/install-release-announcer.sh \
+  scripts/systemd/jcode-mobile-discord.* scripts/systemd/jcode-mobile-external.*
 ```
 
 On each host set `rev` to the full commit SHA, unpack with `tar -xf "$rev.tar"`
@@ -150,7 +209,7 @@ in an empty directory and install for that host's role:
 - `jcode-cloud`: `scripts/install-release-announcer.sh "$rev"`
 - Workstation: `scripts/install-release-announcer.sh "$rev" --managed-client`
 
-The installer switches the three `~/.local/bin/jcode-mobile-*` release wrappers
+The installer switches the `~/.local/bin/jcode-mobile-*` release wrappers
 to one verified snapshot and enables `jcode-mobile-discord.timer`. The client
 requires `~/.jcode/cloud/ssh_config`, no local watcher and no pending jobs.
 It forwards staging, skips and explicit public delivery requests over SSH to
@@ -171,6 +230,23 @@ to both setup commands with its exact number. Never reset the boundary on an
 upgrade. Every five minutes, if `watch` or a pending job exists, the timer
 runs `jcode-mobile-testflight-watch --poll --execute`. It checks public jobs
 first, then revisits uploads to catch late processing and public availability.
+
+The installer also installs `jcode-mobile-external-beta` and its units on the
+watcher host only. It does **not** enable the Apple writer. First setup only,
+after enabling discovery, preview the scope and activate on `jcode-cloud`:
+
+```sh
+jcode-mobile-external-beta --enable
+jcode-mobile-external-beta --enable --execute
+jcode-mobile-external-beta --poll
+systemctl --user enable --now jcode-mobile-external.timer
+```
+
+Setup defaults to future uploads. Only for an explicitly approved cutover,
+use `--include-from BUILD` on both setup commands to include that build **and
+all later uploads**. The managed host is already configured from #112. Do
+not repeat setup on upgrade. The `:02/:07/...` timer invokes `--poll --execute`
+independently of the `:00/:05/...` Discord timer.
 
 ## Diagnostics and recovery
 
