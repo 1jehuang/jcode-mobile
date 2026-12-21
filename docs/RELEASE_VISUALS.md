@@ -82,7 +82,15 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    checkout provides the UI still compositor and fonts. Each video or chart
    gets one attachment. Group UI stills into the remaining slots, up to ten in
    total, 10 MiB per file and 20 MiB combined. Reject clipped or private content.
-   Then create a bundle. This rechecks all reviewed bytes and refuses edits:
+   Review `public-discord-ui.txt` for the build number, IPA digest and
+   audience. `--reviewed` approves these UI comparisons for the same Discord
+   message when Public Beta goes live. Internal `perf-` charts and races are
+   excluded even in mixed bundles. If UI must be removed on promotion, pass
+   `--internal-visuals-only` in **both** preview and packaging. This controls
+   Discord files only, not distribution. Both notices appear in the same
+   channel, so never include anything private. A change of audience or an old
+   review without the scope file needs a fresh review. Then create a bundle.
+   This rechecks all reviewed bytes and refuses edits:
 
    ```sh
    python3 scripts/discord_visuals.py "$@" --reviewed --output "$work/reviewed.json"
@@ -92,7 +100,9 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
 6. Follow [the uploader or late-edit instructions](RELEASE_NOTES.md#upload-an-ios-build).
    A preview is not an upload. Confirm delivery using the existing Discord ID,
    unchanged copy and actual PNG and MP4 counts. Do not commit the bundle,
-   binaries, setup output or internal captures. This tooling is not a reason to ship an IPA.
+   binaries, setup output or internal captures. Confirm the same counts for
+   approved UI [after promotion](RELEASE_NOTES.md#public-discord-visuals).
+   This tooling is not a reason to ship an IPA.
 
 ### Photo feedback and provider login
 

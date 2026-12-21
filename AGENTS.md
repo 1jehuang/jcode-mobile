@@ -28,7 +28,10 @@ without waiting to be asked:
    matched conditions and [add a performance graphic](docs/RELEASE_VISUALS.md#performance)
    even if the UI looks identical. Let the recipe generate the multiple and
    **Performance** section. If there is no comparable evidence, give a specific
-   `text_only` reason and do not estimate a speedup. Upload the exact
+   `text_only` reason and do not estimate a speedup. Use the current
+   `discord_visuals.py` for both preview and `--reviewed`. Check the
+   `public-discord-ui.txt` scope and all UI files for the same Discord post
+   **before and after Public Beta promotion**. Upload the exact
    IPA you just built (App Store Connect key under `~/.appstoreconnect`):
 
    ```sh
@@ -49,6 +52,9 @@ Report internal, queued, in review or externally available accurately. Confirm
 the exact Apple build ID is in Public Beta **and** the external state is
 `IN_BETA_TESTING` before reporting external access. The announcement watcher
 updates the existing message with the join link only after confirmation.
+Verify that reviewed UI images and playable clips survived that edit. If a
+legacy post lacks them, [restage its reviewed files](docs/RELEASE_NOTES.md#public-discord-visuals)
+without reposting, uploading another IPA or changing tester access.
 
 Skip only if the change is docs-only or the build fails (then fix it first).
 
