@@ -89,7 +89,7 @@ impl Notice {
             Self::Offline => "Check Wi-Fi or mobile data.",
             Self::Slow => "Jcode is taking longer than usual. Check Wi-Fi or mobile data.",
             Self::Retrying => "Can't reach Jcode. Check Wi-Fi or mobile data.",
-            Self::SyncRetrying => "Checking for new messages from your computer. Your draft stays here.",
+            Self::SyncRetrying => "Checking for new messages. Your draft stays here.",
             Self::Disconnected | Self::History => "Check your connection and try again.",
             Self::Interrupted => "Checking for your reply without resending.",
         }
@@ -143,6 +143,7 @@ impl MobileApp {
             ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. } => Some(Notice::Connecting),
             // Keep a sign-in, entitlement or other specific error actionable.
             ConnectionPhase::Sleeping | ConnectionPhase::Failed { .. } => None,
+            ConnectionPhase::Connected if self.hosted_refresh_failed(tab) => Some(Notice::SyncRetrying),
             ConnectionPhase::Connected => match session.link_health {
                 LinkHealth::Interrupted => Some(Notice::Interrupted),
                 LinkHealth::Slow => Some(Notice::Slow),

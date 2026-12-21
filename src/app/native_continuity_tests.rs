@@ -339,6 +339,33 @@ fn slow_hosted_read_keeps_the_editor_and_only_its_result_clears_the_wait(cx: &mu
 }
 
 #[gpui::test]
+fn a_good_relay_poll_cannot_hide_a_failed_hosted_read(cx: &mut gpui::TestAppContext) {
+    use crate::app::connection_feedback::Notice;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, active(), cx);
+        let account = app.account.clone().unwrap();
+        let _read = app.begin_native_read(tab, &account).unwrap();
+        app.finish_native_read(tab, Err("hosted read failed".into()), cx);
+        relay(app, tab, row(), "stale laptop copy");
+        assert_eq!(app.link_notice(tab, &app.session), Some(Notice::SyncRetrying));
+        assert_eq!(app.delayed_activity(tab, &app.session), Some("Sync paused"));
+        assert!(app.session.is_processing);
+        assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        let mut same = active();
+        same.history = None;
+        receive(app, tab, same, cx);
+        assert_eq!(app.link_notice(tab, &app.session), None);
+        assert_eq!(app.delayed_activity(tab, &app.session), None);
+        assert!(app.session.is_processing);
+        assert!(app.synced.chats[&tab].native.posted.is_empty());
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
 fn path_loss_revokes_preflight_but_not_a_posted_receipt(cx: &mut gpui::TestAppContext) {
     use crate::notify::PushEvent::NetworkUnavailable;
     let (view, cx) = mount(cx);

@@ -356,6 +356,14 @@ impl MobileApp {
                     })))
     }
 
+    // A relay heartbeat proves presence, not that we read the hosted
+    // conversation. Keep the warning until its own refresh succeeds.
+    pub(in crate::app) fn hosted_refresh_failed(&self, tab: u64) -> bool {
+        self.synced.chats.get(&tab).is_some_and(|chat| {
+            chat.native.failed && chat.session.native_serverless() && self.native_route(chat)
+        })
+    }
+
     pub(in crate::app) fn native_status_for(&self, state: &SessionState) -> Option<Status> {
         let id = state.session_id.as_ref()?;
         let (&tab, chat) = self

@@ -76,17 +76,13 @@ impl MobileApp {
     /// The last agent phase may be stale while waiting for the transport.
     /// Report what the phone knows without marking the turn done or failed.
     pub(super) fn delayed_activity(&self, tab: u64, session: &SessionState) -> Option<&'static str> {
-        use jcode_mobile_core::session::LinkHealth;
-        if self.network_unavailable {
-            return Some("Updates paused while offline");
-        }
-        if session.phase == ConnectionPhase::Disconnected && self.computer_session(tab).is_some() {
-            return Some("Sync paused");
-        }
-        match session.link_health {
-            LinkHealth::Interrupted => Some("Checking for your reply"),
-            LinkHealth::Slow => Some("Updates delayed"),
-            LinkHealth::Healthy => None,
+        use connection_feedback::Notice;
+        match self.link_notice(tab, session)? {
+            Notice::Offline => Some("Updates paused while offline"),
+            Notice::SyncRetrying => Some("Sync paused"),
+            Notice::Interrupted => Some("Checking for your reply"),
+            Notice::Slow => Some("Updates delayed"),
+            _ => None,
         }
     }
 
