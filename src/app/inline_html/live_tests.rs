@@ -212,7 +212,7 @@ fn preview_prompt_is_a_bounded_unsent_draft_not_a_url(cx: &mut TestAppContext) {
     use crate::ios_ext::preview_draft;
     let (_native, view, cx) = page(cx);
     let text = "jcode://ask?text=Never+send+this\nA & B 🔭";
-    for invalid in ["", " \n", "A\0B", "x\u{202e}y", &"λ".repeat(2049)] {
+    for invalid in ["", " \n", "A\0B", "a\rb", "x\u{202e}y", &"λ".repeat(2049)] {
         assert!(preview_draft(invalid).is_none());
     }
     assert!(preview_draft(&"λ".repeat(2048)).is_some());
@@ -220,7 +220,7 @@ fn preview_prompt_is_a_bounded_unsent_draft_not_a_url(cx: &mut TestAppContext) {
         let tab = app.active_tab;
         app.composer
             .update(cx, |input, cx| input.set_text("Existing draft", cx));
-        app.on_deep_link(preview_draft(text).unwrap(), cx);
+        app.on_deep_link(preview_draft(&text.replace('\n', "\r\n")).unwrap(), cx);
         assert_ne!(tab, app.active_tab);
         assert_eq!(app.composer.read(cx).text(), text);
         assert!(app.auto_send.is_none());

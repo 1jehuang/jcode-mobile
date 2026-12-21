@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -20,18 +21,21 @@ import wave
 PAGE = r"""
 <style>body{margin:0}button,a{display:block;width:100%;height:40px}</style>
 <button onclick="forge()">forged and delayed requests</button>
-<button onclick="result('open',jcode.openURL('BASE/open'))">open URL</button>
+<button onclick="result('open',jcode.openURL('BASE?email=a@b.test'))">open URL</button>
 <button onclick="result('copy',jcode.copyToClipboard('copy ✓'));result('again',jcode.share('twice'))">copy</button>
 <button onclick="result('share',jcode.share('share this'))">share</button>
 <button onclick="result('prompt',jcode.sendPrompt('review draft'))">draft</button>
 <button onclick="result('badURL',jcode.openURL('data:text/plain,no'))">invalid URL</button>
 <button onclick="result('large',jcode.share('✓'.repeat(1400)))">over 4096 UTF-8 bytes</button>
-<a href="BASE/link"><span>regular link</span></a>
+<button onclick="result('userInfo',jcode.openURL('https://@example.org/'))">empty user info</button>
+<a href="  BASE#@team  "><span>regular link</span></a>
 <a href="HTTP/blank" target="_blank">new window</a>
-<button onclick="report('noOpener',window.open('BASE/popup')===null)">window.open</button>
+<button onclick="report('noOpener',window.open(new window.URL('BASE/popup'))===null)">window.open</button>
 <button onclick="document.body.style.height='70000px'">oversized page</button>
 <script>
+const jcode = window.jcode;
 const report = (key,value) => parent.postMessage({probe:[key,value]},'*');
+addEventListener('error', event => report('error',event.message));
 function result(key,promise) {
   if (!(promise instanceof Promise)) return report(key,'not a Promise');
   promise.then(value=>report(key,typeof value === 'boolean' ? value : 'not boolean'), ()=>report(key,'rejected'));
@@ -50,6 +54,7 @@ function forge() {
 let taps = 0;
 addEventListener('click', e=>{ if (e.isTrusted) report('taps',++taps) },true);
 report('web',jcode.web);
+report('frozen',Object.isFrozen(jcode));
 report('isolated',self.origin==='null' && !window.webkit?.messageHandlers?.jcode);
 result('auto',jcode.sendPrompt('automatic'));
 document.querySelector('a').click();
@@ -175,7 +180,7 @@ def exercise(web):
     def wait_for(predicate):
         deadline = time.monotonic() + 10
         while not predicate():
-            if navigations or time.monotonic() > deadline:
+            if navigations or 'error' in reports or time.monotonic() > deadline:
                 raise AssertionError(f'{web=} {reports=} {requests=} {titles=} {hits=} {navigations=}')
             GLib.MainContext.default().iteration(False)
             time.sleep(0.002)
@@ -185,32 +190,33 @@ def exercise(web):
         wait_for(lambda: reports.get('taps') == row + 1)
 
     resources = {'script', 'fetch', 'image', 'media', 'ws'}
-    expected = dict.fromkeys(resources, web) | {'auto': False, 'web': web, 'isolated': True, 'denied': False}
+    expected = dict.fromkeys(resources, web) | {'auto': False, 'web': web, 'isolated': True, 'denied': False, 'frozen': True}
     wait_for(lambda: expected.keys() <= reports.keys() and titles)
     assert reports['web'] is web and reports == expected and not requests, (reports, requests)
-    assert titles == {'jc-size:400:440'}, titles
+    assert titles == {'jc-size:400:480'}, titles
 
     # Wait for each round trip, not just the browser's initial click dispatch.
-    for row, result in enumerate(('timer', 'open', 'copy', 'share', 'prompt', 'badURL', 'large')):
+    buttons = ('timer', 'open', 'copy', 'share', 'prompt', 'badURL', 'large', 'userInfo')
+    for row, result in enumerate(buttons):
         tap(row)
         wait_for(lambda: result in reports)
     for link in range(3):
-        tap(7 + link)
+        tap(len(buttons) + link)
         wait_for(lambda: len(requests) == 5 + link)
-    tap(10)
+    tap(len(buttons) + 3)
     wait_for(lambda: 'jc-size:400:65535' in titles)
-    expected.update(taps=11, timer=False, open=True, copy=True, again=False, share=False,
-                    prompt=True, badURL=False, large=False, noOpener=True)
+    expected.update(taps=12, timer=False, open=True, copy=True, again=False, share=False,
+                    prompt=True, badURL=False, large=False, userInfo=False, noOpener=True)
     assert reports == expected, reports
     assert hits == ({'/' + name for name in resources | {'denied'}} if web else set()), hits
-    assert titles == {'jc-size:400:440', 'jc-size:400:65535'}, titles
+    assert titles == {'jc-size:400:480', 'jc-size:400:65535'}, titles
     assert not navigations and view.get_uri() == 'about:blank', navigations
     native = [json.loads(text) for text in requests]
     assert all(type(req['id']) is int and req['id'] > 0 for req in native), native
     assert len({req['id'] for req in native}) == len(native), native
     assert [(req['action'], req['value']) for req in native] == [
-        ('openURL', base + '/open'), ('copyToClipboard', 'copy ✓'), ('share', 'share this'),
-        ('sendPrompt', 'review draft'), ('openURL', base + '/link'), ('openURL', http + '/blank'),
+        ('openURL', base + '?email=a@b.test'), ('copyToClipboard', 'copy ✓'), ('share', 'share this'),
+        ('sendPrompt', 'review draft'), ('openURL', base + '#@team'), ('openURL', http + '/blank'),
         ('openURL', base + '/popup'),
     ], native
     window.destroy()
@@ -225,8 +231,11 @@ def main():
         scratch.mkdir(mode=0o700, exist_ok=True)
     scripts = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(dir=scratch) as home:
-        subprocess.run(['rustc', '--edition=2024', scripts / 'inline_html_document.rs',
-                        '-o', home + '/render'], env={**os.environ, 'TMPDIR': home}, check=True)
+        if renderer := os.environ.get('JCODE_INLINE_HTML_RENDERER'):
+            shutil.copy(renderer, home + '/render')
+        else:
+            subprocess.run(['rustc', '--edition=2024', scripts / 'inline_html_document.rs',
+                            '-o', home + '/render'], env={**os.environ, 'TMPDIR': home}, check=True)
         # Never import GTK or send input on the caller's display or desktop bus.
         env = dict(PATH=os.environ['PATH'], HOME=home, TMPDIR=home, XDG_RUNTIME_DIR=home,
                    GDK_BACKEND='x11', GTK_A11Y='none', GSK_RENDERER='cairo', GIO_USE_VFS='local',

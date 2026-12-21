@@ -12,9 +12,10 @@
         (navigator.userActivation && !navigator.userActivation.isActive)) return reply(id, false);
     try {
       if (action === 'openURL') {
-        if (!/^https?:\/\/[^/?#]/i.test(value) || /[\x00-\x20\x7f\\]/.test(value)) return reply(id, false);
+        const authority = /^https?:\/\/([^/?#]+)/i.exec(value)?.[1];
+        if (!authority || authority.includes('@') || /[\x00-\x20\x7f\\]/.test(value)) return reply(id, false);
         const url = new URL(value);
-        if (!url.host || url.username || url.password || value.split('/')[2].includes('@')) return reply(id, false);
+        if (!url.hostname || url.username || url.password) return reply(id, false);
       }
       const json = JSON.stringify({id, action, value});
       if (android) android.postMessage(json);

@@ -45,16 +45,18 @@ web => {
     // A draft, never an automatic turn or a shell invocation.
     sendPrompt: text => request('sendPrompt', text),
   });
-  Object.defineProperty(window, 'jcode', {value:api});
+  // Allow a classic script to declare `const jcode = window.jcode`. Neither
+  // the private port nor link handling relies on the guest's global binding.
+  Object.defineProperty(window, 'jcode', {value:api, configurable:true});
 
   // Keep the card (and any user selections) mounted behind the system browser.
   addEventListener('click', event => {
     if (event.defaultPrevented) return;
     const link = event.composedPath().find(node => node.matches?.('a[href],area[href]'));
-    const url = link?.getAttribute('href');
+    const url = link?.getAttribute('href')?.trim();
     if (!url || url.startsWith('#')) return;
     event.preventDefault();
     api.openURL(url);
   });
-  window.open = url => { api.openURL(url); return null; };
+  window.open = url => { api.openURL(String(url ?? '').trim()); return null; };
 }
