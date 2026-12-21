@@ -682,6 +682,9 @@ impl MobileApp {
         let period = std::time::Duration::from_secs(30);
         let remaining = self.synced.last_request.map_or(std::time::Duration::ZERO, |at| period.saturating_sub(at.elapsed()));
         if remaining.is_zero() {
+            if self.doom_scrolling() {
+                self.refresh_agents_status(cx);
+            }
             self.refresh_connected_limits();
             self.refresh_synced_sessions(cx);
         }

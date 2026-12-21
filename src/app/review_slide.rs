@@ -23,6 +23,7 @@ impl Slide {
         self.tab == app.active_tab
             && self.epoch == app.session.connection_epoch
             && self.session == app.review_session(self.tab, &app.session)
+            && app.review_active_ready()
             && app.review_unobstructed()
             && !app.attach.camera
             && !app.attach.menu
@@ -98,6 +99,7 @@ impl MobileApp {
                     || !self.swipe.finger_down()
                     || self.swipe.spent())
             || !self.review_content(self.active_tab, &self.session, false)
+            || !self.review_active_ready()
         {
             return false;
         }

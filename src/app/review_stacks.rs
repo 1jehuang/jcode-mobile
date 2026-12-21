@@ -116,25 +116,48 @@ impl MobileApp {
             stack,
             ..Default::default()
         };
-        review.refresh(self);
-        self.show_review(review, None, title, cx);
+        let target = review.refresh(self);
+        self.show_review(review, target, title, cx);
     }
 
     fn show_review(
         &mut self,
         mut review: Review,
-        preferred: Option<u64>,
+        target: Option<u64>,
         title: &'static str,
         cx: &mut Context<Self>,
     ) {
+        if target != Some(self.active_tab)
+            && (self.voice.starting
+                || self.voice.recording.is_some()
+                || self.voice.busy
+                || self.voice.sending()
+                || self.waking_draft.is_some()
+                || self.auto_send.is_some()
+                || self.attach.camera
+                || self.attach.viewer.is_some()
+                || self.attaching_media()
+                || self
+                    .session
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|id| self.local_transfer_in_flight(id)))
+        {
+            // Parking would cancel the capture, drop a wake, or detach a
+            // transfer from its draft. Let the operation keep its own tab.
+            self.set_doom_scroll(false, cx);
+            return;
+        }
         self.reset_review_gesture();
         review.pan = None;
         review.slide = None;
-        let target = preferred
-            .filter(|id| review.tabs.contains(id))
-            .or_else(|| review.tabs.first().copied());
         review.empty_for = target.is_none().then_some(self.active_tab);
-        self.blur_on_render |= target.is_none();
+        if target != Some(self.active_tab) {
+            // Never leave a keyboard or message action targeting a new reader.
+            self.blur_on_render = true;
+            self.feel.menu = None;
+            self.feel.menu_anim = 0.;
+        }
         review.notice = target.map(|_| Notice::new(title, cx));
         self.feel.doom_scroll = Some(review);
         if let Some(tab) = target.filter(|&tab| tab != self.active_tab) {
@@ -153,14 +176,36 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn reveal_review_tab(&mut self, cx: &mut Context<Self>) {
-        if self.review_is_empty() {
-            self.open_review_stack(Stack::Backlog, "Backlog", cx);
+        if !self.doom_scrolling() || self.feel.g.tab_scrub().is_some() {
+            return;
+        }
+        // An explicit tap or notification must open this exact session, even
+        // when it is hidden. Never redirect a notification reply to a neighbor.
+        if !self.review_active_ready() {
+            self.set_doom_scroll(false, cx);
+        } else if self.review_is_empty() {
+            let stack = self.review_stack(self.active_tab, &self.session);
+            self.open_review_stack(stack, stack.name(), cx);
         }
     }
 
-    /// Tapping a tab is explicit navigation. Follow its stack without changing
-    /// its membership. Sending in Backlog stays on the same, now Inbox, chat.
+    fn review_stack_ready(&self, stack: Stack) -> bool {
+        let now = crate::app::sidebar::now_ms();
+        (self.review_stack(self.active_tab, &self.session) == stack && self.review_active_ready())
+            || self
+                .parked
+                .iter()
+                .any(|p| self.review_candidate(p, stack, now).is_some())
+    }
+
+    /// Run after delivery and status updates, not inside a send. Only advance
+    /// automatically when the reader starts working or a hidden list wakes.
     pub(in crate::app) fn sync_review_stack(&mut self, cx: &mut Context<Self>) {
+        if !self.doom_scrolling() {
+            return;
+        }
+        // Unopened and idle parked computer tabs have no transcript poll.
+        self.keep_visible_inventory_fresh(cx);
         let Some(review) = &self.feel.doom_scroll else {
             return;
         };
@@ -169,27 +214,37 @@ impl MobileApp {
             return;
         }
         let current = self.review_stack(self.active_tab, &self.session);
-        if review.empty_for == Some(self.active_tab) && current == Stack::Backlog {
-            if self
-                .parked
-                .iter()
-                .any(|p| self.reviewable(p) && self.review_stack(p.id, &p.session) == Stack::Inbox)
-            {
-                self.open_review_stack(Stack::Inbox, "Inbox", cx);
+        if review.empty_for == Some(self.active_tab) {
+            if !self.review_stack_ready(review.stack) {
+                return;
             }
         } else if review.stack != current || review.empty_for.is_some() {
             self.open_review_stack(current, current.name(), cx);
+            return;
+        } else if (review.pan.is_some() || self.swipe_engaged()) && self.review_active_ready() {
+            // The held preview is pinned. A new turn can still invalidate
+            // the source or destination before lift.
+            return;
         }
+        let mut review = self.feel.doom_scroll.take().unwrap();
+        let target = review.refresh(self);
+        if target == Some(self.active_tab) && review.empty_for.is_none() {
+            self.feel.doom_scroll = Some(review);
+            return;
+        }
+        let title = review.stack.name();
+        self.show_review(review, target, title, cx);
     }
 
     pub(in crate::app::ios_feel) fn review_actions(
         &self,
     ) -> Option<(String, String, &'static str)> {
         let other = self.feel.doom_scroll.as_ref()?.stack.other();
+        let now = crate::app::sidebar::now_ms();
         let count = self
             .parked
             .iter()
-            .filter(|p| self.reviewable(p) && self.review_stack(p.id, &p.session) == other)
+            .filter(|p| self.review_candidate(p, other, now).is_some())
             .count();
         let name = other.name();
         Some((
@@ -208,14 +263,9 @@ impl MobileApp {
             return;
         };
         let other = review.stack.other();
-        if other == Stack::Backlog
-            && !self
-                .parked
-                .iter()
-                .any(|p| self.reviewable(p) && self.review_stack(p.id, &p.session) == other)
-        {
+        if other == Stack::Backlog && !self.review_stack_ready(other) {
             self.feel.doom_scroll.as_mut().unwrap().notice =
-                Some(Notice::new("Backlog is empty", cx));
+                Some(Notice::new("Nothing ready in Backlog", cx));
             cx.notify();
             return;
         }
@@ -228,6 +278,7 @@ impl MobileApp {
         };
         if review.empty_for.is_some()
             || !self.review_content(self.active_tab, &self.session, false)
+            || !self.review_active_ready()
             || review.stack != self.review_stack(self.active_tab, &self.session)
         {
             self.feel.doom_scroll = Some(review);
@@ -236,8 +287,8 @@ impl MobileApp {
         review.refresh(self);
         let next = review.neighbors(self.active_tab).1;
         self.set_review_stack(review.stack.other());
-        // Preserve the remaining pass, even if replies finished during the drag.
-        review.refresh(self);
+        review.tabs.retain(|&tab| tab != self.active_tab);
+        review.priorities.remove(&self.active_tab);
         if review.stack == Stack::Backlog && review.tabs.is_empty() {
             self.open_review_stack(Stack::Inbox, "Back in Inbox", cx);
         } else {
@@ -330,7 +381,18 @@ impl MobileApp {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.feel.doom_scroll.as_ref()?.empty_for?;
+        let review = self.feel.doom_scroll.as_ref()?;
+        review.empty_for?;
+        let other = review.stack.other();
+        let (key, action) = match other {
+            Stack::Inbox => ("review-show-inbox", "Show Inbox"),
+            Stack::Backlog => ("review-show-backlog", "Show Backlog"),
+        };
+        let can_switch = other == Stack::Inbox || self.review_stack_ready(other);
+        let title = match review.stack {
+            Stack::Inbox => "Nothing ready in Inbox",
+            Stack::Backlog => "Nothing ready in Backlog",
+        };
         Some(
             div()
                 .id("review-empty")
@@ -343,22 +405,24 @@ impl MobileApp {
                 .gap(px(8.))
                 .on_click(cx.listener(Self::transcript_click))
                 .child(
-                    label("Inbox is empty", t.text_secondary, 13.)
+                    label(title, t.text_secondary, 13.)
                         .h(px(44.))
                         .flex()
                         .items_center(),
                 )
-                .child(
-                    crate::app::outline_button("review-show-backlog", "Show Backlog", true, t)
-                        .w_auto()
-                        .max_w_full()
-                        .px(px(20.))
-                        .a11y_text_button()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_review_stack(Stack::Backlog, "Backlog", cx);
-                        })),
-                )
+                .when(can_switch, |d| {
+                    d.child(
+                        crate::app::outline_button(key, action, true, t)
+                            .w_auto()
+                            .max_w_full()
+                            .px(px(20.))
+                            .a11y_text_button()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.switch_review_stack(cx);
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .id("review-exit")

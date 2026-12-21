@@ -8,7 +8,7 @@ use gpui::{
     TouchPhase::{Cancelled, Ended, Moved, Started},
     VisualTestContext, point, px,
 };
-use jcode_mobile_core::{Role, TranscriptEntry};
+use jcode_mobile_core::{ApiEvent, ConnectionOutput, Role, SessionState, TranscriptEntry};
 use std::time::Duration;
 
 #[path = "review_stack_tests.rs"]
@@ -28,6 +28,26 @@ fn answer(id: u64, paragraphs: usize) -> TranscriptEntry {
 
 fn vertical(cx: &mut VisualTestContext, phase: TouchPhase, dy: f32) {
     touch_at(cx, 7, phase, point(px(195.), px(360. + dy)));
+}
+
+fn page(cx: &mut VisualTestContext, dy: f32) {
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, dy);
+    vertical(cx, Ended, dy);
+}
+
+fn finish(session: &mut SessionState) {
+    let session_id = session.session_id.clone().unwrap();
+    session.apply(ConnectionOutput::Event(ApiEvent::TextDelta {
+        session_id: session_id.clone(),
+        text: "New reply".into(),
+        message_id: None,
+    }));
+    session.apply(ConnectionOutput::Event(ApiEvent::TurnDone {
+        session_id,
+        pending_soft_interrupts: None,
+    }));
+    assert!(session.turn_finished_at_ms.is_some());
 }
 
 fn finger_tap(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
@@ -362,7 +382,7 @@ fn preview_cannot_steal_the_camera_or_voice_input_line(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn finished_before_attention_then_idle_and_running_across_workspaces(cx: &mut TestAppContext) {
+fn finished_before_attention_and_idle_without_running_across_workspaces(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.session.transcript.push(answer(10, 1));
@@ -370,7 +390,10 @@ fn finished_before_attention_then_idle_and_running_across_workspaces(cx: &mut Te
             app.new_tab(cx);
             app.session.transcript.push(answer(10 + app.active_tab, 1));
             app.session.session_id = Some(name.into());
-            app.session.is_processing = matches!(name, "running" | "waiting");
+            app.session.is_processing = name == "running";
+            if name == "waiting" {
+                app.session.transcript.last_mut().unwrap().role = Role::User;
+            }
             if name == "failed" {
                 app.session.error_banner = Some("Check this run".into());
             }
@@ -392,48 +415,46 @@ fn finished_before_attention_then_idle_and_running_across_workspaces(cx: &mut Te
             .unwrap(),
         );
         app.set_doom_scroll(true, cx);
-        assert_eq!(
-            app.feel.doom_scroll.as_ref().unwrap().tabs,
-            [0, 2, 4, 3, 5, 1]
-        );
+        assert_eq!(app.feel.doom_scroll.as_ref().unwrap().tabs, [0, 2, 4, 3, 5]);
         assert_ne!(app.tab_neighbors().1, Some(2));
     });
     draw(cx);
     vertical(cx, Started, 0.);
     vertical(cx, Moved, -170.);
-    view.update(cx, |app, _| {
+    view.update(cx, |app, cx| {
         assert_eq!(app.swipe_target().unwrap().0, 2);
         app.agents_status.as_mut().unwrap().updated_at -= 46;
-        app.parked
-            .iter_mut()
-            .find(|p| p.id == 1)
-            .unwrap()
-            .session
-            .is_processing = false;
+        finish(&mut app.parked.iter_mut().find(|p| p.id == 1).unwrap().session);
+        cx.notify();
     });
+    draw(cx);
+    assert!(cx.debug_bounds("panel-preview-2").is_some());
+    assert!(cx.debug_bounds("panel-preview-1").is_none());
     vertical(cx, Ended, -170.);
     view.read_with(cx, |app, _| {
         assert_eq!(app.active_tab, 2);
-        assert_eq!(app.swipe_neighbors(), (Some(0), Some(4)));
+        assert_eq!(app.swipe_neighbors(), (Some(0), Some(1)));
+        assert_eq!(
+            app.feel.doom_scroll.as_ref().unwrap().tabs,
+            [0, 2, 1, 3, 4, 5]
+        );
         assert!(app.parked.iter().find(|p| p.id == 5).unwrap().lazy_startup);
     });
-    vertical(cx, Started, 0.);
-    vertical(cx, Moved, 170.);
-    vertical(cx, Ended, 170.);
-    view.update(cx, |app, cx| {
-        assert_eq!(app.active_tab, 0);
-        app.set_doom_scroll(false, cx);
-        app.set_doom_scroll(true, cx);
-        assert_eq!(
-            app.swipe_neighbors(),
-            (Some(4), Some(1)),
-            "re-entering picks up the new completion and ignores stale waiting status"
-        );
-    });
+    for (dy, id) in [
+        (-170., 1),
+        (170., 2),
+        (170., 0),
+        (-170., 2),
+        (-170., 1),
+        (-170., 3),
+    ] {
+        page(cx, dy);
+        view.read_with(cx, |app, _| assert_eq!(app.active_tab, id));
+    }
 }
 
 #[gpui::test]
-fn newest_finished_reply_first_without_skipping_pending_work(cx: &mut TestAppContext) {
+fn newest_finished_reply_first_without_running_work(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.session.transcript.push(answer(1, 1));
@@ -464,14 +485,19 @@ fn newest_finished_reply_first_without_skipping_pending_work(cx: &mut TestAppCon
         app.set_doom_scroll(true, cx);
         assert_eq!(
             app.feel.doom_scroll.as_ref().unwrap().tabs,
-            [0, 4, 5, 3, 2, 6, 1, 7, 8]
+            [0, 4, 5, 3, 2, 6, 1]
         );
     });
     draw(cx);
-    for (dy, expected) in [(-180., 4), (-180., 5), (180., 4), (180., 0)] {
-        vertical(cx, Started, 0.);
-        vertical(cx, Moved, dy);
-        vertical(cx, Ended, dy);
+    for (dy, expected) in [
+        (-180., 4),
+        (-180., 5),
+        (180., 4),
+        (180., 0),
+        (180., 1),
+        (-180., 0),
+    ] {
+        page(cx, dy);
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, expected));
     }
 }

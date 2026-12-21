@@ -250,7 +250,7 @@ fn cancelled_diagonal_reversed_and_stale_drags_never_defer(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn sending_not_editing_returns_to_inbox_and_stays_on_the_same_chat(cx: &mut TestAppContext) {
+fn sending_not_editing_returns_to_inbox_and_waits_for_completion(cx: &mut TestAppContext) {
     let (view, cx) = one(cx);
     toggle(cx);
     move_chat(cx, -157.);
@@ -270,6 +270,16 @@ fn sending_not_editing_returns_to_inbox_and_stays_on_the_same_chat(cx: &mut Test
         assert_eq!(app.composer.read(cx).text(), "");
     });
     draw(cx);
+    assert!(cx.debug_bounds("review-empty").is_some());
+    assert!(cx.debug_bounds("review-show-backlog").is_none());
+    assert!(cx.debug_bounds("chat-composer").is_none());
+    view.update(cx, |app, cx| {
+        assert!(app.session.is_processing);
+        assert_eq!(app.feel.doom_scroll.as_ref().unwrap().stack, Stack::Inbox);
+        finish(&mut app.session);
+        cx.notify();
+    });
+    draw(cx);
     current(&view, cx, 0, Stack::Inbox);
     move_chat(cx, -155.);
     tap(cx, "review-exit");
@@ -277,6 +287,8 @@ fn sending_not_editing_returns_to_inbox_and_stays_on_the_same_chat(cx: &mut Test
     view.update(cx, |app, cx| {
         assert!(!app.doom_scrolling());
         assert!(app.synced.layout.history.in_backlog(&id));
+        app.session
+            .apply_intent(LocalIntent::UserSentMessage("Next turn".into()));
         app.attach.pending = vec![SessionImage::new("image/jpeg", vec![42])];
         app.send_draft(cx);
         assert!(!app.synced.layout.history.in_backlog(&id));
@@ -293,6 +305,14 @@ fn queued_prompt_swipe_keeps_priority_over_session_move(cx: &mut TestAppContext)
         app.composer
             .update(cx, |input, cx| input.set_text("Follow up", cx));
         app.send_draft(cx);
+        // The running chat stays out of review. A phone-held follow-up can
+        // remain queued between turns and still owns its own sideways pan.
+        app.session
+            .apply(ConnectionOutput::Event(ApiEvent::TurnDone {
+                session_id: "original".into(),
+                pending_soft_interrupts: Some(1),
+            }));
+        assert!(!app.session.is_processing);
         app.set_doom_scroll(true, cx);
     });
     crate::app::queue_swipe::tests::swipe(cx, "queue-body-1");
@@ -343,6 +363,18 @@ fn explicit_opens_reveal_a_deferred_chat_without_restoring_it(cx: &mut TestAppCo
             .update(cx, |input, cx| input.set_text("Preserve", cx));
         app.open_session("original".into(), Some("Notification reply".into()), cx);
         assert_eq!(app.composer.read(cx).text(), "Preserve");
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("review-empty").is_some());
+    view.update(cx, |app, cx| {
+        assert_eq!(app.review_stack(0, &app.session), Stack::Inbox);
+        assert_eq!(
+            app.session.transcript.last().unwrap().text,
+            "Notification reply"
+        );
+        assert_eq!(app.composer.read(cx).text(), "Preserve");
+        finish(&mut app.session);
+        cx.notify();
     });
     draw(cx);
     current(&view, cx, 0, Stack::Inbox);

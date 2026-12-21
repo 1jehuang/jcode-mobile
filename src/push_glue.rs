@@ -246,8 +246,11 @@ impl MobileApp {
         cx.spawn(async move |this, cx| {
             match task.await {
                 Ok(state) => {
-                    let _ = this.update(cx, |this, _| {
+                    let _ = this.update(cx, |this, cx| {
                         this.complete_agents_status(&expected, generation, state);
+                        if this.doom_scrolling() {
+                            cx.notify();
+                        }
                     });
                 }
                 Err(e) => log::debug!("agents: status fetch failed: {e}"),

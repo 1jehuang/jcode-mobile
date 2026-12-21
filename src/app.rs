@@ -1254,6 +1254,7 @@ impl MobileApp {
         self.park_active(cx);
         let p = self.parked.swap_remove(i);
         self.activate_parked(p, cx);
+        self.reveal_review_tab(cx);
         self.remember_active_tab();
         crate::haptics::play(crate::haptics::Haptic::Selection);
         cx.notify();

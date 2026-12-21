@@ -4,62 +4,28 @@
 use super::*;
 use crate::app::ParkedTab;
 use crate::platform::PanInput;
-use jcode_mobile_core::{Role, SessionState, agents::AgentState};
-use std::cmp::Reverse;
+use jcode_mobile_core::{Role, SessionState};
 use std::collections::HashMap;
 
 #[path = "review_stacks.rs"]
 mod stacks;
 use stacks::{Notice, Slide, Stack};
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Priority {
-    Finished(Reverse<Option<u64>>),
-    Waiting,
-    Error,
-    Idle,
-    Running,
-}
-
-impl Priority {
-    fn from_transcript(session: &SessionState, now_ms: u64) -> Self {
-        // As in synced_reply_at_ms, ignore notices, but never reach back across
-        // a new question or a tool round to promote an older reply.
-        let last = session
-            .transcript
-            .iter()
-            .rev()
-            .find(|row| matches!(row.role, Role::Assistant | Role::User));
-        if session.is_reasoning || last.is_some_and(|row| row.is_streaming) {
-            return Self::Running;
-        }
-        if last.is_some_and(|row| {
-            row.role == Role::Assistant
-                && row.tool_calls.is_empty()
-                && (!row.text.trim().is_empty() || !session.images_for(row.id).is_empty())
-        }) {
-            // Restored Cloud replies may be undated. Keep those and ties in
-            // tab order rather than treating a sync or focus as a completion.
-            let end = session
-                .turn_finished_at_ms
-                .filter(|&ms| ms > 0 && ms <= now_ms);
-            Self::Finished(Reverse(end))
-        } else {
-            Self::Idle
-        }
-    }
-}
+#[path = "review_priority.rs"]
+mod priority;
+use priority::Priority;
 
 #[derive(Default)]
 pub(super) struct Review {
-    // Freeze the order while browsing. A job finishing must not change what
-    // “previous” means, or swap a different panel in under a held finger.
+    // The prefix through the reader is the way back. Re-rank the remaining
+    // work between gestures, never replace a preview under a held finger.
     tabs: Vec<u64>,
+    priorities: HashMap<u64, Priority>,
     pan: Option<Pan>,
     stack: Stack,
     slide: Option<Slide>,
     notice: Option<Notice>,
-    // No Inbox chat left. Leave the live session intact behind the empty state.
+    // Leave the actual tab and its transport intact behind the empty state.
     empty_for: Option<u64>,
 }
 
@@ -83,105 +49,76 @@ impl Review {
         )
     }
 
-    /// Start beside the current tab, including other workspaces. Keep existing
-    /// places, drop closed tabs and append newly discovered chats between pans.
-    fn refresh(&mut self, app: &MobileApp) {
-        // A manually focused empty editor is an anchor for leaving it, never
-        // a destination after it has been parked again.
-        let mut added: HashMap<_, _> = app
+    /// Rank only eligible conversations in this stack. Return the reader if
+    /// still available, otherwise the next ready chat (or no chat at all).
+    fn refresh(&mut self, app: &MobileApp) -> Option<u64> {
+        let now = crate::app::sidebar::now_ms();
+        let active = app.active_tab;
+        let mut ready: HashMap<_, _> = app
             .parked
             .iter()
-            .filter(|p| app.reviewable(p) && app.review_stack(p.id, &p.session) == self.stack)
-            .map(|p| (p.id, p))
+            .filter_map(|tab| {
+                app.review_candidate(tab, self.stack, now)
+                    .map(|rank| (tab.id, rank))
+            })
             .collect();
-        let current = app.review_stack(app.active_tab, &app.session) == self.stack;
-        self.tabs
-            .retain(|&id| (current && id == app.active_tab) || added.remove(&id).is_some());
-        if current && !self.tabs.contains(&app.active_tab) {
-            self.tabs.push(app.active_tab);
+        // An explicitly opened blank editor may page out, but is never a
+        // destination. A running editor isn't even a starting point.
+        if app.review_stack(active, &app.session) == self.stack
+            && let Some(rank) = app.review_priority(active, &app.session, false, now)
+        {
+            ready.insert(active, rank);
         }
-        if added.is_empty() {
-            return;
+        if self.priorities == ready && ready.contains_key(&active) {
+            return Some(active);
         }
-        let now_ms = crate::app::sidebar::now_ms();
-        let now = (now_ms / 1000) as i64;
-        // A fresh activity summary can distinguish a waiting agent from a
-        // running one. Never use a namesake on a different computer.
-        let agents = app
-            .agents_status
-            .as_ref()
-            .filter(|a| (0..=45).contains(&now.saturating_sub(a.updated_at)));
+        let previous = std::mem::replace(&mut self.priorities, ready.clone());
+        let cursor = self.tabs.iter().position(|&id| id == active).unwrap_or(0);
+        self.tabs.truncate(cursor);
+        self.tabs.retain(|id| {
+            let Some(&rank) = ready.get(id) else {
+                return false;
+            };
+            // Even a previously visited tab gets a fresh turn in the queue.
+            if matches!(rank, Priority::Finished(_))
+                && previous.get(id).is_some_and(|&old| rank < old)
+            {
+                return false;
+            }
+            ready.remove(id);
+            true
+        });
+        let next = self.tabs.len();
+        if self.empty_for.is_none() && ready.remove(&active).is_some() {
+            self.tabs.push(active);
+        }
+        let upcoming = self.tabs.len();
+        // Keep the tab strip's order for tied or undated replies. Never sort
+        // by the parked vector: swapping focus changes its physical order.
         let start = app
             .tab_order
             .iter()
-            .position(|&id| id == app.active_tab)
+            .position(|id| Some(id) == self.tabs.first())
             .unwrap_or(0);
-        let mut new = Vec::new();
-        for &id in app.tab_order[start..].iter().chain(&app.tab_order[..start]) {
-            let Some(tab) = added.get(&id) else { continue };
-            let session = &tab.session;
-            let computer = app.computer_session(id);
-            // Parked delivery flags deliberately keep their seed values. For
-            // unopened tabs prefer the latest live row on this same computer.
-            let busy = match computer {
-                Some(seed) if tab.lazy_startup => {
-                    app.synced
-                        .sessions
-                        .iter()
-                        .filter(|s| {
-                            s.session_id == seed.session_id
-                                && s.host == seed.host
-                                && s.can_message()
-                                && s.updated_at_ms >= seed.updated_at_ms
-                        })
-                        .max_by_key(|s| s.updated_at_ms)
-                        .unwrap_or(seed)
-                        .busy
-                }
-                _ => session.is_processing || computer.is_some_and(|s| s.can_message() && s.busy),
-            };
-            let state = agents
-                .and_then(|a| {
-                    a.items.iter().find(|item| {
-                        session.session_id.as_ref() == Some(&item.id)
-                            && item.origin.as_deref().is_none_or(|origin| match computer {
-                                Some(row) => row
-                                    .host
-                                    .as_deref()
-                                    .is_some_and(|h| h.eq_ignore_ascii_case(origin)),
-                                None => origin.eq_ignore_ascii_case("Cloud"),
-                            })
-                    })
-                })
-                .map(|item| item.state);
-            let priority = match state {
-                Some(AgentState::Waiting) => Priority::Waiting,
-                Some(AgentState::Error) => Priority::Error,
-                _ if session.error_banner.is_some() => Priority::Error,
-                _ if busy || (tab.lazy_startup && state == Some(AgentState::Running)) => {
-                    Priority::Running
-                }
-                // An unopened computer tab can already have a completed plan.
-                // Use the tab strip's counts without fetching its messages.
-                _ if tab.lazy_startup
-                    && session.transcript.is_empty()
-                    && computer.is_some()
-                    && crate::app::tab_metrics::Metrics::read(session, computer).complete() =>
-                {
-                    Priority::Finished(Reverse(None))
-                }
-                _ => Priority::from_transcript(session, now_ms),
-            };
-            new.push((priority, id));
-        }
-        new.sort_by(|a, b| a.0.cmp(&b.0));
-        self.tabs.extend(new.into_iter().map(|(_, id)| id));
+        let order = app.tab_order[start..].iter().chain(&app.tab_order[..start]);
+        self.tabs
+            .extend(order.filter(|id| ready.contains_key(id)).copied());
+        self.tabs[upcoming..].sort_by_key(|id| self.priorities[id]);
+        self.tabs.get(next).or_else(|| self.tabs.first()).copied()
     }
 }
 
 impl MobileApp {
-    fn reviewable(&self, tab: &ParkedTab) -> bool {
-        self.review_content(tab.id, &tab.session, tab.lazy_startup)
+    fn review_candidate(&self, tab: &ParkedTab, stack: Stack, now: u64) -> Option<Priority> {
+        // Focus may flush a pending external prompt. Never cause that by
+        // automatically advancing the review or by peeking at the neighbor.
+        if tab.auto_send.is_some()
+            || !self.review_content(tab.id, &tab.session, tab.lazy_startup)
+            || self.review_stack(tab.id, &tab.session) != stack
+        {
+            return None;
+        }
+        self.review_priority(tab.id, &tab.session, tab.lazy_startup, now)
     }
 
     fn review_content(&self, id: u64, session: &SessionState, lazy: bool) -> bool {
@@ -250,13 +187,24 @@ impl MobileApp {
     pub(in crate::app) fn swipe_neighbors(&self) -> (Option<u64>, Option<u64>) {
         match &self.feel.doom_scroll {
             Some(review) => {
-                // A close during a drag must not silently retarget its lift.
+                // A close or a new turn can invalidate a held preview, never
+                // silently retarget it. Check again on lift, not only on paint.
+                if review.empty_for.is_some()
+                    || !self.review_active_ready()
+                    || self.review_stack(self.active_tab, &self.session) != review.stack
+                {
+                    return (None, None);
+                }
                 let (prev, next) = review.neighbors(self.active_tab);
+                let now = crate::app::sidebar::now_ms();
                 let open = |id: &u64| {
                     self.tab_order.contains(id)
                         && self
-                            .tab_session(*id)
-                            .is_some_and(|s| self.review_stack(*id, s) == review.stack)
+                            .parked
+                            .iter()
+                            .find(|tab| tab.id == *id)
+                            .and_then(|tab| self.review_candidate(tab, review.stack, now))
+                            .is_some()
                 };
                 (prev.filter(open), next.filter(open))
             }
@@ -327,7 +275,7 @@ impl MobileApp {
             review.pan = None;
         }
         let holding = review.pan.is_some();
-        if !self.review_unobstructed() {
+        if review.empty_for.is_some() || !self.review_unobstructed() {
             if holding {
                 self.cancel_panel_swipe();
             }

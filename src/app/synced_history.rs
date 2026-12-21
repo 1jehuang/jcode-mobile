@@ -37,6 +37,9 @@ pub(super) struct History {
     // A parked metadata poll does not validate the transcript.
     validated: Option<Instant>,
     uploaded_at_ms: Option<i64>,
+    // A preview can discover that the proposed review destination is busy.
+    // It never owns the real chat's processing, delivery or keepalive state.
+    preview_busy_at: Option<u64>,
 }
 
 fn prompts(entries: &[TranscriptEntry]) -> impl Iterator<Item = &TranscriptEntry> {
@@ -311,6 +314,14 @@ impl MapRead {
 }
 
 impl MobileApp {
+    pub(in crate::app) fn review_preview_busy_at(&self, tab: u64) -> Option<u64> {
+        self.synced.chats.get(&tab)?.history.preview_busy_at
+    }
+
+    pub(in crate::app) fn review_waiting_tail(&self, tab: u64) -> Option<&SyncedSnapshot> {
+        self.synced.chats.get(&tab)?.history.waiting.as_ref()
+    }
+
     pub(in crate::app) fn has_local_history(&self, tab: u64) -> bool {
         self.synced
             .chats
@@ -771,10 +782,15 @@ impl MobileApp {
             || chat.session.message_count != tail.session.message_count;
         if tail.preview_only {
             // Only a normal poll owns connection, delivery and keepalive state.
+            if tail.session.host == chat.session.host && tail.session.can_message() {
+                changed |= h.preview_busy_at.is_some() != tail.session.busy;
+                h.preview_busy_at = tail.session.busy.then(crate::app::sidebar::now_ms);
+            }
             chat.session.transcript_bytes = tail.session.transcript_bytes;
             chat.session.message_count = tail.session.message_count;
             return changed;
         }
+        changed |= h.preview_busy_at.take().is_some();
         // Conditional transcript hits can still change the pinned board. An
         // explicit empty snapshot clears it even if an old tool call remains.
         if chat.session.todos != tail.session.todos {
