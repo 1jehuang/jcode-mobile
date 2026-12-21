@@ -391,10 +391,14 @@ Nothing is captured from the current login or display. Fixtures in
 | `synced-result` | Expand the same older, output-only test result. The new neutral `tool` heading does not invent a tool name or success status. |
 | `jump-status` | Scroll to the top of a long checklist while the last synced message reports a running tool call. `cargo test` is display data, never executed. |
 | `image-viewer` | Tap the same inline Mobile app icon on a 375×667-point phone. The viewer opens fitted, with a View detail button. |
+| `trail-chart` | Show the hiking flowchart. Use `trace-trail` to select Open?, copy the label and trace both branches, or `zoom-trail` to zoom, pan and fit. |
+| `trail-keyboard` | Open the identical reply above the simulated keyboard. This layout has different hit targets, so do not reuse the touch tracks. |
+| `trail-syntax` | Compare a short route with a sequence diagram that stays readable as code. |
 
-The last three use an empty draft and the stock session deep link. Inside each
+The last six use an empty draft and the stock session deep link. Inside each
 private namespace, [public_sync.py](../scripts/release_visuals/public_sync.py)
-serves only the two read-only lookup and transcript GETs on loopback. Both
+serves read-only lookup and transcript GETs on loopback. The trail fixtures
+also answer the newer session list, metadata and tail requests. Both
 versions receive the same synthetic messages and empty-key profile. The image
 is the unmodified `AppIcon.png` from both December pins, checked by SHA-256.
 No real account, linked computer or host clipboard is involved.
@@ -434,6 +438,7 @@ with libx264 and `ffprobe`. Allow several GiB for uncompressed temporary frames.
 | --- | --- |
 | `observe` | Record an animation without injecting input. A static crop is rejected. |
 | `tap-image`, `inspect-image` | `image-viewer`: open, or open then zoom and drag. |
+| `trace-trail`, `zoom-trail` | `trail-chart`: tap the decision, then copy and follow its branches, or zoom in, drag and tap Fit. |
 | `hold-draft`, `swipe-tabs` | `edit-menu`: hold the draft. `six-tabs`: swipe across chat. |
 | `swipe-to-close`, `drawer-edge` | Internal: open the sidebar and swipe a row, or compare the drawer edge. |
 | `tap-pan-fit`, `hold-chat`, `tap-tab` | Internal: inspect a reply image, hold a message, or switch tabs. |

@@ -33,6 +33,47 @@ class PublicSyncTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         render.validate(scene | extra, pins)
 
+    def test_trail_charts_use_text_only_and_keyboard_does_not_change_the_reply(self):
+        page = public_sync.snapshot('trail-chart')
+        self.assertEqual(page, public_sync.snapshot('trail-keyboard'))
+        self.assertEqual([m['role'] for m in page['messages']], ['user', 'assistant'])
+        self.assertIn('flowchart TD', page['messages'][1]['text'])
+        self.assertIn('E --> B', page['messages'][1]['text'])
+        mixed = public_sync.snapshot('trail-syntax')['messages'][-1]['text']
+        self.assertIn('flowchart LR', mixed)
+        self.assertIn('sequenceDiagram', mixed)
+        for action in ('trail-chart', 'trail-keyboard', 'trail-syntax'):
+            with self.subTest(action=action), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+                scene = dict(fixture=action, appearance='light', draft='')
+                args, env = phone.sandbox(scene, '/app', None)
+                self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '1' if action == 'trail-keyboard' else '0')
+                self.assertNotIn('/internal.py', args)
+                self.assertNotIn('/icon.png', args)
+                for row in public_sync.snapshot(action)['messages']:
+                    self.assertEqual(set(row), {'role', 'text', 'seq'})
+
+    def test_trail_reader_waits_for_transcript_not_list_or_metadata(self):
+        with (patch.object(public_sync, '__file__', '/fixtures/public_sync.py'),
+              patch.object(Path, 'is_file', return_value=True),
+              patch.object(public_sync, 'ThreadingHTTPServer') as server,
+              patch.object(public_sync.threading, 'Thread')):
+            server.return_value.server_port = 12345
+            ready = public_sync.start('trail-chart', lambda _: None)
+        _, handler = server.call_args.args
+        self.assertFalse(hasattr(handler, 'do_POST'))
+        for suffix in ('', '/preview?metadata=1&limit=1&after_seq=-1',
+                       '/preview?metadata=1&limit=1&after_seq=-1&live_tail=1&prompt_hint=1',
+                       '/preview?after_seq=-1&tail=1&prompt_hint=1'):
+            self.assertFalse(ready.is_set())
+            req = Mock(path='/mobile/sessions' + suffix, wfile=io.BytesIO())
+            handler.do_GET(req)
+            req.send_response.assert_called_once_with(200)
+            self.assertEqual(ready.is_set(), 'messages' in json.loads(req.wfile.getvalue()))
+        self.assertTrue(ready.is_set())
+        unknown = Mock(path='/mobile/sessions/other?after_seq=-1')
+        handler.do_GET(unknown)
+        unknown.send_error.assert_called_once_with(404)
+
     def test_snapshots_use_real_wire_shapes_and_only_the_pinned_icon(self):
         result = public_sync.snapshot('synced-result')['messages'][-1]
         self.assertEqual(result['role'], 'tool')

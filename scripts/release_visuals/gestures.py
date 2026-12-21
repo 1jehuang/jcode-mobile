@@ -54,6 +54,16 @@ TIMELINES = {
     'inspect-image': Timeline(('image-viewer',), rest(12) + hold(3, 250, 540) + rest(21)
                              + hold(3, 375, 1170) + rest(18) + drag(18, (520, 640), (230, 510))
                              + rest(32), 89),
+    # Public hiking example. Copy the decision, then isolate the Yes label and
+    # the line down to Try another. The keyboard variant has different targets.
+    'trace-trail': Timeline(('trail-chart',), rest(14) + hold(3, 386, 570) + rest(24)
+                            + hold(3, 604, 998) + rest(27) + hold(3, 258, 674) + rest(30)
+                            + hold(3, 512, 604) + rest(37), 88),
+    # Pan toward the first step. At the settled poster both its label and the
+    # selected decision fit completely inside the zoomed reader.
+    'zoom-trail': Timeline(('trail-chart',), rest(12) + hold(3, 386, 570) + rest(22)
+                            + hold(3, 698, 998) + rest(13) + drag(18, (365, 520), (365, 744))
+                            + rest(46) + hold(3, 698, 998) + rest(24), 106),
     'hold-draft': Timeline(('edit-menu',), rest(12) + hold(24, 510, 1494) + rest(36), 49),
     'swipe-tabs': Timeline(('six-tabs',), rest(12) + drag(14, (275, 550), (635, 550)) + rest(34), 44),
     'swipe-to-close': Timeline(('sidebar-closed', 'swipe-tab'), rest(12) + OPEN_DRAWER

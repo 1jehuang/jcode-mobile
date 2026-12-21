@@ -23,6 +23,8 @@ tester access. Check App Store Connect for current availability and expiration.
 - **External release.** At 21:47:30 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `a097a0bf-4539-430e-87ec-ada357a6e52b`, mobile source `30901494a230cb42c0167b51af8d10569a87cd79`.
 - The managed service submitted this build to TestFlight review. Review `APPROVED`. Verified all four en-US What to Test lines, the enabled group link and automatic notifications.
 - At 21:48:19 UTC the upload history confirmed one `COMPLETE` upload for this same build ID with no errors or warnings. The next ordinal advanced to `117`.
+- At 21:50:24 UTC the watcher posted Discord message `1584689523525165076`. The build went public before the first announcement. Verified the Apple notes, join link, no mentions, three byte-identical PNGs and two playable MP4s. Only empty metadata padding changed. Both H.264 streams, all 288 decoded frames and timestamps matched.
+- Public changelog review: replayed five fresh Linux GPUI comparisons against #115 using synthetic hiking plans and the separate public sibling revision. Local website commit `9720371` passed 66 tests and Chrome checks from 320 to 1440 pixels. Verified every direct and legacy link, both six-second clips, the stills and no-script fallback. This handoff did not deploy the website.
 
 ## Build 1797875561, Doom Scroll ready replies, December 21, 2026 (UTC)
 

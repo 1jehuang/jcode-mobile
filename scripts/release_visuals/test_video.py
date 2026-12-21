@@ -114,6 +114,27 @@ class GestureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
             gestures.timeline('tap-environment', 'execution-keyboard', crop)
 
+    def test_trail_timelines_use_only_the_full_reader_and_preserve_clean_posters(self):
+        crop = [0, 292, 780, 772]
+        for name in ('trace-trail', 'zoom-trail'):
+            with self.subTest(name=name):
+                path = gestures.timeline(name, 'trail-chart', crop)
+                self.assertEqual(len(path.samples), 6 * gestures.FPS)
+                self.assertFalse(any(path.samples[path.poster-6:path.poster+7]))
+                self.assertFalse(any(path.samples[-gestures.FPS:]))
+                touches = [p for p in path.samples if p]
+                self.assertEqual(touches[:3], [(386, 570)] * 3)
+                if name == 'trace-trail':
+                    self.assertEqual(touches[3::3], [(604, 998), (258, 674), (512, 604)])
+                else:
+                    self.assertEqual(touches.count((698, 998)), 6)
+                    self.assertEqual(touches[6:-3], list(gestures.drag(18, (365, 520), (365, 744))))
+                    lifted = max(i for i, p in enumerate(path.samples) if p and p[0] == 365)
+                    self.assertGreaterEqual(path.poster - 6 - lifted, gestures.FPS)
+                for other in ('trail-keyboard', 'trail-syntax'):
+                    with self.assertRaises(ValueError):
+                        gestures.timeline(name, other, crop)
+
     def test_camera_hold_shows_the_shutter_then_the_released_draft(self):
         crop = [0, 882, 780, 748]
         plan = gestures.timeline('hold-shutter', 'attachment-recording', crop)
