@@ -4,6 +4,14 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1797890019, same-chat serverless replies, December 21, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `e3550e55ab4d790dc7fc01c1fab87bdb28309741` on `30901494a2`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `117`. Managed build `20261221-215406366-15`, stamp `20261221-2147+e3550e55`. IPA SHA-256 `6ad55bed98f94b3e8281dd76748793231c6a28df8892a89adfeef3121b79e4b5`.
+- Read an active hosted reply after the computer goes offline. Send text in the same chat when ready. Pending or uncertain deliveries pause sending and preserve the draft. Creating a separate Cloud copy is an explicit choice.
+- The 26-file change on #116 preserves its renderer, dependency lock and computer outbox. The serial locked runs passed 1,412 tests on the signed source and 1,423 on development, with 24 ignored in each. Verified 523 Mobile and 2,731 sibling files before and after building, matching arm64 symbols, four signatures, three profiles and 41 SHA-256 resource seals. The Linux test transport is absent from the IPA.
+- Exercised a real 45-second relay expiry in a local Worker, authenticated gateway, laptop worker, isolated guest, GPUI composer and desktop recovery test. Verified one original-session submission, no replay of an uncertain write and no duplicate desktop reply. Checked the compact composer at 1.8× text on 320- and 390-point Linux GPUI phone previews, not physical iPhones.
+
 ## Build 1797888433, interactive Mermaid flowcharts, December 21, 2026 (UTC)
 
 - **Internal only.** At 21:46:36 UTC App Store Connect showed iOS 1.0 build `a097a0bf-4539-430e-87ec-ada357a6e52b` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The upload record still showed `PROCESSING` and later reached `COMPLETE`.

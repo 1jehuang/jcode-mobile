@@ -1,0 +1,24 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "title": "Send without starting a copy",
+  "caption": "Tap Send once. The ferry question and its answer appear just below the picnic advice in the original conversation.",
+  "alt_before": "The draft clears and “Moving session to cloud…” appears. The visible conversation ends at the picnic advice.",
+  "alt_after": "The ferry question appears below the picnic advice, followed by a reply that the last ferry leaves Pine Cove at 6 PM.",
+  "fixture": "same-chat-send",
+  "video": "send-text",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    976,
+    780,
+    656
+  ],
+  "focus": [
+    12,
+    212,
+    740,
+    170
+  ]
+}

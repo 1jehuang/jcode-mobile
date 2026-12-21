@@ -1,0 +1,23 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "title": "Wait for computer delivery",
+  "caption": "A message is still pending on the computer. Check the status above the draft and the dimmed Send arrow.",
+  "alt_before": "The ferry question has an active Send arrow. The destination reads “Sends to Cloud”.",
+  "alt_after": "“Waiting for computer delivery” appears above the ferry question and the Send arrow is dimmed.",
+  "fixture": "same-chat-waiting",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    1360,
+    780,
+    280
+  ],
+  "focus": [
+    20,
+    25,
+    720,
+    50
+  ]
+}

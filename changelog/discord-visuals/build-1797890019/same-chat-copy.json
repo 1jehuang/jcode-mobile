@@ -1,0 +1,23 @@
+{
+  "before": "build-1797888433",
+  "after": "build-1797890019",
+  "title": "A Cloud copy is a separate choice",
+  "caption": "Open the sidebar for Pine Cove. The copy option explains that newer replies may be missing and that files and running tools stay where they are.",
+  "alt_before": "Pine Cove is marked Laptop and Synced. A read-only note and a separate field appear above “Continue in cloud”.",
+  "alt_after": "Pine Cove is marked Serverless. The sidebar describes an optional copy of the last computer sync above a separate field and “Create Cloud copy”.",
+  "fixture": "same-chat-copy",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    286,
+    650,
+    520
+  ],
+  "focus": [
+    12,
+    452,
+    600,
+    58
+  ]
+}
