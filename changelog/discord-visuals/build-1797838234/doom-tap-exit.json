@@ -1,0 +1,13 @@
+{
+  "before": "build-1797803009",
+  "after": "build-1797838234",
+  "title": "Leave review from the conversation",
+  "caption": "Open Doom Scroll Mode from the message menu, then double-tap the reply instead of tapping Done.",
+  "alt_before": "The dark sunset conversation still shows Doom Scroll Mode, swipe directions and Done after a double tap.",
+  "alt_after": "The same sunset conversation sits directly below the tabs with the mode bar gone.",
+  "fixture": "doom-tap-exit",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 94, 780, 422],
+  "focus": [12, 96, 756, 94]
+}

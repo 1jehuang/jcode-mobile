@@ -1,5 +1,14 @@
 # TestFlight release record
 
+## Build 1797838234, double-tap Doom Scroll Mode and finished chats first, December 21, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `f5bef11a16457fbb5f22f0b4db3015e4a1b174d3` on `3aac30e`, development `3ba4bc4` and `62e11ec`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `109`. Managed build `20261221-073108946-15`, stamp `20261221-0726+f5bef11a`. IPA SHA-256 `aef32866924d5975d2835701cc7c038144a239a8a0cfe26aafb12e2a898583b8`.
+- Double-tap the transcript to enter or exit. Links, photos, controls and the composer keep their own taps. The message menu and Done still work.
+- Swipe down for a finished reply, newest dated first. Undated replies and unopened computer chats with a confirmed completed plan follow in tab order. Next come chats waiting for input, errors, other idle chats and running jobs. Blank tabs are skipped. Each pass keeps the order stable so swiping up retraces your steps.
+- Locked serial workspaces: 1,291 passed on the signed source and 1,313 on development, 22 ignored each. All 53 focused checks passed in each of eight appearance, text scale and Reduce Motion combinations. Both double-tap and both ordering regressions failed as expected against the prior code. Verified four signatures, three distribution profiles, 40 SHA-256 resource seals and matching arm64 symbols. Physical iPhone gesture timing remains untested.
+- Rendered and replayed three matched Linux GPUI phone previews against #108. Reviewed the four-second entry and exit clip (96 frames), the dark-mode exit after opening from the menu, and the first swipe to the newest finished reply instead of an unanswered prompt. Both PNGs and the MP4 use synthetic conversations, not iPhone captures.
+
 ## Build 1797803009, keep dictation drafts and steady the waveform, December 20, 2026 (UTC)
 
 - **Internal only.** The upload reached `COMPLETE` at 21:53:57 UTC. At 21:53:58 UTC Apple reported iOS 1.0 build `bcb35e05-074f-43c0-b6c5-c6c55d1903ad` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `109`. No public submission.

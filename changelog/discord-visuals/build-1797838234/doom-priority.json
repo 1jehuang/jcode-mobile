@@ -1,0 +1,13 @@
+{
+  "before": "build-1797803009",
+  "after": "build-1797838234",
+  "title": "The newest finished reply comes first",
+  "caption": "One swipe down opens the ferry answer ahead of an unanswered question and an older packing list.",
+  "alt_before": "In Doom Scroll Mode, the next chat shows a request to plan a lakeside walk with no reply below it.",
+  "alt_after": "In Doom Scroll Mode, the next chat shows a question about the last ferry and the answer that it leaves at 6 PM.",
+  "fixture": "doom-priority",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 94, 780, 422],
+  "focus": [12, 294, 756, 96]
+}

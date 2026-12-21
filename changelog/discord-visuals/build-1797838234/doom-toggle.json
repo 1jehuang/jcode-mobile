@@ -1,0 +1,14 @@
+{
+  "before": "build-1797803009",
+  "after": "build-1797838234",
+  "title": "Double-tap to enter and leave Doom Scroll Mode",
+  "caption": "Double-tap the reply to show the swipe directions. Double-tap again to hide them.",
+  "alt_before": "The sunset conversation stays below the tabs through both double taps.",
+  "alt_after": "The first double tap shows Doom Scroll Mode with Next, Previous and Done. The second hides the bar without changing chats.",
+  "fixture": "doom-toggle",
+  "video": "double-tap-review",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 94, 780, 422],
+  "focus": [12, 96, 756, 94]
+}

@@ -1,0 +1,15 @@
+[
+  {
+    "text": "Double-tap the transcript to enter Doom Scroll Mode. Double-tap again to exit, or tap Done.",
+    "scenes": [
+      "doom-toggle",
+      "doom-tap-exit"
+    ]
+  },
+  {
+    "text": "Swipe down to see finished chats first, starting with the most recent replies. Swipe up to go back.",
+    "scenes": [
+      "doom-priority"
+    ]
+  }
+]
