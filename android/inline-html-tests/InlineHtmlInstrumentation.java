@@ -1,20 +1,32 @@
 package org.jcode.mobile;
 
+import android.accessibilityservice.AccessibilityService;
 import android.app.Activity;
 import android.app.Instrumentation;
-import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
@@ -22,19 +34,23 @@ import org.json.JSONObject;
 
 /** Real WebView, WebChromeClient, WindowManager and injected touchscreen on a clean test UID. */
 public final class InlineHtmlInstrumentation extends Instrumentation {
-    private Activity host;
+    private InlineHtmlTestActivity host;
     private InlineHtmlSurfaces surfaces;
     private InlineHtml legacy;
+    private String port;
     private float density;
     private volatile int width, height, errors;
     private volatile float drag;
-    private volatile boolean snapshot, moveWithDrag, badSize;
+    private volatile boolean snapshot, rejectedSnapshot, isolatedSnapshot, moveWithDrag, badSize;
 
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
     }
     private void await(BooleanSupplier condition, String message) {
-        long deadline = SystemClock.uptimeMillis() + 9000;
+        await(condition, message, 9000);
+    }
+    private void await(BooleanSupplier condition, String message, long timeout) {
+        long deadline = SystemClock.uptimeMillis() + timeout;
         while (!condition.getAsBoolean()) {
             if (SystemClock.uptimeMillis() > deadline) {
                 throw new AssertionError(message + " width=" + width + " height=" + height
@@ -107,12 +123,193 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         return new JSONArray().put(item).toString();
     }
 
+    private JSONObject fixture(String name, boolean web) throws Exception {
+        try (InputStream input = host.getAssets().open(name + ".html")) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            for (int n; (n = input.read(buffer)) != -1;) bytes.write(buffer, 0, n);
+            return new JSONObject().put("title", "Preview").put("web", web)
+                    .put("document", bytes.toString("UTF-8").replace("__PORT__", port).replace("__CASE__", name));
+        }
+    }
+    private void mount(long id, JSONObject source) throws Exception {
+        JSONArray batch = new JSONArray(item(id, 100, 300, 0, false));
+        batch.getJSONObject(0).put("source", source);
+        height = 0;
+        check(surfaces.update(batch.toString()), "Could not mount fixture");
+    }
+    private String clipboard() {
+        ClipData clip = host.getSystemService(ClipboardManager.class).getPrimaryClip();
+        return clip == null ? "" : clip.getItemAt(0).getText().toString();
+    }
+    private void expectBrowser(String url) {
+        await(() -> !host.external.isEmpty(), "Browser did not open");
+        Intent intent = host.external.remove();
+        check(Intent.ACTION_VIEW.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_BROWSABLE)
+                && url.equals(intent.getDataString()) && intent.getComponent() == null, "Wrong browser intent");
+    }
+    private int readerTop() {
+        Bitmap screen = getUiAutomation().takeScreenshot();
+        try {
+            for (int y = 1; y < screen.getHeight() / 2; y++) {
+                int pixel = screen.getPixel(Math.round(290 * density), y);
+                if (Color.green(pixel) > 140 && Color.red(pixel) < 40) return Math.round(y / density);
+            }
+            return -1;
+        } finally { screen.recycle(); }
+    }
+    private boolean documentVisible(String name) {
+        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        if (root == null || !String.valueOf(root.getPackageName()).endsWith("documentsui")) return false;
+        if (name == null) return true;
+        for (AccessibilityNodeInfo item : root.findAccessibilityNodeInfosByText(name)) {
+            if (!name.equals(String.valueOf(item.getText()))) continue;
+            while (item != null && !item.isClickable()) item = item.getParent();
+            if (item != null && item.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+        }
+        return false;
+    }
+    private void picker() throws Exception {
+        if (Build.VERSION.SDK_INT < 29) return; // Creating an owned download needs no permissions on Q+.
+        String name = "jcode-" + SystemClock.uptimeMillis() + ".txt";
+        ContentValues meta = new ContentValues();
+        meta.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        meta.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        meta.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        ContentResolver resolver = host.getContentResolver();
+        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, meta);
+        check(uri != null, "No fixture download");
+        try {
+            try (OutputStream out = resolver.openOutputStream(uri)) {
+                out.write("picked by user".getBytes(StandardCharsets.UTF_8));
+            }
+            meta.clear();
+            meta.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(uri, meta, null, null);
+            tap(245, 160);
+            await(() -> host.picking != null && documentVisible(null), "File chooser did not open");
+            check("text/plain".equals(host.picking.getType()) && host.picking.hasCategory(Intent.CATEGORY_OPENABLE)
+                    && !host.picking.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false), "Single file picker MIME");
+            int first = host.pickerCode;
+            await(() -> documentVisible(name), "Could not select synthetic download");
+            await(() -> host.picking == null && height == 190, "Chosen file did not reach the HTML File API");
+            tap(245, 240);
+            await(() -> host.picking != null && documentVisible(null), "Multiple picker did not open");
+            String[] types = host.picking.getStringArrayExtra(Intent.EXTRA_MIME_TYPES);
+            check(host.picking.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                    && types != null && types.length == 2 && host.pickerCode != first, "Picker MIME, mode or request reuse");
+            runOnMainSync(() -> check(!host.picker.result(first, Activity.RESULT_OK, new Intent().setData(uri)),
+                    "Stale selection hijacked a second input"));
+            getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+            await(() -> host.picking == null && hostFocused(), "Picker cancel stuck");
+        } finally { resolver.delete(uri, null, null); }
+    }
+    @SuppressWarnings("deprecation")
+    private void actions() throws Exception {
+        mount(10, fixture("actions", false));
+        await(() -> height == 180 && green(305, 240), "Offline actions fixture");
+        check(host.external.isEmpty() && host.picking == null && InlineHtmlTestActivity.draft == null,
+                "Synthetic click or onload obtained native activation");
+        tap(65, 120);
+        await(() -> height == 181 && "Copy ✓".equals(clipboard()), "Clipboard and one action per gesture");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+        await(() -> height == 189, "Keyboard activation");
+        check(host.external.isEmpty(), "Duplicate action was dispatched");
+        tap(155, 120);
+        expectBrowser("https://example.test/a?q=user@example.test#two");
+        tap(245, 120);
+        expectBrowser("http://example.test/open");
+        tap(65, 160);
+        await(() -> height == 182 && !host.external.isEmpty(), "Share response");
+        Intent chooser = host.external.remove();
+        Intent share = chooser.getParcelableExtra(Intent.EXTRA_INTENT);
+        check(Intent.ACTION_CHOOSER.equals(chooser.getAction()) && Intent.ACTION_SEND.equals(share.getAction())
+                && "text/plain".equals(share.getType()) && "Share ✓".equals(share.getStringExtra(Intent.EXTRA_TEXT)),
+                "Expected a text-only share sheet");
+        tap(155, 160);
+        await(() -> "Draft ✓".equals(InlineHtmlTestActivity.draft) && hostFocused() && height == 183,
+                "Draft JNI or focus handoff");
+        tap(65, 200);
+        await(() -> height == 184, "Credential-bearing URL accepted");
+        tap(155, 200);
+        await(() -> height == 185 && "Copy ✓".equals(clipboard()), "UTF-8 byte limit");
+        tap(245, 200);
+        await(() -> height == 186, "Delayed action accepted");
+        tap(65, 240);
+        await(() -> height == 187, "Non-HTTP link accepted");
+        check(host.external.isEmpty(), "Rejected actions escaped the WebView");
+        tap(155, 240);
+        await(() -> height == 188 && clipboard().length() == 2048, "4096 UTF-8 bytes should fit");
+        picker();
+        surfaces.update("[]");
+        await(() -> hostFocused() && !green(305, 240), "Actions panel retained");
+
+        InlineHtmlTestActivity.draft = null;
+        InlineHtmlTestActivity.acceptDraft = false;
+        check(legacy.open("0\n" + fixture("reader", true)), "Connected reader not queued");
+        await(() -> !hostFocused() && readerTop() > 0, "Connected reader not drawn");
+        int top = readerTop();
+        tap(135, top + 20);
+        expectBrowser("https://example.test/a?q=user@example.test#two");
+        tap(135, top + 60);
+        await(() -> "Draft ✓".equals(InlineHtmlTestActivity.draft), "Reader draft did not reach JNI");
+        check(!hostFocused() && readerTop() > 0, "Rejected draft dismissed reader");
+        InlineHtmlTestActivity.draft = null;
+        InlineHtmlTestActivity.acceptDraft = true;
+        tap(135, top + 60);
+        await(() -> "Draft ✓".equals(InlineHtmlTestActivity.draft) && hostFocused(), "Draft did not dismiss reader");
+        check(errors == 1, "Action caused fallback");
+    }
+
+    private void nativeGuard() throws Exception {
+        JSONObject probe = fixture("native-guard", false);
+        probe.remove("web");
+        check(legacy.open("25\n" + probe), "Guard snapshot not queued");
+        await(() -> isolatedSnapshot, "Snapshot received a port or failed to render");
+        mount(14, probe);
+        await(() -> height == 101, "Unguarded native action on load");
+        for (int i = 2; i <= 10; i++) {
+            final int expected = 100 + i;
+            tap(100, 170);
+            await(() -> height == expected, "Invalid native payload accepted: " + i);
+        }
+        tap(100, 170);
+        runOnMainSync(() -> { surfaces.setPaused(true); surfaces.setPaused(false); });
+        await(() -> height == 111, "Paused card retained activation");
+        tap(100, 170);
+        await(() -> height == 112, "Native request ID bounds or duplicate action");
+        expectBrowser("https://example.test/maximum");
+        check(host.external.isEmpty(), "Native guard dispatched an extra action");
+    }
+
+    @SuppressWarnings("deprecation")
+    private void network() throws Exception {
+        JSONObject offline = fixture("offline", false);
+        mount(11, offline);
+        await(() -> height == 171, "Offline document loaded a network resource");
+        offline.remove("web");
+        mount(12, offline);
+        await(() -> height == 171, "Missing web flag did not default to offline");
+        check(legacy.open("24\n" + fixture("web", true)), "Snapshot not queued");
+        await(() -> rejectedSnapshot, "Connected snapshot should be rejected");
+        check(!green(305, 240), "Offline and connected first-paint signals overlap");
+        mount(13, fixture("web", true));
+        await(() -> green(305, 240), "Connected fixture not painted");
+        tap(65, 120);
+        await(() -> !host.external.isEmpty(), "Action channel waited for slow scripts", 4000);
+        Intent share = host.external.remove().getParcelableExtra(Intent.EXTRA_INTENT);
+        check("before load".equals(share.getStringExtra(Intent.EXTRA_TEXT)), "Unexpected early action");
+        await(() -> height == 172, "HTTPS asset, script, media, WSS, fetch, cookie, CORS or TLS policy", 18000);
+        check(errors == 1, "Slow script caused a fallback");
+    }
+
     private void test() throws Exception {
         check("org.jcode.mobile.inlinehtmltests".equals(getTargetContext().getPackageName()), "Not test UID");
-        host = startActivitySync(new Intent(getTargetContext(), NativeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        host = (InlineHtmlTestActivity)startActivitySync(new Intent(getTargetContext(), InlineHtmlTestActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         await(this::hostFocused, "Host lacks focus");
         density = host.getResources().getDisplayMetrics().density;
-        surfaces = new InlineHtmlSurfaces(host, (id, kind, x, y) -> {
+        host.cards = surfaces = new InlineHtmlSurfaces(host, host.picker, (id, kind, x, y) -> {
             if (kind == 1) {
                 if (id == 9 && y != 205) badSize = true;
                 width = (int)x;
@@ -191,7 +388,16 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         surfaces.update(item(9, 330, 300, 0, false));
         await(() -> !green(265, 160), "Omitted panel was not removed");
 
-        legacy = new InlineHtml(host, (id, bytes) -> snapshot = id == 23 && bytes != null && bytes.length > 0);
+        host.reader = legacy = new InlineHtml(host, host.picker, (id, bytes) -> {
+            if (id == 23) snapshot = bytes != null && bytes.length > 0;
+            if (id == 24) rejectedSnapshot = bytes == null;
+            if (id == 25 && bytes != null) {
+                Bitmap frame = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                int color = frame.getPixel(390, 300);
+                frame.recycle();
+                isolatedSnapshot = Color.green(color) > 140 && Color.red(color) < 40;
+            }
+        });
         check(legacy.open("23\n" + source()), "Snapshot request rejected");
         await(() -> snapshot, "Legacy snapshot");
         check(legacy.open("0\n" + source().put("document", "<body style='background:#ddd'>Reader")),
@@ -199,12 +405,15 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         await(() -> !hostFocused() && !green(265, 390), "Legacy reader did not cover panel");
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         await(() -> hostFocused() && green(265, 390), "Reader dismissal lost panel");
+        actions();
+        nativeGuard();
+        network();
         runOnMainSync(surfaces::closeAll);
         check(!surfaces.update("[]"), "Closed host accepted work");
-        await(() -> !green(265, 390), "Close leaked panel");
+        await(() -> !green(305, 240), "Close leaked panel");
     }
 
-    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    @Override public void onCreate(Bundle args) { super.onCreate(args); port = args.getString("port"); start(); }
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {

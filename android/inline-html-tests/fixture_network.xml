@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test APK only. The short-lived fixture certificate is generated for each build. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors><certificates src="@raw/fixture" /></trust-anchors>
+    </base-config>
+</network-security-config>

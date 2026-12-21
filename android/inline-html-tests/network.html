@@ -1,0 +1,40 @@
+<style>
+  body { margin:0; height:163px; background:#222266 }
+  body.web { background:#00bb77 }
+</style>
+<body class="__CASE__">
+<button style="width:90px;height:40px" onclick="jcode.share('before load')">Early</button>
+<script src="https://127.0.0.1:__PORT__/__CASE__/slow.js"></script>
+<script>
+  const root = 'https://127.0.0.1:__PORT__/__CASE__/';
+  const read = path => fetch(path).then(r => r.text()).then(text => text === 'ok', () => false);
+  const image = new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => resolve(img.naturalWidth === 12);
+    img.onerror = () => resolve(false);
+    img.src = root + 'art.svg';
+  });
+  const audio = new Promise(resolve => {
+    const media = new Audio();
+    media.onloadedmetadata = () => resolve(media.duration > 0);
+    media.onerror = () => resolve(false);
+    media.src = root + 'tone.wav';
+    media.load();
+  });
+  const socket = new Promise(resolve => {
+    const ws = new WebSocket(root.replace('https:', 'wss:') + 'socket');
+    ws.onmessage = e => resolve(e.data === 'ok');
+    ws.onerror = () => resolve(false);
+  }).catch(() => false);
+  const cookies = fetch(root + 'set-cookie', {credentials:'include'})
+    .then(() => fetch(root + 'cookies', {credentials:'include'}))
+    .then(response => response.text()).then(text => text === 'isolated', () => false);
+  Promise.all([!!window.loaded, image, audio, socket, read(root + 'fetch'),
+    cookies,
+    read(root + 'private'), read(root.replace('127.0.0.1', 'localhost') + 'wrong-host'),
+    read('file:///data/data/org.jcode.mobile.inlinehtmltests/private'), read('content://org.jcode.mobile.inlinehtmltests/private')
+  ]).then(results => {
+    const failure = results.findIndex((value, index) => value !== (index < 6 && jcode.web));
+    document.body.style.height = (failure < 0 ? (jcode.web ? 172 : 171) : 140 + failure) + 'px';
+  });
+</script>

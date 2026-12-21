@@ -1,0 +1,36 @@
+<!-- Test double for the trusted outer document, not guest code. Probe native
+     controls even when the separate Rust/JS validation is deliberately absent. -->
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<body style="background:#00bb77;margin:0">
+<script src="https://127.0.0.1:__PORT__/must-stay-offline"></script>
+<script>
+  const invalid = [
+    ['openURL', 'https://user@example.test/'], ['openURL', 'https://example.test/%0A'],
+    ['openURL', 'https:///path'], ['openURL', 'file:///not-an-http-url'],
+    ['openURL', 'https://example.test:65536'], ['share', '界'.repeat(1366)],
+    ['share', ''], ['share', 42], ['unknown', 'text']
+  ];
+  addEventListener('message', event => {
+    if (event.data !== 'jcode:actions') return;
+    document.body.style.background = '#aa0000'; // A snapshot must stay green.
+    const port = event.ports[0];
+    const ask = (id, action, value) => port.postMessage(JSON.stringify({id, action, value}));
+    let next = 2, accepted = false;
+    port.onmessage = event => {
+      const {id,ok} = JSON.parse(event.data);
+      if (id === 2147483647) { accepted = ok; return; }
+      const height = ok || (id === 12 && !accepted) ? 199 : 100 + id;
+      document.title = 'jc-size:' + innerWidth + ':' + height;
+    };
+    ask(1, 'share', 'without a gesture');
+    addEventListener('click', () => {
+      if (invalid.length) ask(next++, ...invalid.shift());
+      else if (next++ === 11) setTimeout(() => ask(11, 'share', 'after pause'), 300);
+      else {
+        for (const id of [0, -1, 1.5, '12', 2147483648]) ask(id, 'share', 'bad id');
+        ask(2147483647, 'openURL', 'https://example.test/maximum');
+        ask(12, 'share', 'second action');
+      }
+    });
+  });
+</script>

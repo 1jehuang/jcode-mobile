@@ -32,14 +32,16 @@ final class InlineHtmlSurfaces {
     private static final int PASSIVE = LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_ALT_FOCUSABLE_IM;
     private static final Pattern SIZE_TITLE = Pattern.compile("jc-size:([1-9][0-9]{0,4}):([1-9][0-9]{0,4})");
     private final Activity activity;
+    private final InlineHtmlPicker picker;
     private final Events events;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<Long, Card> active = new LinkedHashMap<>();
     private boolean paused;
     private volatile boolean closed;
 
-    InlineHtmlSurfaces(Activity activity, Events events) {
+    InlineHtmlSurfaces(Activity activity, InlineHtmlPicker picker, Events events) {
         this.activity = activity;
+        this.picker = picker;
         this.events = events;
     }
 
@@ -108,7 +110,7 @@ final class InlineHtmlSurfaces {
                 top + Math.max(1, Math.round(height * scale)));
     }
 
-    private final class Card extends InlineHtml.Offline {
+    private final class Card extends InlineHtml.Page {
         final long id;
         final Runnable timeout = this::failed;
         final LayoutParams window = new LayoutParams();
@@ -128,7 +130,9 @@ final class InlineHtmlSurfaces {
             Rect clip = pixels(item.getJSONArray("clip"), density);
             View decor = activity.getWindow().getDecorView();
             if (!attached && pendingDocument == null) {
-                pendingDocument = item.getJSONObject("source").getString("document");
+                JSONObject source = item.getJSONObject("source");
+                pendingDocument = source.getString("document");
+                connected = Boolean.TRUE.equals(source.opt("web"));
                 if (pendingDocument.isEmpty() || !InlineHtml.available()) throw new JSONException("No document");
             }
             // A visible sliver can round to zero pixels. Don't turn that or a
@@ -141,7 +145,7 @@ final class InlineHtmlSurfaces {
                 return;
             }
             if (!attached) {
-                createWeb(activity);
+                createWeb(activity, picker, connected);
                 web.setFocusable(false);
                 web.setOverScrollMode(View.OVER_SCROLL_NEVER);
                 // NativeActivity takes both the main Surface and the input queue. A sibling
@@ -202,6 +206,7 @@ final class InlineHtmlSurfaces {
         @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (request.isForMainFrame()) failed();
         }
+        @Override void drafted() { focus(false); }
         @Override void failed() {
             if (removed) return;
             remove();
@@ -218,17 +223,19 @@ final class InlineHtmlSurfaces {
 
         void setPaused(boolean value) {
             if (!attached) return;
+            pauseWeb(value);
             if (value) {
                 main.removeCallbacks(timeout);
                 focus(false);
-                web.onPause();
-            } else {
-                web.onResume();
-                if (reportedWidth == 0) main.postDelayed(timeout, 8000);
+            } else if (!connected && reportedWidth == 0) {
+                // An external parser-blocking script can delay DOMContentLoaded
+                // (and the first size report) without a broken preview.
+                main.postDelayed(timeout, 8000);
             }
         }
 
         void focus(boolean value) {
+            if (!value) clearGesture();
             boolean focused = (window.flags & LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
             if (removed || focused == value) return;
             // Never let page autofocus summon an IME or displace GPUI's editor on mount.

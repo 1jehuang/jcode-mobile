@@ -32,3 +32,11 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *state, size_t siz
     activity->callbacks->onInputQueueCreated = attach;
     activity->callbacks->onInputQueueDestroyed = detach;
 }
+
+// Exercise the same JNI signature as production without linking a real chat.
+JNIEXPORT jboolean JNICALL Java_org_jcode_mobile_InlineHtml_nativeHtmlDraft(
+        JNIEnv *env, jclass owner, jstring text) {
+    jclass fixture = (*env)->FindClass(env, "org/jcode/mobile/InlineHtmlTestActivity");
+    jmethodID draft = (*env)->GetStaticMethodID(env, fixture, "recordDraft", "(Ljava/lang/String;)Z");
+    return (*env)->CallStaticBooleanMethod(env, fixture, draft, text);
+}

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Build only by default. Pass --run emulator-PORT for a disposable x86_64 AVD.
+# Uses the test UID's private WebView, clipboard, DocumentsUI and an adb reverse
+# to a per-build TLS fixture. Set JCODE_INLINE_HTML_RENDERER to skip local rustc.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -18,10 +20,26 @@ OUT="$ROOT/target/android-inline-html-tests"
 mkdir -p "$OUT"
 STAGE="$(mktemp -d "$OUT/build.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/classes" "$STAGE/dex/lib/x86_64"
-"$TOOLS/aapt2" link --debug-mode -I "$PLATFORM" --manifest "$TEST/AndroidManifest.xml" -o "$STAGE/test.apk"
+mkdir -p "$STAGE/classes" "$STAGE/dex/lib/x86_64" "$STAGE/assets" "$STAGE/res/raw" "$STAGE/res/xml"
+if [[ -n "${JCODE_INLINE_HTML_RENDERER:-}" ]]; then
+    install -m 700 "$JCODE_INLINE_HTML_RENDERER" "$STAGE/wrap"
+else
+    rustc --edition=2024 scripts/inline_html_document.rs -o "$STAGE/wrap"
+fi
+"$STAGE/wrap" < "$TEST/actions.html" > "$STAGE/assets/actions.html"
+"$STAGE/wrap" --web < "$TEST/actions.html" > "$STAGE/assets/reader.html"
+"$STAGE/wrap" < "$TEST/network.html" > "$STAGE/assets/offline.html"
+"$STAGE/wrap" --web < "$TEST/network.html" > "$STAGE/assets/web.html"
+cp "$TEST/native-guard.html" "$STAGE/assets/"
+# Trust only the local TLS fixture in this throwaway test APK. No device trust changes.
+openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=Inline HTML fixture' \
+    -addext 'subjectAltName=IP:127.0.0.1' -keyout "$STAGE/key.pem" -out "$STAGE/res/raw/fixture.crt" 2>/dev/null
+cp "$TEST/fixture_network.xml" "$STAGE/res/xml/"
+"$TOOLS/aapt2" compile --dir "$STAGE/res" -o "$STAGE/res.zip"
+"$TOOLS/aapt2" link --debug-mode -I "$PLATFORM" -A "$STAGE/assets" --manifest "$TEST/AndroidManifest.xml" \
+    -o "$STAGE/test.apk" "$STAGE/res.zip"
 "$JAVA_HOME/bin/javac" --release 8 -Xlint:-options -classpath "$PLATFORM" -d "$STAGE/classes" \
-    android/app/src/main/java/org/jcode/mobile/InlineHtml{,Surfaces}.java "$TEST/InlineHtmlInstrumentation.java"
+    android/app/src/main/java/org/jcode/mobile/InlineHtml*.java "$TEST"/*.java
 "$JAVA_HOME/bin/jar" cf "$STAGE/classes.jar" -C "$STAGE/classes" .
 "$TOOLS/d8" --min-api 26 --lib "$PLATFORM" --output "$STAGE/dex" "$STAGE/classes.jar"
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android26-clang" -fPIC -shared \
@@ -39,6 +57,6 @@ adb=("$SDK/platform-tools/adb" -s "$2")
 [[ -z "$("${adb[@]}" shell pm list packages "$PKG")" ]] || { echo "Test package already installed" >&2; exit 1; }
 "${adb[@]}" install -t "$OUT/test.apk"
 trap '"${adb[@]}" uninstall "$PKG"; rm -rf "$STAGE"' EXIT
-timeout 90s "${adb[@]}" shell am instrument -w -r "$PKG/org.jcode.mobile.InlineHtmlInstrumentation" \
+python3 "$TEST/network.py" "$STAGE" "${adb[@]}" "$PKG/org.jcode.mobile.InlineHtmlInstrumentation" \
     | tr -d '\r' | tee "$OUT/result.txt"
 python3 scripts/android-instrumentation-result.py "$OUT/result.txt"
