@@ -3789,7 +3789,9 @@ impl MobileApp {
             .when(!ready, |d| {
                 d.child(
                     label(
-                        if attaching {
+                        if attaching && self.attach.holding_video() {
+                            "Release to attach video"
+                        } else if attaching {
                             "Preparing attachment…"
                         } else if moving_to_cloud {
                             "Moving session to cloud…"

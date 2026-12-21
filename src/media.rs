@@ -57,6 +57,7 @@ pub(crate) fn picker_status(status: i32) -> Event {
         // 8 carries a named file rather than an error or terminal status.
         9 => Event::Rejected(jcode_mobile_core::session::FILE_TOO_LARGE),
         10 => Event::Rejected("Could not read this file. Try downloading it first."),
+        11 => Event::Rejected("Could not record video. Hold a little longer or try the camera button."),
         _ => Event::Unavailable,
     }
 }
@@ -159,6 +160,31 @@ pub(crate) fn camera_snapshot(request: u64, _local: bool) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Movie {
+    Start { max_bytes: usize },
+    Finish,
+}
+
+/// A single optional bridge entry point handles both ends of the hold. Closing
+/// the camera instead of finishing always discards the clip.
+pub(crate) fn camera_movie(request: u64, action: Movie) -> Result<(), &'static str> {
+    if matches!(action, Movie::Start { max_bytes: 0 }) {
+        return Err("No room for video. Remove an attachment first.");
+    }
+    #[cfg(target_os = "ios")]
+    let status = imp::camera_movie(request, action);
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let status = i32::from(cfg!(test) || imp::camera_movie(request, action));
+    #[cfg(target_os = "android")]
+    let status = { let _ = request; 0 };
+    match status {
+        1 => Ok(()),
+        2 => Err("After choosing microphone access, hold again to record."),
+        _ => Err("Video unavailable. Try the camera button instead."),
+    }
+}
+
 /// Window rectangle (logical px) the viewfinder covers. A width or height
 /// under one pixel hides it without stopping the camera.
 pub fn camera_frame(x: f32, y: f32, w: f32, h: f32) {
@@ -237,6 +263,7 @@ mod imp {
     type CancelPick = unsafe extern "C" fn(u64);
     type CameraOpen = unsafe extern "C" fn(u64, Option<Callback>) -> i32;
     type CameraSnapshot = unsafe extern "C" fn(u64) -> i32;
+    type CameraMovie = unsafe extern "C" fn(u64, i64) -> i32;
     type CameraFrame = unsafe extern "C" fn(f64, f64, f64, f64);
     type CameraClose = unsafe extern "C" fn();
     type PlayVideo = unsafe extern "C" fn(*const u8, usize, *const c_char) -> i32;
@@ -300,6 +327,16 @@ mod imp {
         let Some(capture) = symbol(c"jcode_camera_snapshot") else { return false };
         // SAFETY: InlineCamera.swift checks the active UInt64 token on the main thread.
         unsafe { std::mem::transmute::<*mut c_void, CameraSnapshot>(capture)(request) == 1 }
+    }
+
+    pub(super) fn camera_movie(request: u64, action: super::Movie) -> i32 {
+        let Some(record) = symbol(c"jcode_camera_movie") else { return 0 };
+        let limit = match action {
+            super::Movie::Start { max_bytes } => max_bytes as i64,
+            super::Movie::Finish => 0,
+        };
+        // SAFETY: main-thread call to InlineCamera.swift, UInt64 request and Int64 byte limit.
+        unsafe { std::mem::transmute::<*mut c_void, CameraMovie>(record)(request, limit) }
     }
 
     fn open_viewfinder(request: u64, name: &CStr) -> bool {
@@ -516,6 +553,24 @@ mod imp {
             }
             event => event,
         }
+    }
+
+    pub(super) fn camera_movie(request: u64, action: super::Movie) -> bool {
+        let Some(path) = std::env::var_os("JCODE_MOBILE_INLINE_VIDEO") else { return false };
+        if matches!(action, super::Movie::Finish) {
+            std::thread::spawn(move || {
+                let event = match read_file(path.as_ref(), Source::Camera) {
+                    Event::Attachment(item) if !item.is_video() => {
+                        Event::Rejected(jcode_mobile_core::session::INVALID_VIDEO)
+                    }
+                    event => event,
+                };
+                let done = !matches!(event, Event::Unavailable);
+                emit(request, event);
+                if done { emit(request, Event::Done); }
+            });
+        }
+        true
     }
 
     pub(super) fn pick(request: u64, source: Source, _: usize, local: bool) -> bool {

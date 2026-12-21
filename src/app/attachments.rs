@@ -59,7 +59,7 @@ pub(super) struct State {
     /// The inline viewfinder is open above the transcript.
     pub(super) camera: bool,
     /// The + row has a live camera but does not own the draft. It acquires
-    /// a matching target only when the user taps the shutter tile.
+    /// a matching target only when the user taps or holds the shutter tile.
     tray_camera: Option<u64>,
     /// One owner for the full native batch, including delayed terminal events.
     target: Option<Pick>,
@@ -87,6 +87,12 @@ enum Thumb {
 struct Thumbs(Rc<RefCell<HashMap<u64, Thumb>>>);
 
 impl State {
+    /// A hold keeps its viewfinder until lift. Stills and movies being
+    /// finalized own the same request, but have already closed the menu.
+    pub(super) fn holding_video(&self) -> bool {
+        self.menu && self.target.is_some_and(|pick| Some(pick.request) == self.tray_camera)
+    }
+
     /// Only the live view needs an extra row. Leave space for the chat, a
     /// line of editable text and any chips as the keyboard moves in and out.
     pub(super) fn viewfinder_height(&self, width: f32, available: f32, spare: f32) -> f32 {
@@ -225,6 +231,7 @@ impl MobileApp {
             }
             Event::Attachment(item) => {
                 let Some(pick) = pick else { return };
+                if self.attach.holding_video() { return; }
                 self.add_attachment_to_tab(pick.tab, pick.local, item);
             }
             Event::Rejected(message) => {
@@ -240,6 +247,7 @@ impl MobileApp {
                         cx.notify();
                         return;
                     }
+                    self.attach.menu = false;
                 }
                 let Some(pick) = pick else { return };
                 self.attach.target = None;
@@ -373,22 +381,40 @@ impl MobileApp {
     }
 
     pub(super) fn dismiss_attach_menu(&mut self) {
+        if self.attach.holding_video() {
+            // Closing the chooser mid-hold is cancellation, never a lift.
+            self.attach.target = None;
+        }
         self.attach.menu = false;
-        // After a shutter tap the normal picker lifecycle owns this camera.
+        // After a tap or lift the normal picker lifecycle owns this camera.
         if self.attach.target.is_none() {
             self.attach.stop_tray_camera();
         }
     }
 
-    fn take_tray_photo(&mut self, request: u64, cx: &mut Context<Self>) {
+    fn begin_tray_capture(&mut self, request: u64, video: bool, cx: &mut Context<Self>) {
         if !self.attach.menu || self.attach.tray_camera != Some(request)
             || self.attach.target.is_some() || !self.can_preview_camera()
         {
             return;
         }
         let local = self.is_local_chat();
-        if media::camera_snapshot(request, local) {
-            haptics::play(Haptic::Light);
+        let capture = if video {
+            let max_bytes = if local {
+                let used = self.attach.pending.iter().map(|item| item.bytes.len()).sum();
+                jcode_mobile_core::mobile_sync::MAX_ATTACHMENT_BYTES.saturating_sub(used)
+            } else {
+                jcode_mobile_core::session::MAX_VIDEO_BYTES
+            };
+            media::camera_movie(request, media::Movie::Start { max_bytes })
+        } else {
+            media::camera_snapshot(request, local).then_some(())
+                .ok_or("Camera isn’t ready yet. Tap again to take a photo.")
+        };
+        if let Err(message) = capture {
+            self.toast(message);
+        } else {
+            haptics::play(if video { Haptic::Rigid } else { Haptic::Light });
             self.waking_draft = None;
             self.attach.target = Some(Pick {
                 request,
@@ -396,11 +422,55 @@ impl MobileApp {
                 source: Source::Camera,
                 local,
             });
-            self.attach.menu = false;
-        } else {
-            self.toast("Camera isn’t ready yet. Tap again to take a photo.");
+            self.attach.menu = video;
         }
         cx.notify();
+    }
+
+    fn end_tray_hold(&mut self, request: u64, cancelled: bool, cx: &mut Context<Self>) {
+        if !self.attach.holding_video() || self.attach.tray_camera != Some(request) {
+            return;
+        }
+        if cancelled || !self.can_preview_camera() {
+            self.dismiss_attach_menu();
+        } else if let Err(message) = media::camera_movie(request, media::Movie::Finish) {
+            self.dismiss_attach_menu();
+            self.toast(message);
+        } else {
+            self.attach.menu = false;
+            haptics::play(Haptic::Light);
+        }
+        cx.notify();
+    }
+
+    fn tray_movie_hold(request: u64, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.entity().downgrade();
+        gpui::canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, Default::default()),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &gpui::LongPressEvent, phase, window, cx| {
+                    use gpui::TouchPhase;
+                    if !phase.capture() { return; }
+                    let Some(app) = owner.upgrade() else { return };
+                    if event.phase == TouchPhase::Started {
+                        if !hitbox.is_hovered(window) { return; }
+                        window.capture_long_press(&app);
+                    } else if !window.has_long_press_capture(&app) {
+                        return;
+                    }
+                    // Claim even a failed start. GPUI would otherwise synthesize
+                    // a photo click on lift, including after a permission prompt.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    app.update(cx, |app, cx| match event.phase {
+                        TouchPhase::Started => app.begin_tray_capture(request, true, cx),
+                        TouchPhase::Ended => app.end_tray_hold(request, false, cx),
+                        TouchPhase::Cancelled => app.end_tray_hold(request, true, cx),
+                        TouchPhase::Moved => {}
+                    });
+                });
+            },
+        ).absolute().inset_0()
     }
 
     fn begin_pick(&mut self, source: Source) -> Option<Pick> {
@@ -492,7 +562,7 @@ impl MobileApp {
     pub(super) fn park_camera_off_chat(&mut self) {
         // The native overlay outlives the GPUI row. Retire it on sends,
         // recalls and sheets that bypass the + button.
-        if self.attach.tray_camera.is_some() && self.attach.target.is_none()
+        if self.attach.tray_camera.is_some() && (self.attach.target.is_none() || self.attach.holding_video())
             && (!self.attach.menu || !self.can_preview_camera())
         {
             self.dismiss_attach_menu();
@@ -951,20 +1021,33 @@ impl MobileApp {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .a11y_button("Take photo from live preview")
+            .a11y_button(if self.attach.holding_video() {
+                "Release to attach video"
+            } else {
+                "Take photo from live preview. Hold to record video"
+            })
             .child(crate::ink_border::ink_icon("icons/camera.svg", 20., 20., t.text_muted))
             .child(Self::camera_slot(self.can_preview_camera()))
-            .on_click(cx.listener(move |this, _, _, cx| this.take_tray_photo(request, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.begin_tray_capture(request, false, cx)));
         // The desktop phone harness opts in with JCODE_MOBILE_INLINE_CAMERA.
         // Use its synthetic photo input, never a device feed or user's camera.
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let tile = tile.when_some(std::env::var_os("JCODE_MOBILE_ATTACH"), |tile, path| {
+            let recording = self.attach.holding_video();
+            let red = gpui::rgb(0xff3b30);
             tile.child(gpui::img(std::path::PathBuf::from(path)).absolute().inset_0()
                 .size_full().rounded(px(14.)).object_fit(gpui::ObjectFit::Contain))
                 .child(div().absolute().right(px(12.)).size(px(40.)).rounded_full()
-                    .bg(gpui::white()).border_3().border_color(gpui::black().opacity(0.35)))
+                    .border_3().flex().items_center().justify_center()
+                    .when(!recording, |d| d.bg(gpui::white()).border_color(gpui::black().opacity(0.35)))
+                    .when(recording, |d| d.border_color(gpui::white()).bg(gpui::black().opacity(0.4))
+                        .child(div().size(px(18.)).rounded(px(4.)).bg(red))))
+                .when(recording, |d| d.child(div().absolute().top(px(10.)).left(px(10.))
+                    .w(px(48.)).h(px(24.)).rounded(px(12.)).bg(gpui::rgb(0xba1b16))
+                    .flex().items_center().justify_center().text_size(px(12.)).text_color(gpui::white())
+                    .child("REC")))
         });
-        Some(tile.into_any_element())
+        Some(tile.child(Self::tray_movie_hold(request, cx)).into_any_element())
     }
 
     /// Only pending attachments live here. The actions share the repo line.
@@ -979,7 +1062,7 @@ impl MobileApp {
         let attaching = self
             .attach
             .target
-            .filter(|pick| !preview && pick.tab == tab);
+            .filter(|pick| !preview && pick.tab == tab && !self.attach.holding_video());
         if attaching.is_none() && pending.is_empty() {
             return None;
         }

@@ -672,6 +672,27 @@
       ]
     },
     {
+      "owner": "src/app/attachments.rs::impl:MobileApp::tray_movie_hold",
+      "renderer": true,
+      "handler": false,
+      "events": {"capture_long_press": 1, "on_mouse_event": 1},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/attachment_tests.rs::tray_video_short_touch_still_takes_a_photo_on_lift",
+            "src/app/attachment_tests.rs::tray_video_lift_over_send_appends_once_without_sending",
+            "src/app/attachment_tests.rs::tray_video_cancel_or_tab_switch_discards_late_capture",
+            "src/app/attachment_tests.rs::tray_video_rejected_hold_never_falls_through_to_snapshot",
+            "src/app/attachment_tests.rs::tray_video_hidden_or_failed_recording_unlocks_draft"
+          ],
+          "note": "Touch the live tile for 499 or 501 ms. Lift over Send, cancel, switch tabs, cover the camera, exhaust the sync budget or inject a recording error. The camera, microphone and playback of a physical recording still require an iPhone."
+        }
+      ]
+    },
+    {
       "owner": "src/app/attachments.rs::impl:MobileApp::tray_viewfinder",
       "renderer": false,
       "handler": false,
@@ -5227,7 +5248,7 @@
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
     "control_site_count": 373,
-    "event_site_count": 199,
-    "owner_count": 197
+    "event_site_count": 201,
+    "owner_count": 198
   }
 }

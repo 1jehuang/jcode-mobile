@@ -20,6 +20,7 @@ import ObjectiveC.runtime
 /// status 6: one photo could not be prepared. Not terminal.
 /// status 8: one document (bytes, possibly zero length, display name). Not terminal.
 /// status 9/10: one document was too large / unreadable. Not terminal.
+/// status 11: a movie could not be recorded. Not terminal.
 /// The first argument is the originating Rust request, never a current tab.
 public typealias MediaCallback = @convention(c) (UInt64, Int32, UnsafePointer<UInt8>?, Int, UnsafePointer<CChar>?) -> Void
 
@@ -30,14 +31,33 @@ private let maxSide: CGFloat = 1440
 private let jpegQuality: CGFloat = 0.78
 // Four photos plus base64 and command metadata fit in the sync store's row.
 private let maxPhotoBytes = 240 * 1024
-private let maxVideoBytes = 16 * 1024 * 1024
+let maxVideoBytes = 16 * 1024 * 1024
 private let maxDocumentBytes = 64 * 1024
 
-private enum PickedMedia {
+enum PickedMedia {
     case file(Data, String)
     case document(Data, String)
     case videoTooLarge, invalidVideo, invalidPhoto
     case documentTooLarge, invalidDocument
+
+    func deliver(_ request: UInt64, _ callback: MediaCallback) {
+        func send(_ status: Int32, _ data: Data, _ label: String) {
+            data.withUnsafeBytes { raw in
+                label.withCString { value in
+                    callback(request, status, raw.bindMemory(to: UInt8.self).baseAddress, data.count, value)
+                }
+            }
+        }
+        switch self {
+        case let .file(data, mime): send(0, data, mime)
+        case .videoTooLarge: callback(request, 4, nil, 0, nil)
+        case .invalidVideo: callback(request, 5, nil, 0, nil)
+        case .invalidPhoto: callback(request, 6, nil, 0, nil)
+        case let .document(data, name): send(8, data, name)
+        case .documentTooLarge: callback(request, 9, nil, 0, nil)
+        case .invalidDocument: callback(request, 10, nil, 0, nil)
+        }
+    }
 }
 
 /// Read at most one byte past the limit. Nil means oversized, not empty or unreadable.
@@ -62,7 +82,7 @@ private func videoMIME(_ url: URL) -> String? {
 }
 
 /// Read only while the camera, item provider or Files grant is valid.
-private func readVideo(_ url: URL?, mime: String? = nil) -> PickedMedia {
+func readVideo(_ url: URL?, mime: String? = nil) -> PickedMedia {
     guard let url, let mime = mime ?? videoMIME(url) else { return .invalidVideo }
     do {
         guard let data = try readBounded(url, limit: maxVideoBytes) else { return .videoTooLarge }
@@ -294,22 +314,7 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
 
     private func deliver(_ item: PickedMedia) {
         guard !finished else { return }
-        func send(_ status: Int32, _ data: Data, _ label: String) {
-            data.withUnsafeBytes { raw in
-                label.withCString { value in
-                    callback(request, status, raw.bindMemory(to: UInt8.self).baseAddress, data.count, value)
-                }
-            }
-        }
-        switch item {
-        case let .file(data, mime): send(0, data, mime)
-        case .videoTooLarge: callback(request, 4, nil, 0, nil)
-        case .invalidVideo: callback(request, 5, nil, 0, nil)
-        case .invalidPhoto: callback(request, 6, nil, 0, nil)
-        case let .document(data, name): send(8, data, name)
-        case .documentTooLarge: callback(request, 9, nil, 0, nil)
-        case .invalidDocument: callback(request, 10, nil, 0, nil)
-        }
+        item.deliver(request, callback)
     }
 
     /// Exactly one terminal status per session.
