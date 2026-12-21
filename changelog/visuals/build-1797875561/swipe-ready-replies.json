@@ -1,0 +1,26 @@
+{
+  "before": "build-1797845168",
+  "after": "build-1797875561",
+  "published_at": "2026-12-21T18:18:14Z",
+  "entry": "Doom Scroll Mode skips chats that are still working. Swipe up for the next reply and down to go back.",
+  "title": "Swipe up for a reply, down to go back",
+  "caption": "From the meeting spot, swipe up to skip the busy Bakery chat and see the bus time. Swipe down to return to the clock tower.",
+  "alt_before": "The second tab opens on the question “Best loaf?” with Bakery still working and no answer.",
+  "alt_after": "The fourth tab shows a completed Bus reply: “The next bus leaves at noon.”",
+  "fixture": "market-swipe",
+  "video": "swipe-ready",
+  "draft": "",
+  "appearance": "light",
+  "crop": [
+    0,
+    94,
+    780,
+    704
+  ],
+  "focus": [
+    10,
+    100,
+    760,
+    158
+  ]
+}

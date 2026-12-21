@@ -1,0 +1,26 @@
+{
+  "before": "build-1797845168",
+  "after": "build-1797875561",
+  "published_at": "2026-12-21T18:18:14Z",
+  "entry": "When every chat is busy, the first reply opens automatically when it’s ready.",
+  "title": "Wait for the first finished reply",
+  "caption": "All four chats are busy. Watch the empty Inbox open the Bakery answer on its own when the second tab finishes.",
+  "alt_before": "The first tab stays on the unanswered Market question “Where should we meet?” even after the second tab finishes.",
+  "alt_after": "The second tab opens with the finished Bakery answer: “Try the rosemary sourdough.”",
+  "fixture": "market-wait",
+  "video": "review-update",
+  "draft": "",
+  "appearance": "light",
+  "crop": [
+    0,
+    94,
+    780,
+    946
+  ],
+  "focus": [
+    10,
+    100,
+    760,
+    158
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "before": "build-1797845168",
+  "after": "build-1797875561",
+  "published_at": "2026-12-21T18:18:14Z",
+  "entry": "New replies move to the front without interrupting what you’re reading.",
+  "title": "The newest answer comes next",
+  "caption": "Bakery finishes while the meeting spot stays on screen. Swipe up to see the bread recommendation ahead of the older bus reply.",
+  "alt_before": "The third tab is selected. Flowers is still working on the question “Which flowers last?”",
+  "alt_after": "The second tab is selected. Bakery suggests trying the rosemary sourdough.",
+  "fixture": "market-fresh",
+  "video": "swipe-live",
+  "draft": "",
+  "appearance": "dark",
+  "crop": [
+    0,
+    94,
+    780,
+    704
+  ],
+  "focus": [
+    10,
+    100,
+    760,
+    158
+  ]
+}

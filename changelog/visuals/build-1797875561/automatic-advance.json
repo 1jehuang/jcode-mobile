@@ -1,0 +1,26 @@
+{
+  "before": "build-1797845168",
+  "after": "build-1797875561",
+  "published_at": "2026-12-21T18:18:14Z",
+  "entry": "If your current chat starts working, review moves to the next ready chat.",
+  "title": "Move on when a chat gets busy",
+  "caption": "A follow-up arrives in Market. Without a swipe, the reader moves to the next finished conversation.",
+  "alt_before": "Market stays open with a follow-up asking if the tower is near the market. Its task is still in progress.",
+  "alt_after": "The fourth tab opens with the Bus answer about the noon departure. The first tab is busy.",
+  "fixture": "market-followup",
+  "video": "review-update",
+  "draft": "",
+  "appearance": "dark",
+  "crop": [
+    0,
+    94,
+    780,
+    666
+  ],
+  "focus": [
+    10,
+    100,
+    760,
+    158
+  ]
+}
