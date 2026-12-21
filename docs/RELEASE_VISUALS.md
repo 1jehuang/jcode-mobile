@@ -385,6 +385,11 @@ with libx264 and `ffprobe`. Allow several GiB for uncompressed temporary frames.
 | `tap-workspace` | Internal `tab-focus`: tap the third tab in workspace 2, then the first tab in that same group. Both layouts share these tap points. |
 | `attach-video` | Internal `draft-video`: Add, then choose a generated MP4. `chat-video` shows the controls on a sent message and its reply. Neither simulates the native player. |
 
+For internal Inkflow comparisons, use `observe` with `tab-activity` (chat) or
+`tab-activity-map` (session map). Keep all four tabs in workspace 2 in frame.
+The baseline must stay still. On the new build only the first three strokes
+should move in both halves of the clip. Omit `video` for a Reduce Motion still.
+
 [`gestures.py`](../scripts/release_visuals/gestures.py) defines allowed fixtures,
 contact coordinates in 2× screen pixels, timing and the shared poster frame.
 The crop must include the entire gesture. Do not put event scripts, commands,

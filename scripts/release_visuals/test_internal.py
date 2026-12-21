@@ -312,6 +312,47 @@ class InternalTests(unittest.TestCase):
         internal.interact('tab-focus', touch)
         touch.assert_called_once_with('mousemove', 493, 142, 'click', 1)
 
+    def test_working_tabs_visit_each_chat_and_verify_the_map_before_recording(self):
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            internal.interact('tab-activity', self.fail)
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]))
+        self.enterContext(patch.dict(internal.os.environ, {'DISPLAY': ':7'}))
+        grab = self.enterContext(patch('PIL.ImageGrab.grab'))
+        line = Image.new('RGB', (8, 14), 'black')
+        line.paste('white', (0, 4, 8, 8))
+        cell = Image.new('RGB', (8, 8), '#4e849f')
+        chats = internal.inventory('tab-activity')
+        self.assertEqual([s['title'] for s in chats if s['live'] and s['busy']],
+                         ['Trail guide', 'Lake map', 'Packing list'])
+        self.assertEqual([s['layout']['workspace'] for s in chats[:4]], [2]*4)
+        for action in internal.TAB_ACTIVITY:
+            self.assertEqual(internal.inventory(action), chats)
+            scene = self.scene | dict(fixture=action, crop=[228, 90, 320, 108])
+            for option, reduced in [({}, '1'), ({'video': 'observe'}, '0')]:
+                render.validate(scene | option, self.pins, internal=True)
+                _, env = phone.sandbox(scene | option, '/app', None)
+                self.assertEqual(env['JCODE_MOBILE_REDUCE_MOTION'], reduced)
+            touch = Mock()
+            grab.side_effect = [line, line, line, cell]
+            internal.interact(action, touch)
+            steps = [call.args for call in touch.call_args_list]
+            self.assertEqual(steps[:3], [('mousemove', x, 142, 'click', 1, 'sleep', '0.5')
+                                         for x in (376, 432, 320)])
+            if action == 'tab-activity-map':
+                self.assertIn('mousedown', steps[3])
+                self.assertEqual(steps[3][-7:], ('mousemove', 136, 984, 'click', 1, 'sleep', '1.2'))
+                grab.assert_called_with(bbox=(630, 320, 638, 328), xdisplay=':7')
+            else:
+                self.assertEqual(len(steps), 3)
+        grab.side_effect = [cell]
+        with self.assertRaisesRegex(RuntimeError, 'selected working tab'):
+            internal.interact('tab-activity', Mock())
+        grab.side_effect = [line]*4
+        with self.assertRaisesRegex(RuntimeError, 'session map'):
+            internal.interact('tab-activity-map', Mock())
+
     def test_doom_scroll_chats_and_matched_return_to_the_original_tab(self):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))

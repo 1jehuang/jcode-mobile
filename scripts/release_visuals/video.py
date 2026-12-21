@@ -9,10 +9,11 @@ import subprocess
 import tempfile
 
 if __package__:
-    from . import common, gestures, phone, previews
+    from . import common, gestures, internal, phone, previews
 else:
     import common
     import gestures
+    import internal
     import phone
     import previews
 
@@ -111,6 +112,37 @@ def _sample(image):
 def _error(a, b):
     from PIL import ImageChops, ImageStat
     return sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) / 3
+
+
+def _tab_motion(stream, crop, count, side):
+    """Tiny ink changes disappear in a whole-screen mean, especially above the map."""
+    from PIL import ImageChops
+
+    x, y, w, h = crop
+    boxes = [(cx-16-x, 103-y, cx+16-x, 170-y) for cx in (*internal.WORKING_TABS, internal.IDLE_TAB)]
+    if any(left < 0 or top < 0 or right > w or bottom > h for left, top, right, bottom in boxes):
+        raise ValueError('Include all three working tabs and the idle fourth tab in the crop')
+    # Only the three working strokes may change, and only on the new build.
+    marks = boxes[:-1] if side == 'after' else ()
+    first = _frame(stream, (w, h), 0)
+    # Check both halves independently. Allow any starting phase, but not a
+    # static bar, a single transition or motion from an unrelated spinner.
+    for start, stop in ((0, count // 2), (count // 2, count)):
+        reference = _frame(stream, (w, h), start)
+        poses = [(box, reference.crop(box), set()) for box in marks]
+        for i in range(start, stop):
+            frame = _frame(stream, (w, h), i)
+            change = ImageChops.difference(first, frame)
+            for box, initial, seen in poses:
+                change.paste(0, box)
+                mark = frame.crop(box)
+                if _error(initial, mark) > .5:
+                    seen.add(mark.tobytes())
+            if change.getbbox():
+                raise ValueError(f'Unexpected motion in the {side} tab strip')
+        if any(len(seen) < 4 for _, _, seen in poses):
+            raise ValueError('Expected repeated motion on all three working tabs')
+    return bool(marks)
 
 
 def _replay(first, second, label, *, encoded=False):
@@ -225,6 +257,8 @@ def render(path, output, capture, pins, *, check=False):
                     raise ValueError(f'Incomplete {side} capture')
                 evidence = common._evidence(proof, scene[side], native)
                 samples = [_sample(_frame(stream, size, i)) for i in range(count)]
+                if scene['fixture'] in internal.TAB_ACTIVITY:
+                    moving |= _tab_motion(stream, scene['crop'], count, side)
                 if not attempt:
                     source[side] = evidence
                     streams[side] = stream

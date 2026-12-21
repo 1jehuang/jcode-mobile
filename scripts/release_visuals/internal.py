@@ -23,7 +23,10 @@ DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'd
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 SANDBOX = ('sandbox-working', 'sandbox-sidebar')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
-TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus')
+TAB_ACTIVITY = ('tab-activity', 'tab-activity-map')
+WORKING_TABS = (320, 376, 432)  # Centers in the expanded second workspace at 2x.
+IDLE_TAB = 488
+TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus', *TAB_ACTIVITY)
 TAB_PLUS = ('tab-plus', 'tab-plus-map')
 QUEUED = ('queued-inputs', 'queued-photo')
 CAMERA_RECORDINGS = ('attachment-recording', 'attachment-recorded')
@@ -362,8 +365,12 @@ def inventory(action):
         completed = (2 if action == 'tab-phases' else 0, 1, 2, 4, 4, 3, 2, None)
         for i, (session, done) in enumerate(zip(sessions, completed, strict=True)):
             workspace, column = divmod(i, len(sizes_kib))
+            if action in TAB_ACTIVITY:
+                # Keep the working group near the overview minimap.
+                workspace = 1 - workspace
             session['layout'].update(workspace=workspace+1, column=column+1)
-            session.update(transcript_bytes=sizes_kib[column] * 1024, message_count=2, busy=i == 0, todos=[])
+            busy = i < len(WORKING_TABS) if action in TAB_ACTIVITY else i == 0
+            session.update(transcript_bytes=sizes_kib[column] * 1024, message_count=2, busy=busy, todos=[])
             if done is not None:
                 for j, task in enumerate(('Research', 'Outline', 'Draft', 'Review')):
                     status = 'completed' if j < done else 'pending'
@@ -724,6 +731,30 @@ def interact(action, touch):
                   'sleep', '0.09', 'mousemove', 205, 482, 'sleep', '0.15')
             if action == 'sidebar-closed':
                 touch('mouseup', 1)
+    elif action in TAB_ACTIVITY:
+        if __file__ != '/internal.py' or not Path('/preview').is_file():
+            raise RuntimeError('Working tabs require the phone capture namespace')
+        from PIL import ImageGrab
+
+        # Lazy tabs only become connected after opening their transcript.
+        # Visit Lake map and Packing list, then return to Trail guide. Check
+        # the stationary underline, never a particular phase of the animation.
+        first, *others = WORKING_TABS
+        for x in (*others, first):
+            touch('mousemove', x, 142, 'click', 1, 'sleep', '0.5')
+            line = ImageGrab.grab(bbox=(x-4, 172, x+4, 186), xdisplay=os.environ['DISPLAY'])
+            low, high = line.convert('L').getextrema()
+            if high - low < 100:
+                raise RuntimeError('Expected a selected working tab in workspace 2')
+        if action == 'tab-activity-map':
+            # Use Show map in the active tab's sheet. Message menu rows vary.
+            touch('mousemove', first, 142, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1,
+                  'sleep', '0.35', 'mousemove', 136, 984, 'click', 1, 'sleep', '1.2')
+            # The blue cell in row two distinguishes the overview from chat.
+            cell = ImageGrab.grab(bbox=(630, 320, 638, 328), xdisplay=os.environ['DISPLAY'])
+            red, _, blue = cell.convert('RGB').getextrema()
+            if blue[0] - red[1] < 40:
+                raise RuntimeError('Workspace 2 did not open in the session map')
     elif action == 'tab-focus':
         # Tap Picnic, the third tab in the second laptop workspace.
         touch('mousemove', 493, 142, 'click', 1)

@@ -200,6 +200,37 @@ class GestureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 video._replay(first, changed, 'test')
 
+    def test_working_tabs_need_local_motion_on_each_bar_in_both_halves(self):
+        def record(crop, centers=(320, 376, 432), *, phase=0, stop=24):
+            raw = io.BytesIO()
+            for i in range(24):
+                frame = Image.new('RGB', crop[2:], 'white')
+                idle = 488 - crop[0]
+                frame.paste('gray', (idle-4, 24, idle+4, 76))
+                for j, center in enumerate(centers):
+                    x = center - crop[0]
+                    y = 36 + (min(i, stop) + phase + 3*j) % 12
+                    frame.paste('black', (x-1, y, x+1, y+4))
+                raw.write(frame.tobytes())
+            return raw
+
+        crop = [228, 90, 320, 108]
+        for area in (crop, [252, 90, 528, 360]):
+            self.assertFalse(video._tab_motion(record(area, stop=0), area, 24, 'before'))
+            for phase in (0, 5):
+                self.assertTrue(video._tab_motion(record(area, phase=phase), area, 24, 'after'))
+            for stray in (348, 488):  # Gap between bars, then the idle tab.
+                with self.assertRaisesRegex(ValueError, 'Unexpected motion'):
+                    video._tab_motion(record(area, (320, 376, 432, stray)), area, 24, 'after')
+        for raw in (record(crop, stop=0), record(crop, stop=12), record(crop, (320, 432))):
+            with self.assertRaisesRegex(ValueError, 'repeated motion'):
+                video._tab_motion(raw, crop, 24, 'after')
+        with self.assertRaisesRegex(ValueError, 'Unexpected motion'):
+            video._tab_motion(record(crop), crop, 24, 'before')
+        for clipped in ([328, 90, 320, 108], [228, 90, 232, 108]):
+            with self.assertRaisesRegex(ValueError, 'Include all three'):
+                video._tab_motion(record(clipped), clipped, 24, 'after')
+
     def test_labels_require_evidence_and_preserve_revision(self):
         pin = dict(revision='1234abcd' + '0'*32)
         with patch.object(previews, '_app_version', return_value='1.0'):
