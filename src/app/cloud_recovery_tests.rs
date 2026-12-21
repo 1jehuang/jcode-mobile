@@ -62,6 +62,7 @@ fn cloud_edit_recovers_original_movie_only_after_the_new_draft_is_clear(cx: &mut
     draw(cx);
     assert!(cx.debug_bounds("video-frames-disclosure").is_none());
     assert!(cx.debug_bounds("prompt-badge-1").is_none());
+    assert!(cx.debug_bounds("queue-number-1").is_none());
     assert!(cx.debug_bounds("edit-rejected-1").unwrap().size.height >= px(44.));
     tap(cx, "edit-rejected-1");
     view.update(cx, |app, cx| {
@@ -144,10 +145,21 @@ fn cloud_edit_never_offers_to_resend_an_uncertain_delivery(cx: &mut TestAppConte
     draw(cx);
     assert!(cx.debug_bounds("edit-rejected-1").is_none());
     assert!(cx.debug_bounds("edit-rejected-2").is_none());
-    view.update(cx, |app, _| {
+    assert!(cx.debug_bounds("queue-number-1").is_none());
+    view.update(cx, |app, cx| {
         assert!(app.session.interrupt_unconfirmed(2));
         assert!(app.session.take_rejected_prompt(1).is_none());
         assert!(app.session.take_rejected_prompt(2).is_none());
         assert!(app.auto_send.is_none());
+        app.send_prompt("Rejected".into(), vec![]);
+        rejected(app, ErrorCode::InvalidRequest, LOGIN_REFRESH_FAILED);
+        app.send_prompt("Another task".into(), vec![]);
+        app.send_prompt("Real Q1".into(), vec![]);
+        cx.notify();
     });
+    draw(cx);
+    assert!(cx.debug_bounds("edit-rejected-3").is_some());
+    assert!(cx.debug_bounds("queue-number-1").is_some());
+    assert!(cx.debug_bounds("queue-number-2").is_none());
+    assert!(cx.debug_bounds("prompt-badge-2").is_some());
 }

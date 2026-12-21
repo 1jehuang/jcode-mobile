@@ -3505,7 +3505,7 @@ impl MobileApp {
     /// A queue position isn't a delivered turn. Keep its label until the real
     /// receipt arrives, but use the transcript's own text, gutter and photos.
     fn pending_card(
-        position: usize,
+        position: impl Into<Option<usize>>,
         stage: &'static str,
         text: &str,
         photos: Option<gpui::Div>,
@@ -3517,7 +3517,7 @@ impl MobileApp {
             Some((end, _)) => format!("{}…", &text[..end]),
             None => text.to_owned(),
         };
-        pinned_prompt::card(Some(position), Some(stage), text, photos, t).flex_none().min_w_0()
+        pinned_prompt::card(position.into(), Some(stage), text, photos, t).flex_none().min_w_0()
     }
 
     fn render_regular_entry(
@@ -3542,7 +3542,7 @@ impl MobileApp {
                     else if session.recalling_interrupt(id) { "Taking back…" }
                     else if ready || !active { "Queued" } else { "Submitted" };
                 Self::pending_card(
-                    prompt_n.expect("queued entries have a local position"),
+                    prompt_n,
                     stage, &e.text, self.render_prompt_photos(images, t, cx), t,
                 )
                 .debug_selector(move || format!("cloud-queued-{id}"))

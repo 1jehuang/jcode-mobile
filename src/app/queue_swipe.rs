@@ -193,7 +193,7 @@ impl MobileApp {
             _ => "Not sent",
         };
         div().id(("edit-rejected", id)).debug_selector(move || format!("edit-rejected-{id}"))
-            .pl(px(30.)).min_h(px(44.)).flex().items_center().gap(px(10.))
+            .pl(px(8.)).min_h(px(44.)).flex().items_center().gap(px(10.))
             .child(label(title, t.warning, 12.).min_w_0())
             .child(label("Edit", t.text_strong, 13.).flex_none().underline())
             .when(active, |row| row.a11y_button(format!("{title}. Edit message")).cursor_pointer()

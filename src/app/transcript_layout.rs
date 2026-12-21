@@ -95,6 +95,11 @@ pub(super) fn numbered_entries(
         // Pending positions are local to this tab and do not advance the
         // delivered counter, even when the first loaded turn is unknown.
         if entry.is_queued {
+            // An unconfirmed delivery or an editable failure isn't in the
+            // queue. Neither should displace the next real Q1.
+            if session.interrupt_unconfirmed(entry.id) {
+                return (entry, None);
+            }
             queued += 1;
             return (entry, Some(queued));
         }

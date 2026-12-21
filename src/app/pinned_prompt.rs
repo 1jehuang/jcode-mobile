@@ -48,7 +48,7 @@ fn badge_text(number: usize, status: Option<&str>) -> String {
         None => "",
         Some("Queued" | "Taking back…") => "Q",
         Some("Transcribing…") => "…",
-        Some("Not sent" | "Needs review" | "Delivery unconfirmed") => "!",
+        Some("Needs review" | "Delivery unconfirmed") => "!",
         Some(_) => "↑",
     };
     format!("{prefix}{number}")

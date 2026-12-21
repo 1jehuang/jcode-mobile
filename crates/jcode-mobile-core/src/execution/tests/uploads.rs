@@ -129,6 +129,78 @@ fn direct_loopback_upload_preserves_media_order_holds_and_withdraws_before_accep
 }
 
 #[test]
+fn direct_loopback_upload_refusal_releases_each_held_follow_up_for_edit_not_retry() {
+    use super::rejections::{REFRESH, plain};
+    let (open, gate) = mpsc::channel();
+    let (port, server) = fixture(move |s| {
+        s.resume();
+        let mut first = s.expect("/v1/mobile/turn");
+        assert_eq!(first.body["images"], json!([jpeg(2)]));
+        gate.recv_timeout(WAIT).unwrap();
+        plain(&mut first, "409 Conflict", REFRESH, REFRESH.len());
+        drop(first);
+        // The original turn never opened an inbox. The only next HTTP
+        // operation must be the user's explicit, unrelated new prompt.
+        let mut next = s.expect("/v1/mobile/turn");
+        assert_eq!(next.body["content"], "different task");
+        next.stream();
+        next.end(
+            "200 OK",
+            json!({"session_id":SID,"response":"done"}).to_string(),
+        );
+    });
+    let (conn, rx, mut state) = ready(port);
+    state.apply_intent(LocalIntent::UserSentMessage("watch".into()));
+    state.attach_images_to_last_prompt(vec![clip(2)]);
+    let root = state.transcript.last().unwrap().id;
+    conn.send(|id| Request::MessageWithImages {
+        id,
+        content: "watch".into(),
+        images: vec![clip(2)],
+    });
+    let [a, b] = [3, 4].map(|n| queue(&conn, &mut state, n));
+    while !state.can_recall_now(b, &conn) {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert!(state.uploading_media());
+    open.send(()).unwrap();
+    loop {
+        let output = rx.recv_timeout(WAIT).unwrap();
+        let done = matches!(output, ConnectionOutput::Event(E::TurnDone { .. }));
+        state.apply(output);
+        if done {
+            break;
+        }
+    }
+    assert!(!state.is_processing && !state.uploading_media() && !state.has_pending_interrupts());
+    assert_eq!(state.rejection(root), Some(LOGIN_REFRESH_FAILED));
+    assert_eq!(state.error_banner.as_deref(), Some(LOGIN_REFRESH_FAILED));
+    assert_eq!(
+        state.take_rejected_prompt(b),
+        Some(("again".into(), vec![clip(4)]))
+    );
+    assert_eq!(
+        state.take_rejected_prompt(a),
+        Some(("again".into(), vec![clip(3)]))
+    );
+    state.apply_intent(LocalIntent::UserSentMessage("different task".into()));
+    conn.send(|id| Request::Message {
+        id,
+        content: "different task".into(),
+    });
+    while state.is_processing {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert_eq!(state.transcript.last().unwrap().text, "done");
+    assert_eq!(
+        state.take_rejected_prompt(root),
+        Some(("watch".into(), vec![clip(2)]))
+    );
+    conn.stop();
+    server.join().unwrap();
+}
+
+#[test]
 fn direct_loopback_upload_decode_failure_is_not_a_partial_send_or_a_false_turn_end() {
     let (port, server) = fixture(|s| {
         s.resume();

@@ -5,7 +5,7 @@ use jcode_sdk::api::ErrorCode;
 // Wire fixtures from the gateway, deliberately independent of the mobile copy.
 const VIDEO: &str = "turn execution or persistence failed: The selected model or route (claude-sonnet-4-6) does not accept video. Choose GPT-6.3 Astra or a video-capable Gemini or OpenRouter model, or remove the attachment.";
 const WORKER: &str = "turn execution or persistence failed: Hosted video requires a compatible submitting worker. Upgrade your Jcode client and reconnect.";
-const REFRESH: &str = "turn execution or persistence failed: Jcode could not refresh the selected serverless login. Check /login or choose another account with /model.";
+pub(super) const REFRESH: &str = "turn execution or persistence failed: Jcode could not refresh the selected serverless login. Check /login or choose another account with /model.";
 
 #[test]
 fn direct_loopback_rejections_survive_turn_done_on_the_same_connection() {
@@ -108,7 +108,7 @@ fn direct_loopback_rejections_survive_turn_done_on_the_same_connection() {
     server.join().unwrap();
 }
 
-fn plain(post: &mut Http, status: &str, body: &str, length: usize) {
+pub(super) fn plain(post: &mut Http, status: &str, body: &str, length: usize) {
     write!(
         post.socket,
         "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
