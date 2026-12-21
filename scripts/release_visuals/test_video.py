@@ -128,7 +128,9 @@ class GestureTests(unittest.TestCase):
                     self.assertEqual(touches[3::3], [(604, 998), (258, 674), (512, 604)])
                 else:
                     self.assertEqual(touches.count((698, 998)), 6)
-                    self.assertEqual(touches[6:-3], list(gestures.drag(18, (365, 830), (365, 518))))
+                    self.assertEqual(touches[6:-3], list(gestures.drag(18, (365, 520), (365, 744))))
+                    lifted = max(i for i, p in enumerate(path.samples) if p and p[0] == 365)
+                    self.assertGreaterEqual(path.poster - 6 - lifted, gestures.FPS)
                 for other in ('trail-keyboard', 'trail-syntax'):
                     with self.assertRaises(ValueError):
                         gestures.timeline(name, other, crop)

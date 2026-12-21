@@ -59,9 +59,11 @@ TIMELINES = {
     'trace-trail': Timeline(('trail-chart',), rest(14) + hold(3, 386, 570) + rest(24)
                             + hold(3, 604, 998) + rest(27) + hold(3, 258, 674) + rest(30)
                             + hold(3, 512, 604) + rest(37), 88),
+    # Pan toward the first step. At the settled poster both its label and the
+    # selected decision fit completely inside the zoomed reader.
     'zoom-trail': Timeline(('trail-chart',), rest(12) + hold(3, 386, 570) + rest(22)
-                           + hold(3, 698, 998) + rest(23) + drag(18, (365, 830), (365, 518))
-                           + rest(25) + hold(3, 698, 998) + rest(35), 54),
+                            + hold(3, 698, 998) + rest(13) + drag(18, (365, 520), (365, 744))
+                            + rest(46) + hold(3, 698, 998) + rest(24), 106),
     'hold-draft': Timeline(('edit-menu',), rest(12) + hold(24, 510, 1494) + rest(36), 49),
     'swipe-tabs': Timeline(('six-tabs',), rest(12) + drag(14, (275, 550), (635, 550)) + rest(34), 44),
     'swipe-to-close': Timeline(('sidebar-closed', 'swipe-tab'), rest(12) + OPEN_DRAWER
