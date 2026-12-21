@@ -1,0 +1,26 @@
+{
+  "before": "build-1797875561",
+  "after": "build-1797888433",
+  "published_at": "2026-12-21T21:47:30Z",
+  "entry": "Tap a step to see its connections or copy its label. Tap a line or its label to highlight one path.",
+  "title": "Follow one branch",
+  "caption": "Tap the decision and copy its label. Then tap Yes and the line to Try another to trace each path.",
+  "alt_before": "The hiking plan remains a code block throughout the taps.",
+  "alt_after": "Open? lights up, Copy changes to Copied, then the Yes and No paths light up one at a time.",
+  "fixture": "trail-chart",
+  "video": "trace-trail",
+  "draft": "",
+  "appearance": "light",
+  "crop": [
+    0,
+    292,
+    780,
+    772
+  ],
+  "focus": [
+    26,
+    66,
+    728,
+    686
+  ]
+}

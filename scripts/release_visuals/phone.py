@@ -12,7 +12,8 @@ import time
 
 # Only named actions, never scene-supplied commands, environment, or URLs.
 # Geometry is in points. X11 draws at 2x, including text and vector icons.
-PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-viewer': (375, 667)}
+PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-viewer': (375, 667),
+               'trail-chart': (390, 844), 'trail-keyboard': (390, 844), 'trail-syntax': (390, 844)}
 PUBLIC_REVIEW = {'market-swipe': 'swipe-ready', 'market-fresh': 'swipe-live',
                  'market-followup': 'review-update', 'market-wait': 'review-update'}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
@@ -110,7 +111,8 @@ def sandbox(scene, binary, fixture):
         if action == 'image-viewer':
             icon = script.parents[2] / 'ios-res/Icons.xcassets/AppIcon.appiconset/AppIcon.png'
             args.extend(['--ro-bind', str(icon), '/icon.png'])
-        env.update(JCODE_MOBILE_OPEN_URL='jcode://session/preview', JCODE_MOBILE_KEYBOARD='0')
+        env.update(JCODE_MOBILE_OPEN_URL='jcode://session/preview',
+                   JCODE_MOBILE_KEYBOARD='1' if action == 'trail-keyboard' else '0')
     elif action == 'six-tabs':
         env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
     elif action in ('git-clean', 'edit-menu'):

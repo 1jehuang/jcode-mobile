@@ -1,0 +1,25 @@
+{
+  "before": "build-1797875561",
+  "after": "build-1797888433",
+  "published_at": "2026-12-21T21:47:30Z",
+  "entry": "Supported Mermaid flowcharts now appear as diagrams in chat. Other diagram types stay readable as code.",
+  "title": "A flowchart in the reply",
+  "caption": "Start at Pick a trail. Follow Yes to lunch and the hike, or follow No to try another trail.",
+  "alt_before": "The hiking plan is a Mermaid code block with five steps and a loop.",
+  "alt_after": "The Open? diamond splits into Pack lunch and Try another. An arrow loops back to the decision.",
+  "fixture": "trail-chart",
+  "draft": "",
+  "appearance": "dark",
+  "crop": [
+    0,
+    292,
+    780,
+    772
+  ],
+  "focus": [
+    26,
+    66,
+    728,
+    686
+  ]
+}
