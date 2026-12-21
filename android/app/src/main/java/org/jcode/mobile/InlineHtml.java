@@ -13,6 +13,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.accessibility.AccessibilityNodeProvider;
 import android.webkit.*;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -103,6 +104,10 @@ final class InlineHtml {
                 @Override public boolean dispatchKeyEvent(KeyEvent event) {
                     if (actions != null) actions.key(event);
                     return super.dispatchKeyEvent(event);
+                }
+                @Override public AccessibilityNodeProvider getAccessibilityNodeProvider() {
+                    AccessibilityNodeProvider nodes = super.getAccessibilityNodeProvider();
+                    return actions == null || nodes == null ? nodes : actions.accessibility(nodes);
                 }
                 @Override public void onWindowFocusChanged(boolean focused) {
                     if (!focused) clearGesture();

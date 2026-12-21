@@ -23,3 +23,9 @@ browser and share intents without launching them. A test JNI receiver checks
 draft text and success/failure, not the Rust chat queue. Guest fixtures use
 the production Rust sandbox. `native-guard.html` deliberately substitutes a
 trusted main document to test the Android checks independently of guest JS.
+
+The suite activates Chromium's virtual Share button through accessibility
+before any touch and rejects focus-only and clipped-node requests. An embedded
+panel leaves Tab with the host until touched to avoid stealing editor focus.
+Keyboard-only Tab and Enter in the fullscreen reader are tested separately
+from keyboard activation after touching an embedded control.
