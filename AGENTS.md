@@ -1,5 +1,14 @@
 # Agent instructions
 
+## Match the surrounding UI
+
+Before adding a control, find the closest existing interaction on that screen.
+Reuse its component, material, typography and motion, not just its colors.
+For brief chat feedback, prefer the shared glass pill over a new header row.
+Compare the whole screen before, during and after the change. Check that
+feedback does not shift the reader or block touches, including with larger
+text, Reduce Motion and Reduce Transparency.
+
 ## TestFlight after edits
 
 Whenever you finish a round of edits to the iOS app, ship a TestFlight build
