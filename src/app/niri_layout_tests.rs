@@ -91,12 +91,16 @@ fn doom_scroll_ranks_fresh_computer_activity_without_waking_tabs(cx: &mut TestAp
         catalog(app, rows(false, 1), false, cx);
         catalog(app, rows(true, 2), false, cx);
         app.set_doom_scroll(true, cx);
-        assert_eq!(app.swipe_neighbors(), (Some(1), Some(2)));
+        assert_eq!(app.swipe_neighbors(), (Some(2), Some(2)));
         assert!(app.parked.iter().all(|p| p.lazy_startup));
         // Reviewing must not change the parked tabs' delivery state.
         assert!(!app.computer_session(1).unwrap().busy);
         assert!(app.computer_session(2).unwrap().busy);
     });
+}
+
+fn review_plan(status: &str) -> serde_json::Value {
+    json!([{"id":"1", "content":"Pack", "status":status, "priority":"high"}])
 }
 
 #[gpui::test]
@@ -115,9 +119,7 @@ fn doom_scroll_prefers_completed_plans_on_unopened_computer_tabs(cx: &mut TestAp
                     } else {
                         "completed"
                     };
-                    row.todos = Some(json!([{
-                        "id":"1", "content":"Pack", "status":status, "priority":"high"
-                    }]));
+                    row.todos = Some(review_plan(status));
                     assert!(row.todo_snapshot().is_some());
                 }
                 row
@@ -132,7 +134,7 @@ fn doom_scroll_prefers_completed_plans_on_unopened_computer_tabs(cx: &mut TestAp
         );
         assert_eq!(
             app.computer_session(previous.unwrap()).unwrap().session_id,
-            "busy"
+            "cancelled"
         );
         assert!(
             app.parked
@@ -140,6 +142,90 @@ fn doom_scroll_prefers_completed_plans_on_unopened_computer_tabs(cx: &mut TestAp
                 .all(|p| p.lazy_startup && p.session.transcript.is_empty())
         );
     });
+}
+
+fn review_touch(cx: &mut gpui::VisualTestContext, phase: gpui::TouchPhase, dy: f32) {
+    crate::app::navigation_coverage::touch_at(cx, 7, phase, gpui::point(px(195.), px(360. + dy)));
+}
+
+#[gpui::test]
+fn doom_scroll_follows_a_new_computer_completion_across_workspaces(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let (view, cx) = mount(cx);
+    let mut first = tile("first", "alpha", [1, 1, 1, 1], "");
+    let idle = tile("idle", "alpha", [1, 2, 1, 1], "");
+    let mut plan = tile("plan", "alpha", [1, 3, 1, 1], "");
+    first.updated_at_ms = Some(1);
+    plan.updated_at_ms = Some(1);
+    plan.busy = true;
+    plan.todos = Some(review_plan("in_progress"));
+    view.update(cx, |app, cx| {
+        catalog(app, vec![first.clone(), idle.clone(), plan.clone()], false, cx);
+        app.set_doom_scroll(true, cx);
+        assert_eq!(app.swipe_neighbors(), (Some(2), Some(1)));
+    });
+    draw(cx);
+
+    // The old next tab started work. The newly finished plan now precedes idle.
+    first.updated_at_ms = Some(2);
+    first.busy = true;
+    plan.updated_at_ms = Some(2);
+    plan.busy = false;
+    plan.todos = Some(review_plan("completed"));
+    view.update(cx, |app, cx| {
+        catalog(app, vec![first, idle, plan], false, cx);
+        assert!(app.parked.iter().all(|p| p.lazy_startup));
+        assert!(app.computer_session(3).unwrap().busy, "still the original seed");
+    });
+    draw(cx);
+
+    // Activating the stale seed must neither bounce away nor lose the return trip.
+    for (dy, to) in [(-170., 3), (-170., 2), (-170., 3), (170., 2)] {
+        review_touch(cx, Started, 0.);
+        review_touch(cx, Moved, dy);
+        view.read_with(cx, |app, _| assert_eq!(app.swipe_target().map(|p| p.0), Some(to)));
+        review_touch(cx, Ended, dy);
+        draw(cx);
+        view.read_with(cx, |app, _| assert_eq!(app.active_tab, to));
+    }
+}
+
+#[gpui::test]
+fn doom_scroll_cancels_a_held_page_when_an_open_computer_tab_goes_busy(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let (view, cx) = mount(cx);
+    let mut target = tile("target", "alpha", [1, 1, 1, 1], "");
+    let other = tile("other", "alpha", [1, 1, 2, 1], "");
+    target.updated_at_ms = Some(1);
+    view.update(cx, |app, cx| {
+        catalog(app, vec![target.clone(), other.clone()], false, cx);
+        app.focus_tab(1, cx);
+        app.focus_tab(0, cx); // Park an opened, idle computer chat, not a lazy seed.
+        app.set_doom_scroll(true, cx);
+    });
+    draw(cx);
+    review_touch(cx, Started, 0.);
+    review_touch(cx, Moved, -170.);
+    assert!(cx.debug_bounds("panel-preview-1").is_some());
+
+    target.updated_at_ms = Some(2);
+    target.busy = true;
+    view.update(cx, |app, cx| catalog(app, vec![target, other], false, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("panel-preview-2").is_none());
+    review_touch(cx, Moved, -230.);
+    view.read_with(cx, |app, _| assert!(app.swipe_target().is_none()));
+    review_touch(cx, Ended, -230.);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.swipe_neighbors(), (Some(2), Some(2)));
+    });
+
+    // Only a fresh contact may page to the replacement.
+    review_touch(cx, Started, 0.);
+    review_touch(cx, Moved, -170.);
+    review_touch(cx, Ended, -170.);
+    view.read_with(cx, |app, _| assert_eq!(app.active_tab, 2));
 }
 
 #[gpui::test]
