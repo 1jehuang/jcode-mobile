@@ -22,7 +22,12 @@ The only runtime origin is `https://runtime.jcode.sh`, with proxies and redirect
 disabled. `/health` must advertise `mobile.cloud.v1`, `turns.stream.v1`,
 `turns.cancel.v1` and `turn_context.v1`. The account exchange at `/v1/auth/exchange`
 uses empty credentials and requires an existing Anthropic or OpenAI default.
-Changing providers re-exchanges for the same tenant before the next turn.
+The provider used for discovery is not a model preference. When creating a
+blank chat, the gateway can select a provider using the account's automatic
+pool priorities and cached availability. It saves that choice and returns it
+on creation and runtime checks. If it differs from the discovery grant, the
+phone gets a matching grant for the same tenant **before** posting the first
+prompt. This never retries a failed prompt or changes an existing chat's model.
 On sign-in, foreground and after a new direct attachment, Mobile can prepare
 one health check and authorization for the next blank tab. Preparation first
 requires positive enrollment. It never opens a session or starts a machine.
@@ -40,9 +45,11 @@ validation. Each connection owns its grant. Only the HTTP pool is shared.
 - SSE progress carries text, reasoning, tools, todo cards and interrupt receipts.
   Stop and interleave address the exact active turn. Urgent injection and
   withdrawing a queued interrupt are unavailable in v1, not silently acknowledged.
-- Ordinary turns run without a sandbox. Workspace tools report that no environment
-  is attached until the agent explicitly uses `env` with `action=start`. `action=list`
-  only reports status. Chats reuse the same account sandbox over independent
+- Ordinary turns run without a sandbox. A workspace tool without a selection
+  tells the agent it did not run, so the agent can call `env` with
+  `action=sandbox` or explicitly switch to a shared computer and check the
+  result before trying that tool. `action=list` only reports status.
+  Chats reuse the same account sandbox over independent
   connections. The runtime releases each connection after 60 seconds with no
   outstanding tool calls. The guest has a further 180-second idle grace period
   and a four-hour maximum lifetime.
