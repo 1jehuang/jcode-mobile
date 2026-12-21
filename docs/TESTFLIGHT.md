@@ -12,6 +12,8 @@ tester access. Check App Store Connect for current availability and expiration.
 - Swipe up for the next ready chat, down to retrace. Inbox and Backlog skip running chats. Fresh replies move ahead of the remaining chats without replacing the current reader or changing a held swipe. Review advances if the current chat starts working and waits if none are ready.
 - Isolated 18-file change from `b0012f9` through `e33fac0` on the signed #114 source. Locked tests: 1,359 on the signed source and 1,409 on development, each with 22 ignored. Both passed 65 focused tests. Verified both Git archives, matching arm64 symbols, four signatures, three distribution profiles and 40 SHA-256 resource seals.
 - Checked five scenarios in ten combinations of appearance, text size, Reduce Motion and Reduce Transparency on the candidate. Rendered and replayed four clips and one still against #114, covering both swipe directions, a fresh completion, automatic advance, the all-busy Inbox and recovery. These are synthetic Linux GPUI phone previews, not iPhone captures. The offline suites passed 106 visual and 189 release-tool tests.
+- **External release.** At 18:18:14 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `04051f66-a503-44ee-8873-da00df142786`, mobile source `5a2b9555aa83a66d1008f1baa8d2a354ba02a607`.
+- The managed external service submitted this build to TestFlight review. Review `APPROVED`. Verified the four en-US What to Test lines, enabled group link and automatic notifications.
 
 ## Build 1797845168, Doom Scroll Inbox and Backlog, December 21, 2026 (UTC)
 
