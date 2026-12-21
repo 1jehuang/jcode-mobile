@@ -70,7 +70,7 @@ fn sensitive(value: &str, prefix: &str) -> Result<HeaderValue> {
     Ok(header)
 }
 
-fn bearer(token: &str) -> Result<HeaderValue> {
+pub(crate) fn bearer(token: &str) -> Result<HeaderValue> {
     sensitive(token, "Bearer ")
 }
 

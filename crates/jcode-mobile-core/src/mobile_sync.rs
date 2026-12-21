@@ -26,6 +26,8 @@ fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .max_redirects(0)
+            .proxy(None)
             .http_status_as_error(false)
             .user_agent(CLIENT_NAME)
             .build()
@@ -176,6 +178,27 @@ fn optional_context<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(value).ok())
 }
 
+// These are hints, never a grant. Preserve legacy browsing on a missing,
+// malformed or newer field without turning an unknown value into permission.
+fn optional_runtime<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(match value.as_str() {
+        Some(name @ ("local" | "serverless")) => Some(name.to_owned()),
+        _ => None,
+    })
+}
+
+fn optional_pending<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_bool())
+}
+
+pub(crate) fn native_session_id(id: &str) -> bool {
+    id.strip_prefix("session_").is_some_and(|suffix| !suffix.is_empty())
+        && !crate::execution::is_execution_session(id)
+        && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 /// Keep the plan, progress and items in the same comparison key. Metadata-only polls
 /// and parked tabs compare `todos` even when the transcript hasn't changed.
 fn synced_todos<'de, D: serde::Deserializer<'de>>(
@@ -209,6 +232,12 @@ pub struct SyncedSession {
     pub session_id: String,
     pub title: Option<String>,
     pub source: String,
+    /// Durable routing hint, independent of the computer's expiring live context.
+    #[serde(default, deserialize_with = "optional_runtime")]
+    pub runtime: Option<String>,
+    /// Only a fresh single-session read can rule out unconfirmed relay delivery.
+    #[serde(default, deserialize_with = "optional_pending")]
+    pub pending_delivery: Option<bool>,
     pub host: Option<String>,
     pub model: Option<String>,
     #[serde(default, deserialize_with = "optional_context")]
@@ -237,6 +266,16 @@ pub struct SyncedSession {
 }
 
 impl SyncedSession {
+    pub fn native_serverless(&self) -> bool {
+        self.source == "local" && self.runtime.as_deref() == Some("serverless")
+            && native_session_id(&self.session_id)
+    }
+
+    /// For display only. Never use a list row or parked tab to authorize a turn.
+    pub fn offline_for_native(&self) -> bool {
+        self.native_serverless() && !self.live && !self.busy && self.pending_delivery == Some(false)
+    }
+
     /// A legacy host is a source label, not proof that any tool ran there.
     pub fn live_environments(&self) -> Option<&[crate::ExecutionEnvironment]> {
         let context = self.context.as_ref()?;
@@ -681,11 +720,16 @@ struct Transfer<'a> {
     kind: &'static str,
     session_id: &'a str,
     text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    explicit_copy: Option<bool>,
 }
 
-fn transfer_body<'a>(session: &'a SyncedSession, text: &'a str) -> Result<Transfer<'a>, String> {
+fn transfer_body<'a>(session: &'a SyncedSession, text: &'a str, explicit: bool) -> Result<Transfer<'a>, String> {
     if !session.can_transfer() {
         return Err("Only local synced sessions can be transferred".into());
+    }
+    if !explicit && session.runtime.as_deref() == Some("serverless") {
+        return Err("Choose to make a separate copy of this serverless chat.".into());
     }
     transcript_path(&session.session_id)?;
     if text.trim().is_empty() {
@@ -695,6 +739,7 @@ fn transfer_body<'a>(session: &'a SyncedSession, text: &'a str) -> Result<Transf
         kind: "transfer",
         session_id: &session.session_id,
         text: text.trim(),
+        explicit_copy: explicit.then_some(true),
     })
 }
 
@@ -730,16 +775,20 @@ fn request_with_disposition(
 ) -> Result<serde_json::Value, String> {
     let url = format!("{}{path}", account.api_base.trim_end_matches('/'));
     let agent = agent();
-    let auth = format!("Bearer {}", account.api_key);
+    let auth = crate::execution::bearer(&account.api_key).map_err(|_| "Invalid account credential")?;
     let mut response = match body {
         Some(body) => agent
             .post(&url)
-            .header("Authorization", &auth)
+            .header("Authorization", auth)
+            .header("Cache-Control", "no-store")
             .send_json(body),
-        None => agent.get(&url).header("Authorization", &auth).call(),
+        None => agent.get(&url).header("Authorization", auth).header("Cache-Control", "no-store").call(),
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|_| "Could not reach mobile sync")?;
     let status = response.status().as_u16();
+    if !(200..300).contains(&status) && status < 400 {
+        return Err("Unexpected mobile sync response".into());
+    }
     // Set the HTTP class before reading the body, including HTML/empty errors.
     timing.outcome = match status {
         401 => "unauthorized",
@@ -796,8 +845,18 @@ pub fn list(account: &Account) -> Result<Vec<SyncedSession>, String> {
     serde_json::from_value(value["sessions"].take()).map_err(|e| e.to_string())
 }
 
+/// Legacy continuation. A stale or unknown row never opts in to a serverless copy.
 pub fn transfer(account: &Account, session: &SyncedSession, text: &str) -> Result<Command, String> {
-    let body = serde_json::to_value(transfer_body(session, text)?).map_err(|e| e.to_string())?;
+    enqueue_transfer(account, session, text, false)
+}
+
+/// A new, independent conversation, only after an explicit user action.
+pub fn explicit_copy(account: &Account, session: &SyncedSession, text: &str) -> Result<Command, String> {
+    enqueue_transfer(account, session, text, true)
+}
+
+fn enqueue_transfer(account: &Account, session: &SyncedSession, text: &str, explicit: bool) -> Result<Command, String> {
+    let body = serde_json::to_value(transfer_body(session, text, explicit)?).map_err(|e| e.to_string())?;
     let value = request(account, "transfer", "/mobile/commands", Some(body))?;
     let command: Command =
         serde_json::from_value(value["command"].clone()).map_err(|e| e.to_string())?;
@@ -1444,6 +1503,67 @@ mod tests {
     }
 
     #[test]
+    fn native_hints_are_independent_of_heartbeat_and_pending_must_be_explicit() {
+        use serde_json::json;
+        let mut row = json!({"session_id":"session_native_1","source":"local","runtime":"serverless",
+            "live":true,"busy":true,"context":{"runtime":"serverless"}});
+        let (account, request) = mock_response(200, json!({"sessions":[row]}));
+        let listed = list(&account).unwrap().pop().unwrap();
+        assert!(listed.native_serverless() && listed.can_message() && listed.busy);
+        assert!(!listed.offline_for_native());
+        assert!(listed.pending_delivery.is_none());
+        assert!(request.join().unwrap().to_lowercase().contains("cache-control: no-store"));
+
+        row["live"] = false.into();
+        row["busy"] = false.into();
+        row["pending_delivery"] = false.into();
+        row.as_object_mut().unwrap().remove("context");
+        let (account, request) = mock_response(200, json!({"session":row}));
+        let single = lookup(&account, "session_native_1").unwrap();
+        assert!(single.offline_for_native());
+        assert!(!single.can_message() && single.context.is_none());
+        assert!(request.join().unwrap().starts_with("GET /v1/mobile/sessions/session_native_1?metadata=1&"));
+        for (field, invalid) in [
+            ("runtime", json!(null)), ("runtime", json!("local")), ("runtime", json!("future")),
+            ("runtime", json!({})), ("live", json!(true)), ("busy", json!(true)),
+            ("pending_delivery", json!(null)), ("pending_delivery", json!("false")),
+            ("pending_delivery", json!(true)), ("source", json!("cloud")),
+            ("session_id", json!("session_exec-example")), ("session_id", json!("session_")),
+            ("session_id", json!("session_a.b")), ("session_id", json!("session_a:b")),
+            ("session_id", json!(format!("session_{}", "x".repeat(121)))),
+        ] {
+            let mut changed = row.clone();
+            changed[field] = invalid;
+            changed["context"] = json!({"runtime":"serverless"});
+            let parsed: SyncedSession = serde_json::from_value(changed).unwrap();
+            assert!(!parsed.offline_for_native(), "{field}");
+        }
+        row.as_object_mut().unwrap().remove("runtime");
+        row["context"] = json!({"runtime":"serverless"});
+        let legacy: SyncedSession = serde_json::from_value(row).unwrap();
+        assert!(!legacy.native_serverless() && legacy.runtime.is_none());
+    }
+
+    #[test]
+    fn only_the_copy_action_can_opt_in_to_a_separate_serverless_chat() {
+        use serde_json::json;
+        let source: SyncedSession = serde_json::from_value(json!({
+            "session_id":"session_native", "source":"local", "runtime":"serverless"
+        })).unwrap();
+        let (account, request) = mock_response(202, json!({"command":{
+            "command_id":"12345678-1234-1234-1234-123456789abc", "kind":"transfer",
+            "session_id":"session_native", "status":"queued"
+        }}));
+        assert!(transfer(&account, &source, "ordinary message").is_err());
+        let command = explicit_copy(&account, &source, " separate ").unwrap();
+        assert_eq!(command.destination(&source.session_id), Ok(None));
+        let sent = request.join().unwrap();
+        assert!(sent.starts_with("POST /v1/mobile/commands HTTP/1.1"));
+        let body: serde_json::Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({"kind":"transfer","session_id":"session_native","text":"separate","explicit_copy":true}));
+    }
+
+    #[test]
     fn http_transfer_enqueues_explicit_kind_and_reads_new_destination() {
         let source: SyncedSession =
             serde_json::from_value(serde_json::json!({"session_id":"local-1","source":"local"}))
@@ -1614,12 +1734,12 @@ mod tests {
             serde_json::from_value(serde_json::json!({"session_id":"local-1","source":"local"}))
                 .unwrap();
         assert_eq!(
-            serde_json::to_value(transfer_body(&s, " next ").unwrap()).unwrap(),
+            serde_json::to_value(transfer_body(&s, " next ", false).unwrap()).unwrap(),
             serde_json::json!({"kind":"transfer","session_id":"local-1","text":"next"})
         );
-        assert!(transfer_body(&s, " ").is_err());
+        assert!(transfer_body(&s, " ", false).is_err());
         s.source = "cloud".into();
-        assert!(transfer_body(&s, "next").is_err());
+        assert!(transfer_body(&s, "next", false).is_err());
     }
     #[test]
     fn command_responses_must_match_the_requested_operation() {
