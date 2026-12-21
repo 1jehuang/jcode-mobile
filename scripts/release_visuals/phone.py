@@ -34,6 +34,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'tab-plus', 'tab-plus-map', 'tab-activity', 'tab-activity-map', 'queued-inputs', 'queued-photo',
     'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
     'doom-backlog-menu', 'doom-backlog', 'doom-send',
+    'doom-ready', 'doom-working', 'doom-live',
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'route-running', 'route-unpriced', 'route-partial',
@@ -239,7 +240,7 @@ def _inside(action, video=None, *coordinates):
             internal['start_review'](_xdotool)
         if video == 'send-photo':
             internal['pick_night_photo'](action, _xdotool)
-        if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'start-tab', 'pull-refresh',
+        if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'doom-ready', 'doom-live', 'start-tab', 'pull-refresh',
                       'tab-activity', 'tab-activity-map', 'route-live', 'route-running'):
             # Complete the identical setup on both builds before recording.
             internal['interact'](action, _xdotool)
@@ -251,6 +252,8 @@ def _inside(action, video=None, *coordinates):
             # chat finish painting before frame zero, just as for stills.
             time.sleep(1.2)
         gestures.record(plan, crop, app, _xdotool)
+        if action == 'doom-live' and not internal['REVIEW_FINISHED'].is_set():
+            raise RuntimeError('Did not deliver the Lake map completion during review')
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
         return
@@ -269,7 +272,7 @@ def _inside(action, video=None, *coordinates):
     elif action in PUBLIC_SYNC:
         public_sync.interact(action, _xdotool)
     # Capture the stack change well before the cue starts fading at 1.3 s.
-    settle = 0.7 if action in ('doom-backlog', 'doom-send') else 1.2
+    settle = 0.7 if action in ('doom-backlog', 'doom-send', 'doom-working') else 1.2
     time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
     if action in MEDIA:

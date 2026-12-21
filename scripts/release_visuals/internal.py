@@ -20,8 +20,9 @@ import time
 
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
 BACKLOG = ('doom-backlog-menu', 'doom-backlog', 'doom-send')
+REVIEW_TABS = ('doom-ready', 'doom-working', 'doom-live')
 DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
-        *BACKLOG)
+        *BACKLOG, *REVIEW_TABS)
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 SANDBOX = ('sandbox-working', 'sandbox-sidebar')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
@@ -49,6 +50,9 @@ STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
 PENDING_INPUT = threading.Event()
 REVIEW_LOADED = threading.Event()
+REVIEW_OPEN = threading.Event()
+REVIEW_POLL = threading.Event()
+REVIEW_FINISHED = threading.Event()
 QUEUE_INPUTS = ('Check the ferry times', 'Add a picnic stop by the lake')
 REFRESH_PULL = ('mousemove', 380, 940, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 380, 1010,
                 'sleep', '0.09', 'mousemove', 380, 1400)
@@ -274,6 +278,21 @@ def messages(action):
 
 def _scroll_messages(action, session):
     # Reuse the held reply, but give each neighboring chat its own history.
+    if action in REVIEW_TABS:
+        if action == 'doom-working' and session['title'] == 'Trail guide':
+            # Keep the first prompt clear of the entry cue, and the running
+            # timer below the still rather than beside Exit.
+            rows = messages('voice')[:3]
+            rows[0]['text'] = 'Day trip?'
+            rows[2]['text'] = '**Stop 2: Maple Cove**\n\nTake the ferry across the lake.'
+            return rows + [dict(seq=3, role='user', text=QUEUE_INPUTS[0])]
+        rows = _scroll_messages('doom-priority', session)
+        if session['busy']:
+            return rows[:1]
+        if session['title'] == 'Lake map':
+            rows.append(dict(seq=1, role='assistant', text='Follow the west shore from the dock.',
+                             created_at='2025-01-01T12:00:00Z'))
+        return rows
     if action == 'doom-priority':
         # Tab order: unanswered question, older answer, newest answer.
         # Only real assistant rows supply the two fixed completion dates.
@@ -373,6 +392,14 @@ def inventory(action):
                 for i, title in enumerate(titles)]
     if action in DOOM:
         for session in sessions:
+            if action in REVIEW_TABS:
+                # Lake map is running. In the live clip Packing list stays
+                # busy after Lake map finishes. Ferry times is ready at 11.
+                busy = (action == 'doom-working' or session['title'] == 'Lake map'
+                        or (action == 'doom-live' and session['title'] == 'Packing list'))
+                todo = dict(id='1', content=session['title'], priority='high',
+                            status='in_progress' if busy else 'completed')
+                session.update(busy=busy, todos=[todo], transcript_bytes=64 * 1024)
             session['message_count'] = len(_scroll_messages(action, session))
     if action in QUEUED:
         sessions[0]['busy'] = True
@@ -537,7 +564,7 @@ def start(action, profile):
     sessions = inventory(action)
     rows = messages(action)
     history = {'/mobile/sessions/' + s['session_id']: s for s in sessions}
-    pending_review = set(history) if action == 'doom-priority' else set()
+    pending_review = set(history) if action in ('doom-priority', *REVIEW_TABS) else set()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -576,7 +603,8 @@ def start(action, profile):
             self.send_error(405)
 
         def do_GET(self):
-            path = self.path.partition('?')[0]
+            path, _, query = self.path.partition('?')
+            lookup = action in REVIEW_TABS and query == 'metadata=1&limit=1&after_seq=-1'
             if action in ('route-live', 'route-running') and REFRESH_ROUTE.is_set():
                 sessions[0]['context'].update(serving_context(action, refreshed=True))
             if path == '/mobile/sessions':
@@ -587,13 +615,28 @@ def start(action, profile):
                 answer = {'name': 'Offline preview'}
             elif path in history:
                 session = history[path]
-                transcript = _scroll_messages(action, session) if action in DOOM else rows
-                answer = {'session': session, 'messages': transcript, 'more': False}
+                if lookup:
+                    if (action == 'doom-live' and session['title'] == 'Lake map'
+                            and session['busy'] and REVIEW_OPEN.is_set()):
+                        # A real parked poll starts the clip. Leave time to see
+                        # both busy tabs before the reply, then let the app fetch
+                        # the new answer itself if it navigates to Lake map.
+                        REVIEW_POLL.set()
+                        time.sleep(0.9)
+                        session.update(busy=False, message_count=2, updated_at_ms=1735732800000,
+                                       todos=[session['todos'][0] | {'status': 'completed'}])
+                        self.reply({'session': session})
+                        REVIEW_FINISHED.set()
+                        return
+                    answer = {'session': session}
+                else:
+                    transcript = _scroll_messages(action, session) if action in DOOM else rows
+                    answer = {'session': session, 'messages': transcript, 'more': False}
             else:
                 self.send_error(404)
                 return
             self.reply(answer)
-            if path in history:
+            if path in history and not lookup:
                 if pending_review:
                     pending_review.discard(path)
                     if not pending_review:
@@ -684,6 +727,15 @@ def start_review(touch):
     # Same double tap as the entry clip. Wait past the cue before swiping.
     interact('doom-toggle', touch)
     touch('sleep', '2.1')
+
+
+def _load_review_tabs(touch):
+    # Load actual transcripts, not just lazy tab summaries, and return
+    # to Trail guide before opening review. Never select a destination.
+    for x in (284, 340, 396, 228):
+        touch('mousemove', x, 140, 'click', 1, 'sleep', '0.5')
+    if not REVIEW_LOADED.wait(timeout=3):
+        raise RuntimeError('Not all review chats loaded before the swipe')
 
 
 def interact(action, touch):
@@ -812,6 +864,18 @@ def interact(action, touch):
     elif action == 'doom-toggle':
         # Videos starting outside review replay their own timed pair.
         touch('mousemove', 300, 334, 'click', '--repeat', 2, '--delay', 200, 1)
+    elif action in REVIEW_TABS:
+        _load_review_tabs(touch)
+        if action == 'doom-working':
+            # The unfinished task is pinned. Double-tap the Pine Ridge
+            # heading below it and keep the entry cue in the still.
+            touch('mousemove', 234, 476, 'click', '--repeat', 2, '--delay', 200, 1)
+        else:
+            start_review(touch)
+        if action == 'doom-live':
+            REVIEW_OPEN.set()
+            if not REVIEW_POLL.wait(timeout=4):
+                raise RuntimeError('No parked Lake map lookup during review')
     elif action in BACKLOG:
         if action == 'doom-send' and (__file__ != '/internal.py' or not Path('/preview').is_file()):
             raise RuntimeError('Synthetic review input requires the phone capture namespace')
@@ -838,12 +902,7 @@ def interact(action, touch):
                 touch('sleep', '0.35', 'mousemove', 151, 856, 'click', 1)
     elif action in ('chat-hold', *MAP, *DOOM):
         if action == 'doom-priority':
-            # Load actual transcripts, not just lazy tab summaries, and return
-            # to Trail guide before the menu freezes the review order.
-            for x in (284, 340, 396, 228):
-                touch('mousemove', x, 140, 'click', 1, 'sleep', '0.5')
-            if not REVIEW_LOADED.wait(timeout=3):
-                raise RuntimeError('Not all review chats loaded before the swipe')
+            _load_review_tabs(touch)
         touch('mousemove', 255, 360, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
         enter_review = action in DOOM and action != 'doom-menu'
         if action in MAP or enter_review:

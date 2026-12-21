@@ -44,6 +44,7 @@ REVIEW_TAPS = hold(2, 300, 334) + rest(3) + hold(2, 300, 334)
 # Clear of the drawer and the reply on either layout. Pause at both ends
 # so the measured 160 pt travel, not a fling, commits each move.
 REVIEW_LEFT = hold(2, 548, 510) + drag(12, (548, 510), (228, 510)) + hold(2, 228, 510)
+REVIEW_UP = hold(2, 536, 740) + drag(12, (536, 740), (536, 420)) + hold(2, 536, 420)
 TIMELINES = {
     'observe': Timeline((), rest(72), 36),
     # Same footer point on both apps, safely below the editor and Send.
@@ -87,6 +88,12 @@ TIMELINES = {
                                + drag(14, (486, 420), (486, 740)) + rest(44)
                                + drag(14, (486, 740), (486, 420)) + rest(20)
                                + hold(3, 716, 234) + rest(18), 57),
+    # Start in Trail guide. Pause on the first destination, then reverse.
+    'swipe-ready': Timeline(('doom-ready',), rest(16) + REVIEW_UP + rest(48)
+                            + REVIEW_UP[::-1] + rest(36), 52),
+    # Both working tabs are visible before the parked Lake map poll returns.
+    # Give the destination time to load its latest transcript before the poster.
+    'swipe-live': Timeline(('doom-live',), rest(48) + REVIEW_UP + rest(56), 96),
     'tap-tab': Timeline(('tab-focus',), rest(12) + hold(3, 493, 142) + rest(45), 44),
     # Shared hit targets in both layouts: Picnic, then Weather in workspace 2.
     'tap-workspace': Timeline(('tab-focus',), rest(12) + hold(3, 466, 142) + rest(36)
