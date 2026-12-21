@@ -144,7 +144,7 @@ def _reader(crop):
     return grab
 
 
-def record(plan, crop, app, touch):
+def record(plan, crop, app, touch, *, fps=FPS):
     """Run only on phone.py's private display. Stream unmarked crops, not full screens."""
     from PIL import ImageGrab
 
@@ -152,7 +152,7 @@ def record(plan, crop, app, touch):
     previous = None
     start = time.monotonic()
     for i, point in enumerate(plan.samples):
-        deadline = start + i / FPS
+        deadline = start + i / fps
         time.sleep(max(0, deadline - time.monotonic()))
         if point != previous:
             if point is None:
@@ -164,14 +164,14 @@ def record(plan, crop, app, touch):
         previous = point
         # Give GPUI time to paint after delivering this sample. Do not silently
         # time-stretch a stalled preview, or pass a blank display off as motion.
-        time.sleep(max(0, deadline + .5 / FPS - time.monotonic()))
+        time.sleep(max(0, deadline + .5 / fps - time.monotonic()))
         frame = grab()
         low, high = frame.convert('L').getextrema()
         if high - low < 50:  # A valid crop can be empty during a transition.
             low, high = ImageGrab.grab(xdisplay=os.environ['DISPLAY']).convert('L').getextrema()
         if app.poll() is not None or high - low < 50:
             raise RuntimeError('Preview exited or did not paint while recording')
-        if time.monotonic() - deadline > 3 / FPS:
+        if time.monotonic() - deadline > 3 / fps:
             print(f'Phone preview stalled at frame {i}. Retry on an idle host.', file=sys.stderr)
             raise SystemExit(STALLED)
         sys.stdout.buffer.write(frame.tobytes())

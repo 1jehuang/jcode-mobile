@@ -180,7 +180,7 @@ def _compose(scene, pins, plan, streams, regions):
         yield card
 
 
-def _encode(frames, path):
+def _encode(frames, path, *, fps=gestures.FPS):
     # A private temporary file keeps peak memory bounded and gives ffmpeg a
     # bounded subprocess timeout, without backpressure on the live recorder.
     with tempfile.TemporaryFile(dir=path.parent) as rgb:
@@ -191,14 +191,14 @@ def _encode(frames, path):
         # reordered. Keep presentation and decode order identical instead of
         # accepting a duration that disagrees with the recorded frame count.
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'rawvideo', '-pixel_format', 'rgb24',
-                        '-video_size', f'{frame.width}x{frame.height}', '-framerate', str(gestures.FPS),
+                        '-video_size', f'{frame.width}x{frame.height}', '-framerate', str(fps),
                         '-i', 'pipe:0', '-map_metadata', '-1', '-an', '-c:v', 'libx264', '-threads', '4',
                         '-pix_fmt', 'yuv420p', '-crf', '17', '-preset', 'fast', '-bf', '0',
                         '-bsf:v', 'filter_units=remove_types=6',
                         '-fflags', '+bitexact', '-movflags', '+faststart', path], stdin=rgb, check=True, timeout=90)
 
 
-def _decode(path, video):
+def _decode(path, video, *, fps=gestures.FPS):
     """Verify the stream and decode the reviewed movie, not just its poster."""
     from PIL import Image
 
@@ -207,7 +207,7 @@ def _decode(path, video):
                                     '-of', 'json', path], timeout=12)
     streams = json.loads(info)['streams']
     expected = dict(codec_name='h264', pix_fmt='yuv420p', width=video['width'], height=video['height'],
-                    r_frame_rate=f"{gestures.FPS}/1", nb_frames=str(video['frames']))
+                    r_frame_rate=f"{fps}/1", nb_frames=str(video['frames']))
     if len(streams) != 1 or any(streams[0].get(k) != v for k, v in expected.items()):
         raise ValueError('Expected one silent H.264 stream at the reviewed size and frame rate')
     w, h = SAMPLE

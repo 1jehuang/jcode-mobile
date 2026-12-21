@@ -44,9 +44,9 @@ INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
 SIZES = DEVICES | INTERNAL_DEVICES
 
 
-def sandbox(scene, binary, fixture):
-    action = scene['fixture']
-    w, h = SIZES[action]
+def private_phone(binary, size, *, appearance, scale=2, draft='', motion=True):
+    """Shared boundary for comparisons and single-build tutorials, never a host display."""
+    w, h = size
     icds = sorted(Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json'))
     if not icds:
         raise RuntimeError('Install the Mesa lavapipe Vulkan driver for software rendering')
@@ -54,9 +54,9 @@ def sandbox(scene, binary, fixture):
         'PATH': '/usr/bin:/bin', 'HOME': '/tmp/home', 'USER': 'preview', 'LANG': 'C.UTF-8',
         'XDG_RUNTIME_DIR': '/tmp/runtime', 'XDG_DATA_HOME': '/tmp/data',
         'VK_DRIVER_FILES': str(icds[0]), 'LIBGL_ALWAYS_SOFTWARE': '1', 'LP_NUM_THREADS': '4',
-        'GPUI_X11_SCALE_FACTOR': '2', 'JCODE_MOBILE_SIZE': f'{w}x{h}',
-        'JCODE_MOBILE_FRAMELESS': '1', 'JCODE_MOBILE_REDUCE_MOTION': '0' if 'video' in scene else '1',
-        'JCODE_MOBILE_APPEARANCE': scene['appearance'], 'JCODE_MOBILE_DRAFT': scene['draft'],
+        'GPUI_X11_SCALE_FACTOR': str(scale), 'JCODE_MOBILE_SIZE': f'{w}x{h}',
+        'JCODE_MOBILE_FRAMELESS': '1', 'JCODE_MOBILE_REDUCE_MOTION': '0' if motion else '1',
+        'JCODE_MOBILE_APPEARANCE': appearance, 'JCODE_MOBILE_DRAFT': draft,
     }
     args = ['bwrap', '--unshare-all', '--die-with-parent', '--new-session',
             '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
@@ -65,6 +65,13 @@ def sandbox(scene, binary, fixture):
             '--ro-bind', str(binary), '/preview', '--ro-bind', str(Path(__file__).resolve()), '/phone.py']
     for system in ('/lib', '/lib64', '/etc/fonts', '/etc/ld.so.cache', '/etc/X11'):
         args.extend(['--ro-bind-try', system, system])
+    return args, env
+
+
+def sandbox(scene, binary, fixture):
+    action = scene['fixture']
+    args, env = private_phone(binary, SIZES[action], appearance=scene['appearance'],
+                              draft=scene['draft'], motion='video' in scene)
     if action in INTERNAL_DEVICES:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('internal.py')), '/internal.py'])
     if action == 'version-label':
@@ -110,6 +117,16 @@ def capture(scene, binary, fixture=None, *, frames=None):
         stdin = {'input': fixture}
     if ('video' in scene) != (frames is not None):
         raise ValueError('Video capture requires a private frame file')
+    output = run_capture(args, env, frames, **stdin)
+    if frames is not None:
+        return
+    with Image.open(io.BytesIO(output), formats=['PNG']) as frame:
+        if frame.size != tuple(v * 2 for v in SIZES[scene['fixture']]):
+            raise ValueError('Unexpected native phone dimensions')
+        return frame.convert('RGB')
+
+
+def run_capture(args, env, frames, **stdin):
     if frames is not None:
         if __package__:
             from .gestures import STALLED
@@ -125,12 +142,7 @@ def capture(scene, binary, fixture=None, *, frames=None):
         frames.truncate()
     if result.returncode:
         raise RuntimeError('Private phone preview failed: ' + result.stderr.decode(errors='replace')[-1000:])
-    if frames is not None:
-        return
-    with Image.open(io.BytesIO(result.stdout), formats=['PNG']) as frame:
-        if frame.size != tuple(v * 2 for v in SIZES[scene['fixture']]):
-            raise ValueError('Unexpected native phone dimensions')
-        return frame.convert('RGB')
+    return result.stdout
 
 
 def _profile(account):
@@ -152,12 +164,11 @@ def _wait_stage(fixture, stage):
         time.sleep(.05)
 
 
-def _inside(action, video=None, *coordinates):
-    from PIL import ImageGrab
-
+def start_display(w, h):
+    if __file__ != '/phone.py' or not Path('/preview').is_file():
+        raise RuntimeError('Display requires the private phone capture namespace')
     os.umask(0o077)
     os.chmod('/tmp/runtime', 0o700)
-    w, h = (v * 2 for v in SIZES[action])
     # Both X11 transports (abstract socket and /tmp) are private to this run.
     server = subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', f'{w}x{h}x24',
                                '-nolisten', 'tcp', '-noreset'], stdout=subprocess.PIPE, text=True)
@@ -165,6 +176,26 @@ def _inside(action, video=None, *coordinates):
     if not number.isdigit():
         raise RuntimeError('Private Xvfb did not start')
     os.environ['DISPLAY'] = ':' + number
+
+
+def launch(w, h):
+    app = subprocess.Popen(['/preview'], stdout=subprocess.DEVNULL)
+    window = _xdotool('search', '--sync', '--all', '--onlyvisible', '--pid', app.pid,
+                      '--class', '^jcode-mobile$')
+    if not window.isdigit():
+        raise RuntimeError('Expected one GPUI phone window')
+    _xdotool('windowmove', window, 0, 0, 'windowfocus', window)
+    geometry = dict(row.split('=') for row in _xdotool('getwindowgeometry', '--shell', window).splitlines())
+    if [int(geometry[k]) for k in ('X', 'Y', 'WIDTH', 'HEIGHT')] != [0, 0, w, h]:
+        raise RuntimeError('GPUI did not fill the private display')
+    return app
+
+
+def _inside(action, video=None, *coordinates):
+    from PIL import ImageGrab
+
+    w, h = (v * 2 for v in SIZES[action])
+    start_display(w, h)
     if action in PUBLIC_SYNC:
         sys.path.insert(0, '/fixtures')  # Only the read-only helper is mounted here.
         import public_sync
@@ -188,15 +219,7 @@ def _inside(action, video=None, *coordinates):
                 account['email'].endswith('@example.invalid')):
             raise ValueError('Expected the loopback-only simulator fixture')
         _profile(account)
-    app = subprocess.Popen(['/preview'], stdout=subprocess.DEVNULL)
-    window = _xdotool('search', '--sync', '--all', '--onlyvisible', '--pid', app.pid,
-                      '--class', '^jcode-mobile$')
-    if not window.isdigit():
-        raise RuntimeError('Expected one GPUI phone window')
-    _xdotool('windowmove', window, 0, 0, 'windowfocus', window)
-    geometry = dict(row.split('=') for row in _xdotool('getwindowgeometry', '--shell', window).splitlines())
-    if [int(geometry[k]) for k in ('X', 'Y', 'WIDTH', 'HEIGHT')] != [0, 0, w, h]:
-        raise RuntimeError('GPUI did not fill the private 2x display')
+    app = launch(w, h)
     if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC) and not ready.wait(timeout=8):
         raise RuntimeError('Synthetic chat did not load')
     if action in ('connected-draft', *MEDIA):
