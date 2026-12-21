@@ -20,7 +20,9 @@ import time
 
 MAP = ('map-hold', 'map-target', 'map-draft', 'map-typing')
 BACKLOG = ('doom-backlog-menu', 'doom-backlog', 'doom-send')
-REVIEW_TABS = ('doom-ready', 'doom-working', 'doom-live')
+REVIEW_EMPTY = ('doom-working', 'doom-resume')
+REVIEW_UPDATES = ('doom-live', 'doom-resume', 'doom-advance')
+REVIEW_TABS = ('doom-ready', 'doom-working', *REVIEW_UPDATES)
 DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
         *BACKLOG, *REVIEW_TABS)
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
@@ -279,7 +281,7 @@ def messages(action):
 def _scroll_messages(action, session):
     # Reuse the held reply, but give each neighboring chat its own history.
     if action in REVIEW_TABS:
-        if action == 'doom-working' and session['title'] == 'Trail guide':
+        if action in REVIEW_EMPTY and session['title'] == 'Trail guide':
             # Keep the first prompt clear of the entry cue, and the running
             # timer below the still rather than beside Exit.
             rows = messages('voice')[:3]
@@ -287,6 +289,8 @@ def _scroll_messages(action, session):
             rows[2]['text'] = '**Stop 2: Maple Cove**\n\nTake the ferry across the lake.'
             return rows + [dict(seq=3, role='user', text=QUEUE_INPUTS[0])]
         rows = _scroll_messages('doom-priority', session)
+        if action == 'doom-advance' and session['title'] == 'Trail guide' and session['busy']:
+            return rows + [dict(seq=len(rows), role='user', text='How far is the pier?')]
         if session['busy']:
             return rows[:1]
         if session['title'] == 'Lake map':
@@ -395,7 +399,7 @@ def inventory(action):
             if action in REVIEW_TABS:
                 # Lake map is running. In the live clip Packing list stays
                 # busy after Lake map finishes. Ferry times is ready at 11.
-                busy = (action == 'doom-working' or session['title'] == 'Lake map'
+                busy = (action in REVIEW_EMPTY or session['title'] == 'Lake map'
                         or (action == 'doom-live' and session['title'] == 'Packing list'))
                 todo = dict(id='1', content=session['title'], priority='high',
                             status='in_progress' if busy else 'completed')
@@ -615,8 +619,16 @@ def start(action, profile):
                 answer = {'name': 'Offline preview'}
             elif path in history:
                 session = history[path]
+                if (action == 'doom-advance' and not lookup and session['title'] == 'Trail guide'
+                        and not session['busy'] and REVIEW_OPEN.is_set()):
+                    # The active transcript gets a follow-up from another device.
+                    # No synthetic Send tap, selection or acknowledgement.
+                    REVIEW_POLL.set()
+                    time.sleep(1.2)
+                    session.update(busy=True, message_count=3, updated_at_ms=1735732800000,
+                                   todos=[session['todos'][0] | {'status': 'in_progress'}])
                 if lookup:
-                    if (action == 'doom-live' and session['title'] == 'Lake map'
+                    if (action in ('doom-live', 'doom-resume') and session['title'] == 'Lake map'
                             and session['busy'] and REVIEW_OPEN.is_set()):
                         # A real parked poll starts the clip. Leave time to see
                         # both busy tabs before the reply, then let the app fetch
@@ -637,6 +649,8 @@ def start(action, profile):
                 return
             self.reply(answer)
             if path in history and not lookup:
+                if action == 'doom-advance' and session['title'] == 'Trail guide' and session['busy']:
+                    REVIEW_FINISHED.set()
                 if pending_review:
                     pending_review.discard(path)
                     if not pending_review:
@@ -866,16 +880,18 @@ def interact(action, touch):
         touch('mousemove', 300, 334, 'click', '--repeat', 2, '--delay', 200, 1)
     elif action in REVIEW_TABS:
         _load_review_tabs(touch)
-        if action == 'doom-working':
+        if action in REVIEW_EMPTY:
             # The unfinished task is pinned. Double-tap the Pine Ridge
             # heading below it and keep the entry cue in the still.
             touch('mousemove', 234, 476, 'click', '--repeat', 2, '--delay', 200, 1)
+            if action == 'doom-resume':
+                touch('sleep', '2.1')
         else:
             start_review(touch)
-        if action == 'doom-live':
+        if action in REVIEW_UPDATES:
             REVIEW_OPEN.set()
             if not REVIEW_POLL.wait(timeout=4):
-                raise RuntimeError('No parked Lake map lookup during review')
+                raise RuntimeError('No matching session lookup during review')
     elif action in BACKLOG:
         if action == 'doom-send' and (__file__ != '/internal.py' or not Path('/preview').is_file()):
             raise RuntimeError('Synthetic review input requires the phone capture namespace')

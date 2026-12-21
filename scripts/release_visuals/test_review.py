@@ -19,7 +19,9 @@ class ReviewTests(unittest.TestCase):
 
     def test_four_live_tabs_use_real_dated_answers_and_unanswered_questions(self):
         for action, busy in [('doom-ready', [False, True, False, False]),
-                             ('doom-working', [True] * 4), ('doom-live', [False, True, True, False])]:
+                             ('doom-advance', [False, True, False, False]),
+                             ('doom-working', [True] * 4), ('doom-resume', [True] * 4),
+                             ('doom-live', [False, True, True, False])]:
             with self.subTest(action=action):
                 self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
                 tabs = internal.inventory(action)
@@ -37,13 +39,13 @@ class ReviewTests(unittest.TestCase):
                     self.assertLess(answers[0]['created_at'], answers[1]['created_at'])
                     self.assertIn('6 PM', answers[1]['text'])
 
-    def test_only_a_parked_lookup_during_review_finishes_lake_map(self):
+    def server(self, action):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
         self.enterContext(patch.object(internal.threading, 'Thread'))
         server = self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
         delay = self.enterContext(patch.object(internal.time, 'sleep'))
-        internal.start('doom-live', Mock())
+        internal.start(action, Mock())
         address, handler = server.call_args.args
         self.assertEqual(address, ('127.0.0.1', 0))
 
@@ -52,7 +54,10 @@ class ReviewTests(unittest.TestCase):
             handler.do_GET(request)
             request.reply.assert_called_once()
             return deepcopy(request.reply.call_args.args[0])
+        return get, delay
 
+    def test_only_a_parked_lookup_during_review_finishes_lake_map(self):
+        get, delay = self.server('doom-live')
         lookup = '?metadata=1&limit=1&after_seq=-1'
         before = get('')['sessions']
         self.assertEqual(get('/trail-1' + lookup), {'session': before[1]})
@@ -82,6 +87,37 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(get('/trail-1' + lookup), received)
         delay.assert_called_once_with(0.9)
 
+    def test_first_reply_arrives_in_an_otherwise_busy_inventory(self):
+        get, delay = self.server('doom-resume')
+        before = get('')['sessions']
+        self.assertTrue(all(s['busy'] for s in before))
+        internal.REVIEW_OPEN.set()
+        get('/trail-1?metadata=1&limit=1&after_seq=-1')
+        self.assertTrue(internal.REVIEW_FINISHED.is_set())
+        after = get('')['sessions']
+        self.assertEqual(before[:1] + before[2:], after[:1] + after[2:])
+        self.assertFalse(after[1]['busy'])
+        self.assertEqual(get('/trail-1')['messages'][-1]['role'], 'assistant')
+        delay.assert_called_once_with(0.9)
+
+    def test_followup_only_in_the_current_chat_after_entry(self):
+        get, delay = self.server('doom-advance')
+        first = get('/trail-0?limit=100')
+        self.assertFalse(first['session']['busy'])
+        other = get('')['sessions'][1:]
+        internal.REVIEW_OPEN.set()
+        get('/trail-1?metadata=1&limit=1&after_seq=-1')
+        self.assertFalse(internal.REVIEW_POLL.is_set())
+        second = get('/trail-0?limit=100')
+        self.assertTrue(internal.REVIEW_FINISHED.is_set())
+        self.assertTrue(second['session']['busy'])
+        self.assertEqual(second['session']['message_count'], len(second['messages']))
+        self.assertEqual(second['messages'][:-1], first['messages'])
+        self.assertEqual(second['messages'][-1]['role'], 'user')
+        self.assertEqual(get('')['sessions'][1:], other)
+        self.assertEqual(get('/trail-0?limit=100'), second)
+        delay.assert_called_once_with(1.2)
+
     def test_entry_loads_tabs_before_double_tap_and_never_taps_a_destination(self):
         with patch.object(internal.REVIEW_LOADED, 'wait', return_value=False), self.assertRaisesRegex(RuntimeError, 'loaded'):
             internal.interact('doom-live', Mock())
@@ -95,11 +131,13 @@ class ReviewTests(unittest.TestCase):
             touch = Mock()
             internal.interact(action, touch)
             expected = [call('mousemove', x, 140, 'click', 1, 'sleep', '0.5') for x in (284, 340, 396, 228)]
-            point = (234, 476) if action == 'doom-working' else (300, 334)
+            point = (234, 476) if action in internal.REVIEW_EMPTY else (300, 334)
             expected.append(call('mousemove', *point, 'click', '--repeat', 2, '--delay', 200, 1))
             if action != 'doom-working':
                 expected.append(call('sleep', '2.1'))
             self.assertEqual(touch.call_args_list, expected)
+        for action in ('doom-resume', 'doom-advance'):
+            self.assertFalse(any(gestures.timeline('review-update', action, [0, 94, 780, 928]).samples))
 
     def test_matched_up_swipe_with_clean_posters_and_deliberate_return(self):
         crop = [0, 94, 780, 700]

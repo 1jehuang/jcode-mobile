@@ -94,6 +94,8 @@ TIMELINES = {
     # Both working tabs are visible before the parked Lake map poll returns.
     # Give the destination time to load its latest transcript before the poster.
     'swipe-live': Timeline(('doom-live',), rest(48) + REVIEW_UP + rest(56), 96),
+    # No finger on the display. Allow the arriving chat's cue to fade.
+    'review-update': Timeline(('doom-advance', 'doom-resume'), rest(108), 90),
     'tap-tab': Timeline(('tab-focus',), rest(12) + hold(3, 493, 142) + rest(45), 44),
     # Shared hit targets in both layouts: Picnic, then Weather in workspace 2.
     'tap-workspace': Timeline(('tab-focus',), rest(12) + hold(3, 466, 142) + rest(36)

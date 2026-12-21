@@ -34,7 +34,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'tab-plus', 'tab-plus-map', 'tab-activity', 'tab-activity-map', 'queued-inputs', 'queued-photo',
     'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
     'doom-backlog-menu', 'doom-backlog', 'doom-send',
-    'doom-ready', 'doom-working', 'doom-live',
+    'doom-ready', 'doom-working', 'doom-live', 'doom-resume', 'doom-advance',
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'route-running', 'route-unpriced', 'route-partial',
@@ -240,7 +240,8 @@ def _inside(action, video=None, *coordinates):
             internal['start_review'](_xdotool)
         if video == 'send-photo':
             internal['pick_night_photo'](action, _xdotool)
-        if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'doom-ready', 'doom-live', 'start-tab', 'pull-refresh',
+        if action in ('queued-inputs', 'queued-photo', 'doom-scroll', 'doom-ready', 'doom-live', 'doom-resume', 'doom-advance',
+                      'start-tab', 'pull-refresh',
                       'tab-activity', 'tab-activity-map', 'route-live', 'route-running'):
             # Complete the identical setup on both builds before recording.
             internal['interact'](action, _xdotool)
@@ -252,8 +253,8 @@ def _inside(action, video=None, *coordinates):
             # chat finish painting before frame zero, just as for stills.
             time.sleep(1.2)
         gestures.record(plan, crop, app, _xdotool)
-        if action == 'doom-live' and not internal['REVIEW_FINISHED'].is_set():
-            raise RuntimeError('Did not deliver the Lake map completion during review')
+        if action in INTERNAL_DEVICES and action in internal['REVIEW_UPDATES'] and not internal['REVIEW_FINISHED'].is_set():
+            raise RuntimeError('Did not deliver the session update during review')
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
         return

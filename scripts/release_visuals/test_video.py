@@ -77,8 +77,7 @@ class GestureTests(unittest.TestCase):
             self.assertTrue(24 <= len(plan.samples) <= 144)
             self.assertIn(plan.poster, range(len(plan.samples)))
             self.assertIsNone(plan.samples[-1])
-            if name != 'observe':
-                self.assertTrue(any(plan.samples))
+            self.assertEqual(any(plan.samples), name not in ('observe', 'review-update'), name)
             for action in plan.fixtures:
                 w, h = phone.SIZES[action]
                 self.assertIs(gestures.timeline(name, action, [0, 0, w*2, h*2]), plan)
