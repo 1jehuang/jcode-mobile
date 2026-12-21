@@ -26,7 +26,7 @@ class ContinuityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'sandbox'):
             fixture.start('same-chat-ready', self.fail)
         with self.assertRaisesRegex(RuntimeError, 'sandbox'):
-            fixture.Chat('same-chat-send').interact(self.fail, self.fail)
+            fixture.Chat('same-chat-send').interact(self.fail)
         for name, timeline in phone.CONTINUITY.items():
             with self.subTest(name=name), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
                 scene = self.scene | dict(fixture=name)
@@ -45,6 +45,60 @@ class ContinuityTests(unittest.TestCase):
                 if timeline:
                     samples = gestures.timeline(timeline, name, scene['crop']).samples
                     self.assertEqual([p for p in samples if p], [(710, 1524)] * 3 if name in fixture.SEND else [])
+
+    def test_public_library_uses_only_public_sources_and_its_exact_timeline(self):
+        for name, action in phone.PUBLIC_CONTINUITY.items():
+            timeline = phone.CONTINUITY[action]
+            scene = self.scene | dict(fixture=name, published_at='2026-12-21T00:00:00Z')
+            if timeline:
+                scene['video'] = timeline
+            with self.subTest(name=name), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+                render.validate(scene, self.pins)
+                self.assertNotIn(name, phone.INTERNAL_DEVICES)
+                args, env = phone.sandbox(scene, '/preview-bin', None)
+                self.assertNotIn('/internal.py', args)
+                self.assertIn('/fixtures/continuity.py', args)
+                self.assertIn('--unshare-all', args)
+                self.assertEqual(env['JCODE_TEST_SESSION'], '1')
+                self.assertFalse({'DISPLAY', 'JCODE_CONTINUITY_TOKEN', 'JCODE_MOBILE_SEND'} & env.keys())
+                self.assertEqual(render._preview(scene, 'before'), ('build-1', previews.APP))
+                self.assertEqual(render._preview(scene, 'after'),
+                                 (previews.CONTINUITY_PREFIX + 'build-2', previews.CONTINUITY_FIXTURE))
+                for changed in (dict(draft=' '), dict(draft='private'), dict(video='tap-image'),
+                                dict(fixture=action), dict(published_at=None)):
+                    with self.assertRaises(ValueError):
+                        render.validate(scene | changed, self.pins)
+                with self.assertRaises(ValueError):
+                    render.validate({k: v for k, v in scene.items() if k != 'published_at'}, self.pins, internal=True)
+                if timeline:
+                    samples = gestures.timeline(timeline, name, scene['crop']).samples
+                    self.assertEqual([p for p in samples if p], [(710, 1524)] * 3 if action in fixture.SEND else [])
+
+    def test_library_uses_distinct_matched_data_and_never_retries_a_send(self):
+        turn = '1f8f2168-006b-4657-b102-b99747df13e5'
+        for name, action in phone.PUBLIC_CONTINUITY.items():
+            chat = fixture.LibraryChat(action)
+            page = chat.page(False)
+            self.assertEqual(page['session']['title'], 'Book club')
+            self.assertNotIn('ferry', json.dumps(page))
+            ready = chat.snapshot(None)
+            if action not in fixture.SEND:
+                self.assertIsNone(chat.sent)
+                continue
+            body = dict(session_id=fixture.SESSION, revision=ready['revision'], content=chat.draft)
+            with self.assertRaises(ValueError):
+                chat.submit(body | dict(content=fixture.DRAFT), turn)
+            status, receipt = chat.submit(body, turn)
+            after = chat.snapshot(ready['cursor'])
+            if action == 'same-chat-send':
+                self.assertEqual((status, receipt['turn_id']), (202, turn))
+                self.assertEqual([m['content'] for m in after['history']['messages'][-2:]], [chat.draft, chat.reply])
+            else:
+                self.assertEqual((status, receipt), (503, {}))
+                self.assertNotIn('history', after)
+            self.assertEqual(page, chat.page(False))
+            with self.assertRaisesRegex(ValueError, 'repeated'):
+                chat.submit(body, turn)
 
     def test_debug_runner_has_its_own_build_receipt_and_never_replaces_the_stock_app(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -92,13 +146,12 @@ class ContinuityTests(unittest.TestCase):
         for name in phone.CONTINUITY.keys() - set(fixture.SEND) - {'same-chat-finish'}:
             with self.subTest(name=name), patch.object(fixture, '_private'):
                 chat = fixture.Chat(name)
-                touch, interact = Mock(), Mock()
-                chat.interact(touch, interact)
+                touch = Mock()
+                chat.interact(touch)
                 if name == 'same-chat-copy':
-                    interact.assert_called_once_with('sidebar', touch)
-                    touch.assert_not_called()
-                else:
-                    interact.assert_not_called()
+                    touch.assert_called_once()
+                    self.assertIn('mouseup', touch.call_args.args)
+                    self.assertNotIn('click', touch.call_args.args)
                 self.assertEqual(chat.session['pending_delivery'], name == 'same-chat-waiting')
                 snapshot = chat.snapshot(None)
                 if name in fixture.BLOCKED:

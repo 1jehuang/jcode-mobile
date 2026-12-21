@@ -56,11 +56,13 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Use a short, synthetic draft')
     if internal and draft:
         raise ValueError('Internal fixtures require an empty draft')
-    if fixture in phone.CONTINUITY and scene.get('video') != phone.CONTINUITY[fixture]:
+    action = phone.PUBLIC_CONTINUITY.get(fixture, fixture)
+    if action in phone.CONTINUITY and (draft or scene.get('video') != phone.CONTINUITY[action]):
         raise ValueError('Expected the matched same-chat timeline')
     if fixture in phone.PUBLIC_REVIEW and (draft or scene.get('video') != phone.PUBLIC_REVIEW[fixture]):
         raise ValueError('Expected an empty draft and the matched market review timeline')
-    empty = fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC or fixture in phone.PUBLIC_REVIEW
+    empty = (fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC or fixture in phone.PUBLIC_REVIEW
+             or fixture in phone.PUBLIC_CONTINUITY)
     if not internal and empty != (not draft.strip()):
         raise ValueError('Use an empty draft for tabs and synced sessions, a nonempty draft for composer fixtures')
     x, y, w, h = scene['crop']
@@ -125,7 +127,7 @@ def _preview(scene, side):
     # The earlier app has no native reader. The candidate's separately
     # receipted debug runner enables only its Linux test transport.
     version = scene[side]
-    if scene['fixture'] in phone.CONTINUITY and side == 'after':
+    if scene['fixture'] in phone.CONTINUITY_ACTIONS and side == 'after':
         return previews.CONTINUITY_PREFIX + version, previews.CONTINUITY_FIXTURE
     return version, previews.APP
 

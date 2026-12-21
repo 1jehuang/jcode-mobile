@@ -42,6 +42,9 @@ def _private():
 
 
 class Chat:
+    title, folder = 'Pine Cove', 'pine-cove'
+    history, partial, answer, draft, reply = HISTORY, PARTIAL, ANSWER, DRAFT, REPLY
+
     def __init__(self, action):
         if action not in (*WITH_DRAFT, 'same-chat-copy', 'same-chat-active', 'same-chat-finish'):
             raise ValueError('Unknown same-chat fixture')
@@ -55,12 +58,13 @@ class Chat:
         self.sent = None
         self.reads_after_send = 0
         self.invalid = False
-        rows = HISTORY if action in ('same-chat-active', 'same-chat-finish') else (*HISTORY, ('assistant', ANSWER))
+        rows = (self.history if action in ('same-chat-active', 'same-chat-finish')
+                else (*self.history, ('assistant', self.answer)))
         # The last computer sync never changes, even when the hosted reply arrives.
         self.messages = [dict(seq=i, role=role, text=text) for i, (role, text) in enumerate(rows)]
-        self.session = dict(session_id=SESSION, title='Pine Cove', host='Laptop', source='local', runtime='serverless',
+        self.session = dict(session_id=SESSION, title=self.title, host='Laptop', source='local', runtime='serverless',
                             live=False, busy=False, pending_delivery=action == 'same-chat-waiting',
-                            cwd='/projects/pine-cove', message_count=len(rows), transcript_bytes=1024)
+                            cwd='/projects/' + self.folder, message_count=len(rows), transcript_bytes=1024)
 
     def page(self, metadata):
         if self.recording.is_set():
@@ -83,7 +87,7 @@ class Chat:
                 self.states.add('blocked')
                 return view | dict(state='blocked', reason=BLOCKED[self.action])
             active = self.action == 'same-chat-active' or (self.action == 'same-chat-finish' and not self.finished)
-            rows = [*HISTORY, ('assistant', PARTIAL if active else ANSWER)]
+            rows = [*self.history, ('assistant', self.partial if active else self.answer)]
             if active:
                 view.update(state='active', active_turn_id=TURN, cursor='a' * 64)
             else:
@@ -91,7 +95,7 @@ class Chat:
             if self.sent:
                 self.reads_after_send += 1
                 if self.action == 'same-chat-send':
-                    rows.extend([('user', DRAFT), ('assistant', REPLY)])
+                    rows.extend([('user', self.draft), ('assistant', self.reply)])
                     view.update(revision=self.sent, cursor='c' * 64)
             self.states.add(view['state'])
             if known != view['cursor']:
@@ -107,13 +111,13 @@ class Chat:
                 self.invalid = True
                 raise ValueError('Unexpected or repeated submission')
             if turn is None:
-                if body != dict(kind='transfer', session_id=SESSION, text=DRAFT):
+                if body != dict(kind='transfer', session_id=SESSION, text=self.draft):
                     raise ValueError('Unexpected transfer')
                 self.sent = 'transfer'
             else:
                 issued = uuid.UUID(turn)
                 if (str(issued) != turn or issued.version != 4 or turn in (REVISION, TURN)
-                        or body != dict(session_id=SESSION, revision=TURN, content=DRAFT)):
+                        or body != dict(session_id=SESSION, revision=TURN, content=self.draft)):
                     raise ValueError('Unexpected native turn')
                 self.sent = turn
         if self.action == 'same-chat-uncertain':
@@ -122,16 +126,18 @@ class Chat:
             return 200, dict(command=TRANSFER)
         return 202, dict(session_id=SESSION, tenant_id=TENANT, turn_id=turn)
 
-    def interact(self, touch, interact):
+    def interact(self, touch):
         _private()
         if self.action == 'same-chat-copy':
-            interact('sidebar', touch)  # Reveal the separate option. Never tap it.
+            # Open the drawer on both versions without tapping the copy option.
+            touch('mousemove', 24, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 125, 670,
+                  'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1, 'sleep', '0.5')
         elif self.action == 'same-chat-finish':
             self.recording.set()
             if not self.poll.wait(4):
                 raise RuntimeError('Missing computer poll during same-chat preview')
         elif self.action in WITH_DRAFT:
-            touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', DRAFT)
+            touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', self.draft)
             touch('sleep', '0.35', 'mousemove', 400, 800, 'click', 1, 'sleep', '0.35')
 
     def check(self):
@@ -156,9 +162,29 @@ class Chat:
                 raise RuntimeError('Missing follow-up polls after the single native submission')
 
 
-def start(action, profile):
+class LibraryChat(Chat):
+    """Separate public editorial inputs. Same transport, timing and controls on both sides."""
+    title, folder = 'Book club', 'book-club'
+    history = (
+        ('user', 'Help me plan a book club at the library.'),
+        ('assistant', 'Pick a short story everyone can read in a week.'),
+        ('user', 'How many people should I invite?'),
+        ('assistant', 'Start with six readers. Everyone gets time to talk.'),
+        ('user', 'How long should we meet?'),
+        ('assistant', 'Plan for an hour, including time to pick the next book.'),
+        ('user', 'What should I bring?'),
+        ('assistant', 'Bring pencils and a stack of index cards.'),
+        ('user', 'How do we start the discussion?'),
+    )
+    partial = 'Ask each reader to pick a line.'
+    answer = partial + ' Take turns sharing why it stood out.'
+    draft = 'What if two people pick the same line?'
+    reply = 'Ask what each person noticed about it.'
+
+
+def start(action, profile, *, library=False):
     _private()
-    chat = Chat(action)
+    chat = LibraryChat(action) if library else Chat(action)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):

@@ -416,6 +416,24 @@ version checks, sends or forced destination selections.
 | `market-followup` | `review-update` | A follow-up arrives in Market. Watch the reader advance without a touch. |
 | `market-wait` | `review-update` | Start with all four tabs working. Watch the empty Inbox open the first reply on its own. |
 
+### Public same-chat comparisons
+
+Use a fresh public artifact directory, an empty draft and the synthetic Book
+club conversation. Both sides see the same offline computer transcript and
+loopback service. The older app uses its regular deep link. The newer app
+runs through a separately receipted Linux debug example that points only the
+test transport at loopback before calling the unchanged app entry point.
+The fixture does not add a reply to the computer sync, render application
+pixels, run a tool or send anything to a real service. Never import the
+private Pine Cove comparisons, binaries or source ledger into a public run.
+
+| Fixture | Video | What to check |
+| --- | --- | --- |
+| `library-reply` | `observe` | Let the discussion prompt finish without a tap while the computer stays offline. |
+| `library-send` | `send-text` | Tap Send once. Look for the follow-up and reply in the original conversation. |
+| `library-uncertain` | `send-text` | Withhold confirmation. Keep the draft visible. A second request fails the capture. |
+| `library-copy` | Still | Open the drawer to show the last-sync warning. Do not tap the copy control. |
+
 Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
 named fixture, not arbitrary shell commands or side-dependent scene options.
 `crop` is `[x, y, width, height]` in native **pixels**. Optional `focus` uses the

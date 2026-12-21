@@ -16,13 +16,16 @@ PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-vi
                'trail-chart': (390, 844), 'trail-keyboard': (390, 844), 'trail-syntax': (390, 844)}
 PUBLIC_REVIEW = {'market-swipe': 'swipe-ready', 'market-fresh': 'swipe-live',
                  'market-followup': 'review-update', 'market-wait': 'review-update'}
+PUBLIC_CONTINUITY = {'library-reply': 'same-chat-finish', 'library-send': 'same-chat-send',
+                     'library-uncertain': 'same-chat-uncertain', 'library-copy': 'same-chat-copy'}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
-           **dict.fromkeys(PUBLIC_REVIEW, (390, 844))}
+           **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844))}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
 CONTINUITY = {'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
               'same-chat-copy': None, 'same-chat-unknown': None, 'same-chat-waiting': None,
               'same-chat-finish': 'observe', 'same-chat-send': 'send-text', 'same-chat-uncertain': 'send-text'}
+CONTINUITY_ACTIONS = CONTINUITY.keys() | PUBLIC_CONTINUITY.keys()
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset', 'voice-signal', *MEDIA, *CONTINUITY,
     'sandbox-working', 'sandbox-sidebar', 'pull-refresh',
@@ -83,9 +86,9 @@ def sandbox(scene, binary, fixture):
                               draft=scene['draft'], motion='video' in scene)
     if action in INTERNAL_DEVICES:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('internal.py')), '/internal.py'])
-    if action in CONTINUITY:
+    if action in CONTINUITY_ACTIONS:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('continuity.py')), '/fixtures/continuity.py'])
-        env.update(JCODE_TEST_SESSION='1', JCODE_HOME='/tmp/home/.jcode', TMPDIR='/tmp')
+        env.update(JCODE_TEST_SESSION='1', JCODE_HOME='/tmp/home/.jcode', TMPDIR='/tmp', JCODE_MOBILE_KEYBOARD='0')
     if action == 'version-label':
         # Bubblewrap consumes stdin into a read-only file beside /preview.
         # No file is ever placed in the shared hosted artifact directory.
@@ -223,16 +226,15 @@ def _inside(action, video=None, *coordinates):
         import public_review
         market = public_review.start(action, _profile)
         ready = market.ready
+    elif action in CONTINUITY_ACTIONS:
+        sys.path.insert(0, '/fixtures')
+        import continuity
+        chat = continuity.start(PUBLIC_CONTINUITY.get(action, action), _profile, library=action in PUBLIC_CONTINUITY)
+        ready = chat.ready
     elif action in INTERNAL_DEVICES:
         import runpy
         internal = runpy.run_path('/internal.py')
-        if action in CONTINUITY:
-            sys.path.insert(0, '/fixtures')
-            import continuity
-            chat = continuity.start(action, _profile)
-            ready = chat.ready
-        else:
-            ready = internal['start'](action, _profile)
+        ready = internal['start'](action, _profile)
     if action == 'six-tabs':
         # The historical TABS hook checks for a profile, even for blank tabs.
         # Empty key, unserved loopback, no requests to an actual service.
@@ -249,7 +251,8 @@ def _inside(action, video=None, *coordinates):
             raise ValueError('Expected the loopback-only simulator fixture')
         _profile(account)
     app = launch(w, h)
-    if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC or action in PUBLIC_REVIEW) and not ready.wait(timeout=8):
+    if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC or action in PUBLIC_REVIEW
+            or action in PUBLIC_CONTINUITY) and not ready.wait(timeout=8):
         raise RuntimeError('Synthetic chat did not load')
     if action in ('connected-draft', *MEDIA):
         _wait_stage(fixture, 'api_history')
@@ -257,8 +260,8 @@ def _inside(action, video=None, *coordinates):
         _wait_stage(fixture, 'photo_initial')
     # Let software rendering settle before starting the matched interaction.
     time.sleep(1.4)
-    if action in CONTINUITY:
-        chat.interact(_xdotool, internal['interact'])
+    if action in CONTINUITY_ACTIONS:
+        chat.interact(_xdotool)
     if video is not None:
         sys.path.insert(0, '/fixtures')
         import gestures
@@ -285,11 +288,12 @@ def _inside(action, video=None, *coordinates):
         if action in PUBLIC_REVIEW:
             market.enter(_xdotool)
         gestures.record(plan, crop, app, _xdotool)
-        if action in CONTINUITY:
+        if action in CONTINUITY_ACTIONS:
             chat.check()
         if action in PUBLIC_REVIEW and action != 'market-swipe' and not market.updated.is_set():
             raise RuntimeError('No live update during market review')
-        if action in INTERNAL_DEVICES and action in internal['REVIEW_UPDATES'] and not internal['REVIEW_FINISHED'].is_set():
+        if (action in INTERNAL_DEVICES and action not in CONTINUITY and action in internal['REVIEW_UPDATES']
+                and not internal['REVIEW_FINISHED'].is_set()):
             raise RuntimeError('Did not deliver the session update during review')
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
@@ -312,7 +316,7 @@ def _inside(action, video=None, *coordinates):
     settle = 0.7 if action in ('doom-backlog', 'doom-send', 'doom-working') else 1.2
     time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
-    if action in CONTINUITY:
+    if action in CONTINUITY_ACTIONS:
         chat.check()
     if action in MEDIA:
         internal['check_media'](action, frame)
