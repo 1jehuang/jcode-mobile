@@ -459,7 +459,8 @@ class InternalTests(unittest.TestCase):
 
     def test_markdown_scenes_use_the_standard_phone_without_gestures_or_scaling(self):
         with patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
-            for fixture in ('md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt'):
+            for fixture in ('md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt',
+                            'md-mermaid', 'md-mermaid-fallback'):
                 with self.subTest(fixture=fixture):
                     self.assertEqual(phone.INTERNAL_DEVICES[fixture], (390, 844))
                     _, env = phone.sandbox(self.scene | {'fixture': fixture}, '/app', None)
@@ -467,6 +468,20 @@ class InternalTests(unittest.TestCase):
                     internal.interact(fixture, self.fail)
                     rows = internal.messages(fixture)
                     self.assertEqual([(r['seq'], r['role']) for r in rows], [(0, 'user'), (1, 'assistant')])
+
+    def test_mermaid_comparisons_only_change_the_gesture(self):
+        base = internal.messages('md-mermaid')
+        self.assertIn('```mermaid\nflowchart TB', base[1]['text'])
+        self.assertNotIn('images', base[1])
+        for action in ('md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit'):
+            self.assertEqual(internal.messages(action), base)
+            self.assertEqual(phone.INTERNAL_DEVICES[action], phone.INTERNAL_DEVICES['md-mermaid'])
+            touch = Mock()
+            internal.interact(action, touch)
+            self.assertTrue(touch.called)
+        mixed = internal.messages('md-mermaid-fallback')[1]['text']
+        self.assertIn('```mermaid\nflowchart LR', mixed)
+        self.assertIn('```mermaid\nsequenceDiagram', mixed)
 
     def test_markdown_preserves_nested_blocks_and_code_whitespace(self):
         outline = internal.messages('md-outline')[1]['text']

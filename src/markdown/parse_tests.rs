@@ -63,11 +63,49 @@ fn literal_fences_respect_length_info_and_unfinished_streams() {
         ("", "literal *code*"),
         ("sh", "  foo\n\n  bar"),
     ]) {
-        let Kind::Code { language, body } = &block.kind else {
+        let Kind::Code {
+            language,
+            body,
+            diagram: false,
+        } = &block.kind
+        else {
             panic!("{block:?}")
         };
         assert_eq!(language.as_ref(), expected_language);
         assert_eq!(body.as_ref(), expected_body);
+    }
+}
+
+#[test]
+fn mermaid_requires_a_real_closing_fence_not_a_stream_prefix() {
+    for src in [
+        "```mermaid\ngraph TD; A-->B\n```",
+        "~~~Mermaid info\r\ngraph TD; A-->B\r\n~~~~   \r\n",
+        "> ```mermaid\n> graph TD; A-->B\n> ```\n",
+        "- ```MERMAID\n  graph TD; A-->B\n  ```\n",
+    ] {
+        let doc = parse_markdown(src);
+        assert!(
+            matches!(&doc.0[0].kind, Kind::Code { body, diagram: true, .. }
+            if body.as_ref() == "graph TD; A-->B"),
+            "{doc:?}"
+        );
+    }
+    for src in [
+        "```mermaid\ngraph TD; A-->B",
+        "```mermaid\ngraph TD; A-->B\n%% ```\n",
+        "```mermaid\ngraph TD; A-->B\n``",
+        "````mermaid\ngraph TD; A-->B\n```\n",
+        "```mermaid\ngraph TD; A-->B\n~~~\n",
+        "```mermaidx\ngraph TD; A-->B\n```",
+        "```mermaid\ngraph TD; A[日本語]\n```",
+        "    graph TD; A-->B\n",
+    ] {
+        let doc = parse_markdown(src);
+        assert!(
+            matches!(&doc.0[0].kind, Kind::Code { diagram: false, .. }),
+            "{doc:?}"
+        );
     }
 }
 

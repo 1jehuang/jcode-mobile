@@ -1,4 +1,5 @@
 //! Shared mobile Markdown layout for replies, reasoning and notice details.
+mod mermaid;
 mod parse;
 #[cfg(test)]
 mod parse_tests;
@@ -400,29 +401,17 @@ fn render_parsed(
                         d.child(caption(div().child(label), t, index))
                     })
             }
-            Kind::Code { language, body } => {
-                let pane = code_block(body, t, index);
-                code_frame(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .when(!language.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .pt(px(2.))
-                                    .px(px(7.))
-                                    .truncate()
-                                    .text_size(fs(11.))
-                                    .line_height(fs(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.text_secondary)
-                                    .child(language.clone()),
-                            )
-                        })
-                        .child(pane),
-                    t,
-                )
-            }
+            Kind::Code {
+                language,
+                body,
+                diagram: true,
+            } => div().w_full().min_w_0().child(mermaid::Diagram {
+                language: language.clone(),
+                source: body.clone(),
+                theme: *t,
+                index,
+            }),
+            Kind::Code { language, body, .. } => literal_code(language, body, t, index),
             Kind::Rule => div().w_full().h(px(1.)).bg(t.input_border),
             Kind::Table(data) => table(data, t, index),
         };
@@ -665,6 +654,34 @@ fn inline(parsed: &ParsedInline, t: &Theme, fade: StreamFade, index: usize) -> g
                 }),
         )
     }
+}
+
+fn literal_code(
+    language: &SharedString,
+    body: &SharedString,
+    t: &Theme,
+    index: usize,
+) -> gpui::Div {
+    code_frame(
+        div()
+            .w_full()
+            .min_w_0()
+            .when(!language.is_empty(), |d| {
+                d.child(
+                    div()
+                        .pt(px(2.))
+                        .px(px(7.))
+                        .truncate()
+                        .text_size(fs(11.))
+                        .line_height(fs(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_secondary)
+                        .child(language.clone()),
+                )
+            })
+            .child(code_block(body, t, index)),
+        t,
+    )
 }
 
 /// The frame belongs to the viewport, not the horizontally scrolling content.

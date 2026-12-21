@@ -46,6 +46,7 @@ fn finite(p: Point<Pixels>) -> bool {
 
 pub(super) enum Frame {
     Reply,
+    Diagram(gpui::SharedString),
     Prompt,
     Draft(gpui::WeakEntity<MobileApp>),
     Viewer,
@@ -59,6 +60,25 @@ pub(super) struct InlinePhoto {
     pub(super) detail_bytes: Option<Arc<Vec<u8>>>,
     pub(super) bitmap: Arc<RenderImage>,
     pub(super) frame: Frame,
+}
+
+impl MobileApp {
+    /// A generated figure owns no attachment, reply action or detail decode.
+    /// Its parent Markdown row scopes the image transform to this occurrence.
+    pub(crate) fn diagram_image(
+        id: u64,
+        bitmap: Arc<RenderImage>,
+        source: gpui::SharedString,
+    ) -> impl IntoElement {
+        InlinePhoto {
+            tab: 0,
+            id,
+            reply: None,
+            detail_bytes: None,
+            bitmap,
+            frame: Frame::Diagram(source),
+        }
+    }
 }
 
 struct Transform {
@@ -387,22 +407,32 @@ impl RenderOnce for InlinePhoto {
             Frame::Viewer => frame.size_full(),
             // Size from the column (not the screen) and keep tall screenshots
             // contained. Zoom affects only the bitmap, never row measurements.
-            Frame::Reply => frame
-                .w_full()
-                .aspect_ratio(aspect)
-                .min_h(px(44.))
-                .max_h(px(MAX_HEIGHT)),
+            Frame::Diagram(_) | Frame::Reply => {
+                let mut limit = px(MAX_HEIGHT);
+                if matches!(self.frame, Frame::Diagram(_)) {
+                    limit = limit.min(window.viewport_size().height * 0.55);
+                }
+                frame
+                    .w_full()
+                    .aspect_ratio(aspect)
+                    .min_h(px(44.))
+                    .max_h(limit)
+            }
         };
+        let framed = matches!(self.frame, Frame::Prompt | Frame::Reply | Frame::Diagram(_));
         frame
             .cursor_pointer()
-            .a11y_button(if zoom > 1. {
-                "Fit image"
+            .a11y_button(if let Frame::Diagram(source) = &self.frame {
+                let action = if zoom > 1. { "Fit" } else { "Zoom" };
+                gpui::SharedString::from(format!("{action} Mermaid flowchart: {source}"))
+            } else if zoom > 1. {
+                "Fit image".into()
             } else if matches!(self.frame, Frame::Draft(_)) {
-                "Preview full photo"
+                "Preview full photo".into()
             } else if self.reply.is_some() {
-                "Zoom image in place. Swipe right to reply."
+                "Zoom image in place. Swipe right to reply.".into()
             } else {
-                "Zoom image in place"
+                "Zoom image in place".into()
             })
             .when(pull > 0., |frame| {
                 let t = Theme::get(cx);
@@ -432,7 +462,7 @@ impl RenderOnce for InlinePhoto {
                             .w(relative(zoom))
                             .h(relative(zoom))
                             .flex_none()
-                            .child(if matches!(self.frame, Frame::Prompt | Frame::Reply) {
+                            .child(if framed {
                                 framed_photo(bitmap, zoom, offset).into_any_element()
                             } else {
                                 gpui::img(gpui::ImageSource::Render(bitmap))

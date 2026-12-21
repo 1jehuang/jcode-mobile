@@ -73,6 +73,7 @@ pub(super) enum Kind {
     Code {
         language: SharedString,
         body: SharedString,
+        diagram: bool,
     },
     Rule,
     Table(Table),
@@ -105,7 +106,7 @@ impl Block {
         match &self.kind {
             Kind::Paragraph(text) | Kind::Heading(_, text) => text.bytes(),
             Kind::Image(alt) => alt.len() + 64,
-            Kind::Code { language, body } => body.len() + language.len() + 128,
+            Kind::Code { language, body, .. } => body.len() + language.len() + 128,
             Kind::Rule => 0,
             Kind::Table(table) => {
                 allocation(&table.columns)
@@ -316,19 +317,32 @@ pub(super) fn parse_markdown(src: &str) -> ParsedMarkdown {
                     CodeBlockKind::Indented => String::new(),
                 };
                 let mut body = String::new();
-                for (event, _) in events.by_ref() {
+                let mut text_end = range.start;
+                for (event, span) in events.by_ref() {
                     match event {
                         Event::End(TagEnd::CodeBlock) => break,
-                        Event::Text(text) => body.push_str(&text),
+                        Event::Text(text) => {
+                            text_end = span.end;
+                            body.push_str(&text);
+                        }
                         _ => {}
                     }
                 }
+                // CommonMark also emits an End event at EOF. Only a closing
+                // fence has marker bytes *outside* the last literal text span.
+                // Let the parser decide marker length, indentation and nesting.
+                let diagram = language.eq_ignore_ascii_case("mermaid")
+                    && !body.is_empty()
+                    && body.len() <= form_mermaid::MAX_INPUT
+                    && body.is_ascii()
+                    && src[text_end..range.end].trim_end().ends_with(['`', '~']);
                 if body.ends_with('\n') {
                     body.pop();
                 }
                 doc.push(Kind::Code {
                     language: language.into(),
                     body: body.into(),
+                    diagram,
                 });
             }
             Event::Start(Tag::Table(alignments)) => {
@@ -344,6 +358,7 @@ pub(super) fn parse_markdown(src: &str) -> ParsedMarkdown {
                     doc.push(Kind::Code {
                         language: "".into(),
                         body: source.trim_end_matches(['\r', '\n']).to_owned().into(),
+                        diagram: false,
                     });
                     continue;
                 }

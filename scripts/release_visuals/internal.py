@@ -159,6 +159,18 @@ def messages(action):
             '    if trail.km < max_km:\n'
             '        print(trail.name)\n'
             '~~~')
+    elif action == 'md-mermaid-fallback':
+        add('user', 'Show me a flowchart and the message exchange.')
+        add('assistant', '### Sync path\n\n```mermaid\nflowchart LR\n'
+            'Phone --> Queue --> Cloud\n```\n\n### Messages\n\n'
+            '```mermaid\nsequenceDiagram\nPhone->>Cloud: Sync\nCloud-->>Phone: Saved\n```')
+    elif action in ('md-mermaid', 'md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit'):
+        add('user', 'What happens if a check fails?')
+        add('assistant', '### Build checks\n\n```mermaid\nflowchart TB\n'
+            'A(Build) --> B[Lint]\nA --> C[Test]\nA --> D[Review]\n'
+            'B --> E{All pass?}\nC --> E\nD --> E\n'
+            'E -->|Yes| F(Ship)\nE -->|No| G[Fix]\nG --> A\n```\n\n'
+            'Fix the issue, then rerun all three checks.')
     elif action == 'md-photo':
         add('user', 'Draw the lake at sunset.')
         add('assistant', '**Lake at sunset** with a lone sailboat framed by pines on the west shore.',
@@ -641,12 +653,12 @@ def interact(action, touch):
         touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', 'Crop this for a postcard')
         touch('sleep', '0.4', 'mousemove', 170, 280, 'mousedown', 1, 'sleep', '0.08',
               'mousemove', 225, 280, 'sleep', '0.08', 'mousemove', 375, 280, 'sleep', '0.3', 'mouseup', 1)
-    elif action in ('tap-image', 'pan-image', 'fit-image'):
+    elif action in ('tap-image', 'pan-image', 'fit-image', 'md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit'):
         touch('mousemove', 290, 600, 'click', 1, 'sleep', '0.4')
-        if action == 'pan-image':
+        if action in ('pan-image', 'md-mermaid-pan'):
             touch('mousemove', 510, 600, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 445, 600,
                   'sleep', '0.08', 'mousemove', 300, 600, 'sleep', '0.3', 'mouseup', 1)
-        elif action == 'fit-image':
+        elif action in ('fit-image', 'md-mermaid-fit'):
             touch('click', 1)
     elif action == 'doom-toggle':
         # The video uses the full two-pair timeline instead of this entry still.

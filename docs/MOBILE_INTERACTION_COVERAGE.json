@@ -522,6 +522,81 @@
       ]
     },
     {
+      "owner": "src/app/inline_photo.rs::impl:MobileApp::diagram_image",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::closed_fences_share_work_not_zoom_or_attachments"
+          ],
+          "note": "A GPUI click zooms and refits one rendered diagram without moving its neighbor. Native pinch, VoiceOver and gesture conflicts need device checks."
+        }
+      ]
+    },
+    {
+      "owner": "src/markdown.rs::literal_code",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::rejection_replacement_and_eviction_do_not_leave_stale_images",
+            "src/markdown/parse_tests.rs::mermaid_requires_a_real_closing_fence_not_a_stream_prefix"
+          ],
+          "note": "Rejected, unfinished and non-Mermaid fences use the scrollable source pane. Physical horizontal swipes need device checks."
+        }
+      ]
+    },
+    {
+      "owner": "src/markdown/mermaid.rs::impl:Cache::request",
+      "renderer": false,
+      "handler": false,
+      "events": {
+        "on_release": 1
+      },
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::closed_fences_share_work_not_zoom_or_attachments",
+            "src/markdown/mermaid/tests.rs::rejection_replacement_and_eviction_do_not_leave_stale_images"
+          ],
+          "note": "Identical fences share one render, rejected inputs settle, and old images leave the bounded cache. Device GPU texture reclamation is not measured."
+        }
+      ]
+    },
+    {
+      "owner": "src/markdown/mermaid.rs::impl:RenderOnce for Diagram::render",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:macro:format:literal:mermaid-figure-{index}": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::closed_fences_share_work_not_zoom_or_attachments",
+            "src/markdown/mermaid/tests.rs::rejection_replacement_and_eviction_do_not_leave_stale_images"
+          ],
+          "note": "GPUI renders a finished fence during streaming and after finalization, isolates tap zoom by occurrence and discards a replaced image. Native gesture arbitration remains a device check."
+        }
+      ]
+    },
+    {
       "owner": "src/markdown.rs::code_block",
       "renderer": true,
       "handler": false,
@@ -5259,8 +5334,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 373,
-    "event_site_count": 202,
-    "owner_count": 198
+    "control_site_count": 374,
+    "event_site_count": 203,
+    "owner_count": 202
   }
 }
