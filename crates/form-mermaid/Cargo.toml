@@ -1,0 +1,7 @@
+[package]
+name = "form-mermaid"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../assets/FormLang-LICENSE.txt"
+description = "Bounded, offline evaluation of Form's Mermaid flowchart filter"

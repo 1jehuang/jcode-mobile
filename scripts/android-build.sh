@@ -87,7 +87,9 @@ find android/app/src/main/java "$STAGE/generated" -name '*.java' > "$STAGE/sourc
 "$TOOLS/d8" --min-api 26 --lib "$PLATFORM" --output "$STAGE/dex" "$STAGE/classes.jar"
 cp "$STAGE/base.apk" "$STAGE/unsigned.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/apk/"
-(cd "$STAGE/apk" && zip -q -0 -r "$STAGE/unsigned.apk" classes.dex lib)
+mkdir -p "$STAGE/apk/assets"
+cp "$ROOT/assets/FormLang-LICENSE.txt" "$STAGE/apk/assets/"
+(cd "$STAGE/apk" && zip -q -0 -r "$STAGE/unsigned.apk" classes.dex lib assets)
 "$TOOLS/zipalign" -P 16 -f 4 "$STAGE/unsigned.apk" "$STAGE/aligned.apk"
 KEYSTORE="${ANDROID_KEYSTORE:-$HOME/.android/jcode-debug.keystore}"
 if [[ -z "${ANDROID_KEYSTORE:-}" && ! -f "$KEYSTORE" ]]; then
