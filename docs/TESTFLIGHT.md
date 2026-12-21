@@ -2,9 +2,13 @@
 
 ## Build 1797842895, live session estimates in the composer, December 21, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 09:02:29 UTC App Store Connect reported the upload `COMPLETE` and iOS 1.0 build `2360d19f-9b7d-4aa7-8ea2-3c284be07eb4` as `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `113`. No public submission.
+- At 09:05:16 UTC the managed watcher posted Discord message `1584496972914499584`. The receipt, internal-only text and nine comparisons matched the reviewed bundle, with no mentions or join link. All seven PNGs matched byte for byte. Discord padded only empty metadata in both MP4s. The H.264 payloads, all 72 decoded frames per clip and timestamps matched.
 - Signed Mobile `71e527c3a9eafad9107fc32c128a03982ce2078f` on `0ce820e` with the changes in `a8600c9`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `112`. Managed build `20261221-084845616-14`, stamp `20261221-0845+71e527c3`. IPA SHA-256 `285a9026fe72f9c0cbdf98f68470f92f8824ff38f38d6e612b19487af9a5bc84`.
 - The row below the editor updates the reported execution locations, model, provider and authentication. An API key can show a running estimate. Tap for more digits and the meaning of a partial amount. OAuth, unpriced and unknown routes display no dollar estimate. The app does not infer account credit usage or change billing.
+- Locked workspaces: 1,313 tests passed on the signed source and 1,359 on the isolated development source, with 22 ignored in each. The shared checkout passed 61 composer tests and 32 direct transport tests. All 86 release visual checks passed.
+- Offline checks exercised 9 heartbeats, 47 HTTP reads and 18 VM snapshots through the reporting paths. The client rejected 36 wrong-session responses.
+- Rendered and replayed matched Linux GPUI phone previews against #111. The seven stills cover the estimate, expanded precision, partial pricing, compact keyboard, OAuth, unavailable pricing and unknown authentication. The two clips show live updates. These are synthetic sessions, not iPhone captures or production billing data.
 - Verified both source archives, matching arm64 symbols, all four signatures, three distribution profiles and 40 SHA-256 resource seals. No server deployment is included in the app upload. Price and provider reporting depend on compatible services.
 
 ## Build 1797840411, interactive HTML previews and Inkflow, December 21, 2026 (UTC)
