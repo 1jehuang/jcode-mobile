@@ -1,5 +1,9 @@
 # TestFlight release record
 
+Entries are chronological within each build. **Internal only** records the initial
+availability. A later **External release** in the same entry supersedes it for
+tester access. Check App Store Connect for current availability and expiration.
+
 ## Build 1797845168, Doom Scroll Inbox and Backlog, December 21, 2026 (UTC)
 
 - **Internal only.** At 09:42:39 UTC App Store Connect reported one `COMPLETE` upload with no warnings or errors. iOS 1.0 build `76340368-13ef-41c6-a6b9-8e5e831ebd76` was `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `115`. No public submission.
@@ -18,6 +22,8 @@
 - An outlined attachment and loading label appear at Send. Direct Cloud sends up to six timestamped frames from iOS videos, not the movie or audio. Follow-ups wait for acceptance. Confirmed rejections can be edited with the original attachments in an empty draft. No automatic replay of uncertain sends.
 - The locked candidate passed 1,328 tests (22 ignored). Verified both source archives, symbol copy, four arm64 signatures, three distribution profiles, 40 SHA-256 resource seals and the native frame sampler reference and export. Swift and loopback checks do not replace MOV decoding on a physical iPhone.
 - Replayed five stills and a 60-frame Send clip against #112. The matched Linux GPUI phone previews cover the draft, loading tile, submitted photo, sign-in warning and model picker, not direct upload timing, the Edit control or native video conversion.
+- **External release.** At 17:09:44 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `22be94d1-c2ef-498d-86b8-c480fa294b6e`, mobile source `df5e3a9a72e2b61e8ebc008eae8e7aedbfb5187a`.
+- Review `APPROVED`. Verified the public notes and join link on the same Discord message `1584501994029326436`, edited at 17:02:03 UTC. No internal files or mentions.
 
 ## Build 1797842895, live session estimates in the composer, December 21, 2026 (UTC)
 
@@ -29,6 +35,8 @@
 - Offline checks exercised 9 heartbeats, 47 HTTP reads and 18 VM snapshots through the reporting paths. The client rejected 36 wrong-session responses.
 - Rendered and replayed matched Linux GPUI phone previews against #111. The seven stills cover the estimate, expanded precision, partial pricing, compact keyboard, OAuth, unavailable pricing and unknown authentication. The two clips show live updates. These are synthetic sessions, not iPhone captures or production billing data.
 - Verified both source archives, matching arm64 symbols, all four signatures, three distribution profiles and 40 SHA-256 resource seals. No server deployment is included in the app upload. Price and provider reporting depend on compatible services.
+- **External release.** At 17:09:44 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `2360d19f-9b7d-4aa7-8ea2-3c284be07eb4`, mobile source `71e527c3a9eafad9107fc32c128a03982ce2078f`.
+- Review `APPROVED`. Verified the public notes and join link on the same Discord message `1584496972914499584`, edited at 17:01:32 UTC. No internal files or mentions.
 
 ## Build 1797840411, interactive HTML previews and Inkflow, December 21, 2026 (UTC)
 
