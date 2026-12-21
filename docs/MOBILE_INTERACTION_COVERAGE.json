@@ -522,21 +522,43 @@
       ]
     },
     {
-      "owner": "src/app/inline_photo.rs::impl:MobileApp::diagram_image",
-      "renderer": true,
-      "handler": false,
-      "events": {},
       "controls": {},
-      "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "hit_tested",
           "tests": [
-            "src/markdown/mermaid/tests.rs::closed_fences_share_work_not_zoom_or_attachments"
+            "src/app/synced_render_tests.rs::synced_mermaid_touch_stays_with_the_visible_tab_and_yields_scroll_at_fit",
+            "src/markdown/mermaid/tests.rs::pinch_pan_and_refit_transform_native_hit_targets"
           ],
-          "note": "A GPUI click zooms and refits one rendered diagram without moving its neighbor. Native pinch, VoiceOver and gesture conflicts need device checks."
+          "note": "Two chat touches spread a fitted diagram, a drag pans it without paging, and the next fitted chart yields to transcript scroll. Check platform touch cancellation on device."
         }
-      ]
+      ],
+      "events": {},
+      "handler": false,
+      "owner": "src/inline_zoom.rs::gestures",
+      "renderer": true,
+      "coverage_scope": "partial"
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_render_tests.rs::synced_mermaid_touch_stays_with_the_visible_tab_and_yields_scroll_at_fit",
+            "src/app/attachment_tests.rs::inline::inline_photo_pinch_anchors_in_place_and_keeps_map_ownership",
+            "src/app/attachment_tests.rs::inline::inline_photo_pan_clamps_and_fit_restores_chat_scroll"
+          ],
+          "note": "Photos and charts use the same gesture capture while keeping fitted photo reply and transcript scroll separate. Native momentum and overscroll still need a device."
+        }
+      ],
+      "events": {
+        "on_mouse_event": 2
+      },
+      "handler": false,
+      "owner": "src/inline_zoom.rs::gestures_with_swipe",
+      "renderer": true,
+      "coverage_scope": "partial"
     },
     {
       "owner": "src/markdown.rs::literal_code",
@@ -557,33 +579,11 @@
       ]
     },
     {
-      "owner": "src/markdown/mermaid.rs::impl:Cache::request",
-      "renderer": false,
-      "handler": false,
-      "events": {
-        "on_release": 1
-      },
-      "controls": {},
-      "coverage_scope": "partial",
-      "coverage": [
-        {
-          "kind": "state_model_mocked",
-          "tests": [
-            "src/markdown/mermaid/tests.rs::closed_fences_share_work_not_zoom_or_attachments",
-            "src/markdown/mermaid/tests.rs::rejection_replacement_and_eviction_do_not_leave_stale_images"
-          ],
-          "note": "Identical fences share one render, rejected inputs settle, and old images leave the bounded cache. Device GPU texture reclamation is not measured."
-        }
-      ]
-    },
-    {
       "owner": "src/markdown/mermaid.rs::impl:RenderOnce for Diagram::render",
       "renderer": true,
       "handler": false,
       "events": {},
-      "controls": {
-        "debug_selector:macro:format:literal:mermaid-figure-{index}": 1
-      },
+      "controls": {},
       "coverage_scope": "partial",
       "coverage": [
         {
@@ -592,9 +592,105 @@
             "src/markdown/mermaid/tests.rs::closed_fences_share_work_not_zoom_or_attachments",
             "src/markdown/mermaid/tests.rs::rejection_replacement_and_eviction_do_not_leave_stale_images"
           ],
-          "note": "GPUI renders a finished fence during streaming and after finalization, isolates tap zoom by occurrence and discards a replaced image. Native gesture arbitration remains a device check."
+          "note": "Visible completed fences mount native scenes. Identical source shares layout across themes. Rejected, unfinished and evicted entries leave no stale controls. Device memory pressure is not simulated."
         }
       ]
+    },
+    {
+      "controls": {
+        "debug_selector:macro:format:literal:mermaid-figure-{index}": 1,
+        "id:tuple:literal:mermaid": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::closed_fences_share_work_not_zoom_or_attachments",
+            "src/markdown/mermaid/tests.rs::tall_flowchart_uses_the_whole_column_and_keeps_line_hits",
+            "src/app/synced_render_tests.rs::synced_mermaid_touch_stays_with_the_visible_tab_and_yields_scroll_at_fit"
+          ],
+          "note": "The chart and toolbar fit the chat column even with a tall graph. Identical graphs in other rows or tabs keep independent selection and scale. Verify physical rotation and text size changes."
+        }
+      ],
+      "events": {},
+      "handler": false,
+      "owner": "src/markdown/mermaid/view.rs::figure",
+      "renderer": true,
+      "coverage_scope": "partial"
+    },
+    {
+      "controls": {
+        "debug_selector:macro:format:literal:mermaid-{index}-{kind}-{id}": 1,
+        "id:literal:mermaid-surface": 1,
+        "id:tuple:dynamic:kind": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::tall_flowchart_uses_the_whole_column_and_keeps_line_hits",
+            "src/markdown/mermaid/tests.rs::node_and_edge_taps_copy_decoded_text_not_markup",
+            "src/markdown/mermaid/tests.rs::pinch_pan_and_refit_transform_native_hit_targets"
+          ],
+          "note": "Real taps reach individual nodes, captions, connector segments and blank space. Verify per-item VoiceOver traversal and activation on phone."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::route_hit_testing_follows_parallel_links_and_self_loops"
+          ],
+          "note": "The closest routed segment resolves by edge ID, including a parallel link and a labeled self-loop."
+        }
+      ],
+      "events": {
+        "on_click": 2
+      },
+      "handler": false,
+      "owner": "src/markdown/mermaid/view.rs::impl:Figure::controls",
+      "renderer": true,
+      "coverage_scope": "partial"
+    },
+    {
+      "controls": {},
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::pinch_pan_and_refit_transform_native_hit_targets",
+            "src/markdown/mermaid/tests.rs::tall_flowchart_uses_the_whole_column_and_keeps_line_hits"
+          ],
+          "note": "At 5x zoom the hit targets move and off-viewport targets are culled, while the transcript frame stays fixed. Confirm small glyphs and path edges on physical displays."
+        }
+      ],
+      "events": {},
+      "handler": false,
+      "owner": "src/markdown/mermaid/view.rs::impl:Figure::plot",
+      "renderer": true,
+      "coverage_scope": "partial"
+    },
+    {
+      "controls": {
+        "debug_selector:macro:format:literal:mermaid-{index}-{id}": 1,
+        "id:dynamic:id": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/markdown/mermaid/tests.rs::closed_fences_share_work_not_zoom_or_attachments",
+            "src/markdown/mermaid/tests.rs::node_and_edge_taps_copy_decoded_text_not_markup",
+            "src/app/synced_render_tests.rs::synced_mermaid_touch_stays_with_the_visible_tab_and_yields_scroll_at_fit"
+          ],
+          "note": "Copy writes decoded node and link text, while zoom and fit keep the selection local. Native text selection and accessibility announcements are device checks."
+        }
+      ],
+      "events": {
+        "on_click": 3
+      },
+      "handler": false,
+      "owner": "src/markdown/mermaid/view.rs::impl:Figure::toolbar",
+      "renderer": true,
+      "coverage_scope": "partial"
     },
     {
       "owner": "src/markdown.rs::code_block",
@@ -2232,9 +2328,7 @@
     {
       "renderer": true,
       "handler": false,
-      "events": {
-        "on_mouse_event": 2
-      },
+      "events": {},
       "controls": {},
       "owner": "src/app/inline_photo.rs::gestures",
       "coverage_scope": "partial",
@@ -5408,8 +5502,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 377,
-    "event_site_count": 203,
-    "owner_count": 205
+    "control_site_count": 383,
+    "event_site_count": 207,
+    "owner_count": 209
   }
 }

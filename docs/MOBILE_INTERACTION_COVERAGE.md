@@ -2,9 +2,11 @@
 
 ## What this records
 
-Mermaid flowcharts have GPUI checks for streaming completion, literal fallback,
-shared work and independent tap zoom. Raster tests check label ink and both
-palettes. Confirm pinch, VoiceOver and texture pressure on a phone separately.
+Native Mermaid diagrams have GPUI checks for streaming, literal fallback,
+shared layout, independent selection, path and label taps, clipboard contents,
+focused zoom, pinch, pan and fit. Raw synced-chat contacts exercise scroll and
+tab isolation. Check native text selection, screen-reader traversal and gesture
+arbitration on phones separately.
 
 The execution row under the composer has GPUI checks for paging, keyboard
 focus and chat ownership. Synthetic snapshots cover active, idle, disconnected,
@@ -50,8 +52,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **205 owners, 203 static event-call sites, and
-377 control/helper-family sites**. Of those owners, 191 have named regression
+The reviewed snapshot records **209 owners, 207 static event-call sites, and
+383 control/helper-family sites**. Of those owners, 195 have named regression
 evidence and 14 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.

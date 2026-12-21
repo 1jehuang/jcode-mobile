@@ -72,6 +72,71 @@ fn synced_code_scroll_does_not_leak_between_tabs_with_matching_entry_ids(cx: &mu
 }
 
 #[gpui::test]
+fn synced_mermaid_touch_stays_with_the_visible_tab_and_yields_scroll_at_fit(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, tap, touch_at};
+    use gpui::{TouchPhase::{Cancelled, Ended, Moved, Started}, VisualTestContext};
+    let _settings = crate::system::settings_fixture(1., true, false);
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(lifecycle_coverage::fixture_app);
+    cx.simulate_resize(size(px(390.), px(844.)));
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(true));
+    let open = |cx: &mut VisualTestContext, id: &str| {
+        let mut history = snapshot();
+        history.session.session_id = id.into();
+        history.messages = serde_json::from_value(serde_json::json!([
+            {"seq":0,"role":"assistant","text":"Earlier line\n".repeat(80)},
+            {"seq":1,"role":"assistant","text":"~~~mermaid\ngraph LR; A-->B-->C\n~~~"}
+        ])).unwrap();
+        view.update(cx, |app, cx| {
+            app.open_local_chat(history.session.clone(), None, cx);
+            app.apply_local_poll(app.active_tab, Ok(history), None);
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+    };
+    open(cx, "first-graph");
+    let fit = cx.debug_bounds("mermaid-0-node-1").expect("native label");
+    let frame = cx.debug_bounds("mermaid-figure-0").unwrap();
+    let scroll = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+    let before = scroll.offset();
+    tap(cx, "mermaid-0-node-1");
+    tap(cx, "mermaid-0-copy");
+    cx.update(|_, cx| assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("B")));
+    let at = frame.center();
+    let d = point(px(24.), px(0.));
+    touch_at(cx, 51, Started, at - d);
+    touch_at(cx, 52, Started, at + d);
+    touch_at(cx, 51, Moved, at - d * 2.);
+    touch_at(cx, 52, Moved, at + d * 2.);
+    touch_at(cx, 52, Ended, at + d * 2.);
+    touch_at(cx, 51, Ended, at - d * 2.);
+    let zoomed = cx.debug_bounds("mermaid-0-node-1").unwrap();
+    assert!(zoomed.size.width > fit.size.width * 1.9);
+    touch_at(cx, 53, Started, at);
+    touch_at(cx, 53, Moved, at + point(px(48.), px(0.)));
+    touch_at(cx, 53, Cancelled, at);
+    assert!(cx.debug_bounds("mermaid-0-node-1").unwrap().left() > zoomed.left());
+    assert_eq!(cx.debug_bounds("mermaid-figure-0"), Some(frame));
+    assert_eq!(scroll.offset(), before);
+    view.read_with(cx, |app, _| {
+        assert!(!app.swipe.active && !app.drawer_open && !app.map.visible());
+        assert!(app.attach.pending.is_empty());
+    });
+    open(cx, "second-graph");
+    assert_eq!(cx.debug_bounds("mermaid-0-node-1").unwrap().size, fit.size);
+    assert!(cx.debug_bounds("mermaid-0-copy").is_none());
+    let scroll = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+    let before = scroll.offset();
+    let at = cx.debug_bounds("mermaid-figure-0").unwrap().center();
+    touch_at(cx, 54, Started, at);
+    touch_at(cx, 54, Moved, at + point(px(0.), px(70.)));
+    touch_at(cx, 54, Cancelled, at);
+    assert!(scroll.offset().y > before.y, "a fitted chart must let the transcript scroll");
+}
+
+#[gpui::test]
 fn synced_structured_tool_tap_keeps_follow_and_shows_token_count(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::{draw, tap};
     cx.update(init);

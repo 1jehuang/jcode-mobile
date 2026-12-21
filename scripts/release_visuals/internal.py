@@ -29,6 +29,8 @@ IDLE_TAB = 488
 TAB_SIGNALS = ('tab-signals', 'tab-phases', 'tab-focus', *TAB_ACTIVITY)
 TAB_PLUS = ('tab-plus', 'tab-plus-map')
 QUEUED = ('queued-inputs', 'queued-photo')
+MERMAID_ZOOM = ('md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit')
+MERMAID_TAPS = ('md-mermaid-node', 'md-mermaid-edge', 'md-mermaid-line', 'md-mermaid-copy', 'md-mermaid-focus')
 CAMERA_RECORDINGS = ('attachment-recording', 'attachment-recorded')
 CAMERA_PREVIEWS = ('attachment-preview', 'attachment-snapshot', 'attachment-keyboard', *CAMERA_RECORDINGS)
 EXECUTION = ('execution-mixed', 'execution-device', 'execution-idle', 'execution-empty',
@@ -167,7 +169,7 @@ def messages(action):
         add('assistant', '### Sync path\n\n```mermaid\nflowchart LR\n'
             'Phone --> Queue --> Cloud\n```\n\n### Messages\n\n'
             '```mermaid\nsequenceDiagram\nPhone->>Cloud: Sync\nCloud-->>Phone: Saved\n```')
-    elif action in ('md-mermaid', 'md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit'):
+    elif action in ('md-mermaid', *MERMAID_ZOOM, *MERMAID_TAPS):
         add('user', 'What happens if a check fails?')
         add('assistant', '### Build checks\n\n```mermaid\nflowchart TB\n'
             'A(Build) --> B[Lint]\nA --> C[Test]\nA --> D[Review]\n'
@@ -660,12 +662,26 @@ def interact(action, touch):
         touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', 'Crop this for a postcard')
         touch('sleep', '0.4', 'mousemove', 170, 280, 'mousedown', 1, 'sleep', '0.08',
               'mousemove', 225, 280, 'sleep', '0.08', 'mousemove', 375, 280, 'sleep', '0.3', 'mouseup', 1)
-    elif action in ('tap-image', 'pan-image', 'fit-image', 'md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit'):
+    elif action in MERMAID_TAPS:
+        # The decision, its Yes label, or the long return path far from No.
+        x, y = {'md-mermaid-edge': (402, 1054), 'md-mermaid-line': (526, 794)}.get(action, (402, 962))
+        touch('mousemove', x, y, 'click', 1, 'sleep', '0.35')
+        if action in ('md-mermaid-copy', 'md-mermaid-focus'):
+            touch('mousemove', 604 if action == 'md-mermaid-copy' else 698, 1244, 'click', 1)
+    elif action in MERMAID_ZOOM:
+        # Clear at both scales. The old second tap landed on the Lint node.
+        touch('mousemove', 290, 520, 'click', 1, 'sleep', '0.4')
+        if action == 'md-mermaid-pan':
+            touch('mousemove', 510, 670, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 445, 595,
+                  'sleep', '0.08', 'mousemove', 300, 426, 'sleep', '0.3', 'mouseup', 1)
+        elif action == 'md-mermaid-fit':
+            touch('click', 1)
+    elif action in ('tap-image', 'pan-image', 'fit-image'):
         touch('mousemove', 290, 600, 'click', 1, 'sleep', '0.4')
-        if action in ('pan-image', 'md-mermaid-pan'):
+        if action == 'pan-image':
             touch('mousemove', 510, 600, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 445, 600,
                   'sleep', '0.08', 'mousemove', 300, 600, 'sleep', '0.3', 'mouseup', 1)
-        elif action in ('fit-image', 'md-mermaid-fit'):
+        elif action == 'fit-image':
             touch('click', 1)
     elif action == 'doom-toggle':
         # The video uses the full two-pair timeline instead of this entry still.

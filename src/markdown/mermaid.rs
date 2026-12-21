@@ -1,14 +1,14 @@
 //! A Mermaid fence remains ordinary, scrollable source until a complete
 //! diagram is ready. Never run Form during transcript measurement or paint.
-mod raster;
+mod paint;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use super::literal_code;
-use crate::{app::MobileApp, theme::Theme};
-use gpui::{
-    App, Entity, Global, RenderImage, RenderOnce, SharedString, Window, canvas, div, prelude::*,
-};
+use crate::theme::Theme;
+use form_mermaid::{Edge, Label, Point as GridPoint, Scene};
+use gpui::{App, Entity, Global, RenderOnce, SharedString, Window, canvas, prelude::*};
 use std::{
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
@@ -23,90 +23,67 @@ pub(super) struct Diagram {
     pub index: usize,
 }
 
-// Share work, successes and rejections across identical fences. A mounted
-// occurrence keeps its own transform, even if the cache evicts its bitmap.
+// Only the immutable geometry is shared. Theme and interaction state belong
+// to each mounted occurrence, even if the cache evicts its layout.
 const RECENT: usize = 4;
-#[derive(Clone, Hash, PartialEq)]
-struct Request {
-    source: SharedString,
-    dark: bool,
-}
-
-impl Request {
-    fn occurrence(&self, index: usize) -> u64 {
-        let mut key = DefaultHasher::new();
-        (index, self).hash(&mut key);
-        key.finish()
-    }
-}
-
 #[derive(Default)]
 struct Cache {
-    entries: VecDeque<(Request, Entity<Picture>)>,
+    entries: VecDeque<(SharedString, Entity<Layout>)>,
     worker: Arc<futures::lock::Mutex<()>>,
 }
 impl Global for Cache {}
 
-struct Picture(Option<Arc<RenderImage>>);
+struct Layout(Option<Arc<Scene>>);
 
 impl Cache {
-    fn lookup(&mut self, request: &Request) -> Option<Entity<Picture>> {
+    fn lookup(&mut self, request: &SharedString) -> Option<Entity<Layout>> {
         let index = self.entries.iter().position(|(key, _)| key == request)?;
         let entry = self.entries.remove(index)?;
-        let picture = entry.1.clone();
+        let layout = entry.1.clone();
         self.entries.push_front(entry);
-        Some(picture)
+        Some(layout)
     }
 
-    fn request(request: Request, cx: &mut App) -> Entity<Picture> {
+    fn request(request: SharedString, cx: &mut App) -> Entity<Layout> {
         let cache = cx.default_global::<Self>();
-        if let Some(picture) = cache.lookup(&request) {
-            return picture;
+        if let Some(layout) = cache.lookup(&request) {
+            return layout;
         }
         let worker = cache.worker.clone();
-        let input = request.clone();
-        let picture = cx.new(|cx| {
-            cx.on_release(|picture: &mut Picture, cx| {
-                if let Some(image) = picture.0.take() {
-                    cx.drop_image(image, None);
-                }
-            })
-            .detach();
+        let source = request.clone();
+        let layout = cx.new(|cx| {
             cx.spawn(async move |this, cx| {
-                // Only one evaluator arena and raster scratch buffer at a time.
+                // Only one evaluator arena at a time.
                 // A scrolled-away, evicted request can be skipped altogether.
                 let _permit = worker.lock().await;
                 if this.upgrade().is_none() {
                     return;
                 }
-                let image = cx
-                    .background_spawn(async move {
-                        let svg = form_mermaid::render(&input.source)?;
-                        raster::raster(&svg, input.dark).map(Arc::new)
-                    })
+                let scene = cx
+                    .background_spawn(async move { form_mermaid::layout(&source).map(Arc::new) })
                     .await;
-                let _ = this.update(cx, |picture, cx| {
-                    picture.0 = image;
+                let _ = this.update(cx, |layout: &mut Layout, cx| {
+                    layout.0 = scene;
                     cx.notify();
                 });
             })
             .detach();
-            Picture(None)
+            Layout(None)
         });
         let cache = cx.default_global::<Self>();
-        cache.entries.push_front((request, picture.clone()));
+        cache.entries.push_front((request, layout.clone()));
         cache.entries.truncate(RECENT);
-        picture
+        layout
     }
 }
 
 #[derive(Default)]
-struct Mounted(Option<(Entity<Picture>, gpui::Subscription)>);
+struct Mounted(Option<(Entity<Layout>, gpui::Subscription)>);
 
 impl Mounted {
-    fn bind(&mut self, picture: Entity<Picture>, cx: &mut gpui::Context<Self>) {
-        let watch = cx.observe(&picture, |_, _, cx| cx.notify());
-        self.0 = Some((picture, watch));
+    fn bind(&mut self, layout: Entity<Layout>, cx: &mut gpui::Context<Self>) {
+        let watch = cx.observe(&layout, |_, _, cx| cx.notify());
+        self.0 = Some((layout, watch));
     }
 }
 
@@ -118,25 +95,19 @@ impl RenderOnce for Diagram {
             theme,
             index,
         } = self;
-        let request = Request {
-            source: source.clone(),
-            dark: theme.background.l < 0.5,
-        };
-        let id = request.occurrence(index);
+        let mut key = DefaultHasher::new();
+        (index, &source).hash(&mut key);
+        let id = key.finish();
         let slot = window.use_keyed_state(("markdown-mermaid", id), cx, |_, cx| {
             let mut mounted = Mounted::default();
-            if let Some(picture) = cx.default_global::<Cache>().lookup(&request) {
-                mounted.bind(picture, cx);
+            if let Some(layout) = cx.default_global::<Cache>().lookup(&source) {
+                mounted.bind(layout, cx);
             }
             mounted
         });
-        if let Some((picture, _)) = &slot.read(cx).0 {
-            if let Some(bitmap) = &picture.read(cx).0 {
-                return div()
-                    .w_full()
-                    .min_w_0()
-                    .debug_selector(move || format!("mermaid-figure-{index}"))
-                    .child(MobileApp::diagram_image(id, bitmap.clone(), source));
+        if let Some((layout, _)) = &slot.read(cx).0 {
+            if let Some(scene) = layout.read(cx).0.clone() {
+                return view::figure(scene, id, index, theme, window, cx);
             }
             return literal_code(&language, &source, &theme, index);
         }
@@ -153,9 +124,9 @@ impl RenderOnce for Diagram {
                         {
                             return;
                         }
-                        let picture = Cache::request(request, cx);
+                        let layout = Cache::request(source, cx);
                         slot.update(cx, |mounted, cx| {
-                            mounted.bind(picture, cx);
+                            mounted.bind(layout, cx);
                             cx.notify();
                         });
                     },
@@ -163,5 +134,85 @@ impl RenderOnce for Diagram {
                 .absolute()
                 .inset_0(),
             )
+    }
+}
+
+// Use Form IDs rather than text as identity. Equal node names, parallel links
+// and loops each need a distinct accessible control and selection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    Node(usize),
+    Edge(usize),
+}
+
+impl Target {
+    fn all(scene: &Scene) -> impl Iterator<Item = Self> {
+        (0..scene.edges.len())
+            .map(Self::Edge)
+            .chain((0..scene.nodes.len()).map(Self::Node))
+    }
+
+    fn touches(self, edge: &Edge, id: usize) -> bool {
+        match self {
+            Self::Node(i) => edge.from == i || edge.to == i,
+            Self::Edge(i) => id == i,
+        }
+    }
+
+    fn label(self, scene: &Scene) -> Option<&Label> {
+        match self {
+            Self::Node(i) => Some(&scene.nodes[i]),
+            Self::Edge(i) => scene.edges[i].label.as_ref(),
+        }
+    }
+
+    fn describe(self, scene: &Scene) -> String {
+        match self {
+            Self::Node(i) => scene.nodes[i].text.clone(),
+            Self::Edge(i) => {
+                let edge = &scene.edges[i];
+                let link = match (edge.start_arrow, edge.end_arrow) {
+                    (true, true) => "↔",
+                    (true, false) => "←",
+                    (false, true) => "→",
+                    (false, false) => "─",
+                };
+                let path = format!(
+                    "{} {link} {}",
+                    scene.nodes[edge.from].text, scene.nodes[edge.to].text
+                );
+                match &edge.label {
+                    Some(label) => format!("{}: {path}", label.text),
+                    None => path,
+                }
+            }
+        }
+    }
+
+    // Copy just the original label, including punctuation and spaces, not
+    // its inspector caption. A plain link has only its endpoints to copy.
+    fn text(self, scene: &Scene) -> String {
+        self.label(scene)
+            .map(|l| l.text.clone())
+            .unwrap_or_else(|| self.describe(scene))
+    }
+
+    // Give unlabeled routes a semantic button on the longest straight run.
+    // Pointer input can also reach the rest of the route via edge_at.
+    fn anchor(self, scene: &Scene) -> GridPoint {
+        if let Some(label) = self.label(scene) {
+            return label.center;
+        }
+        let Self::Edge(i) = self else { unreachable!() };
+        let length = |p: &[GridPoint]| (p[1].x - p[0].x).abs() + (p[1].y - p[0].y).abs();
+        let span = scene.edges[i]
+            .points
+            .windows(2)
+            .max_by(|a, b| length(a).total_cmp(&length(b)))
+            .expect("Form route has two endpoints");
+        GridPoint {
+            x: (span[0].x + span[1].x) / 2.,
+            y: (span[0].y + span[1].y) / 2.,
+        }
     }
 }

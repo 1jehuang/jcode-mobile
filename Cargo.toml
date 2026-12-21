@@ -34,7 +34,7 @@ url = "2"
 anyhow = "1"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
-resvg = { version = "0.46", default-features = false, features = ["text"] }
+resvg = { version = "0.46", default-features = false }
 form-mermaid = { path = "crates/form-mermaid" }
 unicode-segmentation = "1"
 unicode-width = "0.2"

@@ -514,12 +514,13 @@ class InternalTests(unittest.TestCase):
         base = internal.messages('md-mermaid')
         self.assertIn('```mermaid\nflowchart TB', base[1]['text'])
         self.assertNotIn('images', base[1])
-        for action in ('md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit'):
+        for action in (*internal.MERMAID_ZOOM, *internal.MERMAID_TAPS):
             self.assertEqual(internal.messages(action), base)
             self.assertEqual(phone.INTERNAL_DEVICES[action], phone.INTERNAL_DEVICES['md-mermaid'])
             touch = Mock()
             internal.interact(action, touch)
-            self.assertTrue(touch.called)
+            self.assertEqual(touch.call_count, 2 if action in {
+                'md-mermaid-pan', 'md-mermaid-fit', 'md-mermaid-copy', 'md-mermaid-focus'} else 1)
         mixed = internal.messages('md-mermaid-fallback')[1]['text']
         self.assertIn('```mermaid\nflowchart LR', mixed)
         self.assertIn('```mermaid\nsequenceDiagram', mixed)

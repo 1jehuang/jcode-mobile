@@ -24,6 +24,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'attachment-recording', 'attachment-recorded', 'draft-file', 'chat-file',
     'md-outline', 'md-code', 'md-photo', 'md-multi', 'md-prompt', 'prompt-glass', 'reply-prompt',
     'md-mermaid', 'md-mermaid-zoom', 'md-mermaid-pan', 'md-mermaid-fit', 'md-mermaid-fallback',
+    'md-mermaid-node', 'md-mermaid-edge', 'md-mermaid-line', 'md-mermaid-copy', 'md-mermaid-focus',
     'draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit', 'control-receipt',
     'reply-image', 'image-label', 'tap-image', 'pan-image', 'fit-image', 'chat-tabs', 'prompts', 'searches',
     'edits', 'citations', 'footer', 'chat-hold', 'session-map', 'drawer', 'voice', 'refresh-photo',
