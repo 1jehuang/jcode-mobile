@@ -988,6 +988,56 @@ mod inline {
         Box::leak(format!("{prefix}-{id}").into_boxed_str())
     }
 
+    fn first_frame_tile(view: &Entity<MobileApp>, cx: &mut VisualTestContext, tile: &'static str) {
+        // No executor drain, network response or animation tick before this draw.
+        draw(cx);
+        let photo = cx.debug_bounds(tile).expect("photo or loading frame");
+        let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
+        assert_eq!(photo.size.width, px(PROMPT_PHOTO));
+        assert!(photo.size.height >= px(44.));
+        assert_eq!(photo.intersect(&viewport), photo, "{tile} clipped in {viewport:?}");
+        assert!(cx.debug_bounds("attachment-0").is_none(), "stale draft");
+    }
+
+    #[gpui::test]
+    fn first_frame_voice_photo_is_visible_before_and_after_transcription(cx: &mut TestAppContext) {
+        use crate::voice_stream::Recording;
+        let (view, cx) = mount(cx);
+        for (queued, photo) in [(false, png(120)), (true, png(140))] {
+            let tile = selector("image-placeholder", photo.id);
+            view.update(cx, |app, cx| {
+                app.animate_stream_in_tests = true;
+                app.stream_test_now = Some(std::time::Instant::now());
+                app.session.phase = ConnectionPhase::Connected;
+                app.session.session_id = Some("voice-photos".into());
+                app.session.apply_intent(LocalIntent::UserSentMessage("Earlier message.\n".repeat(70)));
+                app.session.is_processing = queued;
+                app.stream_motion.reset();
+                app.attach.thumbs.0.borrow_mut().insert(photo.id, Thumb::Loading);
+                app.attach.pending.push(photo.clone());
+                app.prepare_voice_draft(true, cx);
+                app.voice.recording = Some(Recording::test_delayed(
+                    std::time::Duration::ZERO, Ok("Describe this photo. ".repeat(12)),
+                ));
+                cx.notify();
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("attachment-0").is_some());
+            view.update(cx, |app, cx| app.finish_overscroll_voice(cx));
+            first_frame_tile(&view, cx, tile);
+            view.read_with(cx, |app, _| assert!(app.voice.sending()));
+            cx.run_until_parked();
+            first_frame_tile(&view, cx, tile);
+            view.read_with(cx, |app, _| {
+                assert!(!app.voice.sending());
+                assert_eq!(app.stream_motion.shift(), px(0.), "the final caption must not hide the gallery");
+                let entry = app.session.transcript.last().unwrap();
+                assert_eq!(entry.is_queued, queued);
+                assert_eq!(app.session.images_for(entry.id), std::slice::from_ref(&photo));
+            });
+        }
+    }
+
     fn setup<'a>(
         cx: &'a mut TestAppContext,
         history: &str,

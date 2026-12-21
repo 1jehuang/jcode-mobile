@@ -537,6 +537,10 @@ impl MobileApp {
             self.follow = true;
             self.feel_sent();
         }
+        // The final caption and activity can be taller than the pending card.
+        if !prompt.images.is_empty() {
+            self.stream_motion.reset();
+        }
         // Only remove photos handed to the computer submission or Cloud.
         self.attach.pending.retain(|image| !prompt.contains(image.id));
         Ok(())
@@ -547,6 +551,12 @@ impl MobileApp {
         self.feel_voice_motion_changed();
         let owned = self.restore_voice_draft(cx);
         let live = std::mem::take(&mut self.voice.live);
+        // The photo leaves the tray in this frame. As on Send, reveal its
+        // replacement immediately instead of easing it in like streamed text.
+        if !live.prompt.images.is_empty() {
+            self.stream_motion.reset();
+            self.follow = true;
+        }
         let id = self.voice.next_segment;
         self.voice.next_segment = id.wrapping_add(1);
         self.voice.segments.push_back(Segment {
