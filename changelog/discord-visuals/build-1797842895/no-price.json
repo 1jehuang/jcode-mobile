@@ -1,0 +1,23 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "No price reported",
+  "caption": "An API key without pricing information does not show a made-up zero.",
+  "alt_before": "The row ends with GPT-5.1 and API key.",
+  "alt_after": "OpenAI appears beside the model and API key. No amount is shown.",
+  "fixture": "route-unpriced",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    1420,
+    780,
+    214
+  ],
+  "focus": [
+    0,
+    146,
+    780,
+    68
+  ]
+}

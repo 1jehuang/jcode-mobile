@@ -1,0 +1,23 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "When only some calls have prices",
+  "caption": "Tap an estimate marked with a plus sign to see what the subtotal includes.",
+  "alt_before": "The same tap explains the API key sign-in method.",
+  "alt_after": "The estimate is $0.005234 and the message says it covers priced calls only.",
+  "fixture": "route-partial",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    192,
+    780,
+    214
+  ],
+  "focus": [
+    0,
+    8,
+    780,
+    108
+  ]
+}

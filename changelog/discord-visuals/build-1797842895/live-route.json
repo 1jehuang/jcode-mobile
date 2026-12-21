@@ -1,0 +1,24 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "A live switch in the same chat",
+  "caption": "Watch the laptop give way to a sandbox as this chat switches from OAuth to an API key.",
+  "alt_before": "The location and model change, but the row gives no provider name or price.",
+  "alt_after": "OpenAI and OAuth switch to Anthropic and API key. Opus 5.5 and the $1.58 estimate appear with Sandbox 1.",
+  "fixture": "route-live",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    1378,
+    780,
+    254
+  ],
+  "focus": [
+    260,
+    142,
+    520,
+    112
+  ],
+  "video": "observe"
+}

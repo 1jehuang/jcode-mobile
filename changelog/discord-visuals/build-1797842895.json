@@ -1,0 +1,21 @@
+[
+  {
+    "text": "When a chat reports API key costs, the estimate below the message box updates as you work. Tap it for more digits. A plus sign means only some calls could be priced.",
+    "scenes": [
+      "running-total",
+      "api-estimate",
+      "more-digits",
+      "partial-price",
+      "while-typing"
+    ]
+  },
+  {
+    "text": "See the tool location, model, provider and sign-in method change without reopening the chat. OAuth and unpriced calls show no dollar amount. “Auth unknown” replaces “Account” when the method is missing.",
+    "scenes": [
+      "live-route",
+      "oauth",
+      "no-price",
+      "unknown-auth"
+    ]
+  }
+]

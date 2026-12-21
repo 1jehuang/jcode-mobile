@@ -1,0 +1,23 @@
+{
+  "before": "build-1797840411",
+  "after": "build-1797842895",
+  "title": "Session estimate",
+  "caption": "Look beside API key for the estimated cost of this chat.",
+  "alt_before": "The row ends with GPT-5.1 and API key.",
+  "alt_after": "OpenAI and an estimate of $1.23 appear beside GPT-5.1 and API key.",
+  "fixture": "route-cost",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    1420,
+    780,
+    214
+  ],
+  "focus": [
+    0,
+    146,
+    780,
+    68
+  ]
+}
