@@ -8,6 +8,21 @@ const REV: &str = "77777777-a123-4123-8123-000000000001";
 const TURN: &str = "77777777-a123-4123-8123-000000000002";
 const DRAFT: &str = "  same text  ";
 
+#[test]
+fn small_composer_keeps_delivery_and_text_restrictions_visible() {
+    for state in [
+        Status::Checking, Status::Working, Status::Ready, Status::Waiting,
+        Status::Sending, Status::Confirming, Status::Uncertain, Status::CatchingUp,
+        Status::Unavailable, Status::Blocked, Status::Failed, Status::UnknownOutcome,
+    ] {
+        assert!(state.composer_label(24).chars().count() <= 24);
+        assert_eq!(state.composer_label(60), state.label());
+    }
+    assert!(Status::Ready.composer_label(30).ends_with("text only"));
+    assert!(Status::UnknownOutcome.composer_label(30).ends_with("paused"));
+    assert!(Status::Failed.composer_label(30).ends_with("paused"));
+}
+
 fn row() -> SyncedSession {
     serde_json::from_value(json!({"session_id": SID, "source": "local", "host": "desk",
         "runtime": "serverless", "pending_delivery": false, "message_count": 2,

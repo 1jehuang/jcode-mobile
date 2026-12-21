@@ -47,6 +47,29 @@ impl Status {
         matches!(self, Self::Ready | Self::Blocked)
     }
 
+    // Keep the drawer and accessibility labels descriptive. The one-line
+    // composer must not truncate the restriction or the paused state.
+    pub(in crate::app) fn composer_label(self, cells: usize) -> &'static str {
+        let full = self.label();
+        if full.chars().count() <= cells {
+            return full;
+        }
+        match self {
+            Self::Checking => "Checking serverless…",
+            Self::Working => "Working…",
+            Self::Ready => "Same chat · text only",
+            Self::Waiting => "Waiting for computer…",
+            Self::Sending => "Sending…",
+            Self::Confirming => "Sent · awaiting reply",
+            Self::Uncertain => "Checking delivery…",
+            Self::CatchingUp => "Computer catching up…",
+            Self::Unavailable => "Unavailable · draft kept",
+            Self::Blocked => "Serverless unavailable",
+            Self::Failed => "Turn failed · paused",
+            Self::UnknownOutcome => "Unconfirmed · paused",
+        }
+    }
+
     pub(in crate::app) fn label(self) -> &'static str {
         match self {
             Self::Checking => "Checking serverless chat…",

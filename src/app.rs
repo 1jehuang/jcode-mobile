@@ -3895,6 +3895,8 @@ impl MobileApp {
             )
             .when(!preview && session.has_recalled_prompt(), |d| d.child(self.recalled_control(t, cx)))
             .when(show_status, |d| {
+                // Allow for the frame, status insets and 0.6em mono advance.
+                let cells = ((self.content_width() - 40.) / (0.6 * f32::from(crate::system::fs(10.5)))) as usize;
                 d.child(
                     label(
                         if attaching && self.attach.holding_video() {
@@ -3904,9 +3906,10 @@ impl MobileApp {
                         } else if hosted.is_some() && moving_to_cloud {
                             "Creating separate Cloud copy…"
                         } else if text_only {
-                            "Serverless accepts text only. Remove attachments."
+                            const REMOVE: &str = "Serverless accepts text only. Remove attachments.";
+                            if cells < REMOVE.len() { "Remove attachments" } else { REMOVE }
                         } else if let Some(status) = hosted {
-                            status.label()
+                            status.composer_label(cells)
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
                         } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
