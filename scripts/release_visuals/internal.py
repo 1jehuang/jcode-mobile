@@ -200,7 +200,7 @@ def messages(action):
         add('assistant', '### Sync path\n\n```mermaid\nflowchart LR\n'
             'Phone --> Queue --> Cloud\n```\n\n### Messages\n\n'
             '```mermaid\nsequenceDiagram\nPhone->>Cloud: Sync\nCloud-->>Phone: Saved\n```')
-    elif action in ('md-mermaid', *MERMAID_ZOOM, *MERMAID_TAPS):
+    elif action in ('md-mermaid', 'md-mermaid-keyboard', *MERMAID_ZOOM, *MERMAID_TAPS):
         add('user', 'What happens if a check fails?')
         add('assistant', '### Build checks\n\n```mermaid\nflowchart TB\n'
             'A(Build) --> B[Lint]\nA --> C[Test]\nA --> D[Review]\n'

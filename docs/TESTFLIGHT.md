@@ -4,6 +4,15 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1797888433, interactive Mermaid flowcharts, December 21, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `30901494a230cb42c0167b51af8d10569a87cd79` on `5a2b9555aa`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `116`. Managed build `20261221-212742552-16`, stamp `20261221-2122+30901494`. IPA SHA-256 `37d45258d613be9297aa0fe0ff0fc897f6c7bf29c9d250a2dea3fd622ead57d6`.
+- Supported Mermaid flowcharts render in the transcript and fit above the keyboard. Tap steps and lines to trace connections, copy a label or zoom in. Fit restores the full chart. Unsupported diagrams stay readable as code.
+- Merged the isolated Form reader from `cfb90e0` with the signed #115 source. The locked workspace passed 1,386 tests with 22 ignored. The focused run passed 80 tests with one ignored. The release host verified 515 Mobile and 2,731 sibling files before and after building. Checked the app and symbol UUID, four signatures, three profiles, 41 resource seals, the renderer controls and the bundled Form license.
+- Compared both versions on a five-step retry example and eight other layouts, including a compact reader, landscape, larger text and the keyboard. Checked ten interaction states, including the original frame after Fit. These are synthetic Linux GPUI phone previews, not iPhone captures.
+- Rendered and replayed three stills and two six-second clips against #115. The stills show the chart, code fallback and keyboard layout. The clips show branch selection, Copy, Zoom, pan and Fit. Reviewed the three PNG cards and decoded both 144-frame videos. Passed 112 visual, 164 release and 10 ordinal tests.
+
 ## Build 1797875561, Doom Scroll ready replies, December 21, 2026 (UTC)
 
 - **Internal only.** At 18:13:54 UTC App Store Connect reported one `COMPLETE` upload with no warnings or errors. iOS 1.0 build `04051f66-a503-44ee-8873-da00df142786` was `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `116`.

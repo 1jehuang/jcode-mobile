@@ -70,6 +70,15 @@ TIMELINES = {
     'tap-pan-fit': Timeline(('reply-image', 'pan-image', 'fit-image'), rest(12) + hold(3, 290, 600)
                            + rest(17) + drag(16, (510, 600), (300, 600)) + rest(24)
                            + hold(3, 290, 600) + rest(33), 60),
+    # One decision, its Copy button, the Yes label, then a point on the No return line.
+    'trace-checks': Timeline(('md-mermaid',), rest(14) + hold(3, 402, 962) + rest(25)
+                             + hold(3, 604, 1244) + rest(26) + hold(3, 402, 1054) + rest(31)
+                             + hold(3, 618, 794) + rest(36), 90),
+    # Center on the selected decision. Pan vertically within the diagram so the
+    # same drag on the older code block never changes tabs. Fit stays in place.
+    'zoom-checks': Timeline(('md-mermaid',), rest(12) + hold(3, 402, 962) + rest(20)
+                            + hold(3, 698, 1244) + rest(25) + drag(20, (420, 560), (420, 898))
+                            + rest(24) + hold(3, 698, 1244) + rest(34), 53),
     'hold-chat': Timeline(('chat-hold',), rest(12) + hold(24, 255, 360) + rest(36), 49),
     # Tap the sunset reply, then its position below the mode bar. The poster
     # is between the two pairs, after the first finger markers have faded.

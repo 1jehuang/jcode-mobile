@@ -1,0 +1,24 @@
+{
+  "after": "build-1797888433",
+  "alt_after": "The decision lights up, Copy changes to Copied, and the Yes and No paths highlight one at a time.",
+  "alt_before": "The same taps land on the reply without selecting any part of its Mermaid code.",
+  "appearance": "light",
+  "before": "build-1797875561",
+  "caption": "Tap All pass?, copy its label, then follow Yes to Ship and No back to Fix.",
+  "crop": [
+    0,
+    292,
+    780,
+    1100
+  ],
+  "draft": "",
+  "fixture": "md-mermaid",
+  "focus": [
+    26,
+    68,
+    728,
+    946
+  ],
+  "title": "Trace a decision",
+  "video": "trace-checks"
+}

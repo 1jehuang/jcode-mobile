@@ -1,0 +1,23 @@
+{
+  "after": "build-1797888433",
+  "alt_after": "Phone, Queue and Cloud are connected by arrows above the unchanged sequence source.",
+  "alt_before": "Two Mermaid code blocks describe the sync path and a sequence of messages.",
+  "appearance": "light",
+  "before": "build-1797875561",
+  "caption": "The route appears as a diagram. The sequence below it stays readable as code.",
+  "crop": [
+    0,
+    334,
+    780,
+    574
+  ],
+  "draft": "",
+  "fixture": "md-mermaid-fallback",
+  "focus": [
+    26,
+    65,
+    728,
+    224
+  ],
+  "title": "A chart alongside source code"
+}

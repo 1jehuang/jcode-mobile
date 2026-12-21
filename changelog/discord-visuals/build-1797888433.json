@@ -1,0 +1,27 @@
+[
+  {
+    "scenes": [
+      "flowchart",
+      "readable-source"
+    ],
+    "text": "Supported Mermaid flowcharts now appear as diagrams in chat. Other diagram types stay readable as code."
+  },
+  {
+    "scenes": [
+      "reader-height"
+    ],
+    "text": "Flowcharts adjust to fit above the keyboard while you type."
+  },
+  {
+    "scenes": [
+      "trace-paths"
+    ],
+    "text": "Tap a step to see its connections or copy its label. Tap a line or its label to highlight one path."
+  },
+  {
+    "scenes": [
+      "zoom-and-fit"
+    ],
+    "text": "Zoom in on a step, drag to pan, then tap Fit to see the whole chart."
+  }
+]

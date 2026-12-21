@@ -88,6 +88,22 @@ class GestureTests(unittest.TestCase):
         self.assertIn('/fixtures/gestures.py', args)
         self.assertNotIn('DISPLAY', env)
 
+    def test_flowchart_timelines_stay_in_the_reader_and_show_clean_posters(self):
+        crop = [0, 292, 780, 1100]
+        trace = gestures.timeline('trace-checks', 'md-mermaid', crop)
+        zoom = gestures.timeline('zoom-checks', 'md-mermaid', crop)
+        self.assertEqual([p for p in trace.samples if p][::3],
+                         [(402, 962), (604, 1244), (402, 1054), (618, 794)])
+        self.assertEqual([p for p in zoom.samples if p][3:],
+                         [(698, 1244)] * 3 + list(gestures.drag(20, (420, 560), (420, 898)))
+                         + [(698, 1244)] * 3)
+        for name, plan in (('trace-checks', trace), ('zoom-checks', zoom)):
+            self.assertFalse(any(plan.samples[plan.poster-6:plan.poster+7]))
+            with self.assertRaisesRegex(ValueError, 'gesture'):
+                gestures.timeline(name, 'md-mermaid-keyboard', crop)
+            with self.assertRaisesRegex(ValueError, 'crop'):
+                gestures.timeline(name, 'md-mermaid', [0, 292, 780, 900])
+
     def test_environment_tap_stays_below_input_with_the_explanation_visible_at_poster(self):
         crop = [0, 92, 780, 1550]
         plan = gestures.timeline('tap-environment', 'start-tab', crop)

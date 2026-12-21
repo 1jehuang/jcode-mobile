@@ -1,0 +1,23 @@
+{
+  "after": "build-1797888433",
+  "alt_after": "Arrows connect the build to all three checks, then to All pass? and either Ship or Fix.",
+  "alt_before": "The reply shows the Mermaid code for Build, Lint, Test, Review and the two possible outcomes.",
+  "appearance": "dark",
+  "before": "build-1797875561",
+  "caption": "Follow the three checks to the decision. The No branch loops back through Fix.",
+  "crop": [
+    0,
+    292,
+    780,
+    1100
+  ],
+  "draft": "",
+  "fixture": "md-mermaid",
+  "focus": [
+    26,
+    68,
+    728,
+    946
+  ],
+  "title": "Flowcharts in chat"
+}
