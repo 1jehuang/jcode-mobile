@@ -124,10 +124,11 @@ mod tests {
 
     #[test]
     fn tab_history_survives_restart_but_not_account_changes_or_logout() {
-        use crate::startup_sessions::Tab;
+        use crate::startup_sessions::{ReviewSession, Tab};
         let (s, dir) = store();
         let account = Account { given_name: None, name: None, api_key: "test-private-key".into(), email: None, api_base: "https://a".into() };
         let mut tabs = s.load_tabs(&account);
+        tabs.set_backlog(ReviewSession::Cloud("later".into()), true);
         tabs.select(Tab::Computer("chosen".into()), 123);
         tabs.last_laptop = Some("desktop".into());
         tabs.dismiss("dismissed".into(), 120);

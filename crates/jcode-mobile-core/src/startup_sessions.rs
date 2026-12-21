@@ -21,6 +21,14 @@ impl Tab {
     }
 }
 
+/// Review is local to this phone. Identically named sessions on different
+/// computers (or in Cloud) must not move together.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewSession {
+    Cloud(String),
+    Computer { host: Option<String>, id: String },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabHistory {
     pub selected: Option<Tab>,
@@ -28,9 +36,34 @@ pub struct TabHistory {
     /// Older reporters only identify the currently focused session.
     pub last_laptop: Option<String>,
     dismissed: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backlog: Vec<ReviewSession>,
 }
 
 impl TabHistory {
+    pub fn in_backlog(&self, session: &ReviewSession) -> bool {
+        self.backlog.contains(session)
+    }
+
+    /// Moving a conversation is not a close or a change of focus. Keep the
+    /// last inventory's worth of deferrals, including temporarily closed tabs.
+    pub fn set_backlog(&mut self, session: ReviewSession, deferred: bool) -> bool {
+        if let Some(i) = self.backlog.iter().position(|s| *s == session) {
+            if deferred {
+                return false;
+            }
+            self.backlog.remove(i);
+        } else if deferred {
+            if self.backlog.len() >= 500 {
+                self.backlog.remove(0);
+            }
+            self.backlog.push(session);
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub fn select(&mut self, tab: Tab, at: u64) {
         self.dismissed.remove(tab.id());
         self.selected = Some(tab);
@@ -133,6 +166,37 @@ pub fn recent(sessions: &[SessionInfo], now: u64) -> Vec<&SessionInfo> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn backlog_is_orthogonal_to_focus_and_separates_namesakes() {
+        let mut history: TabHistory = serde_json::from_value(json!({
+            "selected": {"Cloud": "same"}, "selected_at_ms": 7, "dismissed": {}
+        }))
+        .unwrap();
+        let computer = |host: &str| ReviewSession::Computer {
+            host: Some(host.to_owned()),
+            id: "same".into(),
+        };
+        assert!(!history.in_backlog(&computer("Laptop")));
+        assert!(history.set_backlog(computer("Laptop"), true));
+        assert!(!history.set_backlog(computer("Laptop"), true));
+        assert!(!history.in_backlog(&computer("Desktop")));
+        assert!(!history.in_backlog(&ReviewSession::Cloud("same".into())));
+        assert_eq!(history.selected_at_ms, 7);
+        assert_eq!(history.selected, Some(Tab::Cloud("same".into())));
+        assert!(!history.dismissed("same"));
+        history.dismiss("same".into(), 8);
+        history.select(Tab::Computer("same".into()), 9);
+        assert!(history.in_backlog(&computer("Laptop")));
+        assert!(history.set_backlog(computer("Laptop"), false));
+        assert!(!history.set_backlog(computer("Laptop"), false));
+        assert!(
+            serde_json::to_value(history)
+                .unwrap()
+                .get("backlog")
+                .is_none()
+        );
+    }
 
     #[test]
     fn prefer_the_last_mobile_cloud_tab_only_in_the_eligible_live_catalog() {
