@@ -78,7 +78,7 @@ struct MsgMenu {
 pub(super) struct Feel {
     pub g: Gestures,
     pub voice_gesture: crate::voice_gesture::VoiceGesture,
-    /// A press that began on Stop or Cancel before a draft returned is not Send.
+    /// A press begun before a different draft appeared is not its Send tap.
     pub(super) recalled_at: Option<Instant>,
     pub voice_wheel_at: Option<Instant>,
     voice_phased: bool,
@@ -1301,7 +1301,7 @@ impl MobileApp {
             return;
         };
         let id = tabs[crate::tabs::scrub_index(index, tabs.len(), dx)];
-        if id != self.active_tab {
+        if id != self.active_tab && self.review_can_scrub(id) {
             self.focus_tab(id, cx);
         }
     }

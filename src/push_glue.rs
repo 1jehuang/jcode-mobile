@@ -383,6 +383,9 @@ impl MobileApp {
                 }
             }
         }
+        // A same-ID notification or a new tab bypasses focus_tab. Reveal
+        // the requested conversation before dispatching its inline reply.
+        self.reveal_review_tab(cx);
         if let Some(text) = reply {
             if self.session.phase != ConnectionPhase::Connected {
                 // pump sends it once the resumed session connects

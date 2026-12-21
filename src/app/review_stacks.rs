@@ -99,6 +99,9 @@ impl MobileApp {
 
     pub(super) fn reset_review_gesture(&mut self) {
         self.keep_current_tab();
+        // GPUI can synthesize the click on lift, after a live advance or
+        // an empty stack waking has replaced the composer under the finger.
+        self.feel.recalled_at = Some(Instant::now());
         self.feel.transcript_tap = None;
         self.feel.g.cancel();
         self.swipe_reads.end_drag();
@@ -134,6 +137,9 @@ impl MobileApp {
                 || self.voice.sending()
                 || self.waking_draft.is_some()
                 || self.auto_send.is_some()
+                || self.synced.external_loading
+                || self.model_picker
+                || self.dir_picker
                 || self.attach.camera
                 || self.attach.viewer.is_some()
                 || self.attaching_media()
@@ -143,8 +149,8 @@ impl MobileApp {
                     .as_deref()
                     .is_some_and(|id| self.local_transfer_in_flight(id)))
         {
-            // Parking would cancel the capture, drop a wake, or detach a
-            // transfer from its draft. Let the operation keep its own tab.
+            // Parking could cancel the capture, lose a notification reply or
+            // retarget a picker. Let the operation keep its own tab.
             self.set_doom_scroll(false, cx);
             return;
         }
@@ -155,6 +161,7 @@ impl MobileApp {
         if target != Some(self.active_tab) {
             // Never leave a keyboard or message action targeting a new reader.
             self.blur_on_render = true;
+            self.attach.menu = false;
             self.feel.menu = None;
             self.feel.menu_anim = 0.;
         }
@@ -176,14 +183,14 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn reveal_review_tab(&mut self, cx: &mut Context<Self>) {
-        if !self.doom_scrolling() || self.feel.g.tab_scrub().is_some() {
+        if !self.doom_scrolling() {
             return;
         }
         // An explicit tap or notification must open this exact session, even
         // when it is hidden. Never redirect a notification reply to a neighbor.
         if !self.review_active_ready() {
             self.set_doom_scroll(false, cx);
-        } else if self.review_is_empty() {
+        } else if self.review_is_empty() && self.feel.g.tab_scrub().is_none() {
             let stack = self.review_stack(self.active_tab, &self.session);
             self.open_review_stack(stack, stack.name(), cx);
         }
@@ -198,6 +205,24 @@ impl MobileApp {
                 .any(|p| self.review_candidate(p, stack, now).is_some())
     }
 
+    pub(in crate::app::ios_feel) fn review_can_scrub(&self, id: u64) -> bool {
+        // Passing over a tab during a hold isn't an explicit request to
+        // leave review. Keep the scrub origin so the next step still works.
+        !self.doom_scrolling()
+            || self.parked.iter().any(|p| {
+                p.id == id
+                    && p.auto_send.is_none()
+                    && self
+                        .review_priority(
+                            id,
+                            &p.session,
+                            p.lazy_startup,
+                            crate::app::sidebar::now_ms(),
+                        )
+                        .is_some()
+            })
+    }
+
     /// Run after delivery and status updates, not inside a send. Only advance
     /// automatically when the reader starts working or a hidden list wakes.
     pub(in crate::app) fn sync_review_stack(&mut self, cx: &mut Context<Self>) {
@@ -210,7 +235,7 @@ impl MobileApp {
             return;
         };
         // A hold can scrub across both stacks. Commit only the final focus.
-        if self.feel.g.tab_scrub().is_some() {
+        if self.feel.g.tab_scrub().is_some() && self.review_active_ready() {
             return;
         }
         let current = self.review_stack(self.active_tab, &self.session);

@@ -185,6 +185,237 @@ fn last_inbox_session_offers_backlog_without_reopening_it(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn running_entry_skips_to_newest_and_all_busy_waits_for_a_real_reply(cx: &mut TestAppContext) {
+    let (view, cx) = one(cx);
+    view.update(cx, |app, cx| {
+        app.composer
+            .update(cx, |input, cx| input.set_text("Keep this draft", cx));
+        app.session
+            .apply_intent(LocalIntent::UserSentMessage("Start".into()));
+        for (id, end) in [(1, 100), (2, 200)] {
+            app.new_tab(cx);
+            app.session.session_id = Some(format!("reply-{id}"));
+            app.session.transcript.push(answer(10 + id, 1));
+            app.session.turn_finished_at_ms = Some(end);
+        }
+        app.focus_tab(0, cx);
+    });
+    draw(cx);
+    toggle(cx);
+    current(&view, cx, 2, Stack::Inbox);
+    assert!(cx.debug_bounds("entry-12").is_some());
+    for (dy, id) in [(-175., 1), (175., 2)] {
+        page(cx, dy);
+        current(&view, cx, id, Stack::Inbox);
+    }
+    // The displayed session starts working from another device. Advance once,
+    // then replace the last reader with a waiting state, never a busy tab.
+    for id in [2, 1] {
+        view.update(cx, |app, cx| {
+            assert_eq!(app.active_tab, id);
+            app.session
+                .apply_intent(LocalIntent::UserSentMessage("Continue".into()));
+            cx.notify();
+        });
+        draw(cx);
+    }
+    for dy in [-180., 180.] {
+        page(cx, dy);
+        assert!(cx.debug_bounds("review-empty").is_some());
+        assert!(cx.debug_bounds("review-exit").is_some());
+        assert!(cx.debug_bounds("review-show-backlog").is_none());
+        assert!(cx.debug_bounds("chat-composer").is_none());
+        assert!(cx.debug_bounds("transcript-activity").is_none());
+        view.read_with(cx, |app, _| {
+            assert!(app.feel.doom_scroll.as_ref().unwrap().tabs.is_empty());
+            assert_eq!(app.swipe_neighbors(), (None, None));
+        });
+    }
+    view.update(cx, |app, cx| {
+        let s = &mut app.parked.iter_mut().find(|p| p.id == 0).unwrap().session;
+        s.apply(ConnectionOutput::Event(ApiEvent::TextDelta {
+            session_id: "original".into(),
+            text: "Not final".into(),
+            message_id: None,
+        }));
+        s.apply(ConnectionOutput::Event(ApiEvent::TextDone {
+            session_id: "original".into(),
+            message_id: None,
+        }));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("review-empty").is_some());
+    view.update(cx, |app, cx| {
+        finish(&mut app.parked.iter_mut().find(|p| p.id == 0).unwrap().session);
+        cx.notify();
+    });
+    draw(cx);
+    current(&view, cx, 0, Stack::Inbox);
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "Keep this draft");
+        assert_eq!(app.swipe_neighbors(), (None, None));
+    });
+    tap(cx, "tab-mark-1");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 1);
+        assert!(app.session.is_processing && !app.doom_scrolling());
+    });
+}
+
+#[gpui::test]
+fn running_backlog_is_hidden_without_changing_membership(cx: &mut TestAppContext) {
+    let (view, cx) = one(cx);
+    toggle(cx);
+    move_chat(cx, -156.);
+    tap(cx, "review-show-backlog");
+    draw(cx);
+    current(&view, cx, 0, Stack::Backlog);
+    sideways(cx, Started, 0.);
+    sideways(cx, Moved, 150.);
+    view.update(cx, |app, cx| {
+        app.session.is_processing = true;
+        cx.notify();
+    });
+    draw(cx);
+    sideways(cx, Ended, 150.);
+    assert!(cx.debug_bounds("review-empty").is_some());
+    assert!(cx.debug_bounds("entry-10").is_none());
+    tap(cx, "review-show-inbox");
+    draw(cx);
+    assert!(cx.debug_bounds("review-show-backlog").is_none());
+    view.update(cx, |app, cx| {
+        assert_eq!(app.review_stack(0, &app.session), Stack::Backlog);
+        finish(&mut app.session);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(
+        cx.debug_bounds("review-empty").is_some(),
+        "finishing must not restore a deferred chat"
+    );
+    tap(cx, "review-show-backlog");
+    draw(cx);
+    current(&view, cx, 0, Stack::Backlog);
+    assert!(cx.debug_bounds("entry-10").is_some());
+}
+
+#[gpui::test]
+fn same_id_reply_behind_busy_inbox_never_targets_a_newly_ready_neighbor(cx: &mut TestAppContext) {
+    let (view, cx) = one(cx);
+    view.update(cx, |app, cx| {
+        app.session
+            .apply_intent(LocalIntent::UserSentMessage("Start".into()));
+        app.new_tab(cx);
+        app.session.session_id = Some("neighbor".into());
+        app.session.is_processing = true;
+        app.focus_tab(0, cx);
+        app.set_doom_scroll(true, cx);
+        assert!(app.review_is_empty());
+    });
+    draw(cx);
+    view.update(cx, |app, cx| {
+        // No redraw before the notification. The original is still running.
+        finish(&mut app.parked.iter_mut().find(|p| p.id == 1).unwrap().session);
+        app.open_session("original".into(), Some("Only here".into()), cx);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.session.pending_interrupts, ["Only here"]);
+        assert!(app.parked[0].session.pending_interrupts.is_empty());
+        assert!(!app.doom_scrolling());
+    });
+}
+
+#[gpui::test]
+fn live_advance_never_sends_the_next_draft_on_lift(cx: &mut TestAppContext) {
+    let (view, cx) = one(cx);
+    view.update(cx, |app, cx| {
+        app.composer
+            .update(cx, |input, cx| input.set_text("First", cx));
+        app.new_tab(cx);
+        app.session.session_id = Some("next".into());
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.transcript.push(answer(20, 1));
+        app.composer
+            .update(cx, |input, cx| input.set_text("Second", cx));
+        app.focus_tab(0, cx);
+        app.set_doom_scroll(true, cx);
+    });
+    draw(cx);
+    let at = cx.debug_bounds("send").unwrap().center();
+    touch_at(cx, 90, Started, at);
+    view.update(cx, |app, cx| {
+        app.session.is_processing = true;
+        cx.notify();
+    });
+    draw(cx);
+    current(&view, cx, 1, Stack::Inbox);
+    assert!(cx.debug_bounds("send").unwrap().contains(&at));
+    touch_at(cx, 90, Ended, at);
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "Second");
+        assert_eq!(app.session.transcript.len(), 1);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+    finger_tap(cx, at);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.session.transcript.last().unwrap().text, "Second");
+        assert!(app.review_is_empty());
+    });
+}
+
+#[gpui::test]
+fn live_advance_never_retargets_a_picker_or_notification_lookup(cx: &mut TestAppContext) {
+    for (model, dir, lookup) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let (view, cx) = readers(cx);
+        view.update(cx, |app, cx| {
+            app.model_picker = model;
+            app.dir_picker = dir;
+            app.synced.external_loading = lookup;
+            app.session.is_processing = true;
+            cx.notify();
+        });
+        draw(cx);
+        view.read_with(cx, |app, cx| {
+            assert!(!app.doom_scrolling());
+            assert_eq!(app.active_tab, 0);
+            assert_eq!(app.composer.read(cx).text(), READERS[0].0);
+            assert_eq!(
+                (
+                    app.model_picker,
+                    app.dir_picker,
+                    app.synced.external_loading
+                ),
+                (model, dir, lookup)
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn explicit_busy_computer_open_reveals_its_own_draft(cx: &mut TestAppContext) {
+    let (view, cx) = one(cx);
+    toggle(cx);
+    view.update(cx, |app, cx| {
+        let computer = serde_json::from_value(serde_json::json!({
+            "session_id":"laptop", "source":"local", "live":true, "busy":true
+        }))
+        .unwrap();
+        app.open_local_chat(computer, Some("Keep on laptop".into()), cx);
+    });
+    draw(cx);
+    view.read_with(cx, |app, cx| {
+        assert!(!app.doom_scrolling());
+        assert_eq!(app.session.session_id.as_deref(), Some("laptop"));
+        assert_eq!(app.composer.read(cx).text(), "Keep on laptop");
+        assert!(app.auto_send.is_none());
+    });
+}
+
+#[gpui::test]
 fn message_menu_switches_stacks_and_moves_without_swiping(cx: &mut TestAppContext) {
     let (view, cx) = one(cx);
     view.update(cx, |app, cx| {
@@ -495,6 +726,41 @@ fn springback_cannot_move_send_under_a_tap(cx: &mut TestAppContext) {
         assert_eq!(app.session.transcript.len(), 1);
     });
     assert_eq!(cx.debug_bounds("send").unwrap().center(), resting);
+}
+
+#[gpui::test]
+fn held_tab_scrub_skips_busy_tabs_and_drops_a_reader_that_starts(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    view.update(cx, |app, cx| {
+        app.parked
+            .iter_mut()
+            .find(|p| p.id == 1)
+            .unwrap()
+            .session
+            .is_processing = true;
+        cx.notify();
+    });
+    draw(cx);
+    let at = cx.debug_bounds("tab-0").unwrap().center();
+    touch_at(cx, 1, Started, at);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(510));
+    cx.run_until_parked();
+    draw(cx);
+    for (dx, id) in [(45., 0), (90., 2)] {
+        touch_at(cx, 1, Moved, at + point(px(dx), px(0.)));
+        assert_reader(&view, cx, id);
+        view.read_with(cx, |app, _| assert!(app.feel.g.tab_scrub().is_some()));
+    }
+    view.update(cx, |app, cx| {
+        app.session.is_processing = true;
+        cx.notify();
+    });
+    draw(cx);
+    current(&view, cx, 0, Stack::Inbox);
+    assert!(cx.debug_bounds("transcript-activity").is_none());
+    touch_at(cx, 1, Ended, at + point(px(90.), px(0.)));
+    assert_reader(&view, cx, 0);
 }
 
 #[gpui::test]

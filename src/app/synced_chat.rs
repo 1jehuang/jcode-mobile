@@ -568,6 +568,7 @@ impl MobileApp {
         // polling generation may have ended. Opening is also a read-only
         // reconnect, never a resend of a retained command.
         if !activates_on_focus {
+            self.reveal_review_tab(cx);
             self.remember_active_tab();
             self.reconnect_local_chat(cx);
         }
