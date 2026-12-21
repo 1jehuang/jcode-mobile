@@ -131,6 +131,19 @@ class GestureTests(unittest.TestCase):
         # Keep the entire poster callout between taps.
         self.assertIn(plan.poster, range(15 + 6, 51 - 6))
 
+    def test_review_double_taps_have_a_clean_entry_poster_before_exit(self):
+        crop = [0, 94, 780, 422]
+        plan = gestures.timeline('double-tap-review', 'doom-toggle', crop)
+        self.assertEqual(plan.fixtures, ('doom-toggle',))
+        self.assertEqual(len(plan.samples), 4 * gestures.FPS)
+        presses = [(i, point) for i, point in enumerate(plan.samples) if point and not plan.samples[i-1]]
+        self.assertEqual(presses, [(12, (300, 334)), (17, (300, 334)), (58, (300, 424)), (63, (300, 424))])
+        self.assertEqual(sum(bool(p) for p in plan.samples), 8)
+        self.assertIn(plan.poster, range(19 + 12, 58 - 6))
+        self.assertFalse(any(plan.samples[plan.poster-6:plan.poster+7]))
+        with self.assertRaisesRegex(ValueError, 'reviewed video gesture'):
+            gestures.timeline('double-tap-review', 'doom-tap-exit', crop)
+
     def test_session_swipes_return_after_the_lake_map_poster_then_exit(self):
         crop = [0, 94, 780, 1526]
         plan = gestures.timeline('swipe-sessions', 'doom-scroll', crop)

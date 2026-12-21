@@ -274,7 +274,7 @@ class InternalTests(unittest.TestCase):
         self.assertEqual(sessions, internal.inventory('doom-scroll'))
         self.assertEqual([s['title'] for s in sessions if s['layout']['focused']], ['Trail guide'])
         self.assertEqual(sessions[1]['title'], 'Lake map')
-        for action in internal.DOOM:
+        for action in ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone'):
             with self.subTest(action=action):
                 rows_expected = sessions[:1] if action == 'doom-alone' else sessions
                 self.assertEqual(internal.inventory(action), rows_expected)
@@ -298,6 +298,62 @@ class InternalTests(unittest.TestCase):
                 if action == 'doom-exit':
                     internal.interact('chat-hold', expected)
                 self.assertEqual(touch.call_args_list, expected.call_args_list)
+
+    def test_review_taps_use_the_sunset_reply_with_and_without_the_mode_bar(self):
+        for action, y in [('doom-toggle', 334), ('doom-tap-exit', 424)]:
+            with self.subTest(action=action):
+                self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+                self.assertEqual(internal.inventory(action), internal.inventory('doom-scroll'))
+                touch, expected = Mock(), Mock()
+                internal.interact(action, touch)
+                if action == 'doom-tap-exit':
+                    internal.interact('doom-scroll', expected)
+                expected('mousemove', 300, y, 'click', '--repeat', 2, '--delay', 200, 1)
+                self.assertEqual(touch.call_args_list, expected.call_args_list)
+
+    def test_review_priority_loads_dated_answers_then_swipes_once_from_the_original_chat(self):
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal.threading, 'Thread'))
+        server = self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
+        loaded = self.enterContext(patch.object(internal, 'REVIEW_LOADED', internal.threading.Event()))
+        action = 'doom-priority'
+        self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+        sessions = internal.inventory(action)
+        self.assertEqual([s['title'] for s in sessions], ['Trail guide', 'Lake map', 'Packing list', 'Ferry times'])
+        self.assertEqual([s['layout']['column'] for s in sessions], [1, 2, 3, 4])
+        self.assertEqual([s['layout']['focused'] for s in sessions], [True, False, False, False])
+        internal.start(action, Mock())
+        _, handler = server.call_args.args
+        chats = []
+        for session in sessions:
+            self.assertFalse(loaded.is_set())
+            self.assertTrue(session['live'] and not session.get('busy'))
+            req = Mock(path='/mobile/sessions/' + session['session_id'] + '?limit=100')
+            handler.do_GET(req)
+            rows = req.reply.call_args.args[0]['messages']
+            self.assertEqual(session['message_count'], len(rows))
+            chats.append(rows)
+        self.assertTrue(loaded.is_set())
+        original, unanswered, older, newer = chats
+        self.assertEqual(original, internal.messages('chat-hold'))
+        self.assertEqual(unanswered, [dict(seq=0, role='user', text='Plan a lakeside walk.')])
+        for rows in (older, newer):
+            self.assertEqual([row['role'] for row in rows], ['user', 'assistant'])
+            self.assertTrue(rows[-1]['text'] and not rows[-1].get('tool_calls'))
+        self.assertEqual([older[-1]['created_at'], newer[-1]['created_at']],
+                         ['2025-01-01T10:00:00Z', '2025-01-01T11:00:00Z'])
+        self.assertIn('6 PM', newer[-1]['text'])
+        touch, expected = Mock(), Mock()
+        internal.interact(action, touch)
+        for x in (284, 340, 396, 228):
+            expected('mousemove', x, 140, 'click', 1, 'sleep', '0.5')
+        internal.interact('doom-scroll', expected)
+        expected('mousemove', 486, 420, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 486, 480,
+                 'sleep', '0.08', 'mousemove', 486, 900, 'sleep', '0.15', 'mouseup', 1)
+        self.assertEqual(touch.call_args_list, expected.call_args_list)
+        with patch.object(loaded, 'wait', return_value=False), self.assertRaisesRegex(RuntimeError, 'review chats'):
+            internal.interact(action, Mock())
 
     def test_tab_plus_and_map_share_the_middle_laptop_tab_and_header_plus(self):
         sessions = internal.inventory('tab-plus')

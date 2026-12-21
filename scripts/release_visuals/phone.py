@@ -28,7 +28,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search', 'map-hold', 'map-target', 'map-draft',
     'read-reply', 'reply-edge', 'glass-reply', 'start-tab', 'map-typing', 'tab-signals', 'tab-phases', 'tab-focus',
     'tab-plus', 'tab-plus-map', 'queued-inputs', 'queued-photo',
-    'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone',
+    'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
 ), (390, 844))
 INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'execution-large'), (320, 568)))
