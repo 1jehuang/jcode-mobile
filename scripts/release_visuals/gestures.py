@@ -1,6 +1,6 @@
 """Reviewed touch timelines shared by the private phone and video compositor.
 
-Each sample is a pressed position in native 2x pixels or None for finger up.
+Each sample is a pressed position in native device pixels or None for finger up.
 Interpolate *input*, never screenshots. No scene-supplied events or commands.
 """
 from __future__ import annotations
@@ -114,7 +114,7 @@ def timeline(name, action, crop):
     return plan
 
 
-def _reader(crop):
+def _reader(crop, *, packed=False):
     """Read only the reviewed rectangle from phone.py's private Xvfb."""
     from PIL import Image, ImageGrab
 
@@ -139,6 +139,15 @@ def _reader(crop):
         buf = Gdk.pixbuf_get_from_window(root, x, y, w, h)
         if not buf or (buf.get_width(), buf.get_height(), buf.get_n_channels(), buf.get_bits_per_sample()) != (w, h, 3, 8):
             raise RuntimeError('Expected an unscaled RGB crop from Xvfb')
+        # At 3×, avoid two extra nine-megabyte RGB copies and a full greyscale
+        # pass on the touch thread. Never include row padding in the stream.
+        if packed:
+            rgb = buf.get_pixels()
+            stride = buf.get_rowstride()
+            if stride == 3*w:
+                return rgb
+            view = memoryview(rgb)
+            return b''.join(view[y*stride:y*stride + 3*w] for y in range(h))
         return Image.frombytes('RGB', (w, h), buf.get_pixels(), 'raw', 'RGB', buf.get_rowstride(), 1)
 
     return grab
@@ -146,9 +155,9 @@ def _reader(crop):
 
 def record(plan, crop, app, touch, *, fps=FPS):
     """Run only on phone.py's private display. Stream unmarked crops, not full screens."""
-    from PIL import ImageGrab
+    from PIL import Image, ImageGrab
 
-    grab = _reader(crop)
+    grab = _reader(crop, packed=crop[2] * crop[3] >= 2_000_000)
     previous = None
     start = time.monotonic()
     for i, point in enumerate(plan.samples):
@@ -166,7 +175,18 @@ def record(plan, crop, app, touch, *, fps=FPS):
         # time-stretch a stalled preview, or pass a blank display off as motion.
         time.sleep(max(0, deadline + .5 / fps - time.monotonic()))
         frame = grab()
-        low, high = frame.convert('L').getextrema()
+        if isinstance(frame, bytes):
+            # Sample actual RGB triplets. If the grid is inconclusive, use
+            # the full image as usual. The same contrast bound still applies.
+            step = 127 * 3
+            size = len(frame) // step
+            sample = Image.merge('RGB', [Image.frombytes('L', (size, 1), frame[c::step][:size])
+                                         for c in range(3)])
+            low, high = sample.convert('L').getextrema()
+            if high - low < 50:
+                low, high = Image.frombytes('RGB', crop[2:], frame).convert('L').getextrema()
+        else:
+            low, high = frame.convert('L').getextrema()
         if high - low < 50:  # A valid crop can be empty during a transition.
             low, high = ImageGrab.grab(xdisplay=os.environ['DISPLAY']).convert('L').getextrema()
         if app.poll() is not None or high - low < 50:
@@ -174,4 +194,4 @@ def record(plan, crop, app, touch, *, fps=FPS):
         if time.monotonic() - deadline > 3 / fps:
             print(f'Phone preview stalled at frame {i}. Retry on an idle host.', file=sys.stderr)
             raise SystemExit(STALLED)
-        sys.stdout.buffer.write(frame.tobytes())
+        sys.stdout.buffer.write(frame if isinstance(frame, bytes) else frame.tobytes())

@@ -9,6 +9,10 @@ comparisons are a **post-release editorial step**, independent of
 [distribution and announcements](RELEASE_NOTES.md). The tools need no Apple
 or Discord access and cannot upload or announce anything.
 
+For single-build website tutorials, use the [public release-profile recorder](TUTORIAL_BUILDS.md).
+It reuses the isolated phone and Discord video checks but does not use comparison
+binaries, internal pins or the release announcement workflow.
+
 ## Internal TestFlight announcements
 
 Keep the **internal** ledger, captures and review files separate from the

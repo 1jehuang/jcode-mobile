@@ -52,6 +52,13 @@ class GestureTests(unittest.TestCase):
         grab = gestures._reader(crop)
         self.assertEqual(grab().tobytes(), bytes(range(18)))
         gdk.pixbuf_get_from_window.assert_called_once_with(root, *crop)
+        # The 3x recorder bypasses Pillow, but must emit exactly the same
+        # bytes, including when the last row has no trailing padding.
+        packed = gestures._reader(crop, packed=True)
+        self.assertEqual(packed(), bytes(range(18)))
+        buf.get_rowstride.return_value = 9
+        buf.get_pixels.return_value = bytes(range(18))
+        self.assertEqual(packed(), bytes(range(18)))
         buf.get_n_channels.return_value = 4
         with self.assertRaisesRegex(RuntimeError, 'RGB crop'):
             grab()

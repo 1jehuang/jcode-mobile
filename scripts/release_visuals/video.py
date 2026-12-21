@@ -180,7 +180,7 @@ def _compose(scene, pins, plan, streams, regions):
         yield card
 
 
-def _encode(frames, path, *, fps=gestures.FPS):
+def _encode(frames, path, *, fps=gestures.FPS, crf=17):
     # A private temporary file keeps peak memory bounded and gives ffmpeg a
     # bounded subprocess timeout, without backpressure on the live recorder.
     with tempfile.TemporaryFile(dir=path.parent) as rgb:
@@ -193,7 +193,7 @@ def _encode(frames, path, *, fps=gestures.FPS):
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'rawvideo', '-pixel_format', 'rgb24',
                         '-video_size', f'{frame.width}x{frame.height}', '-framerate', str(fps),
                         '-i', 'pipe:0', '-map_metadata', '-1', '-an', '-c:v', 'libx264', '-threads', '4',
-                        '-pix_fmt', 'yuv420p', '-crf', '17', '-preset', 'fast', '-bf', '0',
+                        '-pix_fmt', 'yuv420p', '-crf', str(crf), '-preset', 'fast', '-bf', '0',
                         '-bsf:v', 'filter_units=remove_types=6',
                         '-fflags', '+bitexact', '-movflags', '+faststart', path], stdin=rgb, check=True, timeout=90)
 
