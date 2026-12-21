@@ -15,6 +15,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - **External release.** At 22:37:41 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `a90e54e4-b675-45a7-acb2-fc07261a5907`, mobile source `e3550e55ab4d790dc7fc01c1fab87bdb28309741`.
 - The managed service reported this build live. Review `APPROVED`. Confirmed automatic notification, the enabled group link and all four en-US What to Test lines.
 - At 22:40:16 UTC the watcher updated Discord message `1584700797973958747` in place. The live post matched the approved notes and join link, with no mentions. The same five images, three playable videos and all 264 decoded frames and timestamps survived the edit.
+- Public changelog review: four fresh Linux GPUI comparisons against #116, one per note, using a synthetic book club. Verified all nine sibling path crates at `6f3dd2be3`. Replayed the still and three clips, including the revised delivery-status crop, and inspected all 264 decoded frames. Recipes `19008b7`. Local website handoff `fc4f22e` passed 66 tests, regeneration and Chrome checks at 320 to 1440 px, including offline and no-script fallback. No website deployment.
 
 ## Build 1797888433, interactive Mermaid flowcharts, December 21, 2026 (UTC)
 
