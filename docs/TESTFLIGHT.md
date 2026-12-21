@@ -11,6 +11,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - Read an active hosted reply after the computer goes offline. Send text in the same chat when ready. Pending or uncertain deliveries pause sending and preserve the draft. Creating a separate Cloud copy is an explicit choice.
 - The 26-file change on #116 preserves its renderer, dependency lock and computer outbox. The serial locked runs passed 1,412 tests on the signed source and 1,423 on development, with 24 ignored in each. Verified 523 Mobile and 2,731 sibling files before and after building, matching arm64 symbols, four signatures, three profiles and 41 SHA-256 resource seals. The Linux test transport is absent from the IPA.
 - Exercised a real 45-second relay expiry in a local Worker, authenticated gateway, laptop worker, isolated guest, GPUI composer and desktop recovery test. Verified one original-session submission, no replay of an uncertain write and no duplicate desktop reply. Checked the compact composer at 1.8× text on 320- and 390-point Linux GPUI phone previews, not physical iPhones.
+- At 22:35:12 UTC the managed watcher posted Discord message `1584700797973958747` for internal testers. Verified the exact notes, no mentions or invite link, five identical PNGs and three playable clips against the reviewed #116/#117 bundle. All 264 decoded frames, timestamps and H.264 streams matched.
 
 ## Build 1797888433, interactive Mermaid flowcharts, December 21, 2026 (UTC)
 
