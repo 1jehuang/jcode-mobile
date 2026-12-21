@@ -887,7 +887,7 @@ impl MobileApp {
                         input.entity_id() == editor && input.read(cx).text().trim() == text
                     })
                 } else {
-                    app.synced.selected.as_ref() == Some(&session.session_id)
+                    app.drawer_open && app.synced.selected.as_ref() == Some(&session.session_id)
                         && app.transfer_input.read(cx).text() == text
                 };
                 if !verified || !same_input || !check.current(app) || !app.copy_available(&session) {
@@ -1040,7 +1040,19 @@ impl MobileApp {
         }
         self.synced.loading = false;
         match result {
-            Ok(commands) => {
+            Ok(mut commands) => {
+                // A list request can predate a successful copy POST. A stale
+                // inventory cannot drop the source's pending-delivery gate.
+                if let Some(previous) = self.synced.commands.iter().find(|command| {
+                    self.synced.polling.as_ref() == Some(&command.command_id)
+                        && command.kind == "transfer"
+                        && matches!(command.status.as_str(), "queued" | "running")
+                }) && !commands.iter().any(|c| c.command_id == previous.command_id
+                    && c.kind == previous.kind && c.session_id == previous.session_id
+                    && matches!(c.status.as_str(), "queued" | "running" | "failed" | "done"))
+                {
+                    commands.insert(0, previous.clone());
+                }
                 // A command list cannot correlate a lost POST with an unknown
                 // receipt ID. Another client may submit the same source. Only
                 // the exact known command may release the duplicate guard.
@@ -1100,7 +1112,8 @@ impl MobileApp {
         match result {
             Ok(command) => {
                 if let Some(editor) = fork_editor {
-                    if self.shortcut_input().is_some_and(|input| input.entity_id() == editor) {
+                    if self.shortcut_input().is_some_and(|input| input.entity_id() == editor
+                        && submitted_draft.as_ref().is_some_and(|(_, text)| input.read(cx).text().trim() == text)) {
                         self.dismiss_shortcut(cx);
                     }
                 } else if let Some((source, text)) = submitted_draft.as_ref() {

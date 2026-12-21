@@ -353,7 +353,10 @@ impl MobileApp {
         }
         cx.subscribe(&composer, |this, _, ev, cx| match ev {
             TextInputEvent::Submit => this.send_draft(cx),
-            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Changed => {
+                this.native_draft_changed(cx);
+                cx.notify();
+            }
             TextInputEvent::PastedImage(image) => this.paste_photo(image.clone(), cx),
         })
         .detach();
@@ -1322,7 +1325,7 @@ impl MobileApp {
         self.forget_tab_focus(id, manual);
         self.tab_order.remove(pos);
         self.cancel_media_for_tab(id);
-        self.forget_local_chat(id);
+        self.forget_local_chat(id, cx);
         if id == self.active_tab {
             self.open_started = None;
             self.cancel_voice(cx);

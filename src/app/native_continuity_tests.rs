@@ -1,5 +1,431 @@
 use super::*;
 use crate::app::navigation_coverage::{draw, mount, tap};
+use jcode_mobile_core::SessionImage;
+use serde_json::json;
+
+const SID: &str = "session_phone_fixture";
+const REV: &str = "77777777-a123-4123-8123-000000000001";
+const TURN: &str = "77777777-a123-4123-8123-000000000002";
+const DRAFT: &str = "  same text  ";
+
+fn row() -> SyncedSession {
+    serde_json::from_value(json!({"session_id": SID, "source": "local", "host": "desk",
+        "runtime": "serverless", "pending_delivery": false, "message_count": 2,
+        "live": false, "busy": false}))
+    .unwrap()
+}
+
+fn ready() -> Snapshot {
+    serde_json::from_value(json!({"tenant_id": "test-account", "session_id": SID,
+    "state": "ready", "revision": REV, "provider": "openai", "cursor": "a".repeat(64),
+    "history": {"ev": "history", "session_id": SID, "messages": [
+        {"role": "user", "content": "same text"}, {"role": "assistant", "content": "hosted answer"}
+    ]}}))
+    .unwrap()
+}
+
+fn active() -> Snapshot {
+    let mut snapshot = ready();
+    snapshot.state = State::Active;
+    snapshot.active_turn_id = Some(TURN.into());
+    snapshot.cursor = Some("b".repeat(64));
+    snapshot
+}
+
+fn blocked(reason: &str) -> Snapshot {
+    let mut snapshot = ready();
+    snapshot.state = State::Blocked;
+    snapshot.reason = Some(reason.into());
+    snapshot.history = None;
+    snapshot.cursor = None;
+    snapshot
+}
+
+fn command(kind: &str, status: &str) -> Command {
+    Command {
+        command_id: REV.into(),
+        kind: kind.into(),
+        session_id: Some(SID.into()),
+        status: status.into(),
+        result_session_id: (kind == "transfer" && status == "done").then(|| "separate-copy".into()),
+        error: None,
+    }
+}
+
+fn relay(app: &mut MobileApp, tab: u64, session: SyncedSession, answer: &str) {
+    let messages = serde_json::from_value(json!([
+        {"seq": 1, "role": "user", "text": "same text"}, {"seq": 2, "role": "assistant", "text": answer}
+    ]))
+    .unwrap();
+    app.apply_local_poll(tab, Ok(SyncedTranscript { session, messages }), None);
+}
+
+// Only the eligibility predicate sees a synthetic key with a production base.
+// Open and switch tabs offline. Inject owned reads and receipts synchronously.
+// These snapshots have no core proof, so they cannot grant a dispatch permit.
+fn open(app: &mut MobileApp, cx: &mut Context<MobileApp>) -> u64 {
+    assert!(app.offline);
+    app.open_local_chat(row(), Some(DRAFT.into()), cx);
+    let tab = app.active_tab;
+    relay(app, tab, row(), "computer answer");
+    app.account.as_mut().unwrap().api_base = jcode_mobile_core::cloud::DEFAULT_API_BASE.into();
+    app.offline = false;
+    assert_eq!(app.native_status_for(&app.session), Some(Status::Checking));
+    tab
+}
+
+fn receive(app: &mut MobileApp, tab: u64, snapshot: Snapshot, cx: &mut Context<MobileApp>) {
+    let account = app.account.clone().unwrap();
+    let read = app.begin_native_read(tab, &account).expect("eligible read");
+    let update = read.reduce(snapshot).unwrap();
+    app.finish_native_read(tab, Ok(update), cx);
+}
+
+fn pending(app: &mut MobileApp, tab: u64, delivery: Delivery) -> Owner {
+    let chat = app.synced.chats.get_mut(&tab).unwrap();
+    chat.native.delivery = Some(delivery);
+    chat.native.submitted = Some(DRAFT.into());
+    Owner {
+        tab,
+        id: SID.into(),
+        account: app.account.clone().unwrap(),
+        login: app.auth_generation,
+        poll: chat.poll_generation,
+    }
+}
+
+fn assert_paused(app: &MobileApp, status: Status) {
+    assert_eq!(app.native_status_for(&app.session), Some(status));
+    assert!(!app.local_chat_ready(&app.session));
+    assert!(!app.local_chat_cloud_failover(&app.session));
+    assert!(!app.copy_available(&row()));
+    assert!(app.connection.is_none() && app.auto_send.is_none());
+}
+
+#[gpui::test]
+fn metadata_and_auth_must_still_own_the_ready_view(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        assert!(app.native_text_ready() && app.copy_available(&row()));
+        for (pending, busy, status) in [
+            (Some(true), false, Status::Waiting),
+            (None, false, Status::Unavailable),
+            (Some(false), true, Status::Waiting),
+        ] {
+            let mut update = row();
+            update.pending_delivery = pending;
+            update.busy = busy;
+            relay(app, tab, update, "obsolete");
+            assert_paused(app, status);
+        }
+        relay(app, tab, row(), "obsolete");
+        let copy = app.native_copy_check(&row()).unwrap();
+        app.auth_generation += 1;
+        assert_paused(app, Status::Checking);
+        assert!(!copy.current(app));
+        app.account.as_mut().unwrap().api_base = "https://fixture.invalid".into();
+        assert_paused(app, Status::Unavailable);
+        let account = app.account.clone().unwrap();
+        assert!(app.begin_native_read(tab, &account).is_none());
+        let mut missing = row();
+        missing.runtime = None;
+        relay(app, tab, missing.clone(), "obsolete");
+        assert_paused(app, Status::Unavailable);
+        assert!(!app.copy_available(&missing));
+        app.send_draft(cx);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert!(!app.synced.submitting);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn stale_reads_and_wrong_session_history_do_not_replace_a_verified_page(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let known = app.synced.chats[&tab].native.snapshot.clone();
+        let read = Read {
+            id: SID.into(),
+            known: known.clone(),
+        };
+        let mut wrong = ready();
+        wrong.session_id = "session_other".into();
+        assert!(read.reduce(wrong).is_err());
+        let mut wrong = ready();
+        wrong.tenant_id = "different-tenant".into();
+        assert!(read.reduce(wrong).is_err());
+        let mut wrong = ready();
+        let Some(ApiEvent::History { session_id, .. }) = &mut wrong.history else {
+            panic!()
+        };
+        *session_id = "session_other".into();
+        assert!(read.reduce(wrong).is_err());
+        let mut wrong = known.clone().unwrap();
+        wrong.cursor = Some("f".repeat(64));
+        assert!(read.reduce(wrong).is_err());
+        receive(app, tab, known.unwrap(), cx);
+        assert_eq!(app.session.transcript.len(), 2);
+        app.synced
+            .chats
+            .get_mut(&tab)
+            .unwrap()
+            .native
+            .verified
+            .as_mut()
+            .unwrap()
+            .at = now_ms() - FRESH_MS;
+        assert_paused(app, Status::Checking);
+        receive(app, tab, ready(), cx);
+        app.synced.chats.get_mut(&tab).unwrap().native.relay_at = Some(now_ms() + FRESH_MS);
+        assert_paused(app, Status::Checking);
+        let mut wrong = row();
+        wrong.session_id = "session_other".into();
+        relay(app, tab, wrong, "unrelated");
+        assert_paused(app, Status::Unavailable);
+        assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");
+        assert_eq!(app.session.session_id.as_deref(), Some(SID));
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn active_blocked_and_reconnect_keep_hosted_history_until_laptop_catchup(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, active(), cx);
+        assert!(app.session.is_processing);
+        assert_paused(app, Status::Working);
+        receive(app, tab, blocked("unknown_outcome"), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        for reason in ["legacy", "failed", "interrupted", "unsupported"] {
+            receive(app, tab, blocked(reason), cx);
+            assert_eq!(app.native_status_for(&app.session), Some(Status::Blocked));
+            assert!(!app.local_chat_ready(&app.session) && app.copy_available(&row()));
+        }
+        receive(app, tab, blocked("handoff"), cx);
+        assert_paused(app, Status::Unavailable);
+        receive(app, tab, ready(), cx);
+        let mut live = row();
+        live.live = true;
+        relay(app, tab, live.clone(), "hosted answer");
+        assert_paused(app, Status::Checking);
+        receive(app, tab, ready(), cx);
+        relay(app, tab, live.clone(), "older computer answer");
+        assert_paused(app, Status::CatchingUp);
+        assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");
+        relay(app, tab, live, "hosted answer");
+        assert!(app.native_status_for(&app.session).is_none());
+        assert!(app.local_chat_ready(&app.session));
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn tap_during_read_rechecks_revision_editor_voice_and_attachments(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let account = app.account.clone().unwrap();
+        let read = app.begin_native_read(tab, &account).unwrap();
+        app.send_draft(cx);
+        app.send_draft(cx);
+        assert_paused(app, Status::Sending);
+        let mut changed = ready();
+        changed.revision = Some(TURN.into());
+        changed.cursor = Some("c".repeat(64));
+        app.finish_native_read(tab, read.reduce(changed), cx);
+        assert!(app.native_text_ready());
+        let owner = pending(app, tab, Delivery::Preparing);
+        assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));
+        receive(app, tab, ready(), cx);
+        let owner = pending(app, tab, Delivery::Preparing);
+        app.attach.pending.push(SessionImage::new("image/jpeg", vec![1]));
+        assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));
+        app.send_draft(cx);
+        assert_eq!(app.attach.pending.len(), 1);
+        app.attach.pending.clear();
+        assert!(!app.send_local_voice("voice", &[], cx));
+        let owner = pending(app, tab, Delivery::Preparing);
+        app.composer.update(cx, |input, cx| input.set_text("edited", cx));
+        assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));
+        assert_eq!(app.composer.read(cx).text(), "edited");
+        assert!(!app.pending_computer_delivery(tab));
+        assert!(app.synced.chats[&tab].native.posted.is_empty());
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn lost_response_is_not_resolved_by_text_failure_or_an_unrelated_revision(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let owner = pending(app, tab, Delivery::Posting(TURN.into()));
+        assert!(!app.finish_native_send(&owner, REV, SendOutcome::Accepted, cx));
+        assert!(app.finish_native_send(&owner, TURN, SendOutcome::Uncertain, cx));
+        receive(app, tab, ready(), cx);
+        assert_paused(app, Status::Uncertain);
+        let mut failure = blocked("failed");
+        failure.failed_turn_id = Some(TURN.into());
+        receive(app, tab, failure.clone(), cx);
+        assert_paused(app, Status::Failed);
+        failure.reason = Some("unknown_outcome".into());
+        receive(app, tab, failure, cx);
+        assert_paused(app, Status::UnknownOutcome);
+        app.acknowledge_local_delivery(cx);
+        assert!(app.pending_computer_delivery(tab));
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        receive(app, tab, active(), cx);
+        assert_paused(app, Status::Working);
+        assert!(!app.pending_computer_delivery(tab));
+        assert!(app.composer.read(cx).text().is_empty());
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn close_reopen_keeps_unconfirmed_work_and_does_not_clear_retyped_text(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let owner = pending(app, tab, Delivery::Posting(TURN.into()));
+        app.offline = true;
+        app.close_tab(tab, cx);
+        assert!(app.synced.chats[&tab].native.snapshot.is_none());
+        app.open_local_chat(row(), Some("notification".into()), cx);
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert!(!app.finish_native_send(&owner, TURN, SendOutcome::Accepted, cx));
+        assert_paused(app, Status::Uncertain);
+        app.composer.update(cx, |input, cx| input.set_text("new message", cx));
+        tab
+    });
+    view.update(cx, |app, cx| {
+        app.composer.update(cx, |input, cx| input.set_text(DRAFT, cx))
+    });
+    view.update(cx, |app, cx| {
+        relay(app, tab, row(), "stale");
+        app.offline = false;
+        let mut committed = ready();
+        committed.revision = Some(TURN.into());
+        receive(app, tab, committed, cx);
+        assert!(!app.pending_computer_delivery(tab));
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn parked_receipt_does_not_touch_the_active_draft_or_navigate(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let sibling = app.active_tab;
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let copy = app.native_copy_check(&row()).unwrap();
+        let owner = pending(app, tab, Delivery::Posting(TURN.into()));
+        app.offline = true;
+        app.focus_tab(sibling, cx);
+        app.composer.update(cx, |input, cx| input.set_text("sibling draft", cx));
+        app.offline = false;
+        assert!(!copy.current(app));
+        assert!(app.finish_native_send(&owner, TURN, SendOutcome::Accepted, cx));
+        receive(app, tab, ready(), cx);
+        assert!(app.pending_computer_delivery(tab));
+        assert!(!app.copy_available(&row()));
+        assert_eq!(app.composer.read(cx).text(), "sibling draft");
+        let parked = app.parked.iter().find(|p| p.id == tab).unwrap();
+        assert!(parked.preview_composer.read(cx).text().is_empty());
+        assert_eq!(app.native_status_for(&parked.session), Some(Status::Confirming));
+        let mut committed = ready();
+        committed.revision = Some(TURN.into());
+        receive(app, tab, committed, cx);
+        assert!(!app.pending_computer_delivery(tab));
+        assert_eq!(app.active_tab, sibling);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn cloud_copy_is_separate_and_stale_inventory_cannot_release_pending_work(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let copy = app.native_copy_check(&row()).unwrap();
+        assert!(copy.current(app) && copy.matches(&ready()));
+        assert!(!copy.matches(&active()));
+        let mut changed = ready();
+        changed.provider = Some("anthropic".into());
+        assert!(!copy.matches(&changed));
+        app.synced.commands.push(command("message", "running"));
+        assert_paused(app, Status::Waiting);
+        app.synced.commands.clear();
+        app.record_cloud_transfer(&row(), "copy prompt");
+        assert!(!copy.current(app));
+        assert_paused(app, Status::Waiting);
+        let account = app.account.clone().unwrap();
+        let generation = app.auth_generation;
+        app.offline = true;
+        app.complete_synced_transfer(&account, generation, Ok(command("transfer", "queued")), cx);
+        app.synced.polling = Some(REV.into());
+        app.complete_synced_commands(&account, generation, app.synced.refresh_epoch, Ok(vec![]), cx);
+        assert_paused(app, Status::Waiting);
+        assert!(app.complete_transfer_poll(&account, generation, REV, SID, Ok(command("transfer", "done")), cx));
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.session.session_id.as_deref(), Some(SID));
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert!(app.connection.is_none() && app.synced.polling.is_none());
+    });
+}
+
+#[gpui::test]
+fn computer_receipt_and_voice_review_hold_the_native_send_and_copy(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let owner = pending(app, tab, Delivery::Preparing);
+        app.synced.chats.get_mut(&tab).unwrap().pending = Some(REV.into());
+        assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));
+        assert_paused(app, Status::Waiting);
+        app.offline = true;
+        app.close_tab(tab, cx);
+        app.open_local_chat(row(), Some("later draft".into()), cx);
+        assert_eq!(app.active_tab, tab);
+        relay(app, tab, row(), "obsolete");
+        app.offline = false;
+        receive(app, tab, ready(), cx);
+        let mut wrong = command("message", "done");
+        wrong.command_id = TURN.into();
+        for result in [
+            Ok(wrong),
+            Ok(command("transfer", "done")),
+            Err("lost receipt".into()),
+            Ok(command("message", "running")),
+        ] {
+            app.apply_local_command(tab, Some(result));
+            assert_paused(app, Status::Waiting);
+            assert_eq!(app.synced.chats[&tab].pending.as_deref(), Some(REV));
+        }
+        app.apply_local_command(tab, Some(Ok(command("message", "done"))));
+        assert!(app.native_text_ready());
+        app.synced.chats.get_mut(&tab).unwrap().voice_review = Some(("prior voice".into(), vec![]));
+        assert_paused(app, Status::Waiting);
+        assert_eq!(app.composer.read(cx).text(), "later draft");
+        app.offline = true;
+    });
+}
 
 /// Opt-in companion to the isolated Worker + gateway + synthetic desktop
 /// fixture. The dev-only core hook pins both HTTP origins to numeric loopback.

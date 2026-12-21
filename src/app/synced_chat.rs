@@ -341,7 +341,8 @@ impl MobileApp {
         self.reconnect_local_chat(cx);
     }
 
-    pub(in crate::app) fn forget_local_chat(&mut self, tab: u64) {
+    pub(in crate::app) fn forget_local_chat(&mut self, tab: u64, cx: &Context<Self>) {
+        self.retain_native_draft(tab, cx);
         if let Some(chat) = self.synced.chats.get_mut(&tab) {
             // Closing UI is not a delivery acknowledgement. Keep unresolved
             // commands account-scoped so reopening cannot issue duplicates.
@@ -579,6 +580,7 @@ impl MobileApp {
             {
                 self.attach.pending = chat.submitted_images.clone();
             }
+            self.restore_native_draft(tab, cx);
         }
         // Existing tabs may have been opened while offline, or their old
         // polling generation may have ended. Opening is also a read-only

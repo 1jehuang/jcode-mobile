@@ -3,6 +3,7 @@
 //! gateway view owns hosted history and the revision used to submit a turn.
 use super::*;
 use crate::app::sidebar::now_ms;
+use crate::text_input::InputDraft;
 use jcode_mobile_core::{
     Account, ApiEvent,
     continuity::{self, SendOutcome, Snapshot, State},
@@ -33,6 +34,7 @@ pub(in crate::app) enum Status {
     CatchingUp,
     Unavailable,
     Blocked,
+    Failed,
     UnknownOutcome,
 }
 
@@ -57,6 +59,7 @@ impl Status {
             Self::CatchingUp => "Waiting for the computer to catch up",
             Self::Unavailable => "Serverless unavailable · draft kept",
             Self::Blocked => "Serverless continuation unavailable",
+            Self::Failed => "Serverless turn failed · send paused",
             Self::UnknownOutcome => "Last turn unconfirmed · send paused",
         }
     }
@@ -65,20 +68,28 @@ impl Status {
 // A tap during an in-flight GET waits for that specific read before preflight.
 // No automatic POST retry, including on reconnect, closure or credential change.
 enum Delivery {
-    Waiting { draft: String, expected: Snapshot },
+    Waiting(Snapshot),
     Preparing,
-    Posting { turn: String, draft: String },
+    Posting(String),
     Accepted(String),
-    Uncertain { turn: String, draft: Option<String> },
+    Uncertain(String),
 }
 
 impl Delivery {
-    fn confirms(&self, snapshot: &Snapshot) -> bool {
+    fn receipt(&self) -> Option<&str> {
         match self {
-            Self::Accepted(turn) | Self::Uncertain { turn, .. } => snapshot.confirms(turn),
-            _ => false,
+            Self::Accepted(turn) | Self::Uncertain(turn) => Some(turn),
+            _ => None,
         }
     }
+}
+
+fn same_revision(a: &Snapshot, b: &Snapshot) -> bool {
+    a.session_id == b.session_id
+        && a.tenant_id == b.tenant_id
+        && a.revision == b.revision
+        && a.provider == b.provider
+        && a.cursor == b.cursor
 }
 
 struct Verification {
@@ -99,6 +110,9 @@ pub(super) struct NativeChat {
     refreshing: bool,
     failed: bool,
     delivery: Option<Delivery>,
+    // An edit revokes permission to send or clear, not the pending receipt.
+    submitted: Option<String>,
+    closed_draft: Option<(InputDraft, Vec<jcode_mobile_core::SessionImage>)>,
     #[cfg(test)]
     posted: Vec<String>,
 }
@@ -135,14 +149,13 @@ impl NativeChat {
         self.refreshing = false;
         self.failed = false;
         self.delivery = match self.delivery.take() {
-            Some(Delivery::Preparing | Delivery::Waiting { .. }) => None,
-            Some(Delivery::Posting { turn, draft }) => Some(Delivery::Uncertain {
-                turn,
-                draft: (!closed).then_some(draft),
-            }),
-            Some(Delivery::Uncertain { turn, .. }) if closed => Some(Delivery::Uncertain { turn, draft: None }),
+            Some(Delivery::Preparing | Delivery::Waiting(_)) => None,
+            Some(Delivery::Posting(turn)) => Some(Delivery::Uncertain(turn)),
             other => other,
         };
+        if !self.pending() || closed && self.closed_draft.is_none() {
+            self.submitted = None;
+        }
         if closed {
             // Drop the grant and history validator with the tab. A retained
             // delivery can only resolve against a new full authenticated read.
@@ -251,6 +264,51 @@ impl Read {
 }
 
 impl MobileApp {
+    pub(in crate::app) fn native_draft_changed(&mut self, cx: &Context<Self>) {
+        if let Some(chat) = self.synced.chats.get_mut(&self.active_tab)
+            && chat
+                .native
+                .submitted
+                .as_deref()
+                .is_some_and(|s| s != self.composer.read(cx).text())
+        {
+            chat.native.submitted = None;
+        }
+    }
+
+    // Only retain an editor if closing it could orphan an unresolved send.
+    // The matching account's tab is the only place this can be restored.
+    pub(super) fn retain_native_draft(&mut self, tab: u64, cx: &Context<Self>) {
+        let Some(chat) = self.synced.chats.get_mut(&tab).filter(|c| c.native.pending()) else {
+            return;
+        };
+        let (input, media) = if tab == self.active_tab {
+            (self.composer.read(cx), &self.attach.pending)
+        } else if let Some(p) = self.parked.iter().find(|p| p.id == tab) {
+            (p.preview_composer.read(cx), &p.attachments)
+        } else {
+            return;
+        };
+        if chat.native.submitted.as_deref() != Some(input.text()) {
+            chat.native.submitted = None;
+        }
+        if !input.text().is_empty() || !media.is_empty() {
+            chat.native.closed_draft = Some((input.save_draft(), media.clone()));
+        }
+    }
+
+    pub(super) fn restore_native_draft(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if let Some((draft, media)) = self
+            .synced
+            .chats
+            .get_mut(&tab)
+            .and_then(|c| c.native.closed_draft.take())
+        {
+            self.composer.update(cx, |input, cx| input.restore_draft(draft, cx));
+            self.attach.pending = media;
+        }
+    }
+
     fn native_route(&self, chat: &LocalChat) -> bool {
         chat.native.protected()
             || (chat.session.native_serverless() && chat.session.busy)
@@ -275,9 +333,20 @@ impl MobileApp {
         }
         let native = &chat.native;
         if let Some(delivery) = &native.delivery {
+            // Failure is for display only. Even the exact failed ID does not
+            // prove what a tool did or release the outstanding receipt.
+            if let Some(snapshot) = &native.snapshot
+                && delivery.receipt().is_some_and(|turn| snapshot.failed(turn))
+            {
+                return Some(if snapshot.reason.as_deref() == Some("unknown_outcome") {
+                    Status::UnknownOutcome
+                } else {
+                    Status::Failed
+                });
+            }
             return Some(match delivery {
                 Delivery::Accepted(_) => Status::Confirming,
-                Delivery::Uncertain { .. } => Status::Uncertain,
+                Delivery::Uncertain(_) => Status::Uncertain,
                 _ => Status::Sending,
             });
         }
@@ -304,13 +373,7 @@ impl MobileApp {
         {
             return Some(Status::Unavailable);
         }
-        if state.phase != ConnectionPhase::Connected
-            || native.valid_until(now_ms()).is_none()
-            || !native
-                .verified
-                .as_ref()
-                .is_some_and(|v| self.synced_request_current(&v.account, v.generation))
-        {
+        if state.phase != ConnectionPhase::Connected || self.native_deadline(tab, now_ms()).is_none() {
             return Some(Status::Checking);
         }
         let Some(snapshot) = &native.snapshot else {
@@ -341,11 +404,20 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn native_deadline(&self, tab: u64, now: u64) -> Option<u64> {
-        self.synced.chats.get(&tab)?.native.valid_until(now)
+        let chat = self.synced.chats.get(&tab)?;
+        let v = chat.native.verified.as_ref()?;
+        if v.live != chat.session.live || !self.synced_request_current(&v.account, v.generation) {
+            return None;
+        }
+        chat.native.valid_until(now)
     }
 
     pub(super) fn begin_native_read(&mut self, tab: u64, account: &Account) -> Option<Read> {
-        if self.offline || !continuity::eligible(account) || !self.native_route(self.synced.chats.get(&tab)?) {
+        if self.offline
+            || !continuity::eligible(account)
+            || !self.local_chat_current(tab, account, self.auth_generation)
+            || !self.native_route(self.synced.chats.get(&tab)?)
+        {
             return None;
         }
         let chat = self.synced.chats.get_mut(&tab)?;
@@ -353,7 +425,7 @@ impl MobileApp {
         if !chat.session.native_serverless()
             || !native.relay_at.is_some_and(|at| fresh(at, now_ms()))
             || native.refreshing
-            || matches!(native.delivery, Some(Delivery::Preparing | Delivery::Posting { .. }))
+            || matches!(native.delivery, Some(Delivery::Preparing | Delivery::Posting(_)))
         {
             return None;
         }
@@ -372,8 +444,8 @@ impl MobileApp {
         if !std::mem::take(&mut native.refreshing) {
             return;
         }
-        let waiting = if matches!(native.delivery, Some(Delivery::Waiting { .. })) {
-            native.delivery.take()
+        let waiting = if matches!(native.delivery, Some(Delivery::Waiting(_))) {
+            native.delivery.take().zip(native.submitted.take())
         } else {
             None
         };
@@ -401,18 +473,19 @@ impl MobileApp {
             return;
         }
         let finished = native.active() && snapshot.state == State::Ready;
-        let confirmed = if native.delivery.as_ref().is_some_and(|d| d.confirms(&snapshot)) {
-            native.delivery.take()
+        let confirmed_draft = if native
+            .delivery
+            .as_ref()
+            .and_then(Delivery::receipt)
+            .is_some_and(|id| snapshot.confirms(id))
+        {
+            native.delivery = None;
+            native.submitted.take()
         } else {
             None
         };
-        let retry_after_read = match waiting {
-            Some(Delivery::Waiting { draft, expected })
-                if snapshot.ready()
-                    && snapshot.revision == expected.revision
-                    && snapshot.provider == expected.provider
-                    && snapshot.tenant_id == expected.tenant_id =>
-            {
+        let send_after_read = match waiting {
+            Some((Delivery::Waiting(expected), draft)) if snapshot.ready() && same_revision(&snapshot, &expected) => {
                 Some(draft)
             }
             _ => None,
@@ -452,11 +525,11 @@ impl MobileApp {
             state.turn_finished_at_ms = Some(now_ms());
         }
         native.snapshot = Some(snapshot);
-        if let Some(Delivery::Uncertain { draft: Some(draft), .. }) = confirmed {
+        if let Some(draft) = confirmed_draft {
             self.clear_native_draft(tab, &draft, cx);
         }
         self.sync_turn_keepalive();
-        if let Some(draft) = retry_after_read
+        if let Some(draft) = send_after_read
             && tab == self.active_tab
             && self.composer.read(cx).text() == draft
         {
@@ -485,6 +558,10 @@ impl Owner {
 impl MobileApp {
     fn native_text_ready(&self) -> bool {
         self.native_status_for(&self.session) == Some(Status::Ready)
+            && self
+                .computer_session(self.active_tab)
+                .is_some_and(|row| self.session.session_id.as_ref() == Some(&row.session_id))
+            && !self.session.is_processing
             && self.connection.is_none()
             && self.auto_send.is_none()
             && self.attach.pending.is_empty()
@@ -511,8 +588,9 @@ impl MobileApp {
             return;
         };
         let Some(account) = self.account.clone() else { return };
+        chat.native.submitted = Some(draft.clone());
         if chat.native.refreshing {
-            chat.native.delivery = Some(Delivery::Waiting { draft, expected });
+            chat.native.delivery = Some(Delivery::Waiting(expected));
             cx.notify();
             return;
         }
@@ -542,10 +620,7 @@ impl MobileApp {
                         let chat = app.synced.chats.get_mut(&tab).unwrap();
                         #[cfg(test)]
                         chat.native.posted.push(turn.clone());
-                        chat.native.delivery = Some(Delivery::Posting {
-                            turn: turn.clone(),
-                            draft,
-                        });
+                        chat.native.delivery = Some(Delivery::Posting(turn.clone()));
                         let review_id = Self::computer_review_id(&chat.session);
                         app.prompt_returns_to_inbox(review_id);
                         let account = owner.account.clone();
@@ -584,20 +659,25 @@ impl MobileApp {
         }
         chat.native.delivery = None;
         cx.notify();
-        self.active_tab == owner.tab
+        let ready = self.active_tab == owner.tab
+            && chat.native.submitted.as_deref() == Some(draft)
             && self.composer.read(cx).text() == draft
-            && chat.native.snapshot.as_ref().is_some_and(|current| {
-                current.tenant_id == expected.tenant_id
-                    && current.session_id == expected.session_id
-                    && current.revision == expected.revision
-                    && current.provider == expected.provider
-            })
-            && self.native_text_ready()
+            && chat
+                .native
+                .snapshot
+                .as_ref()
+                .is_some_and(|current| same_revision(current, expected))
+            && self.native_text_ready();
+        if !ready {
+            self.synced.chats.get_mut(&owner.tab).unwrap().native.submitted = None;
+        }
+        ready
     }
 
     fn native_rejected(&mut self, tab: u64, error: String) {
         if let Some(chat) = self.synced.chats.get_mut(&tab) {
             chat.native.verified = None;
+            chat.native.submitted = None;
             chat.delivery_error = Some(error.clone());
         }
         if let Some(state) = self.local_session_mut(tab) {
@@ -611,23 +691,22 @@ impl MobileApp {
         }
         let tab = owner.tab;
         let chat = self.synced.chats.get_mut(&tab).unwrap();
-        if !matches!(&chat.native.delivery, Some(Delivery::Posting { turn, .. }) if turn == id) {
+        if !matches!(&chat.native.delivery, Some(Delivery::Posting(turn)) if turn == id) {
             return false;
         }
-        let Some(Delivery::Posting { turn, draft }) = chat.native.delivery.take() else {
+        let Some(Delivery::Posting(turn)) = chat.native.delivery.take() else {
             return false;
         };
         chat.native.verified = None;
         match outcome {
             SendOutcome::Accepted => {
                 chat.native.delivery = Some(Delivery::Accepted(turn));
-                self.clear_native_draft(tab, &draft, cx);
+                if let Some(draft) = chat.native.submitted.take() {
+                    self.clear_native_draft(tab, &draft, cx);
+                }
             }
             SendOutcome::Uncertain => {
-                chat.native.delivery = Some(Delivery::Uncertain {
-                    turn,
-                    draft: Some(draft),
-                });
+                chat.native.delivery = Some(Delivery::Uncertain(turn));
             }
             SendOutcome::Rejected(error) => self.native_rejected(tab, error),
         }
@@ -655,17 +734,17 @@ impl MobileApp {
 /// again on the wire at the time of the separate drawer or fork action.
 pub(in crate::app::synced_sessions) struct CopyCheck {
     owner: Owner,
+    origin: u64,
     expected: Snapshot,
 }
 
 impl CopyCheck {
     fn matches(&self, current: &Snapshot) -> bool {
         current.session_id == self.owner.id
-            && current.tenant_id == self.expected.tenant_id
+            && same_revision(current, &self.expected)
             && current.state == self.expected.state
             && current.reason == self.expected.reason
-            && current.revision == self.expected.revision
-            && current.provider == self.expected.provider
+            && current.failed_turn_id == self.expected.failed_turn_id
             && current.active_turn_id.is_none()
     }
 
@@ -678,7 +757,8 @@ impl CopyCheck {
     }
 
     pub(in crate::app::synced_sessions) fn current(&self, app: &MobileApp) -> bool {
-        self.owner.current(app)
+        self.origin == app.active_tab
+            && self.owner.current(app)
             && app
                 .tab_session(self.owner.tab)
                 .and_then(|s| app.native_status_for(s))
@@ -693,6 +773,9 @@ impl CopyCheck {
 
 impl MobileApp {
     pub(in crate::app::synced_sessions) fn native_copy_check(&self, source: &SyncedSession) -> Option<CopyCheck> {
+        if !source.can_transfer() || !self.synced.known_serverless(source) {
+            return None;
+        }
         let (&tab, chat) = self
             .synced
             .chats
@@ -702,6 +785,7 @@ impl MobileApp {
             return None;
         }
         Some(CopyCheck {
+            origin: self.active_tab,
             owner: Owner {
                 tab,
                 id: source.session_id.clone(),
