@@ -139,8 +139,11 @@ def _multipart(payload, files):
     return b''.join(chunks), f'multipart/form-data; boundary={boundary}'
 
 
-def _discord_request(url, method, content, *, embeds=None, files=None, videos=None):
+def _discord_request(url, method, content, *, embeds=None, files=None, videos=None, retain=None):
     payload = {'allowed_mentions': {'parse': []}}
+    if retain is not None and (method != 'PATCH' or content is None or
+                               any(v is not None for v in (embeds, files, videos))):
+        raise ValueError('Retaining comparisons requires a content-only message edit')
     if content is not None:
         payload['content'] = content
     if embeds is not None:
@@ -164,6 +167,12 @@ def _discord_request(url, method, content, *, embeds=None, files=None, videos=No
         message = json.load(response)
     if not isinstance(message, dict) or not message.get('id'):
         raise ValueError('Discord did not acknowledge the announcement. Inspect channel before retrying')
+    if retain is not None:
+        # Omit attachments and embeds from the PATCH so their CDN identities
+        # survive. Still require Discord to confirm every expected card and clip.
+        embeds, videos = retain['embeds'], retain.get('videos')
+        if message.get('content') != content:
+            raise ValueError('Discord did not confirm the new announcement text')
     if (embeds is not None or videos) and not discord_media.matches(message, embeds or [], videos):
         raise ValueError('Discord did not acknowledge the reviewed comparisons')
     if files == [] and message.get('attachments') != []:

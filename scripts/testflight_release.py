@@ -224,7 +224,7 @@ def follow_public_beta(build_number, call, webhook=None, execute=False, state_di
     if not execute:
         print('Preview only. Delivery waits for verified external availability.')
         print(content)
-        discord_media.preview(discord_media.public_media(build_number))
+        discord_media.preview(discord_media.public_media(build_number, root=state_root(state_dir)))
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
@@ -238,7 +238,7 @@ def announce(build_number, call, webhook=None, execute=False, state_dir=None, *,
     content = format_message(release)
     if not execute:
         print(content)
-        discord_media.preview(discord_media.public_media(build_number))
+        discord_media.preview(discord_media.public_media(build_number, root=state_root(state_dir)))
         return
     return deliver(release, content, webhook, state_dir, queued_id is not None)
 
@@ -252,17 +252,15 @@ def deliver(release, content, webhook, state_dir, queued=False, *, media=None, v
     receipt = receipt_path(state_dir, bid)
     if (receipt.parent / 'managed-host').exists():
         raise ValueError('Discord delivery is managed on jcode-cloud')
-    if media is None:
-        media = discord_media.public_media(build_number) if release.get('public_link') else {}
-    if release.get('public_link') and (media.get('files') or media.get('videos')):
-        raise ValueError('Public announcements cannot reuse internal attachments')
+    if release.get('public_link') and media is not None:
+        raise ValueError('Public announcement media must come from the reviewed build or gallery')
     # Serialize edits as well as posts. A late internal comparison must not race
     # a queue worker promoting that very message to a public announcement.
     receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(receipt.parent, os.O_DIRECTORY | os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        return _deliver_locked(receipt, release, content, webhook, queued, media, visuals_only)
+        return _deliver_locked(receipt, release, content, webhook, queued, media or {}, visuals_only)
     finally:
         os.close(fd)
 
@@ -277,7 +275,11 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
         pending = receipt.with_suffix('.pending')
         if not pending.exists() or json.loads(pending.read_text()) != job_data(build_number, webhook):
             raise ValueError('Queued announcement cancelled or webhook configuration changed')
+    if release.get('public_link'):
+        media = discord_media.public_media(build_number, root=receipt.parent)
     record = {**release, 'webhook_sha256': webhook_hash(webhook), 'state': 'posting_uncertain'}
+    if release.get('public_link') and media.get('files'):
+        record['native_ui'] = True
     if media:
         record.update(visuals_sha256=discord_media.fingerprint(media),
                       visual_count=len(media['embeds']) + len(media.get('videos', [])))
@@ -286,9 +288,11 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
         saved = json.loads(receipt.read_text())
         if (not media or saved.get('state') != 'announced' or not saved.get('message_id')
                 or any(saved.get(k) != record.get(k) for k in (
-                    'build_id', 'build_number', 'version', 'audience', 'webhook_sha256'))
+                    'build_id', 'build_number', 'version', 'audience', 'public_link', 'webhook_sha256'))
                 or saved.get('notes', '').split() != release['notes'].split()):
             raise ValueError('Visuals do not match the confirmed announcement')
+        if saved.get('native_ui') and not record.get('native_ui'):
+            return
         if saved.get('visuals_sha256') == record['visuals_sha256']:
             return
         message = read_discord_message(webhook, saved['message_id'])
@@ -298,12 +302,12 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
         # that delivery without re-uploading the same files or rewriting copy.
         message_id = saved['message_id']
         if not discord_media.matches(message, media['embeds'], media.get('videos')):
-            if media.get('files') and any(not re.fullmatch(
-                    rf'mobile-{re.escape(build_number)}-[a-z0-9-]+-[a-f0-9]{{16}}\.(?:png|mp4)', f.get('filename', ''))
-                    for f in message.get('attachments', [])):
-                raise ValueError('Unexpected attachment on the internal announcement')
+            if media.get('files'):
+                _check_attachments(message, build_number)
             message_id = edit_discord_message(webhook, message_id, None, **media)
         saved.update(visuals_sha256=record['visuals_sha256'], visual_count=record['visual_count'])
+        if record.get('native_ui'):
+            saved['native_ui'] = True
         save_state(receipt, saved, replace=True)
         print(f'Updated visuals for TestFlight build {build_number} on Discord message {message_id}')
         return message_id
@@ -316,14 +320,10 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
         if saved.get('audience') != 'internal' or not release.get('public_link'):
             print(f"TestFlight build {build_number} already announced, skipping")
             return
-        if (saved['build_id'] != bid or saved['build_number'] != build_number
+        if (saved['build_id'] != bid or saved['build_number'] != build_number or saved['version'] != release['version']
                 or saved['webhook_sha256'] != record['webhook_sha256']):
             raise ValueError('Internal receipt does not match build or webhook')
-        # If an edit times out the original ID remains safe to edit again.
-        # A visual PATCH could have succeeded just before its receipt write
-        # failed. Never rely on that receipt to decide whether to clear files.
-        media = {'files': [], 'embeds': [], **media}
-        message_id = edit_discord_message(webhook, saved['message_id'], content, **media)
+        message_id = _promote(saved, webhook, content, media)
         verb = 'Updated'
     else:
         # Do not automatically retry an ambiguous POST, even across invocations.
@@ -340,6 +340,31 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
     save_state(receipt, record, replace=True)
     print(f'{verb} TestFlight build {build_number} as Discord message {message_id}')
     return message_id
+
+
+def _check_attachments(message, number):
+    if any(not re.fullmatch(rf'mobile-{re.escape(number)}-[a-z0-9-]+-[a-f0-9]{{16}}\.(?:png|mp4)',
+                            item.get('filename', '')) for item in message.get('attachments', [])):
+        raise ValueError('Unexpected attachment on the announcement')
+
+
+def _promote(saved, webhook, content, media):
+    """Keep the original message and unchanged, approved Discord files in place."""
+    mid = saved['message_id']
+    if not media.get('files'):
+        # Legacy or restricted media. A previous edit might have landed without
+        # a receipt, so explicitly clear attachments even for an empty gallery.
+        return edit_discord_message(webhook, mid, content, files=[], **({'embeds': []} | media))
+    message = read_discord_message(webhook, mid)
+    if message.get('content') not in (format_message(saved), content):
+        raise ValueError('The announcement was edited outside the release watcher')
+    _check_attachments(message, saved['build_number'])
+    if discord_media.matches(message, media['embeds'], media.get('videos')):
+        if message['content'] == content:
+            return mid  # Previous PATCH landed but the receipt write failed.
+        return edit_discord_message(webhook, mid, content, retain=media)
+    # Late UI review, a mixed benchmark bundle, or a partial prior delivery.
+    return edit_discord_message(webhook, mid, content, **media)
 
 
 def check_pending(path, call, webhook, execute):
