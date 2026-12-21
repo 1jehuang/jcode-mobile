@@ -25,7 +25,7 @@ import java.util.ArrayList;
 import org.json.JSONObject;
 
 /** A fresh offline WebView per document. No JS bridge, native URL loader,
- * persistent origin or web permissions. The GPUI chat receives pixels only. */
+ * persistent origin or web permissions. */
 final class InlineHtml {
     interface Result { void frame(long id, byte[] png); }
     private final Activity activity;
@@ -72,17 +72,14 @@ final class InlineHtml {
         for (Reader reader : new ArrayList<>(active)) reader.dispose(null);
     }
 
-    private final class Reader extends WebViewClient {
-        final long id;
+    /** Shared by the reader, snapshots and clipped inline surfaces. */
+    abstract static class Offline extends WebViewClient {
         WebView web;
-        Dialog dialog;
-        ProgressBar progress;
-        boolean finished;
-        final Runnable timeout = () -> dispose(null);
-        Reader(long id) { this.id = id; }
+        abstract void failed();
+        void receivedTitle(String title) {}
 
         @SuppressWarnings("deprecation")
-        void load(String title, String document) {
+        final void createWeb(Activity activity) {
             web = new WebView(activity);
             WebSettings settings = web.getSettings();
             settings.setBlockNetworkLoads(true);
@@ -103,6 +100,7 @@ final class InlineHtml {
             web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
             web.setWebViewClient(this);
             web.setWebChromeClient(new WebChromeClient() {
+                @Override public void onReceivedTitle(WebView view, String title) { receivedTitle(title); }
                 // Chromium's default logger includes the whole data URL, even
                 // for benign warnings. Keep all preview content out of logcat.
                 @Override public boolean onConsoleMessage(ConsoleMessage message) { return true; }
@@ -112,6 +110,46 @@ final class InlineHtml {
             });
             web.setDownloadListener((url, agent, disposition, mime, size) -> {});
             web.setOnLongClickListener(view -> true);
+        }
+
+        final void loadDocument(String document) {
+            // A data URL never grants an HTTP or file origin. Rust supplies the
+            // immutable sandbox and escapes the source into the opaque srcdoc.
+            web.loadData(Base64.encodeToString(document.getBytes(StandardCharsets.UTF_8),
+                    Base64.NO_WRAP), "text/html;charset=utf-8", "base64");
+        }
+
+        @Override public final boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            return true;
+        }
+        @Override public final WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            String url = request.getUrl().toString();
+            if (url.startsWith("data:") || url.equals("about:srcdoc") || url.equals("about:blank")) return null;
+            return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+        }
+        @Override public final boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            failed();
+            return true;
+        }
+        final void destroyWeb() {
+            if (web == null) return;
+            if (web.getParent() instanceof ViewGroup) ((ViewGroup)web.getParent()).removeView(web);
+            web.destroy();
+            web = null;
+        }
+    }
+
+    private final class Reader extends Offline {
+        final long id;
+        Dialog dialog;
+        ProgressBar progress;
+        boolean finished;
+        final Runnable timeout = () -> dispose(null);
+        Reader(long id) { this.id = id; }
+
+        @Override void failed() { dispose(null); }
+        void load(String title, String document) {
+            createWeb(activity);
             if (id == 0) {
                 present(title);
             } else {
@@ -123,10 +161,7 @@ final class InlineHtml {
                 activity.addContentView(web, new FrameLayout.LayoutParams(width, width * 300 / 390));
                 main.postDelayed(timeout, 6000);
             }
-            // A data URL never grants an HTTP or file origin. Rust supplies the
-            // immutable sandbox and escapes the source into the opaque srcdoc.
-            web.loadData(Base64.encodeToString(document.getBytes(StandardCharsets.UTF_8),
-                    Base64.NO_WRAP), "text/html;charset=utf-8", "base64");
+            loadDocument(document);
         }
 
         void present(String title) {
@@ -161,18 +196,6 @@ final class InlineHtml {
             dialog.getWindow().setLayout(-1, -1);
         }
 
-        @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return true;
-        }
-        @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            String url = request.getUrl().toString();
-            if (url.startsWith("data:") || url.equals("about:srcdoc") || url.equals("about:blank")) return null;
-            return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
-        }
-        @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-            dispose(null);
-            return true;
-        }
         @Override public void onPageFinished(WebView view, String url) {
             if (finished) return;
             view.postVisualStateCallback(id, new WebView.VisualStateCallback() {
@@ -208,11 +231,7 @@ final class InlineHtml {
             finished = true;
             active.remove(this);
             main.removeCallbacks(timeout);
-            if (web != null) {
-                if (web.getParent() instanceof ViewGroup) ((ViewGroup)web.getParent()).removeView(web);
-                web.destroy();
-                web = null;
-            }
+            destroyWeb();
             if (dialog != null && dialog.isShowing()) dialog.dismiss();
             if (id != 0) result.frame(id, bytes);
         }
