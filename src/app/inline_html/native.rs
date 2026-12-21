@@ -1,5 +1,5 @@
-//! The app sends only its own sandbox and the visible geometry. Native code
-//! reports dimensions, host pans or failure. No JavaScript-to-app interface.
+//! Native code owns the WebViews and OS actions. Layout callbacks are scoped to
+//! a visible mount. The only preview data returned to Jcode is a draft for review.
 use futures::channel::{mpsc, oneshot};
 use std::{
     collections::HashMap,
@@ -56,6 +56,8 @@ pub(super) extern "C" fn event(id: u64, kind: i32, x: f32, y: f32) {
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod mobile {
     use super::*;
+    #[cfg(target_os = "ios")]
+    pub use platform::install_draft;
     pub fn surfaces(json: &str) -> bool {
         platform::surfaces(json)
     }
@@ -104,6 +106,22 @@ mod mobile {
         type Callback = extern "C" fn(u64, *const u8, usize);
         type Open = unsafe extern "C" fn(u64, *const u8, usize, Callback) -> i32;
 
+        pub fn install_draft() {
+            type Setter = unsafe extern "C" fn(extern "C" fn(*const u8, usize) -> i32);
+            extern "C" fn draft(bytes: *const u8, len: usize) -> i32 {
+                if bytes.is_null() || !(1..=4096).contains(&len) {
+                    return 0;
+                }
+                // SAFETY: Swift holds the UTF-8 buffer through this synchronous call.
+                let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+                std::str::from_utf8(bytes).is_ok_and(crate::ios_ext::queue_preview_draft) as i32
+            }
+            if let Some(ptr) = crate::media::symbol(c"jcode_set_inline_draft_v1") {
+                // SAFETY: matches the versioned Swift C ABI. The callback is static.
+                unsafe { std::mem::transmute::<*mut c_void, Setter>(ptr)(draft) };
+            }
+        }
+
         fn bridge() -> Option<Open> {
             static API: OnceLock<Option<Open>> = OnceLock::new();
             *API.get_or_init(|| {
@@ -150,8 +168,20 @@ mod mobile {
         use super::*;
         use jni::{
             JNIEnv,
-            objects::{JByteArray, JObject},
+            objects::{JByteArray, JClass, JObject, JString},
+            sys::jboolean,
         };
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_org_jcode_mobile_InlineHtml_nativeHtmlDraft(
+            mut env: JNIEnv,
+            _: JClass,
+            text: JString,
+        ) -> jboolean {
+            let Ok(value) = env.get_string(&text) else {
+                return 0;
+            };
+            crate::ios_ext::queue_preview_draft(&String::from(value)) as jboolean
+        }
         pub fn available() -> bool {
             crate::android_services::call_bool("supportsInlineHtml", "")
         }
@@ -192,6 +222,8 @@ mod mobile {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub(super) use mobile::install_draft;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) use mobile::{available, live, show, snapshot, surfaces};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -215,10 +247,10 @@ pub(super) fn available() -> bool {
     false
 }
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub(super) fn show(_: &str) -> bool {
+pub(super) fn show(_payload: &str) -> bool {
     #[cfg(test)]
     if live() {
-        super::TEST_OPENS.set(super::TEST_OPENS.get() + 1);
+        super::TEST_OPENS.with_borrow_mut(|p| p.push(serde_json::from_str(_payload).unwrap()));
         return true;
     }
     false

@@ -9,18 +9,21 @@ use std::{
     sync::Arc,
 };
 
+mod document;
 mod native;
 mod surfaces;
 pub(super) use surfaces::Host;
 
 pub(super) fn install() {
+    #[cfg(target_os = "ios")]
+    native::install_draft();
     inline_html::set_available(native::available());
 }
 
 #[cfg(test)]
 thread_local! {
     pub(super) static TEST_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static TEST_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_OPENS: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(super) static TEST_BATCHES: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -30,40 +33,6 @@ pub(super) fn available() -> bool {
         return true;
     }
     inline_html::available()
-}
-
-// Untrusted source is an attribute value, never executable in the outer
-// document. No same-origin, forms, popups, top navigation or native bridge.
-const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
-
-fn sandbox(source: &str, light: bool) -> String {
-    let colors = if light {
-        "color-scheme:light;--jc-bg:#f7f7f7;--jc-surface:#fff;--jc-text:#171717;--jc-muted:#666;--jc-border:#ddd;--jc-accent:#175ccd;--jc-link:#175ccd"
-    } else {
-        "color-scheme:dark;--jc-bg:#101010;--jc-surface:#191919;--jc-text:#fafafa;--jc-muted:#aaa;--jc-border:#383838;--jc-accent:#89b6ff;--jc-link:#89b6ff"
-    };
-    let escape = |text: &str| {
-        text.replace('&', "&amp;")
-            .replace('"', "&quot;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let escaped = escape(source);
-    let measure = escape(include_str!("inline_html/measure.js"));
-    let resize = include_str!("inline_html/resize.js");
-    format!(
-        r#"<!doctype html><html><head><meta charset=utf-8>
-<meta http-equiv="Content-Security-Policy" content="{POLICY}">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<style>html,body,iframe{{margin:0;border:0;display:block;width:100%;height:100%}}iframe{{min-height:100%}}</style>
-</head><body><iframe title="Interactive preview" sandbox="allow-scripts" referrerpolicy="no-referrer"
-allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; payment 'none'; autoplay 'none'"
-srcdoc="&lt;!doctype html&gt;&lt;meta charset=utf-8&gt;&lt;meta name=referrer content=no-referrer&gt;
-&lt;script&gt;for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','WebTransport']){{try{{Object.defineProperty(window,k,{{value:undefined,configurable:false}})}}catch{{}}}}&lt;/script&gt;
-&lt;script&gt;{measure}&lt;/script&gt;
-&lt;style&gt;:where(html){{{colors};--jc-font:system-ui,sans-serif;--jc-mono:ui-monospace,monospace;background:var(--jc-bg);color:var(--jc-text);font:15px/1.45 var(--jc-font)}}:where(button,input,select,textarea){{font:inherit}}:where(img,video){{max-width:100%}}&lt;/style&gt;{escaped}"></iframe><script>{resize}</script></body></html>"#
-    )
 }
 
 #[derive(IntoElement)]
@@ -97,6 +66,14 @@ impl RenderOnce for Card {
             light,
         )
             .hash(&mut hash);
+        // A grant belongs to this version of this card, never the tool input,
+        // transcript history or a different card. Change the mount key on toggle
+        // so the native client cannot reuse a WebView under a different policy.
+        let live = native::live();
+        let access = live
+            .then(|| window.use_keyed_state(("html-web-access", hash.finish()), cx, |_, _| false));
+        let web = access.as_ref().is_some_and(|flag| *flag.read(cx));
+        web.hash(&mut hash);
         let id = hash.finish();
         let title: String = self
             .doc
@@ -116,7 +93,7 @@ impl RenderOnce for Card {
                 })
                 .detach();
                 let payload =
-                    serde_json::json!({"title":title,"document":sandbox(&self.doc.html, light)});
+                    serde_json::json!({"title":title,"web":web,"document":document::render(&self.doc.html, light, web)});
                 Preview {
                     requested: false,
                     image: None,
@@ -124,7 +101,7 @@ impl RenderOnce for Card {
                     failed: false,
                 }
             });
-        let inline = native::live() && !state.read(cx).failed;
+        let inline = live && !state.read(cx).failed;
         let picture = state.read(cx).image.clone();
         let label = if state.read(cx).failed {
             "Preview unavailable"
@@ -134,6 +111,7 @@ impl RenderOnce for Card {
         let paint = state.clone();
         let height = self.host.height(id, window.viewport_size().height.into());
         let head = self.call.clone();
+        let web_call = self.call.clone();
         let body = self.call.clone();
         div()
             .id(("html-preview", id))
@@ -150,42 +128,70 @@ impl RenderOnce for Card {
             .rounded(px(12.))
             .child(
                 div()
-                    .id(("html-open", id))
-                    .debug_selector(move || format!("html-open-{head}"))
-                    .cursor_pointer()
-                    .a11y_button(format!("Open full screen: {title}"))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        if !native::show(&state.read(cx).payload.to_string()) {
-                            state.update(cx, |s, cx| {
-                                s.failed = true;
-                                cx.notify();
-                            });
-                        }
-                    })
                     .flex_none()
                     .h(surfaces::header())
                     .flex()
                     .items_center()
                     .w_full()
-                    .gap(px(8.))
-                    .px(px(12.))
                     .child(
                         div()
+                            .id(("html-open", id))
+                            .debug_selector(move || format!("html-open-{head}"))
+                            .cursor_pointer()
+                            .a11y_button(format!("Open full screen: {title}"))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                if !native::show(&state.read(cx).payload.to_string()) {
+                                    state.update(cx, |s, cx| {
+                                        s.failed = true;
+                                        cx.notify();
+                                    });
+                                }
+                            })
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(crate::system::fs(13.))
-                            .text_color(theme.text_strong)
-                            .child(title),
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .pl(px(12.))
+                            .pr(px(if live { 4. } else { 12. }))
+                            .child(super::label(title, theme.text_strong, 13.).flex_1().min_w_0().truncate())
+                            .child(super::label("Open ↗", theme.text_secondary, 12.).flex_none().whitespace_nowrap()),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme.text_secondary)
-                            .text_size(crate::system::fs(12.))
-                            .child("Open ↗"),
-                    ),
+                    .when_some(access, |header, access| {
+                        header.child(
+                            div()
+                                .id(("html-web", id))
+                                .debug_selector(move || format!("html-web-{web_call}"))
+                                .a11y_button(if web {
+                                    "Web access on. Reload this preview offline"
+                                } else {
+                                    "Web access off. Allow this preview to access the internet and reload"
+                                })
+                                .cursor_pointer()
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .pl(px(4.))
+                                .pr(px(10.))
+                                .child(
+                                    super::label(if web { "Web on" } else { "Web off" },
+                                        if web { theme.background } else { theme.text_secondary }, 12.)
+                                        .whitespace_nowrap()
+                                        .rounded_full()
+                                        .px(px(9.))
+                                        .py(px(4.))
+                                        .bg(if web { theme.accent } else { theme.raised }),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    access.update(cx, |enabled, _| *enabled = !web);
+                                    window.refresh();
+                                }),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -222,7 +228,7 @@ impl RenderOnce for Card {
                                 }
                                 // Legacy native builds only support offline snapshots.
                                 // Do not run a browser for off-screen transcript measurement.
-                                if !bounds.intersects(&window.content_mask().bounds)
+                                if web || !bounds.intersects(&window.content_mask().bounds)
                                     || paint.read(cx).requested
                                 {
                                     return;
@@ -264,28 +270,3 @@ impl RenderOnce for Card {
 
 #[cfg(test)]
 mod live_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn html_sandbox_keeps_the_document_out_of_host_markup() {
-        let s = sandbox(
-            r#""</iframe><button onclick="go()">A &amp; B</button>"#,
-            true,
-        );
-        assert_eq!(s.matches("</iframe>").count(), 1);
-        assert!(!s.contains("<button"));
-        assert!(s.contains("&lt;button onclick=&quot;go()&quot;&gt;A &amp;amp; B"));
-        assert!(s.contains("sandbox=\"allow-scripts\""));
-        assert!(s.contains("connect-src 'none'"));
-        assert!(s.contains("frame-src 'none'"));
-        assert!(s.contains("form-action 'none'"));
-        assert!(s.contains("RTCPeerConnection"));
-        assert!(!s.contains("allow-same-origin"));
-        assert!(!s.contains("allow-popups"));
-        assert!(s.contains(":where(html)"));
-        assert!(s.contains("--jc-bg:#f7f7f7"));
-        assert!(sandbox("<p>ok</p>", false).contains("--jc-bg:#101010"));
-    }
-}
