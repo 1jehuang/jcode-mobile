@@ -1,6 +1,6 @@
 //! A temporary, account-local review pass over open conversations. The pager
-//! still deals in logical horizontal deltas: down is negative (next), up is
-//! positive (previous). Only input and placement rotate, not the chat itself.
+//! uses the same signs on both axes: up/left is negative (next), down/right
+//! is positive (previous). Only input and placement rotate, not the chat.
 use super::*;
 use crate::app::ParkedTab;
 use crate::platform::PanInput;
@@ -383,7 +383,7 @@ impl MobileApp {
         }
         let mapped = ScrollWheelEvent {
             touch_phase: phase,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(-delta.y, delta.x)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(delta.y, delta.x)),
             ..e.clone()
         };
         self.panel_pan(&mapped, true, cx);

@@ -2611,7 +2611,7 @@ impl MobileApp {
         let panels = div()
             .id("chat-swipe")
             .relative()
-            .when(vertical, |d| d.child(self.review_panel_recorder(gpui::point(px(slide), px(-offset)))))
+            .when(vertical, |d| d.child(self.review_panel_recorder(gpui::point(px(slide), px(offset)))))
             .flex_1()
             .min_h_0()
             .flex()
@@ -2633,7 +2633,7 @@ impl MobileApp {
             .child(
                 div()
                     .relative()
-                    .when(vertical, |d| d.top(px(-offset)).left(px(slide)))
+                    .when(vertical, |d| d.top(px(offset)).left(px(slide)))
                     .when(!vertical, |d| d.left(px(offset)))
                     .flex_1()
                     .min_h_0()
@@ -2646,7 +2646,7 @@ impl MobileApp {
                 d.child(
                     div()
                         .absolute()
-                        .when(vertical, |d| d.top(px(-adjacent)).left_0().h_full())
+                        .when(vertical, |d| d.top(px(adjacent)).left_0().h_full())
                         .when(!vertical, |d| d.top_0().bottom_0().left(px(adjacent)))
                         .w_full()
                         .overflow_hidden()

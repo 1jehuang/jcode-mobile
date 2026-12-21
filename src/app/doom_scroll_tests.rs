@@ -210,8 +210,8 @@ fn assert_reader(view: &Entity<MobileApp>, cx: &mut VisualTestContext, id: u64) 
 fn double_tap_after_paging_returns_to_normal_scrolling(cx: &mut TestAppContext) {
     let (view, cx) = readers(cx);
     vertical(cx, Started, 0.);
-    vertical(cx, Moved, 180.);
-    vertical(cx, Ended, 180.);
+    vertical(cx, Moved, -180.);
+    vertical(cx, Ended, -180.);
     assert_reader(&view, cx, 1);
     for _ in 0..2 {
         finger_tap(cx, point(px(195.), px(360.)));
@@ -233,10 +233,10 @@ fn raw_down_and_up_preview_then_restore_each_reader(cx: &mut TestAppContext) {
     let (view, cx) = readers(cx);
     let top = view.read_with(cx, |app, _| app.transcript_scroll.bounds().top());
     for (from, dy, to, panel, row) in [
-        (0, 195., 1, "panel-preview-1", "preview-entry-2"),
-        (1, -195., 0, "panel-preview-0", "preview-entry-1"),
-        (0, -195., 2, "panel-preview-2", "preview-entry-3"),
-        (2, 195., 0, "panel-preview-0", "preview-entry-1"),
+        (0, -195., 1, "panel-preview-1", "preview-entry-2"),
+        (1, 195., 0, "panel-preview-0", "preview-entry-1"),
+        (0, 195., 2, "panel-preview-2", "preview-entry-3"),
+        (2, -195., 0, "panel-preview-0", "preview-entry-1"),
     ] {
         vertical(cx, Started, 0.);
         vertical(cx, Moved, dy);
@@ -265,9 +265,9 @@ fn cancel_and_reversal_keep_the_reader_until_double_tap_restores_navigation(
     cx: &mut TestAppContext,
 ) {
     let (view, cx) = readers(cx);
-    for (phase, dy) in [(Cancelled, 190.), (Ended, 25.)] {
+    for (phase, dy) in [(Cancelled, -190.), (Ended, -25.)] {
         vertical(cx, Started, 0.);
-        vertical(cx, Moved, 190.);
+        vertical(cx, Moved, -190.);
         assert!(cx.debug_bounds("panel-preview-1").is_some());
         if phase == Ended {
             vertical(cx, Moved, dy);
@@ -313,7 +313,7 @@ fn visiting_a_blank_editor_does_not_add_it_to_review(cx: &mut TestAppContext) {
     tap(cx, "tab-mark-3");
     draw(cx);
     view.read_with(cx, |app, _| assert_eq!(app.active_tab, 3));
-    for (dy, to) in [(180., 0), (-180., 2), (180., 0)] {
+    for (dy, to) in [(-180., 0), (180., 2), (-180., 0)] {
         vertical(cx, Started, 0.);
         vertical(cx, Moved, dy);
         vertical(cx, Ended, dy);
@@ -348,6 +348,7 @@ fn closing_an_overlay_does_not_adopt_its_pan_or_momentum(cx: &mut TestAppContext
 fn preview_cannot_steal_the_camera_or_voice_input_line(cx: &mut TestAppContext) {
     let (view, cx) = readers(cx);
     vertical(cx, Started, 0.);
+    // Pull down to expose the previous panel's composer above the reader.
     vertical(cx, Moved, 75.);
     let preview = cx.debug_bounds("preview-composer-input").unwrap().center();
     let active = cx.debug_bounds("composer-input").unwrap().center();
@@ -399,7 +400,7 @@ fn finished_before_attention_then_idle_and_running_across_workspaces(cx: &mut Te
     });
     draw(cx);
     vertical(cx, Started, 0.);
-    vertical(cx, Moved, 170.);
+    vertical(cx, Moved, -170.);
     view.update(cx, |app, _| {
         assert_eq!(app.swipe_target().unwrap().0, 2);
         app.agents_status.as_mut().unwrap().updated_at -= 46;
@@ -410,15 +411,15 @@ fn finished_before_attention_then_idle_and_running_across_workspaces(cx: &mut Te
             .session
             .is_processing = false;
     });
-    vertical(cx, Ended, 170.);
+    vertical(cx, Ended, -170.);
     view.read_with(cx, |app, _| {
         assert_eq!(app.active_tab, 2);
         assert_eq!(app.swipe_neighbors(), (Some(0), Some(4)));
         assert!(app.parked.iter().find(|p| p.id == 5).unwrap().lazy_startup);
     });
     vertical(cx, Started, 0.);
-    vertical(cx, Moved, -170.);
-    vertical(cx, Ended, -170.);
+    vertical(cx, Moved, 170.);
+    vertical(cx, Ended, 170.);
     view.update(cx, |app, cx| {
         assert_eq!(app.active_tab, 0);
         app.set_doom_scroll(false, cx);
@@ -467,7 +468,7 @@ fn newest_finished_reply_first_without_skipping_pending_work(cx: &mut TestAppCon
         );
     });
     draw(cx);
-    for (dy, expected) in [(180., 4), (180., 5), (-180., 4), (-180., 0)] {
+    for (dy, expected) in [(-180., 4), (-180., 5), (180., 4), (180., 0)] {
         vertical(cx, Started, 0.);
         vertical(cx, Moved, dy);
         vertical(cx, Ended, dy);
@@ -489,15 +490,15 @@ fn wheel(cx: &mut VisualTestContext, phase: TouchPhase, y: f32, dy: f32) {
 fn only_one_page_per_contact_and_no_scroll_or_momentum_leaks(cx: &mut TestAppContext) {
     let (view, cx) = readers(cx);
     wheel(cx, Started, 300., 0.);
-    wheel(cx, Moved, 300., 50.);
-    wheel(cx, Moved, 300., 600.);
+    wheel(cx, Moved, 300., -50.);
+    wheel(cx, Moved, 300., -600.);
     assert_reader(&view, cx, 0);
     wheel(cx, Ended, 2., 0.);
-    wheel(cx, Moved, 300., 650.);
+    wheel(cx, Moved, 300., -650.);
     wheel(cx, Ended, 300., 0.);
     assert_reader(&view, cx, 1);
-    wheel(cx, Started, 300., -90.);
-    wheel(cx, Ended, 840., -60.);
+    wheel(cx, Started, 300., 90.);
+    wheel(cx, Ended, 840., 60.);
     assert_reader(&view, cx, 0);
     view.read_with(cx, |app, _| assert!(!app.swipe_engaged()));
 }
