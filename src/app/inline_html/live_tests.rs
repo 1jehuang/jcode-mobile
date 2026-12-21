@@ -42,7 +42,7 @@ fn page(cx: &mut TestAppContext) -> (Native, Entity<MobileApp>, &mut VisualTestC
     let (view, cx) = mount(cx);
     TEST_BATCHES.take();
     TEST_READER.set(true);
-    TEST_OPENS.set(0);
+    TEST_OPENS.take();
     view.update(cx, |app, cx| {
         app.session.phase = ConnectionPhase::Connected;
         let mut earlier = entry(1, "unused");
@@ -95,7 +95,7 @@ fn mounts_without_opening_and_only_the_title_can_expand(cx: &mut TestAppContext)
     tap(cx, "html-body-page-2");
     settle(cx);
     assert_eq!(
-        TEST_OPENS.get(),
+        TEST_OPENS.with_borrow(Vec::len),
         0,
         "no activation tap or fullscreen in the body"
     );
@@ -108,7 +108,128 @@ fn mounts_without_opening_and_only_the_title_can_expand(cx: &mut TestAppContext)
     assert_eq!(latest()[0]["id"], id);
     assert!(latest()[0].get("source").is_none(), "geometry only");
     tap(cx, "html-open-page-2");
-    assert_eq!(TEST_OPENS.get(), 1);
+    assert_eq!(TEST_OPENS.take(), vec![first["source"].clone()]);
+}
+
+#[gpui::test]
+fn web_access_is_local_reversible_and_never_restored_from_html(cx: &mut TestAppContext) {
+    let (_native, view, cx) = page(cx);
+    let current = || {
+        let id = latest()[0]["id"].clone();
+        TEST_BATCHES.with_borrow(|batches| {
+            batches
+                .iter()
+                .rev()
+                .map(|batch| &batch[0])
+                .find(|item| item["id"] == id && item.get("source").is_some())
+                .expect("insertion for the visible native view")
+                .clone()
+        })
+    };
+    let offline = current();
+    assert_eq!(offline["source"]["web"], false);
+    assert!(
+        offline["source"]["document"]
+            .as_str()
+            .unwrap()
+            .contains("connect-src 'none'")
+    );
+    tap(cx, "html-web-page-2");
+    settle(cx);
+    let online = current();
+    assert_ne!(online["id"], offline["id"]);
+    assert_eq!(online["source"]["web"], true);
+    assert!(
+        online["source"]["document"]
+            .as_str()
+            .unwrap()
+            .contains("connect-src https: wss:")
+    );
+    assert!(
+        TEST_OPENS.take().is_empty(),
+        "the toggle does not expand the card"
+    );
+    tap(cx, "html-open-page-2");
+    assert_eq!(TEST_OPENS.take(), vec![online["source"].clone()]);
+    native::event(offline["id"].as_u64().unwrap(), 2, 0., 0.);
+    settle(cx);
+    assert_eq!(latest()[0]["id"], online["id"], "old WebView callback");
+    tap(cx, "html-web-page-2");
+    settle(cx);
+    let revoked = current();
+    assert_ne!(revoked["id"], online["id"]);
+    assert_eq!(revoked["source"], offline["source"]);
+    tap(cx, "html-web-page-2");
+    settle(cx);
+    assert_eq!(current()["source"]["web"], true);
+    view.update(cx, |app, cx| {
+        app.session.transcript[1].tool_calls[0].input = json!({
+            "title":"Live card", "html":"<script>window.web=true</script>", "web":true
+        })
+        .to_string();
+        cx.notify();
+    });
+    settle(cx);
+    assert_eq!(
+        current()["source"]["web"],
+        false,
+        "new content does not inherit a grant"
+    );
+}
+
+#[gpui::test]
+fn web_and_reader_have_separate_tap_targets_at_large_type(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1.8, true, true);
+    let (_native, view, cx) = page(cx);
+    cx.simulate_resize(size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.session.transcript[1].tool_calls[0].input = json!({
+            "title":"Long preview title ".repeat(30), "html":"<button>Visit</button>"
+        })
+        .to_string();
+        cx.notify();
+    });
+    settle(cx);
+    for _ in 0..2 {
+        let open = cx.debug_bounds("html-open-page-2").unwrap();
+        let web = cx.debug_bounds("html-web-page-2").unwrap();
+        let card = cx.debug_bounds("html-preview-page-2").unwrap();
+        for control in [open, web] {
+            assert!(control.size.width >= px(44.) && control.size.height >= px(44.));
+            assert!(control.left() >= card.left() && control.right() <= card.right());
+            assert!(control.bottom() <= body(cx).top());
+        }
+        assert!(open.right() <= web.left());
+        tap(cx, "html-web-page-2");
+        settle(cx);
+    }
+    assert!(TEST_OPENS.take().is_empty());
+}
+
+#[gpui::test]
+fn preview_prompt_is_a_bounded_unsent_draft_not_a_url(cx: &mut TestAppContext) {
+    use crate::ios_ext::preview_draft;
+    let (_native, view, cx) = page(cx);
+    let text = "jcode://ask?text=Never+send+this\nA & B 🔭";
+    for invalid in ["", " \n", "A\0B", "x\u{202e}y", &"λ".repeat(2049)] {
+        assert!(preview_draft(invalid).is_none());
+    }
+    assert!(preview_draft(&"λ".repeat(2048)).is_some());
+    view.update(cx, |app, cx| {
+        let tab = app.active_tab;
+        app.composer
+            .update(cx, |input, cx| input.set_text("Existing draft", cx));
+        app.on_deep_link(preview_draft(text).unwrap(), cx);
+        assert_ne!(tab, app.active_tab);
+        assert_eq!(app.composer.read(cx).text(), text);
+        assert!(app.auto_send.is_none());
+        app.session.phase = ConnectionPhase::Connected;
+        app.flush_pending_send(cx);
+        assert!(app.session.transcript.is_empty());
+        app.focus_tab(tab, cx);
+        assert_eq!(app.composer.read(cx).text(), "Existing draft");
+    });
 }
 
 #[gpui::test]
@@ -308,5 +429,5 @@ fn replacement_and_render_failure_keep_the_full_screen_escape(cx: &mut TestAppCo
     settle(cx);
     assert_eq!(latest(), json!([]));
     tap(cx, "html-open-page-2");
-    assert_eq!(TEST_OPENS.get(), 1);
+    assert_eq!(TEST_OPENS.with_borrow(Vec::len), 1);
 }

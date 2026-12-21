@@ -1,5 +1,5 @@
 // Trusted outer document. Only the embedded frame can suggest a size.
-// Native UI observes a bounded numeric title, never a JavaScript API.
+// Native UI observes a bounded numeric title, not arbitrary document text.
 (() => {
   const frame = document.querySelector('iframe');
   let pending, timer, resizing;

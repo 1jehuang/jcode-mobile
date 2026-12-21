@@ -46,6 +46,27 @@ pub fn install() -> UnboundedReceiver<DeepLink> {
     rx
 }
 
+/// Preview text is data, not a deep link. Never parse it or enqueue it for a
+/// later launch. NewDraft preserves the current composer and cannot auto-send.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub(crate) fn queue_preview_draft(text: &str) -> bool {
+    let Some(link) = preview_draft(text) else { return false };
+    TX.lock().ok().is_some_and(|tx| {
+        tx.as_ref().is_some_and(|tx| tx.unbounded_send(link).is_ok())
+    })
+}
+
+#[cfg(any(test, target_os = "ios", target_os = "android"))]
+pub(crate) fn preview_draft(text: &str) -> Option<DeepLink> {
+    if text.len() > 4096 || text.trim().is_empty() || text.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\t') || matches!(c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return None;
+    }
+    Some(DeepLink::NewDraft { text: text.to_owned() })
+}
+
 /// Platform URL callback (registered on the Application before `run`).
 pub fn handle_urls(urls: Vec<String>) {
     for url in urls {

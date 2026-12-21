@@ -1,5 +1,4 @@
-// This script runs inside the opaque document. Only numeric dimensions
-// leave the frame. No selectors, document text, input or native callbacks.
+// Sizing uses numeric messages, separate from the user-action port.
 (() => {
   let last, scheduled = false;
   function measure() {
