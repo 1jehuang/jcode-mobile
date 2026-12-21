@@ -6,10 +6,11 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1797875561, Doom Scroll ready replies, December 21, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 18:13:54 UTC App Store Connect reported one `COMPLETE` upload with no warnings or errors. iOS 1.0 build `04051f66-a503-44ee-8873-da00df142786` was `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `116`.
 - Signed Mobile `5a2b9555aa83a66d1008f1baa8d2a354ba02a607` on `4528132ffc`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `115`. Managed build `20261221-175347350-15`, stamp `20261221-1742+5a2b9555`. IPA SHA-256 `a1318454cb7dd16e7e47734a16d17273b3d41d54940fa5ecce9c310cb08756e2`.
 - Swipe up for the next ready chat, down to retrace. Inbox and Backlog skip running chats. Fresh replies move ahead of the remaining chats without replacing the current reader or changing a held swipe. Review advances if the current chat starts working and waits if none are ready.
 - Isolated 18-file change from `b0012f9` through `e33fac0` on the signed #114 source. Locked tests: 1,359 on the signed source and 1,409 on development, each with 22 ignored. Both passed 65 focused tests. Verified both Git archives, matching arm64 symbols, four signatures, three distribution profiles and 40 SHA-256 resource seals.
+- Checked five scenarios in ten combinations of appearance, text size, Reduce Motion and Reduce Transparency on the candidate. Rendered and replayed four clips and one still against #114, covering both swipe directions, a fresh completion, automatic advance, the all-busy Inbox and recovery. These are synthetic Linux GPUI phone previews, not iPhone captures. The offline suites passed 106 visual and 189 release-tool tests.
 
 ## Build 1797845168, Doom Scroll Inbox and Backlog, December 21, 2026 (UTC)
 
