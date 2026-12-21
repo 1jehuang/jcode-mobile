@@ -35,6 +35,26 @@ def must(res, what):
     return data
 
 
+def set_notes(request, bid, loc, notes):
+    if loc:
+        return request('PATCH', f"/v1/betaBuildLocalizations/{loc['id']}", {'data': {
+            'type': 'betaBuildLocalizations', 'id': loc['id'], 'attributes': {'whatsNew': notes}}})
+    return request('POST', '/v1/betaBuildLocalizations', {'data': {
+        'type': 'betaBuildLocalizations', 'attributes': {'locale': 'en-US', 'whatsNew': notes},
+        'relationships': {'build': {'data': {'type': 'builds', 'id': bid}}}}})
+
+
+def add_to_group(request, bid, group_id):
+    return request('POST', f'/v1/betaGroups/{group_id}/relationships/builds',
+                   {'data': [{'type': 'builds', 'id': bid}]})
+
+
+def submit_review(request, bid):
+    return request('POST', '/v1/betaAppReviewSubmissions', {'data': {
+        'type': 'betaAppReviewSubmissions',
+        'relationships': {'build': {'data': {'type': 'builds', 'id': bid}}}}})
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build', nargs='?', help='Exact CFBundleVersion, required unless --no-discord')
@@ -87,27 +107,19 @@ def main(argv=None):
 
     locs = must(call("GET", f"/v1/builds/{bid}/betaBuildLocalizations"), "localizations")["data"]
     loc = next((l for l in locs if l["attributes"]["locale"] == "en-US"), None)
-    if loc:
-        must(call("PATCH", f"/v1/betaBuildLocalizations/{loc['id']}", {"data": {
-            "type": "betaBuildLocalizations", "id": loc["id"], "attributes": {"whatsNew": notes}}}), "notes")
-    else:
-        must(call("POST", "/v1/betaBuildLocalizations", {"data": {"type": "betaBuildLocalizations",
-             "attributes": {"locale": "en-US", "whatsNew": notes},
-             "relationships": {"build": {"data": {"type": "builds", "id": bid}}}}}), "notes")
+    must(set_notes(call, bid, loc, notes), 'notes')
     print("notes set")
 
     groups = must(call("GET", f"/v1/apps/{APP}/betaGroups"), "groups")["data"]
     group = next(g for g in groups if g["attributes"]["name"] == GROUP)
-    must(call("POST", f"/v1/betaGroups/{group['id']}/relationships/builds",
-              {"data": [{"type": "builds", "id": bid}]}), "add to group")
+    must(add_to_group(call, bid, group['id']), 'add to group')
     print("added to", GROUP, group["attributes"].get("publicLink"))
 
     status, sub = call("GET", f"/v1/builds/{bid}/betaAppReviewSubmission")
     if status == 200 and sub.get("data"):
         print("beta review already", sub["data"]["attributes"]["betaReviewState"])
     elif status in (200, 404):
-        data = must(call("POST", "/v1/betaAppReviewSubmissions", {"data": {"type": "betaAppReviewSubmissions",
-                    "relationships": {"build": {"data": {"type": "builds", "id": bid}}}}}), "submit beta review")
+        data = must(submit_review(call, bid), 'submit beta review')
         print("beta review", data["data"]["attributes"]["betaReviewState"])
     else:
         must((status, sub), 'read beta review before submitting')

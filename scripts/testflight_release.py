@@ -147,6 +147,19 @@ def pages(call, path):
         path = parts.path + ('?' + parts.query if parts.query else '')
 
 
+def public_group(call):
+    matches = [g for page in pages(call, f'/v1/apps/{APP}/betaGroups') for g in page['data']
+               if g['attributes'].get('name') == 'Public Beta']
+    if len(matches) != 1 or matches[0]['attributes'].get('publicLinkEnabled') is not True:
+        raise ValueError('Public Beta group has no unique enabled public link')
+    group = matches[0]
+    parts = urlsplit(group['attributes'].get('publicLink', ''))
+    if (parts.scheme != 'https' or parts.netloc != 'testflight.apple.com'
+            or not re.fullmatch(r'/join/[a-zA-Z0-9]+', parts.path) or parts.query or parts.fragment):
+        raise ValueError('Invalid TestFlight public link')
+    return group
+
+
 def load_release(build_number, call, *, queued_id=None, for_queue=False):
     def get(path):
         return get_page(call, path)['data']
@@ -184,20 +197,12 @@ def load_release(build_number, call, *, queued_id=None, for_queue=False):
                   if loc['attributes'].get('locale') == 'en-US'), '')
     if not notes:
         raise ValueError('Build has no en-US What to Test release notes')
-    groups = all_items(f'/v1/apps/{APP}/betaGroups')
-    group = next((g for g in groups if g['attributes'].get('name') == 'Public Beta'), None)
-    if not group or group['attributes'].get('publicLinkEnabled') is not True:
-        raise ValueError('Public Beta group has no enabled public link')
-    link = group['attributes'].get('publicLink', '')
-    parts = urlsplit(link)
-    if (parts.scheme != 'https' or parts.netloc != 'testflight.apple.com'
-            or not re.fullmatch(r'/join/[a-zA-Z0-9]+', parts.path) or parts.query or parts.fragment):
-        raise ValueError('Invalid TestFlight public link')
+    group = public_group(call)
     members = all_items(f"/v1/betaGroups/{group['id']}/relationships/builds?limit=200")
     if not any(member['id'] == bid for member in members):
         raise NotReady('Build has not been assigned to the Public Beta group')
     return {'build_id': bid, 'build_number': attrs['version'], 'version': version,
-            'notes': notes, 'public_link': link}
+            'notes': notes, 'public_link': group['attributes']['publicLink']}
 
 
 def format_message(release):
