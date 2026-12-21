@@ -7,6 +7,8 @@ use jcode_mobile_core::{
 };
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+const UPLOADING: &str = "uploading media";
+
 struct Observation {
     session: Option<String>,
     epoch: u64,
@@ -110,6 +112,7 @@ impl MobileApp {
                     .items_center()
                     .child(
                         label(format!("{}…", line.phase), t.text_secondary, 12.)
+                            .when(line.phase == UPLOADING, |d| d.debug_selector(|| "activity-uploading".into()))
                             .min_w_0()
                             .truncate(),
                     )
@@ -213,7 +216,9 @@ impl Line {
                 )
             })
         });
-        let phase = if session.is_reasoning {
+        let phase = if local.is_none() && session.uploading_media() {
+            UPLOADING.to_owned()
+        } else if session.is_reasoning {
             "thinking".to_owned()
         } else if let Some(call) = tool {
             let action = if call.status == ToolStatus::StreamingInput {

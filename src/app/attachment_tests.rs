@@ -975,6 +975,7 @@ mod inline {
     use super::*;
     use crate::app::navigation_coverage::{draw, touch_at};
     use gpui::{Entity, Pixels, Point, TouchPhase, VisualTestContext, point};
+    use jcode_mobile_core::{ApiEvent, ConnectionOutput, SessionState};
 
     fn png(width: u32) -> SessionImage {
         let mut bytes = std::io::Cursor::new(Vec::new());
@@ -988,15 +989,137 @@ mod inline {
         Box::leak(format!("{prefix}-{id}").into_boxed_str())
     }
 
-    fn first_frame_tile(view: &Entity<MobileApp>, cx: &mut VisualTestContext, tile: &'static str) {
-        // No executor drain, network response or animation tick before this draw.
-        draw(cx);
+    const DIRECT: &str = "session_exec-feedback";
+
+    fn direct(session: &mut SessionState) {
+        session.session_id = Some(DIRECT.into());
+        session.apply(ConnectionOutput::Event(ApiEvent::HelloOk {
+            version: 1, server: "fixture".into(), capabilities: vec!["mobile.cloud.v1".into()],
+        }));
+        session.apply(ConnectionOutput::Phase(ConnectionPhase::Connected));
+    }
+
+    fn visible_prompt_tile(view: &Entity<MobileApp>, cx: &mut VisualTestContext, tile: &'static str) {
         let photo = cx.debug_bounds(tile).expect("photo or loading frame");
         let viewport = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
         assert_eq!(photo.size.width, px(PROMPT_PHOTO));
         assert!(photo.size.height >= px(44.));
         assert_eq!(photo.intersect(&viewport), photo, "{tile} clipped in {viewport:?}");
         assert!(cx.debug_bounds("attachment-0").is_none(), "stale draft");
+    }
+
+    #[gpui::test]
+    fn first_frame_send_reuses_dark_thumbnail_and_frames_loading_photo(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        let ready = png(180); // All black on a black canvas.
+        let loading = png(220);
+        let bitmap = selector("inline-bitmap", ready.id);
+        let placeholder = selector("image-placeholder", loading.id);
+        let label = selector("image-loading", loading.id);
+        view.update(cx, |app, cx| {
+            cx.set_global(Theme::pure_black());
+            direct(&mut app.session);
+            app.open_started = Some(std::time::Instant::now());
+            app.open_resumes = true;
+            app.animate_stream_in_tests = true;
+            app.attach.thumbs.0.borrow_mut().insert(loading.id, Thumb::Loading);
+            app.attach.pending = vec![ready, loading];
+            app.composer.update(cx, |input, cx| input.set_text("Compare", cx));
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked(); // Allow only the draft's first thumbnail to decode.
+        draw(cx);
+        assert_eq!(cx.debug_bounds(bitmap).unwrap().size.width, px(DRAFT_PHOTO));
+        let send = cx.debug_bounds("send").unwrap().center();
+        touch_at(cx, 1, Started, send);
+        touch_at(cx, 1, Ended, send); // Draw inside the release event, before any work can settle.
+        visible_prompt_tile(&view, cx, bitmap);
+        visible_prompt_tile(&view, cx, placeholder);
+        assert!(cx.debug_bounds(placeholder).unwrap().contains(&cx.debug_bounds(label).unwrap().center()));
+        assert!(cx.debug_bounds("activity-uploading").is_some());
+
+        view.update(cx, |app, cx| {
+            app.session.apply(ConnectionOutput::Event(ApiEvent::MessageAccepted { session_id: "other".into() }));
+            app.session.apply(ConnectionOutput::Event(ApiEvent::History {
+                session_id: DIRECT.into(), messages: vec![], images: vec![],
+            }));
+            cx.notify();
+        });
+        draw(cx);
+        visible_prompt_tile(&view, cx, bitmap);
+        assert!(cx.debug_bounds("activity-uploading").is_some());
+        view.update(cx, |app, cx| {
+            app.session.apply(ConnectionOutput::Event(ApiEvent::MessageAccepted { session_id: DIRECT.into() }));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("activity-uploading").is_none());
+        assert!(cx.debug_bounds("transcript-activity").is_some());
+        assert!(cx.debug_bounds(label).is_some(), "decoding and upload are independent");
+    }
+
+    #[test]
+    fn media_upload_is_only_the_live_unaccepted_direct_turn() {
+        let mut session = SessionState::default();
+        session.phase = ConnectionPhase::Connected;
+        session.session_id = Some(DIRECT.into());
+        session.apply_intent(LocalIntent::UserSentMessage("Legacy".into()));
+        session.attach_images_to_last_prompt(vec![photo()]);
+        assert!(!session.uploading_media(), "an id alone does not establish direct Cloud");
+        direct(&mut session);
+        session.apply_intent(LocalIntent::UserSentMessage("Document".into()));
+        session.attach_images_to_last_prompt(vec![SessionImage::file("a.txt", vec![1])]);
+        assert!(!session.uploading_media());
+        session.apply_intent(LocalIntent::UserSentMessage("Clip".into()));
+        session.attach_images_to_last_prompt(vec![video()]);
+        session.apply_intent(LocalIntent::UserQueuedInterrupt("Later".into()));
+        session.attach_images_to_last_prompt(vec![photo()]);
+        assert!(session.uploading_media(), "a follow-up cannot clear the current upload");
+        for end in [
+            ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }),
+            ConnectionOutput::Phase(ConnectionPhase::Failed { reason: "offline".into() }),
+            ConnectionOutput::Event(ApiEvent::TurnDone { session_id: DIRECT.into(), pending_soft_interrupts: None }),
+        ] {
+            let mut next = session.clone();
+            next.apply(end);
+            next.apply(ConnectionOutput::Phase(ConnectionPhase::Connected));
+            next.is_processing = true;
+            assert!(!next.uploading_media(), "no stale phase on a subsequent turn");
+        }
+        session.connection_epoch += 1;
+        assert!(!session.uploading_media());
+    }
+
+    #[gpui::test]
+    fn first_frame_woken_media_moves_from_draft_to_upload(cx: &mut TestAppContext) {
+        use jcode_mobile_core::{Config, Connection, jcode_sdk::{Error, ErrorKind}};
+        let (view, cx) = mount(cx);
+        let photo = png(160);
+        let frame = selector("image-placeholder", photo.id);
+        let clip = selector("video", video().id);
+        let config = Config::custom(Arc::new(|| Err(Error::new(ErrorKind::Cancelled, "offline"))));
+        view.update(cx, |app, cx| {
+            app.connection = Some(Connection::start(config, None, |_| {}));
+            app.session.session_id = Some(DIRECT.into());
+            app.session.phase = ConnectionPhase::Sleeping;
+            app.attach.thumbs.0.borrow_mut().insert(photo.id, Thumb::Loading);
+            app.attach.pending = vec![photo, video()];
+            cx.notify();
+        });
+        tap(cx, "send");
+        draw(cx);
+        assert_eq!(cx.debug_bounds(frame).unwrap().size.width, px(DRAFT_PHOTO));
+        assert_eq!(cx.debug_bounds(clip).unwrap().size.width, px(DRAFT_PHOTO));
+        assert!(cx.debug_bounds("activity-uploading").is_none());
+        view.update(cx, |app, cx| {
+            direct(&mut app.session);
+            app.flush_pending_send(cx);
+        });
+        draw(cx);
+        visible_prompt_tile(&view, cx, frame);
+        visible_prompt_tile(&view, cx, clip);
+        assert!(cx.debug_bounds("activity-uploading").is_some());
     }
 
     #[gpui::test]
@@ -1008,8 +1131,7 @@ mod inline {
             view.update(cx, |app, cx| {
                 app.animate_stream_in_tests = true;
                 app.stream_test_now = Some(std::time::Instant::now());
-                app.session.phase = ConnectionPhase::Connected;
-                app.session.session_id = Some("voice-photos".into());
+                direct(&mut app.session);
                 app.session.apply_intent(LocalIntent::UserSentMessage("Earlier message.\n".repeat(70)));
                 app.session.is_processing = queued;
                 app.stream_motion.reset();
@@ -1024,10 +1146,14 @@ mod inline {
             draw(cx);
             assert!(cx.debug_bounds("attachment-0").is_some());
             view.update(cx, |app, cx| app.finish_overscroll_voice(cx));
-            first_frame_tile(&view, cx, tile);
+            draw(cx); // No executor drain, network response or animation tick before this draw.
+            visible_prompt_tile(&view, cx, tile);
+            assert!(cx.debug_bounds("activity-uploading").is_none());
             view.read_with(cx, |app, _| assert!(app.voice.sending()));
             cx.run_until_parked();
-            first_frame_tile(&view, cx, tile);
+            draw(cx);
+            visible_prompt_tile(&view, cx, tile);
+            assert_eq!(cx.debug_bounds("activity-uploading").is_some(), !queued);
             view.read_with(cx, |app, _| {
                 assert!(!app.voice.sending());
                 assert_eq!(app.stream_motion.shift(), px(0.), "the final caption must not hide the gallery");

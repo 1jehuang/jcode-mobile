@@ -586,6 +586,7 @@ impl SyncedSnapshot {
 
     pub fn install(self, state: &mut SessionState) -> SyncedPages {
         state.local_turn.sandbox = None;
+        state.local_turn.uploading = None;
         state.hidden_user_prompts = if self.pages.first_seq().is_none() {
             Some(0)
         } else {
@@ -769,6 +770,8 @@ struct LocalTurn {
     has_usage: bool,
     /// Display only. Public session/epoch fields can change before the next attachment.
     sandbox: Option<(String, u64)>,
+    /// Direct Cloud media handed off locally, before MessageAccepted. Not a byte count.
+    uploading: Option<(String, u64)>,
     prompt_id: Option<u64>,
     /// The initiating local row, independent of notification preferences.
     /// A joined turn or a later injected follow-up is never this row.
@@ -1029,6 +1032,12 @@ impl SessionState {
             return;
         }
         if let Some(e) = self.transcript.iter().rev().find(|e| e.role == Role::User) {
+            // A queued interrupt has its own receipt, not MessageAccepted.
+            if !e.is_queued && self.live_direct_turn() && self.local_turn.started.is_some()
+                && images.iter().any(|image| image.is_photo() || image.is_video())
+            {
+                self.local_turn.uploading = self.session_id.clone().map(|id| (id, self.connection_epoch));
+            }
             self.images.insert(e.id, images);
         }
     }
@@ -1183,6 +1192,16 @@ impl SessionState {
             && self.session_id.as_deref().is_some_and(crate::execution::is_execution_session)
     }
 
+    fn current_direct_report(&self, report: &Option<(String, u64)>) -> bool {
+        report.as_ref().is_some_and(|(session, epoch)| {
+            self.connection_epoch == *epoch && self.session_id.as_ref() == Some(session) && self.live_direct_turn()
+        })
+    }
+
+    pub fn uploading_media(&self) -> bool {
+        self.current_direct_report(&self.local_turn.uploading)
+    }
+
     /// A connected sandbox in the current chat. Even an empty typed list
     /// supersedes the turn-only selection sent by older gateways.
     pub fn sandbox_active(&self) -> bool {
@@ -1191,9 +1210,7 @@ impl SessionState {
                 row.kind == crate::EnvironmentKind::Sandbox && row.state != crate::EnvironmentState::Offline
             });
         }
-        self.local_turn.sandbox.as_ref().is_some_and(|(session, epoch)| {
-            self.connection_epoch == *epoch && self.session_id.as_ref() == Some(session) && self.live_direct_turn()
-        })
+        self.current_direct_report(&self.local_turn.sandbox)
     }
 
     fn fresh_id(&mut self) -> u64 {
@@ -1324,6 +1341,7 @@ impl SessionState {
         if phase != ConnectionPhase::Connected {
             self.serving_route = None;
             self.local_turn.sandbox = None;
+            self.local_turn.uploading = None;
             crate::environments::settle(&mut self.execution_environments);
             self.context_window = ContextWindow::default();
             self.refuse_recall();
@@ -1508,6 +1526,7 @@ impl SessionState {
         match event {
             HelloOk { server, capabilities, .. } => {
                 self.local_turn.sandbox = None;
+                self.local_turn.uploading = None;
                 self.refuse_recall();
                 self.server_version = Some(server);
                 self.supports_interrupt_ids = capabilities.iter().any(|s| s == "soft_interrupt_ids");
@@ -1535,6 +1554,7 @@ impl SessionState {
                 self.serving_route = None;
                 // Even a busy reattach to the same session needs a fresh live report.
                 self.local_turn.sandbox = None;
+                self.local_turn.uploading = None;
                 // An optional one-shot request on this attachment. It neither
                 // wakes a parked workspace nor delays history or message sends.
                 self.account_usage_wanted = true;
@@ -1719,6 +1739,7 @@ impl SessionState {
             },
             MessageAccepted { .. } => {
                 self.local_turn.sandbox = None;
+                self.local_turn.uploading = None;
                 self.is_processing = true;
             }
             SoftInterruptInjected { session_id, client_ids, display_role, .. } => {

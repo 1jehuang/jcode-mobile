@@ -788,7 +788,7 @@ impl MobileApp {
                 .max_w_full()
                 .flex_none()
                 .rounded(px(8.))
-                .ink_border(8., t.text_muted)
+                .child(crate::ink_border::map_frame(8., t.text_secondary, true))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -823,29 +823,34 @@ impl MobileApp {
                 .into_any_element(),
             state => {
                 let compact = side <= 64.;
-                let text = match (state, compact) {
-                    (Thumb::Unavailable, true) => "!",
-                    (Thumb::Unavailable, false) => "Image unavailable",
-                    (_, true) => "…",
-                    (_, false) => "Loading image…",
+                let loading = matches!(state, Thumb::Loading);
+                let id = image.id;
+                let text = match (loading, compact) {
+                    (true, _) => "Loading…",
+                    (false, true) => "!",
+                    (false, false) => "Image unavailable",
                 };
                 div()
-                    .debug_selector({
-                        let id = image.id;
-                        move || format!("image-placeholder-{id}")
-                    })
+                    .debug_selector(move || format!("image-placeholder-{id}"))
                     .size(px(side))
                     .max_w_full()
                     .flex_none()
                     .rounded(px(8.))
-                    .ink_border(8., t.text_muted)
+                    .bg(t.surface)
+                    .child(crate::ink_border::map_frame(8., t.text_secondary, true))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
+                    .gap(px(4.))
                     .p(px(if compact { 2. } else { 6. }))
-                    .text_size(crate::system::fs(if compact { 14. } else { 11. }))
-                    .text_color(t.text_muted)
-                    .child(text)
+                    .when(loading && !compact, |d| {
+                        d.child(crate::ink_border::ink_icon("icons/gallery.svg", 22., 22., t.text_secondary))
+                    })
+                    .child(super::label(text, t.text_strong, 11.)
+                        .text_center()
+                        .when(compact, |d| d.text_size(px(10.)))
+                        .when(loading, |d| d.debug_selector(move || format!("image-loading-{id}"))))
                     .into_any_element()
             }
         }

@@ -280,6 +280,9 @@ impl RenderOnce for InlinePhoto {
                 .min_h(px(44.))
                 .max_h(px(MAX_HEIGHT)),
         };
+        // A waking chat still owns the photo in the draft. Give it the same
+        // visible edge as the prompt, including a black image on a dark canvas.
+        let framed = !viewer;
         frame
             .cursor_pointer()
             .a11y_button(if zoom > 1. {
@@ -319,7 +322,7 @@ impl RenderOnce for InlinePhoto {
                             .w(relative(zoom))
                             .h(relative(zoom))
                             .flex_none()
-                            .child(if matches!(self.frame, Frame::Prompt | Frame::Reply) {
+                            .child(if framed {
                                 framed_photo(bitmap, zoom, offset).into_any_element()
                             } else {
                                 gpui::img(gpui::ImageSource::Render(bitmap))
