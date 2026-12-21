@@ -14,6 +14,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - Checked five scenarios in ten combinations of appearance, text size, Reduce Motion and Reduce Transparency on the candidate. Rendered and replayed four clips and one still against #114, covering both swipe directions, a fresh completion, automatic advance, the all-busy Inbox and recovery. These are synthetic Linux GPUI phone previews, not iPhone captures. The offline suites passed 106 visual and 189 release-tool tests.
 - **External release.** At 18:18:14 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `04051f66-a503-44ee-8873-da00df142786`, mobile source `5a2b9555aa83a66d1008f1baa8d2a354ba02a607`.
 - The managed external service submitted this build to TestFlight review. Review `APPROVED`. Verified the four en-US What to Test lines, enabled group link and automatic notifications.
+- At 18:20:19 UTC the watcher updated Discord message `1584635380731486450` in place. The public text matched the Apple notes and join link. Verified no mentions, embeds or internal attachments.
 
 ## Build 1797845168, Doom Scroll Inbox and Backlog, December 21, 2026 (UTC)
 
