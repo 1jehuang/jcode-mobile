@@ -405,6 +405,15 @@ impl MobileApp {
         }
     }
 
+    pub(super) fn html_unobstructed(&self) -> bool {
+        self.scene().menus
+            && !self.swipe.dragging()
+            && self.attach.viewer.is_none()
+            && !self.attach.menu && !self.attach.camera
+            && !self.feel.voice_gesture.active() && self.feel.voice_wheel_at.is_none()
+            && !self.voice.starting && self.voice.recording.is_none()
+    }
+
     fn sync_gestures(&mut self) {
         let scene = self.scene();
         let r = self.feel.rec.borrow();

@@ -52,6 +52,7 @@ pub(crate) fn pill(surface: Hsla) -> Background {
 struct Overlays {
     board: Cell<Pixels>,
     pin_bottom: Cell<Option<Pixels>>,
+    pin_target: Cell<Option<Pixels>>,
     next_prompt: Cell<Option<Pixels>>,
     pinned_row: Cell<Option<Bounds<Pixels>>>,
     jump: Cell<Option<Bounds<Pixels>>>,
@@ -150,6 +151,23 @@ impl Glass {
         )
         .absolute()
         .inset_0()
+    }
+
+    pub(crate) fn pin_target(&self, bottom: Pixels) {
+        self.0.pin_target.set(Some(bottom));
+    }
+
+    /// A native control cannot paint under the glass as the transcript can.
+    /// Cut out the pinned prompt and the whole jump target, not just its face.
+    pub(crate) fn interactive_bounds(&self, mut viewport: Bounds<Pixels>) -> Bounds<Pixels> {
+        let top = self.0.pin_target.get().unwrap_or(viewport.top())
+            .clamp(viewport.top(), viewport.bottom());
+        let bottom = self.0.jump.get().map_or(viewport.bottom(), |pill| {
+            pill.top().min(viewport.bottom() - px(44.))
+        });
+        viewport.origin.y = top;
+        viewport.size.height = (bottom - top).max(px(0.));
+        viewport
     }
 
     pub(crate) fn scroll(

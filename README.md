@@ -27,6 +27,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - MP4, MOV and WebM clips can be up to 16 MiB each. Choose a model that accepts video. Computer-synced chats allow 1 MiB total across all attachments and require a compatible live computer and sync service.
 - Tap the **play** button on a draft, sent video or attached reply to watch it without leaving Jcode. Playback uses the phone's codecs, not the model. H.264 MP4 is the most portable option. A `[Video]` label without a play button means the chat didn't deliver the clip itself. Finish voice capture before playing a video.
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
+- Interact with an HTML preview directly in chat. Short pages fit their content. Long pages scroll inside the card, leaving room for the conversation and keyboard. Drag from the header or past a page edge to scroll the chat. Tap **Open ↗** for a separate full-screen view.
 - Model and provider selection.
 - Cloud account and SSH connection support, plus paired-server connections.
   Enrolled Cloud chats connect directly to the serverless runtime. No sandbox starts until the agent explicitly calls the **env** tool with **action=start** for workspace access. Existing Cloud VMs keep their separate relay.
@@ -44,7 +45,7 @@ Tap **+** to see **Common repos**. **Start** keeps your draft and opens a new se
 
 Each group of bars is a workspace. Its number appears to the left of the group you’re in, matching the session map. Switch workspaces and the new group spreads out while the others pack together. The underline follows the current session. Switching tabs in the same group doesn’t move the number.
 
-Taller bars mean longer transcripts, and wider bars belong to the current workspace. Color tracks todo completion: red for no todos or none done, amber at halfway, green when all are done. Canceled todos don't count. A dot above a bar means the session is working.
+Taller bars mean longer transcripts, and wider bars belong to the current workspace. Color tracks todo completion: red for no todos or none done, amber at halfway, green when all are done. Canceled todos don't count. On a working tab, a thicker band of ink travels up the bar. With Reduce Motion, it stays in the middle.
 
 The pinned todo bar matches the tab's overall progress color. Each segment fills as its own phase finishes.
 

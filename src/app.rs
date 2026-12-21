@@ -205,6 +205,7 @@ pub struct MobileApp {
     /// Selection motion on the live header only, never on projected panels.
     tab_motion: crate::tabs::Motion,
     transcript_scroll: ScrollHandle,
+    html: inline_html::Host,
     todos_expanded: bool,
     todo_scroll: ScrollHandle,
     expanded_completion: Option<u64>,
@@ -482,6 +483,7 @@ impl MobileApp {
             tab_order: vec![0],
             tab_motion: Default::default(),
             transcript_scroll: ScrollHandle::new(),
+            html: inline_html::Host::default(),
             todos_expanded: false,
             todo_scroll: ScrollHandle::new(),
             expanded_completion: None,
@@ -2583,7 +2585,7 @@ impl MobileApp {
         if settling || self.swipe.dragging() {
             window.request_animation_frame();
         }
-        let inner = self.render_chat_inner(t, window, cx);
+        let inner = self.render_chat_inner(t, window, cx, !settling && offset == 0.);
         let new_session_progress = self.can_overscroll_to_new_session()
             .then(|| self.swipe.new_session_preview(next.is_some())).flatten();
         let panels = div()
@@ -2656,6 +2658,7 @@ impl MobileApp {
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
+        stationary: bool,
     ) -> AnyElement {
         let _perf = crate::perf::span("transcript.build");
         let identity = (self.active_tab, self.session.session_id.clone());
@@ -2874,6 +2877,9 @@ impl MobileApp {
         };
         self.suggestions_shown = recent.is_some();
         let glass = glass::Glass::default();
+        if stationary && inline_html::available() && self.html_unobstructed() {
+            self.html.begin(self.active_tab, &self.transcript_scroll, &glass);
+        }
         let body = if empty
             && ((self.open_resumes && self.open_started.is_some()) || self.opening_local_history())
         {
@@ -3349,7 +3355,7 @@ impl MobileApp {
         if layout.key.photo_caption {
             return crate::markdown::render_illustrated(&e.text, t, None, vec![]);
         }
-        self.render_regular_entry(e, layout.prompt, visible, session, t, cx)
+        self.render_regular_entry(e, layout, visible, session, t, cx)
     }
 
     fn render_live_notice(
@@ -3508,12 +3514,13 @@ impl MobileApp {
     fn render_regular_entry(
         &self,
         e: &TranscriptEntry,
-        prompt_n: Option<usize>,
+        layout: &transcript_layout::Geometry,
         visible: Option<&stream_presentation::Row>,
         session: &SessionState,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let prompt_n = layout.prompt;
         let images = session.images_for(e.id);
         match e.role {
             Role::User if e.is_queued => {
@@ -3562,7 +3569,7 @@ impl MobileApp {
                         None => crate::markdown::render_reasoning(reasoning, t),
                     });
                 }
-                col = col.children(self.tool_rows(&e.tool_calls, t));
+                col = col.children(self.tool_rows(layout.key, &e.tool_calls, t));
                 if !images.is_empty() {
                     let photos = self.render_assistant_photos(images, t, cx);
                     col = col.child(crate::markdown::render_illustrated(
@@ -4629,6 +4636,9 @@ impl Render for MobileApp {
                         )),
                 )
             });
+        // Flush the authoritative surface list even if this frame no longer
+        // has a chat (viewer, settings, sign-out or a covered transcript).
+        let screen = screen.children(self.html.finish(self.html_unobstructed(), cx));
         // Dev hook (JCODE_MOBILE_FRAMELESS): bare screen for App Store screenshots.
         if self.device.is_some() && std::env::var_os("JCODE_MOBILE_FRAMELESS").is_some() {
             return screen.size_full().into_any_element();

@@ -1,5 +1,5 @@
-//! The transcript owns the preview pixels, not a native overlay. Only the
-//! expanded view accepts input. Both go through the same offline sandbox.
+//! The transcript owns layout. A clipped native surface handles touches in
+//! the body. Only the title bar opens a separate, full-screen reader.
 use super::a11y::A11yExt as _;
 use crate::theme::Theme;
 use gpui::{App, RenderImage, RenderOnce, SharedString, Window, div, prelude::*, px};
@@ -10,6 +10,8 @@ use std::{
 };
 
 mod native;
+mod surfaces;
+pub(super) use surfaces::Host;
 
 pub(super) fn install() {
     inline_html::set_available(native::available());
@@ -18,6 +20,8 @@ pub(super) fn install() {
 #[cfg(test)]
 thread_local! {
     pub(super) static TEST_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_BATCHES: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(super) fn available() -> bool {
@@ -38,28 +42,35 @@ fn sandbox(source: &str, light: bool) -> String {
     } else {
         "color-scheme:dark;--jc-bg:#101010;--jc-surface:#191919;--jc-text:#fafafa;--jc-muted:#aaa;--jc-border:#383838;--jc-accent:#89b6ff;--jc-link:#89b6ff"
     };
-    let escaped = source
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let escaped = escape(source);
+    let measure = escape(include_str!("inline_html/measure.js"));
+    let resize = include_str!("inline_html/resize.js");
     format!(
         r#"<!doctype html><html><head><meta charset=utf-8>
 <meta http-equiv="Content-Security-Policy" content="{POLICY}">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<style>body,iframe{{margin:0;border:0;width:100%;height:100%;position:absolute;inset:0}}body{{overflow:hidden}}</style>
+<style>html,body,iframe{{margin:0;border:0;display:block;width:100%;height:100%}}iframe{{min-height:100%}}</style>
 </head><body><iframe title="Interactive preview" sandbox="allow-scripts" referrerpolicy="no-referrer"
 allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; payment 'none'; autoplay 'none'"
 srcdoc="&lt;!doctype html&gt;&lt;meta charset=utf-8&gt;&lt;meta name=referrer content=no-referrer&gt;
 &lt;script&gt;for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','WebTransport']){{try{{Object.defineProperty(window,k,{{value:undefined,configurable:false}})}}catch{{}}}}&lt;/script&gt;
-&lt;style&gt;:where(html){{{colors};--jc-font:system-ui,sans-serif;--jc-mono:ui-monospace,monospace;background:var(--jc-bg);color:var(--jc-text);font:15px/1.45 var(--jc-font)}}:where(button,input,select,textarea){{font:inherit}}:where(img,video){{max-width:100%}}&lt;/style&gt;{escaped}"></iframe></body></html>"#
+&lt;script&gt;{measure}&lt;/script&gt;
+&lt;style&gt;:where(html){{{colors};--jc-font:system-ui,sans-serif;--jc-mono:ui-monospace,monospace;background:var(--jc-bg);color:var(--jc-text);font:15px/1.45 var(--jc-font)}}:where(button,input,select,textarea){{font:inherit}}:where(img,video){{max-width:100%}}&lt;/style&gt;{escaped}"></iframe><script>{resize}</script></body></html>"#
     )
 }
 
 #[derive(IntoElement)]
 pub(super) struct Card {
     pub tab: u64,
+    pub entry: u64,
+    pub host: Host,
     pub call: String,
     pub doc: Document,
     pub theme: Theme,
@@ -68,7 +79,7 @@ pub(super) struct Card {
 struct Preview {
     requested: bool,
     image: Option<Arc<RenderImage>>,
-    payload: String,
+    payload: serde_json::Value,
     failed: bool,
 }
 
@@ -77,7 +88,15 @@ impl RenderOnce for Card {
         let theme = self.theme;
         let light = theme.background.l > 0.5;
         let mut hash = DefaultHasher::new();
-        (self.tab, &self.call, &self.doc.title, &self.doc.html, light).hash(&mut hash);
+        (
+            self.tab,
+            self.entry,
+            &self.call,
+            &self.doc.title,
+            &self.doc.html,
+            light,
+        )
+            .hash(&mut hash);
         let id = hash.finish();
         let title: String = self
             .doc
@@ -97,8 +116,7 @@ impl RenderOnce for Card {
                 })
                 .detach();
                 let payload =
-                    serde_json::json!({"title":title,"document":sandbox(&self.doc.html, light)})
-                        .to_string();
+                    serde_json::json!({"title":title,"document":sandbox(&self.doc.html, light)});
                 Preview {
                     requested: false,
                     image: None,
@@ -106,13 +124,17 @@ impl RenderOnce for Card {
                     failed: false,
                 }
             });
+        let inline = native::live() && !state.read(cx).failed;
         let picture = state.read(cx).image.clone();
         let label = if state.read(cx).failed {
             "Preview unavailable"
         } else {
-            "Tap to interact"
+            "Preparing preview…"
         };
         let paint = state.clone();
+        let height = self.host.height(id, window.viewport_size().height.into());
+        let head = self.call.clone();
+        let body = self.call.clone();
         div()
             .id(("html-preview", id))
             .debug_selector(move || format!("html-preview-{}", self.call))
@@ -126,24 +148,28 @@ impl RenderOnce for Card {
             .border_1()
             .border_color(theme.border)
             .rounded(px(12.))
-            .cursor_pointer()
-            .a11y_button(format!("Open interactive preview: {title}"))
-            .on_click(move |_, _, cx| {
-                if !native::show(&state.read(cx).payload) {
-                    state.update(cx, |s, cx| {
-                        s.failed = true;
-                        cx.notify();
-                    });
-                }
-            })
             .child(
                 div()
+                    .id(("html-open", id))
+                    .debug_selector(move || format!("html-open-{head}"))
+                    .cursor_pointer()
+                    .a11y_button(format!("Open full screen: {title}"))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        if !native::show(&state.read(cx).payload.to_string()) {
+                            state.update(cx, |s, cx| {
+                                s.failed = true;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .flex_none()
+                    .h(surfaces::header())
                     .flex()
                     .items_center()
                     .w_full()
                     .gap(px(8.))
                     .px(px(12.))
-                    .py(px(10.))
                     .child(
                         div()
                             .flex_1()
@@ -163,9 +189,12 @@ impl RenderOnce for Card {
             )
             .child(
                 div()
+                    .debug_selector(move || format!("html-body-{body}"))
                     .relative()
+                    .flex_none()
                     .w_full()
-                    .aspect_ratio(390. / 300.)
+                    .when(inline, |slot| slot.h(height))
+                    .when(!inline, |slot| slot.aspect_ratio(390. / 300.))
                     .overflow_hidden()
                     .flex()
                     .items_center()
@@ -187,6 +216,11 @@ impl RenderOnce for Card {
                         gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| {
+                                if inline {
+                                    self.host.place(self.tab, id, paint, bounds, window);
+                                    return;
+                                }
+                                // Legacy native builds only support offline snapshots.
                                 // Do not run a browser for off-screen transcript measurement.
                                 if !bounds.intersects(&window.content_mask().bounds)
                                     || paint.read(cx).requested
@@ -194,7 +228,8 @@ impl RenderOnce for Card {
                                     return;
                                 }
                                 paint.update(cx, |s, cx| {
-                                    let Some(result) = native::snapshot(&s.payload) else {
+                                    let Some(result) = native::snapshot(&s.payload.to_string())
+                                    else {
                                         // A full native queue is transient. A completion
                                         // will repaint and let the next visible card try.
                                         return;
@@ -226,6 +261,9 @@ impl RenderOnce for Card {
             )
     }
 }
+
+#[cfg(test)]
+mod live_tests;
 
 #[cfg(test)]
 mod tests {

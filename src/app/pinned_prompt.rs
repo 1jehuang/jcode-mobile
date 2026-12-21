@@ -454,6 +454,7 @@ pub(super) fn transcript(
             if measured.height > limit {
                 return None;
             }
+            underlay.pin_target(viewport.top() + measured.height);
             pin.prepaint_at(viewport.origin, window, cx);
             Some(pin)
         },

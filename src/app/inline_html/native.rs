@@ -1,15 +1,67 @@
-//! Only a bounded bitmap may return from the isolated view. There is no
-//! JavaScript-to-app interface. The payload is always generated in Rust.
-use futures::channel::oneshot;
+//! The app sends only its own sandbox and the visible geometry. Native code
+//! reports dimensions, host pans or failure. No JavaScript-to-app interface.
+use futures::channel::{mpsc, oneshot};
+use std::{
+    collections::HashMap,
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Event {
+    Size(f32, f32),
+    Unavailable,
+    Pan(f32),
+}
+
+// UIKit and Android may call back off the render thread. A fresh mount id,
+// not a tab number or model-provided call id, scopes every callback.
+static EVENTS: LazyLock<Mutex<HashMap<u64, mpsc::Sender<Event>>>> = LazyLock::new(Default::default);
+
+pub(super) struct Mount(pub u64);
+
+impl Mount {
+    pub fn subscribe() -> (Self, mpsc::Receiver<Event>) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel(32);
+        EVENTS.lock().unwrap().insert(id, tx);
+        (Self(id), rx)
+    }
+}
+
+impl Drop for Mount {
+    fn drop(&mut self) {
+        EVENTS.lock().unwrap().remove(&self.0);
+    }
+}
+
+pub(super) extern "C" fn event(id: u64, kind: i32, x: f32, y: f32) {
+    let dimension = |v: f32| (1.0..=65535.).contains(&v) && v.fract() == 0.;
+    let event = match kind {
+        1 if dimension(x) && dimension(y) => Event::Size(x, y),
+        2 => Event::Unavailable,
+        3 if y.is_finite() && y != 0. => Event::Pan(y),
+        _ => return,
+    };
+    if let Ok(mut events) = EVENTS.lock()
+        && let Some(tx) = events.get_mut(&id)
+    {
+        let _ = tx.try_send(event);
+    }
+}
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod mobile {
     use super::*;
-    use std::collections::HashMap;
-    use std::sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    };
+    pub fn surfaces(json: &str) -> bool {
+        platform::surfaces(json)
+    }
+    pub fn live() -> bool {
+        platform::live()
+    }
 
     type Sender = oneshot::Sender<Vec<u8>>;
     static PENDING: LazyLock<Mutex<HashMap<u64, Sender>>> = LazyLock::new(Default::default);
@@ -67,6 +119,23 @@ mod mobile {
         pub fn open(id: u64, text: &str) -> bool {
             bridge().is_some_and(|call| unsafe { call(id, text.as_ptr(), text.len(), result) == 1 })
         }
+        type Notify = extern "C" fn(u64, i32, f32, f32);
+        type Surfaces = unsafe extern "C" fn(*const u8, usize, Notify) -> i32;
+        fn surface_api() -> Option<Surfaces> {
+            static API: OnceLock<Option<Surfaces>> = OnceLock::new();
+            *API.get_or_init(|| {
+                let ptr = crate::media::symbol(c"jcode_inline_surfaces_v1")?;
+                // SAFETY: versioned C ABI in InlineHTML.swift. Swift copies the
+                // JSON before returning and retains only the callback function.
+                Some(unsafe { std::mem::transmute::<*mut c_void, Surfaces>(ptr) })
+            })
+        }
+        pub fn live() -> bool {
+            surface_api().is_some()
+        }
+        pub fn surfaces(json: &str) -> bool {
+            surface_api().is_some_and(|call| unsafe { call(json.as_ptr(), json.len(), event) == 1 })
+        }
         extern "C" fn result(id: u64, data: *const u8, len: usize) {
             let pixels = (!data.is_null() && (1..=MAX_FRAME).contains(&len)).then(|| {
                 // SAFETY: Swift retains the Data for the duration of this callback.
@@ -89,6 +158,23 @@ mod mobile {
         pub fn open(id: u64, text: &str) -> bool {
             crate::android_services::call_bool("inlineHtml", &format!("{id}\n{text}"))
         }
+        pub fn live() -> bool {
+            true
+        }
+        pub fn surfaces(json: &str) -> bool {
+            crate::android_services::call_bool("inlineHtmlSurfaces", json)
+        }
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeHtmlSurface(
+            _: JNIEnv,
+            _: JObject,
+            id: i64,
+            kind: i32,
+            x: f32,
+            y: f32,
+        ) {
+            event(id as u64, kind, x, y);
+        }
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeHtmlFrame(
             env: JNIEnv,
@@ -107,13 +193,34 @@ mod mobile {
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub(super) use mobile::{available, show, snapshot};
+pub(super) use mobile::{available, live, show, snapshot, surfaces};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub(super) fn live() -> bool {
+    #[cfg(test)]
+    return super::TEST_READER.get();
+    #[cfg(not(test))]
+    false
+}
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub(super) fn surfaces(_json: &str) -> bool {
+    #[cfg(test)]
+    if live() {
+        super::TEST_BATCHES.with_borrow_mut(|b| b.push(serde_json::from_str(_json).unwrap()));
+        return true;
+    }
+    false
+}
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(super) fn available() -> bool {
     false
 }
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(super) fn show(_: &str) -> bool {
+    #[cfg(test)]
+    if live() {
+        super::TEST_OPENS.set(super::TEST_OPENS.get() + 1);
+        return true;
+    }
     false
 }
 #[cfg(not(any(target_os = "ios", target_os = "android")))]

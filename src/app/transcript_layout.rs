@@ -212,6 +212,7 @@ impl super::MobileApp {
     /// retain the one-line height and long-run virtualization.
     pub(super) fn tool_rows(
         &self,
+        key: Key,
         calls: &[jcode_mobile_core::ToolCall],
         theme: &crate::theme::Theme,
     ) -> Vec<AnyElement> {
@@ -232,7 +233,9 @@ impl super::MobileApp {
                 elements.extend(self.tool_headers(&calls[start..index], theme));
                 elements.push(
                     super::inline_html::Card {
-                        tab: self.active_tab,
+                        tab: key.tab,
+                        entry: key.entry,
+                        host: self.html.clone(),
                         call: call.id.clone(),
                         doc,
                         theme: *theme,
@@ -525,6 +528,10 @@ pub(super) fn key_visible(
                 // Status alone cannot distinguish a rejected or truncated input.
                 let ready = super::inline_html::available() && tool.inline_document().is_some();
                 ready.hash(&mut hash);
+                if ready {
+                    tool.id.hash(&mut hash);
+                    tool.input.hash(&mut hash);
+                }
                 has_preview |= ready;
             }
         }

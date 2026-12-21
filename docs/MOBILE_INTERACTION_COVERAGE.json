@@ -5230,12 +5230,23 @@
         "on_release": 1
       },
       "controls": {
+        "debug_selector:macro:format:literal:html-body-{body}": 1,
+        "debug_selector:macro:format:literal:html-open-{head}": 1,
         "debug_selector:macro:format:literal:html-preview-{}": 1,
+        "id:tuple:literal:html-open": 1,
         "id:tuple:literal:html-preview": 1
       },
       "owner": "src/app/inline_html.rs::impl:RenderOnce for Card::render",
       "coverage_scope": "partial",
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/inline_html/live_tests.rs::mounts_without_opening_and_only_the_title_can_expand",
+            "src/app/inline_html/live_tests.rs::replacement_and_render_failure_keep_the_full_screen_escape"
+          ],
+          "note": "GPUI taps distinguish the body from Open and exercise reader fallback after a failed live mount. The native mount and reader are simulated."
+        },
         {
           "kind": "state_model_mocked",
           "tests": [
@@ -5244,9 +5255,19 @@
           "note": "Simulated phone touch verifies a vertical drag on the card releases follow mode and scrolls chat. GPUI verifies successful-only replacement, adjacent tool bounds, scrolling back and failed-call fallback. No native browser opens here."
         },
         {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/inline_html/live_tests.rs::measures_the_document_but_bounds_the_whole_card_to_the_reader",
+            "src/app/inline_html/live_tests.rs::clipped_pans_release_follow_and_hidden_cards_cannot_scroll_the_next_chat",
+            "src/app/inline_html/live_tests.rs::viewport_sized_document_recovers_after_keyboard_resizes_without_remount",
+            "src/app/inline_html/live_tests.rs::neighboring_cards_reflow_independently_and_never_cover_the_pin"
+          ],
+          "note": "Size and edge-pan callbacks exercise reflow, rotation, keyboard recovery, adjacent cards, overlay clipping, hidden views and stale events in a rendered transcript."
+        },
+        {
           "kind": "platform_device_required",
           "tests": [],
-          "note": "Check visible thumbnail, tap to open, native dismissal, sandbox isolation, and resource release while scrolling on iOS and Android."
+          "note": "Verify initial WebView touch, editing with the software keyboard, nested scrolling, reader dismissal, offline isolation and teardown on iOS and Android. Android instrumentation lives under android/inline-html-tests."
         }
       ]
     },
@@ -5334,7 +5355,7 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 374,
+    "control_site_count": 377,
     "event_site_count": 203,
     "owner_count": 202
   }
