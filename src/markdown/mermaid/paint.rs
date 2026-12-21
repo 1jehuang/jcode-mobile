@@ -1,4 +1,4 @@
-//! Project Form grid units into the visible chat column. Paths, glyphs and
+//! Project the reflowed tracks into the visible chat column. Paths, glyphs and
 //! pointer targets share this transform, including while panning a tall graph.
 use super::Target;
 use crate::inline_zoom::Zoom;
@@ -124,7 +124,13 @@ fn polygon(points: &[Point<Pixels>], mut builder: PathBuilder, color: Hsla, wind
 // 0.48 units in from the base. Both ends point away from their neighbor.
 fn arrow(tip: Point<Pixels>, next: Point<Pixels>, scale: f32, color: Hsla, window: &mut Window) {
     let delta = next - tip;
-    let axis = delta * (scale / f32::from(delta.x.abs() + delta.y.abs()));
+    let length = f32::from(delta.x.abs() + delta.y.abs());
+    if length == 0. {
+        return;
+    }
+    // A compressed channel can be shorter than the original marker. Never
+    // extend the head past the elbow, even under high magnification.
+    let axis = delta * (scale / length).min(1. / 2.8);
     let side = point(-axis.y, axis.x) * 1.2;
     let base = tip + axis * 2.8;
     polygon(
@@ -156,6 +162,14 @@ fn route(edge: &Edge, view: Projection, ink: Ink, active: Option<bool>, window: 
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
+    let scale = if last == 1 && edge.start_arrow && edge.end_arrow {
+        // Leave some shaft visible between opposing heads.
+        let d = points[0];
+        let e = points[1];
+        scale * (((d.x - e.x).abs() + (d.y - e.y).abs()) / 6.).min(1.)
+    } else {
+        scale
+    };
     if edge.start_arrow {
         arrow(view.at(points[0]), view.at(points[1]), scale, color, window);
     }
@@ -207,6 +221,7 @@ pub(super) fn scene(
         }
         let stroke = px((weight * view.scale).max(0.75));
         let radius = match label.shape {
+            Shape::Rect { radius: 6. } => bounds.size.height.min(bounds.size.width) * 0.5,
             Shape::Rect { radius } => px(radius * view.scale),
             Shape::Circle => bounds.size.width * 0.5,
             Shape::Diamond => {

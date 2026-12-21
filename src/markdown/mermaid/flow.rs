@@ -47,8 +47,10 @@ pub(super) fn lines(mut text: &str, limit: usize) -> impl Iterator<Item = &str> 
             .unwrap_or_else(|| {
                 // Keep ordinary words whole. Very long identifiers still have a
                 // finite width even if the message contains no spaces at all.
-                let word = text.find(' ').unwrap_or(text.len());
-                if word > 16 { limit } else { word }
+                text[..text.len().min(17)]
+                    .find(' ')
+                    .filter(|&i| i > 0)
+                    .unwrap_or(if text.len() <= 16 { text.len() } else { limit })
             });
         let line = &text[..end];
         text = text[end..].trim_start_matches(' ');
@@ -105,7 +107,9 @@ impl Axis {
             }
             if let Some(&(last, _, _)) = self.stops.last() {
                 let gap = band.lo - last;
-                tight += (gap * 0.64).min(4.5);
+                // The vertex stops keep both legs of a bend nonempty. On a
+                // short reader surrender long straight runs before text size.
+                tight += (gap * 0.56).min(3.5);
                 roomy += if horizontal {
                     gap.min(16.)
                 } else {
@@ -172,13 +176,13 @@ impl Plan {
             let h = em * LINE * rows as f32;
             // Fit a real line box inside each shape, not its enclosing rect.
             let (min_w, max_w, min_h, max_h) = match label.shape {
-                Shape::Diamond => (w * 1.56 + 2., w * 1.7 + 5., h * 2.55, h * 3.5),
+                Shape::Diamond => (w * 1.65 + 1., w * 2. + 6., h * 2.55, h * 3.5),
                 Shape::Circle => {
                     let d = w.hypot(h) + 3.;
                     (d, d.max(18.), d, d.max(18.))
                 }
-                _ if caption => (w + 3., w + 4.5, h + 1., h + 2.5),
-                _ => ((w + 4.).max(14.), (w + 10.).max(30.), h + 2., h + 7.),
+                _ if caption => (w + 2.5, w + 4.5, h + 0.75, h + 2.5),
+                _ => ((w + 3.5).max(13.), (w + 10.).max(30.), h + 1.25, h + 7.),
             };
             let (center, width, height) = if across {
                 (swap(label.center), label.height, label.width)

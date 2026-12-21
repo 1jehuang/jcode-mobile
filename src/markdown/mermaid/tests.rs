@@ -246,6 +246,154 @@ fn tall_flowchart_uses_the_whole_column_and_keeps_line_hits(cx: &mut TestAppCont
     assert_eq!(cx.debug_bounds("mermaid-0-node-3"), Some(right));
 }
 
+const LONG: &str = "flowchart LR
+A[Run the full integration test suite] --> B[Review the deployment report]
+B --> C[Publish the signed release build]";
+
+#[gpui::test]
+fn reflow_is_per_column_and_wraps_only_display_text(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    cx.update(|cx| cx.set_global(Theme::pure_black()));
+    let (_, cx) = cx.add_window_view(|_, _| Chat {
+        src: format!("~~~mermaid\n{LONG}\n~~~"),
+        live: false,
+    });
+    // The window is wide, but Markdown has a 310pt column.
+    cx.simulate_resize(size(px(900.), px(640.)));
+    draw(cx);
+    let frame = cx.debug_bounds("mermaid-figure-0").unwrap();
+    let a = cx.debug_bounds("mermaid-0-node-0").unwrap();
+    let b = cx.debug_bounds("mermaid-0-node-1").unwrap();
+    assert_eq!(frame.size.width, px(310.));
+    assert!(a.left() > frame.left() && a.right() < b.left());
+    assert!(a.size.height > px(50.), "native multiline label: {a:?}");
+    tap(cx, "mermaid-0-node-0");
+    assert_copy(cx, "Run the full integration test suite");
+    tap(cx, "mermaid-0-zoom");
+    assert_copy(cx, "Run the full integration test suite");
+    tap(cx, "mermaid-0-zoom");
+    assert_eq!(cx.debug_bounds("mermaid-0-node-0"), Some(a));
+}
+
+#[gpui::test]
+fn measured_following_paragraph_reserves_only_a_bounded_space(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    cx.update(|cx| cx.set_global(Theme::pure_black()));
+    let fence = format!("~~~mermaid\n{}~~~", include_str!("release.mmd"));
+    let (view, cx) = cx.add_window_view(|_, _| Chat {
+        src: fence.clone(),
+        live: false,
+    });
+    cx.simulate_resize(size(px(390.), px(540.)));
+    let mut measure = |suffix: &str| {
+        view.update(cx, |chat, cx| {
+            chat.src = format!("{fence}\n\n{suffix}");
+            cx.notify();
+        });
+        draw(cx);
+        cx.debug_bounds("mermaid-figure-0").unwrap().size.height
+    };
+    let solo = measure("");
+    let short = measure("Done.");
+    let two = measure("Run all three checks after fixing the issue.");
+    let long = measure(&"Longer explanation. ".repeat(60));
+    assert!(solo > short && short > two, "{solo:?} {short:?} {two:?}");
+    assert!((long - two).abs() < px(5.), "bound prose reservation");
+    assert_eq!(measure(""), solo);
+    cx.update(|_, cx| assert_eq!(cx.global::<Cache>().entries.len(), 1));
+}
+
+#[test]
+fn reflow_preserves_ports_labels_and_loops_at_every_aspect() {
+    use form_mermaid::Shape;
+    for src in [
+        include_str!("release.mmd"),
+        LONG,
+        include_str!("../../../crates/form-mermaid/tests/fixtures/build.mmd"),
+        include_str!("../../../crates/form-mermaid/tests/fixtures/labels.mmd"),
+        include_str!("../../../crates/form-mermaid/tests/fixtures/retry.mmd"),
+    ] {
+        let source = form_mermaid::layout(src).unwrap();
+        let graph = flow::Graph::new(source.clone());
+        for (width, height, body) in [
+            (360., 450., 13.5),
+            (290., 215., 13.5),
+            (510., 92., 13.5),
+            (700., 700., 21.),
+            (145., 96., 17.),
+            (262., 460., 12.),
+        ] {
+            let fit = graph.fit(flow::Space {
+                width,
+                height,
+                body,
+            });
+            let scene = &fit.scene;
+            let scale = fit.height / scene.height;
+            assert!(fit.height <= height + 0.01 && scale * scene.width <= width + 0.01);
+            if width == 360. {
+                assert!(
+                    (flow::BODY * scale - body).abs() < 0.2,
+                    "{src}: body text at fit"
+                );
+            }
+            for target in Target::all(scene) {
+                assert_eq!(target.describe(scene), target.describe(&source));
+                let Some(label) = target.label(scene) else {
+                    continue;
+                };
+                let em = if matches!(target, Target::Node(_)) {
+                    flow::BODY
+                } else {
+                    flow::CAPTION
+                };
+                let lines = flow::lines(&label.text, fit.wrap);
+                let (mut rows, mut cells) = (0, 0);
+                for line in lines {
+                    rows += 1;
+                    cells = cells.max(line.len());
+                }
+                let w = cells as f32 * em * 0.6 / label.width;
+                let h = rows as f32 * em * flow::LINE / label.height;
+                let occupancy = match label.shape {
+                    Shape::Circle => {
+                        assert_eq!(label.width, label.height);
+                        w.hypot(h)
+                    }
+                    Shape::Diamond => w + h,
+                    _ => w.max(h),
+                };
+                assert!(occupancy <= 1.001, "{target:?}: {label:?} clipped");
+            }
+            for edge in &scene.edges {
+                let points = &edge.points;
+                for (id, p) in [(edge.from, points[0]), (edge.to, *points.last().unwrap())] {
+                    let node = &scene.nodes[id];
+                    let x = (p.x - node.center.x).abs() / (node.width * 0.5);
+                    let y = (p.y - node.center.y).abs() / (node.height * 0.5);
+                    assert!((x.max(y) - 1.).abs() < 0.001, "{node:?} missed port {p:?}");
+                    if matches!(node.shape, Shape::Circle | Shape::Diamond) {
+                        assert!(x.min(y) < 0.001);
+                    }
+                }
+                assert!(
+                    points
+                        .windows(2)
+                        .all(|s| (s[0].x == s[1].x) ^ (s[0].y == s[1].y))
+                );
+                if let Some(label) = &edge.label {
+                    let p = label.center;
+                    assert!(points.windows(2).any(|s| {
+                        let (a, b) = (s[0], s[1]);
+                        p.x == p.x.clamp(a.x.min(b.x), a.x.max(b.x))
+                            && p.y == p.y.clamp(a.y.min(b.y), a.y.max(b.y))
+                    }));
+                }
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn rejection_replacement_and_eviction_do_not_leave_stale_images(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(Theme::light_neutral()));
