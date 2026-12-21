@@ -15,6 +15,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - **External release.** At 18:18:14 UTC on December 21, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `04051f66-a503-44ee-8873-da00df142786`, mobile source `5a2b9555aa83a66d1008f1baa8d2a354ba02a607`.
 - The managed external service submitted this build to TestFlight review. Review `APPROVED`. Verified the four en-US What to Test lines, enabled group link and automatic notifications.
 - At 18:20:19 UTC the watcher updated Discord message `1584635380731486450` in place. The public text matched the Apple notes and join link. Verified no mentions, embeds or internal attachments.
+- Public changelog review: four fresh Linux GPUI phone comparisons against #114, one per public note, with synthetic market chats. All four passed independent replay. Local website commit `667ef09` passed narrow and wide browser checks, including all 468 video frames, stills, direct links and legacy links. This handoff did not deploy the website.
 
 ## Build 1797845168, Doom Scroll Inbox and Backlog, December 21, 2026 (UTC)
 
