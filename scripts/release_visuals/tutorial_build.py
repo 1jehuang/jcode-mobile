@@ -34,12 +34,12 @@ def _public_id(build):
     if build != _PIN['build']:
         raise ValueError('Expected a reviewed public tutorial build')
     ledger = (previews.ROOT / 'docs/TESTFLIGHT.md').read_text(encoding='utf-8')
-    sections = re.findall(rf'^## Build {build[6:]}\b.*?(?=^## |\Z)', ledger, re.M | re.S)
+    sections = re.findall(rf'^## Build {build[6:]}(?=,|$).*?(?=^## |\Z)', ledger, re.M | re.S)
     section = sections[0] if len(sections) == 1 else ''
     approval = re.search(r'^- Apple confirmed external `IN_BETA_TESTING` .*?for build ID `([0-9a-f-]{36})`\. '
                          r'Exact build membership in Public Beta, enabled public link and release notes were verified\.',
                          section, re.M)
-    signed = f"- Mobile source `{_PIN['revision']}`. Signed IPA SHA-256 `{_PIN['ipa_sha256']}`."
+    signed = f"\n- Mobile source `{_PIN['revision']}`. Signed IPA SHA-256 `{_PIN['ipa_sha256']}`."
     if not approval or signed not in section or '**Internal only.**' in section:
         raise ValueError('Missing matching Public Beta record for the signed tutorial release')
     return approval[1]
