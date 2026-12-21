@@ -36,7 +36,10 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         case preview, photo, configuring, movie, saving, capped(PickedMedia), finished
     }
     private var state = Capture.preview
-    private var finished: Bool { if case .finished = state { return true }; return false }
+    private var finished: Bool {
+        if case .finished = state { return true }
+        return false
+    }
     /// Slot from Rust. It can arrive before the permission prompt is answered.
     private var slot: CGRect?
     private var started = false
@@ -71,12 +74,14 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     }
 
     @objc private func interrupted(_ notification: Notification) {
-        DispatchQueue.main.async {
-            // A permission prompt can interrupt an idle preview. It must not
-            // resume a recording after the user's finger is gone.
-            if case .preview = self.state, notification.name != AVCaptureSession.runtimeErrorNotification { return }
-            self.finish(2)
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.interrupted(notification) }
+            return
         }
+        // A permission prompt can interrupt an idle preview. Cancel a real
+        // capture before UIKit can deliver a lift in the same run-loop turn.
+        if case .preview = state, notification.name != AVCaptureSession.runtimeErrorNotification { return }
+        finish(2)
     }
 
     private func complete(_ item: PickedMedia) {
@@ -341,7 +346,11 @@ extension InlineCamera: AVCaptureFileOutputRecordingDelegate {
             view.isHidden = true
             Self.queue.async { self.movie.stopRecording() }
         case .capped(let item):
-            complete(item)
+            // Match the asynchronous file delegate. An interruption already
+            // queued by AVFoundation must win even if we have the bytes now.
+            state = .saving
+            view.isHidden = true
+            DispatchQueue.main.async { self.complete(item) }
         default: return 0
         }
         return 1
