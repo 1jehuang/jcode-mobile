@@ -2772,17 +2772,19 @@
             "src/app/doom_scroll_tests.rs::visiting_a_blank_editor_does_not_add_it_to_review",
             "src/app/doom_scroll_tests.rs::closing_an_overlay_does_not_adopt_its_pan_or_momentum",
             "src/app/doom_scroll_tests.rs::preview_cannot_steal_the_camera_or_voice_input_line",
-            "src/app/doom_scroll_tests.rs::attention_before_ready_then_busy_across_workspaces"
+            "src/app/doom_scroll_tests.rs::finished_before_attention_then_idle_and_running_across_workspaces",
+            "src/app/doom_scroll_tests.rs::newest_finished_reply_first_without_skipping_pending_work"
           ],
-          "note": "Vertical pans reveal the next or previous conversation, including other workspaces. Blank editors are skipped. Cancellation, reversal, momentum and an overlay’s pan do not switch chats. Only the live composer owns its camera and voice gestures."
+          "note": "Vertical pans reveal the next or previous conversation, including other workspaces. Blank editors are skipped. Cancellation, reversal, momentum and an overlay’s pan do not switch chats. Only the live composer owns its camera and voice gestures. Completed replies lead each pass, newest dated first. Changing status mid-pan cannot change the destination or the way back."
         },
         {
           "kind": "state_model_mocked",
           "tests": [
             "src/app/doom_scroll_tests.rs::stale_review_cannot_switch_another_tab_or_survive_an_account_change",
-            "src/app/niri_layout_tests.rs::doom_scroll_ranks_fresh_computer_activity_without_waking_tabs"
+            "src/app/niri_layout_tests.rs::doom_scroll_ranks_fresh_computer_activity_without_waking_tabs",
+            "src/app/niri_layout_tests.rs::doom_scroll_prefers_completed_plans_on_unopened_computer_tabs"
           ],
-          "note": "A mid-pan change of tab invalidates its preview and lift. System Back dismisses overlays first, and changing accounts forgets the mode. Fresh live inventory ranks unopened computer tabs without waking them."
+          "note": "A mid-pan change of tab invalidates its preview and lift. System Back dismisses overlays first, and changing accounts forgets the mode. Fresh live inventory ranks unopened computer tabs without waking them. A completed plan on an idle computer tab ranks ahead of unknown or fully cancelled plans without fetching history."
         },
         {
           "kind": "platform_device_required",
