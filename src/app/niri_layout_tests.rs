@@ -100,6 +100,49 @@ fn doom_scroll_ranks_fresh_computer_activity_without_waking_tabs(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn doom_scroll_prefers_completed_plans_on_unopened_computer_tabs(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let rows = ["idle", "cancelled", "busy", "done"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut row = tile(name, "alpha", [1, 1, i as u16 + 1, 1], "");
+                row.busy = name == "busy";
+                if name != "idle" {
+                    let status = if name == "cancelled" {
+                        "cancelled"
+                    } else {
+                        "completed"
+                    };
+                    row.todos = Some(json!([{
+                        "id":"1", "content":"Pack", "status":status, "priority":"high"
+                    }]));
+                    assert!(row.todo_snapshot().is_some());
+                }
+                row
+            })
+            .collect();
+        catalog(app, rows, false, cx);
+        app.set_doom_scroll(true, cx);
+        let (previous, next) = app.swipe_neighbors();
+        assert_eq!(
+            app.computer_session(next.unwrap()).unwrap().session_id,
+            "done"
+        );
+        assert_eq!(
+            app.computer_session(previous.unwrap()).unwrap().session_id,
+            "busy"
+        );
+        assert!(
+            app.parked
+                .iter()
+                .all(|p| p.lazy_startup && p.session.transcript.is_empty())
+        );
+    });
+}
+
+#[gpui::test]
 fn crowded_header_keeps_all_workspaces_visible(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

@@ -49,6 +49,10 @@ impl Metrics {
         Self { bytes, done, total }
     }
 
+    pub(super) fn complete(&self) -> bool {
+        self.total > 0 && self.done == self.total
+    }
+
     pub(super) fn height(&self) -> f32 {
         // A fixed scale keeps an unrelated tab opening or closing from
         // resizing every mark. Leave clearance for the dot and underline.

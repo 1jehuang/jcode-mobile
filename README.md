@@ -49,9 +49,9 @@ The pinned todo bar matches the tab's overall progress color. Each segment fills
 
 Tap a mark to switch tabs, or swipe across the chat away from the left edge to move within a row. To dismiss the drawer, tap the dimmed chat or swipe left outside an open tab.
 
-- **Doom Scroll Mode:** Hold a chat message and choose **Doom Scroll Mode**. Swipe **down** on the transcript for the next conversation or **up** for the previous one. Lift to switch, or slide back to cancel. Tap **Done** below the tabs or choose **Exit Doom Scroll Mode** from the same menu to restore transcript scrolling and sideways paging.
+- **Doom Scroll Mode:** Double-tap the transcript to enter. Swipe **down** for the next conversation or **up** for the previous one. Lift to switch, or slide back to cancel. Double-tap again or tap **Done** to restore normal scrolling and sideways paging. You can also hold a message to enter or exit from its menu.
 
-  Review cycles through open conversations across workspaces, skipping blank tabs. Chats waiting for input and errors come first, then ready conversations, then running jobs. The order stays stable while you browse. Each chat keeps its own draft and reading position.
+  Review starts from your current chat and skips blank tabs across workspaces. Finished replies come first, newest first when dated. An unopened computer chat with a completed plan counts as finished even before its messages load. Next are chats waiting for input, errors, other idle chats, then running jobs. Ties follow tab order. The order stays fixed so swiping up retraces your steps. Exit and re-enter to refresh it. Each chat keeps its draft and reading position.
 
 - **Close a tab:** In the sidebar, swipe left on an open session until **Close tab** fills in, then lift. Slide back to cancel. The sidebar stays open, saved history is not deleted, and the last tab stays open.
 

@@ -4,15 +4,46 @@
 use super::*;
 use crate::app::ParkedTab;
 use crate::platform::PanInput;
-use jcode_mobile_core::agents::AgentState;
+use jcode_mobile_core::{Role, SessionState, agents::AgentState};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Priority {
+    Finished(Reverse<Option<u64>>),
     Waiting,
     Error,
-    Ready,
+    Idle,
     Running,
+}
+
+impl Priority {
+    fn from_transcript(session: &SessionState, now_ms: u64) -> Self {
+        // As in synced_reply_at_ms, ignore notices, but never reach back across
+        // a new question or a tool round to promote an older reply.
+        let last = session
+            .transcript
+            .iter()
+            .rev()
+            .find(|row| matches!(row.role, Role::Assistant | Role::User));
+        if session.is_reasoning || last.is_some_and(|row| row.is_streaming) {
+            return Self::Running;
+        }
+        if last.is_some_and(|row| {
+            row.role == Role::Assistant
+                && row.tool_calls.is_empty()
+                && (!row.text.trim().is_empty() || !session.images_for(row.id).is_empty())
+        }) {
+            // Restored Cloud replies may be undated. Keep those and ties in
+            // tab order rather than treating a sync or focus as a completion.
+            let end = session
+                .turn_finished_at_ms
+                .filter(|&ms| ms > 0 && ms <= now_ms);
+            Self::Finished(Reverse(end))
+        } else {
+            Self::Idle
+        }
+    }
 }
 
 #[derive(Default)]
@@ -62,7 +93,8 @@ impl Review {
         if added.is_empty() {
             return;
         }
-        let now = (crate::app::sidebar::now_ms() / 1000) as i64;
+        let now_ms = crate::app::sidebar::now_ms();
+        let now = (now_ms / 1000) as i64;
         // A fresh activity summary can distinguish a waiting agent from a
         // running one. Never use a namesake on a different computer.
         let agents = app
@@ -119,7 +151,16 @@ impl Review {
                 _ if busy || (tab.lazy_startup && state == Some(AgentState::Running)) => {
                     Priority::Running
                 }
-                _ => Priority::Ready,
+                // An unopened computer tab can already have a completed plan.
+                // Use the tab strip's counts without fetching its messages.
+                _ if tab.lazy_startup
+                    && session.transcript.is_empty()
+                    && computer.is_some()
+                    && crate::app::tab_metrics::Metrics::read(session, computer).complete() =>
+                {
+                    Priority::Finished(Reverse(None))
+                }
+                _ => Priority::from_transcript(session, now_ms),
             };
             new.push((priority, id));
         }
@@ -146,8 +187,29 @@ impl MobileApp {
         self.feel.doom_scroll.is_some()
     }
 
+    pub(in crate::app) fn transcript_click(
+        &mut self,
+        event: &gpui::ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // GPUI checks time and distance, but counts taps across the whole window.
+        // Both must reach this transcript, not a photo, link or dismissed control.
+        let pending = self.feel.transcript_tap.take();
+        if !event.standard_click() || event.is_keyboard() || !self.review_unobstructed() {
+            return;
+        }
+        let count = event.click_count();
+        if pending == Some((self.active_tab, count)) {
+            self.set_doom_scroll(!self.doom_scrolling(), cx);
+        } else {
+            self.feel.transcript_tap = Some((self.active_tab, count + 1));
+        }
+    }
+
     pub(in crate::app) fn set_doom_scroll(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.keep_current_tab();
+        self.feel.transcript_tap = None;
         self.feel.g.cancel();
         self.swipe_reads.end_drag();
         self.swipe = Default::default();

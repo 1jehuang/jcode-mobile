@@ -27,6 +27,99 @@ fn vertical(cx: &mut VisualTestContext, phase: TouchPhase, dy: f32) {
     touch_at(cx, 7, phase, point(px(195.), px(360. + dy)));
 }
 
+fn finger_tap(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    touch_at(cx, 7, Started, at);
+    touch_at(cx, 7, Ended, at);
+}
+
+#[gpui::test]
+fn double_tap_toggles_review_on_text_and_transcript_space(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.transcript.push(answer(1, 1));
+        app.composer
+            .update(cx, |input, cx| input.set_text("Draft", cx));
+        cx.notify();
+    });
+    draw(cx);
+    let row = cx.debug_bounds("entry-1").unwrap();
+    let text = row.origin + point(px(24.), px(12.));
+    let space = point(px(195.), px(420.));
+    assert!(!row.contains(&space));
+    for (at, enabled) in [(text, true), (space, false), (space, true), (space, false)] {
+        finger_tap(cx, at);
+        assert_eq!(cx.debug_bounds("doom-scroll-done").is_some(), !enabled);
+        finger_tap(cx, at + point(px(4.), px(1.)));
+        assert_eq!(cx.debug_bounds("doom-scroll-done").is_some(), enabled);
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.doom_scrolling(), enabled);
+            assert_eq!(app.composer.read(cx).text(), "Draft");
+            assert!(app.feel.menu.is_none());
+        });
+    }
+}
+
+#[gpui::test]
+fn review_taps_do_not_cross_a_control_overlay_or_scroll(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.transcript.push(answer(1, 3));
+        app.session.error_banner = Some("Dismiss me".into());
+        cx.notify();
+    });
+    draw(cx);
+    // The error disappears under the first tap. The tap on the newly exposed
+    // transcript must not complete a double tap with the dismissed control.
+    let banner = cx.debug_bounds("err").unwrap().center();
+    finger_tap(cx, banner);
+    assert!(cx.debug_bounds("err").is_none());
+    finger_tap(cx, banner);
+    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    let at = point(px(170.), px(420.));
+    finger_tap(cx, at);
+    wheel(cx, Started, 420., -32.);
+    wheel(cx, Ended, 420., 0.);
+    finger_tap(cx, at);
+    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    view.update(cx, |app, cx| {
+        app.model_picker = true;
+        cx.notify();
+    });
+    draw(cx);
+    finger_tap(cx, at);
+    view.read_with(cx, |app, _| assert!(!app.doom_scrolling()));
+}
+
+#[gpui::test]
+fn review_pairs_belong_to_one_transcript_not_the_editor_or_notice(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.transcript.push(answer(1, 1));
+        app.new_tab(cx);
+        let mut notice = answer(2, 1);
+        notice.role = Role::System;
+        app.session.transcript.push(notice);
+        app.focus_tab(0, cx);
+    });
+    draw(cx);
+    let at = point(px(165.), px(350.));
+    finger_tap(cx, at);
+    view.update(cx, |app, cx| app.focus_tab(1, cx));
+    draw(cx);
+    finger_tap(cx, at);
+    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    for expanded in [true, false] {
+        let at = cx.debug_bounds("notice-2").unwrap().center();
+        finger_tap(cx, at);
+        assert_eq!(cx.debug_bounds("notice-detail-2").is_some(), expanded);
+        assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    }
+    let composer = cx.debug_bounds("composer-input").unwrap().center();
+    finger_tap(cx, composer);
+    finger_tap(cx, composer);
+    view.read_with(cx, |app, _| assert!(!app.doom_scrolling()));
+}
+
 #[gpui::test]
 fn message_hold_toggles_review_and_done_exits_single_chat(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
@@ -106,6 +199,27 @@ fn assert_reader(view: &Entity<MobileApp>, cx: &mut VisualTestContext, id: u64) 
         assert_eq!(app.composer.read(cx).text(), draft);
         assert_eq!(app.transcript_scroll.offset().y, px(y));
         assert!(!app.follow);
+    });
+}
+
+#[gpui::test]
+fn double_tap_after_paging_returns_to_normal_scrolling(cx: &mut TestAppContext) {
+    let (view, cx) = readers(cx);
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, 180.);
+    vertical(cx, Ended, 180.);
+    assert_reader(&view, cx, 1);
+    for _ in 0..2 {
+        finger_tap(cx, point(px(195.), px(360.)));
+    }
+    assert!(cx.debug_bounds("doom-scroll-done").is_none());
+    assert_reader(&view, cx, 1);
+    vertical(cx, Started, 0.);
+    vertical(cx, Moved, -150.);
+    vertical(cx, Ended, -150.);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 1);
+        assert!(app.transcript_scroll.offset().y < px(READERS[1].1));
     });
 }
 
@@ -239,7 +353,7 @@ fn preview_cannot_steal_the_camera_or_voice_input_line(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn attention_before_ready_then_busy_across_workspaces(cx: &mut TestAppContext) {
+fn finished_before_attention_then_idle_and_running_across_workspaces(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.session.transcript.push(answer(10, 1));
@@ -271,15 +385,15 @@ fn attention_before_ready_then_busy_across_workspaces(cx: &mut TestAppContext) {
         app.set_doom_scroll(true, cx);
         assert_eq!(
             app.feel.doom_scroll.as_ref().unwrap().tabs,
-            [0, 4, 3, 2, 5, 1]
+            [0, 2, 4, 3, 5, 1]
         );
-        assert_ne!(app.tab_neighbors().1, Some(4));
+        assert_ne!(app.tab_neighbors().1, Some(2));
     });
     draw(cx);
     vertical(cx, Started, 0.);
     vertical(cx, Moved, 170.);
     view.update(cx, |app, _| {
-        assert_eq!(app.swipe_target().unwrap().0, 4);
+        assert_eq!(app.swipe_target().unwrap().0, 2);
         app.agents_status.as_mut().unwrap().updated_at -= 46;
         app.parked
             .iter_mut()
@@ -290,8 +404,8 @@ fn attention_before_ready_then_busy_across_workspaces(cx: &mut TestAppContext) {
     });
     vertical(cx, Ended, 170.);
     view.read_with(cx, |app, _| {
-        assert_eq!(app.active_tab, 4);
-        assert_eq!(app.swipe_neighbors(), (Some(0), Some(3)));
+        assert_eq!(app.active_tab, 2);
+        assert_eq!(app.swipe_neighbors(), (Some(0), Some(4)));
         assert!(app.parked.iter().find(|p| p.id == 5).unwrap().lazy_startup);
     });
     vertical(cx, Started, 0.);
@@ -303,10 +417,54 @@ fn attention_before_ready_then_busy_across_workspaces(cx: &mut TestAppContext) {
         app.set_doom_scroll(true, cx);
         assert_eq!(
             app.swipe_neighbors(),
-            (Some(4), Some(3)),
-            "ignore stale waiting status"
+            (Some(4), Some(1)),
+            "re-entering picks up the new completion and ignores stale waiting status"
         );
     });
+}
+
+#[gpui::test]
+fn newest_finished_reply_first_without_skipping_pending_work(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.transcript.push(answer(1, 1));
+        for id in 1..=8 {
+            app.new_tab(cx);
+            let mut row = answer(10 * id, 1);
+            match id {
+                1 => {
+                    app.session.transcript.push(answer(9, 1));
+                    row.role = Role::User; // A newer question supersedes the old answer.
+                }
+                2 => (), // Cloud history without dates.
+                3 => app.session.turn_finished_at_ms = Some(100),
+                4 | 5 => app.session.turn_finished_at_ms = Some(200),
+                6 => app.session.turn_finished_at_ms = Some(u64::MAX),
+                7 => app.session.is_reasoning = true,
+                8 => row.is_streaming = true,
+                _ => unreachable!(),
+            }
+            app.session.transcript.push(row);
+            if id == 4 {
+                let mut notice = answer(41, 1);
+                notice.role = Role::System;
+                app.session.transcript.push(notice);
+            }
+        }
+        app.focus_tab(0, cx);
+        app.set_doom_scroll(true, cx);
+        assert_eq!(
+            app.feel.doom_scroll.as_ref().unwrap().tabs,
+            [0, 4, 5, 3, 2, 6, 1, 7, 8]
+        );
+    });
+    draw(cx);
+    for (dy, expected) in [(180., 4), (180., 5), (-180., 4), (-180., 0)] {
+        vertical(cx, Started, 0.);
+        vertical(cx, Moved, dy);
+        vertical(cx, Ended, dy);
+        view.read_with(cx, |app, _| assert_eq!(app.active_tab, expected));
+    }
 }
 
 fn wheel(cx: &mut VisualTestContext, phase: TouchPhase, y: f32, dy: f32) {
