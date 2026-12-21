@@ -52,8 +52,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **214 owners, 216 static event-call sites, and
-399 control/helper-family sites**. Of those owners, 200 have named regression
+The reviewed snapshot records **215 owners, 217 static event-call sites, and
+401 control/helper-family sites**. Of those owners, 201 have named regression
 evidence and 14 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -95,6 +95,7 @@ external entry points.
 | Browser login cancellation | `browser_cancel_old_failure_and_old_success_cannot_replace_new_login` injects old/current completion identities | Native browser launch, OAuth return URLs, and real cancellation timing need a platform run. |
 | Interactive sign-in illustration | `raw_touch_rotates_the_rendered_donut` drives touch through the rendered illustration | Cross-platform mouse capture, multi-pointer conflicts, and animation smoothness need manual checks. |
 | Chat transcript and follow state | `live_tools_release_follow_on_small_upward_scroll`, `attached_cloud_history_and_footer_stay_inside_phone` check scroll/follow and narrow layouts | Live socket streaming and every tool/markdown branch are not implied by fixture rendering. |
+| Inline HTML | `web_access_is_local_reversible_and_never_restored_from_html` taps Web and Open. `web_and_reader_have_separate_tap_targets_at_large_type` checks a narrow screen. `preview_prompt_is_a_bounded_unsent_draft_not_a_url` checks handoff to a separate draft. | GPUI uses a recording host. Check browser return, pickers and screen-reader activation on each platform. See [connected previews](INLINE_HTML.md) for WebKit and Android fixtures. |
 | Prompt handoff | `pinned_prompt_unfolds_to_the_inline_bubble_in_both_directions` checks each side of contact and the compact height. `pinned_prompt_hands_off_without_covering_the_incoming_turn` checks the outgoing clip. `pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line` checks a 320-point screen at 1.6× text. | Uses native layout bounds and simulated scrolling, not physical touch momentum. |
 | Swipe to take back | Raw contacts withdraw one queued row by ID, not caption. The SDK loopback waits for an exact receipt across refresh and parking. Tests cover a held Stop turning into Send, active drafts, duplicate captions, media, voice reservations and cancellation. | Only unsent Direct worker requests can be claimed locally. Verify physical gestures, haptics and live timing on device. |
 | Prompt media and queue | `pinned_prompt_docks_after_live_photo_rows` zooms the final thumbnail in place, docks the caption, then jumps back. `gutter_numbers_preserve_full_prompt_width_and_queue_positions` checks a separate rounded badge beside the shaped card. Queued prompts use colored text without an extra status line. | Fixture photos, not native capture. Queue positions do not predict eventual turn numbers. |
