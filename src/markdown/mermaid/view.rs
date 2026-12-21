@@ -1,7 +1,8 @@
-//! A figure is one fixed-size transcript item. Only its clipped contents move.
+//! A figure occupies one measured transcript row. Interaction never resizes it.
 //! The graph is shared, but every occurrence owns its own zoom and selection.
 use super::{
     Target,
+    flow::{self, Fit, Space},
     paint::{self, Ink, Projection},
 };
 use crate::{
@@ -18,6 +19,26 @@ use std::sync::Arc;
 const MAX_ZOOM: f32 = 12.;
 const TOOLBAR: f32 = 44.;
 
+pub(super) fn space(column: Pixels, reader: Pixels, tail: Pixels) -> Space {
+    // Reserve the pinned prompt, its feather, and the reader's end padding.
+    // Leave the next sentence in view, but a long essay must not shrink the
+    // graph to nothing. Never vary the reserve as a prompt scrolls into view.
+    let line = crate::system::fs(21.);
+    let pin_lines = if reader < crate::system::fs(240.) {
+        1.
+    } else {
+        2.
+    };
+    let pin = line * pin_lines + px(50.);
+    let surrounding = (pin + tail.min(line * 2. + px(12.))).min(reader * 0.4);
+    let card = (reader * 0.87).min(reader - surrounding);
+    Space {
+        width: column.into(),
+        height: f32::from(card - px(TOOLBAR)).floor().max(44.),
+        body: crate::system::fs(13.5).into(),
+    }
+}
+
 #[derive(Default)]
 struct Inspector {
     selected: Option<Target>,
@@ -29,6 +50,7 @@ struct Inspector {
 struct Figure {
     index: usize,
     scene: Arc<Scene>,
+    wrap: usize,
     ink: Ink,
     zoom: Entity<Zoom>,
     inspector: Entity<Inspector>,
@@ -51,7 +73,10 @@ impl Figure {
             if zoom.zoom > 1. {
                 zoom.fit();
             } else {
-                zoom.zoom = 2.;
+                // A dense overview can need more than 2x to reach body size.
+                let fitted = Projection::new(&self.scene, bounds, *zoom);
+                zoom.zoom = (f32::from(crate::system::fs(13.5)) / (flow::BODY * fitted.scale))
+                    .clamp(2., MAX_ZOOM);
                 if let Some(p) = focus {
                     let view = Projection::new(&self.scene, bounds, *zoom);
                     zoom.offset = bounds.center() - view.at(p);
@@ -117,18 +142,17 @@ impl Figure {
                 .items_center()
                 .cursor_pointer()
                 .when_some(label, |d, label| {
-                    // Form reserves two units per ASCII glyph. Use spare
-                    // space inside short labels at fit, especially on tall
-                    // graphs. JetBrains Mono advances 0.6 em in either weight.
-                    let cells = label.text.len().max(1) as f32;
-                    let font = px(view.scale * (2. / 0.6))
-                        .max(crate::system::fs(12.))
-                        .min(bounds.size.width * (0.8 / (0.6 * cells)))
-                        .min(bounds.size.height * 0.7)
-                        .clamp(px(1.), px(96.));
+                    // The plan reserves these very line boxes. Preserve breaks
+                    // while zooming. The accessible label stays unwrapped.
+                    let em = if kind == "node" {
+                        flow::BODY
+                    } else {
+                        flow::CAPTION
+                    };
+                    let font = px((view.scale * em).clamp(1., 96.));
                     d.font_family(FONT)
                         .text_size(font)
-                        .line_height(font * 1.2)
+                        .line_height(font * flow::LINE)
                         .font_weight(if kind == "node" {
                             FontWeight::BOLD
                         } else {
@@ -138,8 +162,14 @@ impl Figure {
                         .child(
                             div()
                                 .flex_none()
+                                .flex()
+                                .flex_col()
+                                .items_center()
                                 .whitespace_nowrap()
-                                .child(label.text.clone()),
+                                .children(
+                                    flow::lines(&label.text, self.wrap)
+                                        .map(|line| div().flex_none().child(line.to_owned())),
+                                ),
                         )
                 })
                 .on_click(move |_, _, cx| {
@@ -162,7 +192,19 @@ impl Figure {
                 {
                     return None;
                 }
-                prepare.inspector.update(cx, |s, _| s.viewport = viewport);
+                let resized = prepare.inspector.update(cx, |s, _| {
+                    let changed = s.viewport.size != viewport.size;
+                    s.viewport = viewport;
+                    changed
+                });
+                if resized && prepare.zoom.read(cx).zoom > 1. {
+                    // Pixel offsets from the old layout do not address the new
+                    // tracks. Keep the selection but restore the new overview.
+                    prepare.zoom.update(cx, |zoom, cx| {
+                        zoom.fit();
+                        cx.notify();
+                    });
+                }
                 let view = Projection::new(&prepare.scene, viewport, *prepare.zoom.read(cx));
                 // Measure and position native labels at the final column size,
                 // without allowing them to resize the transcript or each other.
@@ -285,15 +327,19 @@ impl Figure {
 }
 
 pub(super) fn figure(
-    scene: Arc<Scene>,
+    fit: Fit,
     id: u64,
     index: usize,
     theme: Theme,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let Fit {
+        scene,
+        height,
+        wrap,
+    } = fit;
     let aspect = scene.width / scene.height;
-    let total = px(560.).min(window.viewport_size().height * 0.55);
     let ink = Ink {
         dark: theme.background.l < 0.5,
     };
@@ -303,6 +349,7 @@ pub(super) fn figure(
     let figure = Figure {
         index,
         scene,
+        wrap,
         ink,
         zoom: zoom.clone(),
         inspector,
@@ -315,27 +362,18 @@ pub(super) fn figure(
             .min_w_0()
             .rounded(px(8.))
             .overflow_hidden()
-            .bg(ink.paper())
+            .bg(theme.code_bg)
             .child(
                 div()
                     .debug_selector(move || format!("mermaid-figure-{index}"))
                     .relative()
                     .w_full()
+                    .h(px(height))
                     .overflow_hidden()
-                    // Constrain the height of a spacer, not the viewport.
-                    // Otherwise the layout engine also narrows a tall plot,
-                    // clipping its right half and stealing horizontal pans.
-                    .child(
-                        div()
-                            .w_full()
-                            .aspect_ratio(aspect)
-                            .min_h(px(44.))
-                            .max_h((total - px(TOOLBAR)).max(px(44.))),
-                    )
                     .child(figure.plot())
                     .child(inline_zoom::gestures(zoom, aspect, MAX_ZOOM)),
             )
             .child(figure.toolbar(theme, cx))
-            .child(crate::ink_border::ink_frame(8., theme.border_focus)),
+            .child(crate::ink_border::ink_frame(8., theme.input_border)),
     )
 }

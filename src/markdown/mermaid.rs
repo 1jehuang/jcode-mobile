@@ -1,5 +1,6 @@
 //! A Mermaid fence remains ordinary, scrollable source until a complete
 //! diagram is ready. Never run Form during transcript measurement or paint.
+mod flow;
 mod paint;
 #[cfg(test)]
 mod tests;
@@ -8,7 +9,7 @@ mod view;
 use super::literal_code;
 use crate::theme::Theme;
 use form_mermaid::{Edge, Label, Point as GridPoint, Scene};
-use gpui::{App, Entity, Global, RenderOnce, SharedString, Window, canvas, prelude::*};
+use gpui::{App, Entity, Global, RenderOnce, SharedString, Window, canvas, div, prelude::*};
 use std::{
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
@@ -21,6 +22,7 @@ pub(super) struct Diagram {
     pub source: SharedString,
     pub theme: Theme,
     pub index: usize,
+    pub tail: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
 }
 
 // Only the immutable geometry is shared. Theme and interaction state belong
@@ -33,7 +35,7 @@ struct Cache {
 }
 impl Global for Cache {}
 
-struct Layout(Option<Arc<Scene>>);
+struct Layout(Option<flow::Graph>);
 
 impl Cache {
     fn lookup(&mut self, request: &SharedString) -> Option<Entity<Layout>> {
@@ -60,7 +62,9 @@ impl Cache {
                     return;
                 }
                 let scene = cx
-                    .background_spawn(async move { form_mermaid::layout(&source).map(Arc::new) })
+                    .background_spawn(
+                        async move { form_mermaid::layout(&source).map(flow::Graph::new) },
+                    )
                     .await;
                 let _ = this.update(cx, |layout: &mut Layout, cx| {
                     layout.0 = scene;
@@ -78,12 +82,27 @@ impl Cache {
 }
 
 #[derive(Default)]
-struct Mounted(Option<(Entity<Layout>, gpui::Subscription)>);
+struct Mounted {
+    binding: Option<(Entity<Layout>, gpui::Subscription)>,
+    space: Option<flow::Space>,
+    fit: Option<flow::Fit>,
+}
 
 impl Mounted {
     fn bind(&mut self, layout: Entity<Layout>, cx: &mut gpui::Context<Self>) {
-        let watch = cx.observe(&layout, |_, _, cx| cx.notify());
-        self.0 = Some((layout, watch));
+        let watch = cx.observe(&layout, |mounted, _, cx| mounted.reflow(cx));
+        self.binding = Some((layout, watch));
+        self.reflow(cx);
+    }
+
+    fn reflow(&mut self, cx: &mut gpui::Context<Self>) {
+        if let Some((layout, _)) = &self.binding
+            && let Some(graph) = &layout.read(cx).0
+            && let Some(space) = self.space
+        {
+            self.fit = Some(graph.fit(space));
+            cx.notify();
+        }
     }
 }
 
@@ -94,6 +113,7 @@ impl RenderOnce for Diagram {
             source,
             theme,
             index,
+            tail,
         } = self;
         let mut key = DefaultHasher::new();
         (index, &source).hash(&mut key);
@@ -105,35 +125,47 @@ impl RenderOnce for Diagram {
             }
             mounted
         });
-        if let Some((layout, _)) = &slot.read(cx).0 {
-            if let Some(scene) = layout.read(cx).0.clone() {
-                return view::figure(scene, id, index, theme, window, cx);
-            }
-            return literal_code(&language, &source, &theme, index);
-        }
+        let body = match slot.read(cx).fit.clone() {
+            Some(fit) => view::figure(fit, id, index, theme, window, cx),
+            None => literal_code(&language, &source, &theme, index),
+        };
         // A cold chat can measure thousands of rows. Start work only from
         // the first visible paint, and never on an unfinished streamed fence.
-        literal_code(&language, &source, &theme, index)
-            .relative()
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
-                        if !bounds.intersects(&window.content_mask().bounds)
-                            || slot.read(cx).0.is_some()
-                        {
-                            return;
-                        }
-                        let layout = Cache::request(source, cx);
-                        slot.update(cx, |mounted, cx| {
+        div().w_full().min_w_0().relative().child(body).child(
+            canvas(
+                |bounds, window, _| {
+                    // This sibling is OUTSIDE the plot's clip. In prepaint
+                    // the mask is the scroll reader, excluding the composer
+                    // and keyboard, before glass underpaint expands it. Do
+                    // not use the shrinking visible fraction of this row.
+                    let reader = window.content_mask().bounds;
+                    (!bounds.is_empty() && bounds.intersects(&reader)).then_some(reader.size.height)
+                },
+                move |bounds, reader, _, cx| {
+                    let Some(reader) = reader else { return };
+                    // By paint the Markdown column has measured the following
+                    // paragraph too. Only dimensions, never scroll offsets,
+                    // participate in this occurrence's fit.
+                    let space = view::space(bounds.size.width, reader, tail.get());
+                    let mounted = slot.read(cx);
+                    let cold = mounted.binding.is_none();
+                    if !cold && mounted.space == Some(space) {
+                        return;
+                    }
+                    let request = cold.then(|| Cache::request(source, cx));
+                    slot.update(cx, |mounted, cx| {
+                        mounted.space = Some(space);
+                        if let Some(layout) = request {
                             mounted.bind(layout, cx);
-                            cx.notify();
-                        });
-                    },
-                )
-                .absolute()
-                .inset_0(),
+                        } else {
+                            mounted.reflow(cx);
+                        }
+                    });
+                },
             )
+            .absolute()
+            .inset_0(),
+        )
     }
 }
 

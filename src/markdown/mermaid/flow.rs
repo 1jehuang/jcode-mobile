@@ -1,0 +1,312 @@
+//! Retain Form's routed graph, but give labels and whitespace different jobs.
+//! A column of short steps should not inherit the aspect of the SVG page.
+//! Build the tracks on the Form worker. A mounted occurrence only chooses a
+//! fit when its reader, column or text size changes, never on scroll or zoom.
+use super::Target;
+use form_mermaid::{Label, Point, Scene, Shape};
+use std::sync::Arc;
+
+// At three points per drawing unit these match the surrounding 13.5pt
+// Markdown and its 12pt captions. JetBrains Mono advances 0.6em per cell.
+pub(super) const BODY: f32 = 4.5;
+pub(super) const CAPTION: f32 = 4.;
+pub(super) const LINE: f32 = 1.18;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Space {
+    pub width: f32,
+    pub height: f32,
+    pub body: f32,
+}
+
+#[derive(Clone)]
+pub(super) struct Fit {
+    pub scene: Arc<Scene>,
+    pub wrap: usize,
+    pub height: f32,
+}
+
+pub(super) struct Graph {
+    source: Scene,
+    plans: Vec<Plan>,
+}
+
+// Form has already decoded and checked printable ASCII. Break only the display
+// string, never the source used for copying, accessibility or link identity.
+pub(super) fn lines(mut text: &str, limit: usize) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        if text.len() <= limit {
+            return Some(std::mem::take(&mut text));
+        }
+        let end = text[..=limit]
+            .rfind(' ')
+            .filter(|&i| i > 0)
+            .unwrap_or_else(|| {
+                // Keep ordinary words whole. Very long identifiers still have a
+                // finite width even if the message contains no spaces at all.
+                let word = text.find(' ').unwrap_or(text.len());
+                if word > 16 { limit } else { word }
+            });
+        let line = &text[..end];
+        text = text[end..].trim_start_matches(' ');
+        Some(line)
+    })
+}
+
+// Each band is affine through *every* overlapping label. That keeps centers,
+// cardinal diamond ports and edge captions exactly on their original wires.
+// Only between bands can we independently take space out of a long channel.
+struct Band {
+    lo: f32,
+    hi: f32,
+    tight: f32,
+    roomy: f32,
+}
+
+#[derive(Default)]
+struct Axis {
+    bands: Vec<Band>,
+    // (Form coordinate, compact position, comfortable position)
+    stops: Vec<(f32, f32, f32)>,
+}
+
+impl Axis {
+    fn reserve(&mut self, center: f32, span: f32, tight: f32, roomy: f32) {
+        self.bands.push(Band {
+            lo: center - span * 0.5,
+            hi: center + span * 0.5,
+            tight: tight / span,
+            roomy: roomy.max(tight) / span,
+        });
+    }
+
+    fn vertex(&mut self, at: f32) {
+        self.bands.push(Band {
+            lo: at,
+            hi: at,
+            tight: 0.,
+            roomy: 0.,
+        });
+    }
+
+    fn pack(&mut self, horizontal: bool) {
+        self.bands.sort_unstable_by(|a, b| a.lo.total_cmp(&b.lo));
+        let mut bands = std::mem::take(&mut self.bands).into_iter().peekable();
+        // Trim the writer's page to the actual marks, including outside loops.
+        let (mut tight, mut roomy) = (3., 4.5);
+        while let Some(mut band) = bands.next() {
+            while let Some(next) = bands.next_if(|b| b.lo <= band.hi) {
+                band.hi = band.hi.max(next.hi);
+                band.tight = band.tight.max(next.tight);
+                band.roomy = band.roomy.max(next.roomy);
+            }
+            if let Some(&(last, _, _)) = self.stops.last() {
+                let gap = band.lo - last;
+                tight += (gap * 0.64).min(4.5);
+                roomy += if horizontal {
+                    gap.min(16.)
+                } else {
+                    (gap * 0.9).min(9.)
+                };
+            }
+            self.stops.push((band.lo, tight, roomy));
+            let span = band.hi - band.lo;
+            if span > 0. {
+                tight += span * band.tight;
+                roomy += span * band.roomy;
+                self.stops.push((band.hi, tight, roomy));
+            }
+        }
+    }
+
+    fn lengths(&self) -> (f32, f32) {
+        let &(_, tight, roomy) = self.stops.last().unwrap();
+        (tight + 3., roomy + 4.5)
+    }
+
+    fn fit(&self, available: f32) -> (f32, impl Fn(f32) -> f32 + '_) {
+        let (min, max) = self.lengths();
+        let length = available.clamp(min, max);
+        let fill = (length - min) / (max - min);
+        let at = move |x: f32| {
+            let i = self.stops.partition_point(|&(p, _, _)| p < x);
+            let (b, lo, hi) = self.stops[i];
+            let end = lo + (hi - lo) * fill;
+            if x == b || i == 0 {
+                return end;
+            }
+            let (a, lo, hi) = self.stops[i - 1];
+            let start = lo + (hi - lo) * fill;
+            start + (end - start) * ((x - a) / (b - a))
+        };
+        (length, at)
+    }
+}
+
+struct Plan {
+    x: Axis,
+    y: Axis,
+    wrap: usize,
+    across: bool,
+}
+
+impl Plan {
+    fn new(scene: &Scene, wrap: usize, across: bool) -> Self {
+        let (mut x, mut y) = (Axis::default(), Axis::default());
+        for target in Target::all(scene) {
+            let Some(label) = target.label(scene) else {
+                continue;
+            };
+            let mut rows = 0;
+            let mut cells = 0;
+            for line in lines(&label.text, wrap) {
+                rows += 1;
+                cells = cells.max(line.len());
+            }
+            let caption = matches!(target, Target::Edge(_));
+            let em = if caption { CAPTION } else { BODY };
+            let w = em * 0.6 * cells as f32;
+            let h = em * LINE * rows as f32;
+            // Fit a real line box inside each shape, not its enclosing rect.
+            let (min_w, max_w, min_h, max_h) = match label.shape {
+                Shape::Diamond => (w * 1.56 + 2., w * 1.7 + 5., h * 2.55, h * 3.5),
+                Shape::Circle => {
+                    let d = w.hypot(h) + 3.;
+                    (d, d.max(18.), d, d.max(18.))
+                }
+                _ if caption => (w + 3., w + 4.5, h + 1., h + 2.5),
+                _ => ((w + 4.).max(14.), (w + 10.).max(30.), h + 2., h + 7.),
+            };
+            let (center, width, height) = if across {
+                (swap(label.center), label.height, label.width)
+            } else {
+                (label.center, label.width, label.height)
+            };
+            x.reserve(center.x, width, min_w, max_w);
+            y.reserve(center.y, height, min_h, max_h);
+        }
+        for p in scene.edges.iter().flat_map(|e| &e.points) {
+            let p = if across { swap(*p) } else { *p };
+            x.vertex(p.x);
+            y.vertex(p.y);
+        }
+        x.pack(true);
+        y.pack(false);
+        Self { x, y, wrap, across }
+    }
+
+    fn scale(&self, space: Space) -> f32 {
+        (space.body / BODY)
+            .min(space.width / self.x.lengths().0)
+            .min(space.height / self.y.lengths().0)
+    }
+
+    fn place(&self, source: &Scene, space: Space) -> Fit {
+        let scale = self.scale(space);
+        let (width, x) = self.x.fit(space.width / scale);
+        let (height, y) = self.y.fit(space.height / scale);
+        let point = |p| {
+            let p = if self.across { swap(p) } else { p };
+            Point {
+                x: x(p.x),
+                y: y(p.y),
+            }
+        };
+        let place = |l: &mut Label| {
+            let a = point(Point {
+                x: l.center.x - l.width * 0.5,
+                y: l.center.y - l.height * 0.5,
+            });
+            let b = point(Point {
+                x: l.center.x + l.width * 0.5,
+                y: l.center.y + l.height * 0.5,
+            });
+            l.center = point(l.center);
+            l.width = b.x - a.x;
+            l.height = b.y - a.y;
+            if l.shape == Shape::Circle {
+                // Keep a true circle even when the two tracks expand unequally.
+                l.width = l.width.min(l.height);
+                l.height = l.width;
+            }
+        };
+        let mut scene = source.clone();
+        scene.width = width;
+        scene.height = height;
+        for node in &mut scene.nodes {
+            place(node);
+        }
+        for edge in &mut scene.edges {
+            if let Some(label) = edge.label.as_mut() {
+                place(label);
+            }
+            for p in &mut edge.points {
+                *p = point(*p);
+            }
+            let last = edge.points.len() - 1;
+            for (i, id) in [(0, edge.from), (last, edge.to)] {
+                let node = &scene.nodes[id];
+                if node.shape == Shape::Circle {
+                    let p = &mut edge.points[i];
+                    let r = node.width * 0.5;
+                    p.x = p.x.clamp(node.center.x - r, node.center.x + r);
+                    p.y = p.y.clamp(node.center.y - r, node.center.y + r);
+                }
+            }
+        }
+        Fit {
+            scene: Arc::new(scene),
+            wrap: self.wrap,
+            height: height * scale,
+        }
+    }
+}
+
+fn swap(p: Point) -> Point {
+    Point { x: p.y, y: p.x }
+}
+
+impl Graph {
+    pub fn new(source: Scene) -> Self {
+        let longest = Target::all(&source)
+            .filter_map(|t| t.label(&source))
+            .map(|l| l.text.len())
+            .max()
+            .unwrap();
+        let mut plans = vec![];
+        for across in [false, true] {
+            for wrap in [usize::MAX, 32, 24, 18, 14, 11, 9, 7] {
+                if wrap == usize::MAX || wrap < longest {
+                    plans.push(Plan::new(&source, wrap, across));
+                }
+            }
+        }
+        Self { source, plans }
+    }
+
+    pub fn fit(&self, space: Space) -> Fit {
+        // Prefer the authored orientation and fewer line breaks on a tie.
+        // On a very short or narrow reader only, allow a substantially more
+        // legible transpose. The same docks, arrow directions, IDs and routes
+        // travel together, and text always stays upright.
+        let mut best = &self.plans[0];
+        for plan in &self.plans[1..] {
+            let current = best.scale(space);
+            if current >= space.body / BODY {
+                break;
+            }
+            let gain = if plan.across != best.across {
+                1.25
+            } else {
+                1.01
+            };
+            if plan.scale(space) > current * gain {
+                best = plan;
+            }
+        }
+        best.place(&self.source, space)
+    }
+}

@@ -1,0 +1,10 @@
+flowchart TB
+    A(Start) --> B[Write code]
+    B --> C[Run tests]
+    C --> D{Tests pass?}
+    D -->|No| E[Fix bugs]
+    E --> B
+    D -->|Yes| F[Build app]
+    F --> G{Ready to ship?}
+    G -->|No| B
+    G -->|Yes| H(Release)

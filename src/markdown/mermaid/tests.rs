@@ -218,17 +218,20 @@ fn tall_flowchart_uses_the_whole_column_and_keeps_line_hits(cx: &mut TestAppCont
     let frame = cx.debug_bounds("mermaid-figure-0").unwrap();
     assert_eq!(frame.size.width, px(310.));
     let button = cx.debug_bounds("mermaid-0-zoom").unwrap();
-    assert!(button.bottom() - frame.top() <= px(466.));
+    assert!(button.bottom() - frame.top() <= px(844. * 0.87 + 1.));
     let left = cx.debug_bounds("mermaid-0-node-1").unwrap();
     let right = cx.debug_bounds("mermaid-0-node-3").unwrap();
+    let caption = cx.debug_bounds("mermaid-0-edge-7").unwrap();
     assert!(left.left() > frame.left() && right.right() < frame.right());
-    assert!((right.center().x + left.center().x - frame.center().x * 2.).abs() < px(15.));
+    // Center the actual marks, including the outside return rail, rather
+    // than the asymmetrical blank margins of the original SVG page.
+    assert!((caption.right() + left.left() - frame.center().x * 2.).abs() <= px(2.));
+    assert!(right.right() - left.left() > frame.size.width * 0.6);
 
-    // The right-hand leg of No runs from (62,129) to (62,20),
-    // far from the label at (62,25). The line itself must be tappable.
-    let scene = form_mermaid::layout(source).unwrap();
-    let fit = Projection::new(&scene, frame, Zoom::default());
-    let wire = fit.at(form_mermaid::Point { x: 62., y: 90. });
+    // Follow the long return rail, well away from its caption. Use the
+    // actual reflowed positions, not a second projection of the source.
+    let test = cx.debug_bounds("mermaid-0-node-2").unwrap();
+    let wire = point(caption.center().x, test.center().y);
     cx.simulate_click(wire, Modifiers::default());
     draw(cx);
     assert_copy(cx, "No");

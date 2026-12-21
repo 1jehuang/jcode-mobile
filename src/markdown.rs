@@ -334,7 +334,6 @@ fn render_parsed(
     // The entry ID and this scope keep horizontal positions and link press
     // state independent even for identical blocks in reasoning and the answer.
     let mut col = div()
-        .id(scope)
         .w_full()
         .min_w_0()
         .max_w_full()
@@ -348,6 +347,7 @@ fn render_parsed(
     let gallery = !photos.is_empty() && !parsed.0.iter().any(|b| matches!(b.kind, Kind::Image(_)));
     let compact = gallery && is_label(parsed);
     let mut photos = photos.into_iter();
+    let mut diagram_tails = Vec::new();
     if gallery {
         col = col.child(
             div()
@@ -405,12 +405,24 @@ fn render_parsed(
                 language,
                 body,
                 diagram: true,
-            } => div().w_full().min_w_0().child(mermaid::Diagram {
-                language: language.clone(),
-                source: body.clone(),
-                theme: *t,
-                index,
-            }),
+            } => {
+                // The actual next paragraph can wrap on a narrow column or
+                // at larger text sizes. Don't estimate it from source length.
+                let tail = std::rc::Rc::new(std::cell::Cell::new(px(0.)));
+                if matches!(
+                    parsed.0.get(index + 1).map(|b| &b.kind),
+                    Some(Kind::Paragraph(_))
+                ) {
+                    diagram_tails.push((index + usize::from(gallery), tail.clone()));
+                }
+                div().w_full().min_w_0().child(mermaid::Diagram {
+                    language: language.clone(),
+                    source: body.clone(),
+                    theme: *t,
+                    index,
+                    tail,
+                })
+            }
             Kind::Code { language, body, .. } => literal_code(language, body, t, index),
             Kind::Rule => div().w_full().h(px(1.)).bg(t.input_border),
             Kind::Table(data) => table(data, t, index),
@@ -441,7 +453,16 @@ fn render_parsed(
     for photo in photos {
         col = col.child(div().w_full().mt(px(4.)).child(photo));
     }
-    col.into_any_element()
+    if !diagram_tails.is_empty() {
+        col = col.on_children_prepainted(move |rows, _, _| {
+            for (i, tail) in &diagram_tails {
+                if let Some(next) = rows.get(i + 1) {
+                    tail.set(next.bottom() - rows[*i].bottom());
+                }
+            }
+        });
+    }
+    col.id(scope).into_any_element()
 }
 
 /// Keep text in normal block flow. Native GPUI flex text can measure a bounded

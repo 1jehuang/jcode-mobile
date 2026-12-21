@@ -137,6 +137,85 @@ fn synced_mermaid_touch_stays_with_the_visible_tab_and_yields_scroll_at_fit(cx: 
 }
 
 #[gpui::test]
+fn synced_mermaid_refits_the_reader_when_the_keyboard_opens_and_closes(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, tap};
+    use gpui::VisualTestContext;
+
+    let _settings = crate::system::settings_fixture(1., true, false);
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(lifecycle_coverage::fixture_app);
+    cx.simulate_resize(size(px(390.), px(844.)));
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(true));
+    let source = include_str!("../markdown/mermaid/release.mmd");
+    let mut history = snapshot();
+    history.messages = serde_json::from_value(serde_json::json!([
+        {"seq":0,"role":"assistant","text":"Earlier line\n".repeat(80)},
+        {"seq":1,"role":"assistant","text":format!("~~~mermaid\n{source}~~~")}
+    ]))
+    .unwrap();
+    view.update(cx, |app, cx| {
+        app.open_local_chat(history.session.clone(), None, cx);
+        app.apply_local_poll(app.active_tab, Ok(history), None);
+        cx.notify();
+    });
+
+    let fitted = |cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        draw(cx);
+        let reader = view.read_with(cx, |app, _| app.transcript_scroll.bounds());
+        let plot = cx.debug_bounds("mermaid-figure-0").expect("native plot");
+        // The plot selector omits the toolbar. Zoom spans its full height.
+        let zoom = cx.debug_bounds("mermaid-0-zoom").expect("zoom button");
+        assert!(!zoom.is_empty());
+        let figure = plot.union(&zoom);
+        assert!(
+            figure.left() >= reader.left()
+                && figure.right() <= reader.right()
+                && figure.top() >= reader.top()
+                && figure.bottom() <= reader.bottom()
+                && figure.size.height <= reader.size.height * 0.87 + px(2.),
+            "fitted plot and toolbar {figure:?} in reader {reader:?}"
+        );
+        let nodes = [
+            "mermaid-0-node-0", "mermaid-0-node-1", "mermaid-0-node-2", "mermaid-0-node-3",
+            "mermaid-0-node-4", "mermaid-0-node-5", "mermaid-0-node-6", "mermaid-0-node-7",
+        ]
+        .map(|selector| {
+            let node = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            assert!(!node.is_empty(), "empty target {selector}");
+            node
+        });
+        let graph = nodes.into_iter().reduce(|a, b| a.union(&b)).unwrap();
+        assert_eq!(graph.intersect(&plot), graph, "nodes clipped by {plot:?}");
+        (reader.size, plot.size.height, graph.size.height)
+    };
+
+    // Keep the window and synced chat mounted. Only the reader loses height.
+    let (reader, plot, graph) = fitted(cx);
+    let composer = view.read_with(cx, |app, _| app.composer.clone());
+    cx.update(|window, cx| window.focus(&composer.focus_handle(cx), cx));
+    let (reduced, short_plot, short_graph) = fitted(cx);
+    assert!(cx.debug_bounds("sim-keyboard").is_some());
+    assert_eq!(reduced.width, reader.width);
+    assert!(reduced.height + px(150.) < reader.height);
+    assert!(short_plot < plot, "plot did not shrink: {plot:?} to {short_plot:?}");
+    assert!(short_graph < graph, "nodes did not refit: {graph:?} to {short_graph:?}");
+    cx.update(|window, cx| window.blur(cx));
+    assert_eq!(fitted(cx), (reader, plot, graph), "restore the original fit");
+
+    tap(cx, "mermaid-0-node-3");
+    tap(cx, "mermaid-0-copy");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("Tests pass?"));
+}
+
+#[gpui::test]
 fn synced_structured_tool_tap_keeps_follow_and_shows_token_count(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::{draw, tap};
     cx.update(init);
