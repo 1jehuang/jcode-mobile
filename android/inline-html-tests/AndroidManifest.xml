@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.jcode.mobile.inlinehtmltests">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+    <application android:allowBackup="false" android:testOnly="true" android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name="android.app.NativeActivity" android:exported="false" android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="android.app.lib_name" android:value="inline_fixture" />
+        </activity>
+    </application>
+    <instrumentation android:name="org.jcode.mobile.InlineHtmlInstrumentation" android:targetPackage="org.jcode.mobile.inlinehtmltests" />
+</manifest>
