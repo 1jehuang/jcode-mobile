@@ -4306,10 +4306,15 @@
             "src/app/scroll_tests.rs::attached_cloud_history_and_footer_stay_inside_phone"
           ]
         },
+        {
+          "kind": "state_model_mocked",
+          "note": "Measured diagram layout refits the transcript reader across keyboard open and close. Following-block geometry is recorded during prepaint.",
+          "tests": ["src/app/synced_render_tests.rs::synced_mermaid_refits_the_reader_when_the_keyboard_opens_and_closes"]
+        },
         {"kind": "gap", "note": "Rich-text pixels and native code-pane touch arbitration require separate visual acceptance.", "tests": []}
       ],
       "coverage_scope": "partial",
-      "events": {},
+      "events": {"on_children_prepainted": 1},
       "handler": false,
       "owner": "src/markdown.rs::render_parsed",
       "renderer": true
