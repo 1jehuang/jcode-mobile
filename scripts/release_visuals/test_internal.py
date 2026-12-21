@@ -56,6 +56,26 @@ class InternalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             internal.start('refresh-photo', self.fail)
 
+    def test_live_route_scenes_change_only_the_serving_context(self):
+        for action in internal.ROUTE:
+            self.assertIn(action, phone.INTERNAL_DEVICES)
+            self.assertEqual(internal.messages(action), internal.messages('execution-empty'))
+            session, = internal.inventory(action)
+            self.assertTrue(session['live'])
+            context = session['context']
+            self.assertEqual(context['auth_method'] == 'api_key' and action != 'route-unpriced',
+                             'session_api_cost' in context)
+            self.assertIsNone(context['account_masked_email'])
+        before = internal.serving_context('route-live')
+        after = internal.serving_context('route-live', refreshed=True)
+        for key in ('provider', 'model', 'auth_method', 'execution_environments', 'session_api_cost'):
+            self.assertNotEqual(before.get(key), after.get(key))
+        self.assertTrue(internal.serving_context('route-keyboard')['session_api_cost']['partial'])
+        start = internal.serving_context('route-running')
+        finish = internal.serving_context('route-running', refreshed=True)
+        self.assertNotEqual(start.pop('session_api_cost'), finish.pop('session_api_cost'))
+        self.assertEqual(start, finish)
+
     def test_execution_previews_vary_live_context_not_transcript_or_real_accounts(self):
         for action in internal.EXECUTION:
             with self.subTest(fixture=action):
