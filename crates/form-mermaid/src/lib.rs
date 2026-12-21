@@ -4,6 +4,9 @@
 
 use std::{collections::HashMap, sync::OnceLock};
 
+mod scene;
+pub use scene::{Edge, Label, Point, Scene, Shape, layout};
+
 pub const MAX_INPUT: usize = 16_384;
 const MAX_OUTPUT: usize = 65_536;
 // Two 4 MiB arenas at collection time. Never scale native recursion with input.
