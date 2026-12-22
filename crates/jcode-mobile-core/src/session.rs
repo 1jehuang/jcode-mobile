@@ -10,6 +10,7 @@ use std::time::Instant;
 
 mod citations;
 pub use citations::assistant_display_text;
+mod echo;
 mod files;
 mod rejected;
 use rejected::DirectIssue;
@@ -63,15 +64,13 @@ fn hidden_user_prompts(messages: &[HistoryMessage]) -> Option<usize> {
     Some(count as usize)
 }
 
-/// These indexes only reconcile live/optimistic entries with a snapshot.
+/// These indexes only reconcile live assistant entries with a snapshot.
 /// A fresh open has no tail, so hashing the entire transcript buys nothing.
-fn history_tail_indexes(messages: &[HistoryMessage], has_tail: bool) -> (HashSet<&str>, HashSet<&str>, HashSet<&str>) {
+fn history_tail_indexes(messages: &[HistoryMessage], has_tail: bool) -> (HashSet<&str>, HashSet<&str>) {
     if !has_tail {
         return Default::default();
     }
     (
-        messages.iter().filter(|m| history_role(&m.role, &m.content) == Some(Role::User))
-            .map(|m| m.content.as_str()).collect(),
         messages.iter().filter(|m| m.role == "assistant").map(|m| m.content.as_str()).collect(),
         messages.iter().filter_map(|m| m.tool.as_ref()).map(|t| t.id.as_str()).collect(),
     )
@@ -902,6 +901,7 @@ pub struct SessionState {
     next_id: u64,
     /// Transcript entries that came from the last History snapshot.
     history_len: usize,
+    prompt_echoes: echo::PromptEchoes,
     /// (entry count, text bytes) of the unchanged prefix in either projection.
     /// Independent of history_len, which controls Cloud reconciliation.
     measured_prefix: (usize, u64),
@@ -966,6 +966,7 @@ impl Default for SessionState {
             todo_finished_at_ms: None,
             next_id: 1,
             history_len: 0,
+            prompt_echoes: Default::default(),
             measured_prefix: (0, 0),
         }
     }
@@ -1460,6 +1461,7 @@ impl SessionState {
     fn clear_transcript(&mut self) {
         self.transcript.clear();
         self.history_len = 0;
+        self.prompt_echoes = Default::default();
         self.measured_prefix = (0, 0);
         self.stored_transcript_bytes = 0;
         self.images.clear();
@@ -1752,8 +1754,11 @@ impl SessionState {
                 if client_ids.is_empty() && !self.supports_interrupt_ids {
                     self.resolve_pending_interrupt(None);
                 }
-                for id in client_ids {
-                    self.resolve_pending_interrupt(Some(&id));
+                let count = client_ids.len();
+                let resolved: Vec<_> = client_ids.iter()
+                    .filter_map(|id| self.resolve_pending_interrupt(Some(id))).collect();
+                if !resolved.is_empty() && resolved.len() == count {
+                    self.record_injection(resolved);
                 }
             }
             // No request or session identity. Only the SDK waiter can confirm a recall.
@@ -1883,6 +1888,7 @@ impl SessionState {
 
     fn apply_history(&mut self, session_id: String, mut messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
         self.synced_todo_replay = None;
+        let previous_base = self.hidden_user_prompts;
         self.hidden_user_prompts = if messages.first().is_some_and(|row| {
             row.role == "system"
                 && (row.content.starts_with("Earlier conversation compacted - ")
@@ -1950,13 +1956,9 @@ impl SessionState {
                 }
             }
         }
-        // Optimistic prompts the snapshot now contains. Their photos carry over
-        // when the snapshot has none (cached history, or a server omitting them).
-        let mut confirmed: Vec<(String, Vec<SessionImage>)> = Vec::new();
-        // A wake snapshot can contain the same caption (e.g. "Photo attached.")
-        // from a previous turn. It cannot confirm a still-uploading prompt.
-        let uploading = self.local_turn.outgoing.filter(|_| self.uploading_media());
-        let (history_user, history_assistant, history_tools) = history_tail_indexes(&messages, !tail.is_empty());
+        let (history_assistant, history_tools) = history_tail_indexes(
+            &messages, tail.iter().any(|e| e.role == Role::Assistant),
+        );
         let tail: Vec<_> = tail
             .into_iter()
             .filter_map(|mut e| {
@@ -1969,13 +1971,8 @@ impl SessionState {
                     .then_some(e)
             })
             .filter(|e| match e.role {
-                Role::User => {
-                    let keep = Some(e.id) == uploading || !history_user.contains(e.text.as_str());
-                    if !keep && let Some(photos) = local_images.remove(&e.id) {
-                        confirmed.push((e.text.clone(), photos));
-                    }
-                    keep
-                }
+                // Match prompts only after the snapshot's media anchors are available.
+                Role::User => true,
                 // A settled live message the snapshot already stored.
                 _ => e.is_streaming
                     || !e.tool_calls.is_empty()
@@ -2071,21 +2068,7 @@ impl SessionState {
             }
             self.images.entry(id).or_default().push(decoded);
         }
-        for (text, photos) in confirmed {
-            if let Some(e) = transcript
-                .iter()
-                .rev()
-                .find(|e| {
-                    if e.role != Role::User || e.text != text { return false; }
-                    // A text echo may already contain our files but omit SDK media.
-                    let echoed = self.images_for(e.id);
-                    echoed.is_empty() || (echoed.len() < photos.len()
-                        && photos.iter().filter(|p| p.file_name().is_some()).eq(echoed))
-                })
-            {
-                self.images.insert(e.id, photos);
-            }
-        }
+        self.carry_prompt_media(previous_base, live_from, &transcript, &mut local_images);
         self.history_len = transcript.len();
         self.measured_prefix = (transcript.len(), transcript_text_bytes(&transcript));
         for e in tail.iter().chain(&queued) {
@@ -2112,6 +2095,8 @@ impl SessionState {
             }
         }
         self.transcript = transcript;
+        let end = self.hidden_user_prompts.unwrap_or_default() + prompt_ordinal;
+        self.reconcile_prompt_echoes(end, previous_base.is_some() && self.hidden_user_prompts.is_some());
     }
 
     // A running tool can outlive arbitrarily many text/reasoning phases.
@@ -2152,7 +2137,7 @@ impl SessionState {
         Some((text, self.images.remove(&entry).unwrap_or_default()))
     }
 
-    fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) {
+    fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) -> Option<u64> {
         // A recovered progress snapshot can supply a missing receipt. Confirm
         // it in place without ending a newer stream or consuming its queue.
         if let (Some(ids), Some(client_id)) = (&mut self.direct_unconfirmed, client_id)
@@ -2167,18 +2152,20 @@ impl SessionState {
                 && self.error_banner.as_deref() == Some(UNCONFIRMED_FOLLOW_UP) {
                 self.error_banner = None;
             }
-            return;
+            return Some(id);
         }
         // Older id-less servers can only acknowledge FIFO. A typed injection
         // wins over an in-flight recall, even if a stale reply follows later.
-        let Some(row) = self.transcript.iter().find(|row| row.is_queued && !self.interrupt_unconfirmed(row.id)
-            && client_id.is_none_or(|id| self.interrupt_receipts.get(&row.id).is_some_and(|s| s == id))) else { return };
-        let Some(mut e) = self.take_pending_interrupt(row.id) else { return };
+        let row = self.transcript.iter().find(|row| row.is_queued && !self.interrupt_unconfirmed(row.id)
+            && client_id.is_none_or(|id| self.interrupt_receipts.get(&row.id).is_some_and(|s| s == id)))?;
+        let id = row.id;
+        let mut e = self.take_pending_interrupt(id)?;
         if self.recalling_interrupt(e.id) { self.refuse_recall(); }
         e.is_queued = false;
         if Alert::apple_fallback() { self.local_turn.prompt_id = Some(e.id); }
         self.finish_streaming();
         self.transcript.push(e);
+        Some(id)
     }
 
     // A 202 only admits a message to this turn's inbox. Input arriving after
@@ -2647,12 +2634,11 @@ mod tests {
             id: "call-1".into(), name: "bash".into(), input: serde_json::json!({"command":"pwd"}),
         });
         let messages = vec![hm("user", "prompt"), hm("assistant", &"answer".repeat(65536)), tool];
-        let (user, assistant, tools) = history_tail_indexes(&messages, false);
+        let (assistant, tools) = history_tail_indexes(&messages, false);
         // No transcript-sized hash-table allocations or content hashing on a
         // fresh open. This checks the eliminated work, not a timing threshold.
-        assert_eq!((user.capacity(), assistant.capacity(), tools.capacity()), (0, 0, 0));
-        let (user, assistant, tools) = history_tail_indexes(&messages, true);
-        assert!(user.contains("prompt"));
+        assert_eq!((assistant.capacity(), tools.capacity()), (0, 0));
+        let (assistant, tools) = history_tail_indexes(&messages, true);
         assert!(assistant.contains(messages[1].content.as_str()));
         assert!(tools.contains("call-1"));
 
@@ -3328,9 +3314,6 @@ mod tests {
             })).unwrap()
         }).collect());
         let messages: Vec<_> = rows.iter().map(|(role, text, _)| hm(role, text)).collect();
-        let (prompts, _, _) = history_tail_indexes(&messages, true);
-        assert!(!prompts.contains(report));
-        assert!(prompts.contains("voice"));
         let mut state = SessionState::default();
         state.apply_history(sid(), messages, vec![]);
         for entries in [&synced, &state.transcript] {
@@ -3617,6 +3600,175 @@ mod tests {
 
     fn photo(tag: u8) -> SessionImage {
         SessionImage::new("image/jpeg", vec![0xff, 0xd8, tag])
+    }
+
+    fn clip(tag: u8) -> SessionImage {
+        SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, tag])
+    }
+
+    #[test]
+    fn history_video_echo_skips_old_captions_even_after_acceptance() {
+        let session = || "session_exec-live".to_owned();
+        let caption = "Video attached.";
+        let mut s = SessionState { phase: ConnectionPhase::Connected, ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        s.apply_history(session(), vec![hm("user", caption)], vec![rendered(0, &clip(1))]);
+        s.apply_intent(LocalIntent::UserSentMessage(caption.into()));
+        s.attach_images_to_last_prompt(vec![clip(2)]);
+        let new = s.transcript.last().unwrap().id;
+        assert!(s.uploading_media());
+        for accepted in [false, true] {
+            if accepted { ev(&mut s, E::MessageAccepted { session_id: session() }); }
+            s.apply_history(session(), vec![hm("user", caption)], vec![rendered(0, &clip(1))]);
+            assert_eq!(s.transcript.len(), 2, "stale history, accepted={accepted}");
+            assert_eq!(s.transcript[1].id, new);
+            assert_eq!(s.images_for(new), [clip(2)]);
+        }
+        for _ in 0..2 {
+            s.apply_history(session(), vec![hm("user", caption), hm("user", caption)], vec![]);
+            assert_eq!(s.transcript.len(), 2);
+            assert_eq!(s.images_for(s.transcript[0].id), [clip(1)]);
+            assert_eq!(s.images_for(s.transcript[1].id), [clip(2)]);
+        }
+    }
+
+    #[test]
+    fn history_video_echo_consumes_each_caption_once_in_order() {
+        let mut s = SessionState::default();
+        for tag in [1, 2] {
+            s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+            s.attach_images_to_last_prompt(vec![clip(tag)]);
+        }
+        // An older, previously unseen prompt has the same caption but different bytes.
+        for n in 1..=3 {
+            let rows = (0..n).map(|_| hm("user", "same")).collect();
+            s.apply_history(sid(), rows, vec![rendered(0, &clip(0))]);
+            assert_eq!(s.transcript.len(), 3, "{n} stored prompts");
+            for (tag, row) in s.transcript.iter().enumerate() {
+                assert_eq!(s.images_for(row.id), [clip(tag as u8)]);
+            }
+        }
+    }
+
+    #[test]
+    fn history_video_echo_prefers_matching_bytes_to_an_earlier_empty_slot() {
+        for count in [1, 2] {
+            let mut s = SessionState::default();
+            for _ in 0..count {
+                s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+                s.attach_images_to_last_prompt(vec![clip(1)]);
+            }
+            s.apply_history(sid(), vec![hm("user", "same"), hm("user", "same")], vec![rendered(1, &clip(1))]);
+            assert_eq!(s.transcript.len(), 2);
+            assert_eq!(s.images.len(), count);
+            assert_eq!(s.images_for(s.transcript[1].id), [clip(1)]);
+        }
+    }
+
+    #[test]
+    fn history_video_echo_older_snapshot_cannot_reopen_an_already_seen_slot() {
+        let mut s = SessionState::default();
+        let old = || vec![hm("user", "first"), hm("user", "same")];
+        s.apply_history(sid(), old(), vec![]);
+        s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        s.attach_images_to_last_prompt(vec![clip(2)]);
+        s.apply_history(sid(), vec![hm("user", "first")], vec![]);
+        s.apply_history(sid(), old(), vec![]);
+        assert_eq!(s.transcript.len(), 3);
+        assert!(s.images_for(s.transcript[1].id).is_empty());
+        assert_eq!(s.images_for(s.transcript[2].id), [clip(2)]);
+    }
+
+    #[test]
+    fn history_video_echo_reuses_only_verified_same_session_prompt_ordinals() {
+        let mut s = SessionState::default();
+        s.apply_history(sid(), vec![hm("user", "same"), hm("user", "same")],
+            vec![rendered(0, &clip(1)), rendered(1, &clip(2))]);
+        let marker = "Earlier remote history - 1 older historical messages hidden. Showing 1 of 2 messages. Scroll to the top to load more. Hidden user prompts: 1.";
+        s.apply_history(sid(), vec![hm("system", marker), hm("user", "same")], vec![]);
+        assert_eq!(s.images_for(s.transcript[1].id), [clip(2)]);
+        s.apply_history(sid(), vec![hm("system", "Earlier remote history - unknown"), hm("user", "same")], vec![]);
+        assert!(s.images.is_empty());
+        s.apply_history(sid(), vec![hm("user", "same")], vec![rendered(0, &clip(2))]);
+        s.apply_history("other".into(), vec![hm("user", "same")], vec![]);
+        assert!(s.images.is_empty());
+
+        let mut peek = SessionState::default();
+        peek.apply_peek_history(E::History { session_id: sid(), messages: vec![hm("user", "same")], images: vec![] });
+        peek.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        peek.attach_images_to_last_prompt(vec![clip(3)]);
+        peek.apply_history(sid(), vec![hm("user", "older"), hm("user", "same")], vec![]);
+        assert_eq!(peek.transcript.len(), 3, "expanding an undated peek is not a new echo");
+        assert_eq!(peek.images_for(peek.transcript[2].id), [clip(3)]);
+    }
+
+    #[test]
+    fn history_video_echo_matches_only_a_receipted_group_in_either_order() {
+        let combined = "first\n\nsecond";
+        for history_first in [false, true] {
+            let mut s = SessionState { is_processing: true, ..Default::default() };
+            s.apply_history(sid(), vec![hm("user", combined)], vec![rendered(0, &clip(0))]);
+            for (tag, caption) in [(1, "first"), (2, "second")] {
+                s.apply_intent(LocalIntent::UserQueuedInterrupt(caption.into()));
+                s.attach_images_to_last_prompt(vec![clip(tag)]);
+                s.bind_queued_interrupt(tag.into());
+            }
+            let rows = || vec![hm("user", combined), hm("user", combined)];
+            if history_first {
+                s.apply_history(sid(), rows(), vec![rendered(1, &clip(1)), rendered(1, &clip(2))]);
+                ev(&mut s, injected("s", &["ios-1", "ios-2"], Some("system")));
+                assert_eq!(s.pending_interrupts, ["first", "second"]);
+                assert_eq!(s.interrupt_receipts.len(), 2);
+            }
+            ev(&mut s, injected("s", &["ios-1", "ios-2"], Some("user")));
+            assert!(!s.has_pending_interrupts());
+            if !history_first {
+                s.apply_history(sid(), vec![hm("user", combined)], vec![]);
+                assert_eq!(s.transcript.len(), 3, "an old group cannot consume the new one");
+                s.apply_history(sid(), rows(), vec![]);
+            }
+            assert_eq!(s.transcript.len(), 2, "history first={history_first}");
+            s.apply_history(sid(), rows(), vec![]);
+            assert_eq!(s.transcript.len(), 2);
+            assert_eq!(s.images_for(s.transcript[0].id), [clip(0)]);
+            assert_eq!(s.images_for(s.transcript[1].id), [clip(1), clip(2)]);
+        }
+    }
+
+    #[test]
+    fn history_video_echo_never_combines_independent_receipts() {
+        let mut s = SessionState { is_processing: true, ..Default::default() };
+        for tag in [1, 2] {
+            s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
+            s.attach_images_to_last_prompt(vec![clip(tag)]);
+            s.bind_queued_interrupt(tag.into());
+            ev(&mut s, injected("s", &[&format!("ios-{tag}")], Some("user")));
+        }
+        s.apply_history(sid(), vec![hm("user", "same\n\nsame")], vec![]);
+        assert_eq!(s.transcript.len(), 3);
+        assert!(s.images_for(s.transcript[0].id).is_empty());
+        assert_eq!(s.images_for(s.transcript[1].id), [clip(1)]);
+        assert_eq!(s.images_for(s.transcript[2].id), [clip(2)]);
+    }
+
+    #[test]
+    fn history_video_echo_direct_sheet_cannot_resolve_an_uncertain_follow_up() {
+        let mut s = SessionState { session_id: Some(sid()), is_processing: true, ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(),
+            capabilities: vec!["mobile.cloud.v1".into(), "soft_interrupt_ids".into()] });
+        s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
+        s.bind_queued_interrupt(41);
+        s.attach_images_to_last_prompt(vec![clip(1)]);
+        let row = s.transcript[0].id;
+        ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+        s.apply_history(sid(), vec![hm("user", "same")], vec![rendered(0, &photo(1))]);
+        ev(&mut s, injected("s", &["ios-41"], None));
+        assert!(s.interrupt_unconfirmed(row));
+        assert_eq!(s.images_for(row), [clip(1)]);
+        ev(&mut s, injected("s", &["ios-41"], Some("user")));
+        assert!(!s.interrupt_unconfirmed(row));
+        assert_eq!(s.transcript.len(), 1);
+        assert_eq!(s.images_for(s.transcript[0].id), [photo(1)]);
     }
 
     #[test]
