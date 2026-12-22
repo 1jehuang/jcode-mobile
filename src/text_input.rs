@@ -3,6 +3,8 @@
 
 #[cfg(any(target_os = "android", test))]
 mod android;
+#[cfg(any(target_os = "ios", test))]
+mod ios;
 mod layout;
 
 use crate::ink_border::InkBorder;
@@ -112,6 +114,8 @@ pub struct TextInput {
     pending_hit: Option<Hit>,
     last_layout: Option<Rc<Layout>>,
     last_face: Option<Face>,
+    #[cfg(target_os = "ios")]
+    selection_display: ios::SelectionDisplay,
     scroll_x: Pixels,
     last_bounds: Option<Bounds<Pixels>>,
     /// Top-left of the text, after scrolling a tall draft.
@@ -150,6 +154,8 @@ impl TextInput {
             pending_hit: None,
             last_layout: None,
             last_face: None,
+            #[cfg(target_os = "ios")]
+            selection_display: Default::default(),
             scroll_x: px(0.),
             last_bounds: None,
             last_origin: Point::default(),
@@ -924,13 +930,21 @@ impl Element for TextElement {
                 window.paint_quad(fill(cursor, theme.accent));
             }
         });
-        self.input.update(cx, |input, _| {
+        self.input.update(cx, |input, _cx| {
             input.last_face = Some(prepaint.layout.face.clone());
             input.last_layout = Some(prepaint.layout.clone());
             input.last_bounds = Some(bounds);
             input.last_origin = origin;
             input.scroll_y = prepaint.scroll.y;
             input.scroll_x = prepaint.scroll.x;
+            #[cfg(target_os = "ios")]
+            input.selection_display.after_paint(
+                focus.is_focused(window) && !input.read_only,
+                bounds,
+                prepaint,
+                window,
+                _cx,
+            );
         });
     }
 }
