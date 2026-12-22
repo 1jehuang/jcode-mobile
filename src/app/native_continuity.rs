@@ -115,6 +115,30 @@ fn same_revision(a: &Snapshot, b: &Snapshot) -> bool {
         && a.cursor == b.cursor
 }
 
+fn same_prompt(
+    expected: &str,
+    originals: &[jcode_mobile_core::SessionImage],
+    text: &str,
+    uploaded: &[jcode_mobile_core::SessionImage],
+) -> bool {
+    // Omitted media and direct JPEG sheets do not prove a mismatch, but
+    // neither can they explain different prose. Compare like video slots.
+    if !originals.iter().map(|m| m.is_video()).eq(uploaded.iter().map(|m| m.is_video())) {
+        return expected == text;
+    }
+    if originals.iter().zip(uploaded).any(|(a, b)| a.is_video() && a.id != b.id) {
+        return false;
+    }
+    if expected == text { return true; }
+    let Some(caption) = history::video_caption(text, uploaded) else { return false };
+    // Files are restored from the prompt, while photos return as thumbnails.
+    // A voice wrapper may have already been removed by the gateway.
+    (caption == expected || jcode_mobile_core::session::user_prompt_text(caption) == Some(expected))
+        && originals.iter().zip(uploaded).all(|(a, b)| {
+            (a.file_name().is_none() && b.file_name().is_none()) || a.id == b.id
+        })
+}
+
 struct Verification {
     account: Account,
     generation: u64,
@@ -226,20 +250,16 @@ impl NativeChat {
         let mut matched_prompts = 0;
         for entry in relay.entries().iter().rev().filter(visible) {
             let Some(expected) = hosted.next() else { break };
-            if expected.role != entry.role || expected.text != entry.text {
+            if expected.role != entry.role {
                 return false;
             }
             if entry.role == Role::User {
-                // Uploads can omit media and direct sends can substitute JPEG
-                // sheets. Only compare original clip IDs in matching video slots.
-                let originals = state.images_for(expected.id);
-                let uploaded = relay.images_for(entry.id);
-                if originals.iter().map(|m| m.is_video()).eq(uploaded.iter().map(|m| m.is_video()))
-                    && originals.iter().zip(uploaded).any(|(a, b)| a.is_video() && a.id != b.id)
-                {
+                if !same_prompt(&expected.text, state.images_for(expected.id), &entry.text, relay.images_for(entry.id)) {
                     return false;
                 }
                 matched_prompts += 1;
+            } else if expected.text != entry.text {
+                return false;
             }
         }
         if matched_prompts == 0 {

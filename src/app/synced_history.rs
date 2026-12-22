@@ -48,6 +48,21 @@ fn prompts(entries: &[TranscriptEntry]) -> impl Iterator<Item = &TranscriptEntry
         .filter(|e| crate::transcript_notice::is_prompt(e))
 }
 
+// Desktop puts attachments before prompt text and joins [Video] blocks with
+// blank lines. The gateway omits those blocks. Only use this alternate reading
+// to compare against a known prompt with matching media, never to edit prose.
+pub(super) fn video_caption<'a>(mut text: &'a str, media: &[jcode_mobile_core::SessionImage]) -> Option<&'a str> {
+    let count = media.iter().filter(|m| m.is_video()).count();
+    if count == 0 { return None; }
+    for i in 0..count {
+        if i + 1 == count && text == "[Video]" {
+            return Some("[Attachment]"); // Gateway's media-only placeholder.
+        }
+        text = text.strip_prefix("[Video]\n\n")?;
+    }
+    Some(text)
+}
+
 // Mirror the text-only lookback: it takes 1024 characters, then removes
 // the model-only suffix. A reused ID or a common first word is not a match.
 fn matches_hint(hint: &mobile_sync::PriorPrompt, id: u64, text: &str) -> bool {

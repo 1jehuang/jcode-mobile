@@ -358,6 +358,75 @@ fn returning_computer_must_match_originals_behind_repeated_video_captions(cx: &m
     });
 }
 
+#[test]
+fn desktop_video_blocks_are_not_a_general_caption_rewrite() {
+    let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
+    let one = std::slice::from_ref(&clip);
+    assert!(same_prompt("[Attachment]", one, "[Video]", one));
+    assert!(same_prompt("[Video]", one, "[Video]\n\n[Video]", one));
+    assert!(same_prompt("check", one, "[Video]\n\ncheck", one));
+    for text in ["[Video]\ncheck", "check\n\n[Video]", "[Video]\n\n[Video]\n\ncheck"] {
+        assert!(!same_prompt("check", one, text, one));
+    }
+    assert!(!same_prompt("check", &[], "[Video]\n\ncheck", &[]));
+    assert!(!same_prompt("check", one, "[Video]\n\ncheck", &[]));
+    let with_file = |name| [clip.clone(), SessionImage::file(name, vec![1])];
+    assert!(!same_prompt("check", &with_file("a"), "[Video]\n\ncheck", &with_file("b")));
+}
+
+#[gpui::test]
+fn returning_computer_recognizes_desktop_video_blocks_only_with_matching_originals(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let clip = |tag| SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, tag]);
+        let file = SessionImage::file("note.txt", b"hello".to_vec());
+        let files = "\n\n[Attached files (JSON)]\n[{\"name\":\"note.txt\",\"text\":\"hello\"}]";
+        let caption = "[Video]\n\nlook at the end";
+        let mut hosted = ready();
+        let Some(ApiEvent::History { messages, images, .. }) = &mut hosted.history else { panic!() };
+        messages[0].content = format!("{caption}{files}");
+        for item in [clip(1), clip(2)] {
+            let (media_type, data) = item.wire();
+            images.push(serde_json::from_value(json!({
+                "media_type": media_type, "data": data, "source": {"kind": "user_input"},
+                "anchor": {"kind": "user_prompt", "ordinal": 0}
+            })).unwrap());
+        }
+        let upload = |text: &str, media: &[SessionImage]| {
+            let mut session = row();
+            session.live = true;
+            let images: Vec<_> = media.iter().map(|m| json!({"media_type": m.media_type, "data": m.wire().1})).collect();
+            let messages = serde_json::from_value(json!([
+                {"seq": 10, "role": "user", "text": format!("{text}{files}"), "images": images},
+                {"seq": 11, "role": "assistant", "text": "hosted answer"}
+            ])).unwrap();
+            SyncedTranscript { session, messages }
+        };
+        let wire = format!("[Video]\n\n[Video]\n\n<transcription>{caption}</transcription>");
+        let clips = [clip(1), clip(2)];
+        receive(app, tab, hosted.clone(), cx);
+        app.apply_local_poll(tab, Ok(upload(&wire, &clips)), None);
+        receive(app, tab, hosted, cx);
+        assert_eq!(app.session.images_for(app.session.transcript[0].id), [clip(1), clip(2), file.clone()]);
+        for (text, media) in [
+            (wire.as_str(), vec![clip(2), clip(1)]),
+            (wire.as_str(), vec![]),
+            ("[Video]\n\n[Video]\n\nlook at the end", clips.to_vec()),
+            ("look at the end\n\n[Video]\n\n[Video]", clips.to_vec()),
+        ] {
+            app.apply_local_poll(tab, Ok(upload(text, &media)), None);
+            assert_paused(app, Status::CatchingUp);
+        }
+        app.apply_local_poll(tab, Ok(upload(&wire, &clips)), None);
+        assert!(app.local_chat_ready(&app.session));
+        assert_eq!(app.session.images_for(10), [clip(1), clip(2), file]);
+        assert_eq!(app.session.transcript[0].text, wire, "do not rewrite the user's transcript");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+}
+
 #[gpui::test]
 fn paginated_computer_tail_respects_known_prompt_totals(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
