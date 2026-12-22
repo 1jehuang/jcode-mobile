@@ -97,7 +97,11 @@ pub(crate) const PHOTO_UNREADABLE: &str =
 /// picker *when the callback arrives* can leak a previous capture into a new
 /// draft, even after the original account has signed out.
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-static COMPOSER_REVISION: AtomicU64 = AtomicU64::new(1);
+// Video taps and native edit actions both run on their owning UI thread.
+// An unrelated preview retiring its tab must not revoke this window's tap.
+thread_local! {
+    static COMPOSER_REVISION: std::cell::Cell<u64> = std::cell::Cell::new(next_request());
+}
 type Message = (u64, Event);
 static TX: Mutex<Option<UnboundedSender<Message>>> = Mutex::new(None);
 
@@ -106,11 +110,11 @@ pub(crate) fn next_request() -> u64 {
 }
 
 pub(crate) fn composer_revision() -> u64 {
-    COMPOSER_REVISION.load(Ordering::Relaxed)
+    COMPOSER_REVISION.get()
 }
 
 pub(crate) fn invalidate_composer() {
-    COMPOSER_REVISION.fetch_add(1, Ordering::Relaxed);
+    COMPOSER_REVISION.set(next_request());
     crate::composer_clipboard::configure_native_menu(false);
     // The active tab, account or draft is going away. The native close is
     // idempotent, including when the user has already dismissed the player.
@@ -711,6 +715,16 @@ mod tests {
         }
         let over = SessionImage::new("video/mp4", vec![0; MAX_VIDEO_BYTES + 1]);
         assert_eq!(play_video(&over), Err(VIDEO_TOO_LARGE));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn video_taps_are_revoked_by_their_own_ui_not_a_parallel_preview() {
+        let tapped = composer_revision();
+        std::thread::spawn(invalidate_composer).join().unwrap();
+        assert_eq!(composer_revision(), tapped);
+        invalidate_composer();
+        assert_ne!(composer_revision(), tapped);
     }
 
     #[test]
