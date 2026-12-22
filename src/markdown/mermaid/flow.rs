@@ -68,44 +68,79 @@ struct Band {
     roomy: f32,
 }
 
-#[derive(Default)]
-struct Axis {
+// Indices in the original Form axes, even for a transposed plan.
+struct Slot<'a> {
+    label: &'a Label,
+    caption: bool,
+    column: usize,
+    row: usize,
+}
+
+struct Track {
     bands: Vec<Band>,
+    stop_count: usize,
+}
+
+struct Axis {
     // (Form coordinate, compact position, comfortable position)
     stops: Vec<(f32, f32, f32)>,
 }
 
-impl Axis {
-    fn reserve(&mut self, center: f32, span: f32, tight: f32, roomy: f32) {
-        self.bands.push(Band {
-            lo: center - span * 0.5,
-            hi: center + span * 0.5,
-            tight: tight / span,
-            roomy: roomy.max(tight) / span,
-        });
+impl Track {
+    // Wrapping changes the requested size, never which Form marks overlap.
+    // Merge once and remember the band occupied by each label.
+    fn new(scene: &Scene, labels: &mut [Slot], horizontal: bool) -> Self {
+        let points = scene.edges.iter().map(|e| e.points.len()).sum::<usize>();
+        let mut marks = Vec::with_capacity(labels.len() + points);
+        for slot in labels {
+            let label = slot.label;
+            let (center, span, index) = if horizontal {
+                (label.center.x, label.width, &mut slot.column)
+            } else {
+                (label.center.y, label.height, &mut slot.row)
+            };
+            marks.push((center - span * 0.5, center + span * 0.5, Some(index)));
+        }
+        for p in scene.edges.iter().flat_map(|e| &e.points) {
+            let at = if horizontal { p.x } else { p.y };
+            marks.push((at, at, None));
+        }
+        marks.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut bands: Vec<Band> = vec![];
+        for (lo, hi, slot) in marks {
+            if let Some(last) = bands.last_mut()
+                && lo <= last.hi
+            {
+                last.hi = last.hi.max(hi);
+            } else {
+                bands.push(Band {
+                    lo,
+                    hi,
+                    tight: 0.,
+                    roomy: 0.,
+                });
+            }
+            if let Some(index) = slot {
+                *index = bands.len() - 1;
+            }
+        }
+        let stop_count = bands.len() + bands.iter().filter(|b| b.hi > b.lo).count();
+        Self { bands, stop_count }
     }
 
-    fn vertex(&mut self, at: f32) {
-        self.bands.push(Band {
-            lo: at,
-            hi: at,
-            tight: 0.,
-            roomy: 0.,
-        });
+    fn reserve(&mut self, index: usize, span: f32, tight: f32, roomy: f32) {
+        let band = &mut self.bands[index];
+        // Each label contributes its own scale, not the merged band's.
+        band.tight = band.tight.max(tight / span);
+        band.roomy = band.roomy.max(roomy.max(tight) / span);
     }
 
-    fn pack(&mut self, horizontal: bool) {
-        self.bands.sort_unstable_by(|a, b| a.lo.total_cmp(&b.lo));
-        let mut bands = std::mem::take(&mut self.bands).into_iter().peekable();
+    fn pack(&mut self, horizontal: bool) -> Axis {
+        let mut stops: Vec<(f32, f32, f32)> = Vec::with_capacity(self.stop_count);
         // Trim the writer's page to the actual marks, including outside loops.
         let (mut tight, mut roomy) = (3., 4.5);
-        while let Some(mut band) = bands.next() {
-            while let Some(next) = bands.next_if(|b| b.lo <= band.hi) {
-                band.hi = band.hi.max(next.hi);
-                band.tight = band.tight.max(next.tight);
-                band.roomy = band.roomy.max(next.roomy);
-            }
-            if let Some(&(last, _, _)) = self.stops.last() {
+        for band in &mut self.bands {
+            if let Some(&(last, _, _)) = stops.last() {
                 let gap = band.lo - last;
                 // The vertex stops keep both legs of a bend nonempty. On a
                 // short reader surrender long straight runs before text size.
@@ -116,16 +151,22 @@ impl Axis {
                     (gap * 0.9).min(9.)
                 };
             }
-            self.stops.push((band.lo, tight, roomy));
+            stops.push((band.lo, tight, roomy));
             let span = band.hi - band.lo;
             if span > 0. {
                 tight += span * band.tight;
                 roomy += span * band.roomy;
-                self.stops.push((band.hi, tight, roomy));
+                stops.push((band.hi, tight, roomy));
             }
+            // Only the Form coordinates carry over to the next plan.
+            band.tight = 0.;
+            band.roomy = 0.;
         }
+        Axis { stops }
     }
+}
 
+impl Axis {
     fn lengths(&self) -> (f32, f32) {
         let &(_, tight, roomy) = self.stops.last().unwrap();
         (tight + 3., roomy + 4.5)
@@ -158,20 +199,16 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(scene: &Scene, wrap: usize, across: bool) -> Self {
-        let (mut x, mut y) = (Axis::default(), Axis::default());
-        for target in Target::all(scene) {
-            let Some(label) = target.label(scene) else {
-                continue;
-            };
+    fn new(labels: &[Slot], wrap: usize, across: bool, x: &mut Track, y: &mut Track) -> Self {
+        for slot in labels {
+            let label = slot.label;
             let mut rows = 0;
             let mut cells = 0;
             for line in lines(&label.text, wrap) {
                 rows += 1;
                 cells = cells.max(line.len());
             }
-            let caption = matches!(target, Target::Edge(_));
-            let em = if caption { CAPTION } else { BODY };
+            let em = if slot.caption { CAPTION } else { BODY };
             let w = em * 0.6 * cells as f32;
             let h = em * LINE * rows as f32;
             // Fit a real line box inside each shape, not its enclosing rect.
@@ -181,24 +218,19 @@ impl Plan {
                     let d = w.hypot(h) + 3.;
                     (d, d.max(18.), d, d.max(18.))
                 }
-                _ if caption => (w + 2.5, w + 4.5, h + 0.75, h + 2.5),
+                _ if slot.caption => (w + 2.5, w + 4.5, h + 0.75, h + 2.5),
                 _ => ((w + 3.5).max(13.), (w + 10.).max(30.), h + 1.25, h + 7.),
             };
-            let (center, width, height) = if across {
-                (swap(label.center), label.height, label.width)
+            if across {
+                x.reserve(slot.row, label.height, min_w, max_w);
+                y.reserve(slot.column, label.width, min_h, max_h);
             } else {
-                (label.center, label.width, label.height)
-            };
-            x.reserve(center.x, width, min_w, max_w);
-            y.reserve(center.y, height, min_h, max_h);
+                x.reserve(slot.column, label.width, min_w, max_w);
+                y.reserve(slot.row, label.height, min_h, max_h);
+            }
         }
-        for p in scene.edges.iter().flat_map(|e| &e.points) {
-            let p = if across { swap(*p) } else { *p };
-            x.vertex(p.x);
-            y.vertex(p.y);
-        }
-        x.pack(true);
-        y.pack(false);
+        let x = x.pack(true);
+        let y = y.pack(false);
         Self { x, y, wrap, across }
     }
 
@@ -275,16 +307,29 @@ fn swap(p: Point) -> Point {
 
 impl Graph {
     pub fn new(source: Scene) -> Self {
-        let longest = Target::all(&source)
-            .filter_map(|t| t.label(&source))
-            .map(|l| l.text.len())
-            .max()
-            .unwrap();
+        let mut labels: Vec<_> = Target::all(&source)
+            .filter_map(|t| {
+                Some(Slot {
+                    label: t.label(&source)?,
+                    caption: matches!(t, Target::Edge(_)),
+                    column: 0,
+                    row: 0,
+                })
+            })
+            .collect();
+        let longest = labels.iter().map(|s| s.label.text.len()).max().unwrap();
         let mut plans = vec![];
+        let mut columns = Track::new(&source, &mut labels, true);
+        let mut rows = Track::new(&source, &mut labels, false);
         for across in [false, true] {
+            let (x, y) = if across {
+                (&mut rows, &mut columns)
+            } else {
+                (&mut columns, &mut rows)
+            };
             for wrap in [usize::MAX, 32, 24, 18, 14, 11, 9, 7] {
                 if wrap == usize::MAX || wrap < longest {
-                    plans.push(Plan::new(&source, wrap, across));
+                    plans.push(Plan::new(&labels, wrap, across, x, y));
                 }
             }
         }
@@ -313,4 +358,27 @@ impl Graph {
         }
         best.place(&self.source, space)
     }
+}
+
+#[test]
+fn reused_tracks_start_fresh_for_every_wrap_and_orientation() {
+    let graph = Graph::new(
+        form_mermaid::layout("graph TD; A[Run the full integration test suite]").unwrap(),
+    );
+    // One rectangular label with no gaps has the same physical text needs
+    // either way round. Its original width and height differ significantly.
+    assert_eq!(graph.plans.len(), 16);
+    let (normal, transposed) = graph.plans.split_at(8);
+    for (a, b) in normal.iter().zip(transposed) {
+        assert_eq!(a.wrap, b.wrap);
+        assert!(!a.across && b.across);
+        for (x, y) in [(&a.x, &b.x), (&a.y, &b.y)] {
+            let (tight, roomy) = x.lengths();
+            let (other_tight, other_roomy) = y.lengths();
+            assert!((tight - other_tight).abs() < 0.001);
+            assert!((roomy - other_roomy).abs() < 0.001);
+        }
+    }
+    assert!(normal[7].x.lengths().0 < normal[0].x.lengths().0);
+    assert!(normal[7].y.lengths().0 > normal[0].y.lengths().0);
 }
