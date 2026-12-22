@@ -106,17 +106,18 @@ pub fn haptic(kind: i32) {
             .map(|_| ())
     });
 }
-pub fn pick(request: u64, source: crate::media::Source, limit: usize, local: bool) -> bool {
+pub(crate) fn pick(request: u64, source: crate::media::Source, limit: usize, budget: crate::media::VideoBudget) -> bool {
     with(|env, obj| {
         env.call_method(
             obj,
             "pick",
-            "(JIIZ)Z",
+            "(JIIZI)Z",
             &[
                 JValue::Long(request as i64),
                 JValue::Int(source as i32),
                 JValue::Int(limit.clamp(1, 4) as i32),
-                JValue::Bool(local as u8),
+                JValue::Bool(matches!(budget, crate::media::VideoBudget::Computer(_)) as u8),
+                JValue::Int(budget.bytes() as i32),
             ],
         )?
         .z()

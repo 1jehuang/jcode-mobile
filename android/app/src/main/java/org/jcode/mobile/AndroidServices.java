@@ -42,6 +42,7 @@ public final class AndroidServices {
     private static final int MAX_BYTES = 12 * 1024 * 1024;
     private static final int SYNC_PHOTO_BYTES = 240 * 1024;
     private static final int MAX_VIDEO_BYTES = 16 * 1024 * 1024;
+    private static final int SYNC_BYTES = 1024 * 1024;
     private static final int MAX_FILE_BYTES = 64 * 1024;
     // Keep in sync with crate::media::Source.
     private static final int CAMERA = 0, LIBRARY = 1, FILES = 2;
@@ -49,7 +50,7 @@ public final class AndroidServices {
     private volatile long mediaRequest;
     private int mediaResultCode = -1;
     private volatile boolean mediaLocal;
-    private int mediaLimit, mediaSource;
+    private int mediaLimit, mediaSource, videoBytes;
     private AlertDialog cameraModes;
     private Uri cameraUri;
     private File cameraFile;
@@ -284,12 +285,19 @@ public final class AndroidServices {
     }
 
     public boolean pick(long request, int source, int limit, boolean local) {
+        return pick(request, source, limit, local, local ? SYNC_BYTES : MAX_VIDEO_BYTES);
+    }
+    static int videoBudget(boolean local, int remaining) {
+        return local ? Math.max(0, Math.min(remaining, SYNC_BYTES)) : MAX_VIDEO_BYTES;
+    }
+    public boolean pick(long request, int source, int limit, boolean local, int remaining) {
         return ui(() -> {
-            if (picking || (source != CAMERA && source != LIBRARY && source != FILES)) return false;
+            if (picking || limit <= 0 || (source != CAMERA && source != LIBRARY && source != FILES)) return false;
             mediaSource = source;
             mediaLimit = Math.max(1, Math.min(limit, 4));
             mediaRequest = request;
             mediaLocal = local;
+            videoBytes = videoBudget(local, remaining);
             picking = true;
             try {
                 if (source == CAMERA) {
@@ -317,7 +325,7 @@ public final class AndroidServices {
     private void chooseCapture(long request) throws IOException {
         PackageManager pm = activity.getPackageManager();
         boolean photo = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(pm) != null;
-        boolean video = new Intent(MediaStore.ACTION_VIDEO_CAPTURE).resolveActivity(pm) != null;
+        boolean video = videoBytes > 0 && new Intent(MediaStore.ACTION_VIDEO_CAPTURE).resolveActivity(pm) != null;
         if (!photo && !video) throw new ActivityNotFoundException();
         if (!photo || !video) { launchCamera(video); return; }
 
@@ -364,7 +372,12 @@ public final class AndroidServices {
         cameraUri = new Uri.Builder().scheme("content").authority(activity.getPackageName() + ".attachments").appendPath(cameraFile.getName()).build();
         Intent intent = new Intent(video ? MediaStore.ACTION_VIDEO_CAPTURE : MediaStore.ACTION_IMAGE_CAPTURE);
         intent.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
-        if (video) intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, (long)MAX_VIDEO_BYTES);
+        if (video) {
+            // Some camera apps ignore these hints. The stream read and the
+            // Rust draft each enforce the actual limit independently.
+            intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, (long)videoBudget(mediaLocal, videoBytes));
+            if (mediaLocal) intent.putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 0);
+        }
         intent.setClipData(ClipData.newRawUri("camera", cameraUri));
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return intent;
@@ -408,14 +421,23 @@ public final class AndroidServices {
         final long request = mediaRequest;
         final boolean camera = cameraUri != null;
         final boolean files = mediaSource == FILES;
+        final int maxVideo = videoBytes;
         if (camera) android.util.Log.i("jcode", "Camera activity result=" + result + ", outputBytes=" + (cameraFile == null ? 0 : cameraFile.length()));
         if (result != Activity.RESULT_OK) { finishMedia(request, 2); return true; }
         ArrayList<Uri> uris = new ArrayList<>();
         if (cameraUri != null) uris.add(cameraUri);
         else if (data != null && data.getClipData() != null) {
             ClipData clip = data.getClipData();
-            for (int i = 0; i < Math.min(mediaLimit, clip.getItemCount()); i++) uris.add(clip.getItemAt(i).getUri());
-            if (clip.getItemCount() > mediaLimit) nativeMedia(request, 7, null, null);
+            // A repeated provider result must not crowd a different clip out
+            // of the available slots. Bound work on untrusted picker results.
+            int i = 0;
+            for (; i < Math.min(32, clip.getItemCount()); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uris.contains(uri)) continue;
+                if (uris.size() == mediaLimit) break;
+                uris.add(uri);
+            }
+            if (i < clip.getItemCount()) nativeMedia(request, 7, null, null);
         } else if (data != null && data.getData() != null) uris.add(data.getData());
         new Thread(() -> {
             boolean failed = uris.isEmpty();
@@ -424,7 +446,15 @@ public final class AndroidServices {
                 int unreadable = files ? 10 : 6;
                 try {
                     if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) throw new IOException("Invalid document");
-                    String mime = mediaMime(activity.getContentResolver().getType(uri), files);
+                    String type = activity.getContentResolver().getType(uri);
+                    String mime = mediaMime(type, files);
+                    String name = null;
+                    if (mime == null && (type == null || type.isEmpty() || "application/octet-stream".equals(type))) {
+                        // Files providers often give a MOV the generic binary
+                        // type. Route by display suffix, never by opening a path.
+                        name = displayName(uri);
+                        mime = videoName(name);
+                    }
                     if ("image/jpeg".equals(mime)) {
                         unreadable = 6;
                         byte[] bytes = jpeg(uri);
@@ -433,9 +463,9 @@ public final class AndroidServices {
                         if (camera) android.util.Log.i("jcode", "Camera JPEG delivered to native media, bytes=" + bytes.length);
                     } else if (mime != null) {
                         unreadable = 5;
-                        deliverStream(request, uri, mime, false);
+                        deliverStream(request, uri, mime, false, maxVideo);
                     } else if (files) {
-                        deliverStream(request, uri, displayName(uri), true);
+                        deliverStream(request, uri, name != null ? name : displayName(uri), true, maxVideo);
                     } else {
                         unreadable = 5;
                         throw new IOException("Unsupported media type");
@@ -461,7 +491,8 @@ public final class AndroidServices {
     // Keep image/* library support without treating e.g. an SVG file as a photo.
     static String mediaMime(String type, boolean files) {
         if (type == null) return null;
-        String mime = type.trim().toLowerCase(Locale.ROOT);
+        int params = type.indexOf(';');
+        String mime = (params < 0 ? type : type.substring(0, params)).trim().toLowerCase(Locale.ROOT);
         switch (mime) {
             case "video/x-m4v": return "video/mp4";
             case "video/mov": return "video/quicktime";
@@ -471,6 +502,13 @@ public final class AndroidServices {
             case "image/bmp": case "image/x-ms-bmp": return "image/jpeg";
             default: return !files && mime.startsWith("image/") ? "image/jpeg" : null;
         }
+    }
+    static String videoName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".webm")) return "video/webm";
+        return null;
     }
     private String displayName(Uri uri) {
         String[] columns = {OpenableColumns.DISPLAY_NAME};
@@ -482,12 +520,12 @@ public final class AndroidServices {
         } catch (RuntimeException ignored) { /* Display names are optional. Never use the URI as a name. */ }
         return "attachment";
     }
-    private void deliverStream(long request, Uri uri, String mimeOrName, boolean file) throws IOException {
+    private void deliverStream(long request, Uri uri, String mimeOrName, boolean file, int maxVideo) throws IOException {
         if (!currentMedia(request)) return;
         byte[] bytes;
         try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("Unreadable document");
-            bytes = readBounded(in, file ? MAX_FILE_BYTES : MAX_VIDEO_BYTES, () -> currentMedia(request));
+            bytes = readBounded(in, file ? MAX_FILE_BYTES : maxVideo, () -> currentMedia(request));
         }
         if (!currentMedia(request)) return;
         if (bytes == null) nativeMedia(request, file ? 9 : 4, null, null);

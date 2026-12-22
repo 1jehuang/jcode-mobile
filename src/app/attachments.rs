@@ -19,7 +19,7 @@ use jcode_mobile_core::{LocalIntent, Request, SessionImage, startup_sessions::Re
 use super::a11y::A11yExt as _;
 use super::MobileApp;
 use crate::haptics::{self, Haptic};
-use crate::media::{self, Event, Source};
+use crate::media::{self, Event, Source, VideoBudget};
 use crate::theme::Theme;
 
 #[path = "inline_photo.rs"]
@@ -426,12 +426,7 @@ impl MobileApp {
         }
         let local = self.is_local_chat();
         let capture = if video {
-            let max_bytes = if local {
-                let used = self.attach.pending.iter().map(|item| item.bytes.len()).sum();
-                jcode_mobile_core::mobile_sync::MAX_ATTACHMENT_BYTES.saturating_sub(used)
-            } else {
-                jcode_mobile_core::session::MAX_VIDEO_BYTES
-            };
+            let max_bytes = VideoBudget::for_draft(local, &self.attach.pending).bytes();
             media::camera_movie(request, media::Movie::Start { max_bytes })
         } else {
             media::camera_snapshot(request, local).then_some(())
@@ -522,8 +517,9 @@ impl MobileApp {
     }
 
     fn present_picker(&mut self, pick: Pick) {
-        let room = MAX_ATTACHMENTS - self.attach.pending.len();
-        if !media::pick(pick.request, pick.source, room, pick.local) {
+        let room = MAX_ATTACHMENTS.saturating_sub(self.attach.pending.len());
+        let budget = VideoBudget::for_draft(pick.local, &self.attach.pending);
+        if !media::pick(pick.request, pick.source, room, budget) {
             self.attach.target = None;
             self.toast("Media picker unavailable here");
         }
@@ -537,7 +533,8 @@ impl MobileApp {
         }
         haptics::play(Haptic::Light);
         if let Some(pick) = self.begin_pick(Source::Camera) {
-            if media::camera_open(pick.request) {
+            let budget = VideoBudget::for_draft(pick.local, &self.attach.pending);
+            if media::camera_open(pick.request, budget) {
                 self.attach.camera = true;
                 // The keyboard would leave no room for both camera and chat.
                 self.blur_on_render = true;

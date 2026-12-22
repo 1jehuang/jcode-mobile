@@ -26,6 +26,34 @@ pub enum Source {
     Files = 2,
 }
 
+/// A computer command shares one decoded byte allowance across the draft.
+/// Cloud limits each clip separately. A picker takes a snapshot of its owner's
+/// allowance, never the budget of whichever tab is active when it returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VideoBudget {
+    Cloud,
+    Computer(usize),
+}
+
+impl VideoBudget {
+    pub(crate) fn for_draft(local: bool, pending: &[SessionImage]) -> Self {
+        if !local {
+            return Self::Cloud;
+        }
+        Self::Computer(pending.iter().fold(
+            jcode_mobile_core::mobile_sync::MAX_ATTACHMENT_BYTES,
+            |room, item| room.saturating_sub(item.bytes.len()),
+        ))
+    }
+
+    pub(crate) fn bytes(self) -> usize {
+        match self {
+            Self::Cloud => jcode_mobile_core::session::MAX_VIDEO_BYTES,
+            Self::Computer(room) => room,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// Native composer edit-menu commands, deferred out of UIKit callbacks.
@@ -119,8 +147,8 @@ pub(crate) fn emit(request: u64, event: Event) {
 }
 
 /// No event follows a failed presentation.
-pub fn pick(request: u64, source: Source, limit: usize, local: bool) -> bool {
-    imp::pick(request, source, limit.max(1), local)
+pub(crate) fn pick(request: u64, source: Source, limit: usize, budget: VideoBudget) -> bool {
+    limit > 0 && imp::pick(request, source, limit, budget)
 }
 
 pub(crate) fn cancel_pick(request: u64) {
@@ -134,9 +162,9 @@ pub(crate) fn cancel_pick(request: u64) {
 
 /// Starts the inline camera. Position it with `camera_frame`. Results arrive
 /// as the same events as `pick`. Fall back to `pick` when unavailable.
-pub fn camera_open(request: u64) -> bool {
+pub(crate) fn camera_open(request: u64, budget: VideoBudget) -> bool {
     *CAMERA_FRAME.lock().unwrap() = None;
-    imp::camera_open(request)
+    imp::camera_open(request, budget)
 }
 
 /// The + tray is not a picker. Never fall back to a system presentation just
@@ -146,7 +174,7 @@ pub(crate) fn camera_preview(request: u64) -> bool {
     #[cfg(target_os = "ios")]
     return imp::camera_preview(request);
     #[cfg(not(target_os = "ios"))]
-    imp::camera_open(request)
+    imp::camera_open(request, VideoBudget::Cloud)
 }
 
 /// Promote this preview, and only this preview, to a single photo request.
@@ -156,7 +184,9 @@ pub(crate) fn camera_snapshot(request: u64, _local: bool) -> bool {
     #[cfg(not(target_os = "ios"))]
     {
         // The Linux phone harness can supply a synthetic camera image.
-        cfg!(test) || (!cfg!(target_os = "android") && imp::pick(request, Source::Camera, 1, _local))
+        cfg!(test) || (!cfg!(target_os = "android") && imp::pick(
+            request, Source::Camera, 1, VideoBudget::for_draft(_local, &[]),
+        ))
     }
 }
 
@@ -181,6 +211,7 @@ pub(crate) fn camera_movie(request: u64, action: Movie) -> Result<(), &'static s
     match status {
         1 => Ok(()),
         2 => Err("After choosing microphone access, hold again to record."),
+        3 => Err("No room for video. Remove an attachment first."),
         _ => Err("Video unavailable. Try the camera button instead."),
     }
 }
@@ -282,8 +313,10 @@ mod imp {
 
     type Callback = extern "C" fn(u64, i32, *const u8, usize, *const c_char);
     type Pick = unsafe extern "C" fn(u64, i32, i32, Option<Callback>) -> i32;
+    type BudgetedPick = unsafe extern "C" fn(u64, i32, i32, usize, Option<Callback>) -> i32;
     type CancelPick = unsafe extern "C" fn(u64);
     type CameraOpen = unsafe extern "C" fn(u64, Option<Callback>) -> i32;
+    type BudgetedCamera = unsafe extern "C" fn(u64, usize, Option<Callback>) -> i32;
     type CameraSnapshot = unsafe extern "C" fn(u64) -> i32;
     type CameraMovie = unsafe extern "C" fn(u64, i64) -> i32;
     type CameraFrame = unsafe extern "C" fn(f64, f64, f64, f64);
@@ -336,7 +369,18 @@ mod imp {
         }
     }
 
-    pub(super) fn camera_open(request: u64) -> bool {
+    pub(super) fn camera_open(request: u64, budget: super::VideoBudget) -> bool {
+        if let Some(open) = symbol(c"jcode_camera_open_v3") {
+            if symbol(c"jcode_camera_frame").is_none() || symbol(c"jcode_camera_close").is_none() {
+                return false;
+            }
+            // SAFETY: the v3 Swift ABI takes a byte allowance before the callback.
+            return unsafe {
+                std::mem::transmute::<*mut c_void, BudgetedCamera>(open)(
+                    request, budget.bytes(), Some(on_media),
+                ) == 1
+            };
+        }
         open_viewfinder(request, c"jcode_camera_open_v2")
     }
 
@@ -466,17 +510,20 @@ mod imp {
         );
     }
 
-    pub(super) fn pick(request: u64, source: Source, limit: usize, _local: bool) -> bool {
+    pub(super) fn pick(request: u64, source: Source, limit: usize, budget: super::VideoBudget) -> bool {
+        let limit = limit.min(i32::MAX as usize) as i32;
+        if let Some(pick) = symbol(c"jcode_media_pick_v3") {
+            // SAFETY: Media.swift adds the byte allowance after the slot count.
+            // Only fall back when the symbol is absent, never after a failed pick.
+            return unsafe {
+                std::mem::transmute::<*mut c_void, BudgetedPick>(pick)(
+                    request, source as i32, limit, budget.bytes(), Some(on_media),
+                ) == 1
+            };
+        }
         let Some(pick) = picker() else { return false };
         // SAFETY: called on the main thread, as UIKit presentation requires.
-        unsafe {
-            pick(
-                request,
-                source as i32,
-                limit.min(i32::MAX as usize) as i32,
-                Some(on_media),
-            ) == 1
-        }
+        unsafe { pick(request, source as i32, limit, Some(on_media)) == 1 }
     }
 }
 
@@ -484,12 +531,12 @@ mod imp {
 mod imp {
     pub(super) use crate::android_services::{close_video, play_video};
 
-    pub(super) fn pick(request: u64, source: super::Source, limit: usize, local: bool) -> bool {
-        crate::android_services::pick(request, source, limit, local)
+    pub(super) fn pick(request: u64, source: super::Source, limit: usize, budget: super::VideoBudget) -> bool {
+        crate::android_services::pick(request, source, limit, budget)
     }
 
     // Android keeps the system camera activity.
-    pub(super) fn camera_open(_: u64) -> bool {
+    pub(super) fn camera_open(_: u64, _: super::VideoBudget) -> bool {
         false
     }
     pub(super) fn camera_frame(_: [f32; 4]) {}
@@ -508,7 +555,7 @@ mod imp {
 
     /// The preview has no camera. `JCODE_MOBILE_INLINE_CAMERA` (and tests)
     /// lay out the viewfinder slot so the composer can be worked on.
-    pub(super) fn camera_open(_: u64) -> bool {
+    pub(super) fn camera_open(_: u64, _: super::VideoBudget) -> bool {
         cfg!(test) || std::env::var_os("JCODE_MOBILE_INLINE_CAMERA").is_some()
     }
     pub(super) fn camera_frame(_: [f32; 4]) {}
@@ -595,7 +642,8 @@ mod imp {
         true
     }
 
-    pub(super) fn pick(request: u64, source: Source, _: usize, local: bool) -> bool {
+    pub(super) fn pick(request: u64, source: Source, _: usize, budget: super::VideoBudget) -> bool {
+        let local = matches!(budget, super::VideoBudget::Computer(_));
         let Some(path) = std::env::var_os("JCODE_MOBILE_ATTACH") else {
             return false;
         };
@@ -615,6 +663,26 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_budget_is_per_cloud_clip_or_the_remaining_decoded_computer_draft() {
+        use jcode_mobile_core::{mobile_sync::MAX_ATTACHMENT_BYTES, session::MAX_VIDEO_BYTES};
+        let mut pending = vec![
+            SessionImage::new("image/jpeg", vec![3; 1000]),
+            SessionImage::file("note.txt", vec![4; 11]),
+            SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]),
+        ];
+        assert_eq!(VideoBudget::for_draft(false, &pending).bytes(), MAX_VIDEO_BYTES);
+        let room = VideoBudget::for_draft(true, &pending).bytes();
+        assert_eq!(room, MAX_ATTACHMENT_BYTES - 1015);
+        pending.push(SessionImage::new("image/jpeg", vec![5; room]));
+        assert_eq!(VideoBudget::for_draft(true, &pending).bytes(), 0);
+        pending.push(pending[0].clone());
+        assert_eq!(VideoBudget::for_draft(true, &pending).bytes(), 0);
+        assert_eq!(VideoBudget::for_draft(false, &pending).bytes(), MAX_VIDEO_BYTES);
+        assert_eq!(VideoBudget::for_draft(true, &[]).bytes(), MAX_ATTACHMENT_BYTES);
+        assert!(!pick(1, Source::Library, 0, VideoBudget::Cloud));
+    }
 
     #[test]
     fn playback_rechecks_type_size_and_container_before_native_dispatch() {

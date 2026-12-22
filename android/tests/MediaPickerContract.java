@@ -22,6 +22,16 @@ public final class MediaPickerContract {
 
     public static void main(String[] args) throws Exception {
         check(AndroidServices.class.getMethod("pick", long.class, int.class, int.class, boolean.class).getReturnType() == boolean.class);
+        check(AndroidServices.class.getMethod("pick", long.class, int.class, int.class, boolean.class, int.class).getReturnType() == boolean.class);
+        check(AndroidServices.videoBudget(false, 0) == 16 * 1024 * 1024);
+        check(AndroidServices.videoBudget(true, Integer.MAX_VALUE) == 1024 * 1024);
+        check(AndroidServices.videoBudget(true, -1) == 0);
+        check(AndroidServices.videoBudget(true, 713109) == 713109);
+        bounds(AndroidServices.videoBudget(true, 713109));
+        check("video/mp4".equals(AndroidServices.videoName("Demo.M4V")));
+        check("video/quicktime".equals(AndroidServices.videoName("Demo.mov")));
+        check("video/webm".equals(AndroidServices.videoName("Demo.weBm")));
+        check(AndroidServices.videoName("Demo.mov.txt") == null);
         check(AndroidServices.class.getDeclaredMethod("nativeMedia", long.class, int.class, byte[].class, String.class).getReturnType() == void.class);
         for (String type : new String[]{null, "text/plain", "application/pdf", "video/other", "image/svg+xml"}) {
             check(AndroidServices.mediaMime(type, true) == null);
@@ -30,6 +40,7 @@ public final class MediaPickerContract {
             check("image/jpeg".equals(AndroidServices.mediaMime("image/png", files)));
             check("video/quicktime".equals(AndroidServices.mediaMime("video/mov", files)));
             check("video/mp4".equals(AndroidServices.mediaMime(" VIDEO/X-M4V ", files)));
+            check("video/mp4".equals(AndroidServices.mediaMime("video/mp4; codecs=avc1", files)));
             check("video/webm".equals(AndroidServices.mediaMime("video/webm", files)));
         }
         bounds(64 * 1024);

@@ -1,4 +1,4 @@
-// Composer attachments. Hand Rust scaled JPEGs or unchanged videos and documents.
+// Composer attachments. Keep original clips that fit, prepare larger ones locally.
 //
 // The library uses PHPickerViewController, which runs out of process and needs
 // no photo-library permission. Camera capture uses the camera and microphone
@@ -11,6 +11,7 @@ import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
 import ObjectiveC.runtime
+#endif
 
 /// status 0: one attachment (bytes, len, media type).
 /// status 1: finished, every item was processed.
@@ -61,7 +62,7 @@ enum PickedMedia {
 }
 
 /// Read at most one byte past the limit. Nil means oversized, not empty or unreadable.
-private func readBounded(_ url: URL, limit: Int) throws -> Data? {
+func readBounded(_ url: URL, limit: Int) throws -> Data? {
     let file = try FileHandle(forReadingFrom: url)
     defer { try? file.close() }
     var data = Data()
@@ -72,7 +73,7 @@ private func readBounded(_ url: URL, limit: Int) throws -> Data? {
     return data
 }
 
-private func videoMIME(_ url: URL) -> String? {
+func videoMIME(_ url: URL) -> String? {
     switch url.pathExtension.lowercased() {
     case "mp4", "m4v": return "video/mp4"
     case "mov": return "video/quicktime"
@@ -81,16 +82,8 @@ private func videoMIME(_ url: URL) -> String? {
     }
 }
 
-/// Read only while the camera, item provider or Files grant is valid.
-func readVideo(_ url: URL?, mime: String? = nil) -> PickedMedia {
-    guard let url, let mime = mime ?? videoMIME(url) else { return .invalidVideo }
-    do {
-        guard let data = try readBounded(url, limit: maxVideoBytes) else { return .videoTooLarge }
-        return data.isEmpty ? .invalidVideo : .file(data, mime)
-    } catch { return .invalidVideo }
-}
-
-private func readDocument(_ url: URL) -> PickedMedia {
+#if canImport(UIKit)
+private func readDocument(_ url: URL, video: VideoPreparation, budget: VideoBudget) -> PickedMedia {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
@@ -104,7 +97,7 @@ private func readDocument(_ url: URL) -> PickedMedia {
 
     // A provider's coordinated URL may differ from the name the user picked.
     if let mime = videoMIME(url) {
-        return coordinated(.invalidVideo) { readVideo($0, mime: mime) }
+        return coordinated(.invalidVideo) { video.read($0, mime: mime, budget: budget) }
     }
     let ext = url.pathExtension.lowercased()
     if !ext.isEmpty, ext != "svg", ext != "svgz",
@@ -292,10 +285,13 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
     private var processing = false
     private var progress: Progress?
     private weak var controller: UIViewController?
+    private let video = VideoPreparation()
+    private(set) var budget: VideoBudget
 
-    init(_ request: UInt64, _ callback: @escaping MediaCallback) {
+    init(_ request: UInt64, _ callback: @escaping MediaCallback, budget: VideoBudget) {
         self.request = request
         self.callback = callback
+        self.budget = budget
     }
 
     func show(_ picker: UIViewController, on top: UIViewController) {
@@ -314,6 +310,7 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
 
     private func deliver(_ item: PickedMedia) {
         guard !finished else { return }
+        budget.debit(item)
         item.deliver(request, callback)
     }
 
@@ -321,7 +318,10 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
     func finish(_ status: Int32) {
         guard !finished else { return }
         finished = true
-        if status == 2 { progress?.cancel() }
+        if status == 2 {
+            progress?.cancel()
+            video.cancel()
+        }
         progress = nil
         if MediaSession.current === self { MediaSession.current = nil }
         callback(request, status, nil, 0, nil)
@@ -338,10 +338,10 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         let image = info[.originalImage] as? UIImage
         // Keep the picker alive while reading its temporary movie URL.
         if !isMovie { picker.dismiss(animated: true) }
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [video, budget] in
             let item: PickedMedia
             if isMovie {
-                item = readVideo(movieURL)
+                item = video.read(movieURL, budget: budget)
             } else {
                 let data = imageURL.flatMap(encode(fileURL:)) ?? image.flatMap(encode)
                 item = data.map { .file($0, "image/jpeg") } ?? .invalidPhoto
@@ -382,8 +382,8 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         // use the still representation when both image and movie are present.
         if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier),
            !provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
-            progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
-                next(readVideo(url))
+            progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [video, budget] url, _ in
+                next(video.read(url, budget: budget, selectionsLeft: results.count))
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
             progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
@@ -411,8 +411,8 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         guard !finished, !processing else { return }
         processing = true
         guard let url = urls.first else { finish(2); return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = readDocument(url)
+        DispatchQueue.global(qos: .userInitiated).async { [video, budget] in
+            let result = readDocument(url, video: video, budget: budget)
             DispatchQueue.main.async {
                 self.deliver(result)
                 self.finish(1)
@@ -436,9 +436,14 @@ private func present(_ source: Int32, _ limit: Int, _ session: MediaSession) {
         let picker = UIImagePickerController()
         picker.sourceType = .camera
         let available = UIImagePickerController.availableMediaTypes(for: .camera) ?? []
-        let types = [UTType.image.identifier, UTType.movie.identifier].filter(available.contains)
+        let choices = session.budget.canRecord ? [UTType.image.identifier, UTType.movie.identifier] : [UTType.image.identifier]
+        let types = choices.filter(available.contains)
         guard !types.isEmpty else { session.finish(3); return }
         picker.mediaTypes = types
+        if types.contains(UTType.movie.identifier) {
+            picker.videoMaximumDuration = Double(session.budget.recordingSeconds)
+            picker.videoQuality = session.budget.shared ? .typeLow : .typeMedium
+        }
         picker.delegate = session
         session.show(picker, on: top)
     } else if source == 2 {
@@ -475,8 +480,15 @@ public func jcode_media_camera_available() -> Int32 {
 /// the callback is never called. Call on the main thread.
 @_cdecl("jcode_media_pick_v2")
 public func jcode_media_pick_v2(_ request: UInt64, _ source: Int32, _ limit: Int32, _ callback: MediaCallback?) -> Int32 {
-    guard let callback, MediaSession.current == nil else { return 0 }
-    let session = MediaSession(request, callback)
+    jcode_media_pick_v3(request, source, limit, maxVideoBytes, callback)
+}
+
+@_cdecl("jcode_media_pick_v3")
+public func jcode_media_pick_v3(_ request: UInt64, _ source: Int32, _ limit: Int32,
+                                _ videoBytes: Int, _ callback: MediaCallback?) -> Int32 {
+    guard let callback, MediaSession.current == nil, (1...4).contains(limit),
+          (0...maxVideoBytes).contains(videoBytes) else { return 0 }
+    let session = MediaSession(request, callback, budget: VideoBudget(videoBytes))
     MediaSession.current = session
     if source == 0 {
         // present() rechecks session identity after a cancellation or tab close.
