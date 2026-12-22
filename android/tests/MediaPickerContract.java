@@ -30,6 +30,10 @@ public final class MediaPickerContract {
         check(Arrays.equals(VideoSheet.offsetsUs(100), new long[]{50_000}));
         check(Arrays.equals(VideoSheet.offsetsUs(12_000), new long[]{1_000_000, 3_000_000, 5_000_000, 7_000_000, 9_000_000, 11_000_000}));
         check(VideoSheet.offsetsUs(86_400_000)[5] == 79_200_000_000L);
+        check(Arrays.equals(VideoSheet.distinctSeeks(new long[]{0, 0, 0, 3_000_000, 3_000_000, 3_000_000}, 6_000_000),
+                new long[]{0, 3_000_000}));
+        check(Arrays.equals(VideoSheet.distinctSeeks(new long[]{-1, 2, 1, 3, 6, 7}, 6), new long[]{2, 3}));
+        check(VideoSheet.distinctSeeks(new long[]{-1, -1, 6}, 6).length == 0);
         for (int ms = 1; ms <= 1100; ms++) {
             long[] times = VideoSheet.offsetsUs(ms);
             check(times.length == Math.min(6, Math.ceil(ms * 0.006)));

@@ -6,9 +6,12 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -72,6 +75,37 @@ final class VideoSheet {
         return times;
     }
 
+    // On WebM even OPTION_CLOSEST can return the first frame of a cluster
+    // for several different times. Label only distinct, seekable frames.
+    static long[] distinctSeeks(long[] times, long durationUs) {
+        int used = 0;
+        for (long time : times) {
+            if (time >= 0 && time < durationUs && (used == 0 || time > times[used - 1])) times[used++] = time;
+        }
+        return Arrays.copyOf(times, used);
+    }
+
+    private static long[] webmSeeks(byte[] bytes, long[] times, long durationMs) throws IOException {
+        try (AttachmentVideo.Source source = new AttachmentVideo.Source(bytes)) {
+            MediaExtractor extractor = new MediaExtractor();
+            try {
+                extractor.setDataSource(source);
+                for (int track = 0; track < extractor.getTrackCount(); track++) {
+                    String mime = extractor.getTrackFormat(track).getString(MediaFormat.KEY_MIME);
+                    if (mime == null || !mime.startsWith("video/")) continue;
+                    extractor.selectTrack(track);
+                    for (int i = 0; i < times.length; i++) {
+                        if (Thread.currentThread().isInterrupted()) return new long[0];
+                        extractor.seekTo(times[i], MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                        times[i] = extractor.getSampleTime();
+                    }
+                    return distinctSeeks(times, durationMs * 1000);
+                }
+                return new long[0];
+            } finally { extractor.release(); }
+        }
+    }
+
     static String timestamp(long us) {
         // OPTION_CLOSEST does not report the actual presentation timestamp.
         if (us < 0 || us > MAX_DURATION_MS * 1000) return null;
@@ -113,8 +147,14 @@ final class VideoSheet {
                 int w = Integer.parseInt(video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
                 int h = Integer.parseInt(video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
                 if (!canDecode(w, h)) return null;
-                long[] times = offsetsUs(Long.parseLong(video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
+                long durationMs = Long.parseLong(video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+                long[] times = offsetsUs(durationMs);
                 if (times.length == 0) return null;
+                String mime = video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE);
+                if ("video/webm".equals(mime) || "video/x-matroska".equals(mime)) {
+                    times = webmSeeks(bytes, times, durationMs);
+                    if (times.length == 0) return null;
+                }
                 int edge = Math.min(FRAME, Math.max(w, h));
                 Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
                 paint.setColor(Color.WHITE);
