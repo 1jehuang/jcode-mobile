@@ -57,6 +57,29 @@ public final class MediaPickerContract {
         } finally { check(cache.delete()); }
     }
 
+    private static void orderedBudget() throws Exception {
+        check(AndroidServices.class.getMethod("advancePick", long.class, int.class).getReturnType() == void.class);
+        AndroidServices.PickBatch batch = new AndroidServices.PickBatch(123);
+        batch.advance(122, 700);
+        check(batch.next(1) == -1); // Late acknowledgement from an earlier request.
+        batch.advance(123, 713109);
+        batch.advance(123, 0);
+        check(batch.next(100) == 713109 && batch.next(1) == -1);
+        batch.advance(123, Integer.MAX_VALUE);
+        check(batch.next(100) == 1024 * 1024);
+        batch.advance(123, 0);
+        check(batch.next(100) == 0); // Exhausted budget isn't cancellation.
+        CountDownLatch reading = new CountDownLatch(1);
+        AtomicReference<Integer> reply = new AtomicReference<>();
+        Thread worker = new Thread(() -> { reading.countDown(); reply.set(batch.next(30000)); });
+        worker.setDaemon(true);
+        worker.start();
+        check(reading.await(2, TimeUnit.SECONDS));
+        batch.cancel();
+        worker.join(2000);
+        check(!worker.isAlive() && reply.get() == -1);
+    }
+
     private static void sheetTiming() {
         for (long ms : new long[]{Long.MIN_VALUE, -1, 0, 86_400_001, Long.MAX_VALUE}) {
             check(VideoSheet.offsetsUs(ms).length == 0);
@@ -190,6 +213,8 @@ public final class MediaPickerContract {
         check(AndroidServices.recordingSeconds(true, 64 * 1024) == 1);
         check(AndroidServices.recordingSeconds(true, 64 * 1024 - 1) == 0);
         providerVideo();
+        orderedBudget();
+        System.out.println("PASS: one-read movie staging and ordered picker acknowledgement, cancellation and timeout");
         bounds(AndroidServices.videoBudget(true, 713109));
         check("video/mp4".equals(AndroidServices.videoName("Demo.M4V")));
         check("video/quicktime".equals(AndroidServices.videoName("Demo.mov")));

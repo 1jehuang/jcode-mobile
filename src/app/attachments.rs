@@ -243,7 +243,7 @@ impl MobileApp {
     fn on_media(&mut self, request: u64, event: Event, cx: &mut Context<Self>) {
         let composer = self.screen == super::Screen::Chat && request == media::composer_revision();
         let pick = self.attach.target.filter(|pick| pick.request == request);
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         let item = matches!(event, Event::Attachment(_) | Event::Rejected(_));
         match event {
             #[cfg(target_os = "ios")]
@@ -309,10 +309,10 @@ impl MobileApp {
             }
             _ => return, // A deferred edit-menu command for a previous composer.
         }
-        // Always advance a shared library batch, even after duplicate or
+        // Always advance a shared picker batch, even after duplicate or
         // invalid items. Its next movie needs the owner's actual free bytes.
-        #[cfg(target_os = "ios")]
-        if item && let Some(pick) = pick.filter(|p| p.source == Source::Library && p.local)
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if item && let Some(pick) = pick.filter(|p| p.source != Source::Camera && p.local)
             && let Some((_, budget)) = self.pick_room(pick)
         {
             media::advance_pick(request, budget);

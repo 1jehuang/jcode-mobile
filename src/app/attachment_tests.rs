@@ -234,6 +234,18 @@ fn video_picker_only_charges_accepted_items_to_its_own_draft(cx: &mut TestAppCon
         app.on_media(batch.request, Event::Done, cx);
         assert!(app.pick_room(batch).is_none());
         assert_eq!(app.attach.pending, [clip(500)]);
+
+        // Android's Files picker can mix documents and videos in one batch.
+        let files = app.begin_pick(Source::Files).unwrap();
+        let note = SessionImage::file("note.txt", vec![b'a'; 32 * 1024]);
+        app.on_media(files.request, Event::Attachment(note.clone()), cx);
+        app.on_media(files.request, Event::Attachment(note), cx);
+        app.on_media(files.request, media::picker_status(10), cx);
+        assert_eq!(app.pick_room(files), room(2, 492));
+        app.on_media(files.request, Event::Attachment(clip(492)), cx);
+        assert_eq!(app.pick_room(files), room(1, 0));
+        app.on_media(files.request, Event::Done, cx);
+        assert!(app.pick_room(files).is_none());
     });
 }
 

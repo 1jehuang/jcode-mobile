@@ -124,6 +124,18 @@ pub(crate) fn pick(request: u64, source: crate::media::Source, limit: usize, bud
     })
     .unwrap_or(false)
 }
+pub(crate) fn advance_pick(request: u64, budget: crate::media::VideoBudget) {
+    let _ = with(|env, obj| {
+        env.call_method(
+            obj,
+            "advancePick",
+            "(JI)V",
+            &[JValue::Long(request as i64), JValue::Int(budget.bytes() as i32)],
+        )
+        .map(|_| ())
+    });
+}
+
 pub fn cancel_pick(request: u64) {
     let _ = with(|env, obj| {
         env.call_method(obj, "cancelMedia", "(J)V", &[JValue::Long(request as i64)])

@@ -50,6 +50,7 @@ public final class AndroidServices {
     private volatile long mediaRequest;
     private int mediaResultCode = -1;
     private volatile boolean mediaLocal;
+    private volatile PickBatch mediaBatch;
     private int mediaLimit, mediaSource, videoBytes;
     private AlertDialog cameraModes;
     private Uri cameraUri;
@@ -410,11 +411,36 @@ public final class AndroidServices {
     }
     private boolean currentMedia(long request) { return picking && mediaRequest == request; }
 
+    // Only a multi-item computer draft shares a byte allowance. GPUI knows
+    // which items actually entered the owning tab, including a parked tab.
+    // Never wait on the activity or GPUI thread, or reuse an old pick's reply.
+    static final class PickBatch {
+        private final long request;
+        private final ArrayBlockingQueue<Integer> room = new ArrayBlockingQueue<>(1);
+
+        PickBatch(long request) { this.request = request; }
+        void advance(long id, int remaining) {
+            if (id == request) room.offer(videoBudget(true, remaining));
+        }
+        void cancel() { room.offer(-1); }
+        int next(long timeoutMs) {
+            try {
+                Integer bytes = room.poll(timeoutMs, TimeUnit.MILLISECONDS);
+                return bytes == null ? -1 : bytes;
+            } catch (InterruptedException canceled) { Thread.currentThread().interrupt(); return -1; }
+        }
+    }
+    public void advancePick(long request, int remaining) {
+        PickBatch batch = mediaBatch;
+        if (batch != null) batch.advance(request, remaining);
+    }
+
     // Activity thread only. Never let cleanup from a canceled provider read
     // revoke the grant or release the picker belonging to a newer request.
     private void finishMedia(long request, int status) {
         if (!currentMedia(request)) return;
         picking = false;
+        if (mediaBatch != null) { mediaBatch.cancel(); mediaBatch = null; }
         mediaResultCode = -1;
         cleanupCamera();
         nativeMedia(request, status, null, null);
@@ -441,6 +467,7 @@ public final class AndroidServices {
         if (camera) android.util.Log.i("jcode", "Camera activity result=" + result + ", outputBytes=" + (cameraFile == null ? 0 : cameraFile.length()));
         if (result != Activity.RESULT_OK) { finishMedia(request, 2); return true; }
         ArrayList<Uri> uris = new ArrayList<>();
+        boolean overflow = false;
         if (cameraUri != null) uris.add(cameraUri);
         else if (data != null && data.getClipData() != null) {
             ClipData clip = data.getClipData();
@@ -453,12 +480,21 @@ public final class AndroidServices {
                 if (uris.size() == mediaLimit) break;
                 uris.add(uri);
             }
-            if (i < clip.getItemCount()) nativeMedia(request, 7, null, null);
+            overflow = i < clip.getItemCount();
         } else if (data != null && data.getData() != null) uris.add(data.getData());
+        final boolean skipped = overflow;
+        final PickBatch batch = mediaLocal && uris.size() > 1 ? new PickBatch(request) : null;
+        mediaBatch = batch;
         new Thread(() -> {
             boolean failed = uris.isEmpty();
-            for (Uri uri : uris) {
+            for (int i = 0; i < uris.size(); i++) {
+                int room = batch != null && i > 0 ? batch.next(30_000) : maxVideo;
                 if (!currentMedia(request)) return;
+                if (room < 0) {
+                    activity.runOnUiThread(() -> finishMedia(request, 3));
+                    return;
+                }
+                Uri uri = uris.get(i);
                 int unreadable = files ? 10 : 6;
                 try {
                     if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) throw new IOException("Invalid document");
@@ -479,9 +515,9 @@ public final class AndroidServices {
                         if (camera) android.util.Log.i("jcode", "Camera JPEG delivered to native media, bytes=" + bytes.length);
                     } else if (mime != null) {
                         unreadable = 5;
-                        deliverStream(request, uri, mime, false, maxVideo);
+                        deliverStream(request, uri, mime, false, room, batch == null ? 1 : uris.size() - i);
                     } else if (files) {
-                        deliverStream(request, uri, name != null ? name : displayName(uri), true, maxVideo);
+                        deliverStream(request, uri, name != null ? name : displayName(uri), true, room, 1);
                     } else {
                         unreadable = 5;
                         throw new IOException("Unsupported media type");
@@ -497,6 +533,9 @@ public final class AndroidServices {
             final boolean cameraFailed = failed;
             activity.runOnUiThread(() -> {
                 if (!currentMedia(request)) return;
+                // This notice isn't an item. Don't let it acknowledge the
+                // first result before GPUI has checked that actual attachment.
+                if (skipped) nativeMedia(request, 7, null, null);
                 finishMedia(request, uris.isEmpty() ? 3 : 1);
                 if (camera) android.util.Log.i("jcode", "Camera media completion=" + (cameraFailed ? "unavailable" : "done"));
             });
@@ -536,7 +575,7 @@ public final class AndroidServices {
         } catch (RuntimeException ignored) { /* Display names are optional. Never use the URI as a name. */ }
         return "attachment";
     }
-    private void deliverStream(long request, Uri uri, String mimeOrName, boolean file, int maxVideo) throws IOException {
+    private void deliverStream(long request, Uri uri, String mimeOrName, boolean file, int maxVideo, int selectionsLeft) throws IOException {
         if (!currentMedia(request)) return;
         byte[] bytes;
         if (file) {
@@ -546,7 +585,7 @@ public final class AndroidServices {
             }
         } else {
             VideoInput clip = maxVideo <= 0 ? null : VideoInput.read(activity.getCacheDir(), mimeOrName,
-                    maxVideo, 1, () -> currentMedia(request), activity.getContentResolver().openInputStream(uri));
+                    maxVideo, selectionsLeft, () -> currentMedia(request), activity.getContentResolver().openInputStream(uri));
             bytes = clip == null ? null : clip.bytes;
             if (clip != null) mimeOrName = clip.mime;
         }
