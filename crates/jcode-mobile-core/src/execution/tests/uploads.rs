@@ -198,6 +198,69 @@ fn direct_loopback_upload_preserves_media_order_holds_and_withdraws_before_accep
 }
 
 #[test]
+fn direct_loopback_video_after_text_waits_for_acceptance_not_just_the_sdk_write() {
+    for accepted in [true, false] {
+        let (posted, pending) = mpsc::channel();
+        let (port, server) = fixture(move |s| {
+            s.resume();
+            let mut first = s.expect("/v1/mobile/turn");
+            assert_eq!(first.body["content"], "begin");
+            let tid = first.headers["x-jcode-turn-id"].clone();
+            let path = format!("/v1/sessions/{SID}/turns/{tid}");
+            posted.send(()).unwrap();
+            // This later ordered control must reach the wire while the turn
+            // POST is still unanswered. An early interleave fails this fence.
+            s.rpc("rename_session").event(json!({
+                "ev":"session_renamed", "session_id":SID, "title":"ok", "display_title":"ok"
+            }));
+            let result = json!({"session_id":SID,"turn_id":tid,"response":"done"});
+            if accepted {
+                first.stream();
+                let post = s.expect(&format!("{path}/interleave"));
+                assert_eq!(post.body["images"], json!([jpeg(2)]));
+                let id = post.body["client_id"].clone();
+                post.respond(202, json!({"queued":true}));
+                first.sse(json!({"type":"progress","events":[
+                    {"kind":"interleaved","display_role":"user","client_ids":[id]}
+                ]}));
+                first.end("200 OK", result.to_string());
+            } else {
+                // A lost POST response can recover the result without ever
+                // opening an inbox. Never send or replay the held clip.
+                drop(first);
+                s.expect(&format!("{path}/result")).ok(result);
+            }
+        });
+        let (conn, rx, mut state) = ready(port);
+        state.apply_intent(LocalIntent::UserSentMessage("begin".into()));
+        conn.send(|id| Request::Message {
+            id,
+            content: "begin".into(),
+        });
+        pending.recv_timeout(WAIT).unwrap();
+        let row = queue(&conn, &mut state, 2);
+        conn.send(|id| Request::RenameSession {
+            id,
+            title: Some("ok".into()),
+        });
+        while state.is_processing {
+            assert!(!state.uploading_media());
+            state.apply(rx.recv_timeout(WAIT).unwrap());
+        }
+        assert!(!state.has_pending_interrupts());
+        assert_eq!(state.transcript.last().unwrap().text, "done");
+        assert_eq!(state.images_for(row), [clip(2)]);
+        assert_eq!(state.error_banner.is_none(), accepted);
+        assert_eq!(
+            state.take_rejected_prompt(row),
+            (!accepted).then(|| ("again".into(), vec![clip(2)]))
+        );
+        conn.stop();
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn direct_loopback_upload_refusal_releases_each_held_follow_up_for_edit_not_retry() {
     use super::rejections::{REFRESH, plain};
     let (open, gate) = mpsc::channel();

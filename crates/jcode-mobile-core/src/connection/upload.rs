@@ -55,7 +55,9 @@ pub(super) type Command = (Request, Option<Ticket>);
 #[derive(Default)]
 pub(super) struct Pending {
     uploading: Option<Ticket>,
-    waiting: Vec<Request>,
+    // Even a text-only turn needs a gateway inbox. Only media has a
+    // cancellable local decode, so its ticket cannot double as this gate.
+    waiting: Option<Vec<Request>>,
 }
 
 impl Pending {
@@ -64,9 +66,17 @@ impl Pending {
     }
 
     pub(super) fn dispatch(&mut self, request: Request, tx: &Sender<Command>) -> Result<(), ()> {
-        if self.uploading.is_some() && request.interrupt_id().is_some() {
-            self.waiting.push(request);
+        if let Some(waiting) = &mut self.waiting
+            && request.interrupt_id().is_some()
+        {
+            waiting.push(request);
             return Ok(());
+        }
+        if matches!(
+            request,
+            Request::Message { .. } | Request::MessageWithImages { .. }
+        ) {
+            self.waiting.get_or_insert_default();
         }
         let ticket = if matches!(request, Request::MessageWithImages { .. }) {
             let ticket = Ticket(Arc::new(AtomicBool::new(true)));
@@ -80,7 +90,7 @@ impl Pending {
 
     pub(super) fn accept(&mut self, tx: &Sender<Command>) -> Result<(), ()> {
         self.uploading = None;
-        for request in self.waiting.drain(..) {
+        for request in self.waiting.take().unwrap_or_default() {
             // The ordered worker checks the ticket again on handoff.
             tx.send((request, None)).map_err(|_| ())?;
         }
@@ -96,7 +106,7 @@ impl Pending {
         if let Some(ticket) = self.uploading.take() {
             ticket.claim();
         }
-        self.waiting.clear();
+        self.waiting = None;
         // Include items released to the ordered worker but still decoding.
         // Claim under the same lock as Take back, then notify outside it.
         let pending = std::mem::take(&mut *sends.lock().unwrap());
