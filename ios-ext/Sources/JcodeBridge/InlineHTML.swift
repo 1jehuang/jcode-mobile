@@ -1,5 +1,5 @@
-// Only Rust supplies the outer document. The web bit opts in to network
-// resources, not to navigation or privileges for the sandboxed child frame.
+// Rust marks live documents as connected. Keep older payloads and snapshots
+// offline. Resource loading never allows navigation or native privileges.
 import Foundation
 
 struct PreviewSource: Decodable {

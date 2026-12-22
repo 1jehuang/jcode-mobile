@@ -279,8 +279,8 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
     }
     @SuppressWarnings("deprecation")
     private void actions() throws Exception {
-        mount(10, fixture("actions", false));
-        await(() -> height == 180 && green(305, 240), "Offline actions fixture");
+        mount(10, fixture("actions", true));
+        await(() -> height == 180 && green(305, 240), "Inline fetch before first interaction");
         check(host.external.isEmpty() && host.picking == null && InlineHtmlTestActivity.draft == null,
                 "Synthetic click or onload obtained native activation");
         sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);

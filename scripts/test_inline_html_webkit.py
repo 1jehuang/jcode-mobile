@@ -56,6 +56,7 @@ addEventListener('click', e=>{ if (e.isTrusted) report('taps',++taps) },true);
 report('web',jcode.web);
 report('frozen',Object.isFrozen(jcode));
 report('isolated',self.origin==='null' && !window.webkit?.messageHandlers?.jcode);
+report('masked',['RTCPeerConnection','webkitRTCPeerConnection','WebTransport'].every(k=>window[k]===undefined));
 result('auto',jcode.sendPrompt('automatic'));
 document.querySelector('a').click();
 window.open('BASE/automatic');
@@ -111,7 +112,7 @@ def endpoint(Soup, certificate, hits):
             message.set_status(404, None)
             return
         mime, data = assets[path]
-        # Both fetches reach the server with Web on. Only one is readable.
+        # Both fetches reach the server in a live preview. Only one is readable.
         if path == '/fetch' and message.get_request_headers().get_one('Origin') == 'null':
             message.get_response_headers().append('Access-Control-Allow-Origin', '*')
         message.set_status(200, None)
@@ -142,7 +143,7 @@ def exercise(web):
     base = f'https://127.0.0.1:{server.get_uris()[0].get_port()}'
     http = base.replace('https:', 'http:')
     page = PAGE.replace('BASE', base).replace('HTTP', http).replace('SOCKET', base.replace('https:', 'wss:'))
-    command = [home / 'render'] + (['--web'] if web else [])
+    command = [home / 'render'] + ([] if web else ['--offline'])
     document = subprocess.check_output(command, input=page, encoding='utf-8')
 
     def observe(manager, value):
@@ -190,7 +191,9 @@ def exercise(web):
         wait_for(lambda: reports.get('taps') == row + 1)
 
     resources = {'script', 'fetch', 'image', 'media', 'ws'}
-    expected = dict.fromkeys(resources, web) | {'auto': False, 'web': web, 'isolated': True, 'denied': False, 'frozen': True}
+    expected = dict.fromkeys(resources, web) | {
+        'auto': False, 'web': web, 'isolated': True, 'masked': True, 'denied': False, 'frozen': True,
+    }
     wait_for(lambda: expected.keys() <= reports.keys() and titles)
     assert reports['web'] is web and reports == expected and not requests, (reports, requests)
     assert titles == {'jc-size:400:480'}, titles

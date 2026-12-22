@@ -1,5 +1,6 @@
-//! Only the host picks the network policy. Generated HTML is an attribute value,
-//! never executable in the outer page. This renderer has no GPUI dependencies.
+//! Live previews can use HTTPS and WSS. Legacy snapshots stay offline.
+//! Generated HTML is an attribute value, never executable in the outer page.
+//! This renderer has no GPUI dependencies.
 const OFFLINE: &str = "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src 'none'";
 const WEB: &str = "script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src https: wss:; worker-src blob:";
 
@@ -40,7 +41,7 @@ srcdoc="{guest}"></iframe><script>{resize}</script></body></html>"#
 mod tests {
     use super::*;
     #[test]
-    fn only_the_host_can_grant_network_access() {
+    fn live_and_snapshot_documents_keep_the_same_sandbox() {
         for web in [false, true] {
             let s = render(
                 r#""</iframe><button onclick="go()">A &amp; B</button>"#,

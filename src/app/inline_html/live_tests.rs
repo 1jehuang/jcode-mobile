@@ -65,6 +65,13 @@ fn settle(cx: &mut VisualTestContext) {
 fn latest() -> Value {
     TEST_BATCHES.with_borrow(|b| b.last().expect("a native surface batch").clone())
 }
+fn assert_connected(source: &Value) {
+    assert_eq!(source["web"], true);
+    let document = source["document"].as_str().unwrap();
+    assert!(document.contains("connect-src https: wss:"));
+    assert!(document.contains("sandbox=\"allow-scripts\""));
+    assert!(document.contains("frame-src 'none'"));
+}
 fn body(cx: &mut VisualTestContext) -> Bounds<Pixels> {
     cx.debug_bounds("html-body-page-2")
         .expect("visible card body")
@@ -121,9 +128,12 @@ fn mounts_without_opening_and_only_the_title_can_expand(cx: &mut TestAppContext)
     let sent = TEST_BATCHES.take();
     let first = &sent[0][0];
     assert_eq!(first["source"]["title"], "Live card");
-    let document = first["source"]["document"].as_str().unwrap();
+    assert_connected(&first["source"]);
     assert!(
-        document.contains("sandbox=\"allow-scripts\"") && document.contains("&lt;button&gt;Count")
+        first["source"]["document"]
+            .as_str()
+            .unwrap()
+            .contains("&lt;button&gt;Count")
     );
     assert_eq!(
         sent.iter()
@@ -151,73 +161,7 @@ fn mounts_without_opening_and_only_the_title_can_expand(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn web_access_is_local_reversible_and_never_restored_from_html(cx: &mut TestAppContext) {
-    let (_native, view, cx) = page(cx);
-    let current = || {
-        let id = latest()[0]["id"].clone();
-        TEST_BATCHES.with_borrow(|batches| {
-            batches
-                .iter()
-                .rev()
-                .map(|batch| &batch[0])
-                .find(|item| item["id"] == id && item.get("source").is_some())
-                .expect("insertion for the visible native view")
-                .clone()
-        })
-    };
-    let offline = current();
-    assert_eq!(offline["source"]["web"], false);
-    assert!(
-        offline["source"]["document"]
-            .as_str()
-            .unwrap()
-            .contains("connect-src 'none'")
-    );
-    tap(cx, "html-web-page-2");
-    settle(cx);
-    let online = current();
-    assert_ne!(online["id"], offline["id"]);
-    assert_eq!(online["source"]["web"], true);
-    assert!(
-        online["source"]["document"]
-            .as_str()
-            .unwrap()
-            .contains("connect-src https: wss:")
-    );
-    assert!(
-        TEST_OPENS.take().is_empty(),
-        "the toggle does not expand the card"
-    );
-    tap(cx, "html-open-page-2");
-    assert_eq!(TEST_OPENS.take(), vec![online["source"].clone()]);
-    native::event(offline["id"].as_u64().unwrap(), 2, 0., 0.);
-    settle(cx);
-    assert_eq!(latest()[0]["id"], online["id"], "old WebView callback");
-    tap(cx, "html-web-page-2");
-    settle(cx);
-    let revoked = current();
-    assert_ne!(revoked["id"], online["id"]);
-    assert_eq!(revoked["source"], offline["source"]);
-    tap(cx, "html-web-page-2");
-    settle(cx);
-    assert_eq!(current()["source"]["web"], true);
-    view.update(cx, |app, cx| {
-        app.session.transcript[1].tool_calls[0].input = json!({
-            "title":"Live card", "html":"<script>window.web=true</script>", "web":true
-        })
-        .to_string();
-        cx.notify();
-    });
-    settle(cx);
-    assert_eq!(
-        current()["source"]["web"],
-        false,
-        "new content does not inherit a grant"
-    );
-}
-
-#[gpui::test]
-fn identical_neighbors_do_not_share_web_access(cx: &mut TestAppContext) {
+fn identical_live_cards_connect_without_reloading_their_neighbor(cx: &mut TestAppContext) {
     let (_native, view, cx) = page(cx);
     let original = latest()[0]["id"].as_u64().unwrap();
     measure(cx, original, 94.);
@@ -228,24 +172,20 @@ fn identical_neighbors_do_not_share_web_access(cx: &mut TestAppContext) {
         cx.notify();
     });
     settle(cx);
-    let other = latest()[0]["id"].as_u64().unwrap();
-    assert_ne!(other, original);
-    measure(cx, other, 94.);
-    tap(cx, "html-web-page-3");
-    settle(cx);
     let mounts = latest();
+    assert_connected(&mounts[0]["source"]);
     assert_eq!(mounts[1]["id"], original, "neighbor was not reloaded");
-    assert_ne!(mounts[0]["id"], other);
+    assert!(mounts[1].get("source").is_none());
+    assert_ne!(mounts[0]["id"], original);
     measure(cx, mounts[0]["id"].as_u64().unwrap(), 94.);
     tap(cx, "html-open-page-3");
     tap(cx, "html-open-page-2");
     let readers = TEST_OPENS.take();
-    assert_eq!(readers[0]["web"], true);
-    assert_eq!(readers[1]["web"], false);
+    assert_eq!(readers, vec![mounts[0]["source"].clone(); 2]);
 }
 
 #[gpui::test]
-fn web_and_reader_have_separate_tap_targets_at_large_type(cx: &mut TestAppContext) {
+fn full_width_header_opens_the_reader_at_large_type(cx: &mut TestAppContext) {
     let _settings = crate::system::settings_fixture(1.8, true, true);
     let (_native, view, cx) = page(cx);
     cx.simulate_resize(size(px(320.), px(568.)));
@@ -258,20 +198,14 @@ fn web_and_reader_have_separate_tap_targets_at_large_type(cx: &mut TestAppContex
         cx.notify();
     });
     settle(cx);
-    for _ in 0..2 {
-        let open = cx.debug_bounds("html-open-page-2").unwrap();
-        let web = cx.debug_bounds("html-web-page-2").unwrap();
-        let card = cx.debug_bounds("html-preview-page-2").unwrap();
-        for control in [open, web] {
-            assert!(control.size.width >= px(44.) && control.size.height >= px(44.));
-            assert!(control.left() >= card.left() && control.right() <= card.right());
-            assert!(control.bottom() <= body(cx).top());
-        }
-        assert!(open.right() <= web.left());
-        tap(cx, "html-web-page-2");
-        settle(cx);
-    }
-    assert!(TEST_OPENS.take().is_empty());
+    let open = cx.debug_bounds("html-open-page-2").unwrap();
+    let card = cx.debug_bounds("html-preview-page-2").unwrap();
+    assert!(open.size.height >= px(44.));
+    assert_eq!(open.size.width, body(cx).size.width);
+    assert!(open.left() >= card.left() && open.right() <= card.right());
+    assert!(open.bottom() <= body(cx).top());
+    tap(cx, "html-open-page-2");
+    assert_connected(&TEST_OPENS.take()[0]);
 }
 
 #[gpui::test]
@@ -397,6 +331,7 @@ fn clipped_pans_release_follow_and_hidden_cards_cannot_scroll_the_next_chat(
     tap(cx, "map-tab-0");
     settle(cx);
     assert_eq!(latest()[0]["source"]["title"], "Live card");
+    assert_connected(&latest()[0]["source"]);
     view.update(cx, |app, cx| app.new_tab(cx));
     settle(cx);
     assert_eq!(latest(), json!([]));
@@ -486,15 +421,27 @@ fn replacement_and_render_failure_keep_the_full_screen_escape(cx: &mut TestAppCo
     let (_native, view, cx) = page(cx);
     let original = latest()[0]["id"].as_u64().unwrap();
     view.update(cx, |app, cx| {
-        app.session.transcript[1] = entry(2, "<input type=range>");
+        app.session.transcript[1].tool_calls[0].input = json!({
+            "title":"Live card", "html":"<input type=range>", "web":false
+        })
+        .to_string();
         cx.notify();
     });
     settle(cx);
     let id = latest()[0]["id"].as_u64().unwrap();
     assert_ne!(id, original);
+    let source = latest()[0]["source"].clone();
+    assert_connected(&source);
+    native::event(original, 2, 0., 0.);
+    settle(cx);
+    assert_eq!(
+        latest()[0]["id"],
+        id,
+        "ignore callbacks from a replaced mount"
+    );
     native::event(id, 2, 0., 0.);
     settle(cx);
     assert_eq!(latest(), json!([]));
     tap(cx, "html-open-page-2");
-    assert_eq!(TEST_OPENS.with_borrow(Vec::len), 1);
+    assert_eq!(TEST_OPENS.take(), vec![source]);
 }

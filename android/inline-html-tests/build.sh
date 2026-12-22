@@ -27,9 +27,9 @@ else
     rustc --edition=2024 scripts/inline_html_document.rs -o "$STAGE/wrap"
 fi
 "$STAGE/wrap" < "$TEST/actions.html" > "$STAGE/assets/actions.html"
-"$STAGE/wrap" --web < "$TEST/actions.html" > "$STAGE/assets/reader.html"
-"$STAGE/wrap" < "$TEST/network.html" > "$STAGE/assets/offline.html"
-"$STAGE/wrap" --web < "$TEST/network.html" > "$STAGE/assets/web.html"
+cp "$STAGE/assets/actions.html" "$STAGE/assets/reader.html"
+"$STAGE/wrap" --offline < "$TEST/network.html" > "$STAGE/assets/offline.html"
+"$STAGE/wrap" < "$TEST/network.html" > "$STAGE/assets/web.html"
 cp "$TEST/native-guard.html" "$STAGE/assets/"
 # Trust only the local TLS fixture in this throwaway test APK. No device trust changes.
 openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=Inline HTML fixture' \

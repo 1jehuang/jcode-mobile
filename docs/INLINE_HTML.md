@@ -7,17 +7,13 @@ open a tour in your regular browser. The tour site doesn't get Jcode actions.
 
 ## Using a card
 
-- **Open ↗** opens a full-screen copy with the same network setting. It
-  reloads the HTML, not the selections made in the inline view.
-- **Web off** is the starting state. The document can run its own JavaScript
-  and use embedded data. A tap can still open an external link, copy or
-  share text, select a file or start an unsent draft.
-- Tap **Web off** to turn on network access for this card. This reloads it.
-  **Only do this for content you trust**: scripts, including those loaded
-  from a website, can send data in the preview or selected files over the
-  network. Tap **Web on** to reload offline. This cannot undo prior requests.
-  No permission is written to the transcript, granted to neighboring cards
-  or accepted from an agent. A fresh card starts offline.
+- Live previews can load online resources as soon as they appear, including
+  when you revisit a chat. No setup or reload is needed.
+- **Open ↗** opens a full-screen copy. It reloads the HTML, not the
+  selections made in the inline view. Links open outside the preview.
+- Scripts can send data from the preview over the network. Only enter
+  sensitive information or choose files if you trust the preview and its
+  sources. The preview cannot read other files or your chat history.
 
 ## Authoring a preview
 
@@ -52,7 +48,7 @@ the request was accepted, not whether a recipient received anything.
 
 | `window.jcode` | Effect |
 | --- | --- |
-| `web` | Boolean, fixed for the lifetime of the document. |
+| `web` | `true` in live previews, `false` for offline snapshots. Not a connectivity check. |
 | `openURL(url)` | Hand an HTTP(S) URL without credentials to the system. |
 | `copyToClipboard(text)` | Write text. No clipboard reads. |
 | `share(text)` | Present the system share sheet. The user picks a destination. |
@@ -62,8 +58,8 @@ Drafts normalize Windows line endings to newlines and reject other control
 characters except tabs and newlines, as well as bidirectional formatting
 controls. A URL in the draft is literal text, not a command or deep link.
 
-With Web on, HTTPS scripts, stylesheets, fonts, images, media, fetch and
-secure WebSockets are available. The origin is opaque, so cross-origin rules
+Live previews support HTTPS scripts, stylesheets, fonts, images, media,
+fetch and secure WebSockets. The origin is opaque, so cross-origin rules
 still apply. Don't send credentials, assume a logged-in browser session, or
 use the preview as a proxy. Page redirects, child browsing contexts, local
 paths, native code execution and arbitrary Jcode tool calls are not supported.
@@ -74,7 +70,8 @@ paths, native code execution and arbitrary Jcode tool calls are not supported.
   wrapper for both platforms without GPUI. Untrusted HTML runs only inside
   the frame. The first injected script binds a private message port before
   author scripts run. The outer document validates actions, separate from
-  numeric sizing hints. Network policy is chosen by the native header.
+  numeric sizing hints. Rust supplies the same policy to the sandbox and
+  native host based on whether the surface is live or a legacy snapshot.
 - **Platform hosts:** WebKit on iOS and WebView on Android own rendering,
   lifecycle, native gesture checks, system browser handoff and pickers.
   Non-interactive snapshots stay offline and do not receive actions.

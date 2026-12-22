@@ -32,7 +32,8 @@
   Promise.all([!!window.loaded, image, audio, socket, read(root + 'fetch'),
     cookies,
     read(root + 'private'), read(root.replace('127.0.0.1', 'localhost') + 'wrong-host'),
-    read('file:///data/data/org.jcode.mobile.inlinehtmltests/private'), read('content://org.jcode.mobile.inlinehtmltests/private')
+    read('file:///data/data/org.jcode.mobile.inlinehtmltests/private'), read('content://org.jcode.mobile.inlinehtmltests/private'),
+    ['RTCPeerConnection','webkitRTCPeerConnection','WebTransport'].some(key => window[key] !== undefined)
   ]).then(results => {
     const failure = results.findIndex((value, index) => value !== (index < 6 && jcode.web));
     document.body.style.height = (failure < 0 ? (jcode.web ? 172 : 171) : 140 + failure) + 'px';

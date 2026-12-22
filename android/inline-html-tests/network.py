@@ -78,7 +78,7 @@ def run(stage, adb, target):
             server.shutdown()
     expected = {'/web/' + name for name in ('slow.js', 'art.svg', 'tone.wav', 'fetch', 'private', 'socket',
                                            'set-cookie', 'cookies')}
-    expected.add('/reader/fetch')
+    expected.update(('/actions/fetch', '/reader/fetch'))
     if Fixture.paths != expected:
         raise SystemExit(f'Unexpected network traffic: missing={expected - Fixture.paths}, extra={Fixture.paths - expected}')
 

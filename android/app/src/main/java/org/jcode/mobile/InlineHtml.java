@@ -26,7 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import org.json.JSONObject;
 
-/** A fresh opaque WebView per document. Rust owns the sandbox and network opt-in. */
+/** Rust supplies a connected sandbox for live views and an offline one for snapshots. */
 final class InlineHtml {
     interface Result { void frame(long id, byte[] png); }
     private static native boolean nativeHtmlDraft(String text);

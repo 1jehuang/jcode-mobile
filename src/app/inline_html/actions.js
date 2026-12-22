@@ -1,10 +1,9 @@
 // Runs first in the opaque frame, before any generated JavaScript. The
 // original page gets one private port. A navigation cannot inherit it.
 web => {
-  if (!web) {
-    for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
-      try { Object.defineProperty(window, name, {value:undefined, configurable:false}); } catch {}
-    }
+  // Match the iOS host. Live resource loading does not need peer transports.
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
+    try { Object.defineProperty(window, name, {value:undefined, configurable:false}); } catch {}
   }
   const {port1, port2} = new MessageChannel();
   const send = port1.postMessage.bind(port1);

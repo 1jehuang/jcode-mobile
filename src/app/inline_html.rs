@@ -84,6 +84,7 @@ impl RenderOnce for Card {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme;
         let light = theme.background.l > 0.5;
+        let live = native::live();
         let mut hash = DefaultHasher::new();
         (
             self.tab,
@@ -92,16 +93,9 @@ impl RenderOnce for Card {
             &self.doc.title,
             &self.doc.html,
             light,
+            live,
         )
             .hash(&mut hash);
-        // A grant belongs to this version of this card, never the tool input,
-        // transcript history or a different card. Change the mount key on toggle
-        // so the native client cannot reuse a WebView under a different policy.
-        let live = native::live();
-        let access = live
-            .then(|| window.use_keyed_state(("html-web-access", hash.finish()), cx, |_, _| false));
-        let web = access.as_ref().is_some_and(|flag| *flag.read(cx));
-        web.hash(&mut hash);
         let id = hash.finish();
         let title: String = self
             .doc
@@ -120,8 +114,13 @@ impl RenderOnce for Card {
                     }
                 })
                 .detach();
-                let payload =
-                    serde_json::json!({"title":title,"web":web,"document":document::render(&self.doc.html, light, web)});
+                // Live cards and their full-screen readers use the same connected
+                // document. Only legacy snapshot hosts get an offline source.
+                let payload = serde_json::json!({
+                    "title": title,
+                    "web": live,
+                    "document": document::render(&self.doc.html, light, live),
+                });
                 Preview {
                     requested: false,
                     image: None,
@@ -139,7 +138,6 @@ impl RenderOnce for Card {
         let paint = state.clone();
         let height = self.host.height(id, window.viewport_size().height.into());
         let head = self.call.clone();
-        let web_call = self.call.clone();
         let body = self.call.clone();
         div()
             .id(("html-preview", id))
@@ -156,70 +154,37 @@ impl RenderOnce for Card {
             .rounded(px(12.))
             .child(
                 div()
+                    .id(("html-open", id))
+                    .debug_selector(move || format!("html-open-{head}"))
+                    .cursor_pointer()
+                    .a11y_button(format!("Open full screen: {title}"))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        if !native::show(&state.read(cx).payload.to_string()) {
+                            state.update(cx, |s, cx| {
+                                s.failed = true;
+                                cx.notify();
+                            });
+                        }
+                    })
                     .flex_none()
                     .h(surfaces::header())
                     .flex()
                     .items_center()
                     .w_full()
+                    .gap(px(8.))
+                    .px(px(12.))
                     .child(
-                        div()
-                            .id(("html-open", id))
-                            .debug_selector(move || format!("html-open-{head}"))
-                            .cursor_pointer()
-                            .a11y_button(format!("Open full screen: {title}"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                if !native::show(&state.read(cx).payload.to_string()) {
-                                    state.update(cx, |s, cx| {
-                                        s.failed = true;
-                                        cx.notify();
-                                    });
-                                }
-                            })
+                        super::label(title, theme.text_strong, 13.)
                             .flex_1()
                             .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .pl(px(12.))
-                            .pr(px(if live { 4. } else { 12. }))
-                            .child(super::label(title, theme.text_strong, 13.).flex_1().min_w_0().truncate())
-                            .child(super::label("Open ↗", theme.text_secondary, 12.).flex_none().whitespace_nowrap()),
+                            .truncate(),
                     )
-                    .when_some(access, |header, access| {
-                        header.child(
-                            div()
-                                .id(("html-web", id))
-                                .debug_selector(move || format!("html-web-{web_call}"))
-                                .a11y_button(if web {
-                                    "Web access on. Reload this preview offline"
-                                } else {
-                                    "Web access off. Allow this preview to access the internet and reload"
-                                })
-                                .cursor_pointer()
-                                .h_full()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .pl(px(4.))
-                                .pr(px(10.))
-                                .child(
-                                    super::label(if web { "Web on" } else { "Web off" },
-                                        if web { theme.background } else { theme.text_secondary }, 12.)
-                                        .whitespace_nowrap()
-                                        .rounded_full()
-                                        .px(px(9.))
-                                        .py(px(4.))
-                                        .bg(if web { theme.accent } else { theme.raised }),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    access.update(cx, |enabled, _| *enabled = !web);
-                                    window.refresh();
-                                }),
-                        )
-                    }),
+                    .child(
+                        super::label("Open ↗", theme.text_secondary, 12.)
+                            .flex_none()
+                            .whitespace_nowrap(),
+                    ),
             )
             .child(
                 div()
@@ -254,9 +219,10 @@ impl RenderOnce for Card {
                                     self.host.place(self.tab, id, paint, bounds, window);
                                     return;
                                 }
-                                // Legacy native builds only support offline snapshots.
-                                // Do not run a browser for off-screen transcript measurement.
-                                if web || !bounds.intersects(&window.content_mask().bounds)
+                                // Never pass a live document to the passive snapshot API,
+                                // even after a failed mount or during off-screen measurement.
+                                if live
+                                    || !bounds.intersects(&window.content_mask().bounds)
                                     || paint.read(cx).requested
                                 {
                                     return;
