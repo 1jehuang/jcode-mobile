@@ -26,6 +26,11 @@ impl<T> List<T> {
     const NIL: Self = Self(0, PhantomData);
 }
 
+// For indexed lists the high bit marks a non-adjacent link anywhere in
+// the tail. Incrementing the length preserves that bit and cannot overflow.
+const GAP: u32 = 1 << 31;
+const _: () = assert!(MAX_CELLS < GAP as usize);
+
 struct Cell<T> {
     head: T,
     tail: List<T>,
@@ -33,6 +38,9 @@ struct Cell<T> {
 }
 
 trait Stored: Copy {
+    // Index geometry tables, not the much larger population of short-lived
+    // scalar lists (e.g. output bytes), which are mostly traversed once.
+    const INDEXED: bool = size_of::<Self>() > size_of::<u32>();
     fn cells(p: &Pools) -> &[Cell<Self>];
     fn cells_mut(p: &mut Pools) -> &mut Vec<Cell<Self>>;
 }
@@ -106,8 +114,11 @@ impl Machine {
     fn cons<T: Stored>(&mut self, head: T, tail: List<T>) -> Option<List<T>> {
         self.pay(1)?;
         self.cells = self.cells.checked_sub(1)?;
-        let len = self.len(tail) + 1;
+        let mut len = self.cell(tail).map_or(0, |c| c.len) + 1;
         let pool = T::cells_mut(&mut self.pools);
+        if T::INDEXED && tail.0 != 0 && tail.0 as usize != pool.len() {
+            len |= GAP;
+        }
         if pool.len() == pool.capacity() {
             grow(&mut self.bytes, pool)?;
         }
@@ -127,14 +138,29 @@ impl Machine {
 
     #[inline]
     fn len<T: Stored>(&self, list: List<T>) -> u32 {
-        self.cell(list).map_or(0, |c| c.len)
+        self.cell(list).map_or(0, |c| c.len & !GAP)
     }
 
     fn get<T: Stored>(&mut self, mut list: List<T>, i: u32) -> Option<Option<T>> {
-        if i >= self.len(list) {
+        let len = self.cell(list).map_or(0, |c| c.len);
+        if i >= (len & !GAP) {
             return Some(None);
         }
+        // Charge the full logical traversal even when the cells form a run.
         self.pay(i as usize + 1)?;
+        if T::INDEXED && len & GAP == 0 {
+            let id = list.0.checked_sub(i)?;
+            #[cfg(test)]
+            {
+                let mut cursor = list;
+                for _ in 0..i {
+                    cursor = self.cell(cursor).unwrap().tail;
+                }
+                assert_eq!(id, cursor.0);
+            }
+            list.0 = id;
+            return Some(Some(self.cell(list)?.head));
+        }
         for _ in 0..i {
             list = self.cell(list)?.tail;
         }
@@ -195,8 +221,7 @@ impl Machine {
         Some(ys)
     }
 
-    fn text(&mut self, s: &[u8]) -> Option<List<u32>> {
-        let mut xs = List::NIL;
+    fn prepend(&mut self, s: &[u8], mut xs: List<u32>) -> Option<List<u32>> {
         for &c in s.iter().rev() {
             xs = self.cons(u32::from(c), xs)?;
         }
@@ -207,7 +232,7 @@ impl Machine {
         if source.is_empty() || source.len() > MAX_INPUT || !source.is_ascii() {
             return None;
         }
-        let input = self.text(source.as_bytes())?;
+        let input = self.prepend(source.as_bytes(), List::NIL)?;
         let mut output = self.filterMain(input)??;
         let len = self.len(output) as usize;
         if len > MAX_OUTPUT {
@@ -235,6 +260,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn escaping_writes_each_entity_straight_onto_the_suffix() {
+        let mut m = Machine::new();
+        let text = "&".repeat(12_936);
+        let svg = m.run(&format!("graph LR; A[\"{text}\"]")).unwrap();
+        assert_eq!(svg.len(), MAX_OUTPUT);
+        assert!(
+            String::from_utf8(svg)
+                .unwrap()
+                .contains(&"&amp;".repeat(12_936))
+        );
+        assert!(MAX_CELLS - m.cells < 120_000);
+    }
+
+    #[test]
     fn chart_has_room_to_spare_and_every_resource_is_enforced() {
         let input = include_str!("../tests/fixtures/chat.mmd");
         let mut m = Machine::new();
@@ -244,7 +283,7 @@ mod tests {
         // Regression ceilings in native units, not a speed claim or new limits.
         assert!((1..1_000_000).contains(&charged));
         assert!(MAX_BYTES - m.bytes < 1024 * 1024);
-        assert!(MAX_CELLS - m.cells < 40_000);
+        assert!(MAX_CELLS - m.cells < 24_000);
 
         let mut exhausted = Machine::new();
         exhausted.fuel = charged - 1;

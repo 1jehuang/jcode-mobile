@@ -41,6 +41,15 @@ are limited to natural numbers and list representation operations. The
 runtime uses immutable typed list indices, not recursive ownership. Arithmetic
 above the original 31-bit natural range rejects, subtraction saturates.
 
+Two representation choices avoid extra traversals. A list of records with
+adjacent links can be indexed by subtracting the offset from its cell ID.
+A non-adjacent link marks the entire prefix for ordinary tail traversal.
+Both paths pay for every logical step. Fixed SVG tokens are closed ASCII
+lists in the checked writer. The extractor verifies that the writer appends
+those bytes to the current suffix and emits a static table, not a temporary
+list per token. Escaped label bytes follow the same Form branches as before.
+Their visible list constructors reduce directly onto the suffix.
+
 The Form proofs concern the source functions. They prove the same winner
 and output, and exact work in specific models (for example, one event per
 pair of legs on different wires). They do **not** verify the extractor,

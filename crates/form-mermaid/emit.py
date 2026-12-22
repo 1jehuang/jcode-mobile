@@ -56,17 +56,18 @@ def simple(t, op, name, xs):
     return arm(t, name, xs)
 
 
-def string_literal(x):
+def fixed_literal(x):
+    """Only a closed Form List Nat of ASCII bytes may be stored statically."""
     data = []
     while x.op == 'ctor' and x.args[0] == 'consL':
         _, h, x = x.args
         if h.op != 'num' or not 0 <= h.args[0] <= 127:
-            return None
+            raise ValueError('nonliteral or non-ASCII dsFixed byte')
         data.append(h.args[0])
-    if len(data) >= 2 and x.op == 'ctor' and x.args[0] == 'nilL':
-        text = ''.join(chr(d) if 32 <= d < 127 and d not in (34, 92) else f'\\x{d:02x}' for d in data)
-        return f'self.text(b"{text}")?'
-    return None
+    if x.op != 'ctor' or x.args[0] != 'nilL':
+        raise ValueError('dynamic dsFixed, review document representation')
+    text = ''.join(chr(d) if 32 <= d < 127 and d not in (34, 92) else f'\\x{d:02x}' for d in data)
+    return f'b"{text}"'
 
 
 def linear(x, uid):
@@ -122,7 +123,8 @@ def demanded(x):
 
 
 class Block:
-    def __init__(self, parent, bindings=(), records=None):
+    def __init__(self, parent, bindings=(), records=None, literals=None):
+        self.literals = parent.literals if parent else literals
         self.records = parent.records if parent else records
         self.ids = parent.ids if parent else count()
         self.names = parent.names.copy() if parent else {}
@@ -157,8 +159,15 @@ class Block:
                 n, *params = x.args
                 if x.op == 'ctor' and x.type.name in self.records:
                     rhs = str(x.type) + args(self.value(a) for a in params)
+                elif x.op == 'ctor' and n == 'dsFixed':
+                    data, = params
+                    literal = fixed_literal(data)
+                    # The pool cell stays small even on 64-bit targets. No
+                    # fixed byte list or fat slice pointer per occurrence.
+                    index = self.literals.setdefault(literal, len(self.literals))
+                    rhs = simple(x.type, x.op, n, [str(index)])
                 else:
-                    rhs = string_literal(x) or simple(x.type, x.op, n, [self.value(a) for a in params])
+                    rhs = simple(x.type, x.op, n, [self.value(a) for a in params])
             self.cost += 1
             v = self.names[x] = self.new()
             self.lines.append(f'let {v}: {x.type} = {rhs};')
@@ -326,7 +335,14 @@ class Block:
             b = Block(self, vs)
             b.names[params[0]] = 'out'
             pat = arm(Type('DSvgDoc'), name, [b.names[t] for t in vs])
-            s = b.finish(b.value(body))
+            if name == 'dsFixed':
+                data, = vs
+                # Resolve a static index only where Form appends these exact
+                # bytes, in order, to the current suffix.
+                assert body is expr(body.type, 'prim', 'append', data, params[0])
+                s = b.finish(f'self.prepend(FIXED.get({b.names[data]} as usize)?, out)?')
+            else:
+                s = b.finish(b.value(body))
             loop.append('        ' + pat + ' => ' + s.replace('\n', '\n        ') + ',')
         loop += ['        Doc::dsJoin(a, b) => { self.push(a.0)?; doc = b; continue; }',
                  '    };', '    if self.stack.len() == base { break out; }',
@@ -354,17 +370,23 @@ def generate(p, frame):
                 name = 'Doc' if t.name == 'DSvgDoc' else t.name
                 lines.append('enum ' + name + ' {')
                 for c, fs in cases:
+                    if c == 'dsFixed':
+                        assert t.name == 'DSvgDoc' and tuple(map(str, fs)) == ('List<u32>',)
+                        fs = ('u32',)
                     lines.append(f'    {c}' + (args(fs) if fs else '') + ',')
                 lines.append('}')
     lines.append('pools! {')
     lines.extend(f'    p{i}: {t},' for i, t in enumerate(sorted(pools)))
     lines += ['}', 'impl Machine {']
+    literals = {}
     for name, (params, body) in p.methods.items():
-        b = Block(None, params, records)
+        b = Block(None, params, records, literals)
         val = b.value(body)
         signature = args(['&mut self'] + [f'{b.names[v]}: {v.type}' for v in params])
         public = 'pub(super) ' if name == 'filterMain' else ''
         code = b.finish(f'Some({val})')
         lines.append(f'    {public}fn {name}{signature} -> Option<{body.type}> ' + code.replace('\n', '\n    '))
-    lines.append('}')
+    lines += ['}', 'const FIXED: &[&[u8]] = &[']
+    lines.extend(f'    {s},' for s in literals)
+    lines.append('];')
     return '\n'.join(lines) + '\n'

@@ -40,6 +40,22 @@ class Expr:
 @cache
 def expr(t, op, *args):
     if op == 'prim':
+        # Reduce the defining equations on exposed constructors only. For
+        # XML entities this builds directly on the selected suffix, without
+        # allocating another list and traversing it just to append it.
+        if args[0] == 'append':
+            _, xs, ys = args
+            if xs.op == 'case':
+                scrut, arms = xs.args
+                branches = tuple((tag, vs, expr(t, op, 'append', branch, ys))
+                                 for tag, vs, branch in arms)
+                return expr(t, 'case', scrut, branches)
+            if xs.op == 'ctor':
+                if xs.args[0] == 'nilL':
+                    return ys
+                cons, first, rest = xs.args
+                assert cons == 'consL'
+                return expr(t, 'ctor', cons, first, expr(t, op, 'append', rest, ys))
         if args[0] == 'zero':
             return expr(t, 'num', 0)
         if args[0] == 'succ' and args[1].op == 'num':
@@ -80,9 +96,10 @@ def head(t):
     return t
 
 
-# These short-circuiting combinators are reduced before emitting calls.
+# Expose short-circuiting branches and the constructors of document literals.
 INLINE = {'pick', 'andB', 'orB', 'notB', 'implB', 'optGet', 'drIf', 'dstAnd',
-          'dstWhen', 'dgrOffset', 'dlxTag', 'drkReady', 'dgrVia', 'dPut', 'dEmpty', 'dCat'}
+          'dstWhen', 'dgrOffset', 'dlxTag', 'drkReady', 'dgrVia',
+          'dsOct', 'dsEntity', 'dPut', 'dEmpty', 'dCat'}
 # Only the reviewed arithmetic and list representation are intrinsic. Even
 # predicates, reverse, head and tail come from the checked eliminators.
 PRIMITIVES = {'zero', 'succ', 'add', 'mul', 'natSub', 'leb', 'beq', 'natDiv',

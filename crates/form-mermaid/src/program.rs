@@ -45,7 +45,7 @@ struct DPoint(u32, u32);
 struct DWire(List<DPoint>, DRect);
 #[derive(Clone, Copy)]
 enum Doc {
-    dsFixed(List<u32>),
+    dsFixed(u32),
     dsNumber(u32),
     dsChars(List<u32>),
     dsPoints(List<DPoint>),
@@ -358,139 +358,161 @@ impl Machine {
         };
         Some(_v2)
     }
-    fn dsEntity(&mut self, _v0: u32) -> Option<List<u32>> {
-        self.pay(2)?;
-        let _v1: bool = _v0 == 60u32;
-        let _v25: List<u32> = match _v1 {
-            true => {
-                self.pay(1)?;
-                let _v2: List<u32> = self.text(b"&lt;")?;
-                _v2
-            },
-            false => {
-                self.pay(2)?;
-                let _v3: bool = _v0 == 62u32;
-                let _v24: List<u32> = match _v3 {
-                    true => {
-                        self.pay(1)?;
-                        let _v4: List<u32> = self.text(b"&gt;")?;
-                        _v4
-                    },
-                    false => {
-                        self.pay(2)?;
-                        let _v5: bool = _v0 == 38u32;
-                        let _v23: List<u32> = match _v5 {
-                            true => {
-                                self.pay(1)?;
-                                let _v6: List<u32> = self.text(b"&amp;")?;
-                                _v6
-                            },
-                            false => {
-                                self.pay(2)?;
-                                let _v7: bool = _v0 == 34u32;
-                                let _v22: List<u32> = match _v7 {
-                                    true => {
-                                        self.pay(1)?;
-                                        let _v8: List<u32> = self.text(b"&quot;")?;
-                                        _v8
-                                    },
-                                    false => {
-                                        self.pay(2)?;
-                                        let _v9: bool = _v0 == 39u32;
-                                        let _v21: List<u32> = match _v9 {
-                                            true => {
-                                                self.pay(1)?;
-                                                let _v10: List<u32> = self.text(b"&apos;")?;
-                                                _v10
-                                            },
-                                            false => {
-                                                self.pay(2)?;
-                                                let _v11: bool = _v0 == 9u32;
-                                                let _v20: List<u32> = match _v11 {
-                                                    true => {
-                                                        self.pay(1)?;
-                                                        let _v12: List<u32> = self.text(b"&#9;")?;
-                                                        _v12
-                                                    },
-                                                    false => {
-                                                        self.pay(2)?;
-                                                        let _v13: bool = _v0 == 10u32;
-                                                        let _v19: List<u32> = match _v13 {
-                                                            true => {
-                                                                self.pay(1)?;
-                                                                let _v14: List<u32> = self.text(b"&#10;")?;
-                                                                _v14
-                                                            },
-                                                            false => {
-                                                                self.pay(2)?;
-                                                                let _v15: bool = _v0 == 13u32;
-                                                                let _v18: List<u32> = match _v15 {
-                                                                    true => {
-                                                                        self.pay(1)?;
-                                                                        let _v16: List<u32> = self.text(b"&#13;")?;
-                                                                        _v16
-                                                                    },
-                                                                    false => {
-                                                                        self.pay(1)?;
-                                                                        let _v17: List<u32> = List::NIL;
-                                                                        _v17
-                                                                    },
-                                                                };
-                                                                _v18
-                                                            },
-                                                        };
-                                                        _v19
-                                                    },
-                                                };
-                                                _v20
-                                            },
-                                        };
-                                        _v21
-                                    },
-                                };
-                                _v22
-                            },
-                        };
-                        _v23
-                    },
-                };
-                _v24
-            },
-        };
-        Some(_v25)
-    }
     fn dsWriteChar(&mut self, _v0: u32, _v1: List<u32>) -> Option<List<u32>> {
         self.pay(3)?;
         let _v2: u32 = self.dsScalar(_v0)?;
         let _v3: bool = self.dsSpecial(_v2)?;
-        let _v7: List<u32> = match _v3 {
+        let _v60: List<u32> = match _v3 {
             true => {
                 self.pay(2)?;
-                let _v4: List<u32> = self.dsEntity(_v2)?;
-                let _v5: List<u32> = self.append(_v4, _v1)?;
-                _v5
+                let _v4: bool = _v2 == 60u32;
+                let _v58: List<u32> = match _v4 {
+                    true => {
+                        self.pay(4)?;
+                        let _v5: List<u32> = self.cons(59u32, _v1)?;
+                        let _v6: List<u32> = self.cons(116u32, _v5)?;
+                        let _v7: List<u32> = self.cons(108u32, _v6)?;
+                        let _v8: List<u32> = self.cons(38u32, _v7)?;
+                        _v8
+                    },
+                    false => {
+                        self.pay(2)?;
+                        let _v9: bool = _v2 == 62u32;
+                        let _v57: List<u32> = match _v9 {
+                            true => {
+                                self.pay(4)?;
+                                let _v10: List<u32> = self.cons(59u32, _v1)?;
+                                let _v11: List<u32> = self.cons(116u32, _v10)?;
+                                let _v12: List<u32> = self.cons(103u32, _v11)?;
+                                let _v13: List<u32> = self.cons(38u32, _v12)?;
+                                _v13
+                            },
+                            false => {
+                                self.pay(2)?;
+                                let _v14: bool = _v2 == 38u32;
+                                let _v56: List<u32> = match _v14 {
+                                    true => {
+                                        self.pay(5)?;
+                                        let _v15: List<u32> = self.cons(59u32, _v1)?;
+                                        let _v16: List<u32> = self.cons(112u32, _v15)?;
+                                        let _v17: List<u32> = self.cons(109u32, _v16)?;
+                                        let _v18: List<u32> = self.cons(97u32, _v17)?;
+                                        let _v19: List<u32> = self.cons(38u32, _v18)?;
+                                        _v19
+                                    },
+                                    false => {
+                                        self.pay(2)?;
+                                        let _v20: bool = _v2 == 34u32;
+                                        let _v55: List<u32> = match _v20 {
+                                            true => {
+                                                self.pay(6)?;
+                                                let _v21: List<u32> = self.cons(59u32, _v1)?;
+                                                let _v22: List<u32> = self.cons(116u32, _v21)?;
+                                                let _v23: List<u32> = self.cons(111u32, _v22)?;
+                                                let _v24: List<u32> = self.cons(117u32, _v23)?;
+                                                let _v25: List<u32> = self.cons(113u32, _v24)?;
+                                                let _v26: List<u32> = self.cons(38u32, _v25)?;
+                                                _v26
+                                            },
+                                            false => {
+                                                self.pay(2)?;
+                                                let _v27: bool = _v2 == 39u32;
+                                                let _v54: List<u32> = match _v27 {
+                                                    true => {
+                                                        self.pay(6)?;
+                                                        let _v28: List<u32> = self.cons(59u32, _v1)?;
+                                                        let _v29: List<u32> = self.cons(115u32, _v28)?;
+                                                        let _v30: List<u32> = self.cons(111u32, _v29)?;
+                                                        let _v31: List<u32> = self.cons(112u32, _v30)?;
+                                                        let _v32: List<u32> = self.cons(97u32, _v31)?;
+                                                        let _v33: List<u32> = self.cons(38u32, _v32)?;
+                                                        _v33
+                                                    },
+                                                    false => {
+                                                        self.pay(2)?;
+                                                        let _v34: bool = _v2 == 9u32;
+                                                        let _v53: List<u32> = match _v34 {
+                                                            true => {
+                                                                self.pay(4)?;
+                                                                let _v35: List<u32> = self.cons(59u32, _v1)?;
+                                                                let _v36: List<u32> = self.cons(57u32, _v35)?;
+                                                                let _v37: List<u32> = self.cons(35u32, _v36)?;
+                                                                let _v38: List<u32> = self.cons(38u32, _v37)?;
+                                                                _v38
+                                                            },
+                                                            false => {
+                                                                self.pay(2)?;
+                                                                let _v39: bool = _v2 == 10u32;
+                                                                let _v52: List<u32> = match _v39 {
+                                                                    true => {
+                                                                        self.pay(5)?;
+                                                                        let _v40: List<u32> = self.cons(59u32, _v1)?;
+                                                                        let _v41: List<u32> = self.cons(48u32, _v40)?;
+                                                                        let _v42: List<u32> = self.cons(49u32, _v41)?;
+                                                                        let _v43: List<u32> = self.cons(35u32, _v42)?;
+                                                                        let _v44: List<u32> = self.cons(38u32, _v43)?;
+                                                                        _v44
+                                                                    },
+                                                                    false => {
+                                                                        self.pay(2)?;
+                                                                        let _v45: bool = _v2 == 13u32;
+                                                                        let _v51: List<u32> = match _v45 {
+                                                                            true => {
+                                                                                self.pay(5)?;
+                                                                                let _v46: List<u32> = self.cons(59u32, _v1)?;
+                                                                                let _v47: List<u32> = self.cons(51u32, _v46)?;
+                                                                                let _v48: List<u32> = self.cons(49u32, _v47)?;
+                                                                                let _v49: List<u32> = self.cons(35u32, _v48)?;
+                                                                                let _v50: List<u32> = self.cons(38u32, _v49)?;
+                                                                                _v50
+                                                                            },
+                                                                            false => {
+                                                                                self.pay(1)?;
+                                                                                _v1
+                                                                            },
+                                                                        };
+                                                                        _v51
+                                                                    },
+                                                                };
+                                                                _v52
+                                                            },
+                                                        };
+                                                        _v53
+                                                    },
+                                                };
+                                                _v54
+                                            },
+                                        };
+                                        _v55
+                                    },
+                                };
+                                _v56
+                            },
+                        };
+                        _v57
+                    },
+                };
+                _v58
             },
             false => {
                 self.pay(1)?;
-                let _v6: List<u32> = self.cons(_v2, _v1)?;
-                _v6
+                let _v59: List<u32> = self.cons(_v2, _v1)?;
+                _v59
             },
         };
-        Some(_v7)
+        Some(_v60)
     }
     fn dsWriteText(&mut self, _v0: List<u32>, _v1: List<u32>) -> Option<List<u32>> {
-        self.pay(3)?;
-        let _v2: List<u32> = List::NIL;
-        let _v3: List<u32> = self.append(_v2, _v1)?;
-        let mut _v4: List<u32> = _v3;
-        let _v7 = self.save(_v0)?;
-        while let Some((_v5, _v6)) = self.rewind::<u32>(_v7) {
+        self.pay(1)?;
+        let mut _v2: List<u32> = _v1;
+        let _v5 = self.save(_v0)?;
+        while let Some((_v3, _v4)) = self.rewind::<u32>(_v5) {
             self.pay(1)?;
-            let _v8: List<u32> = self.dsWriteChar(_v5, _v4)?;
-            _v4 = _v8;
+            let _v6: List<u32> = self.dsWriteChar(_v3, _v2)?;
+            _v2 = _v6;
         }
-        let _v9: List<u32> = _v4;
-        Some(_v9)
+        let _v7: List<u32> = _v2;
+        Some(_v7)
     }
     fn dsWriteVertex(&mut self, _v0: DPoint, _v1: List<u32>) -> Option<List<u32>> {
         self.pay(3)?;
@@ -500,72 +522,67 @@ impl Machine {
         Some(_v4)
     }
     fn dsWriteMore(&mut self, _v0: List<DPoint>, _v1: List<u32>) -> Option<List<u32>> {
-        self.pay(3)?;
-        let _v2: List<u32> = List::NIL;
-        let _v3: List<u32> = self.append(_v2, _v1)?;
-        let mut _v4: List<u32> = _v3;
-        let _v7 = self.save(_v0)?;
-        while let Some((_v5, _v6)) = self.rewind::<DPoint>(_v7) {
+        self.pay(1)?;
+        let mut _v2: List<u32> = _v1;
+        let _v5 = self.save(_v0)?;
+        while let Some((_v3, _v4)) = self.rewind::<DPoint>(_v5) {
             self.pay(2)?;
-            let _v8: List<u32> = self.dsWriteVertex(_v5, _v4)?;
-            let _v9: List<u32> = self.cons(32u32, _v8)?;
-            _v4 = _v9;
+            let _v6: List<u32> = self.dsWriteVertex(_v3, _v2)?;
+            let _v7: List<u32> = self.cons(32u32, _v6)?;
+            _v2 = _v7;
         }
-        let _v10: List<u32> = _v4;
-        Some(_v10)
+        let _v8: List<u32> = _v2;
+        Some(_v8)
     }
     fn dsWritePoints(&mut self, _v0: List<DPoint>, _v1: List<u32>) -> Option<List<u32>> {
         self.pay(1)?;
-        let _v8: List<u32> = match self.parts(_v0) {
+        let _v6: List<u32> = match self.parts(_v0) {
             None => {
-                self.pay(2)?;
-                let _v2: List<u32> = List::NIL;
-                let _v3: List<u32> = self.append(_v2, _v1)?;
-                _v3
+                self.pay(1)?;
+                _v1
             },
-            Some((_v4, _v5)) => {
+            Some((_v2, _v3)) => {
                 self.pay(2)?;
-                let _v6: List<u32> = self.dsWriteMore(_v5, _v1)?;
-                let _v7: List<u32> = self.dsWriteVertex(_v4, _v6)?;
-                _v7
+                let _v4: List<u32> = self.dsWriteMore(_v3, _v1)?;
+                let _v5: List<u32> = self.dsWriteVertex(_v2, _v4)?;
+                _v5
             },
         };
-        Some(_v8)
+        Some(_v6)
     }
     fn dsWrite(&mut self, _v0: DSvgDoc, _v1: List<u32>) -> Option<List<u32>> {
         self.pay(1)?;
         let mut doc = _v0;
         let mut out = _v1;
         let base = self.stack.len();
-        let _v10: List<u32> = loop {
+        let _v9: List<u32> = loop {
             self.pay(1)?;
             out = match self.cell(doc)?.head {
                 Doc::dsFixed(_v2) => {
                     self.pay(1)?;
-                    let _v3: List<u32> = self.append(_v2, out)?;
-                    _v3
+                    self.prepend(FIXED.get(_v2 as usize)?, out)?
                 },
-                Doc::dsNumber(_v4) => {
+                Doc::dsNumber(_v3) => {
                     self.pay(1)?;
-                    let _v5: List<u32> = self.dsFastNumber(_v4, out)?;
-                    _v5
+                    let _v4: List<u32> = self.dsFastNumber(_v3, out)?;
+                    _v4
                 },
-                Doc::dsChars(_v6) => {
+                Doc::dsChars(_v5) => {
                     self.pay(1)?;
-                    let _v7: List<u32> = self.dsWriteText(_v6, out)?;
-                    _v7
+                    let _v6: List<u32> = self.dsWriteText(_v5, out)?;
+                    _v6
                 },
-                Doc::dsPoints(_v8) => {
+                Doc::dsPoints(_v7) => {
                     self.pay(1)?;
-                    let _v9: List<u32> = self.dsWritePoints(_v8, out)?;
-                    _v9
+                    let _v8: List<u32> = self.dsWritePoints(_v7, out)?;
+                    _v8
                 },
                 Doc::dsJoin(a, b) => { self.push(a.0)?; doc = b; continue; }
             };
             if self.stack.len() == base { break out; }
             doc = List(self.stack.pop()?, PhantomData);
         };
-        Some(_v10)
+        Some(_v9)
     }
     fn ds3(&mut self, _v0: DSvgDoc, _v1: DSvgDoc, _v2: DSvgDoc) -> Option<DSvgDoc> {
         self.pay(2)?;
@@ -579,39 +596,21 @@ impl Machine {
         let _v5: DSvgDoc = self.cons(Doc::dsJoin(_v0, _v4), List::NIL)?;
         Some(_v5)
     }
-    fn dsOct(&mut self, _v0: u32, _v1: u32, _v2: u32, _v3: u32, _v4: u32, _v5: u32, _v6: u32, _v7: u32, _v8: List<u32>) -> Option<List<u32>> {
-        self.pay(8)?;
-        let _v9: List<u32> = self.cons(_v7, _v8)?;
-        let _v10: List<u32> = self.cons(_v6, _v9)?;
-        let _v11: List<u32> = self.cons(_v5, _v10)?;
-        let _v12: List<u32> = self.cons(_v4, _v11)?;
-        let _v13: List<u32> = self.cons(_v3, _v12)?;
-        let _v14: List<u32> = self.cons(_v2, _v13)?;
-        let _v15: List<u32> = self.cons(_v1, _v14)?;
-        let _v16: List<u32> = self.cons(_v0, _v15)?;
-        Some(_v16)
-    }
     fn dsAttr(&mut self, _v0: DSvgDoc, _v1: u32) -> Option<DSvgDoc> {
-        self.pay(5)?;
+        self.pay(3)?;
         let _v2: DSvgDoc = self.cons(Doc::dsNumber(_v1), List::NIL)?;
-        let _v3: List<u32> = List::NIL;
-        let _v4: List<u32> = self.cons(34u32, _v3)?;
-        let _v5: DSvgDoc = self.cons(Doc::dsFixed(_v4), List::NIL)?;
-        let _v6: DSvgDoc = self.ds3(_v0, _v2, _v5)?;
-        Some(_v6)
+        let _v3: DSvgDoc = self.cons(Doc::dsFixed(0), List::NIL)?;
+        let _v4: DSvgDoc = self.ds3(_v0, _v2, _v3)?;
+        Some(_v4)
     }
     fn dsSize(&mut self, _v0: u32, _v1: u32) -> Option<DSvgDoc> {
-        self.pay(9)?;
-        let _v2: List<u32> = List::NIL;
-        let _v3: List<u32> = self.dsOct(32u32, 119u32, 105u32, 100u32, 116u32, 104u32, 61u32, 34u32, _v2)?;
-        let _v4: DSvgDoc = self.cons(Doc::dsFixed(_v3), List::NIL)?;
-        let _v5: DSvgDoc = self.dsAttr(_v4, _v0)?;
-        let _v6: List<u32> = self.cons(34u32, _v2)?;
-        let _v7: List<u32> = self.dsOct(32u32, 104u32, 101u32, 105u32, 103u32, 104u32, 116u32, 61u32, _v6)?;
-        let _v8: DSvgDoc = self.cons(Doc::dsFixed(_v7), List::NIL)?;
-        let _v9: DSvgDoc = self.dsAttr(_v8, _v1)?;
-        let _v10: DSvgDoc = self.cons(Doc::dsJoin(_v5, _v9), List::NIL)?;
-        Some(_v10)
+        self.pay(5)?;
+        let _v2: DSvgDoc = self.cons(Doc::dsFixed(1), List::NIL)?;
+        let _v3: DSvgDoc = self.dsAttr(_v2, _v0)?;
+        let _v4: DSvgDoc = self.cons(Doc::dsFixed(2), List::NIL)?;
+        let _v5: DSvgDoc = self.dsAttr(_v4, _v1)?;
+        let _v6: DSvgDoc = self.cons(Doc::dsJoin(_v3, _v5), List::NIL)?;
+        Some(_v6)
     }
     fn dsTwice(&mut self, _v0: u32) -> Option<u32> {
         self.pay(1)?;
@@ -625,206 +624,82 @@ impl Machine {
         Some(_v2)
     }
     fn dsHeader(&mut self, _v0: DPlan) -> Option<DSvgDoc> {
-        self.pay(96)?;
-        let _v1: List<u32> = self.text(b"00/svg\x22")?;
-        let _v2: List<u32> = self.dsOct(51u32, 46u32, 111u32, 114u32, 103u32, 47u32, 50u32, 48u32, _v1)?;
-        let _v3: List<u32> = self.dsOct(58u32, 47u32, 47u32, 119u32, 119u32, 119u32, 46u32, 119u32, _v2)?;
-        let _v4: List<u32> = self.dsOct(110u32, 115u32, 61u32, 34u32, 104u32, 116u32, 116u32, 112u32, _v3)?;
-        let _v5: List<u32> = self.dsOct(60u32, 115u32, 118u32, 103u32, 32u32, 120u32, 109u32, 108u32, _v4)?;
-        let _v6: DSvgDoc = self.cons(Doc::dsFixed(_v5), List::NIL)?;
-        let _v7: u32 = self.dsPixels(_v0.0)?;
-        let _v8: u32 = self.dsPixels(_v0.1)?;
-        let _v9: DSvgDoc = self.dsSize(_v7, _v8)?;
-        let _v10: DSvgDoc = self.cons(Doc::dsJoin(_v6, _v9), List::NIL)?;
-        let _v11: List<u32> = self.text(b"=\x220 0 ")?;
-        let _v12: List<u32> = self.dsOct(32u32, 118u32, 105u32, 101u32, 119u32, 66u32, 111u32, 120u32, _v11)?;
-        let _v13: DSvgDoc = self.cons(Doc::dsFixed(_v12), List::NIL)?;
-        let _v14: DSvgDoc = self.cons(Doc::dsNumber(_v0.0), List::NIL)?;
-        let _v15: List<u32> = List::NIL;
-        let _v16: List<u32> = self.cons(32u32, _v15)?;
-        let _v17: DSvgDoc = self.cons(Doc::dsFixed(_v16), List::NIL)?;
-        let _v18: DSvgDoc = self.cons(Doc::dsNumber(_v0.1), List::NIL)?;
-        let _v19: DSvgDoc = self.ds4(_v13, _v14, _v17, _v18)?;
-        let _v20: List<u32> = self.text(b"space\x22")?;
-        let _v21: List<u32> = self.dsOct(111u32, 39u32, 44u32, 32u32, 109u32, 111u32, 110u32, 111u32, _v20)?;
-        let _v22: List<u32> = self.dsOct(116u32, 105u32, 111u32, 110u32, 32u32, 77u32, 111u32, 110u32, _v21)?;
-        let _v23: List<u32> = self.dsOct(32u32, 39u32, 76u32, 105u32, 98u32, 101u32, 114u32, 97u32, _v22)?;
-        let _v24: List<u32> = self.dsOct(111u32, 110u32, 115u32, 111u32, 108u32, 97u32, 115u32, 44u32, _v23)?;
-        let _v25: List<u32> = self.dsOct(77u32, 101u32, 110u32, 108u32, 111u32, 44u32, 32u32, 67u32, _v24)?;
-        let _v26: List<u32> = self.dsOct(101u32, 103u32, 117u32, 108u32, 97u32, 114u32, 44u32, 32u32, _v25)?;
-        let _v27: List<u32> = self.dsOct(83u32, 70u32, 77u32, 111u32, 110u32, 111u32, 45u32, 82u32, _v26)?;
-        let _v28: List<u32> = self.dsOct(111u32, 115u32, 112u32, 97u32, 99u32, 101u32, 44u32, 32u32, _v27)?;
-        let _v29: List<u32> = self.dsOct(61u32, 34u32, 117u32, 105u32, 45u32, 109u32, 111u32, 110u32, _v28)?;
-        let _v30: List<u32> = self.dsOct(116u32, 45u32, 102u32, 97u32, 109u32, 105u32, 108u32, 121u32, _v29)?;
-        let _v31: List<u32> = self.dsOct(105u32, 109u32, 103u32, 34u32, 32u32, 102u32, 111u32, 110u32, _v30)?;
-        let _v32: List<u32> = self.dsOct(34u32, 32u32, 114u32, 111u32, 108u32, 101u32, 61u32, 34u32, _v31)?;
-        let _v33: DSvgDoc = self.cons(Doc::dsFixed(_v32), List::NIL)?;
-        let _v34: List<u32> = self.dsOct(115u32, 101u32, 114u32, 118u32, 101u32, 34u32, 62u32, 10u32, _v15)?;
-        let _v35: List<u32> = self.dsOct(97u32, 99u32, 101u32, 61u32, 34u32, 112u32, 114u32, 101u32, _v34)?;
-        let _v36: List<u32> = self.dsOct(34u32, 32u32, 120u32, 109u32, 108u32, 58u32, 115u32, 112u32, _v35)?;
-        let _v37: List<u32> = self.dsOct(61u32, 34u32, 109u32, 105u32, 100u32, 100u32, 108u32, 101u32, _v36)?;
-        let _v38: List<u32> = self.dsOct(116u32, 45u32, 97u32, 110u32, 99u32, 104u32, 111u32, 114u32, _v37)?;
-        let _v39: List<u32> = self.dsOct(117u32, 110u32, 100u32, 34u32, 32u32, 116u32, 101u32, 120u32, _v38)?;
-        let _v40: List<u32> = self.dsOct(106u32, 111u32, 105u32, 110u32, 61u32, 34u32, 114u32, 111u32, _v39)?;
-        let _v41: List<u32> = self.dsOct(111u32, 107u32, 101u32, 45u32, 108u32, 105u32, 110u32, 101u32, _v40)?;
-        let _v42: List<u32> = self.dsOct(46u32, 52u32, 50u32, 34u32, 32u32, 115u32, 116u32, 114u32, _v41)?;
-        let _v43: List<u32> = self.dsOct(45u32, 119u32, 105u32, 100u32, 116u32, 104u32, 61u32, 34u32, _v42)?;
-        let _v44: List<u32> = self.dsOct(34u32, 32u32, 115u32, 116u32, 114u32, 111u32, 107u32, 101u32, _v43)?;
-        let _v45: List<u32> = self.dsOct(34u32, 35u32, 49u32, 56u32, 51u32, 50u32, 52u32, 101u32, _v44)?;
-        let _v46: List<u32> = self.dsOct(48u32, 34u32, 32u32, 102u32, 105u32, 108u32, 108u32, 61u32, _v45)?;
-        let _v47: List<u32> = self.dsOct(105u32, 103u32, 104u32, 116u32, 61u32, 34u32, 54u32, 48u32, _v46)?;
-        let _v48: List<u32> = self.dsOct(32u32, 102u32, 111u32, 110u32, 116u32, 45u32, 119u32, 101u32, _v47)?;
-        let _v49: List<u32> = self.dsOct(122u32, 101u32, 61u32, 34u32, 51u32, 46u32, 53u32, 34u32, _v48)?;
-        let _v50: List<u32> = self.dsOct(32u32, 102u32, 111u32, 110u32, 116u32, 45u32, 115u32, 105u32, _v49)?;
-        let _v51: DSvgDoc = self.cons(Doc::dsFixed(_v50), List::NIL)?;
-        let _v52: DSvgDoc = self.cons(Doc::dsJoin(_v33, _v51), List::NIL)?;
-        let _v53: List<u32> = self.text(b".4\x22")?;
-        let _v54: List<u32> = self.dsOct(101u32, 105u32, 103u32, 104u32, 116u32, 61u32, 34u32, 50u32, _v53)?;
-        let _v55: List<u32> = self.dsOct(32u32, 109u32, 97u32, 114u32, 107u32, 101u32, 114u32, 72u32, _v54)?;
-        let _v56: List<u32> = self.dsOct(116u32, 104u32, 61u32, 34u32, 50u32, 46u32, 56u32, 34u32, _v55)?;
-        let _v57: List<u32> = self.dsOct(97u32, 114u32, 107u32, 101u32, 114u32, 87u32, 105u32, 100u32, _v56)?;
-        let _v58: List<u32> = self.dsOct(79u32, 110u32, 85u32, 115u32, 101u32, 34u32, 32u32, 109u32, _v57)?;
-        let _v59: List<u32> = self.dsOct(115u32, 101u32, 114u32, 83u32, 112u32, 97u32, 99u32, 101u32, _v58)?;
-        let _v60: List<u32> = self.dsOct(85u32, 110u32, 105u32, 116u32, 115u32, 61u32, 34u32, 117u32, _v59)?;
-        let _v61: List<u32> = self.dsOct(34u32, 32u32, 109u32, 97u32, 114u32, 107u32, 101u32, 114u32, _v60)?;
-        let _v62: List<u32> = self.dsOct(114u32, 105u32, 100u32, 45u32, 104u32, 101u32, 97u32, 100u32, _v61)?;
-        let _v63: List<u32> = self.dsOct(61u32, 34u32, 102u32, 111u32, 114u32, 109u32, 45u32, 103u32, _v62)?;
-        let _v64: List<u32> = self.dsOct(97u32, 114u32, 107u32, 101u32, 114u32, 32u32, 105u32, 100u32, _v63)?;
-        let _v65: List<u32> = self.dsOct(60u32, 100u32, 101u32, 102u32, 115u32, 62u32, 60u32, 109u32, _v64)?;
-        let _v66: DSvgDoc = self.cons(Doc::dsFixed(_v65), List::NIL)?;
-        let _v67: List<u32> = self.cons(62u32, _v15)?;
-        let _v68: List<u32> = self.dsOct(114u32, 101u32, 118u32, 101u32, 114u32, 115u32, 101u32, 34u32, _v67)?;
-        let _v69: List<u32> = self.dsOct(111u32, 45u32, 115u32, 116u32, 97u32, 114u32, 116u32, 45u32, _v68)?;
-        let _v70: List<u32> = self.dsOct(101u32, 110u32, 116u32, 61u32, 34u32, 97u32, 117u32, 116u32, _v69)?;
-        let _v71: List<u32> = self.dsOct(49u32, 46u32, 50u32, 34u32, 32u32, 111u32, 114u32, 105u32, _v70)?;
-        let _v72: List<u32> = self.dsOct(34u32, 32u32, 114u32, 101u32, 102u32, 89u32, 61u32, 34u32, _v71)?;
-        let _v73: List<u32> = self.dsOct(101u32, 102u32, 88u32, 61u32, 34u32, 50u32, 46u32, 56u32, _v72)?;
-        let _v74: List<u32> = self.dsOct(56u32, 32u32, 50u32, 46u32, 52u32, 34u32, 32u32, 114u32, _v73)?;
-        let _v75: List<u32> = self.dsOct(61u32, 34u32, 48u32, 32u32, 48u32, 32u32, 50u32, 46u32, _v74)?;
-        let _v76: List<u32> = self.dsOct(32u32, 118u32, 105u32, 101u32, 119u32, 66u32, 111u32, 120u32, _v75)?;
-        let _v77: DSvgDoc = self.cons(Doc::dsFixed(_v76), List::NIL)?;
-        let _v78: List<u32> = self.text(b"/defs>\x0a")?;
-        let _v79: List<u32> = self.dsOct(109u32, 97u32, 114u32, 107u32, 101u32, 114u32, 62u32, 60u32, _v78)?;
-        let _v80: List<u32> = self.dsOct(57u32, 54u32, 54u32, 34u32, 47u32, 62u32, 60u32, 47u32, _v79)?;
-        let _v81: List<u32> = self.dsOct(108u32, 108u32, 61u32, 34u32, 35u32, 51u32, 52u32, 52u32, _v80)?;
-        let _v82: List<u32> = self.dsOct(49u32, 46u32, 50u32, 90u32, 34u32, 32u32, 102u32, 105u32, _v81)?;
-        let _v83: List<u32> = self.dsOct(50u32, 46u32, 52u32, 32u32, 46u32, 52u32, 56u32, 32u32, _v82)?;
-        let _v84: List<u32> = self.dsOct(56u32, 32u32, 49u32, 46u32, 50u32, 32u32, 48u32, 32u32, _v83)?;
-        let _v85: List<u32> = self.dsOct(34u32, 77u32, 48u32, 32u32, 48u32, 76u32, 50u32, 46u32, _v84)?;
-        let _v86: List<u32> = self.dsOct(60u32, 112u32, 97u32, 116u32, 104u32, 32u32, 100u32, 61u32, _v85)?;
-        let _v87: DSvgDoc = self.cons(Doc::dsFixed(_v86), List::NIL)?;
-        let _v88: List<u32> = self.text(b"fff\x22/>\x0a")?;
-        let _v89: List<u32> = self.dsOct(32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, 35u32, _v88)?;
-        let _v90: List<u32> = self.dsOct(116u32, 61u32, 34u32, 49u32, 48u32, 48u32, 37u32, 34u32, _v89)?;
-        let _v91: List<u32> = self.dsOct(37u32, 34u32, 32u32, 104u32, 101u32, 105u32, 103u32, 104u32, _v90)?;
-        let _v92: List<u32> = self.dsOct(100u32, 116u32, 104u32, 61u32, 34u32, 49u32, 48u32, 48u32, _v91)?;
-        let _v93: List<u32> = self.dsOct(60u32, 114u32, 101u32, 99u32, 116u32, 32u32, 119u32, 105u32, _v92)?;
-        let _v94: DSvgDoc = self.cons(Doc::dsFixed(_v93), List::NIL)?;
-        let _v95: DSvgDoc = self.ds4(_v66, _v77, _v87, _v94)?;
-        let _v96: DSvgDoc = self.ds4(_v10, _v19, _v52, _v95)?;
-        Some(_v96)
+        self.pay(19)?;
+        let _v1: DSvgDoc = self.cons(Doc::dsFixed(3), List::NIL)?;
+        let _v2: u32 = self.dsPixels(_v0.0)?;
+        let _v3: u32 = self.dsPixels(_v0.1)?;
+        let _v4: DSvgDoc = self.dsSize(_v2, _v3)?;
+        let _v5: DSvgDoc = self.cons(Doc::dsJoin(_v1, _v4), List::NIL)?;
+        let _v6: DSvgDoc = self.cons(Doc::dsFixed(4), List::NIL)?;
+        let _v7: DSvgDoc = self.cons(Doc::dsNumber(_v0.0), List::NIL)?;
+        let _v8: DSvgDoc = self.cons(Doc::dsFixed(5), List::NIL)?;
+        let _v9: DSvgDoc = self.cons(Doc::dsNumber(_v0.1), List::NIL)?;
+        let _v10: DSvgDoc = self.ds4(_v6, _v7, _v8, _v9)?;
+        let _v11: DSvgDoc = self.cons(Doc::dsFixed(6), List::NIL)?;
+        let _v12: DSvgDoc = self.cons(Doc::dsFixed(7), List::NIL)?;
+        let _v13: DSvgDoc = self.cons(Doc::dsJoin(_v11, _v12), List::NIL)?;
+        let _v14: DSvgDoc = self.cons(Doc::dsFixed(8), List::NIL)?;
+        let _v15: DSvgDoc = self.cons(Doc::dsFixed(9), List::NIL)?;
+        let _v16: DSvgDoc = self.cons(Doc::dsFixed(10), List::NIL)?;
+        let _v17: DSvgDoc = self.cons(Doc::dsFixed(11), List::NIL)?;
+        let _v18: DSvgDoc = self.ds4(_v14, _v15, _v16, _v17)?;
+        let _v19: DSvgDoc = self.ds4(_v5, _v10, _v13, _v18)?;
+        Some(_v19)
     }
     fn dsStroke(&mut self, _v0: DStyle) -> Option<DSvgDoc> {
         self.pay(1)?;
-        let _v45: DSvgDoc = match _v0 {
+        let _v12: DSvgDoc = match _v0 {
             DStyle::dArrow => {
-                self.pay(6)?;
-                let _v1: List<u32> = self.text(b")\x22")?;
-                let _v2: List<u32> = self.dsOct(114u32, 105u32, 100u32, 45u32, 104u32, 101u32, 97u32, 100u32, _v1)?;
-                let _v3: List<u32> = self.dsOct(40u32, 35u32, 102u32, 111u32, 114u32, 109u32, 45u32, 103u32, _v2)?;
-                let _v4: List<u32> = self.dsOct(101u32, 110u32, 100u32, 61u32, 34u32, 117u32, 114u32, 108u32, _v3)?;
-                let _v5: List<u32> = self.dsOct(32u32, 109u32, 97u32, 114u32, 107u32, 101u32, 114u32, 45u32, _v4)?;
-                let _v6: DSvgDoc = self.cons(Doc::dsFixed(_v5), List::NIL)?;
-                _v6
+                self.pay(1)?;
+                let _v1: DSvgDoc = self.cons(Doc::dsFixed(12), List::NIL)?;
+                _v1
             },
             DStyle::dDash => {
-                self.pay(12)?;
-                let _v7: List<u32> = self.text(b".1\x22")?;
-                let _v8: List<u32> = self.dsOct(121u32, 61u32, 34u32, 49u32, 46u32, 55u32, 32u32, 49u32, _v7)?;
-                let _v9: List<u32> = self.dsOct(100u32, 97u32, 115u32, 104u32, 97u32, 114u32, 114u32, 97u32, _v8)?;
-                let _v10: List<u32> = self.dsOct(32u32, 115u32, 116u32, 114u32, 111u32, 107u32, 101u32, 45u32, _v9)?;
-                let _v11: DSvgDoc = self.cons(Doc::dsFixed(_v10), List::NIL)?;
-                let _v12: List<u32> = self.text(b")\x22")?;
-                let _v13: List<u32> = self.dsOct(114u32, 105u32, 100u32, 45u32, 104u32, 101u32, 97u32, 100u32, _v12)?;
-                let _v14: List<u32> = self.dsOct(40u32, 35u32, 102u32, 111u32, 114u32, 109u32, 45u32, 103u32, _v13)?;
-                let _v15: List<u32> = self.dsOct(101u32, 110u32, 100u32, 61u32, 34u32, 117u32, 114u32, 108u32, _v14)?;
-                let _v16: List<u32> = self.dsOct(32u32, 109u32, 97u32, 114u32, 107u32, 101u32, 114u32, 45u32, _v15)?;
-                let _v17: DSvgDoc = self.cons(Doc::dsFixed(_v16), List::NIL)?;
-                let _v18: DSvgDoc = self.cons(Doc::dsJoin(_v11, _v17), List::NIL)?;
-                _v18
+                self.pay(3)?;
+                let _v2: DSvgDoc = self.cons(Doc::dsFixed(13), List::NIL)?;
+                let _v3: DSvgDoc = self.cons(Doc::dsFixed(12), List::NIL)?;
+                let _v4: DSvgDoc = self.cons(Doc::dsJoin(_v2, _v3), List::NIL)?;
+                _v4
             },
             DStyle::dBold => {
-                self.pay(11)?;
-                let _v19: List<u32> = self.text(b"8\x22")?;
-                let _v20: List<u32> = self.dsOct(119u32, 105u32, 100u32, 116u32, 104u32, 61u32, 34u32, 46u32, _v19)?;
-                let _v21: List<u32> = self.dsOct(32u32, 115u32, 116u32, 114u32, 111u32, 107u32, 101u32, 45u32, _v20)?;
-                let _v22: DSvgDoc = self.cons(Doc::dsFixed(_v21), List::NIL)?;
-                let _v23: List<u32> = self.text(b")\x22")?;
-                let _v24: List<u32> = self.dsOct(114u32, 105u32, 100u32, 45u32, 104u32, 101u32, 97u32, 100u32, _v23)?;
-                let _v25: List<u32> = self.dsOct(40u32, 35u32, 102u32, 111u32, 114u32, 109u32, 45u32, 103u32, _v24)?;
-                let _v26: List<u32> = self.dsOct(101u32, 110u32, 100u32, 61u32, 34u32, 117u32, 114u32, 108u32, _v25)?;
-                let _v27: List<u32> = self.dsOct(32u32, 109u32, 97u32, 114u32, 107u32, 101u32, 114u32, 45u32, _v26)?;
-                let _v28: DSvgDoc = self.cons(Doc::dsFixed(_v27), List::NIL)?;
-                let _v29: DSvgDoc = self.cons(Doc::dsJoin(_v22, _v28), List::NIL)?;
-                _v29
+                self.pay(3)?;
+                let _v5: DSvgDoc = self.cons(Doc::dsFixed(14), List::NIL)?;
+                let _v6: DSvgDoc = self.cons(Doc::dsFixed(12), List::NIL)?;
+                let _v7: DSvgDoc = self.cons(Doc::dsJoin(_v5, _v6), List::NIL)?;
+                _v7
             },
             DStyle::dLine => {
-                self.pay(2)?;
-                let _v30: List<u32> = List::NIL;
-                let _v31: DSvgDoc = self.cons(Doc::dsFixed(_v30), List::NIL)?;
-                _v31
+                self.pay(1)?;
+                let _v8: DSvgDoc = self.cons(Doc::dsFixed(15), List::NIL)?;
+                _v8
             },
             DStyle::dBoth => {
-                self.pay(13)?;
-                let _v32: List<u32> = self.text(b"ad)\x22")?;
-                let _v33: List<u32> = self.dsOct(45u32, 103u32, 114u32, 105u32, 100u32, 45u32, 104u32, 101u32, _v32)?;
-                let _v34: List<u32> = self.dsOct(114u32, 108u32, 40u32, 35u32, 102u32, 111u32, 114u32, 109u32, _v33)?;
-                let _v35: List<u32> = self.dsOct(115u32, 116u32, 97u32, 114u32, 116u32, 61u32, 34u32, 117u32, _v34)?;
-                let _v36: List<u32> = self.dsOct(32u32, 109u32, 97u32, 114u32, 107u32, 101u32, 114u32, 45u32, _v35)?;
-                let _v37: DSvgDoc = self.cons(Doc::dsFixed(_v36), List::NIL)?;
-                let _v38: List<u32> = self.text(b")\x22")?;
-                let _v39: List<u32> = self.dsOct(114u32, 105u32, 100u32, 45u32, 104u32, 101u32, 97u32, 100u32, _v38)?;
-                let _v40: List<u32> = self.dsOct(40u32, 35u32, 102u32, 111u32, 114u32, 109u32, 45u32, 103u32, _v39)?;
-                let _v41: List<u32> = self.dsOct(101u32, 110u32, 100u32, 61u32, 34u32, 117u32, 114u32, 108u32, _v40)?;
-                let _v42: List<u32> = self.dsOct(32u32, 109u32, 97u32, 114u32, 107u32, 101u32, 114u32, 45u32, _v41)?;
-                let _v43: DSvgDoc = self.cons(Doc::dsFixed(_v42), List::NIL)?;
-                let _v44: DSvgDoc = self.cons(Doc::dsJoin(_v37, _v43), List::NIL)?;
-                _v44
+                self.pay(3)?;
+                let _v9: DSvgDoc = self.cons(Doc::dsFixed(16), List::NIL)?;
+                let _v10: DSvgDoc = self.cons(Doc::dsFixed(12), List::NIL)?;
+                let _v11: DSvgDoc = self.cons(Doc::dsJoin(_v9, _v10), List::NIL)?;
+                _v11
             },
         };
-        Some(_v45)
+        Some(_v12)
     }
     fn dsEdge(&mut self, _v0: u32, _v1: DEdge, _v2: DWire) -> Option<DSvgDoc> {
-        self.pay(28)?;
-        let _v3: List<u32> = self.text(b"edge=\x22")?;
-        let _v4: List<u32> = self.dsOct(60u32, 103u32, 32u32, 100u32, 97u32, 116u32, 97u32, 45u32, _v3)?;
-        let _v5: DSvgDoc = self.cons(Doc::dsFixed(_v4), List::NIL)?;
-        let _v6: DSvgDoc = self.dsAttr(_v5, _v0)?;
-        let _v7: List<u32> = self.text(b"om=\x22")?;
-        let _v8: List<u32> = self.dsOct(32u32, 100u32, 97u32, 116u32, 97u32, 45u32, 102u32, 114u32, _v7)?;
-        let _v9: DSvgDoc = self.cons(Doc::dsFixed(_v8), List::NIL)?;
-        let _v10: DSvgDoc = self.dsAttr(_v9, _v1.0)?;
-        let _v11: List<u32> = self.text(b"=\x22")?;
-        let _v12: List<u32> = self.dsOct(32u32, 100u32, 97u32, 116u32, 97u32, 45u32, 116u32, 111u32, _v11)?;
-        let _v13: DSvgDoc = self.cons(Doc::dsFixed(_v12), List::NIL)?;
-        let _v14: DSvgDoc = self.dsAttr(_v13, _v1.1)?;
-        let _v15: List<u32> = self.text(b"s=\x22")?;
-        let _v16: List<u32> = self.dsOct(110u32, 101u32, 32u32, 112u32, 111u32, 105u32, 110u32, 116u32, _v15)?;
-        let _v17: List<u32> = self.dsOct(62u32, 60u32, 112u32, 111u32, 108u32, 121u32, 108u32, 105u32, _v16)?;
-        let _v18: DSvgDoc = self.cons(Doc::dsFixed(_v17), List::NIL)?;
-        let _v19: DSvgDoc = self.cons(Doc::dsPoints(_v2.0), List::NIL)?;
-        let _v20: List<u32> = self.text(b"44966\x22")?;
-        let _v21: List<u32> = self.dsOct(114u32, 111u32, 107u32, 101u32, 61u32, 34u32, 35u32, 51u32, _v20)?;
-        let _v22: List<u32> = self.dsOct(110u32, 111u32, 110u32, 101u32, 34u32, 32u32, 115u32, 116u32, _v21)?;
-        let _v23: List<u32> = self.dsOct(34u32, 32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, _v22)?;
-        let _v24: DSvgDoc = self.cons(Doc::dsFixed(_v23), List::NIL)?;
-        let _v25: DSvgDoc = self.dsStroke(_v1.3)?;
-        let _v26: List<u32> = self.text(b"/></g>\x0a")?;
-        let _v27: DSvgDoc = self.cons(Doc::dsFixed(_v26), List::NIL)?;
-        let _v28: DSvgDoc = self.cons(Doc::dsJoin(_v25, _v27), List::NIL)?;
-        let _v29: DSvgDoc = self.ds4(_v18, _v19, _v24, _v28)?;
-        let _v30: DSvgDoc = self.ds4(_v6, _v10, _v14, _v29)?;
-        Some(_v30)
+        self.pay(14)?;
+        let _v3: DSvgDoc = self.cons(Doc::dsFixed(17), List::NIL)?;
+        let _v4: DSvgDoc = self.dsAttr(_v3, _v0)?;
+        let _v5: DSvgDoc = self.cons(Doc::dsFixed(18), List::NIL)?;
+        let _v6: DSvgDoc = self.dsAttr(_v5, _v1.0)?;
+        let _v7: DSvgDoc = self.cons(Doc::dsFixed(19), List::NIL)?;
+        let _v8: DSvgDoc = self.dsAttr(_v7, _v1.1)?;
+        let _v9: DSvgDoc = self.cons(Doc::dsFixed(20), List::NIL)?;
+        let _v10: DSvgDoc = self.cons(Doc::dsPoints(_v2.0), List::NIL)?;
+        let _v11: DSvgDoc = self.cons(Doc::dsFixed(21), List::NIL)?;
+        let _v12: DSvgDoc = self.dsStroke(_v1.3)?;
+        let _v13: DSvgDoc = self.cons(Doc::dsFixed(22), List::NIL)?;
+        let _v14: DSvgDoc = self.cons(Doc::dsJoin(_v12, _v13), List::NIL)?;
+        let _v15: DSvgDoc = self.ds4(_v9, _v10, _v11, _v14)?;
+        let _v16: DSvgDoc = self.ds4(_v4, _v6, _v8, _v15)?;
+        Some(_v16)
     }
     fn dNull(&mut self, _v0: List<u32>) -> Option<bool> {
         self.pay(1)?;
@@ -870,22 +745,19 @@ impl Machine {
         Some(_v1)
     }
     fn dsRect(&mut self, _v0: DRect) -> Option<DSvgDoc> {
-        self.pay(14)?;
-        let _v1: List<u32> = self.text(b"<rect")?;
-        let _v2: DSvgDoc = self.cons(Doc::dsFixed(_v1), List::NIL)?;
-        let _v3: List<u32> = self.text(b" x=\x22")?;
-        let _v4: DSvgDoc = self.cons(Doc::dsFixed(_v3), List::NIL)?;
-        let _v5: u32 = self.dLeft(_v0)?;
-        let _v6: DSvgDoc = self.dsAttr(_v4, _v5)?;
-        let _v7: List<u32> = self.text(b" y=\x22")?;
-        let _v8: DSvgDoc = self.cons(Doc::dsFixed(_v7), List::NIL)?;
-        let _v9: u32 = self.dTop(_v0)?;
-        let _v10: DSvgDoc = self.dsAttr(_v8, _v9)?;
-        let _v11: u32 = self.dsTwice(_v0.1)?;
-        let _v12: u32 = self.dsTwice(_v0.2)?;
-        let _v13: DSvgDoc = self.dsSize(_v11, _v12)?;
-        let _v14: DSvgDoc = self.ds4(_v2, _v6, _v10, _v13)?;
-        Some(_v14)
+        self.pay(11)?;
+        let _v1: DSvgDoc = self.cons(Doc::dsFixed(23), List::NIL)?;
+        let _v2: DSvgDoc = self.cons(Doc::dsFixed(24), List::NIL)?;
+        let _v3: u32 = self.dLeft(_v0)?;
+        let _v4: DSvgDoc = self.dsAttr(_v2, _v3)?;
+        let _v5: DSvgDoc = self.cons(Doc::dsFixed(25), List::NIL)?;
+        let _v6: u32 = self.dTop(_v0)?;
+        let _v7: DSvgDoc = self.dsAttr(_v5, _v6)?;
+        let _v8: u32 = self.dsTwice(_v0.1)?;
+        let _v9: u32 = self.dsTwice(_v0.2)?;
+        let _v10: DSvgDoc = self.dsSize(_v8, _v9)?;
+        let _v11: DSvgDoc = self.ds4(_v1, _v4, _v7, _v10)?;
+        Some(_v11)
     }
     fn dLen(&mut self, _v0: List<u32>) -> Option<u32> {
         self.pay(1)?;
@@ -893,77 +765,46 @@ impl Machine {
         Some(_v1)
     }
     fn dsText(&mut self, _v0: DRect, _v1: List<u32>) -> Option<DSvgDoc> {
-        self.pay(29)?;
-        let _v2: List<u32> = self.text(b"<text")?;
-        let _v3: DSvgDoc = self.cons(Doc::dsFixed(_v2), List::NIL)?;
-        let _v4: List<u32> = self.text(b" x=\x22")?;
-        let _v5: DSvgDoc = self.cons(Doc::dsFixed(_v4), List::NIL)?;
-        let _v6: DSvgDoc = self.dsAttr(_v5, _v0.0.0)?;
-        let _v7: List<u32> = self.text(b" y=\x22")?;
-        let _v8: DSvgDoc = self.cons(Doc::dsFixed(_v7), List::NIL)?;
-        let _v9: DSvgDoc = self.dsAttr(_v8, _v0.0.1)?;
-        let _v10: List<u32> = self.text(b"gth=\x22")?;
-        let _v11: List<u32> = self.dsOct(32u32, 116u32, 101u32, 120u32, 116u32, 76u32, 101u32, 110u32, _v10)?;
-        let _v12: DSvgDoc = self.cons(Doc::dsFixed(_v11), List::NIL)?;
-        let _v13: u32 = self.dLen(_v1)?;
-        let _v14: u32 = self.dsTwice(_v13)?;
-        let _v15: DSvgDoc = self.dsAttr(_v12, _v14)?;
-        let _v16: List<u32> = self.text(b"ral\x22>")?;
-        let _v17: List<u32> = self.dsOct(110u32, 101u32, 61u32, 34u32, 99u32, 101u32, 110u32, 116u32, _v16)?;
-        let _v18: List<u32> = self.dsOct(116u32, 45u32, 98u32, 97u32, 115u32, 101u32, 108u32, 105u32, _v17)?;
-        let _v19: List<u32> = self.dsOct(32u32, 100u32, 111u32, 109u32, 105u32, 110u32, 97u32, 110u32, _v18)?;
-        let _v20: List<u32> = self.dsOct(100u32, 71u32, 108u32, 121u32, 112u32, 104u32, 115u32, 34u32, _v19)?;
-        let _v21: List<u32> = self.dsOct(112u32, 97u32, 99u32, 105u32, 110u32, 103u32, 65u32, 110u32, _v20)?;
-        let _v22: List<u32> = self.dsOct(100u32, 106u32, 117u32, 115u32, 116u32, 61u32, 34u32, 115u32, _v21)?;
-        let _v23: List<u32> = self.dsOct(32u32, 108u32, 101u32, 110u32, 103u32, 116u32, 104u32, 65u32, _v22)?;
-        let _v24: DSvgDoc = self.cons(Doc::dsFixed(_v23), List::NIL)?;
-        let _v25: DSvgDoc = self.cons(Doc::dsChars(_v1), List::NIL)?;
-        let _v26: List<u32> = self.text(b"/g>\x0a")?;
-        let _v27: List<u32> = self.dsOct(60u32, 47u32, 116u32, 101u32, 120u32, 116u32, 62u32, 60u32, _v26)?;
-        let _v28: DSvgDoc = self.cons(Doc::dsFixed(_v27), List::NIL)?;
-        let _v29: DSvgDoc = self.ds4(_v15, _v24, _v25, _v28)?;
-        let _v30: DSvgDoc = self.ds4(_v3, _v6, _v9, _v29)?;
-        Some(_v30)
+        self.pay(14)?;
+        let _v2: DSvgDoc = self.cons(Doc::dsFixed(26), List::NIL)?;
+        let _v3: DSvgDoc = self.cons(Doc::dsFixed(24), List::NIL)?;
+        let _v4: DSvgDoc = self.dsAttr(_v3, _v0.0.0)?;
+        let _v5: DSvgDoc = self.cons(Doc::dsFixed(25), List::NIL)?;
+        let _v6: DSvgDoc = self.dsAttr(_v5, _v0.0.1)?;
+        let _v7: DSvgDoc = self.cons(Doc::dsFixed(27), List::NIL)?;
+        let _v8: u32 = self.dLen(_v1)?;
+        let _v9: u32 = self.dsTwice(_v8)?;
+        let _v10: DSvgDoc = self.dsAttr(_v7, _v9)?;
+        let _v11: DSvgDoc = self.cons(Doc::dsFixed(28), List::NIL)?;
+        let _v12: DSvgDoc = self.cons(Doc::dsChars(_v1), List::NIL)?;
+        let _v13: DSvgDoc = self.cons(Doc::dsFixed(29), List::NIL)?;
+        let _v14: DSvgDoc = self.ds4(_v10, _v11, _v12, _v13)?;
+        let _v15: DSvgDoc = self.ds4(_v2, _v4, _v6, _v14)?;
+        Some(_v15)
     }
     fn dsCaption(&mut self, _v0: u32, _v1: DEdge, _v2: DWire) -> Option<DSvgDoc> {
         self.pay(2)?;
         let _v3: bool = self.dHasTag(_v1)?;
-        let _v29: DSvgDoc = match _v3 {
+        let _v13: DSvgDoc = match _v3 {
             true => {
-                self.pay(23)?;
-                let _v4: List<u32> = self.text(b"label=\x22")?;
-                let _v5: List<u32> = self.dsOct(60u32, 103u32, 32u32, 100u32, 97u32, 116u32, 97u32, 45u32, _v4)?;
-                let _v6: DSvgDoc = self.cons(Doc::dsFixed(_v5), List::NIL)?;
-                let _v7: DSvgDoc = self.dsAttr(_v6, _v0)?;
-                let _v8: List<u32> = self.text(b"\x22>")?;
-                let _v9: List<u32> = self.dsOct(103u32, 104u32, 116u32, 61u32, 34u32, 53u32, 48u32, 48u32, _v8)?;
-                let _v10: List<u32> = self.dsOct(102u32, 111u32, 110u32, 116u32, 45u32, 119u32, 101u32, 105u32, _v9)?;
-                let _v11: List<u32> = self.dsOct(52u32, 48u32, 53u32, 57u32, 55u32, 56u32, 34u32, 32u32, _v10)?;
-                let _v12: List<u32> = self.dsOct(32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, 35u32, _v11)?;
-                let _v13: DSvgDoc = self.cons(Doc::dsFixed(_v12), List::NIL)?;
-                let _v14: DSvgDoc = self.dsRect(_v2.1)?;
-                let _v15: List<u32> = self.text(b"/>")?;
-                let _v16: List<u32> = self.dsOct(100u32, 116u32, 104u32, 61u32, 34u32, 46u32, 50u32, 34u32, _v15)?;
-                let _v17: List<u32> = self.dsOct(116u32, 114u32, 111u32, 107u32, 101u32, 45u32, 119u32, 105u32, _v16)?;
-                let _v18: List<u32> = self.dsOct(97u32, 101u32, 52u32, 101u32, 101u32, 34u32, 32u32, 115u32, _v17)?;
-                let _v19: List<u32> = self.dsOct(114u32, 111u32, 107u32, 101u32, 61u32, 34u32, 35u32, 100u32, _v18)?;
-                let _v20: List<u32> = self.dsOct(35u32, 102u32, 102u32, 102u32, 34u32, 32u32, 115u32, 116u32, _v19)?;
-                let _v21: List<u32> = self.dsOct(34u32, 32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, _v20)?;
-                let _v22: List<u32> = self.dsOct(32u32, 114u32, 120u32, 61u32, 34u32, 49u32, 46u32, 53u32, _v21)?;
-                let _v23: DSvgDoc = self.cons(Doc::dsFixed(_v22), List::NIL)?;
-                let _v24: DSvgDoc = self.cons(Doc::dsJoin(_v14, _v23), List::NIL)?;
-                let _v25: DSvgDoc = self.dsText(_v2.1, _v1.2)?;
-                let _v26: DSvgDoc = self.ds4(_v7, _v13, _v24, _v25)?;
-                _v26
+                self.pay(8)?;
+                let _v4: DSvgDoc = self.cons(Doc::dsFixed(30), List::NIL)?;
+                let _v5: DSvgDoc = self.dsAttr(_v4, _v0)?;
+                let _v6: DSvgDoc = self.cons(Doc::dsFixed(31), List::NIL)?;
+                let _v7: DSvgDoc = self.dsRect(_v2.1)?;
+                let _v8: DSvgDoc = self.cons(Doc::dsFixed(32), List::NIL)?;
+                let _v9: DSvgDoc = self.cons(Doc::dsJoin(_v7, _v8), List::NIL)?;
+                let _v10: DSvgDoc = self.dsText(_v2.1, _v1.2)?;
+                let _v11: DSvgDoc = self.ds4(_v5, _v6, _v9, _v10)?;
+                _v11
             },
             false => {
-                self.pay(2)?;
-                let _v27: List<u32> = List::NIL;
-                let _v28: DSvgDoc = self.cons(Doc::dsFixed(_v27), List::NIL)?;
-                _v28
+                self.pay(1)?;
+                let _v12: DSvgDoc = self.cons(Doc::dsFixed(15), List::NIL)?;
+                _v12
             },
         };
-        Some(_v29)
+        Some(_v13)
     }
     fn dRight(&mut self, _v0: DRect) -> Option<u32> {
         self.pay(1)?;
@@ -994,109 +835,67 @@ impl Machine {
     }
     fn dsShape(&mut self, _v0: DRect, _v1: DShape) -> Option<DSvgDoc> {
         self.pay(1)?;
-        let _v68: DSvgDoc = match _v1 {
+        let _v30: DSvgDoc = match _v1 {
             DShape::dBox => {
-                self.pay(11)?;
+                self.pay(3)?;
                 let _v2: DSvgDoc = self.dsRect(_v0)?;
-                let _v3: List<u32> = self.text(b"/>")?;
-                let _v4: List<u32> = self.dsOct(61u32, 34u32, 109u32, 105u32, 116u32, 101u32, 114u32, 34u32, _v3)?;
-                let _v5: List<u32> = self.dsOct(108u32, 105u32, 110u32, 101u32, 106u32, 111u32, 105u32, 110u32, _v4)?;
-                let _v6: List<u32> = self.dsOct(32u32, 115u32, 116u32, 114u32, 111u32, 107u32, 101u32, 45u32, _v5)?;
-                let _v7: List<u32> = self.dsOct(35u32, 53u32, 97u32, 56u32, 57u32, 99u32, 52u32, 34u32, _v6)?;
-                let _v8: List<u32> = self.dsOct(115u32, 116u32, 114u32, 111u32, 107u32, 101u32, 61u32, 34u32, _v7)?;
-                let _v9: List<u32> = self.dsOct(101u32, 100u32, 102u32, 53u32, 102u32, 102u32, 34u32, 32u32, _v8)?;
-                let _v10: List<u32> = self.dsOct(32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, 35u32, _v9)?;
-                let _v11: DSvgDoc = self.cons(Doc::dsFixed(_v10), List::NIL)?;
-                let _v12: DSvgDoc = self.cons(Doc::dsJoin(_v2, _v11), List::NIL)?;
-                _v12
+                let _v3: DSvgDoc = self.cons(Doc::dsFixed(33), List::NIL)?;
+                let _v4: DSvgDoc = self.cons(Doc::dsJoin(_v2, _v3), List::NIL)?;
+                _v4
             },
             DShape::dRound => {
-                self.pay(11)?;
-                let _v13: DSvgDoc = self.dsRect(_v0)?;
-                let _v14: List<u32> = self.text(b" rx=\x22")?;
-                let _v15: DSvgDoc = self.cons(Doc::dsFixed(_v14), List::NIL)?;
-                let _v16: DSvgDoc = self.dsAttr(_v15, 2u32)?;
-                let _v17: List<u32> = self.text(b"/>")?;
-                let _v18: List<u32> = self.dsOct(35u32, 50u32, 53u32, 57u32, 52u32, 56u32, 51u32, 34u32, _v17)?;
-                let _v19: List<u32> = self.dsOct(115u32, 116u32, 114u32, 111u32, 107u32, 101u32, 61u32, 34u32, _v18)?;
-                let _v20: List<u32> = self.dsOct(100u32, 99u32, 102u32, 55u32, 102u32, 48u32, 34u32, 32u32, _v19)?;
-                let _v21: List<u32> = self.dsOct(32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, 35u32, _v20)?;
-                let _v22: DSvgDoc = self.cons(Doc::dsFixed(_v21), List::NIL)?;
-                let _v23: DSvgDoc = self.ds3(_v13, _v16, _v22)?;
-                _v23
+                self.pay(5)?;
+                let _v5: DSvgDoc = self.dsRect(_v0)?;
+                let _v6: DSvgDoc = self.cons(Doc::dsFixed(34), List::NIL)?;
+                let _v7: DSvgDoc = self.dsAttr(_v6, 2u32)?;
+                let _v8: DSvgDoc = self.cons(Doc::dsFixed(35), List::NIL)?;
+                let _v9: DSvgDoc = self.ds3(_v5, _v7, _v8)?;
+                _v9
             },
             DShape::dDiamond => {
-                self.pay(14)?;
-                let _v24: List<u32> = List::NIL;
-                let _v25: List<u32> = self.cons(34u32, _v24)?;
-                let _v26: List<u32> = self.dsOct(32u32, 112u32, 111u32, 105u32, 110u32, 116u32, 115u32, 61u32, _v25)?;
-                let _v27: List<u32> = self.dsOct(60u32, 112u32, 111u32, 108u32, 121u32, 103u32, 111u32, 110u32, _v26)?;
-                let _v28: DSvgDoc = self.cons(Doc::dsFixed(_v27), List::NIL)?;
-                let _v29: List<DPoint> = self.dsCorners(_v0)?;
-                let _v30: DSvgDoc = self.cons(Doc::dsPoints(_v29), List::NIL)?;
-                let _v31: List<u32> = self.text(b"\x22/>")?;
-                let _v32: List<u32> = self.dsOct(34u32, 35u32, 99u32, 97u32, 56u32, 97u32, 51u32, 49u32, _v31)?;
-                let _v33: List<u32> = self.dsOct(32u32, 115u32, 116u32, 114u32, 111u32, 107u32, 101u32, 61u32, _v32)?;
-                let _v34: List<u32> = self.dsOct(35u32, 102u32, 102u32, 102u32, 50u32, 99u32, 97u32, 34u32, _v33)?;
-                let _v35: List<u32> = self.dsOct(34u32, 32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, _v34)?;
-                let _v36: DSvgDoc = self.cons(Doc::dsFixed(_v35), List::NIL)?;
-                let _v37: DSvgDoc = self.ds3(_v28, _v30, _v36)?;
-                _v37
+                self.pay(5)?;
+                let _v10: DSvgDoc = self.cons(Doc::dsFixed(36), List::NIL)?;
+                let _v11: List<DPoint> = self.dsCorners(_v0)?;
+                let _v12: DSvgDoc = self.cons(Doc::dsPoints(_v11), List::NIL)?;
+                let _v13: DSvgDoc = self.cons(Doc::dsFixed(37), List::NIL)?;
+                let _v14: DSvgDoc = self.ds3(_v10, _v12, _v13)?;
+                _v14
             },
             DShape::dPill => {
-                self.pay(11)?;
-                let _v38: DSvgDoc = self.dsRect(_v0)?;
-                let _v39: List<u32> = self.text(b" rx=\x22")?;
-                let _v40: DSvgDoc = self.cons(Doc::dsFixed(_v39), List::NIL)?;
-                let _v41: DSvgDoc = self.dsAttr(_v40, _v0.2)?;
-                let _v42: List<u32> = self.text(b"/>")?;
-                let _v43: List<u32> = self.dsOct(35u32, 50u32, 53u32, 57u32, 52u32, 56u32, 51u32, 34u32, _v42)?;
-                let _v44: List<u32> = self.dsOct(115u32, 116u32, 114u32, 111u32, 107u32, 101u32, 61u32, 34u32, _v43)?;
-                let _v45: List<u32> = self.dsOct(100u32, 99u32, 102u32, 55u32, 102u32, 48u32, 34u32, 32u32, _v44)?;
-                let _v46: List<u32> = self.dsOct(32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, 35u32, _v45)?;
-                let _v47: DSvgDoc = self.cons(Doc::dsFixed(_v46), List::NIL)?;
-                let _v48: DSvgDoc = self.ds3(_v38, _v41, _v47)?;
-                _v48
+                self.pay(5)?;
+                let _v15: DSvgDoc = self.dsRect(_v0)?;
+                let _v16: DSvgDoc = self.cons(Doc::dsFixed(34), List::NIL)?;
+                let _v17: DSvgDoc = self.dsAttr(_v16, _v0.2)?;
+                let _v18: DSvgDoc = self.cons(Doc::dsFixed(35), List::NIL)?;
+                let _v19: DSvgDoc = self.ds3(_v15, _v17, _v18)?;
+                _v19
             },
             DShape::dCircle => {
-                self.pay(19)?;
-                let _v49: List<u32> = self.text(b"<circle")?;
-                let _v50: DSvgDoc = self.cons(Doc::dsFixed(_v49), List::NIL)?;
-                let _v51: List<u32> = self.text(b" cx=\x22")?;
-                let _v52: DSvgDoc = self.cons(Doc::dsFixed(_v51), List::NIL)?;
-                let _v53: DSvgDoc = self.dsAttr(_v52, _v0.0.0)?;
-                let _v54: List<u32> = self.text(b" cy=\x22")?;
-                let _v55: DSvgDoc = self.cons(Doc::dsFixed(_v54), List::NIL)?;
-                let _v56: DSvgDoc = self.dsAttr(_v55, _v0.0.1)?;
-                let _v57: List<u32> = self.text(b" r=\x22")?;
-                let _v58: DSvgDoc = self.cons(Doc::dsFixed(_v57), List::NIL)?;
-                let _v59: DSvgDoc = self.dsAttr(_v58, _v0.1)?;
-                let _v60: List<u32> = self.text(b"/>")?;
-                let _v61: List<u32> = self.dsOct(35u32, 50u32, 53u32, 57u32, 52u32, 56u32, 51u32, 34u32, _v60)?;
-                let _v62: List<u32> = self.dsOct(115u32, 116u32, 114u32, 111u32, 107u32, 101u32, 61u32, 34u32, _v61)?;
-                let _v63: List<u32> = self.dsOct(100u32, 99u32, 102u32, 55u32, 102u32, 48u32, 34u32, 32u32, _v62)?;
-                let _v64: List<u32> = self.dsOct(32u32, 102u32, 105u32, 108u32, 108u32, 61u32, 34u32, 35u32, _v63)?;
-                let _v65: DSvgDoc = self.cons(Doc::dsFixed(_v64), List::NIL)?;
-                let _v66: DSvgDoc = self.cons(Doc::dsJoin(_v59, _v65), List::NIL)?;
-                let _v67: DSvgDoc = self.ds4(_v50, _v53, _v56, _v66)?;
-                _v67
+                self.pay(10)?;
+                let _v20: DSvgDoc = self.cons(Doc::dsFixed(38), List::NIL)?;
+                let _v21: DSvgDoc = self.cons(Doc::dsFixed(39), List::NIL)?;
+                let _v22: DSvgDoc = self.dsAttr(_v21, _v0.0.0)?;
+                let _v23: DSvgDoc = self.cons(Doc::dsFixed(40), List::NIL)?;
+                let _v24: DSvgDoc = self.dsAttr(_v23, _v0.0.1)?;
+                let _v25: DSvgDoc = self.cons(Doc::dsFixed(41), List::NIL)?;
+                let _v26: DSvgDoc = self.dsAttr(_v25, _v0.1)?;
+                let _v27: DSvgDoc = self.cons(Doc::dsFixed(35), List::NIL)?;
+                let _v28: DSvgDoc = self.cons(Doc::dsJoin(_v26, _v27), List::NIL)?;
+                let _v29: DSvgDoc = self.ds4(_v20, _v22, _v24, _v28)?;
+                _v29
             },
         };
-        Some(_v68)
+        Some(_v30)
     }
     fn dsNode(&mut self, _v0: u32, _v1: DNode, _v2: DRect) -> Option<DSvgDoc> {
-        self.pay(10)?;
-        let _v3: List<u32> = self.text(b"node=\x22")?;
-        let _v4: List<u32> = self.dsOct(60u32, 103u32, 32u32, 100u32, 97u32, 116u32, 97u32, 45u32, _v3)?;
-        let _v5: DSvgDoc = self.cons(Doc::dsFixed(_v4), List::NIL)?;
-        let _v6: DSvgDoc = self.dsAttr(_v5, _v0)?;
-        let _v7: List<u32> = List::NIL;
-        let _v8: List<u32> = self.cons(62u32, _v7)?;
-        let _v9: DSvgDoc = self.cons(Doc::dsFixed(_v8), List::NIL)?;
-        let _v10: DSvgDoc = self.dsShape(_v2, _v1.2)?;
-        let _v11: DSvgDoc = self.dsText(_v2, _v1.1)?;
-        let _v12: DSvgDoc = self.ds4(_v6, _v9, _v10, _v11)?;
-        Some(_v12)
+        self.pay(6)?;
+        let _v3: DSvgDoc = self.cons(Doc::dsFixed(42), List::NIL)?;
+        let _v4: DSvgDoc = self.dsAttr(_v3, _v0)?;
+        let _v5: DSvgDoc = self.cons(Doc::dsFixed(43), List::NIL)?;
+        let _v6: DSvgDoc = self.dsShape(_v2, _v1.2)?;
+        let _v7: DSvgDoc = self.dsText(_v2, _v1.1)?;
+        let _v8: DSvgDoc = self.ds4(_v4, _v5, _v6, _v7)?;
+        Some(_v8)
     }
     fn headO(&mut self, _v0: List<DRect>) -> Option<Option<DRect>> {
         self.pay(1)?;
@@ -1161,128 +960,121 @@ impl Machine {
         Some(_v4)
     }
     fn dsWriteSvg(&mut self, _v0: DGraph, _v1: DPlan, _v2: List<u32>) -> Option<List<u32>> {
-        self.pay(8)?;
+        self.pay(7)?;
         let _v3: DSvgDoc = self.dsHeader(_v1)?;
-        let _v4: List<u32> = self.text(b"</svg>\x0a")?;
-        let _v5: DSvgDoc = self.cons(Doc::dsFixed(_v4), List::NIL)?;
-        let _v6: List<u32> = self.dsWrite(_v5, _v2)?;
-        let mut _v7 = _v0.1;
-        let mut _v8 = 0u32;
-        let mut _v9 = _v1.2;
-        let mut _v10 = _v6;
-        let mut _v11: List<DSvgDoc> = List::NIL;
-        let mut _v24: List<u32> = loop {
+        let _v4: DSvgDoc = self.cons(Doc::dsFixed(44), List::NIL)?;
+        let _v5: List<u32> = self.dsWrite(_v4, _v2)?;
+        let mut _v6 = _v0.1;
+        let mut _v7 = 0u32;
+        let mut _v8 = _v1.2;
+        let mut _v9 = _v5;
+        let mut _v10: List<DSvgDoc> = List::NIL;
+        let mut _v21: List<u32> = loop {
             self.pay(5)?;
-            let Some((_v12, _v13)) = self.parts(_v7) else {
-                self.pay(2)?;
-                let _v14: List<u32> = List::NIL;
-                let _v15: List<u32> = self.append(_v14, _v10)?;
-                break _v15;
+            let Some((_v11, _v12)) = self.parts(_v6) else {
+                self.pay(1)?;
+                break _v9;
             };
-            let _v16: Option<DRect> = self.headO(_v9)?;
-            let _v20: DRect = match _v16 {
+            let _v13: Option<DRect> = self.headO(_v8)?;
+            let _v17: DRect = match _v13 {
                 None => {
                     self.pay(2)?;
-                    let _v17: DPoint = DPoint(0u32, 0u32);
-                    let _v18: DRect = DRect(_v17, 0u32, 0u32);
-                    _v18
+                    let _v14: DPoint = DPoint(0u32, 0u32);
+                    let _v15: DRect = DRect(_v14, 0u32, 0u32);
+                    _v15
                 },
-                Some(_v19) => {
+                Some(_v16) => {
                     self.pay(1)?;
-                    _v19
+                    _v16
                 },
             };
-            let _v21: DSvgDoc = self.dsNode(_v8, _v12, _v20)?;
-            _v11 = self.cons(_v21, _v11)?;
-            let _v22: u32 = nat(_v8.checked_add(1)?)?;
-            let _v23: List<DRect> = self.tailL(_v9)?;
-            (_v7, _v8, _v9, _v10) = (_v13, _v22, _v23, _v10);
+            let _v18: DSvgDoc = self.dsNode(_v7, _v11, _v17)?;
+            _v10 = self.cons(_v18, _v10)?;
+            let _v19: u32 = nat(_v7.checked_add(1)?)?;
+            let _v20: List<DRect> = self.tailL(_v8)?;
+            (_v6, _v7, _v8, _v9) = (_v12, _v19, _v20, _v9);
         };
-        while let Some((a, rest)) = self.parts(_v11) {
-            _v24 = self.dsWrite(a, _v24)?;
-            _v11 = rest;
+        while let Some((a, rest)) = self.parts(_v10) {
+            _v21 = self.dsWrite(a, _v21)?;
+            _v10 = rest;
         }
-        let _v25: List<u32> = _v24;
-        let mut _v26 = _v0.2;
-        let mut _v27 = 0u32;
-        let mut _v28 = _v1.3;
-        let mut _v29 = _v25;
-        let mut _v30: List<DSvgDoc> = List::NIL;
-        let mut _v45: List<u32> = loop {
+        let _v22: List<u32> = _v21;
+        let mut _v23 = _v0.2;
+        let mut _v24 = 0u32;
+        let mut _v25 = _v1.3;
+        let mut _v26 = _v22;
+        let mut _v27: List<DSvgDoc> = List::NIL;
+        let mut _v40: List<u32> = loop {
             self.pay(5)?;
-            let Some((_v31, _v32)) = self.parts(_v26) else {
-                self.pay(2)?;
-                let _v33: List<u32> = List::NIL;
-                let _v34: List<u32> = self.append(_v33, _v29)?;
-                break _v34;
+            let Some((_v28, _v29)) = self.parts(_v23) else {
+                self.pay(1)?;
+                break _v26;
             };
-            let _v35: Option<DWire> = self.headO_1(_v28)?;
-            let _v41: DWire = match _v35 {
+            let _v30: Option<DWire> = self.headO_1(_v25)?;
+            let _v36: DWire = match _v30 {
                 None => {
                     self.pay(4)?;
-                    let _v36: List<DPoint> = List::NIL;
-                    let _v37: DPoint = DPoint(0u32, 0u32);
-                    let _v38: DRect = DRect(_v37, 0u32, 0u32);
-                    let _v39: DWire = DWire(_v36, _v38);
-                    _v39
+                    let _v31: List<DPoint> = List::NIL;
+                    let _v32: DPoint = DPoint(0u32, 0u32);
+                    let _v33: DRect = DRect(_v32, 0u32, 0u32);
+                    let _v34: DWire = DWire(_v31, _v33);
+                    _v34
                 },
-                Some(_v40) => {
+                Some(_v35) => {
                     self.pay(1)?;
-                    _v40
+                    _v35
                 },
             };
-            let _v42: DSvgDoc = self.dsCaption(_v27, _v31, _v41)?;
-            _v30 = self.cons(_v42, _v30)?;
-            let _v43: u32 = nat(_v27.checked_add(1)?)?;
-            let _v44: List<DWire> = self.tailL_1(_v28)?;
-            (_v26, _v27, _v28, _v29) = (_v32, _v43, _v44, _v29);
+            let _v37: DSvgDoc = self.dsCaption(_v24, _v28, _v36)?;
+            _v27 = self.cons(_v37, _v27)?;
+            let _v38: u32 = nat(_v24.checked_add(1)?)?;
+            let _v39: List<DWire> = self.tailL_1(_v25)?;
+            (_v23, _v24, _v25, _v26) = (_v29, _v38, _v39, _v26);
         };
-        while let Some((a, rest)) = self.parts(_v30) {
-            _v45 = self.dsWrite(a, _v45)?;
-            _v30 = rest;
+        while let Some((a, rest)) = self.parts(_v27) {
+            _v40 = self.dsWrite(a, _v40)?;
+            _v27 = rest;
         }
-        let _v46: List<u32> = _v45;
-        let mut _v47 = _v0.2;
-        let mut _v48 = 0u32;
-        let mut _v49 = _v1.3;
-        let mut _v50 = _v46;
-        let mut _v51: List<DSvgDoc> = List::NIL;
-        let mut _v66: List<u32> = loop {
+        let _v41: List<u32> = _v40;
+        let mut _v42 = _v0.2;
+        let mut _v43 = 0u32;
+        let mut _v44 = _v1.3;
+        let mut _v45 = _v41;
+        let mut _v46: List<DSvgDoc> = List::NIL;
+        let mut _v59: List<u32> = loop {
             self.pay(5)?;
-            let Some((_v52, _v53)) = self.parts(_v47) else {
-                self.pay(2)?;
-                let _v54: List<u32> = List::NIL;
-                let _v55: List<u32> = self.append(_v54, _v50)?;
-                break _v55;
+            let Some((_v47, _v48)) = self.parts(_v42) else {
+                self.pay(1)?;
+                break _v45;
             };
-            let _v56: Option<DWire> = self.headO_1(_v49)?;
-            let _v62: DWire = match _v56 {
+            let _v49: Option<DWire> = self.headO_1(_v44)?;
+            let _v55: DWire = match _v49 {
                 None => {
                     self.pay(4)?;
-                    let _v57: List<DPoint> = List::NIL;
-                    let _v58: DPoint = DPoint(0u32, 0u32);
-                    let _v59: DRect = DRect(_v58, 0u32, 0u32);
-                    let _v60: DWire = DWire(_v57, _v59);
-                    _v60
+                    let _v50: List<DPoint> = List::NIL;
+                    let _v51: DPoint = DPoint(0u32, 0u32);
+                    let _v52: DRect = DRect(_v51, 0u32, 0u32);
+                    let _v53: DWire = DWire(_v50, _v52);
+                    _v53
                 },
-                Some(_v61) => {
+                Some(_v54) => {
                     self.pay(1)?;
-                    _v61
+                    _v54
                 },
             };
-            let _v63: DSvgDoc = self.dsEdge(_v48, _v52, _v62)?;
-            _v51 = self.cons(_v63, _v51)?;
-            let _v64: u32 = nat(_v48.checked_add(1)?)?;
-            let _v65: List<DWire> = self.tailL_1(_v49)?;
-            (_v47, _v48, _v49, _v50) = (_v53, _v64, _v65, _v50);
+            let _v56: DSvgDoc = self.dsEdge(_v43, _v47, _v55)?;
+            _v46 = self.cons(_v56, _v46)?;
+            let _v57: u32 = nat(_v43.checked_add(1)?)?;
+            let _v58: List<DWire> = self.tailL_1(_v44)?;
+            (_v42, _v43, _v44, _v45) = (_v48, _v57, _v58, _v45);
         };
-        while let Some((a, rest)) = self.parts(_v51) {
-            _v66 = self.dsWrite(a, _v66)?;
-            _v51 = rest;
+        while let Some((a, rest)) = self.parts(_v46) {
+            _v59 = self.dsWrite(a, _v59)?;
+            _v46 = rest;
         }
-        let _v67: List<u32> = _v66;
-        let _v68: List<u32> = self.dsWrite(_v3, _v67)?;
-        Some(_v68)
+        let _v60: List<u32> = _v59;
+        let _v61: List<u32> = self.dsWrite(_v3, _v60)?;
+        Some(_v61)
     }
     fn dSvg(&mut self, _v0: DGraph, _v1: DPlan) -> Option<List<u32>> {
         self.pay(3)?;
@@ -12843,3 +12635,50 @@ impl Machine {
         Some(_v2)
     }
 }
+const FIXED: &[&[u8]] = &[
+    b"\x22",
+    b" width=\x22",
+    b" height=\x22",
+    b"<svg xmlns=\x22http://www.w3.org/2000/svg\x22",
+    b" viewBox=\x220 0 ",
+    b" ",
+    b"\x22 role=\x22img\x22 font-family=\x22ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace\x22",
+    b" font-size=\x223.5\x22 font-weight=\x22600\x22 fill=\x22#18324e\x22 stroke-width=\x22.42\x22 stroke-linejoin=\x22round\x22 text-anchor=\x22middle\x22 xml:space=\x22preserve\x22>\x0a",
+    b"<defs><marker id=\x22form-grid-head\x22 markerUnits=\x22userSpaceOnUse\x22 markerWidth=\x222.8\x22 markerHeight=\x222.4\x22",
+    b" viewBox=\x220 0 2.8 2.4\x22 refX=\x222.8\x22 refY=\x221.2\x22 orient=\x22auto-start-reverse\x22>",
+    b"<path d=\x22M0 0L2.8 1.2 0 2.4 .48 1.2Z\x22 fill=\x22#344966\x22/></marker></defs>\x0a",
+    b"<rect width=\x22100%\x22 height=\x22100%\x22 fill=\x22#fff\x22/>\x0a",
+    b" marker-end=\x22url(#form-grid-head)\x22",
+    b" stroke-dasharray=\x221.7 1.1\x22",
+    b" stroke-width=\x22.8\x22",
+    b"",
+    b" marker-start=\x22url(#form-grid-head)\x22",
+    b"<g data-edge=\x22",
+    b" data-from=\x22",
+    b" data-to=\x22",
+    b"><polyline points=\x22",
+    b"\x22 fill=\x22none\x22 stroke=\x22#344966\x22",
+    b"/></g>\x0a",
+    b"<rect",
+    b" x=\x22",
+    b" y=\x22",
+    b"<text",
+    b" textLength=\x22",
+    b" lengthAdjust=\x22spacingAndGlyphs\x22 dominant-baseline=\x22central\x22>",
+    b"</text></g>\x0a",
+    b"<g data-label=\x22",
+    b" fill=\x22#405978\x22 font-weight=\x22500\x22>",
+    b" rx=\x221.5\x22 fill=\x22#fff\x22 stroke=\x22#dae4ee\x22 stroke-width=\x22.2\x22/>",
+    b" fill=\x22#edf5ff\x22 stroke=\x22#5a89c4\x22 stroke-linejoin=\x22miter\x22/>",
+    b" rx=\x22",
+    b" fill=\x22#dcf7f0\x22 stroke=\x22#259483\x22/>",
+    b"<polygon points=\x22",
+    b"\x22 fill=\x22#fff2ca\x22 stroke=\x22#ca8a31\x22/>",
+    b"<circle",
+    b" cx=\x22",
+    b" cy=\x22",
+    b" r=\x22",
+    b"<g data-node=\x22",
+    b">",
+    b"</svg>\x0a",
+];
