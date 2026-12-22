@@ -4,6 +4,56 @@
 // slot is (`jcode_camera_frame`). Results use the same callback contract as
 // `jcode_media_pick_v2` in Media.swift.
 import Foundation
+
+// Main-thread only. A lift can precede the file delegate (.stopping) or
+// follow it (.capped). Both must happen before .released can be prepared.
+enum CameraCapture {
+    case preview, photo, configuring, movie, stopping, capped(URL)
+    case released(URL), preparing(PickedMedia?), finished
+
+    enum Interruption { case resignActive, session, runtimeError }
+
+    func cancels(on interruption: Interruption) -> Bool {
+        switch self {
+        case .preview: return interruption == .runtimeError // permission prompt
+        case .preparing: return interruption != .resignActive // e.g. Control Center
+        default: return true
+        }
+    }
+
+    // Even for a capped clip, an interruption already queued at lift must
+    // win before we treat this as an export rather than a capture.
+    mutating func release(_ url: URL, prepare: @escaping @MainActor @Sendable () -> Void) {
+        self = .released(url)
+        DispatchQueue.main.async { prepare() }
+    }
+
+    mutating func beginPreparation() -> URL? {
+        guard case .released(let url) = self else { return nil }
+        self = .preparing(nil)
+        return url
+    }
+
+    mutating func didPrepare(_ item: PickedMedia) {
+        if case .preparing(nil) = self { self = .preparing(item) }
+    }
+
+    mutating func takeMovie(active: Bool) -> PickedMedia? {
+        guard active, case .preparing(let item?) = self else { return nil }
+        self = .preparing(nil)
+        return item
+    }
+
+    // Once preparation starts, its worker owns and removes the file instead.
+    mutating func finish() -> URL? {
+        defer { self = .finished }
+        switch self {
+        case .capped(let url), .released(let url): return url
+        default: return nil
+        }
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import AVFoundation
@@ -30,12 +80,7 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     private let close = UIButton(type: .system)
     private let badge = UILabel()
     private let stopMark = UIView()
-    // Main-thread only. The capture queue never decides whether a lift,
-    // cancellation or a late device callback still belongs to this view.
-    private enum Capture {
-        case preview, photo, configuring, movie, saving, capped(URL), finished
-    }
-    private var state = Capture.preview
+    private var state = CameraCapture.preview
     private var budget: VideoBudget
     private let preparation = VideoPreparation()
     private var finished: Bool {
@@ -54,6 +99,8 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(cancel(_:)),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(deliverMovie(_:)),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
         for name in [UIApplication.willResignActiveNotification, AVCaptureSession.wasInterruptedNotification,
                      AVCaptureSession.runtimeErrorNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(interrupted), name: name,
@@ -65,10 +112,9 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
     /// `notify` is false when Rust closed it and already knows.
     func finish(_ status: Int32, notify: Bool = true) {
         guard !finished else { return }
-        if case .capped(let url) = state {
+        if let url = state.finish() {
             Self.queue.async { try? FileManager.default.removeItem(at: url) }
         }
-        state = .finished
         preparation.cancel()
         NotificationCenter.default.removeObserver(self)
         view.removeFromSuperview()
@@ -85,10 +131,14 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
             DispatchQueue.main.async { self.interrupted(notification) }
             return
         }
-        // A permission prompt can interrupt an idle preview. Cancel a real
-        // capture before UIKit can deliver a lift in the same run-loop turn.
-        if case .preview = state, notification.name != AVCaptureSession.runtimeErrorNotification { return }
-        finish(2)
+        // Cancel before UIKit can deliver a lift in the same run-loop turn.
+        let reason: CameraCapture.Interruption
+        switch notification.name {
+        case UIApplication.willResignActiveNotification: reason = .resignActive
+        case AVCaptureSession.runtimeErrorNotification: reason = .runtimeError
+        default: reason = .session
+        }
+        if state.cancels(on: reason) { finish(2) }
     }
 
     private func complete(_ item: PickedMedia) {
@@ -202,7 +252,10 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
             }
             return
         }
-        if case .saving = state { return }
+        switch state {
+        case .stopping, .released, .preparing: return
+        default: break
+        }
         view.frame = rect
         let side: CGFloat = compact ? 40 : 58
         let x = compact ? rect.width - side - 12 : (rect.width - side) / 2
@@ -364,13 +417,12 @@ extension InlineCamera: AVCaptureFileOutputRecordingDelegate {
         case .configuring:
             movieFailed() // never begin a delayed recording after lift
         case .movie:
-            state = .saving
+            state = .stopping
             view.isHidden = true
             Self.queue.async { if self.movie.isRecording { self.movie.stopRecording() } }
         case .capped(let url):
-            state = .saving
+            state.release(url) { self.prepareMovie() }
             view.isHidden = true
-            saveMovie(url)
         default: return 0
         }
         return 1
@@ -382,15 +434,23 @@ extension InlineCamera: AVCaptureFileOutputRecordingDelegate {
         finish(1)
     }
 
-    private func saveMovie(_ url: URL) {
+    private func prepareMovie() {
+        guard let url = state.beginPreparation() else { return }
         DispatchQueue.global(qos: .userInitiated).async { [preparation, budget] in
             defer { try? FileManager.default.removeItem(at: url) }
             let item = preparation.read(url, budget: budget)
             DispatchQueue.main.async {
-                guard case .saving = self.state else { return }
-                if case .invalidVideo = item { self.movieFailed() } else { self.complete(item) }
+                self.state.didPrepare(item)
+                self.deliverMovie()
             }
         }
+    }
+
+    // Inactive can still become background. Let cancellation win until we
+    // know the user returned, including if the export finished in between.
+    @objc private func deliverMovie(_ sender: Any? = nil) {
+        guard let item = state.takeMovie(active: UIApplication.shared.applicationState == .active) else { return }
+        if case .invalidVideo = item { movieFailed() } else { complete(item) }
     }
 
     private func recordingBadge(since start: TimeInterval, sound: Bool) {
@@ -421,7 +481,7 @@ extension InlineCamera: AVCaptureFileOutputRecordingDelegate {
 
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo url: URL,
                     from connections: [AVCaptureConnection], error: Error?) {
-        // A completed file has one owner: saveMovie after lift, the held
+        // A completed file has one owner: preparation after lift, the held
         // camera until lift or cancellation, or the error cleanup below.
         Self.queue.async {
             if self.session.isRunning { self.session.stopRunning() }
@@ -430,8 +490,8 @@ extension InlineCamera: AVCaptureFileOutputRecordingDelegate {
             let saved = (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
             DispatchQueue.main.async {
                 if error == nil || (capped && saved) {
-                    if case .saving = self.state {
-                        self.saveMovie(url)
+                    if case .stopping = self.state {
+                        self.state.release(url) { self.prepareMovie() }
                         return
                     } else if capped, case .movie = self.state {
                         // Reaching the limit is not consent to attach.
