@@ -208,11 +208,15 @@ impl MobileApp {
         self.send(|id| Request::ListSessions { id });
     }
 
-    /// Fresh session in `dir`, replacing the current (still empty) one.
+    /// An empty transcript can still own a draft outside the visible composer.
     fn start_in_dir(&mut self, dir: String, workspace: Workspace, cx: &mut Context<Self>) {
         if self.is_local_chat() || !self.session.transcript.is_empty() || self.session.is_processing { return; }
         let current = self.session.cloud_workspace();
         if current != Workspace::Discover && current != workspace { return; }
+        if self.session.owns_recall() {
+            self.new_tab_on_workspace(Some(dir), workspace, cx);
+            return;
+        }
         crate::haptics::play(crate::haptics::Haptic::Selection);
         if let Some(c) = self.connection.take() {
             c.stop();
@@ -291,7 +295,7 @@ impl MobileApp {
                     })),
             );
         }
-        let note = if self.session.transcript.is_empty() {
+        let note = if self.session.transcript.is_empty() && !self.session.owns_recall() {
             "Restarts this tab in the chosen directory."
         } else {
             "Opens a new tab there. This conversation stays put."

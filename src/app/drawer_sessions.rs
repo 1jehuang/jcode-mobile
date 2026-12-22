@@ -256,7 +256,9 @@ impl MobileApp {
     // An unsent draft stays in its open tab and is never written to history.
     // Preserve a way back to it even before an attach returns an ID.
     fn tab_has_work(&self, id: u64, state: &SessionState, cx: &gpui::App) -> bool {
-        if state.is_processing || !state.transcript.is_empty() || !state.images.is_empty() {
+        if state.is_processing || !state.transcript.is_empty() || !state.images.is_empty()
+            || state.owns_recall()
+        {
             return true;
         }
         if id == self.active_tab {

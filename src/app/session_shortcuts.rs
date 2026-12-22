@@ -342,7 +342,9 @@ impl MobileApp {
         {
             return;
         }
-        if self.computer_repo_current(source) {
+        if self.session.owns_recall() {
+            self.toast("Restore your message or open a new tab first.");
+        } else if self.computer_repo_current(source) {
             self.start_computer_session(source.clone(), None, cx);
         } else {
             self.toast("Session changed. Choose a repo again.");

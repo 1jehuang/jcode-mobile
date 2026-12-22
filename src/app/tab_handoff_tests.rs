@@ -330,6 +330,30 @@ fn explicit_closes_mirror_once_and_reopens_are_not_tombstoned(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn recalled_clip_prevents_automatic_close_in_foreground_and_while_parked(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        begin(app, cx);
+        catalog(app, vec![window("a", 1, 100), window("b", 2, 90)], false, cx);
+        let owner = app.active_tab;
+        let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
+        assert!(app.session.stage_recalled_prompt("check".into(), vec![clip.clone()]));
+        let rows = || vec![closed("a", 130), window("b", 2, 140)];
+        resume(app, rows(), cx);
+        assert_eq!(active(app), "a");
+        app.focus_tab(2, cx);
+        catalog(app, rows(), false, cx);
+        assert_eq!(active(app), "b");
+        assert!(app.attach.pending.is_empty() && app.composer.read(cx).text().is_empty());
+        assert!(app.tab_session(owner).unwrap().has_recalled_prompt());
+        app.focus_tab(owner, cx);
+        assert_eq!(app.composer.read(cx).text(), "check");
+        assert_eq!(app.attach.pending, [clip]);
+        assert!(!app.session.has_recalled_prompt());
+    });
+}
+
+#[gpui::test]
 fn drafts_attachments_voice_and_explicit_navigation_survive_graceful_closes(
     cx: &mut TestAppContext,
 ) {

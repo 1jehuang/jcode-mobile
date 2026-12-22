@@ -1107,6 +1107,12 @@ impl SessionState {
         self.pending_recall.is_some()
     }
 
+    /// Automatic tab replacement must preserve both a pending receipt and
+    /// returned drafts, even while another session ID hides them from restore.
+    pub fn owns_recall(&self) -> bool {
+        self.recall_in_flight() || !self.recalled_prompts.is_empty()
+    }
+
     pub fn recalling_interrupt(&self, entry: u64) -> bool {
         self.pending_recall.as_ref().is_some_and(|r| r.entry == entry && r.epoch == self.connection_epoch
             && self.session_id.as_ref() == Some(&r.session_id))
@@ -3437,6 +3443,7 @@ mod tests {
             });
         }
         assert!(s.recalling_interrupt(second) && !s.has_recalled_prompt());
+        assert!(s.owns_recall());
         assert_eq!(s.pending_interrupts, ["again", "again"]);
         s.apply_history(sid(), vec![], vec![]);
         s.apply(recall_reply(true));
@@ -3449,9 +3456,11 @@ mod tests {
         assert!(s.is_processing && s.has_recalled_prompt() && !s.can_recall_interrupt(first));
         s.apply(ConnectionOutput::Phase(ConnectionPhase::Disconnected));
         s.apply_history("other".into(), vec![], vec![]);
+        assert!(s.owns_recall() && !s.has_recalled_prompt());
         assert!(s.take_recalled_prompt().is_none());
         s.apply_history(sid(), vec![], vec![]);
         assert_eq!(s.take_recalled_prompt(), Some(("again".into(), vec![photo(42)])));
+        assert!(!s.owns_recall());
         s.apply(recall_reply(true));
         assert!(!s.has_recalled_prompt());
     }

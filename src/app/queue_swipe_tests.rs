@@ -1,7 +1,7 @@
 //! Drive the same touch recognizer and window capture as an iPhone. These
 //! fixtures have no account credentials, live transport or microphone.
 use super::*;
-use crate::app::{ConnectionPhase, LocalIntent, navigation_coverage::{draw, mount, touch_at}};
+use crate::app::{ConnectionPhase, LocalIntent, navigation_coverage::{draw, drawer, mount, tap, touch_at}};
 use gpui::{Pixels, Point, TestAppContext, TouchPhase::*, VisualTestContext, point};
 
 pub(in crate::app) fn pull(cx: &mut VisualTestContext, body: &'static str) -> Point<Pixels> {
@@ -29,13 +29,98 @@ fn ready(app: &mut MobileApp) {
     app.session.apply_intent(LocalIntent::UserSentMessage("Run a task".into()));
 }
 
+fn video() -> SessionImage {
+    SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3])
+}
+
+#[gpui::test]
+fn recalled_clip_stays_with_its_tab_when_starting_in_another_directory(cx: &mut TestAppContext) {
+    for quick_start in [false, true] {
+        let (view, cx) = mount(cx);
+        let clip = video();
+        view.update(cx, |app, cx| {
+            app.session.session_id = Some("original".into());
+            app.session.session_list = serde_json::from_value(serde_json::json!([
+                {"session_id":"other", "status":"idle", "working_dir":"/other"}
+            ])).unwrap();
+            // The receipt arrived after typing started. A new editor must
+            // neither inherit the clip nor discard it with the old session.
+            app.composer.update(cx, |input, cx| input.set_text("newer draft", cx));
+            assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
+            cx.notify();
+        });
+        if quick_start {
+            tap(cx, "recent-dir-0");
+        } else {
+            tap(cx, "location");
+            tap(cx, "dir-row-0");
+        }
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.session.working_dir.as_deref(), Some("/other"));
+            assert!(app.tab_session(0).unwrap().has_recalled_prompt());
+            assert!(app.composer.read(cx).text().is_empty() && app.attach.pending.is_empty());
+            assert!(!app.session.has_recalled_prompt());
+        });
+        tap(cx, "tab-0");
+        view.update(cx, |app, cx| {
+            assert_eq!(app.session.session_id.as_deref(), Some("original"));
+            assert_eq!(app.composer.read(cx).text(), "newer draft");
+            assert!(app.attach.pending.is_empty());
+            app.composer.update(cx, |input, cx| input.set_text("", cx));
+        });
+        tap(cx, "restore-queued-message");
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.attach.pending, [clip]);
+            assert!(!app.session.owns_recall());
+            assert_eq!(app.debug_share_probe.submitted_count, 0);
+        });
+    }
+}
+
+#[gpui::test]
+fn recalled_clip_alone_keeps_an_unlisted_tab_in_the_drawer(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let clip = video();
+    view.update(cx, |app, cx| {
+        app.session.session_id = Some("original".into());
+        assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
+        app.new_tab(cx);
+    });
+    drawer(&view, cx);
+    tap(cx, "drawer-tab-0");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.attach.pending, [clip]);
+        assert!(!app.session.has_recalled_prompt());
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+}
+
+#[gpui::test]
+fn recalled_clip_does_not_survive_explicit_close_or_sign_out(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.session_id = Some("original".into());
+        assert!(app.session.stage_recalled_prompt(String::new(), vec![video()]));
+        app.new_tab(cx);
+        app.close_tab(0, cx);
+        app.drawer_open_session("original".into(), cx);
+        assert_eq!(app.session.session_id.as_deref(), Some("original"));
+        assert!(!app.session.owns_recall() && app.attach.pending.is_empty());
+        assert!(app.session.stage_recalled_prompt(String::new(), vec![video()]));
+        app.sign_out(cx);
+        assert!(app.parked.is_empty() && !app.session.owns_recall());
+        assert!(app.attach.pending.is_empty());
+    });
+}
+
 #[gpui::test]
 fn swipe_queued_prompt_restores_just_the_selected_text_files_and_media(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let text = "An identical instruction 👩🏽‍💻\n".repeat(30);
     let items = vec![
         SessionImage::file("notes.txt", b"only the second file".to_vec()),
-        SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]),
+        video(),
         SessionImage::new("image/jpeg", vec![42]),
     ];
     view.update(cx, |app, cx| {

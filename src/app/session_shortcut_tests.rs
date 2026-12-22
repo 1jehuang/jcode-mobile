@@ -251,6 +251,23 @@ fn open_repo_source_keeps_its_chat_and_does_not_steal_focus(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn recalled_clip_cannot_be_replaced_by_a_computer_repo_start(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |app, cx| {
+        let source = repo_editor(app, "http://127.0.0.1:1/v1".into());
+        let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
+        assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
+        app.start_in_computer_repo(&source, cx);
+        app.offline = true;
+        assert_eq!(app.session.session_id.as_deref(), Some("empty-cloud"));
+        assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip])));
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.attach.pending.len(), 1);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+}
+
+#[gpui::test]
 fn repo_requires_a_current_named_source_and_empty_cloud_editor(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     view.update(cx, |app, cx| {

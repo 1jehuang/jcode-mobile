@@ -267,6 +267,7 @@ impl MobileApp {
             } else if self.parked.iter().any(|p| {
                 p.id == tab
                     && (p.lazy_startup || !p.session.is_processing)
+                    && !p.session.owns_recall()
                     && p.auto_send.is_none()
                     && p.attachments.is_empty()
                     && p.preview_composer.read(cx).text().is_empty()
@@ -389,6 +390,7 @@ impl MobileApp {
             && !self.has_tab_interaction()
             && !self.media_owns_tab(self.active_tab)
             && !self.pending_computer_delivery(self.active_tab)
+            && !self.session.owns_recall()
             && !self.voice.busy
             && !self.voice.starting
             && self.voice.recording.is_none()
