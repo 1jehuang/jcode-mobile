@@ -891,8 +891,8 @@ fn fetch_snapshot(client: &JcodeClient, req: jcode_sdk::ApiRequest, out: &Sender
 }
 
 /// Pump events and requests until stop, a link drop or a lease boundary.
-/// Requests run on short-lived threads so a slow reply never stalls the
-/// stream; their outcomes come back over `results`.
+/// Request workers return outcomes over `results` so a slow reply never
+/// stalls the stream.
 fn session_loop(
     client: &JcodeClient,
     sid: &str,
@@ -991,6 +991,32 @@ fn session_loop(
         (owner, tx)
     });
     let mut upload = upload::Pending::default();
+    // The SDK locks its writer only *after* we encode attachments. Serialize
+    // persistent inputs from the start, including the bounded soft-interrupt
+    // ACK wait. Stop, recall and other controls stay off this queue.
+    let persistent = renewal.is_none().then(|| {
+        let owner = Arc::new(client.clone());
+        let weak = Arc::downgrade(&owner);
+        let (tx, rx) = mpsc::channel::<Request>();
+        let (sid, results, sends) = (sid.to_owned(), results.clone(), sends.clone());
+        std::thread::spawn(move || {
+            for request in rx {
+                let Some(client) = weak.upgrade() else { break };
+                let sending = request.interrupt_id().filter(|_| can_recall);
+                let success = run_request(&client, &sid, request, &results);
+                if let Some(id) = sending {
+                    let mut sends = sends.lock().unwrap();
+                    if !success {
+                        sends.remove(&id);
+                    } else if let Some(state) = sends.get_mut(&id) {
+                        *state = InterruptSend::Acknowledged;
+                        let _ = changes.send(());
+                    }
+                }
+            }
+        });
+        (owner, tx)
+    });
     let mut busy = attached_busy;
     // Include time spent suspended on phones whose monotonic clock pauses.
     let mut last_action = std::time::SystemTime::now();
@@ -1068,16 +1094,7 @@ fn session_loop(
             if matches!(request, Request::Message { .. } | Request::MessageWithImages { .. }) {
                 busy = true;
             }
-            if matches!(
-                request,
-                Request::Message { .. }
-                    | Request::MessageWithImages { .. }
-                    | Request::SoftInterrupt { .. }
-                    | Request::SoftInterruptWithImages { .. }
-                    | Request::Clear { .. }
-                    | Request::Compact { .. }
-                    | Request::GetHistory { .. }
-            ) {
+            if request.user_input() || matches!(request, Request::Clear { .. } | Request::Compact { .. } | Request::GetHistory { .. }) {
                 history_superseded = true;
             }
             if let Some((_, tx)) = &ordered && request.interactive() {
@@ -1097,23 +1114,15 @@ fn session_loop(
                 if upload.dispatch(request, tx).is_err() { break 'session LinkEnd::Lost; }
                 continue;
             }
-            let sending = request.interrupt_id().filter(|_| can_recall).map(|id| {
-                sends.lock().unwrap().insert(id.clone(), InterruptSend::Sending);
-                (sends.clone(), id, changes.clone())
-            });
-            let (client, sid, results) = (client.clone(), sid.to_string(), results.clone());
-            std::thread::spawn(move || {
-                let success = run_request(&client, &sid, request, &results);
-                if let Some((sends, id, changed)) = sending {
-                    let mut sends = sends.lock().unwrap();
-                    if !success {
-                        sends.remove(&id);
-                    } else if let Some(state) = sends.get_mut(&id) {
-                        *state = InterruptSend::Acknowledged;
-                        let _ = changed.send(());
-                    }
+            if let Some((_, tx)) = &persistent && request.user_input() {
+                if can_recall && let Some(id) = request.interrupt_id() {
+                    sends.lock().unwrap().insert(id, InterruptSend::Sending);
                 }
-            });
+                if tx.send(request).is_err() { break 'session LinkEnd::Lost; }
+                continue;
+            }
+            let (client, sid, results) = (client.clone(), sid.to_string(), results.clone());
+            std::thread::spawn(move || run_request(&client, &sid, request, &results));
         }
         while let Ok(event) = outcomes.try_recv() {
             if matches!(event, ApiEvent::Error { .. }) { busy = false; }
@@ -1231,6 +1240,7 @@ fn session_loop(
     // after a failed wake probe. Revoke the link first. Only an outstanding
     // waiter can still own a sender, and the SDK bounds that request. Settle
     // it on this background thread before emitting the disconnect phase.
+    drop(persistent);
     *recall.lock().unwrap() = None;
     if end == LinkEnd::Lost && can_recall {
         let replies: Vec<_> = recalls.into_iter().collect();
@@ -1303,6 +1313,11 @@ fn snapshot_name(req: &jcode_sdk::ApiRequest) -> &'static str {
 }
 
 impl Request {
+    fn user_input(&self) -> bool {
+        matches!(self, Self::Message { .. } | Self::MessageWithImages { .. }
+            | Self::SoftInterrupt { .. } | Self::SoftInterruptWithImages { .. })
+    }
+
     fn interrupt_id(&self) -> Option<String> {
         match self {
             Self::SoftInterrupt { id, .. } | Self::SoftInterruptWithImages { id, .. } => Some(interrupt_client_id(*id)),
@@ -1354,13 +1369,7 @@ fn execute(client: &JcodeClient, sid: &str, mut request: Request) -> Option<ApiE
         _ => Vec::new(),
     };
     // User-authored input must never vanish silently when the link drops.
-    let user_input = matches!(
-        request,
-        Request::Message { .. }
-            | Request::MessageWithImages { .. }
-            | Request::SoftInterrupt { .. }
-            | Request::SoftInterruptWithImages { .. }
-    );
+    let user_input = request.user_input();
     let usage_request = matches!(request, Request::AccountUsage { .. });
     let result = match request {
         Request::Message { content, .. } | Request::MessageWithImages { content, .. } => {
@@ -1694,6 +1703,91 @@ mod tests {
             .is_none()
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn persistent_video_orders_inputs_but_not_cancel_and_never_replays_on_timeout_or_close() {
+        // Give the real SDK a short deadline and make its last handle close
+        // the socket. EOF then fences all writes, even from a retiring worker.
+        struct Link(TcpStream);
+        impl Transport for Link {
+            fn split(self: Box<Self>) -> jcode_sdk::Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
+                Box::new(Tcp(self.0)).split()
+            }
+            fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+                let socket = self.0.try_clone().unwrap();
+                Some(Arc::new(move || { let _ = socket.shutdown(std::net::Shutdown::Both); }))
+            }
+        }
+        const ACK_WAIT: Duration = Duration::from_secs(1);
+        const WAIT: Duration = Duration::from_secs(5);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (commands, rx) = mpsc::channel();
+        let (output, events) = mpsc::channel();
+        let conn = Connection { commands, next_id: Default::default(), windows: Default::default(),
+            recall: Default::default(), composer: Default::default() };
+        let recall = conn.recall.clone();
+        let pump = std::thread::spawn(move || {
+            let client = JcodeClient::connect_with(Box::new(Link(TcpStream::connect(addr).unwrap())), ConnectOptions {
+                ensure_runtime: false, request_timeout: Some(ACK_WAIT), ..Default::default()
+            }).unwrap();
+            let inbox = Mutex::new(Inbox { rx, queued: vec![], stopped: false, woken: false });
+            session_loop(&client, "s", false, &client.events(Some("s")), &inbox, &|o| output.send(o).unwrap(),
+                Instant::now(), false, mpsc::channel().1, None, &recall, &Default::default(),
+                Some(|_| panic!("persistent clips must not use the direct decoder")))
+        });
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
+        let mut next = |want: &str| {
+            let req: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+            assert_eq!(req["req"], want);
+            if want != "hello" { assert_eq!(req["session_id"], "s"); }
+            req
+        };
+        reply(&mut socket, next("hello")["id"].as_u64(), json!({"ev":"hello_ok","version":API_VERSION_MAJOR,
+            "server":"fixture","capabilities":["soft_interrupt_ids"]}));
+        let clip = SessionImage::new("video/mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec());
+        conn.send(|id| Request::MessageWithImages { id, content: "begin".into(), images: vec![clip.clone()] });
+        let start = Instant::now();
+        let video = conn.send(|id| Request::SoftInterruptWithImages {
+            id, content: "video".into(), images: vec![clip.clone()], urgent: false,
+        });
+        // A persistent turn is a notification. Don't wait for MessageAccepted.
+        assert_eq!(next("send_message")["images"], json!([clip.wire()]));
+        let held = next("soft_interrupt");
+        assert_eq!(held["client_id"], interrupt_client_id(video));
+        assert_eq!(held["images"], json!([clip.wire()]));
+        let text = conn.send(|id| Request::SoftInterrupt { id, content: "after".into(), urgent: false });
+        conn.send(|id| Request::Cancel { id });
+        reply(&mut socket, next("cancel")["id"].as_u64(), json!({"ev":"ok"}));
+        let after = next("soft_interrupt");
+        assert!(start.elapsed() >= ACK_WAIT, "user input overtook an outstanding SDK request");
+        assert_eq!(after["client_id"], interrupt_client_id(text));
+        // Only the second receipt is timely. A late OK cannot authorize recall.
+        reply(&mut socket, held["id"].as_u64(), json!({"ev":"ok"}));
+        reply(&mut socket, after["id"].as_u64(), json!({"ev":"ok"}));
+        let mut uncertain = false;
+        while !uncertain || !conn.recall_ready("s", &interrupt_client_id(text)) {
+            if let ConnectionOutput::Event(ApiEvent::Error { message, .. }) = events.recv_timeout(WAIT).unwrap() {
+                assert!(message.contains("Message may not have been sent"));
+                assert!(!uncertain);
+                uncertain = true;
+            }
+        }
+        assert!(!conn.recall_ready("s", &interrupt_client_id(video)));
+
+        // Closing the tab must revoke the queue before the last ACK arrives.
+        conn.send(|id| Request::SoftInterrupt { id, content: "hold".into(), urgent: false });
+        let last = next("soft_interrupt");
+        conn.send(|id| Request::Message { id, content: "must not escape".into() });
+        conn.send(|id| Request::Cancel { id });
+        reply(&mut socket, next("cancel")["id"].as_u64(), json!({"ev":"ok"}));
+        conn.stop();
+        assert_eq!(pump.join().unwrap(), LinkEnd::Stopped);
+        reply(&mut socket, last["id"].as_u64(), json!({"ev":"ok"}));
+        assert!(lines.next().is_none(), "queued write outlived its tab");
     }
 
     #[test]
