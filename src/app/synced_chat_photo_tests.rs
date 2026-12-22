@@ -158,6 +158,53 @@ fn closed_uncertain_local_photo_is_restored_on_reopen(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn same_caption_video_edits_survive_local_submission(cx: &mut gpui::TestAppContext) {
+    cx.update(app::init);
+    let clip = |byte| SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, byte]);
+    let sent = clip(1);
+    // Replace, append, re-pick identical bytes, or leave the original untouched.
+    for (parked, status, draft, caption, remaining) in [
+        (false, "queued", vec![clip(2)], "Watch", vec![clip(2)]),
+        (true, "done", vec![sent.clone(), clip(2)], "Watch", vec![clip(2)]),
+        (true, "running", vec![clip(1)], "Watch", vec![clip(1)]),
+        (false, "done", vec![sent.clone()], "", vec![]),
+    ] {
+        let (view, cx) = cx.add_window_view(fixture_app);
+        view.update(cx, |app, cx| {
+            let other = app.active_tab;
+            app.open_local_chat(live(), Some("Watch".into()), cx);
+            let tab = app.active_tab;
+            app.apply_local_poll(tab, snapshot(true, false, "Existing"), None);
+            let account = app.account.clone().unwrap();
+            let chat = app.synced.chats.get_mut(&tab).unwrap();
+            chat.submitting = true;
+            chat.submitted_images = vec![sent.clone()];
+            app.attach.pending = draft;
+            if parked {
+                app.focus_tab(other, cx);
+                app.composer.update(cx, |input, cx| input.set_text("Other tab", cx));
+            }
+            app.complete_local_submission(
+                tab, &account, app.auth_generation, "Watch", Ok(command(status)), cx,
+            );
+            if status != "done" {
+                assert!(app.synced.chats[&tab].pending.is_some());
+                assert_eq!(app.apply_local_command(tab, Some(Ok(command("done")))), None);
+            }
+            if parked {
+                assert_eq!(app.composer.read(cx).text(), "Other tab");
+                let p = app.parked.iter().find(|p| p.id == tab).unwrap();
+                assert_eq!(p.preview_composer.read(cx).text(), caption);
+                app.focus_tab(tab, cx);
+            }
+            assert_eq!(app.composer.read(cx).text(), caption);
+            assert_eq!(app.attach.pending, remaining);
+            assert!(app.synced.chats[&tab].pending.is_none());
+        });
+    }
+}
+
+#[gpui::test]
 fn photo_acknowledgement_preserves_new_attachments_and_parked_tabs(cx: &mut gpui::TestAppContext) {
     cx.update(app::init);
     let (view, cx) = cx.add_window_view(fixture_app);
@@ -168,8 +215,9 @@ fn photo_acknowledgement_preserves_new_attachments_and_parked_tabs(cx: &mut gpui
         app.apply_local_poll(local, snapshot(true, false, "Existing"), None);
         let account = app.account.clone().unwrap();
         let generation = app.auth_generation;
-        app.attach.pending = vec![photo(1), photo(2)];
-        app.synced.chats.get_mut(&local).unwrap().submitted_images = vec![photo(1)];
+        app.attach.pending = vec![photo(1)];
+        app.synced.chats.get_mut(&local).unwrap().submitted_images = app.attach.pending.clone();
+        app.attach.pending.push(photo(2));
         app.complete_local_submission(local, &account, generation, "", Ok(command("queued")), cx);
         assert_eq!(app.attach.pending, vec![photo(1), photo(2)]);
         app.focus_tab(cloud, cx);
@@ -182,7 +230,7 @@ fn photo_acknowledgement_preserves_new_attachments_and_parked_tabs(cx: &mut gpui
         assert_eq!(app.attach.pending, vec![photo(3)]);
         app.focus_tab(local, cx);
         assert_eq!(app.attach.pending, vec![photo(2)]);
-        app.synced.chats.get_mut(&local).unwrap().submitted_images = vec![photo(2)];
+        app.synced.chats.get_mut(&local).unwrap().submitted_images = app.attach.pending.clone();
         app.complete_local_submission(
             local,
             &account,

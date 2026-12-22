@@ -131,6 +131,12 @@ pub(super) struct LocalChat {
     submission_closed: bool,
 }
 
+// A POST and a parked draft share the original allocation. A fresh pick of
+// the same clip gets a new one, even though its content-based id is identical.
+fn same_pick(a: &SessionImage, b: &SessionImage) -> bool {
+    std::sync::Arc::ptr_eq(&a.bytes, &b.bytes)
+}
+
 impl LocalChat {
     fn new(session: SyncedSession, observed_ms: u64) -> Self {
         Self {
@@ -625,7 +631,7 @@ impl MobileApp {
                 .map(|p| &mut p.attachments)
         };
         if let Some(pending) = pending {
-            pending.retain(|photo| !images.iter().any(|sent| sent.id == photo.id));
+            pending.retain(|photo| !images.iter().any(|sent| same_pick(sent, photo)));
         }
     }
 
@@ -1024,6 +1030,7 @@ impl MobileApp {
         {
             return;
         }
+        let picking = self.media_owns_tab(tab);
         let chat = self.synced.chats.get_mut(&tab).unwrap();
         chat.submitting = false;
         let submission_closed = chat.submission_closed;
@@ -1037,27 +1044,37 @@ impl MobileApp {
                 // POST may already return a terminal acknowledgement. Only
                 // queued/running commands need another status poll.
                 chat.pending = (!complete).then_some(command.command_id);
-                if complete {
-                    chat.finish_voice_submission(true);
-                    let images = std::mem::take(&mut chat.submitted_images);
-                    self.remove_submitted_photos(tab, &images);
-                }
-                if self.active_tab == tab && !submission_closed {
-                    if !voice && self.composer.read(cx).text().trim() == submitted {
+                // Compare before a terminal POST removes its own attachments.
+                // A new clip can reuse the caption, including while still picking.
+                let owns_caption = |text: &str, draft: &[SessionImage]| {
+                    !voice && !picking && text.trim() == submitted
+                        && draft.len() == chat.submitted_images.len()
+                        && draft.iter().zip(&chat.submitted_images).all(|(a, b)| same_pick(a, b))
+                };
+                let active = self.active_tab == tab && !submission_closed;
+                if active {
+                    if owns_caption(self.composer.read(cx).text(), &self.attach.pending) {
                         self.composer.update(cx, |input, cx| input.set_text("", cx));
                     }
-                    self.feel_sent();
-                    self.follow = true;
                 } else if let Some(p) = self
                     .parked
                     .iter_mut()
                     .find(|p| p.id == tab && !submission_closed)
                 {
-                    if !voice && p.preview_composer.read(cx).text().trim() == submitted {
+                    if owns_caption(p.preview_composer.read(cx).text(), &p.attachments) {
                         p.draft = Default::default();
                         p.preview_composer
                             .update(cx, |input, cx| input.set_text("", cx));
                     }
+                }
+                if complete {
+                    chat.finish_voice_submission(true);
+                    let images = std::mem::take(&mut chat.submitted_images);
+                    self.remove_submitted_photos(tab, &images);
+                }
+                if active {
+                    self.feel_sent();
+                    self.follow = true;
                 }
             }
             Err(e) => {
