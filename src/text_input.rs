@@ -89,6 +89,8 @@ pub struct TextInput {
     pub read_only: bool,
     /// Composer-only edit policy. Other inputs retain their platform defaults.
     pub composer_menu: bool,
+    /// Only the live chat editor can invite a voice pull.
+    pub(crate) voice_hint: Option<crate::voice_visual::PullHint>,
     edit_menu_open: bool,
     selection_anchor: Option<usize>,
     /// No own chrome: the parent draws the outline (desktop composer).
@@ -116,6 +118,7 @@ impl TextInput {
             secure: false,
             read_only: false,
             composer_menu: false,
+            voice_hint: None,
             edit_menu_open: false,
             selection_anchor: None,
             bare: false,
@@ -611,6 +614,7 @@ fn shaping_text(input: &TextInput) -> SharedString {
 
 struct TextElement {
     input: Entity<TextInput>,
+    trailing_hint_width: Option<Pixels>,
 }
 
 struct PrepaintState {
@@ -650,7 +654,7 @@ impl Element for TextElement {
         style.size.width = relative(1.).into();
         let lh = crate::system::fs(LINE_HEIGHT);
         let input = self.input.read(cx);
-        if input.max_lines <= 1 {
+        if input.max_lines <= 1 || self.trailing_hint_width.is_some() {
             style.size.height = lh.into();
             return (window.request_layout(style, [], cx), ());
         }
@@ -755,7 +759,8 @@ impl Element for TextElement {
         };
         let font_size = style.font_size.to_pixels(window.rem_size());
         let lh = crate::system::fs(LINE_HEIGHT);
-        let wrap = (input.max_lines > 1).then_some(bounds.size.width);
+        let wrap = (input.max_lines > 1 && self.trailing_hint_width.is_none())
+            .then_some(bounds.size.width);
         let line = window
             .text_system()
             .shape_text(display, font_size, &runs, wrap, None)
@@ -862,15 +867,22 @@ impl Element for TextElement {
             for s in prepaint.selection.drain(..) {
                 window.paint_quad(s)
             }
-            line.paint(
-                origin,
-                crate::system::fs(LINE_HEIGHT),
-                gpui::TextAlign::Left,
-                None,
-                window,
-                cx,
-            )
-            .ok();
+            // Hide only the empty placeholder if it would collide with the
+            // trailing hint. Caret, IME and touch bounds stay full width.
+            if self
+                .trailing_hint_width
+                .is_none_or(|w| line.width() + px(6.) + w <= bounds.size.width)
+            {
+                line.paint(
+                    origin,
+                    crate::system::fs(LINE_HEIGHT),
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+            }
             // UITextInteraction owns the iOS caret and selection handles.
             // Drawing our own caret as well produces two out-of-sync cursors.
             if !cfg!(target_os = "ios")
@@ -899,6 +911,9 @@ impl Render for TextInput {
             crate::composer_clipboard::configure_native_menu(focused && self.composer_menu && !self.read_only);
         }
         let menu_open = self.edit_menu_open && focused && self.composer_menu && !self.read_only;
+        let voice_hint = self
+            .voice_hint
+            .filter(|_| self.content.is_empty() && !menu_open);
         let input = cx.entity().downgrade();
         div()
             .id(("text-input", cx.entity_id()))
@@ -909,6 +924,9 @@ impl Render for TextInput {
             })
             .aria_label(self.placeholder.clone())
             .aria_placeholder(self.placeholder.clone())
+            .when(voice_hint.is_some(), |field| {
+                field.aria_description("Pull up to talk. Release to send.")
+            })
             // Never give secret text (or its length) to an accessibility node.
             .when(!self.secure, |field| field.aria_value(self.content.clone()))
             .when(!self.read_only, |field| {
@@ -972,7 +990,13 @@ impl Render for TextInput {
             .text_color(theme.text)
             .overflow_hidden()
             .when(menu_open, |d| d.child(self.render_edit_menu(&theme, cx)))
-            .child(TextElement { input: cx.entity() })
+            .when_some(voice_hint, |d, hint| {
+                d.relative().child(hint.render(&theme))
+            })
+            .child(TextElement {
+                input: cx.entity(),
+                trailing_hint_width: voice_hint.map(|hint| hint.width),
+            })
     }
 }
 
@@ -1131,6 +1155,32 @@ mod ios_keyboard_tests {
         assert_eq!(node.value(), Some("replacement"));
         let other = cx.new(|cx| TextInput::new("Message", cx));
         assert_ne!(id, rendered_accessibility(&other, cx).0);
+    }
+
+    #[gpui::test]
+    fn voice_hint_describes_the_empty_field_without_changing_its_value(cx: &mut TestAppContext) {
+        let (input, cx) = setup(cx);
+        input.update(cx, |field, cx| {
+            field.placeholder = "Message…".into();
+            field.voice_hint = Some(crate::voice_visual::PullHint::fit(270.));
+            cx.notify();
+        });
+        let (id, node) = rendered_accessibility(&input, cx);
+        assert_eq!(node.role(), gpui::Role::TextInput);
+        assert_eq!(node.label(), Some("Message…"));
+        assert_eq!(
+            node.description(),
+            Some("Pull up to talk. Release to send.")
+        );
+        assert_eq!(node.value(), Some(""));
+
+        insert_text(cx, " ");
+        let (edited, node) = rendered_accessibility(&input, cx);
+        assert_eq!(edited, id);
+        assert_eq!(node.description(), None);
+        assert_eq!(node.value(), Some(" "));
+        delete_backward(cx);
+        assert!(rendered_accessibility(&input, cx).1.description().is_some());
     }
 
     #[gpui::test]

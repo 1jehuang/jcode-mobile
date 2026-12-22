@@ -3798,7 +3798,10 @@ impl MobileApp {
         let context_height = git_info::summary_height() + composer_context::line_height() + 4. * gap + extra;
         // Reserve both the full button targets and the bare input’s 10pt
         // insets on the first frame after a Dynamic Type change.
-        let editor_height = (line_height + 20.).max(44.);
+        let editor_height = (line_height + 20.).max(COMPOSER_BUTTON_SIZE);
+        let gutter = 12.;
+        let input_gap = 4.;
+        let row_width = self.content_width() - 2. * gutter;
         let show_status = !ready || hosted.is_some();
         let reserve = editor_height + context_height
             + if show_status { line_height + gap } else { 0. } + tray + menu;
@@ -3813,7 +3816,7 @@ impl MobileApp {
         let usage_height = composer_usage::height() + gap;
         let spare = available - reserve - plan_space;
         let camera_height = if choosing {
-            self.attach.viewfinder_height(self.content_width() - 24., available, spare)
+            self.attach.viewfinder_height(row_width, available, spare)
         } else {
             0.
         };
@@ -3826,9 +3829,14 @@ impl MobileApp {
         };
         let spare = spare - if usage.is_some() { usage_height } else { 0. };
         let max_lines = (spare / line_height).floor().clamp(1., 6.) as usize;
-        if composer.read(cx).visible_lines != Some(max_lines) {
+        let voice_hint = (!preview && self.show_voice_hint()).then(|| {
+            crate::voice_visual::PullHint::fit(row_width - 2. * (COMPOSER_BUTTON_SIZE + input_gap))
+        });
+        let input = composer.read(cx);
+        if input.visible_lines != Some(max_lines) || input.voice_hint != voice_hint {
             composer.update(cx, |input, cx| {
                 input.visible_lines = Some(max_lines);
+                input.voice_hint = voice_hint;
                 cx.notify();
             });
         }
@@ -3871,7 +3879,7 @@ impl MobileApp {
             .flex_none()
             .min_w_0()
             .gap(px(gap))
-            .px(px(12.))
+            .px(px(gutter))
             .py(px(gap))
             .relative()
             .bg(glass::editor(t.background))
@@ -3968,7 +3976,7 @@ impl MobileApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(input_gap))
                     .min_h(px(editor_height))
                     .relative()
                     .rounded(px(editor_height / 2.))
@@ -4394,6 +4402,8 @@ fn picker_row(
         .when(selected, |d| d.child(label("✓", t.text_strong, 14.)))
 }
 
+const COMPOSER_BUTTON_SIZE: f32 = 44.;
+
 fn round_button(
     id: &'static str,
     glyph: &'static str,
@@ -4404,7 +4414,7 @@ fn round_button(
     div()
         .id(id)
         .debug_selector(move || id.into())
-        .size(px(44.))
+        .size(px(COMPOSER_BUTTON_SIZE))
         .flex_none()
         .flex()
         .items_center()

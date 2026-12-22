@@ -1,5 +1,7 @@
 # Pull to talk from the input line
 
+Look for the microphone and **Pull up to talk** in the empty message field. Tap anywhere on the hint to type, or pull up and keep your finger down while you speak. Lift to send. The hint disappears when you type or start pulling.
+
 Start on the **input line** at any scroll position. Pull up while reading an older reply to record without jumping to the bottom. A swipe that starts in the transcript scrolls it instead. The same recording thresholds apply throughout the chat.
 
 ## Example: replying to the latest message

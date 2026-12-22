@@ -91,6 +91,140 @@ fn pulling_voice_mic_reveals_below_input_without_reflow(cx: &mut TestAppContext)
     assert_eq!(cx.debug_bounds("chat-composer"), Some(composer));
 }
 
+#[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
+#[gpui::test]
+fn voice_pull_hint_tap_focuses_the_editor_without_recording(cx: &mut TestAppContext) {
+    use super::super::navigation_coverage::{draw, mount, tap};
+
+    let (view, cx) = mount(cx);
+    draw(cx);
+    assert!(
+        cx.debug_bounds("voice-pull-hint").is_none(),
+        "offline fixture"
+    );
+    let editor = view.update(cx, |app, cx| {
+        // Render as eligible without installing a transport or microphone.
+        app.offline = false;
+        cx.notify();
+        app.composer.clone()
+    });
+    cx.update(|window, cx| assert!(!editor.read(cx).is_focused(window)));
+    tap(cx, "voice-pull-hint");
+    draw(cx);
+    cx.update(|window, cx| {
+        let app = view.read(cx);
+        assert!(editor.read(cx).is_focused(window));
+        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Idle);
+        assert!(app.voice.preparation.is_none() && !app.voice.sending());
+        assert!(!app.voice.starting && !app.voice.busy && app.voice.recording.is_none());
+        assert!(app.session.transcript.is_empty() && app.connection.is_none());
+    });
+    cx.simulate_input("draft");
+    draw(cx);
+    assert!(cx.debug_bounds("voice-pull-hint").is_none());
+    editor.read_with(cx, |input, _| assert_eq!(input.text(), "draft"));
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
+#[gpui::test]
+fn voice_pull_hint_fits_the_empty_editor_without_moving_controls(cx: &mut TestAppContext) {
+    use super::super::navigation_coverage::{draw, mount};
+
+    let (view, cx) = mount(cx);
+    let layout = |cx: &mut gpui::VisualTestContext| {
+        ["chat-composer", "attach-photo", "composer-input", "send"]
+            .map(|id| cx.debug_bounds(id).unwrap())
+    };
+    for (width, height, scale) in [(390., 844., 1.), (320., 568., 1.6), (320., 568., 2.)] {
+        let _settings = crate::system::settings_fixture(scale, false, false);
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        view.update(cx, |app, cx| {
+            app.device = Some((width, height));
+            app.offline = false;
+            app.composer.update(cx, |input, cx| input.set_text("", cx));
+            cx.notify();
+        });
+        draw(cx);
+        let bounds = layout(cx);
+        let [_, attach, input, send] = bounds;
+        let hint = cx
+            .debug_bounds("voice-pull-hint")
+            .expect("empty editor cue");
+        assert!(hint.size.width > px(0.) && hint.size.height > px(0.));
+        assert!(
+            hint.size.width + px(2.) <= input.size.width,
+            "keep room for the caret"
+        );
+        assert!(
+            hint.left() >= input.left()
+                && hint.right() <= input.right()
+                && hint.top() >= input.top()
+                && hint.bottom() <= input.bottom(),
+            "{width}pt at {scale}x: {hint:?} clipped by {input:?}"
+        );
+        assert!(attach.right() <= hint.left() && hint.right() <= send.left());
+
+        for draft in [" ", "Draft"] {
+            view.update(cx, |app, cx| {
+                app.composer
+                    .update(cx, |input, cx| input.set_text(draft, cx));
+                cx.notify();
+            });
+            draw(cx);
+            assert!(
+                cx.debug_bounds("voice-pull-hint").is_none(),
+                "overlaps {draft:?}"
+            );
+            assert_eq!(
+                layout(cx),
+                bounds,
+                "{width}pt at {scale}x: cue must not reserve space"
+            );
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
+#[gpui::test]
+fn voice_pull_hint_yields_to_blockers_and_a_shallow_pull(cx: &mut TestAppContext) {
+    use super::super::navigation_coverage::{draw, mount, touch_at};
+
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (view, cx) = mount(cx);
+    for phase in ["busy", "starting", "picker", "attachments", "idle"] {
+        view.update(cx, |app, cx| {
+            app.account.as_mut().unwrap().api_key.clear();
+            app.offline = false;
+            app.voice.busy = phase == "busy";
+            app.voice.starting = phase == "starting";
+            app.model_picker = phase == "picker";
+            app.attach.menu = phase == "attachments";
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(
+            cx.debug_bounds("voice-pull-hint").is_some(),
+            phase == "idle",
+            "{phase}"
+        );
+    }
+    // Pull on the actual words without crossing START. Reduce Motion lets us
+    // check the return in the release frame without a spring or a clock.
+    let hint = cx.debug_bounds("voice-pull-hint").unwrap();
+    let moved = hint.center() - point(px(0.), px(24.));
+    touch_at(cx, 17, TouchPhase::Started, hint.center());
+    touch_at(cx, 17, TouchPhase::Moved, moved);
+    assert!(cx.debug_bounds("voice-pull-hint").is_none());
+    assert!(cx.debug_bounds("voice-overscroll-mic").is_some());
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.feel.voice_gesture.state, VoiceGestureState::Pulling);
+        assert!(!app.voice.starting && app.voice.recording.is_none());
+    });
+    touch_at(cx, 17, TouchPhase::Ended, moved);
+    assert!(cx.debug_bounds("voice-overscroll-mic").is_none());
+    assert_eq!(cx.debug_bounds("voice-pull-hint"), Some(hint));
+}
+
 #[cfg(any(target_os = "ios", target_os = "linux"))]
 #[gpui::test]
 fn supported_preview_accepts_only_deliberate_bottom_overscroll(cx: &mut TestAppContext) {

@@ -52,8 +52,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **215 owners, 216 static event-call sites, and
-399 control/helper-family sites**. Of those owners, 201 have named regression
+The reviewed snapshot records **216 owners, 216 static event-call sites, and
+400 control/helper-family sites**. Of those owners, 202 have named regression
 evidence and 14 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -107,6 +107,7 @@ external entry points.
 | Pinned todo swipes | `sideways_drag_over_tall_board_moves_only_the_panel` checks reversal, cancellation, vertical scrolling and scroll position on return. `expanded_board_and_compact_neighbor_keep_their_own_height` checks both directions. | GPUI checks bounds and gesture routing. Verify wrapping and ellipses with large text on a phone. |
 | Doom Scroll Mode | Double-tap or hold a message to toggle. Swipe up for the next ready chat, down to retrace, left to defer in Inbox and right to restore in Backlog. The review tests exercise live completion, running-only lists, preserved drafts and sends. The computer layout tests check busy changes during a held swipe and newly completed plans across workspaces. | Offline GPUI and synthetic conversations. Check one-handed timing, haptics and VoiceOver on device. |
 | Session swipe previews | `swipe_shows_real_local_rows_before_lift_both_ways` reveals each neighbor on a small drag. `swipe_cloud_reply_paints_only_the_exposed_window_before_lift` rejects stale or hidden replies. | Computer reads use loopback and Cloud replies are injected. Native gesture timing still needs a device. |
+| Empty composer voice hint | `voice_pull_hint_tap_focuses_the_editor_without_recording` types through the hint. `voice_pull_hint_yields_to_blockers_and_a_shallow_pull` checks the handoff to the mic and back. | Check screen-reader announcements and microphone permission timing on device. |
 | Composer, typed draft, send/stop | `composer_send_disabled_for_disconnected_missing_session_and_blank_input`, `composer_send_records_local_message_then_queues_processing_followup`, `composer_stop_requires_ready_session_and_does_not_fake_cancel_ack` hit-test readiness, local send/queue and stop-request behavior | No socket exists. Local optimistic intent is not server receipt, interruption, cancellation acknowledgment, or native audio capture. |
 | Transcript tool rows and jump/error controls | `transcript_tool_badge_is_right_aligned_and_taps_do_not_expand`, `working_pill_has_a_compact_face_and_full_tap_area`, `transcript_jump_control_restores_follow_without_discarding_draft`, `transcript_and_empty_error_banners_dismiss_safely_offline` | Estimates depend on the text supplied by the session. Physical device behavior still needs checking. |
 | Session overview | Hold a tab or chat message and choose **Show map**, or pinch with two fingers. Pointer, pan and pinch move a blue ring. A full spread opens that card only on release. Raw pinch and spread, retained intermediate sizes, cancellation, navigation at partial zoom and full Fit, live transcript changes, stacked windows and draft ownership are tested. | Verify physical two-finger recognition and reduced motion on device. |

@@ -1,11 +1,57 @@
-//! Bare microphone revealed beyond the transcript and composer by overscrolling.
+//! An idle hint in the editor and a bare microphone revealed by pulling up.
 //! Capture state remains available to accessibility without extra visual chrome.
 use crate::ink_border::{ink_icon, voice_mark};
 use crate::theme::Theme;
-use gpui::{AnyElement, div, prelude::*, px};
+use gpui::{AnyElement, Pixels, div, prelude::*, px};
 
 pub const HEIGHT: f32 = crate::voice_gesture::MAX_PULL;
 pub const PROCESSING_REST: f32 = 44.0;
+
+/// Part of the placeholder, not a second button or a live microphone.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct PullHint {
+    font: Pixels,
+    pub width: Pixels,
+}
+
+impl PullHint {
+    const LABEL: &str = "Pull up to talk";
+    const MIC: f32 = 12.;
+    const GAP: f32 = 4.;
+
+    pub fn fit(editor_width: f32) -> Self {
+        // The bundled JetBrains Mono advances 0.6 em per ASCII glyph. Keep
+        // the full instruction on one line and leave room for the caret.
+        let ems = Self::LABEL.len() as f32 * 0.6;
+        let fit = (editor_width - Self::MIC - Self::GAP - 6.) / ems;
+        let font = crate::system::fs(12.).min(px(fit.floor().max(1.)));
+        let width = px(Self::MIC + Self::GAP + (ems * f32::from(font)).ceil() + 1.);
+        Self { font, width }
+    }
+
+    pub fn render(self, t: &Theme) -> gpui::Div {
+        div()
+            .debug_selector(|| "voice-pull-hint".into())
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .w(self.width)
+            .max_w_full()
+            .flex()
+            .items_center()
+            .gap(px(Self::GAP))
+            .text_size(self.font)
+            .text_color(t.text_secondary)
+            .child(ink_icon(
+                "icons/microphone.svg",
+                Self::MIC,
+                16.,
+                t.text_secondary,
+            ))
+            .child(div().min_w_0().whitespace_nowrap().child(Self::LABEL))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {

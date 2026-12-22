@@ -4590,6 +4590,39 @@
     },
     {
       "controls": {
+        "debug_selector:literal:voice-pull-hint": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "A tap on the hint focuses the real editor and accepts typing without preparing audio. A shallow touch pull from the same text reveals the mic and restores the hint on release with Reduce Motion.",
+          "tests": [
+            "src/app/voice_controls_tests.rs::voice_pull_hint_tap_focuses_the_editor_without_recording",
+            "src/app/voice_controls_tests.rs::voice_pull_hint_yields_to_blockers_and_a_shallow_pull"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "GPUI checks compact and large-text bounds, unchanged controls, draft exclusion and the empty field's accessible description and value.",
+          "tests": [
+            "src/app/voice_controls_tests.rs::voice_pull_hint_fits_the_empty_editor_without_moving_controls",
+            "src/text_input.rs::ios_keyboard_tests::voice_hint_describes_the_empty_field_without_changing_its_value"
+          ]
+        },
+        {
+          "kind": "platform_device_required",
+          "note": "Check VoiceOver and TalkBack announcements, keyboard interaction and permission prompts on the phone. These tests never record audio.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {},
+      "handler": false,
+      "owner": "src/voice_visual.rs::impl:PullHint::render",
+      "renderer": true
+    },
+    {
+      "controls": {
         "debug_selector:literal:voice-control": 1,
         "debug_selector:literal:voice-live-waveform": 1,
         "debug_selector:literal:voice-overscroll-mic": 1,
@@ -5753,8 +5786,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 385,
-    "event_site_count": 208,
-    "owner_count": 209
+    "control_site_count": 400,
+    "event_site_count": 216,
+    "owner_count": 216
   }
 }

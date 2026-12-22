@@ -263,17 +263,33 @@ impl MobileApp {
                 .is_some_and(|b| b.contains(&start))
     }
 
-    fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
-        let delta = event.delta.pixel_delta(px(20.));
+    /// The empty editor should only invite a pull where a new pan can start one.
+    fn can_pull_to_talk(&self) -> bool {
         cfg!(any(
             target_os = "ios",
             target_os = "android",
             target_os = "linux"
         )) && self.scene_allows_voice()
             && self.scene().menus
+            && self.feel.g.refreshing.is_none()
+    }
+
+    pub(super) fn show_voice_hint(&self) -> bool {
+        self.can_pull_to_talk()
+            && !self.attach.menu
+            && !self.attach.camera
+            && !self.voice.sending()
+            && !self.voice.has_error()
+            && self.feel.voice_wheel_at.is_none()
+            && !self.feel.voice_gesture.active()
+            && self.feel.voice_gesture.pull <= 0.5
+    }
+
+    fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
+        let delta = event.delta.pixel_delta(px(20.));
+        self.can_pull_to_talk()
             && !matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
             && !self.feel.voice_pan_ended
-            && self.feel.g.refreshing.is_none()
             && self.voice_pan_on_composer(event)
             && delta.y < px(0.)
             && delta.y.abs() >= delta.x.abs()
