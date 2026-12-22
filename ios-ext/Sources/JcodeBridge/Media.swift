@@ -65,8 +65,13 @@ enum PickedMedia {
 func readBounded(_ url: URL, limit: Int) throws -> Data? {
     let file = try FileHandle(forReadingFrom: url)
     defer { try? file.close() }
+    return try readBounded(file, limit: limit)
+}
+
+func readBounded(_ file: FileHandle, limit: Int, cancelled: () -> Bool = { false }) throws -> Data? {
     var data = Data()
     while let chunk = try file.read(upToCount: min(64 * 1024, limit + 1 - data.count)), !chunk.isEmpty {
+        guard !cancelled() else { throw CancellationError() }
         guard data.count + chunk.count <= limit else { return nil }
         data.append(chunk)
     }
@@ -84,10 +89,10 @@ func videoMIME(_ url: URL) -> String? {
 
 #if canImport(UIKit)
 private func readDocument(_ url: URL, video: VideoPreparation, budget: VideoBudget) -> PickedMedia {
-    let scoped = url.startAccessingSecurityScopedResource()
-    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-
-    func coordinated(_ failure: PickedMedia, read: (URL) -> PickedMedia) -> PickedMedia {
+    func coordinated<T>(_ failure: T, read: (URL) -> T) -> T {
+        guard VideoPreparation.isLocalFile(url) else { return failure }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var result = failure
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: nil) { file in
             result = read(file)
@@ -97,7 +102,11 @@ private func readDocument(_ url: URL, video: VideoPreparation, budget: VideoBudg
 
     // A provider's coordinated URL may differ from the name the user picked.
     if let mime = videoMIME(url) {
-        return coordinated(.invalidVideo) { video.read($0, mime: mime, budget: budget) }
+        let source: VideoPreparation.Source = coordinated(.ready(.invalidVideo)) {
+            video.stage($0, mime: mime, budget: budget)
+        }
+        // Neither the read coordination nor the security scope spans export.
+        return video.prepare(source)
     }
     let ext = url.pathExtension.lowercased()
     if !ext.isEmpty, ext != "svg", ext != "svgz",
@@ -319,8 +328,8 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         guard !finished else { return }
         finished = true
         if status == 2 {
-            progress?.cancel()
             video.cancel()
+            progress?.cancel()
         }
         progress = nil
         if MediaSession.current === self { MediaSession.current = nil }
@@ -336,18 +345,19 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         let isMovie = movieURL != nil || info[.mediaType] as? String == UTType.movie.identifier
         let imageURL = info[.imageURL] as? URL
         let image = info[.originalImage] as? UIImage
-        // Keep the picker alive while reading its temporary movie URL.
+        // Keep the picker alive only while reading its temporary movie URL.
         if !isMovie { picker.dismiss(animated: true) }
         DispatchQueue.global(qos: .userInitiated).async { [video, budget] in
             let item: PickedMedia
             if isMovie {
-                item = video.read(movieURL, budget: budget)
+                let source = video.stage(movieURL, budget: budget)
+                DispatchQueue.main.async { if !self.finished { picker.dismiss(animated: true) } }
+                item = video.prepare(source)
             } else {
                 let data = imageURL.flatMap(encode(fileURL:)) ?? image.flatMap(encode)
                 item = data.map { .file($0, "image/jpeg") } ?? .invalidPhoto
             }
             DispatchQueue.main.async {
-                if isMovie && !self.finished { picker.dismiss(animated: true) }
                 self.deliver(item)
                 self.finish(1)
             }
@@ -383,7 +393,9 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier),
            !provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
             progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [video, budget] url, _ in
-                next(video.read(url, budget: budget, selectionsLeft: results.count))
+                // The provider may delete its file as soon as this block returns.
+                let source = video.stage(url, budget: budget, selectionsLeft: results.count)
+                DispatchQueue.global(qos: .userInitiated).async { next(video.prepare(source)) }
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
             progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in

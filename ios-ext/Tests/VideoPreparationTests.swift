@@ -21,11 +21,15 @@ struct VideoPreparationTests {
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
             testPreparation(small, large)
-            testCancellation(small, large)
+            try! testFileBounds(base, large)
+            cleaned(try! testProvider(base, large))
+            cleaned(cancelBeforeExport(large))
+            testLateExport(small, large, cancel: false)
+            testLateExport(small, large, cancel: true)
             done.signal()
         }
         precondition(done.wait(timeout: .now() + 10) == .success)
-        print("PASS: video capture budgets, original bytes, export bounds, selection order, timeout and cancellation")
+        print("PASS: video budgets, originals, local file bounds, provider revocation, export, timeout, cancellation and cleanup")
     }
 
     static func budgets() {
@@ -64,15 +68,21 @@ struct VideoPreparationTests {
     static func testPreparation(_ small: URL, _ large: URL) {
         let work = VideoPreparation()
         var budget = VideoBudget(mib)
+        guard case .ready(let item) = work.stage(small, budget: budget, selectionsLeft: 4) else {
+            preconditionFailure("fitting originals must not be staged for export")
+        }
+        original(item)
         original(work.read(small, budget: budget, encode: noExport))
         invalid(work.read(nil, budget: budget, encode: noExport))
         invalid(work.read(URL(string: "https://example.invalid/clip.mp4"), budget: budget, encode: noExport))
         tooLarge(work.read(large, budget: VideoBudget(0), encode: noExport))
+        tooLarge(work.read(large, budget: VideoBudget(64 * 1024), selectionsLeft: 2, encode: noExport))
         tooLarge(work.read(large, budget: budget) { _, _ in nil })
         tooLarge(work.read(large, budget: budget) { _, _ in Data() })
         tooLarge(work.read(large, budget: budget) { _, bytes in Data(count: bytes + 1) })
         let clip = work.read(large, budget: budget, selectionsLeft: 2) { file, bytes in
-            precondition(file == large && bytes == mib / 2 && !Thread.isMainThread)
+            precondition(file != large && bytes == mib / 2 && !Thread.isMainThread)
+            precondition(FileManager.default.contentsEqual(atPath: file.path, andPath: large.path))
             return Data(count: bytes)
         }
         guard case let .file(data, type) = clip else { preconditionFailure("missing compressed clip") }
@@ -83,21 +93,93 @@ struct VideoPreparationTests {
         original(work.read(small, budget: VideoBudget(mib), encode: noExport))
     }
 
-    static func testCancellation(_ small: URL, _ large: URL) {
-        let slow = VideoPreparation(), budget = VideoBudget(mib)
-        let late = DispatchSemaphore(value: 0)
-        tooLarge(slow.read(large, budget: budget, timeout: .milliseconds(50)) { _, _ in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            late.signal()
-            return Data([0])
-        })
-        original(slow.read(small, budget: budget, encode: noExport))
-        precondition(late.wait(timeout: .now() + 1) == .success)
-        let cancelled = VideoPreparation()
-        invalid(cancelled.read(large, budget: budget) { _, _ in
-            cancelled.cancel()
+    static func testFileBounds(_ base: URL, _ large: URL) throws {
+        let work = VideoPreparation(), budget = VideoBudget(mib)
+        var remote = URLComponents(url: large, resolvingAgainstBaseURL: true)!
+        remote.host = "example.invalid"
+        invalid(work.read(remote.url, budget: budget, encode: noExport))
+        let link = base.appendingPathComponent("link.mov")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: large)
+        invalid(work.read(link, budget: budget, encode: noExport))
+        let pipe = base.appendingPathComponent("pipe.mov")
+        precondition(mkfifo(pipe.path, 0o600) == 0)
+        invalid(work.read(pipe, budget: budget, encode: noExport))
+        let huge = base.appendingPathComponent("huge.mp4")
+        try Data().write(to: huge)
+        invalid(work.read(huge, budget: budget, encode: noExport))
+        let file = try FileHandle(forWritingTo: huge)
+        try file.truncate(atOffset: UInt64(512 * mib + 1))
+        try file.close()
+        tooLarge(work.read(huge, budget: budget, encode: noExport))
+    }
+
+    static func testProvider(_ base: URL, _ large: URL) throws -> URL {
+        let work = VideoPreparation()
+        // A coordinated file need not have the original extension. Revoke the
+        // grant before starting the mock exporter, as a provider is free to do.
+        let provider = base.appendingPathComponent("provider-temp")
+        try FileManager.default.copyItem(at: large, to: provider)
+        let source = work.stage(provider, mime: "video/quicktime", budget: VideoBudget(mib))
+        try FileManager.default.removeItem(at: provider)
+        guard case .staged(let scratch, _) = source else { preconditionFailure("missing staged file") }
+        let directory = scratch.url.deletingLastPathComponent()
+        let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+        precondition(attributes[.posixPermissions] as? Int == 0o700)
+        let file = try FileManager.default.attributesOfItem(atPath: scratch.url.path)
+        precondition(file[.posixPermissions] as? Int == 0o600)
+        let clip = work.prepare(source) { file, _ in
+            precondition(file.pathExtension == "mov" && !FileManager.default.fileExists(atPath: provider.path))
+            precondition(FileManager.default.contentsEqual(atPath: file.path, andPath: large.path))
             return Data([1])
-        })
-        invalid(cancelled.read(small, budget: budget, encode: noExport))
+        }
+        guard case .file(Data([1]), "video/mp4") = clip else { preconditionFailure("provider export failed") }
+        return directory
+    }
+
+    static func cancelBeforeExport(_ large: URL) -> URL {
+        let work = VideoPreparation()
+        let source = work.stage(large, budget: VideoBudget(mib))
+        guard case .staged(let scratch, _) = source else { preconditionFailure("missing staged file") }
+        work.cancel()
+        invalid(work.prepare(source, encode: noExport))
+        return scratch.url.deletingLastPathComponent()
+    }
+
+    static func testLateExport(_ small: URL, _ large: URL, cancel: Bool) {
+        let work = VideoPreparation(), budget = VideoBudget(mib)
+        let cancelled = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        // Leave this scope holding just a URL, not the scratch owner. Only the
+        // late task can keep the input and its partial output alive now.
+        func start() -> URL {
+            let source = work.stage(large, budget: budget)
+            guard case .staged(let scratch, _) = source else { preconditionFailure("missing staged file") }
+            let item = work.prepare(source, timeout: cancel ? .seconds(3) : .milliseconds(100)) { file, _ in
+                if cancel { work.cancel() }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                precondition(Task.isCancelled)
+                let partial = file.deletingLastPathComponent().appendingPathComponent("output.mp4")
+                try! Data([42]).write(to: partial)
+                cancelled.signal()
+                precondition(resume.wait(timeout: .now() + 2) == .success)
+                precondition(FileManager.default.contentsEqual(atPath: file.path, andPath: large.path))
+                return Data([0])
+            }
+            if cancel { invalid(item) } else { tooLarge(item) }
+            return scratch.url.deletingLastPathComponent()
+        }
+        let directory = start()
+        precondition(cancelled.wait(timeout: .now() + 1) == .success)
+        let next = work.read(small, budget: budget, encode: noExport)
+        if cancel { invalid(next) } else { original(next) }
+        resume.signal()
+        cleaned(directory)
+    }
+
+    static func cleaned(_ directory: URL) {
+        let deadline = DispatchTime.now() + 2
+        while FileManager.default.fileExists(atPath: directory.path) {
+            precondition(DispatchTime.now() < deadline, "scratch survived completion")
+            Thread.sleep(forTimeInterval: 0.005)
+        }
     }
 }
