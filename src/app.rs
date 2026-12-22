@@ -1653,18 +1653,11 @@ impl MobileApp {
         {
             self.send_draft(cx);
         }
-        let Some(text) = self.auto_send.take() else {
-            return;
-        };
-        let draft = self.composer.read(cx).save_draft();
-        self.composer
-            .update(cx, |input, cx| input.set_text(text, cx));
-        let photos = std::mem::take(&mut self.attach.pending);
-        // An external prompt never claims the user's in-progress media pick.
-        self.send_ready_draft(cx);
-        self.attach.pending = photos;
-        self.composer
-            .update(cx, |input, cx| input.restore_draft(draft, cx));
+        // The editor and its media can belong to a still-transcribing voice
+        // message. Even temporarily borrowing it would cancel that message.
+        if let Some(text) = self.auto_send.take() && !text.trim().is_empty() {
+            self.submit_ready_cloud(text.trim().to_owned(), Vec::new(), cx);
+        }
     }
 
     fn send_draft(&mut self, cx: &mut Context<Self>) {
@@ -1674,10 +1667,6 @@ impl MobileApp {
         {
             return;
         }
-        self.send_ready_draft(cx);
-    }
-
-    fn send_ready_draft(&mut self, cx: &mut Context<Self>) {
         if self.is_local_chat() {
             self.send_local_draft(cx);
             return;
@@ -1702,16 +1691,22 @@ impl MobileApp {
         {
             return;
         }
-        static ASKED: std::sync::Once = std::sync::Once::new();
         self.cancel_voice(cx);
+        let images = std::mem::take(&mut self.attach.pending);
+        self.attach.menu = false;
+        self.composer.update(cx, |t, cx| t.set_text("", cx));
+        self.submit_ready_cloud(text, images, cx);
+    }
+
+    fn submit_ready_cloud(
+        &mut self, text: String, images: Vec<jcode_mobile_core::SessionImage>, cx: &mut Context<Self>,
+    ) {
+        static ASKED: std::sync::Once = std::sync::Once::new();
         if !self.offline {
             ASKED.call_once(crate::notify::request_permission);
         }
-        let images = std::mem::take(&mut self.attach.pending);
         self.send_prompt(text, images);
-        self.attach.menu = false;
         self.feel_sent();
-        self.composer.update(cx, |t, cx| t.set_text("", cx));
         self.stream_motion.reset();
         self.follow = true;
         // A new outgoing prompt explicitly resumes native tail following.

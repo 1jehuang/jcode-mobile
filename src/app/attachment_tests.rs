@@ -914,6 +914,38 @@ fn failed_pick_releases_external_prompt_without_sending_unfinished_draft(cx: &mu
 }
 
 #[gpui::test]
+fn external_prompt_cannot_cancel_or_claim_a_voice_video(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("external-voice".into());
+        app.attach.pending.push(video());
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(crate::voice_stream::Recording::test_delayed(
+            std::time::Duration::ZERO, Ok("voice caption".into()),
+        ));
+        app.finish_overscroll_voice(cx);
+        app.paste_photo(photo(), cx);
+        app.composer.update(cx, |input, cx| input.set_text("newer", cx));
+        app.auto_send = Some(" external ".into());
+        app.flush_pending_send(cx);
+        app.flush_pending_send(cx);
+        assert!(app.voice.sending());
+        assert_eq!(app.session.transcript.len(), 1);
+        assert_eq!(app.session.transcript[0].text, "external");
+        assert!(app.session.images_for(app.session.transcript[0].id).is_empty());
+        assert_eq!(app.unreserved_attachments(), [photo()]);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.session.transcript.len(), 2);
+        assert_eq!(app.session.images_for(app.session.transcript[1].id), [video()]);
+        assert_eq!(app.composer.read(cx).text(), "newer");
+        assert_eq!(app.attach.pending, [photo()]);
+    });
+}
+
+#[gpui::test]
 fn parked_cloud_pick_releases_only_its_external_prompt_once_on_focus(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
