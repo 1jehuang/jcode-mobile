@@ -195,6 +195,9 @@ fn route_hit_testing_follows_parallel_links_and_self_loops() {
     for (i, edge) in scene.edges.iter().enumerate() {
         let center = view.at(edge.label.as_ref().unwrap().center);
         assert_eq!(view.edge_at(&scene, center), Some(Target::Edge(i)));
+        // Still in the caption, but beyond the wire's 8pt touch slop.
+        let bottom = center + point(px(0.), px(10.));
+        assert_eq!(view.edge_at(&scene, bottom), Some(Target::Edge(i)));
         assert!(Target::Node(edge.from).touches(edge, i));
         assert!(Target::Node(edge.to).touches(edge, i));
         assert!(!Target::Edge(i + 1).touches(edge, i));
@@ -428,4 +431,61 @@ fn rejection_replacement_and_eviction_do_not_leave_stale_images(cx: &mut TestApp
                 .all(|(_, layout)| layout.read(cx).0.is_none())
         );
     });
+}
+
+#[gpui::test]
+fn large_chat_flowchart_stays_interactive_after_reflow(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    cx.update(|cx| cx.set_global(Theme::pure_black()));
+    let source = include_str!("../../../crates/form-mermaid/tests/fixtures/chat.mmd");
+    let (_, cx) = cx.add_window_view(|_, _| Chat {
+        src: format!("```mermaid\n{source}```"),
+        live: false,
+    });
+    // In a very short reader several plain-link buttons can overlap the
+    // same point. Check the wire under the pointer and the Pinch caption.
+    for (height, selector, expected) in [
+        (220., "mermaid-0-edge-5", "Parse graph → Calculate layout"),
+        (175., "mermaid-0-edge-9", "Pinch"),
+        (
+            175.,
+            "mermaid-0-edge-13",
+            "Copy label → Explore the diagram",
+        ),
+    ] {
+        cx.simulate_resize(size(px(390.), px(height)));
+        draw(cx);
+        tap(cx, selector);
+        assert_copy(cx, expected);
+        tap(cx, selector);
+    }
+    for height in [844., 300.] {
+        cx.simulate_resize(size(px(390.), px(height)));
+        draw(cx);
+        let plot = cx.debug_bounds("mermaid-figure-0").expect("native plot");
+        assert!(cx.debug_bounds("markdown-code-0").is_none());
+        assert!(cx.debug_bounds("mermaid-0-zoom").unwrap().bottom() <= px(height));
+        let last = cx.debug_bounds("mermaid-0-node-13").unwrap();
+        let rail = cx.debug_bounds("mermaid-0-edge-16").unwrap();
+        // Hit the actual return rail away from its button.
+        let wire = point(
+            rail.center().x,
+            cx.debug_bounds("mermaid-0-node-4").unwrap().center().y,
+        );
+        cx.simulate_click(wire, Modifiers::default());
+        draw(cx);
+        assert_copy(cx, "Continue chatting → You ask Jcode a question");
+        tap(cx, "mermaid-0-edge-9");
+        assert_copy(cx, "Pinch");
+        tap(cx, "mermaid-0-node-13");
+        assert_copy(cx, "Continue chatting");
+        tap(cx, "mermaid-0-zoom");
+        let enlarged = cx.debug_bounds("mermaid-0-node-13").unwrap();
+        assert!(enlarged.size.width > last.size.width && plot.contains(&enlarged.center()));
+        assert_eq!(cx.debug_bounds("mermaid-figure-0"), Some(plot));
+        tap(cx, "mermaid-0-zoom");
+        assert_eq!(cx.debug_bounds("mermaid-0-node-13"), Some(last));
+        tap(cx, "mermaid-0-node-13");
+        assert!(cx.debug_bounds("mermaid-0-copy").is_none());
+    }
 }

@@ -172,9 +172,21 @@ impl Figure {
                                 ),
                         )
                 })
-                .on_click(move |_, _, cx| {
+                .on_click(move |event, _, cx| {
                     cx.stop_propagation();
-                    here.select(Some(target), cx);
+                    // Plain links have 14pt semantic buttons. In a dense
+                    // overview their boxes can cover other routes. Resolve
+                    // taps against the ink, not the order of the buttons.
+                    // Keyboard activation still addresses this exact ID.
+                    let hit = if target.label(&here.scene).is_none()
+                        && !matches!(event, gpui::ClickEvent::Keyboard(_))
+                    {
+                        view.edge_at(&here.scene, event.position())
+                            .unwrap_or(target)
+                    } else {
+                        target
+                    };
+                    here.select(Some(hit), cx);
                 });
             layer = layer.child(control);
         }

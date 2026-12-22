@@ -44,6 +44,15 @@ impl Projection {
         let mut closest = px(f32::INFINITY);
         let mut hit = None;
         for (id, edge) in scene.edges.iter().enumerate() {
+            // A plain link's transparent button may cover a caption. The
+            // caption paints above every wire, including at its corners.
+            if edge
+                .label
+                .as_ref()
+                .is_some_and(|l| self.bounds(l).contains(&p))
+            {
+                return Some(Target::Edge(id));
+            }
             // At high magnification the stroke itself may exceed the normal
             // touch slop. Keep the full width interactive, even on thick links.
             let reach = (self.stroke(edge) * 0.5).max(px(8.));
