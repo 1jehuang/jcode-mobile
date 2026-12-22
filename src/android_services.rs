@@ -152,6 +152,25 @@ pub fn close_video() {
     let _ = with(|env, obj| env.call_method(obj, "closeVideo", "()V", &[]).map(|_| ()));
 }
 
+/// Called by the ordered direct Cloud worker, not the activity or GPUI thread.
+/// The transport validates the movie before sampling and the JPEG afterwards.
+pub(crate) fn video_sheet(clip: &jcode_mobile_core::SessionImage) -> Option<Vec<u8>> {
+    use jcode_mobile_core::connection::VIDEO_SHEET_MAX_BYTES;
+
+    with(|env, obj| {
+        let data = env.byte_array_from_slice(&clip.bytes)?;
+        let result = env.call_method(obj, "videoSheet", "([B)[B", &[JValue::Object(data.as_ref())])?.l()?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        let sheet = JByteArray::from(result);
+        if !(1..=VIDEO_SHEET_MAX_BYTES).contains(&(env.get_array_length(&sheet)? as usize)) {
+            return Ok(None);
+        }
+        env.convert_byte_array(&sheet).map(Some)
+    }).ok().flatten()
+}
+
 pub fn settings() -> (f32, bool, bool) {
     with(|env, obj| {
         let scale = env.call_method(obj, "fontScale", "()F", &[])?.f()?;

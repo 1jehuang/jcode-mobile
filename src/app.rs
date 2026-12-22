@@ -1054,7 +1054,7 @@ impl MobileApp {
             self.session.working_dir = working_dir.clone();
         }
         let mut config = Config::cloud(account);
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         { config.direct_video_sheet = Some(crate::media::video_sheet); }
         config.workspace = workspace;
         if !startup && resume.is_none() && fork_from.is_none() && workspace != Workspace::Persistent {
@@ -3776,7 +3776,7 @@ impl MobileApp {
         // The phone can play the original movie, but direct Cloud has no
         // submitting computer for video reads. Disclose what leaves the phone
         // before Send, including on a sleeping tab or a parked preview.
-        let video_frames = (cfg!(target_os = "ios") || (cfg!(target_os = "linux") && self.offline))
+        let video_frames = (cfg!(any(target_os = "ios", target_os = "android")) || (cfg!(target_os = "linux") && self.offline))
             && !local && session.cloud_workspace() == Workspace::Execution
             && pending.iter().any(|item| item.is_video());
         let tray = if pending.is_empty() { 0. } else { 64. }

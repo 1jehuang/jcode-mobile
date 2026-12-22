@@ -282,6 +282,9 @@ pub fn format(media_type: &str) -> Option<gpui::ImageFormat> {
 #[cfg(target_os = "ios")]
 pub(crate) use imp::symbol;
 
+#[cfg(target_os = "android")]
+pub(crate) use crate::android_services::video_sheet;
+
 /// Called on the direct connection's worker. The synchronous bridge writes
 /// one bounded, labelled JPEG, never an intermediate URL or a movie copy.
 #[cfg(target_os = "ios")]
