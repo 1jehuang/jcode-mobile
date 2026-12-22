@@ -3,7 +3,8 @@
 use super::navigation_coverage::{draw, drawer, mount};
 use super::*;
 use gpui::{
-    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext,
+    EntityInputHandler, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+    VisualTestContext,
 };
 
 fn disabled() -> bool {
@@ -21,6 +22,10 @@ fn settle(view: &Entity<MobileApp>, cx: &mut VisualTestContext) {
 }
 
 fn raw_tap(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    raw_click(cx, position, 1);
+}
+
+fn raw_click(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, click_count: usize) {
     let viewport = cx.update(|window, _| window.viewport_size());
     assert!(
         position.x > px(0.) && position.x < viewport.width,
@@ -34,14 +39,14 @@ fn raw_tap(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
         button: MouseButton::Left,
         position,
         modifiers: Modifiers::default(),
-        click_count: 1,
+        click_count,
         first_mouse: false,
     });
     cx.simulate_event(MouseUpEvent {
         button: MouseButton::Left,
         position,
         modifiers: Modifiers::default(),
-        click_count: 1,
+        click_count,
     });
 }
 
@@ -88,16 +93,23 @@ fn submissions(
     count
 }
 
-fn tap_input(input: &Entity<TextInput>, cx: &mut VisualTestContext) {
-    draw(cx);
-    let caret = cx.update(|window, cx| {
+fn range_bounds(
+    input: &Entity<TextInput>,
+    utf16: std::ops::Range<usize>,
+    cx: &mut VisualTestContext,
+) -> gpui::Bounds<gpui::Pixels> {
+    cx.update(|window, cx| {
         input.update(cx, |input, cx| {
-            use gpui::EntityInputHandler;
             input
-                .bounds_for_range(0..0, gpui::Bounds::default(), window, cx)
+                .bounds_for_range(utf16, gpui::Bounds::default(), window, cx)
                 .unwrap()
         })
-    });
+    })
+}
+
+fn tap_input(input: &Entity<TextInput>, cx: &mut VisualTestContext) {
+    draw(cx);
+    let caret = range_bounds(input, 0..0, cx);
     raw_tap(cx, caret.origin + gpui::point(px(2.), px(8.)));
     focused(input, cx);
 }
@@ -110,14 +122,7 @@ fn reveal_input(
 ) {
     for _ in 0..24 {
         settle(view, cx);
-        let caret = cx.update(|window, cx| {
-            input.update(cx, |input, cx| {
-                use gpui::EntityInputHandler;
-                input
-                    .bounds_for_range(0..0, gpui::Bounds::default(), window, cx)
-                    .unwrap()
-            })
-        });
+        let caret = range_bounds(input, 0..0, cx);
         let viewport = cx.update(|window, _| window.viewport_size());
         let keyboard = view.read_with(cx, |app, _| app.keyboard_up);
         let mut top = px(22.);
@@ -189,6 +194,86 @@ fn keyboard_bridge_composer_keys_blank_background_and_offline_return(cx: &mut Te
         assert!(app.connection.is_none());
         assert!(app.session.transcript.is_empty());
     });
+}
+
+#[gpui::test]
+fn keyboard_bridge_composer_backspace_removes_highlighted_word(cx: &mut TestAppContext) {
+    if disabled() {
+        return;
+    }
+    let (view, cx) = mount(cx);
+    let composer = view.read_with(cx, |app, _| app.composer.clone());
+    tap(cx, "composer-input");
+    cx.simulate_input("🦀 résumé 界");
+    settle(&view, cx);
+
+    // Deliver the recognized double-click on the 's' without a wall-clock gesture timeout.
+    let s = "🦀 ré".encode_utf16().count();
+    let glyph = range_bounds(&composer, s..s + 1, cx);
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(false));
+    raw_click(cx, glyph.center(), 2);
+    cx.update(|window, _| window.set_emulate_touch_from_mouse(true));
+    draw(cx);
+    assert!(cx.debug_bounds("composer-edit-menu").is_some());
+    composer.read_with(cx, |input, _| assert_eq!(input.selected_text(), "résumé"));
+
+    tap(cx, "sim-key-27"); // Backspace
+    assert_eq!(text(&composer, cx), "🦀  界");
+    focused(&composer, cx);
+    tap(cx, "sim-key-0"); // q
+    assert_eq!(text(&composer, cx), "🦀 q 界");
+}
+
+#[gpui::test]
+fn keyboard_bridge_composer_caret_survives_keyboard_and_reflow(cx: &mut TestAppContext) {
+    if disabled() {
+        return;
+    }
+    let _settings = crate::system::settings_fixture(1.6, false, false);
+    let (view, cx) = mount(cx);
+    let composer = view.read_with(cx, |app, _| app.composer.clone());
+    let mut before = format!("{}\nca", "long 🦀 draft ".repeat(24));
+    let after = "fé\nca";
+    let draft = format!("{before}{after}");
+    let end = draft.encode_utf16().count();
+    composer.update(cx, |input, cx| input.set_text(draft, cx));
+    settle(&view, cx);
+
+    // The last two lines start alike. One row above the final ca| must hit ca|fé.
+    let last = range_bounds(&composer, end..end, cx);
+    raw_tap(cx, last.center() - gpui::point(px(0.), last.size.height));
+
+    for (width, height) in [(390., 844.), (320., 568.)] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        view.update(cx, |app, cx| {
+            app.device = Some((width, height));
+            cx.notify();
+        });
+        settle(&view, cx);
+        let field = cx.debug_bounds("composer-input").unwrap();
+        let keyboard = cx.debug_bounds("sim-keyboard").unwrap();
+        let offset = before.encode_utf16().count();
+        let caret = range_bounds(&composer, offset..offset, cx);
+        assert!(
+            field.contains(&caret.origin)
+                && field.contains(&caret.bottom_right())
+                && caret.bottom() <= keyboard.top(),
+            "caret {caret:?}, composer {field:?}, keyboard {keyboard:?}"
+        );
+        cx.update(|window, cx| {
+            composer.update(cx, |input, cx| {
+                let selection = input.selected_text_range(false, window, cx).unwrap();
+                assert_eq!(selection.range, offset..offset);
+                assert_eq!(
+                    input.character_index_for_point(caret.center(), window, cx),
+                    Some(offset)
+                );
+            })
+        });
+        tap(cx, "sim-key-0"); // q
+        before.push('q');
+        assert_eq!(text(&composer, cx), format!("{before}{after}"));
+    }
 }
 
 #[gpui::test]
