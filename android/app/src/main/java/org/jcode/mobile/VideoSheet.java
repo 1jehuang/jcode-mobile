@@ -14,51 +14,20 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Direct Cloud gets a newly drawn JPEG, never the clip, audio or metadata. */
 final class VideoSheet {
     private static final int FRAME = 960, SIDE = 1920, MAX_JPEG = 1536 * 1024;
     private static final int HEADER = 56, LABEL = 42, GAP = 6;
     private static final long MAX_DURATION_MS = 86_400_000;
-    private static final AtomicBoolean BUSY = new AtomicBoolean();
+    private static final VideoWorker WORKER = new VideoWorker("jcode-video-sheet");
 
     static byte[] make(byte[] bytes) {
         return run(() -> render(bytes), 8000);
     }
 
-    // No queue. A native seek can outlive interruption, so only the worker
-    // releases the slot. Its private FutureTask cannot deliver a late result.
     static byte[] run(Callable<byte[]> render, long timeoutMs) {
-        if (Thread.currentThread().isInterrupted() || !BUSY.compareAndSet(false, true)) return null;
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
-        FutureTask<byte[]> result;
-        Thread worker;
-        try {
-            result = new FutureTask<>(() -> {
-                try { return render.call(); }
-                finally { BUSY.set(false); }
-            });
-            worker = new Thread(result, "jcode-video-sheet");
-            worker.setDaemon(true);
-            worker.start();
-        } catch (RuntimeException | OutOfMemoryError unavailable) {
-            BUSY.set(false);
-            return null;
-        }
-        try {
-            byte[] jpeg = result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-            if (deadline - System.nanoTime() <= 0 || Thread.currentThread().isInterrupted()) return null;
-            return jpeg != null && jpeg.length > 0 && jpeg.length <= MAX_JPEG ? jpeg : null;
-        } catch (InterruptedException canceled) { Thread.currentThread().interrupt(); }
-        catch (ExecutionException failed) { return null; }
-        catch (TimeoutException expired) { /* Don't wait for decoder teardown. */ }
-        worker.interrupt();
-        return null;
+        return WORKER.run(render, timeoutMs, MAX_JPEG);
     }
 
     static boolean canDecode(int width, int height) {

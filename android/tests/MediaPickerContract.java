@@ -114,6 +114,35 @@ public final class MediaPickerContract {
         check(Arrays.equals(VideoSheet.run(() -> new byte[]{3}, 1000), new byte[]{3}));
     }
 
+    private static void encoding() {
+        final int mb = 1024 * 1024;
+        VideoTranscode.Plan full = VideoTranscode.Plan.forClip(1920, 1080, 90_000_000, 16 * mb, 1_440_000, 90);
+        check(full.width == 1280 && full.height == 720 && full.fps == 30);
+        VideoTranscode.Plan small = VideoTranscode.Plan.forClip(1080, 1920, 20_000_000, mb, 320_000, 90);
+        check(small.width == 272 && small.height == 480 && small.fps == 15);
+        check(small.bps * 20 / 8 + 320_000 < mb);
+        check(small.bps < VideoTranscode.Plan.forClip(1080, 1920, 20_000_000, mb, 0, 90).bps);
+        check(small.bps > VideoTranscode.Plan.forClip(1080, 1920, 20_000_000, mb, 320_000, 70).bps);
+        // A short clip needn't be downscaled as aggressively, but never upscale.
+        VideoTranscode.Plan shortClip = VideoTranscode.Plan.forClip(640, 480, 1_000_000, mb, 16_000, 90);
+        check(shortClip.width == 640 && shortClip.height == 480 && shortClip.bps == 4_000_000);
+        for (int w : new int[]{0, 32, 721, 8192, Integer.MAX_VALUE}) {
+            check(VideoTranscode.Plan.forClip(w, 720, 1_000_000, mb, 0, 90) == null);
+        }
+        for (long us : new long[]{Long.MIN_VALUE, 0, 300_000_001, Long.MAX_VALUE}) {
+            check(VideoTranscode.Plan.forClip(1280, 720, us, 16 * mb, 0, 90) == null);
+            check(!VideoTranscode.covers(us, us));
+        }
+        check(VideoTranscode.Plan.forClip(1280, 720, 90_000_000, mb, 0, 90) == null);
+        check(VideoTranscode.Plan.forClip(1280, 720, 5_000_000, mb, mb - 1, 90) == null);
+        check(VideoTranscode.Plan.forClip(1280, 720, 1, mb, mb - 1, 90) == null);
+        check(VideoTranscode.Plan.forClip(1280, 720, 1, 65535, 0, 90) == null);
+        check(VideoTranscode.covers(20_000_000, 19_933_333));
+        check(!VideoTranscode.covers(90_000_000, 89_899_999));
+        check(!VideoTranscode.covers(5_000_000, 0));
+        check(!VideoTranscode.covers(1_000_000, Long.MAX_VALUE));
+    }
+
     public static void main(String[] args) throws Exception {
         check(AndroidServices.class.getMethod("pick", long.class, int.class, int.class, boolean.class).getReturnType() == boolean.class);
         check(AndroidServices.class.getMethod("pick", long.class, int.class, int.class, boolean.class, int.class).getReturnType() == boolean.class);
@@ -148,6 +177,8 @@ public final class MediaPickerContract {
         sheetTiming();
         sheetLayout();
         sheetWorker();
+        encoding();
+        System.out.println("PASS: video bitrate, geometry, duration and soundtrack budgets");
         System.out.println("PASS: picker JNI signatures, MIME routing, empty files, size bounds and cancellation");
         System.out.println("PASS: video sheet timing, layout, limits and timeout");
     }
