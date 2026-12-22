@@ -9,6 +9,7 @@ struct VideoPreparationTests {
 
     static func main() throws {
         budgets()
+        timelines()
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
@@ -43,9 +44,25 @@ struct VideoPreparationTests {
         precondition(!VideoBudget(.min).canRecord && !VideoBudget(65535).canRecord)
         for budget in [cloud, VideoBudget(mib), VideoBudget(64 * 1024), local] {
             precondition(budget.canRecord && budget.scratchBytes > budget.bytes)
-            let estimate = (budget.videoBitRate + 160_000) * budget.recordingSeconds / 8
-            precondition(estimate < budget.bytes)
+            precondition(budget.videoBitRate(hasAudio: true) == (budget.shared ? 200_000 : 1_080_000))
+            precondition(budget.videoBitRate(hasAudio: false) == (budget.shared ? 328_000 : 1_080_000))
+            for sound in [false, true] {
+                let rate = budget.videoBitRate(hasAudio: sound) + (sound ? 160_000 : 32_000)
+                precondition(rate * budget.recordingSeconds / 8 < budget.bytes)
+            }
         }
+    }
+
+    static func timelines() {
+        let source = MovieTimeline(duration: 20, video: 19, audio: 20)
+        precondition(MovieTimeline(duration: 19.98, video: 19.2, audio: 19.95).covers(source))
+        precondition(!MovieTimeline(duration: 20, video: 19, audio: nil).covers(source))
+        precondition(!MovieTimeline(duration: 20, video: 19, audio: 2).covers(source))
+        precondition(!MovieTimeline(duration: 20, video: 18, audio: 20).covers(source))
+        precondition(!MovieTimeline(duration: 19, video: 19, audio: 20).covers(source))
+        precondition(!MovieTimeline(duration: .infinity, video: 19, audio: 20).covers(source))
+        let muted = MovieTimeline(duration: 15, video: 15, audio: nil)
+        precondition(muted.covers(muted))
     }
 
     static func tooLarge(_ item: PickedMedia) {

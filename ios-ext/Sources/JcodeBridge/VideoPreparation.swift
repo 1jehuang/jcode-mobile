@@ -13,13 +13,35 @@ struct VideoBudget: Sendable {
     // still apply, followed by the same export as a movie from Photos.
     var canRecord: Bool { bytes >= 64 * 1024 }
     var recordingSeconds: Int { shared ? max(1, min(20, bytes * 20 / (1024 * 1024))) : 90 }
-    var videoBitRate: Int { shared ? 200_000 : 1_080_000 }
     var scratchBytes: Int64 { Int64(shared ? 16 : 128) * 1024 * 1024 }
+
+    // A muted computer clip can spend the absent soundtrack's 128 kb/s on
+    // detail. Don't count on a second export to fit a full-length recording.
+    func videoBitRate(hasAudio: Bool) -> Int {
+        guard shared else { return 1_080_000 }
+        return hasAudio ? 200_000 : 328_000
+    }
 
     // Keep originals byte-for-byte when possible. If we already have to
     // compress, leave a fair share for the rest of this ordered selection.
     func exportBytes(selectionsLeft: Int) -> Int {
         shared ? bytes / max(1, selectionsLeft) : bytes
+    }
+}
+
+// A track's mere presence doesn't prove the exporter kept its tail. Allow
+// rounding at frame boundaries, but never accept a truncated soundtrack.
+struct MovieTimeline {
+    let duration: Double
+    let video: Double
+    let audio: Double?
+
+    func covers(_ source: MovieTimeline) -> Bool {
+        guard duration.isFinite, duration + 0.1 >= source.duration,
+              video.isFinite, video > 0, video + 0.1 >= source.video else { return false }
+        guard let expected = source.audio else { return true }
+        guard let audio, audio.isFinite, audio > 0 else { return false }
+        return audio + 0.1 >= expected
     }
 }
 
@@ -179,10 +201,10 @@ private extension VideoPreparation {
 
     // An export can decode more than the first track. Display size alone can
     // hide a much larger encoded frame, including after a format change.
-    static func inspect(_ input: AVURLAsset, bytes: Int) async -> (duration: Double, video: Double, hasAudio: Bool)? {
+    static func inspect(_ input: AVURLAsset, bytes: Int, padding: Double = 0) async -> MovieTimeline? {
         await withTaskCancellationHandler {
             guard !Task.isCancelled, let duration = try? await input.load(.duration).seconds,
-                  duration > 0, duration <= 300, duration * 20_000 <= Double(bytes),
+                  duration > 0, duration <= 300 + padding, (duration - padding) * 20_000 <= Double(bytes),
                   !Task.isCancelled, let tracks = try? await input.loadTracks(withMediaType: .video),
                   (1...8).contains(tracks.count) else { return nil }
             var seconds = 0.0
@@ -190,7 +212,7 @@ private extension VideoPreparation {
                 guard !Task.isCancelled,
                       let (size, range, formats) = try? await track.load(.naturalSize, .timeRange, .formatDescriptions),
                       VideoSheet.canDecode(size), (1...16).contains(formats.count),
-                      range.duration.seconds > 0, range.duration.seconds <= 300 else { return nil }
+                      range.duration.seconds > 0, range.duration.seconds <= 300 + padding else { return nil }
                 for format in formats {
                     guard CMFormatDescriptionGetMediaType(format) == kCMMediaType_Video else { return nil }
                     let frame = CMVideoFormatDescriptionGetDimensions(format)
@@ -198,8 +220,15 @@ private extension VideoPreparation {
                 }
                 seconds = max(seconds, range.duration.seconds)
             }
-            guard !Task.isCancelled, let sound = try? await input.loadTracks(withMediaType: .audio) else { return nil }
-            return (duration, seconds, !sound.isEmpty)
+            guard !Task.isCancelled, let sound = try? await input.loadTracks(withMediaType: .audio),
+                  sound.count <= 8 else { return nil }
+            var audio: Double?
+            for track in sound {
+                guard !Task.isCancelled, let length = try? await track.load(.timeRange).duration.seconds,
+                      length > 0, length <= 300 + padding else { return nil }
+                audio = max(audio ?? 0, length)
+            }
+            return MovieTimeline(duration: duration, video: seconds, audio: audio)
         } onCancel: {
             input.cancelLoading()
         }
@@ -210,8 +239,11 @@ private extension VideoPreparation {
         let input = asset(url)
         guard let source = await inspect(input, bytes: bytes) else { return nil }
         let rate = Double(bytes) * 8 / source.duration
-        let first = rate >= 1_200_000 ? AVAssetExportPreset1280x720 : AVAssetExportPresetMediumQuality
-        for preset in [first, AVAssetExportPresetLowQuality] {
+        // Keep the original timeout across retries. If 720p doesn't fit,
+        // give the intermediate preset a chance before dropping to Low.
+        var presets = [AVAssetExportPresetMediumQuality, AVAssetExportPresetLowQuality]
+        if rate >= 1_200_000 { presets.insert(AVAssetExportPreset1280x720, at: 0) }
+        for preset in presets {
             guard !Task.isCancelled else { return nil }
             guard let session = AVAssetExportSession(asset: input, presetName: preset),
                   session.supportedFileTypes.contains(.mp4) else { continue }
@@ -225,12 +257,7 @@ private extension VideoPreparation {
             } catch { continue }
             guard !Task.isCancelled else { return nil }
             // Never trim the tail or drop the soundtrack to fit the byte cap.
-            let result = asset(output)
-            guard let video = try? await result.loadTracks(withMediaType: .video).first,
-                  !Task.isCancelled, let length = try? await video.load(.timeRange).duration.seconds,
-                  length > 0, length + 0.1 >= source.video,
-                  !Task.isCancelled, let audio = try? await result.loadTracks(withMediaType: .audio),
-                  !source.hasAudio || !audio.isEmpty,
+            guard let result = await inspect(asset(output), bytes: bytes, padding: 0.1), result.covers(source),
                   !Task.isCancelled, let data = try? readBounded(output, limit: bytes), !data.isEmpty else { continue }
             return data
         }

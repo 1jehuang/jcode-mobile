@@ -373,9 +373,12 @@ extension InlineCamera: AVCaptureFileOutputRecordingDelegate {
                 // Passing unsupported keys to AVCaptureMovieFileOutput throws
                 // an Objective-C exception. Fall back to the device preset.
                 if keys.contains(AVVideoCodecKey) && keys.contains(AVVideoCompressionPropertiesKey) {
+                    let hasAudio = self.session.inputs.contains { input in
+                        input.ports.contains { $0.mediaType == .audio }
+                    }
                     self.movie.setOutputSettings([
                         AVVideoCodecKey: AVVideoCodecType.h264,
-                        AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: allowance.videoBitRate],
+                        AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: allowance.videoBitRate(hasAudio: hasAudio)],
                     ], for: video)
                 }
             }
