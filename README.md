@@ -46,7 +46,7 @@ Tap **+** to see **Common repos**. **Start** keeps your draft and opens a new se
 
 Each group of bars is a workspace. Its number appears to the left of the group you’re in, matching the session map. Switch workspaces and the new group spreads out while the others pack together. The underline follows the current session. Switching tabs in the same group doesn’t move the number.
 
-Taller bars mean longer transcripts, and wider bars belong to the current workspace. Color tracks todo completion: red for no todos or none done, amber at halfway, green when all are done. Canceled todos don't count. On a working tab, a thicker band of ink travels up the bar. With Reduce Motion, it stays in the middle.
+Taller bars mean longer transcripts, and wider bars belong to the current workspace. Color tracks todo completion: red for no todos or none done, amber at halfway, green when all are done. Canceled todos don't count. On a working tab, a thicker band of ink travels down the bar. With Reduce Motion, it stays in the middle.
 
 The pinned todo bar matches the tab's overall progress color. Each segment fills as its own phase finishes.
 
