@@ -1,7 +1,11 @@
 package org.jcode.mobile;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +25,36 @@ public final class MediaPickerContract {
         ByteArrayInputStream large = new ByteArrayInputStream(new byte[limit + 2]);
         check(AndroidServices.readBounded(large, limit, () -> true) == null);
         check(large.available() == 1); // No provider reads past the single oversize probe.
+    }
+
+    private static void providerVideo() throws Exception {
+        int limit = 128 * 1024;
+        byte[] bytes = new byte[limit];
+        bytes[limit - 1] = 35;
+        // A fitting original never needs a cache or an encoder, even in a batch.
+        VideoInput direct = VideoInput.read(null, "video/quicktime", limit, 4, () -> true,
+                new ByteArrayInputStream(bytes));
+        check("video/quicktime".equals(direct.mime) && Arrays.equals(direct.bytes, bytes));
+        ByteArrayOutputStream copied = new ByteArrayOutputStream();
+        check(VideoInput.copy(new ByteArrayInputStream(bytes), copied, limit - 1, () -> true) == 35);
+        check(copied.size() == limit - 1);
+        ByteArrayInputStream tiny = new ByteArrayInputStream(new byte[limit + 8]);
+        check(VideoInput.read(null, "video/mp4", limit, 3, () -> true, tiny) == null && tiny.available() == 7);
+        File cache = Files.createTempDirectory("video-input-test-").toFile();
+        try {
+            ByteArrayInputStream canceled = new ByteArrayInputStream(new byte[limit * 3]);
+            try {
+                VideoInput.read(cache, "video/mp4", limit, 1, () -> canceled.available() >= limit * 2, canceled);
+                throw new AssertionError("Staged after picker cancellation");
+            } catch (InterruptedIOException expected) { check(canceled.available() == limit * 2 - 1); }
+            try {
+                VideoInput.read(cache, "video/mp4", limit, 1, () -> true, new ByteArrayInputStream(new byte[limit + 5]) {
+                    @Override public void close() throws IOException { throw new IOException("Provider close failed"); }
+                });
+                throw new AssertionError("Accepted a provider failure");
+            } catch (IOException expected) { check("Provider close failed".equals(expected.getMessage())); }
+            check(cache.list().length == 0);
+        } finally { check(cache.delete()); }
     }
 
     private static void sheetTiming() {
@@ -150,6 +184,12 @@ public final class MediaPickerContract {
         check(AndroidServices.videoBudget(true, Integer.MAX_VALUE) == 1024 * 1024);
         check(AndroidServices.videoBudget(true, -1) == 0);
         check(AndroidServices.videoBudget(true, 713109) == 713109);
+        check(AndroidServices.recordingSeconds(false, 0) == 90);
+        check(AndroidServices.recordingSeconds(true, Integer.MAX_VALUE) == 20);
+        check(AndroidServices.recordingSeconds(true, 512 * 1024) == 10);
+        check(AndroidServices.recordingSeconds(true, 64 * 1024) == 1);
+        check(AndroidServices.recordingSeconds(true, 64 * 1024 - 1) == 0);
+        providerVideo();
         bounds(AndroidServices.videoBudget(true, 713109));
         check("video/mp4".equals(AndroidServices.videoName("Demo.M4V")));
         check("video/quicktime".equals(AndroidServices.videoName("Demo.mov")));

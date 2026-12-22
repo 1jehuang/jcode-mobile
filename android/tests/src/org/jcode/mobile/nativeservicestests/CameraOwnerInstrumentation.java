@@ -46,8 +46,19 @@ public final class CameraOwnerInstrumentation extends Instrumentation {
         check((video ? "video/mp4" : "image/jpeg").equals(context.getContentResolver().getType(uri)), "Wrong output type");
         check(intent.getFlags() == GRANTS && uri.equals(intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT))
                 && intent.getClipData().getItemCount() == 1 && uri.equals(intent.getClipData().getItemAt(0).getUri()), "Not an exact URI grant");
-        if (video) check(intent.getLongExtra(MediaStore.EXTRA_SIZE_LIMIT, 0) == 16 * 1024 * 1024, "Missing capture size limit");
         return intent;
+    }
+    private static void video(Context context, Object services, boolean local, int bytes, int seconds) throws Exception {
+        Class<?> type = services.getClass();
+        field(type, "mediaLocal").setBoolean(services, local);
+        field(type, "videoBytes").setInt(services, bytes);
+        Intent capture = prepare(context, services, true);
+        check(capture.getLongExtra(MediaStore.EXTRA_SIZE_LIMIT, 0) == (local ? 64 : 256) * 1024 * 1024,
+                "Capture hint should bound raw storage, not the wire payload");
+        check(capture.getIntExtra(MediaStore.EXTRA_DURATION_LIMIT, 0) == seconds, "Wrong capture duration");
+        File clip = (File)field(type, "cameraFile").get(services);
+        method(type, "cleanupCamera").invoke(services);
+        check(!clip.exists() && field(type, "cameraUri").get(services) == null, "Video cleanup left output");
     }
     private static Bundle reply(Consumer<ResultReceiver> send) throws Exception {
         CountDownLatch ready = new CountDownLatch(1);
@@ -84,10 +95,9 @@ public final class CameraOwnerInstrumentation extends Instrumentation {
             field(type, "activity").set(services, activity[0]);
             // Preparing and cancelling a video must not leave output or grant
             // a second URI to the subsequent external photo recipient.
-            prepare(context, services, true);
-            File clip = (File)field(type, "cameraFile").get(services);
-            method(type, "cleanupCamera").invoke(services);
-            check(!clip.exists() && field(type, "cameraUri").get(services) == null, "Video cleanup left output");
+            video(context, services, true, 1024 * 1024, 20);
+            video(context, services, true, 512 * 1024, 10);
+            video(context, services, false, 16 * 1024 * 1024, 90);
             Intent capture = prepare(context, services, false);
             Uri uri = (Uri)field(type, "cameraUri").get(services);
             File file = (File)field(type, "cameraFile").get(services);

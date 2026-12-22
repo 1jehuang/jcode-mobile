@@ -41,7 +41,7 @@ public final class AndroidServices {
     private static final int MIC = 4302, NOTIFICATIONS = 4303;
     private static final int MAX_BYTES = 12 * 1024 * 1024;
     private static final int SYNC_PHOTO_BYTES = 240 * 1024;
-    private static final int MAX_VIDEO_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_VIDEO_BYTES = VideoTranscode.MAX_BYTES;
     private static final int SYNC_BYTES = 1024 * 1024;
     private static final int MAX_FILE_BYTES = 64 * 1024;
     // Keep in sync with crate::media::Source.
@@ -297,6 +297,11 @@ public final class AndroidServices {
     static int videoBudget(boolean local, int remaining) {
         return local ? Math.max(0, Math.min(remaining, SYNC_BYTES)) : MAX_VIDEO_BYTES;
     }
+    static int recordingSeconds(boolean local, int remaining) {
+        int room = videoBudget(local, remaining);
+        if (room < VideoTranscode.MIN_BYTES) return 0;
+        return local ? Math.max(1, room * 20 / SYNC_BYTES) : 90;
+    }
     public boolean pick(long request, int source, int limit, boolean local, int remaining) {
         return ui(() -> {
             if (picking || limit <= 0 || (source != CAMERA && source != LIBRARY && source != FILES)) return false;
@@ -332,7 +337,8 @@ public final class AndroidServices {
     private void chooseCapture(long request) throws IOException {
         PackageManager pm = activity.getPackageManager();
         boolean photo = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(pm) != null;
-        boolean video = videoBytes > 0 && new Intent(MediaStore.ACTION_VIDEO_CAPTURE).resolveActivity(pm) != null;
+        boolean video = recordingSeconds(mediaLocal, videoBytes) > 0
+                && new Intent(MediaStore.ACTION_VIDEO_CAPTURE).resolveActivity(pm) != null;
         if (!photo && !video) throw new ActivityNotFoundException();
         if (!photo || !video) { launchCamera(video); return; }
 
@@ -368,6 +374,8 @@ public final class AndroidServices {
         android.util.Log.i("jcode", "Camera capture launched with private granted output");
     }
     private Intent prepareCameraOutput(boolean video) throws IOException {
+        int seconds = recordingSeconds(mediaLocal, videoBytes);
+        if (video && seconds == 0) throw new IOException("No room for video");
         // IS_PENDING MediaStore rows are owner-only, even with a URI grant:
         // external camera apps cannot write them. Keep captures private on all
         // API versions and grant only this non-exported provider's exact URI.
@@ -380,10 +388,11 @@ public final class AndroidServices {
         Intent intent = new Intent(video ? MediaStore.ACTION_VIDEO_CAPTURE : MediaStore.ACTION_IMAGE_CAPTURE);
         intent.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
         if (video) {
-            // Some camera apps ignore these hints. The stream read and the
-            // Rust draft each enforce the actual limit independently.
-            intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, (long)videoBudget(mediaLocal, videoBytes));
-            if (mediaLocal) intent.putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 0);
+            // This is room for a raw camera file, not the upload budget.
+            // Camera apps can ignore either hint. Enforce actual byte caps
+            // when staging, encoding and admitting the result into the draft.
+            intent.putExtra(MediaStore.EXTRA_DURATION_LIMIT, seconds);
+            intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, mediaLocal ? 64L * 1024 * 1024 : VideoInput.MAX_SOURCE_BYTES);
         }
         intent.setClipData(ClipData.newRawUri("camera", cameraUri));
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -530,9 +539,16 @@ public final class AndroidServices {
     private void deliverStream(long request, Uri uri, String mimeOrName, boolean file, int maxVideo) throws IOException {
         if (!currentMedia(request)) return;
         byte[] bytes;
-        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException("Unreadable document");
-            bytes = readBounded(in, file ? MAX_FILE_BYTES : maxVideo, () -> currentMedia(request));
+        if (file) {
+            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("Unreadable document");
+                bytes = readBounded(in, MAX_FILE_BYTES, () -> currentMedia(request));
+            }
+        } else {
+            VideoInput clip = maxVideo <= 0 ? null : VideoInput.read(activity.getCacheDir(), mimeOrName,
+                    maxVideo, 1, () -> currentMedia(request), activity.getContentResolver().openInputStream(uri));
+            bytes = clip == null ? null : clip.bytes;
+            if (clip != null) mimeOrName = clip.mime;
         }
         if (!currentMedia(request)) return;
         if (bytes == null) nativeMedia(request, file ? 9 : 4, null, null);
@@ -543,15 +559,7 @@ public final class AndroidServices {
     // exactly one byte past the limit, and never retain an oversized payload.
     static byte[] readBounded(InputStream in, int limit, BooleanSupplier current) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[64 * 1024];
-        while (current.getAsBoolean()) {
-            int n = in.read(buf, 0, Math.min(buf.length, limit + 1 - out.size()));
-            if (n < 0) return out.toByteArray();
-            if (n == 0) throw new IOException("Stalled document stream");
-            if (out.size() + n > limit) return null;
-            out.write(buf, 0, n);
-        }
-        throw new InterruptedIOException("Picker canceled");
+        return VideoInput.copy(in, out, limit, current) < 0 ? out.toByteArray() : null;
     }
     private byte[] jpeg(Uri uri) throws IOException {
         final boolean local = mediaLocal;
