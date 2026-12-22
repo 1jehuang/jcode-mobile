@@ -62,7 +62,7 @@ pub(super) fn stamps(w: u32, h: u32, color: [u8; 4], mask: &[f32], animated: boo
     let count = if animated { SPIN_FRAMES } else { 1 };
     let frames: Vec<_> = (0..count)
         .map(|frame| {
-            let crest = 0.5 - 1.6 * ((frame as f32 / count as f32 + 0.5).fract() - 0.5);
+            let crest = 0.5 + 1.6 * ((frame as f32 / count as f32 + 0.5).fract() - 0.5);
             let mut buf = image::RgbaImage::new(2 * w, h);
             for (y, row) in mask.chunks_exact(w as usize).enumerate() {
                 let u = (y as f32 + 0.5) / h as f32;
@@ -95,7 +95,7 @@ mod tests {
     use gpui::{InteractiveElement, ParentElement, div, px};
 
     #[test]
-    fn pressure_travels_up_one_stroke_without_light_or_bleed() {
+    fn pressure_travels_down_one_stroke_without_light_or_bleed() {
         let pigment = [43, 100, 170, 219];
         for (w, h) in [(4, 16), (6, 52), (12, 16), (12, 52)] {
             let mask = super::super::tab_mask(w as usize, h as usize, 2.);
@@ -125,8 +125,9 @@ mod tests {
                 mass.push(halves);
             }
             let rest = mass[18];
-            assert!(mass[30][1] > 1.12 * rest[1] && mass[30][0] < 1.03 * rest[0]);
-            assert!(mass[6][0] > 1.12 * rest[0] && mass[6][1] < 1.03 * rest[1]);
+            // The press crosses the middle at frame zero, from top to bottom.
+            assert!(mass[30][0] > 1.12 * rest[0] && mass[30][1] < 1.03 * rest[1]);
+            assert!(mass[6][1] > 1.12 * rest[1] && mass[6][0] < 1.03 * rest[0]);
         }
     }
 
