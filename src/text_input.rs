@@ -1,6 +1,8 @@
-//! Single-line text field. Adapted from GPUI's `examples/input.rs`, trimmed for
-//! touch: tap focuses and places the caret, the platform input handler (IME on
-//! desktop, the software keyboard on iOS) inserts text.
+//! Touch text editor. Document ranges are UTF-8 byte offsets, platform ranges
+//! are UTF-16, and user-facing cursor steps are extended grapheme clusters.
+
+#[cfg(any(target_os = "android", test))]
+mod android;
 
 use crate::ink_border::InkBorder;
 use std::ops::Range;
@@ -12,9 +14,31 @@ use gpui::{
     UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
     relative, size,
 };
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use crate::theme::Theme;
+
+/// Clamp to the document (or the IME's replacement string). UIKit can supply
+/// reversed ranges and offsets inside a surrogate pair. Round those up.
+fn from_utf16(text: &str, r: &Range<usize>) -> Range<usize> {
+    let offset = |units: usize| {
+        let mut n = 0;
+        for (i, ch) in text.char_indices() {
+            if n >= units {
+                return i;
+            }
+            n += ch.len_utf16();
+        }
+        text.len()
+    };
+    let start = offset(r.start.min(r.end));
+    let end = if r.start == r.end {
+        start
+    } else {
+        offset(r.start.max(r.end))
+    };
+    start..end
+}
 
 pub(crate) const COMPOSER_EDIT_ITEMS: [(&str, &str); 2] = [
     ("composer-paste", "Paste"),
@@ -164,6 +188,7 @@ impl TextInput {
         };
         self.marked_range = None;
         self.selection_anchor = None;
+        self.edit_menu_open = false;
         self.last_layout = None;
         self.last_bounds = None;
         self.last_origin = Point::default();
@@ -189,6 +214,8 @@ impl TextInput {
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
+        self.selection_anchor = None;
         self.selected_range = 0..self.content.len();
         self.edit_menu_open = false;
         cx.notify();
@@ -210,7 +237,10 @@ impl TextInput {
         self.backspace(&Backspace, window, cx);
     }
     pub fn sim_submit(&mut self, cx: &mut Context<Self>) {
-        cx.emit(TextInputEvent::Submit);
+        if !self.read_only {
+            self.finish_composition(cx);
+            cx.emit(TextInputEvent::Submit);
+        }
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -238,30 +268,36 @@ impl TextInput {
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.select_all_text(cx);
     }
-    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
-            return;
-        }
-        if self.selected_range.is_empty() {
-            let prev = self.previous_boundary(self.selected_range.start);
-            self.selected_range = prev..self.selected_range.start;
-        }
-        self.replace_text_in_range(None, "", window, cx)
+    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_selection(true, cx);
     }
-    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_selection(false, cx);
+    }
+
+    fn delete_selection(&mut self, backward: bool, cx: &mut Context<Self>) {
         if self.read_only {
             return;
         }
-        if self.selected_range.is_empty() {
-            let next = self.next_boundary(self.selected_range.end);
-            self.selected_range = self.selected_range.start..next;
+        // A delete key acts on the highlight, not the last IME replacement
+        // range. With a caret, remove one whole cluster even if a platform
+        // placed the caret partway through a combining sequence.
+        let mut range = self.selected_range.clone();
+        if range.is_empty() {
+            if backward && range.start > 0 {
+                range.start = self.previous_boundary(range.start);
+                range.end = self.next_boundary(range.start);
+            } else if !backward && range.end < self.content.len() {
+                range.end = self.next_boundary(range.end);
+                range.start = self.previous_boundary(range.end);
+            }
         }
-        self.replace_text_in_range(None, "", window, cx)
+        if !range.is_empty() {
+            self.commit(range, "", cx);
+        }
     }
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.read_only {
-            cx.emit(TextInputEvent::Submit);
-        }
+        self.sim_submit(cx);
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         self.paste_clipboard(cx);
@@ -286,11 +322,13 @@ impl TextInput {
             Some(crate::composer_clipboard::Content::Text(text)) => {
                 // Code drafts retain semantic newlines. Single-line fields
                 // still flatten paste, including CRLF and old-Mac CR.
-                if self.max_lines > 1 {
-                    self.replace_content(None, &text, cx);
+                let text = if self.max_lines > 1 {
+                    text
                 } else {
-                    let text = text.replace("\r\n", "\n").replace(['\r', '\n'], " ");
-                    self.replace_content(None, &text, cx);
+                    text.replace("\r\n", "\n").replace(['\r', '\n'], " ")
+                };
+                if !text.is_empty() {
+                    self.commit(self.selected_range.clone(), &text, cx);
                 }
             }
             None => {}
@@ -304,21 +342,31 @@ impl TextInput {
             ));
         }
     }
-    fn cut(&mut self, a: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.secure || self.selected_range.is_empty() {
+            return;
+        }
         self.copy(&Copy, window, cx);
-        let _ = a;
-        self.replace_text_in_range(None, "", window, cx)
+        self.commit(self.selected_range.clone(), "", cx);
     }
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        // GPUI synthesizes mouse down on touch *release*. UITextInteraction
+        // may already have selected a word or dragged a handle by then. Do
+        // not collapse UIKit's selection with a second hit test.
+        let native_selection =
+            cfg!(target_os = "ios") && self.is_focused(window) && !self.read_only;
         window.focus(&self.focus_handle, cx);
         if !self.read_only {
             window.request_virtual_keyboard();
         }
+        if native_selection {
+            return;
+        }
         let i = self.index_for_position(e.position);
-        self.selection_anchor = Some(i);
         self.move_to(i, cx);
+        self.selection_anchor = Some(i);
         self.edit_menu_open = !cfg!(target_os = "ios") && self.composer_menu && e.click_count >= 2;
         if self.edit_menu_open {
             self.selection_anchor = None;
@@ -326,26 +374,42 @@ impl TextInput {
         cx.notify();
     }
 
-    fn replace_content(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only {
-            return;
-        }
-        let range = range_utf16.as_ref()
+    fn replacement_range(&self, range_utf16: Option<Range<usize>>) -> Range<usize> {
+        range_utf16
+            .as_ref()
             .map(|r| self.range_from_utf16(r))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        self.content =
-            (self.content[..range.start].to_owned() + new_text + &self.content[range.end..]).into();
-        let caret = range.start + new_text.len();
-        self.selected_range = caret..caret;
+            .or_else(|| self.marked_range.clone())
+            .unwrap_or_else(|| self.selected_range.clone())
+    }
+
+    /// Both committed and marked edits invalidate all offsets into the old
+    /// string, including a press that hasn't received its release yet.
+    fn splice(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
+        let mut content = String::with_capacity(self.content.len() - range.len() + text.len());
+        content.push_str(&self.content[..range.start]);
+        content.push_str(text);
+        content.push_str(&self.content[range.end..]);
+        self.content = content.into();
+        let end = range.start + text.len();
+        self.selected_range = end..end;
+        self.selection_anchor = None;
         self.marked_range = None;
+        self.edit_menu_open = false;
+        self.last_layout = None;
+        range.start..end
+    }
+
+    fn commit(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.splice(range, text);
         cx.emit(TextInputEvent::Changed);
         cx.notify();
+    }
+
+    fn finish_composition(&mut self, cx: &mut Context<Self>) {
+        if self.marked_range.take().is_some() {
+            // Some keyboards confirm a word with unmarkText alone.
+            cx.emit(TextInputEvent::Changed);
+        }
     }
 
     fn render_edit_menu(&self, theme: &Theme, cx: &Context<Self>) -> gpui::AnyElement {
@@ -383,6 +447,9 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
+        self.selection_anchor = None;
+        self.edit_menu_open = false;
         self.selected_range = offset..offset;
         cx.notify()
     }
@@ -405,49 +472,26 @@ impl TextInput {
         self.last_layout.as_ref().map(|_| crate::system::fs(LINE_HEIGHT))
     }
 
-    fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8 = 0;
-        let mut utf16 = 0;
-        for ch in self.content.chars() {
-            if utf16 >= offset {
-                break;
-            }
-            utf16 += ch.len_utf16();
-            utf8 += ch.len_utf8();
-        }
-        utf8
-    }
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        let mut utf16 = 0;
-        let mut utf8 = 0;
-        for ch in self.content.chars() {
-            if utf8 >= offset {
-                break;
-            }
-            utf8 += ch.len_utf8();
-            utf16 += ch.len_utf16();
-        }
-        utf16
+        self.content[..offset].encode_utf16().count()
     }
     fn range_to_utf16(&self, r: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(r.start)..self.offset_to_utf16(r.end)
+        let start = self.offset_to_utf16(r.start);
+        start..start + self.content[r.clone()].encode_utf16().count()
     }
     fn range_from_utf16(&self, r: &Range<usize>) -> Range<usize> {
-        let start = self.offset_from_utf16(r.start);
-        let end = self.offset_from_utf16(r.end);
-        start.min(end)..start.max(end)
+        from_utf16(&self.content, r)
     }
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(i, _)| (i < offset).then_some(i))
+        GraphemeCursor::new(offset, self.content.len(), true)
+            .prev_boundary(&self.content, 0)
+            .expect("entire document supplied")
             .unwrap_or(0)
     }
     fn next_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .find_map(|(i, _)| (i > offset).then_some(i))
+        GraphemeCursor::new(offset, self.content.len(), true)
+            .next_boundary(&self.content, 0)
+            .expect("entire document supplied")
             .unwrap_or(self.content.len())
     }
 }
@@ -490,7 +534,7 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
+        self.finish_composition(cx);
         cx.notify();
     }
 
@@ -501,7 +545,16 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         // UIKit caret moves: taps, spacebar trackpad, selection handles.
-        self.selected_range = self.range_from_utf16(&range_utf16);
+        let range = self.range_from_utf16(&range_utf16);
+        if self
+            .marked_range
+            .as_ref()
+            .is_some_and(|m| range.start < m.start || range.end > m.end)
+        {
+            self.finish_composition(cx);
+        }
+        self.selection_anchor = None;
+        self.selected_range = range;
         cx.notify();
     }
 
@@ -512,7 +565,24 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace_content(range_utf16, new_text, cx);
+        if self.read_only {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if new_text.is_empty()
+            && let Some(request) = range_utf16
+        {
+            let range = android::deletion_range(
+                &self.content,
+                self.selected_range.clone(),
+                self.marked_range.clone(),
+                request,
+            );
+            self.commit(range, "", cx);
+            return;
+        }
+        let range = self.replacement_range(range_utf16);
+        self.commit(range, new_text, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -526,39 +596,18 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let range = range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        self.content =
-            (self.content[..range.start].to_owned() + new_text + &self.content[range.end..]).into();
-        self.marked_range =
-            (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
-        self.selected_range = new_selected_range_utf16
-            .as_ref()
-            // UIKit's selection is relative to the marked text, not the
-            // document. Converting against the document can split UTF-8 or
-            // even put the caret beyond the end when its prefix is Unicode.
-            .map(|r| {
-                let boundary = |offset| {
-                    let mut units = 0;
-                    let mut bytes = 0;
-                    for ch in new_text.chars() {
-                        if units >= offset {
-                            break;
-                        }
-                        units += ch.len_utf16();
-                        bytes += ch.len_utf8();
-                    }
-                    bytes
-                };
-                let start = boundary(r.start);
-                let end = boundary(r.end);
-                start.min(end)..start.max(end)
-            })
-            .map(|r| r.start + range.start..r.end + range.start)
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+        let range = self.replacement_range(range_utf16);
+        let inserted = self.splice(range, new_text);
+        if !inserted.is_empty() {
+            if let Some(relative) = new_selected_range_utf16 {
+                // Selection is relative to the marked string, not the document.
+                let r = from_utf16(new_text, &relative);
+                self.selected_range = inserted.start + r.start..inserted.start + r.end;
+            }
+            self.marked_range = Some(inserted);
+        } else {
+            cx.emit(TextInputEvent::Changed);
+        }
         cx.notify();
     }
 
@@ -1336,6 +1385,9 @@ mod ios_keyboard_tests {
                     }
                     3 => {
                         model.selection = model_range(&model.text, range.clone());
+                        model.marked = model.marked.filter(|m| {
+                            m.start <= model.selection.start && m.end >= model.selection.end
+                        });
                         with_handler(cx, |t, w, cx| {
                             t.set_selected_text_range(range.clone(), w, cx)
                         });
@@ -1358,24 +1410,25 @@ mod ios_keyboard_tests {
                         with_handler(cx, |t, w, cx| t.unmark_text(w, cx));
                     }
                     7 | 8 => {
+                        // User deletes operate on the highlight, or the grapheme
+                        // touching the requested side of the caret. They aren't
+                        // commits of the marked range.
                         if model.selection.is_empty() {
                             let caret = model.selection.start;
-                            let boundaries: Vec<_> =
-                                model.text.grapheme_indices(true).map(|(i, _)| i).collect();
-                            if action == 7 {
-                                model.selection.start = boundaries
-                                    .into_iter()
-                                    .filter(|i| *i < caret)
-                                    .last()
-                                    .unwrap_or(0);
-                            } else {
-                                model.selection.end = boundaries
-                                    .into_iter()
-                                    .find(|i| *i > caret)
-                                    .unwrap_or(model.text.len());
+                            for (i, g) in model.text.grapheme_indices(true) {
+                                let end = i + g.len();
+                                if (action == 7 && i < caret && caret <= end)
+                                    || (action == 8 && i <= caret && caret < end)
+                                {
+                                    model.selection = i..end;
+                                    break;
+                                }
                             }
                         }
-                        model.replace(None, "", false, None);
+                        if !model.selection.is_empty() {
+                            model.marked = None;
+                            model.replace(None, "", false, None);
+                        }
                         if action == 7 {
                             delete_backward(cx);
                         } else {
@@ -1386,10 +1439,13 @@ mod ios_keyboard_tests {
                         // Mobile insertText treats a lone newline as Submit.
                         if value != "\n" {
                             model.replace(None, value, false, None);
+                        } else {
+                            model.marked = None;
                         }
                         insert_text(cx, value);
                     }
                     10 => {
+                        model.marked = None;
                         model.selection = 0..model.text.len();
                         with_handler(cx, |t, w, cx| t.select_all(&SelectAll, w, cx));
                     }
@@ -1633,6 +1689,98 @@ mod ios_keyboard_tests {
         with_handler(cx, |t, w, cx| t.set_selected_text_range(0..2, w, cx));
         delete_backward(cx);
         assert_eq!(text(&input, cx), "llo");
+    }
+
+    #[gpui::test]
+    fn editing_highlight_beats_a_stale_or_larger_mark(cx: &mut TestAppContext) {
+        let (input, cx) = setup(cx);
+        for key_name in ["backspace", "delete"] {
+            with_handler(cx, |t, w, cx| {
+                t.set_text("😀 keyboard ", cx);
+                t.replace_and_mark_text_in_range(None, "予測", None, w, cx);
+                t.set_selected_text_range(3..11, w, cx);
+                assert_eq!(t.selected_text(), "keyboard");
+            });
+            key(cx, key_name, None);
+            assert_eq!(text(&input, cx), "😀  予測");
+            insert_text(cx, "new");
+            assert_eq!(text(&input, cx), "😀 new 予測");
+
+            with_handler(cx, |t, w, cx| {
+                t.set_text("prefix ", cx);
+                t.replace_and_mark_text_in_range(None, "one two three", Some(4..7), w, cx);
+                assert_eq!(t.selected_text(), "two");
+            });
+            key(cx, key_name, None);
+            assert_eq!(text(&input, cx), "prefix one  three");
+        }
+    }
+
+    #[gpui::test]
+    fn editing_replacement_retires_drag_and_mark(cx: &mut TestAppContext) {
+        let (_input, cx) = setup(cx);
+        with_handler(cx, |t, w, cx| {
+            t.set_text("a long unfinished ", cx);
+            t.selection_anchor = Some(t.text().len());
+            t.replace_and_mark_text_in_range(None, "word", None, w, cx);
+            assert!(t.selection_anchor.is_none());
+            t.select_all_text(cx);
+            t.sim_insert("短", w, cx);
+            assert_eq!(t.text(), "短");
+            assert_eq!(t.selected_text(), "");
+            t.replace_and_mark_text_in_range(None, "語", None, w, cx);
+            t.home(&Home, w, cx);
+            t.sim_insert("先", w, cx);
+            assert_eq!(t.text(), "先短語");
+        });
+    }
+
+    #[gpui::test]
+    fn editing_inside_clusters_and_held_delete_at_edges(cx: &mut TestAppContext) {
+        let (input, cx) = setup(cx);
+        for grapheme in ["e\u{301}", "🇨🇦", "👍🏽", "👩‍👩‍👧‍👦", "\r\n"] {
+            let middle = 1 + grapheme.chars().next().unwrap().len_utf16();
+            for key_name in ["backspace", "delete"] {
+                with_handler(cx, |t, w, cx| {
+                    t.set_text(format!("a{grapheme}b"), cx);
+                    t.set_selected_text_range(middle..middle, w, cx);
+                });
+                key(cx, key_name, None);
+                assert_eq!(text(&input, cx), "ab", "{key_name} {grapheme:?}");
+                with_handler(cx, |t, _, _| assert_eq!(t.selected_range, 1..1));
+            }
+        }
+        with_handler(cx, |t, w, cx| {
+            t.home(&Home, w, cx);
+            t.sim_backspace(w, cx);
+            t.end(&End, w, cx);
+            t.delete(&Delete, w, cx);
+            assert_eq!(t.text(), "ab");
+        });
+    }
+
+    #[gpui::test]
+    fn editing_unmark_confirms_once_and_cut_needs_a_selection(cx: &mut TestAppContext) {
+        let (input, cx) = setup(cx);
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = changes.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&input, move |_, event, _| {
+                if matches!(event, TextInputEvent::Changed) {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+        });
+        with_handler(cx, |t, w, cx| {
+            t.replace_and_mark_text_in_range(None, "日本", None, w, cx);
+            t.cut(&Cut, w, cx);
+            assert_eq!(t.text(), "日本");
+            t.unmark_text(w, cx);
+            t.unmark_text(w, cx);
+            t.delete(&Delete, w, cx);
+        });
+        assert_eq!(changes.get(), 1);
     }
 
     #[gpui::test]
