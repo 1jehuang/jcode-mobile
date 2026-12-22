@@ -118,6 +118,21 @@ fn assert_paused(app: &MobileApp, status: Status) {
 }
 
 #[gpui::test]
+fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, 1]);
+        assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
+        receive(app, tab, ready(), cx);
+        assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip])));
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert!(app.attach.pending.is_empty());
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
 fn metadata_and_auth_must_still_own_the_ready_view(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
