@@ -203,6 +203,41 @@ fn video_picker_replays_cannot_reinsert_a_removed_clip_or_add_a_camera_still(cx:
 }
 
 #[gpui::test]
+fn video_picker_only_charges_accepted_items_to_its_own_draft(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let cloud = app.active_tab;
+        app.open_local_chat(serde_json::from_value(serde_json::json!({
+            "session_id": "picker", "source": "local", "live": true, "busy": false
+        })).unwrap(), None, cx);
+        let clip = |kib: usize| {
+            let mut bytes = video().bytes.to_vec();
+            bytes.resize(kib * 1024, 0);
+            SessionImage::new("video/mp4", bytes)
+        };
+        app.attach.pending.push(clip(500));
+        let batch = app.begin_pick(Source::Library).unwrap();
+        let room = |slots, kib: usize| Some((slots, VideoBudget::Computer(kib * 1024)));
+        app.on_media(batch.request, Event::Attachment(clip(500)), cx);
+        assert_eq!(app.pick_room(batch), room(3, 524));
+        app.on_media(batch.request, Event::Attachment(SessionImage::new("video/mp4", vec![1])), cx);
+        app.on_media(batch.request, media::picker_status(4), cx);
+        app.focus_tab(cloud, cx);
+        assert_eq!(app.pick_room(batch), room(3, 524));
+        app.on_media(batch.request, Event::Attachment(clip(300)), cx);
+        assert_eq!(app.pick_room(batch), room(2, 224));
+        assert!(app.attach.pending.is_empty());
+        app.focus_tab(batch.tab, cx);
+        app.remove_attachment(batch.tab, clip(300).id, cx);
+        app.on_media(batch.request, Event::Attachment(clip(300)), cx);
+        assert_eq!(app.pick_room(batch), room(3, 524));
+        app.on_media(batch.request, Event::Done, cx);
+        assert!(app.pick_room(batch).is_none());
+        assert_eq!(app.attach.pending, [clip(500)]);
+    });
+}
+
+#[gpui::test]
 fn video_limit_uses_the_picker_route_even_after_a_tab_switch(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

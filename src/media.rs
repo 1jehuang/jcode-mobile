@@ -280,7 +280,7 @@ pub fn format(media_type: &str) -> Option<gpui::ImageFormat> {
 }
 
 #[cfg(target_os = "ios")]
-pub(crate) use imp::symbol;
+pub(crate) use imp::{advance_pick, symbol};
 
 #[cfg(target_os = "android")]
 pub(crate) use crate::android_services::video_sheet;
@@ -317,6 +317,7 @@ mod imp {
     type Callback = extern "C" fn(u64, i32, *const u8, usize, *const c_char);
     type Pick = unsafe extern "C" fn(u64, i32, i32, Option<Callback>) -> i32;
     type BudgetedPick = unsafe extern "C" fn(u64, i32, i32, usize, Option<Callback>) -> i32;
+    type AdvancePick = unsafe extern "C" fn(u64, usize);
     type CancelPick = unsafe extern "C" fn(u64);
     type CameraOpen = unsafe extern "C" fn(u64, Option<Callback>) -> i32;
     type BudgetedCamera = unsafe extern "C" fn(u64, usize, Option<Callback>) -> i32;
@@ -513,16 +514,30 @@ mod imp {
         );
     }
 
+    fn ordered_picker() -> Option<(BudgetedPick, AdvancePick)> {
+        static PAIR: OnceLock<Option<(BudgetedPick, AdvancePick)>> = OnceLock::new();
+        // SAFETY: both signatures match Media.swift. Never start a v4 batch
+        // that the app cannot advance after handling a result.
+        *PAIR.get_or_init(|| unsafe {
+            Some((
+                std::mem::transmute::<*mut c_void, BudgetedPick>(symbol(c"jcode_media_pick_v4")?),
+                std::mem::transmute::<*mut c_void, AdvancePick>(symbol(c"jcode_media_pick_next")?),
+            ))
+        })
+    }
+
+    pub(crate) fn advance_pick(request: u64, budget: super::VideoBudget) {
+        if let Some((_, next)) = ordered_picker() {
+            // SAFETY: on the GPUI main thread, with the originating request.
+            unsafe { next(request, budget.bytes()) }
+        }
+    }
+
     pub(super) fn pick(request: u64, source: Source, limit: usize, budget: super::VideoBudget) -> bool {
         let limit = limit.min(i32::MAX as usize) as i32;
-        if let Some(pick) = symbol(c"jcode_media_pick_v3") {
-            // SAFETY: Media.swift adds the byte allowance after the slot count.
-            // Only fall back when the symbol is absent, never after a failed pick.
-            return unsafe {
-                std::mem::transmute::<*mut c_void, BudgetedPick>(pick)(
-                    request, source as i32, limit, budget.bytes(), Some(on_media),
-                ) == 1
-            };
+        if let Some((pick, _)) = ordered_picker() {
+            // SAFETY: paired Swift ABI above. Do not retry after a failed presentation.
+            return unsafe { pick(request, source as i32, limit, budget.bytes(), Some(on_media)) == 1 };
         }
         let Some(pick) = picker() else { return false };
         // SAFETY: called on the main thread, as UIKit presentation requires.

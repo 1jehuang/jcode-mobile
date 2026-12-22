@@ -3,21 +3,10 @@
 import Foundation
 
 struct VideoBudget: Sendable {
-    private(set) var bytes: Int
+    let bytes: Int
     var shared: Bool { bytes < maxVideoBytes }
 
     init(_ bytes: Int) { self.bytes = min(max(0, bytes), maxVideoBytes) }
-
-    // Only a computer command shares space with its siblings. A failed item
-    // must not spend the next one's budget. Rust revalidates the actual draft.
-    mutating func debit(_ item: PickedMedia) {
-        guard shared else { return }
-        switch item {
-        case .file(let data, _), .document(let data, _):
-            if data.count <= bytes { bytes -= data.count }
-        default: break
-        }
-    }
 
     // Leave room for sound, variable bitrate and the MOV index. On devices
     // without encoder controls, the same duration and bounded scratch file

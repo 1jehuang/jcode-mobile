@@ -296,6 +296,8 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
     private weak var controller: UIViewController?
     private let video = VideoPreparation()
     private(set) var budget: VideoBudget
+    private var nextIndex = 0
+    private var waiting: ArraySlice<PHPickerResult>?
 
     init(_ request: UInt64, _ callback: @escaping MediaCallback, budget: VideoBudget) {
         self.request = request
@@ -319,7 +321,6 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
 
     private func deliver(_ item: PickedMedia) {
         guard !finished else { return }
-        budget.debit(item)
         item.deliver(request, callback)
     }
 
@@ -332,6 +333,7 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
             progress?.cancel()
         }
         progress = nil
+        waiting = nil
         if MediaSession.current === self { MediaSession.current = nil }
         callback(request, status, nil, 0, nil)
     }
@@ -384,8 +386,14 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         guard let provider = results.first?.itemProvider else { finish(1); return }
         let next: (PickedMedia) -> Void = { item in
             DispatchQueue.main.async {
+                guard !self.finished, self.nextIndex == results.startIndex else { return }
+                self.nextIndex += 1
+                // A duplicate, removed or invalid item may cost zero bytes.
+                // Only the draft owner knows how much space is actually left.
+                let wait = self.budget.shared && results.count > 1
+                if wait { self.waiting = results.dropFirst() }
                 self.deliver(item)
-                self.load(results.dropFirst())
+                if !wait { self.load(results.dropFirst()) }
             }
         }
         // A movie provider may also offer a preview. Only Live Photos should
@@ -408,6 +416,13 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
                 }
             }
         } else { loadObject(provider, next) }
+    }
+
+    func advance(_ bytes: Int) {
+        guard !finished, let results = waiting else { return }
+        waiting = nil
+        budget = VideoBudget(bytes)
+        load(results)
     }
 
     private func loadObject(_ provider: NSItemProvider, _ next: @escaping (PickedMedia) -> Void) {
@@ -492,11 +507,18 @@ public func jcode_media_camera_available() -> Int32 {
 /// the callback is never called. Call on the main thread.
 @_cdecl("jcode_media_pick_v2")
 public func jcode_media_pick_v2(_ request: UInt64, _ source: Int32, _ limit: Int32, _ callback: MediaCallback?) -> Int32 {
-    jcode_media_pick_v3(request, source, limit, maxVideoBytes, callback)
+    jcode_media_pick_v4(request, source, limit, maxVideoBytes, callback)
 }
 
-@_cdecl("jcode_media_pick_v3")
-public func jcode_media_pick_v3(_ request: UInt64, _ source: Int32, _ limit: Int32,
+/// v4 pairs each shared-budget library result with a main-thread acknowledgement.
+@_cdecl("jcode_media_pick_next")
+public func jcode_media_pick_next(_ request: UInt64, _ bytes: Int) {
+    guard let session = MediaSession.current, session.request == request else { return }
+    session.advance(bytes)
+}
+
+@_cdecl("jcode_media_pick_v4")
+public func jcode_media_pick_v4(_ request: UInt64, _ source: Int32, _ limit: Int32,
                                 _ videoBytes: Int, _ callback: MediaCallback?) -> Int32 {
     guard let callback, MediaSession.current == nil, (1...4).contains(limit),
           (0...maxVideoBytes).contains(videoBytes) else { return 0 }

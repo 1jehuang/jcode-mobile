@@ -231,6 +231,8 @@ impl MobileApp {
     fn on_media(&mut self, request: u64, event: Event, cx: &mut Context<Self>) {
         let composer = self.screen == super::Screen::Chat && request == media::composer_revision();
         let pick = self.attach.target.filter(|pick| pick.request == request);
+        #[cfg(target_os = "ios")]
+        let item = matches!(event, Event::Attachment(_) | Event::Rejected(_));
         match event {
             #[cfg(target_os = "ios")]
             Event::ComposerPaste if composer => {
@@ -249,8 +251,8 @@ impl MobileApp {
             Event::Attachment(item) => {
                 let Some(pick) = pick else { return };
                 let id = item.id;
-                if self.attach.holding_video() || !pick.accepts(id) { return; }
-                if self.add_attachment_to_tab(pick.tab, pick.local, item)
+                if !self.attach.holding_video() && pick.accepts(id)
+                    && self.add_attachment_to_tab(pick.tab, pick.local, item)
                     && let Some(target) = self.attach.target.as_mut()
                     && let Some(slot) = target.received.iter_mut().find(|slot| slot.is_none())
                 {
@@ -294,6 +296,14 @@ impl MobileApp {
                 }
             }
             _ => return, // A deferred edit-menu command for a previous composer.
+        }
+        // Always advance a shared library batch, even after duplicate or
+        // invalid items. Its next movie needs the owner's actual free bytes.
+        #[cfg(target_os = "ios")]
+        if item && let Some(pick) = pick.filter(|p| p.source == Source::Library && p.local)
+            && let Some((_, budget)) = self.pick_room(pick)
+        {
+            media::advance_pick(request, budget);
         }
         cx.notify();
     }
@@ -516,9 +526,18 @@ impl MobileApp {
         cx.notify();
     }
 
+    fn pick_room(&self, pick: Pick) -> Option<(usize, VideoBudget)> {
+        if self.attach.target?.request != pick.request { return None; }
+        let pending = if pick.tab == self.active_tab {
+            &self.attach.pending
+        } else {
+            &self.parked.iter().find(|p| p.id == pick.tab)?.attachments
+        };
+        Some((MAX_ATTACHMENTS.saturating_sub(pending.len()), VideoBudget::for_draft(pick.local, pending)))
+    }
+
     fn present_picker(&mut self, pick: Pick) {
-        let room = MAX_ATTACHMENTS.saturating_sub(self.attach.pending.len());
-        let budget = VideoBudget::for_draft(pick.local, &self.attach.pending);
+        let Some((room, budget)) = self.pick_room(pick) else { return };
         if !media::pick(pick.request, pick.source, room, budget) {
             self.attach.target = None;
             self.toast("Media picker unavailable here");

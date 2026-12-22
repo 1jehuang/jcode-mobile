@@ -33,19 +33,13 @@ struct VideoPreparationTests {
     }
 
     static func budgets() {
-        var cloud = VideoBudget(.max)
-        cloud.debit(.file(Data(count: mib), "video/mp4"))
+        let cloud = VideoBudget(.max)
         precondition(!cloud.shared && cloud.bytes == 16 * mib && cloud.exportBytes(selectionsLeft: 4) == 16 * mib)
         precondition(cloud.recordingSeconds == 90 && cloud.scratchBytes <= 128 * mib)
-        var local = VideoBudget(mib)
-        precondition(local.shared && local.recordingSeconds == 20)
-        local.debit(.file(Data(count: mib / 2), "image/jpeg"))
-        local.debit(.videoTooLarge)
-        local.debit(.invalidVideo)
-        local.debit(.file(Data(count: mib), "video/mp4"))
-        precondition(local.bytes == mib / 2 && local.recordingSeconds == 10)
-        local.debit(.document(Data(count: 10), "doc.txt"))
-        precondition(local.exportBytes(selectionsLeft: 2) == mib / 4 - 5)
+        precondition(VideoBudget(mib).recordingSeconds == 20)
+        let local = VideoBudget(mib / 2)
+        precondition(local.shared && local.recordingSeconds == 10)
+        precondition(local.exportBytes(selectionsLeft: 2) == mib / 4)
         precondition(!VideoBudget(.min).canRecord && !VideoBudget(65535).canRecord)
         for budget in [cloud, VideoBudget(mib), VideoBudget(64 * 1024), local] {
             precondition(budget.canRecord && budget.scratchBytes > budget.bytes)
@@ -67,7 +61,7 @@ struct VideoPreparationTests {
 
     static func testPreparation(_ small: URL, _ large: URL) {
         let work = VideoPreparation()
-        var budget = VideoBudget(mib)
+        let budget = VideoBudget(mib)
         guard case .ready(let item) = work.stage(small, budget: budget, selectionsLeft: 4) else {
             preconditionFailure("fitting originals must not be staged for export")
         }
@@ -87,8 +81,6 @@ struct VideoPreparationTests {
         }
         guard case let .file(data, type) = clip else { preconditionFailure("missing compressed clip") }
         precondition(data.count == mib / 2 && type == "video/mp4")
-        budget.debit(clip)
-        precondition(budget.bytes == mib / 2)
         // An end-to-end provider URL must not be deleted or modified by preparation.
         original(work.read(small, budget: VideoBudget(mib), encode: noExport))
     }
