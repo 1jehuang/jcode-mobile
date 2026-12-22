@@ -99,6 +99,14 @@ final class VideoTranscode {
             throw new InterruptedIOException("Video preparation canceled or timed out");
     }
 
+    // Stock Camera2 can record AMR even for an AVC MP4. Preserve the exact
+    // packets rather than requiring AAC or turning the recording into silence.
+    static boolean canRemuxAudio(String mime) {
+        return MediaFormat.MIMETYPE_AUDIO_AAC.equals(mime)
+                || MediaFormat.MIMETYPE_AUDIO_AMR_NB.equals(mime)
+                || MediaFormat.MIMETYPE_AUDIO_AMR_WB.equals(mime);
+    }
+
     private void inspect() throws IOException {
         check();
         if (source.getTrackCount() > 8) throw new IOException("Too many tracks");
@@ -110,7 +118,7 @@ final class VideoTranscode {
                 if (video != null) throw new IOException("Multiple video tracks");
                 videoIndex = i; video = format;
             } else if (mime.startsWith("audio/")) {
-                if (audio != null || !MediaFormat.MIMETYPE_AUDIO_AAC.equals(mime)) throw new IOException("Cannot preserve audio");
+                if (audio != null || !canRemuxAudio(mime)) throw new IOException("Cannot preserve audio");
                 audioIndex = i; audio = format;
             }
         }
@@ -136,7 +144,7 @@ final class VideoTranscode {
         }
     }
 
-    // The first pass measures AAC; the second remuxes exactly those samples.
+    // The first pass measures the soundtrack. The second remuxes exactly those samples.
     private long audioPackets(MediaMuxer muxer, int track) throws IOException {
         ByteBuffer packet = ByteBuffer.allocateDirect(64 * 1024);
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -275,8 +283,12 @@ final class VideoTranscode {
             if (angle != rotation || !MediaFormat.MIMETYPE_VIDEO_AVC.equals(picture.getString(MediaFormat.KEY_MIME))
                     || !covers(duration, picture.getLong(MediaFormat.KEY_DURATION)))
                 throw new IOException("Incomplete movie");
-            if (audio != null && !covers(audioDuration, movie.getTrackFormat(1).getLong(MediaFormat.KEY_DURATION)))
-                throw new IOException("Incomplete soundtrack");
+            if (audio != null) {
+                MediaFormat sound = movie.getTrackFormat(1);
+                if (!audio.getString(MediaFormat.KEY_MIME).equals(sound.getString(MediaFormat.KEY_MIME))
+                        || !covers(audioDuration, sound.getLong(MediaFormat.KEY_DURATION)))
+                    throw new IOException("Incomplete soundtrack");
+            }
         } finally { movie.release(); }
         check();
     }

@@ -173,6 +173,12 @@ public final class MediaPickerContract {
 
     private static void encoding() {
         final int mb = 1024 * 1024;
+        check(VideoTranscode.canRemuxAudio("audio/mp4a-latm"));
+        check(VideoTranscode.canRemuxAudio("audio/3gpp")); // Camera2 AMR-NB
+        check(VideoTranscode.canRemuxAudio("audio/amr-wb"));
+        for (String unsupported : new String[]{null, "", "audio/opus", "audio/raw", "video/3gpp"}) {
+            check(!VideoTranscode.canRemuxAudio(unsupported));
+        }
         VideoTranscode.Plan full = VideoTranscode.Plan.forClip(1920, 1080, 90_000_000, 16 * mb, 1_440_000, 90);
         check(full.width == 1280 && full.height == 720 && full.fps == 30);
         VideoTranscode.Plan small = VideoTranscode.Plan.forClip(1080, 1920, 20_000_000, mb, 320_000, 90);
