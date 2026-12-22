@@ -230,6 +230,15 @@ impl NativeChat {
                 return false;
             }
             if entry.role == Role::User {
+                // Uploads can omit media and direct sends can substitute JPEG
+                // sheets. Only compare original clip IDs in matching video slots.
+                let originals = state.images_for(expected.id);
+                let uploaded = relay.images_for(entry.id);
+                if originals.iter().map(|m| m.is_video()).eq(uploaded.iter().map(|m| m.is_video()))
+                    && originals.iter().zip(uploaded).any(|(a, b)| a.is_video() && a.id != b.id)
+                {
+                    return false;
+                }
                 matched_prompts += 1;
             }
         }

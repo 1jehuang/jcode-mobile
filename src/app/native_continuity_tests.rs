@@ -302,6 +302,63 @@ fn returning_computer_must_have_both_repeated_turns(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+fn returning_computer_must_match_originals_behind_repeated_video_captions(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let clip = |tag| SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, tag]);
+        let (first, latest) = (clip(1), clip(2));
+        let mut hosted = ready();
+        let Some(ApiEvent::History { messages, images, .. }) = &mut hosted.history else { panic!() };
+        messages[0].content = "Video attached.".into();
+        messages.extend_from_within(..);
+        for (ordinal, video) in [&first, &latest].into_iter().enumerate() {
+            let (media_type, data) = video.wire();
+            images.push(serde_json::from_value(json!({
+                "media_type": media_type, "data": data, "source": {"kind": "user_input"},
+                "anchor": {"kind": "user_prompt", "ordinal": ordinal}
+            })).unwrap());
+        }
+        let upload = |last: &[SessionImage]| {
+            let mut session = row();
+            session.live = true;
+            session.message_count = Some(4);
+            let images: Vec<_> = last.iter().map(|m| json!({"media_type": m.media_type, "data": m.wire().1})).collect();
+            let messages = serde_json::from_value(json!([
+                {"seq": 10, "role": "user", "text": "Video attached.",
+                 "images": [{"media_type": first.media_type, "data": first.wire().1}]},
+                {"seq": 11, "role": "assistant", "text": "hosted answer"},
+                {"seq": 12, "role": "user", "text": "Video attached.", "images": images},
+                {"seq": 13, "role": "assistant", "text": "hosted answer"}
+            ])).unwrap();
+            SyncedTranscript { session, messages }
+        };
+        let stale = upload(std::slice::from_ref(&first));
+        receive(app, tab, hosted.clone(), cx);
+        app.apply_local_poll(tab, Ok(stale.clone()), None);
+        receive(app, tab, hosted, cx);
+
+        // Both captions, replies and counts match, but the last clip is stale.
+        app.apply_local_poll(tab, Ok(stale), None);
+        assert_paused(app, Status::CatchingUp);
+        assert_eq!(app.session.images_for(app.session.transcript[2].id), [latest.clone()]);
+
+        // Neither an omitted clip, a JPEG sheet nor a partial group proves a mismatch.
+        let sheet = SessionImage::new("image/jpeg", vec![0xff, 0xd8, 0xff, 0xd9]);
+        for media in [vec![], vec![sheet], vec![first.clone(), latest.clone()]] {
+            let SyncedTranscript { session, messages } = upload(&media);
+            let tail = jcode_mobile_core::session::SyncedPages::default().prepend(messages, false);
+            assert!(app.synced.chats[&tab].native.caught_up(&session, &app.session, Some(&tail)));
+        }
+        app.apply_local_poll(tab, Ok(upload(std::slice::from_ref(&latest))), None);
+        assert!(app.local_chat_ready(&app.session));
+        assert_eq!(app.session.images_for(12), [latest]);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
 fn paginated_computer_tail_respects_known_prompt_totals(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
