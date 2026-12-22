@@ -266,6 +266,13 @@ public final class AndroidServices {
     public boolean isLight() { return (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES; }
     public boolean reduceMotion() { return Settings.Global.getFloat(activity.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f; }
 
+    // Rust passes a private JNI copy of a validated clip from its send worker.
+    public byte[] videoSheet(byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX_VIDEO_BYTES
+                || Build.VERSION.SDK_INT < 27 || Looper.myLooper() == Looper.getMainLooper()) return null;
+        return VideoSheet.make(bytes);
+    }
+
     public boolean playVideo(byte[] bytes) {
         if (!foreground || bytes == null || bytes.length == 0 || bytes.length > MAX_VIDEO_BYTES) return false;
         // Reserve before posting. Neither a second tap nor a late callback can

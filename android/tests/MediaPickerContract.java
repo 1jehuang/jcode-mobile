@@ -3,6 +3,9 @@ package org.jcode.mobile;
 import java.io.ByteArrayInputStream;
 import java.io.InterruptedIOException;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Host JVM only. From the repository root, with a temporary classes directory:
  * javac --release 8 -cp "$ANDROID_JAR" -sourcepath android/app/src/main/java -d "$CLASSES" android/tests/MediaPickerContract.java
@@ -18,6 +21,93 @@ public final class MediaPickerContract {
         ByteArrayInputStream large = new ByteArrayInputStream(new byte[limit + 2]);
         check(AndroidServices.readBounded(large, limit, () -> true) == null);
         check(large.available() == 1); // No provider reads past the single oversize probe.
+    }
+
+    private static void sheetTiming() {
+        for (long ms : new long[]{Long.MIN_VALUE, -1, 0, 86_400_001, Long.MAX_VALUE}) {
+            check(VideoSheet.offsetsUs(ms).length == 0);
+        }
+        check(Arrays.equals(VideoSheet.offsetsUs(100), new long[]{50_000}));
+        check(Arrays.equals(VideoSheet.offsetsUs(12_000), new long[]{1_000_000, 3_000_000, 5_000_000, 7_000_000, 9_000_000, 11_000_000}));
+        check(VideoSheet.offsetsUs(86_400_000)[5] == 79_200_000_000L);
+        for (int ms = 1; ms <= 1100; ms++) {
+            long[] times = VideoSheet.offsetsUs(ms);
+            check(times.length == Math.min(6, Math.ceil(ms * 0.006)));
+            check(times[0] > 0 && times[times.length - 1] < ms * 1000L);
+            for (int i = 1; i < times.length; i++) check(times[i] > times[i - 1]);
+        }
+        check("~0:00.00".equals(VideoSheet.timestamp(0)));
+        check("~1:00.00".equals(VideoSheet.timestamp(59_999_000)));
+        check("~1:01.23".equals(VideoSheet.timestamp(61_234_000)));
+        check(VideoSheet.timestamp(-1) == null && VideoSheet.timestamp(Long.MAX_VALUE) == null);
+    }
+
+    private static void sheetLayout() {
+        check(VideoSheet.canDecode(2160, 3840) && VideoSheet.canDecode(4096, 3072));
+        check(!VideoSheet.canDecode(4096, 3073) && !VideoSheet.canDecode(3073, 4096));
+        for (int edge : new int[]{-1, 0, 4097, Integer.MAX_VALUE}) {
+            check(!VideoSheet.canDecode(edge, 100) && !VideoSheet.canDecode(100, edge));
+        }
+        check(new VideoSheet.Layout(540, 960, 6).columns == 3);
+        check(new VideoSheet.Layout(960, 540, 6).columns == 2);
+        for (int[] invalid : new int[][]{{1, 1, 0}, {1, 1, 7}, {0, 1, 1}, {1, 961, 1}}) {
+            try {
+                new VideoSheet.Layout(invalid[0], invalid[1], invalid[2]);
+                throw new AssertionError("Invalid sheet layout accepted");
+            } catch (IllegalArgumentException expected) {}
+        }
+        for (int w : new int[]{1, 540, 960}) for (int h : new int[]{1, 540, 960}) for (int n = 1; n <= 6; n++) {
+            VideoSheet.Layout grid = new VideoSheet.Layout(w, h, n);
+            check(grid.width >= 480 && grid.width <= 1920 && grid.height <= 1920);
+            check(grid.columnWidth >= 160 && grid.cellWidth >= 1 && grid.cellHeight >= 1);
+            for (int i = 0; i < n; i++) {
+                check(grid.left(i) >= 0 && grid.left(i) + grid.cellWidth <= grid.width);
+                check(grid.top(i) >= 56 + 42 && grid.top(i) + grid.cellHeight <= grid.height);
+                if (i > 0) check(grid.top(i) >= grid.top(i - 1) + grid.cellHeight + 42 ||
+                        (grid.top(i) == grid.top(i - 1) && grid.left(i) >= grid.left(i - 1) + grid.columnWidth));
+            }
+        }
+    }
+
+    private static void sheetWorker() throws Exception {
+        check(AndroidServices.class.getMethod("videoSheet", byte[].class).getReturnType() == byte[].class);
+        int cap = 1536 * 1024;
+        VideoSheet.JpegBuffer out = new VideoSheet.JpegBuffer();
+        out.write(new byte[cap]);
+        check(out.size() == cap);
+        out.write(new byte[4096]);
+        out.write(1);
+        check(out.size() == cap + 1);
+        out.reset();
+        out.write(42);
+        check(Arrays.equals(out.toByteArray(), new byte[]{42}));
+        Thread.currentThread().interrupt();
+        check(VideoSheet.run(() -> new byte[]{1}, 1000) == null && Thread.interrupted());
+        check(VideoSheet.run(() -> null, 1000) == null);
+        check(VideoSheet.run(() -> new byte[0], 1000) == null);
+        check(VideoSheet.run(() -> { throw new IllegalArgumentException(); }, 1000) == null);
+        check(VideoSheet.run(() -> { throw new OutOfMemoryError(); }, 1000) == null);
+        check(VideoSheet.run(() -> new byte[cap + 1], 1000) == null);
+        check(VideoSheet.run(() -> new byte[cap], 1000).length == cap);
+
+        // Simulate a native seek that continues even after the caller times out.
+        AtomicReference<Thread> decoder = new AtomicReference<>();
+        CountDownLatch interrupted = new CountDownLatch(1), release = new CountDownLatch(1);
+        check(VideoSheet.run(() -> {
+            decoder.set(Thread.currentThread());
+            try { release.await(5, TimeUnit.SECONDS); }
+            catch (InterruptedException canceled) {
+                interrupted.countDown();
+                release.await(5, TimeUnit.SECONDS);
+            }
+            return new byte[]{1};
+        }, 100) == null);
+        try {
+            check(interrupted.await(2, TimeUnit.SECONDS) && decoder.get() != Thread.currentThread());
+            check(VideoSheet.run(() -> new byte[]{2}, 1000) == null);
+        } finally { release.countDown(); }
+        decoder.get().join(2000);
+        check(Arrays.equals(VideoSheet.run(() -> new byte[]{3}, 1000), new byte[]{3}));
     }
 
     public static void main(String[] args) throws Exception {
@@ -51,6 +141,10 @@ public final class MediaPickerContract {
             AndroidServices.readBounded(stream, 128 * 1024, () -> stream.available() == 128 * 1024);
             throw new AssertionError("Canceled read returned data");
         } catch (InterruptedIOException expected) { check(stream.available() > 0); }
+        sheetTiming();
+        sheetLayout();
+        sheetWorker();
         System.out.println("PASS: picker JNI signatures, MIME routing, empty files, size bounds and cancellation");
+        System.out.println("PASS: video sheet timing, layout, limits and timeout");
     }
 }
