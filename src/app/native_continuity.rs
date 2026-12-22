@@ -544,10 +544,10 @@ impl MobileApp {
             history.turn_finished_at_ms = state.turn_finished_at_ms;
             // This is a fresh transcript, not a new draft. A withdrawn voice
             // message may still be waiting for the current editor to empty.
-            if history.session_id == state.session_id
+            while history.session_id == state.session_id
                 && let Some((text, media)) = state.take_recalled_prompt()
             {
-                history.stage_recalled_prompt(text, media);
+                history.defer_voice_draft(text, media);
             }
             *state = history;
             chat.history.hosted();

@@ -4,7 +4,7 @@
 
 use jcode_sdk::{ApiEvent, HistoryMessage, TurnStopReason, transcript};
 pub use jcode_sdk::transcript::user_prompt_text;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -884,7 +884,7 @@ pub struct SessionState {
     supports_interrupt_ids: bool,
     pending_recall: Option<PendingRecall>,
     /// A busy composer or a later attach must not lose or inherit the draft.
-    recalled_prompts: HashMap<String, (String, Vec<SessionImage>)>,
+    recalled_prompts: HashMap<String, VecDeque<(String, Vec<SessionImage>)>>,
     /// Direct Cloud only. These local rows are neither active queue items nor
     /// delivered prompts. Keep their media and receipt IDs through reattach.
     direct_unconfirmed: Option<HashMap<u64, DirectIssue>>,
@@ -1135,10 +1135,20 @@ impl SessionState {
     /// A locally withdrawn voice segment must not share the composer or
     /// attachment tray with an earlier dictation that can still fail.
     pub fn stage_recalled_prompt(&mut self, text: String, images: Vec<SessionImage>) -> bool {
-        let Some(sid) = self.session_id.clone() else { return false };
         if self.pending_recall.is_some() || self.has_recalled_prompt() { return false; }
-        self.recalled_prompts.insert(sid, (text, images));
+        self.defer_voice_draft(text, images)
+    }
+
+    /// A failed dictation cannot overwrite a withdrawal or inflate the next
+    /// draft past its transport limits. Keep each whole message for review.
+    pub fn defer_voice_draft(&mut self, text: String, images: Vec<SessionImage>) -> bool {
+        let Some(sid) = self.session_id.clone() else { return false };
+        self.recalled_prompts.entry(sid).or_default().push_back((text, images));
         true
+    }
+
+    pub fn recalled_attachment_count(&self) -> usize {
+        self.recalled_prompts.values().flatten().map(|(_, items)| items.len()).sum()
     }
 
     pub fn has_recalled_prompt(&self) -> bool {
@@ -1146,7 +1156,13 @@ impl SessionState {
     }
 
     pub fn take_recalled_prompt(&mut self) -> Option<(String, Vec<SessionImage>)> {
-        self.recalled_prompts.remove(self.session_id.as_ref()?)
+        let sid = self.session_id.as_ref()?;
+        let drafts = self.recalled_prompts.get_mut(sid)?;
+        let prompt = drafts.pop_front();
+        if drafts.is_empty() {
+            self.recalled_prompts.remove(sid);
+        }
+        prompt
     }
 
     fn refuse_recall(&mut self) {
@@ -1168,7 +1184,7 @@ impl SessionState {
             && let Some(prompt) = self.withdraw_prompt(r.entry)
         {
             self.pending_recall = None;
-            self.recalled_prompts.insert(session_id, prompt);
+            self.recalled_prompts.entry(session_id).or_default().push_front(prompt);
         } else {
             self.refuse_recall();
         }
@@ -3427,6 +3443,27 @@ mod tests {
 
     fn recall_reply(cancelled: bool) -> ConnectionOutput {
         ConnectionOutput::InterruptRecall { session_id: sid(), request_id: 43, client_id: "ios-42".into(), cancelled }
+    }
+
+    #[test]
+    fn confirmed_recall_and_failed_voice_videos_keep_distinct_review_slots() {
+        let (mut s, _, _) = recall_fixture();
+        let clip = |n| SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, n]);
+        for n in 1..=2 {
+            assert!(s.defer_voice_draft(format!("clip {n}"), vec![clip(n)]));
+        }
+        assert!(!s.stage_recalled_prompt("wrong".into(), vec![]));
+        s.apply(recall_reply(true));
+        s.apply(recall_reply(true));
+        assert_eq!(s.recalled_attachment_count(), 3);
+        s.apply_history("other".into(), vec![], vec![]);
+        assert!(s.take_recalled_prompt().is_none() && s.owns_recall());
+        s.apply_history(sid(), vec![], vec![]);
+        assert_eq!(s.take_recalled_prompt(), Some(("again".into(), vec![photo(42)])));
+        for n in 1..=2 {
+            assert_eq!(s.take_recalled_prompt(), Some((format!("clip {n}"), vec![clip(n)])));
+        }
+        assert!(!s.owns_recall());
     }
 
     #[test]

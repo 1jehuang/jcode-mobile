@@ -226,8 +226,8 @@ impl MobileApp {
     pub(super) fn recalled_control(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let ready = self.draft_available(cx) && !self.voice.sending();
         let title = if ready { "Restore message" }
-            else if self.voice.sending() { "Taken back. Finishing voice…" }
-            else { "Taken back. Finish this draft first." };
+            else if self.voice.sending() { "Message saved. Finishing voice…" }
+            else { "Message saved. Finish this draft first." };
         let tab = self.active_tab;
         outline_button("restore-queued-message", title, ready, t).a11y_button(title)
             .when(ready, |d| d.on_click(cx.listener(move |app, _, _, cx| {

@@ -106,6 +106,10 @@ impl VoiceState {
         !self.segments.is_empty()
     }
 
+    pub(super) fn reserves(&self, tab: u64, id: u64) -> bool {
+        self.segments.iter().any(|s| s.tab == tab && s.prompt.contains(id))
+    }
+
     pub(super) fn draft_only(&self) -> bool {
         self.live.draft_only && self.recording.is_some()
     }
@@ -194,11 +198,8 @@ impl MobileApp {
     /// A released pull displays its own photos. Neither a subsequent pull nor
     /// the editable tray may claim those same photos while it transcribes.
     pub(super) fn unreserved_attachments(&self) -> Vec<SessionImage> {
-        self.attach.pending.iter().filter(|image| {
-            !self.voice.segments.iter().any(|segment| {
-                segment.tab == self.active_tab && segment.prompt.contains(image.id)
-            })
-        }).cloned().collect()
+        self.attach.pending.iter().filter(|image| !self.voice.reserves(self.active_tab, image.id))
+            .cloned().collect()
     }
 
     pub(super) fn pending_voice_prompts(
@@ -652,17 +653,36 @@ impl MobileApp {
         self.composer.update(cx, |input, cx| input.set_text(draft, cx));
     }
 
+    /// Called after dropping this reservation, never a sibling's. Preserve
+    /// the original order when the media still fits, otherwise return the
+    /// whole message separately. Never consume a picker's promised room.
+    fn defer_voice_media(&mut self, prompt: &VoicePrompt, text: &str) -> bool {
+        if prompt.images.is_empty() { return false; }
+        let visible = self.unreserved_attachments();
+        // Keep distinct clips with their own captions, even when both fit.
+        // Photos from several cancelled pulls still return in capture order.
+        let separate = visible.len() > prompt.images.len()
+            && (visible.iter().any(SessionImage::is_video)
+                || attachments::validate_draft_media(&visible, self.is_local_chat()).is_err());
+        if !self.attaching_media() && !separate { return false; }
+        if !self.session.defer_voice_draft(text.to_owned(), prompt.images.clone()) { return false; }
+        self.attach.pending.retain(|image| !prompt.contains(image.id));
+        true
+    }
+
     fn deliver_voice_segment(&mut self, segment: Segment, cx: &mut Context<Self>) {
         match segment.result {
             Some(Ok(text)) if !text.trim().is_empty() => {
                 if let Err(reason) = self.send_voice_text(&text, &segment.prompt, cx) {
-                    self.recover_voice_segment(text.trim(), cx);
+                    if !self.defer_voice_media(&segment.prompt, text.trim()) {
+                        self.recover_voice_segment(text.trim(), cx);
+                    }
                     self.voice.error = Some(reason.into());
                 }
             }
             result => {
                 let kept = !segment.partial.trim().is_empty();
-                if kept {
+                if !self.defer_voice_media(&segment.prompt, &segment.partial) && kept {
                     self.recover_voice_segment(&segment.partial, cx);
                 }
                 self.voice.error = Some(match result {
@@ -695,10 +715,11 @@ impl MobileApp {
     }
 
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
-        for segment in self.voice.segments.drain(..) {
+        while let Some(segment) = self.voice.segments.pop_front() {
             segment
                 .cancel
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.defer_voice_media(&segment.prompt, "");
         }
         self.discard_voice_capture(cx);
         self.feel.voice_gesture.reset();
@@ -858,6 +879,15 @@ impl MobileApp {
     }
 
     fn begin_voice(&mut self, auto_send: bool, cx: &mut Context<Self>) {
+        // Bound how much media a stream of failed pulls can retain outside
+        // the tray. A full recovery queue never blocks picking or typing.
+        if auto_send && self.attach.pending.len() + self.session.recalled_attachment_count()
+            > 2 * attachments::MAX_ATTACHMENTS && !self.unreserved_attachments().is_empty()
+        {
+            self.toast("Finish earlier messages before sending more attachments by voice.");
+            cx.notify();
+            return;
+        }
         let Some(account) = self.account.clone() else {
             self.voice.error = Some("Sign in to use voice transcription.".into());
             cx.notify();

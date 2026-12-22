@@ -238,6 +238,120 @@ fn video_picker_only_charges_accepted_items_to_its_own_draft(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn video_voice_hold_does_not_consume_the_next_drafts_slots(cx: &mut TestAppContext) {
+    for success in [true, false] {
+        let (view, cx) = mount(cx);
+        let first = vec![video(), photo(), SessionImage::new("image/png", vec![7]),
+            SessionImage::file("first.txt", vec![8; jcode_mobile_core::session::MAX_FILE_BYTES])];
+        let later = SessionImage::file("later.txt", vec![9]);
+        view.update(cx, |app, cx| {
+            app.session.session_id = Some("voice-media".into());
+            app.session.phase = ConnectionPhase::Connected;
+            app.attach.pending = first.clone();
+            app.prepare_voice_draft(true, cx);
+            let result = if success { Ok("Send first".into()) } else { Err("lost connection".into()) };
+            app.voice.recording = Some(crate::voice_stream::Recording::test_delayed(std::time::Duration::ZERO, result));
+            app.finish_overscroll_voice(cx);
+            assert!(app.voice.sending() && app.unreserved_attachments().is_empty());
+            let pick = app.begin_pick(Source::Files).expect("the editable tray is empty");
+            assert_eq!(app.pick_room(pick), Some((4, VideoBudget::Cloud)));
+            app.on_media(pick.request, Event::Attachment(later.clone()), cx);
+            app.on_media(pick.request, Event::Done, cx);
+            assert_eq!(app.unreserved_attachments(), [later.clone()]);
+        });
+        cx.run_until_parked();
+        view.update(cx, |app, _| {
+            assert!(!app.voice.sending());
+            assert_eq!(app.attach.pending, [later.clone()]);
+            if success {
+                assert_eq!(app.session.transcript.len(), 1);
+                assert_eq!(app.session.images_for(app.session.transcript[0].id), first);
+                assert!(!app.session.has_recalled_prompt());
+            } else {
+                assert!(app.session.transcript.is_empty());
+                assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), first)));
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn video_voice_hold_keeps_a_refused_caption_apart_from_a_new_clip(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let later = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
+    view.update(cx, |app, cx| {
+        app.session.session_id = Some("voice-review".into());
+        app.session.phase = ConnectionPhase::Disconnected;
+        app.attach.pending.push(video());
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(crate::voice_stream::Recording::test_delayed(
+            std::time::Duration::ZERO, Ok("inspect this".into()),
+        ));
+        app.finish_overscroll_voice(cx);
+        let pick = app.begin_pick(Source::Library).unwrap();
+        app.on_media(pick.request, Event::Attachment(video()), cx);
+        assert!(app.unreserved_attachments().is_empty(), "a queued clip cannot be picked twice");
+        app.on_media(pick.request, Event::Attachment(later.clone()), cx);
+        app.on_media(pick.request, Event::Done, cx);
+        app.composer.update(cx, |input, cx| input.set_text("later", cx));
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.attach.pending, [later.clone()]);
+        assert_eq!(app.composer.read(cx).text(), "later");
+        assert!(app.session.has_recalled_prompt());
+        app.remove_attachment(app.active_tab, later.id, cx);
+        app.composer.update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    });
+    tap(cx, "restore-queued-message");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.attach.pending, [video()]);
+        assert_eq!(app.composer.read(cx).text(), "inspect this");
+        assert!(!app.session.has_recalled_prompt());
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+}
+
+#[gpui::test]
+fn video_voice_hold_keeps_the_synced_picker_budget_through_parking(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let cloud = app.active_tab;
+        app.open_local_chat(serde_json::from_value(serde_json::json!({
+            "session_id": "voice-park", "source": "local", "live": true, "busy": false
+        })).unwrap(), None, cx);
+        let max = jcode_mobile_core::mobile_sync::MAX_ATTACHMENT_BYTES;
+        let mut bytes = video().bytes.to_vec();
+        bytes.resize(max, 1);
+        let earlier = SessionImage::new("video/mp4", bytes);
+        app.attach.pending.push(earlier.clone());
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(crate::voice_stream::Recording::test_delayed(
+            std::time::Duration::ZERO, Ok("late".into()),
+        ));
+        app.finish_overscroll_voice(cx);
+        let pick = app.begin_pick(Source::Library).unwrap();
+        let entire = Some((4, VideoBudget::Computer(max)));
+        assert_eq!(app.pick_room(pick), entire);
+        // Navigation cancels queued speech, not a native library batch.
+        app.focus_tab(cloud, cx);
+        assert_eq!(app.pick_room(pick), entire);
+        app.on_media(pick.request, Event::Attachment(video()), cx);
+        app.on_media(pick.request, Event::Done, cx);
+        assert!(app.attach.pending.is_empty() && !app.session.has_recalled_prompt());
+        app.focus_tab(pick.tab, cx);
+        assert_eq!(app.attach.pending, [video()]);
+        app.remove_attachment(pick.tab, video().id, cx);
+        app.restore_recalled_prompt(cx);
+        assert_eq!(app.attach.pending, [earlier]);
+        assert!(!app.session.has_recalled_prompt());
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, _| assert_eq!(app.debug_share_probe.submitted_count, 0));
+}
+
+#[gpui::test]
 fn video_limit_uses_the_picker_route_even_after_a_tab_switch(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

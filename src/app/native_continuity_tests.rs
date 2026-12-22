@@ -124,8 +124,13 @@ fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mu
         let tab = open(app, cx);
         let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, 1]);
         assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
+        assert!(app.session.defer_voice_draft("earlier audio".into(), vec![clip.clone()]));
+        assert!(!app.session.stage_recalled_prompt("not another withdrawal".into(), vec![]));
         receive(app, tab, ready(), cx);
-        assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip])));
+        assert_eq!(app.session.recalled_attachment_count(), 2);
+        assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip.clone()])));
+        assert_eq!(app.session.take_recalled_prompt(), Some(("earlier audio".into(), vec![clip])));
+        assert!(!app.session.owns_recall());
         assert_eq!(app.composer.read(cx).text(), DRAFT);
         assert!(app.attach.pending.is_empty());
         app.offline = true;

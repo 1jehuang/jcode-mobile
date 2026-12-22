@@ -28,6 +28,18 @@ use inline_photo::Frame;
 
 /// Photos, videos and files share the four attachment slots.
 pub(super) const MAX_ATTACHMENTS: usize = 4;
+
+pub(super) fn validate_draft_media(items: &[SessionImage], local: bool) -> Result<(), String> {
+    if items.len() > MAX_ATTACHMENTS {
+        return Err("Up to 4 attachments per message".into());
+    }
+    if local {
+        jcode_mobile_core::mobile_sync::validate_message_images(items)
+    } else {
+        jcode_mobile_core::session::validate_file_budget(items).map_err(String::from)
+    }
+}
+
 const THUMB_PX: u32 = 384;
 const MAX_THUMBS: usize = 64;
 const PROMPT_PHOTO: f32 = 96.;
@@ -316,37 +328,49 @@ impl MobileApp {
         }
     }
 
-    fn add_attachment_to_tab(&mut self, tab: u64, local: bool, item: SessionImage) -> bool {
-        let pending = if tab == self.active_tab {
-            &mut self.attach.pending
-        } else if let Some(parked) = self.parked.iter_mut().find(|p| p.id == tab) {
-            &mut parked.attachments
+    // Released voice segments retain originals for cancellation but aren't
+    // part of the next message. Before the first session binds there's no
+    // separate recovery slot, so keep those originals in the same budget.
+    fn draft_media(&self, tab: u64) -> Option<std::borrow::Cow<'_, [SessionImage]>> {
+        if tab != self.active_tab {
+            return Some(self.parked.iter().find(|p| p.id == tab)?.attachments.as_slice().into());
+        }
+        Some(if self.voice.sending() && self.session.session_id.is_some() {
+            self.unreserved_attachments().into()
         } else {
-            return false;
-        };
+            self.attach.pending.as_slice().into()
+        })
+    }
+
+    fn add_attachment_to_tab(&mut self, tab: u64, local: bool, item: SessionImage) -> bool {
+        let Some(pending) = self.draft_media(tab) else { return false };
         // Validate the candidate before changing the draft. A reply is always
         // first and replaces only the old quote, never an unrelated attachment.
-        let mut next = pending.clone(); // SessionImage shares its bytes.
+        let mut next = pending.into_owned(); // SessionImage shares its bytes.
+        if self.voice.reserves(tab, item.id) {
+            self.attachment_error(tab, "Already attached to a queued voice message.");
+            return false;
+        }
         if item.is_reply {
+            if self.voice.sending() { return false; }
             next.retain(|p| !p.is_reply && p.id != item.id);
         }
         if let Err(error) = item.validate_attachment() {
             self.attachment_error(tab, error);
         } else if next.iter().any(|old| old.id == item.id) {
             self.attachment_error(tab, "Already attached to this message.");
-        } else if next.len() >= MAX_ATTACHMENTS {
-            self.attachment_error(tab, "Up to 4 attachments per message");
         } else {
-            next.insert(if item.is_reply { 0 } else { next.len() }, item);
-            let result = if local {
-                jcode_mobile_core::mobile_sync::validate_message_images(&next)
-            } else {
-                jcode_mobile_core::session::validate_file_budget(&next).map_err(String::from)
-            };
-            if let Err(error) = result {
+            next.insert(if item.is_reply { 0 } else { next.len() }, item.clone());
+            if let Err(error) = validate_draft_media(&next, local) {
                 self.attachment_error(tab, &error);
             } else {
-                *pending = next;
+                let pending = if tab == self.active_tab {
+                    &mut self.attach.pending
+                } else if let Some(parked) = self.parked.iter_mut().find(|p| p.id == tab) {
+                    &mut parked.attachments
+                } else { return false };
+                // An ordinary pick appends, retaining every reserved original.
+                if item.is_reply { *pending = next; } else { pending.push(item); }
                 return true;
             }
         }
@@ -507,7 +531,7 @@ impl MobileApp {
             return None;
         }
         self.dismiss_attach_menu();
-        if self.attach.pending.len() >= MAX_ATTACHMENTS {
+        if self.draft_media(self.active_tab).is_some_and(|items| items.len() >= MAX_ATTACHMENTS) {
             self.toast("Up to 4 attachments per message");
             return None;
         }
@@ -528,12 +552,8 @@ impl MobileApp {
 
     fn pick_room(&self, pick: Pick) -> Option<(usize, VideoBudget)> {
         if self.attach.target?.request != pick.request { return None; }
-        let pending = if pick.tab == self.active_tab {
-            &self.attach.pending
-        } else {
-            &self.parked.iter().find(|p| p.id == pick.tab)?.attachments
-        };
-        Some((MAX_ATTACHMENTS.saturating_sub(pending.len()), VideoBudget::for_draft(pick.local, pending)))
+        let pending = self.draft_media(pick.tab)?;
+        Some((MAX_ATTACHMENTS.saturating_sub(pending.len()), VideoBudget::for_draft(pick.local, &pending)))
     }
 
     fn present_picker(&mut self, pick: Pick) {
@@ -552,7 +572,7 @@ impl MobileApp {
         }
         haptics::play(Haptic::Light);
         if let Some(pick) = self.begin_pick(Source::Camera) {
-            let budget = VideoBudget::for_draft(pick.local, &self.attach.pending);
+            let Some((_, budget)) = self.pick_room(pick) else { return };
             if media::camera_open(pick.request, budget) {
                 self.attach.camera = true;
                 // The keyboard would leave no room for both camera and chat.
