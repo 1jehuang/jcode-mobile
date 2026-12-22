@@ -219,23 +219,32 @@ impl NativeChat {
         let visible = |e: &&jcode_mobile_core::TranscriptEntry| {
             matches!(e.role, Role::User | Role::Assistant) && !e.text.is_empty() && !e.is_queued
         };
-        let mut replied = false;
-        let mut prompt = false;
-        let hosted = state.transcript.iter().rev().filter(visible);
-        let uploaded = relay.entries().iter().rev().filter(visible);
-        for (a, b) in hosted.zip(uploaded) {
-            if a.role != b.role || a.text != b.text {
+        let mut hosted = state.transcript.iter().rev().filter(visible).peekable();
+        if !hosted.peek().is_some_and(|e| e.role == Role::Assistant) {
+            return false;
+        }
+        let mut matched_prompts = 0;
+        for entry in relay.entries().iter().rev().filter(visible) {
+            let Some(expected) = hosted.next() else { break };
+            if expected.role != entry.role || expected.text != entry.text {
                 return false;
             }
-            if a.role == Role::Assistant {
-                replied = true;
-            } else if !replied {
-                return false;
-            } else {
-                prompt = true;
+            if entry.role == Role::User {
+                matched_prompts += 1;
             }
         }
-        prompt
+        if matched_prompts == 0 {
+            return false;
+        }
+        // An identical last exchange can be the previous turn. A complete
+        // upload must cover every visible hosted row. Only a paginated tail
+        // may omit the prefix, and a known prompt total must still cover it.
+        if relay.pages.first_seq().is_none() {
+            return hosted.next().is_none();
+        }
+        relay.pages.prompt_count.is_none_or(|total| {
+            total >= matched_prompts + hosted.filter(|e| e.role == Role::User).count()
+        })
     }
 }
 

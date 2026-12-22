@@ -242,6 +242,66 @@ fn active_blocked_and_reconnect_keep_hosted_history_until_laptop_catchup(cx: &mu
     });
 }
 
+fn reconnect_with_two_identical_turns(app: &mut MobileApp, cx: &mut Context<MobileApp>) -> (u64, SyncedSession) {
+    let tab = open(app, cx);
+    let mut hosted = ready();
+    let Some(ApiEvent::History { messages, .. }) = &mut hosted.history else { panic!() };
+    messages.extend_from_within(..);
+    receive(app, tab, hosted.clone(), cx);
+    let mut live = row();
+    live.live = true;
+    relay(app, tab, live.clone(), "hosted answer");
+    receive(app, tab, hosted, cx);
+    (tab, live)
+}
+
+#[gpui::test]
+fn returning_computer_must_have_both_repeated_turns(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let (tab, mut live) = reconnect_with_two_identical_turns(app, cx);
+
+        // A fresh heartbeat and one matching pair are still one turn short.
+        relay(app, tab, live.clone(), "hosted answer");
+        assert_eq!(app.session.transcript.len(), 4);
+        assert_paused(app, Status::CatchingUp);
+
+        live.message_count = Some(4);
+        let messages = serde_json::from_value(json!([
+            {"seq": 1, "role": "user", "text": "same text"}, {"seq": 2, "role": "assistant", "text": "hosted answer"},
+            {"seq": 3, "role": "user", "text": "same text"}, {"seq": 4, "role": "assistant", "text": "hosted answer"}
+        ]))
+        .unwrap();
+        app.apply_local_poll(tab, Ok(SyncedTranscript { session: live, messages }), None);
+        assert!(app.native_status_for(&app.session).is_none());
+        assert!(app.local_chat_ready(&app.session));
+        assert_eq!(app.session.transcript.len(), 4);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn paginated_computer_tail_respects_known_prompt_totals(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let (tab, mut live) = reconnect_with_two_identical_turns(app, cx);
+        live.message_count = Some(66);
+        let messages = serde_json::from_value(json!([
+            {"seq": 64, "role": "user", "text": "same text"},
+            {"seq": 65, "role": "assistant", "text": "hosted answer"}
+        ]))
+        .unwrap();
+        let mut tail = jcode_mobile_core::session::SyncedPages::default().prepend(messages, true);
+        let native = &app.synced.chats[&tab].native;
+        for (count, caught_up) in [(Some(1), false), (Some(2), true), (None, true)] {
+            tail.pages.prompt_count = count;
+            assert_eq!(native.caught_up(&live, &app.session, Some(&tail)), caught_up);
+        }
+        app.offline = true;
+    });
+}
+
 #[gpui::test]
 fn tap_during_read_rechecks_revision_editor_voice_and_attachments(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);

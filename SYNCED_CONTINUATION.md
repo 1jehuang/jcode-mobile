@@ -18,7 +18,7 @@ The relay owns presence, computer command receipts and the laptop's last upload.
 
 For a hosted view, the production gateway must advertise `native.continuity.v1` and issue an authenticated tenant grant. `GET /v1/sessions/:id/continuity` supplies a verified `History`, current turn IDs, revision and optional execution environments. Reads can revalidate a cursor without downloading the same history again. A blocked response, read failure, unrelated session or missing page cannot replace the verified conversation. An active or unsettled turn continues to be followed while parked. Reopening a closed tab requires a new full authenticated read.
 
-A returning heartbeat is not enough to replace hosted history. Mobile waits for an idle gateway read while the computer is live, no outstanding work, and an ordered matching visible tail ending in a complete user/assistant exchange. This comparison controls the display handoff only. It is never a delivery receipt.
+A returning heartbeat is not enough to replace hosted history. Mobile waits for an idle gateway read while the computer is live, no outstanding work, and an ordered matching visible tail ending in a complete user/assistant exchange. If you repeat a prompt and get the same answer twice, a computer that has only synced one exchange cannot replace both. A complete upload must cover all visible hosted messages. A paginated window can omit earlier messages, but a known prompt count cannot be lower than the visible hosted count. This comparison only selects what to display. It never confirms delivery.
 
 ## Sending and recovery
 
