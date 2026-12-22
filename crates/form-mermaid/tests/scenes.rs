@@ -122,3 +122,26 @@ fn rejected_source_never_yields_a_partial_scene_or_loads_svg() {
     }
     assert!(layout(&format!("graph LR; A\n%%{}", " ".repeat(MAX_INPUT))).is_none());
 }
+
+#[test]
+fn large_cycle_survives_through_the_phone_scene_decoder() {
+    let scene = layout(include_str!("fixtures/chat.mmd")).unwrap();
+    assert_eq!((scene.width, scene.height), (210., 384.));
+    assert_eq!((scene.nodes.len(), scene.edges.len()), (14, 17));
+    let back = &scene.edges[16];
+    assert_eq!((back.from, back.to), (13, 0));
+    assert_eq!(scene.nodes[back.to].text, "You ask Jcode a question");
+    assert_eq!(back.points.len(), 4);
+    assert_eq!(scene.edges[2].label.as_ref().unwrap().text, "No");
+}
+
+#[test]
+fn many_singleton_ranks_do_not_rebuild_every_bit_prefix() {
+    let names = (0..120).map(|i| format!("N{i}")).collect::<Vec<_>>();
+    let scene = layout(&format!("graph TB; {}", names.join("-->"))).unwrap();
+    assert_eq!(scene.nodes.len(), names.len());
+    assert_eq!(scene.edges.len(), names.len() - 1);
+    for (i, edge) in scene.edges.iter().enumerate() {
+        assert_eq!((edge.from, edge.to), (i, i + 1));
+    }
+}

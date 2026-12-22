@@ -1,8 +1,12 @@
 use form_mermaid::{MAX_INPUT, render};
 
 #[test]
-fn identical_to_checked_filter_including_after_collection() {
+fn emits_the_exact_checked_filter_bytes() {
     for (source, expected) in [
+        (
+            include_str!("fixtures/chat.mmd"),
+            include_str!("fixtures/chat.svg"),
+        ),
         (
             include_str!("fixtures/retry.mmd"),
             include_str!("fixtures/retry.svg"),
@@ -65,4 +69,45 @@ fn unsupported_or_incomplete_is_never_a_partial_image() {
         render(&format!("graph LR; A\n%%{}", " ".repeat(MAX_INPUT))),
         None
     );
+}
+
+#[test]
+fn repeated_ids_keep_the_first_index_and_the_last_explicit_label() {
+    let names = (0..70).map(|i| format!("n{i};")).collect::<String>();
+    for prefix in [format!("A[Old];{names}"), format!("{names}A[Old];")] {
+        let base = format!("graph TD;{prefix}");
+        let original = render(&base).unwrap();
+        let edited = render(&format!("{base}A[x];")).unwrap();
+        assert_ne!(edited, original);
+        assert_eq!(
+            render(&format!("{base}{}", "A;".repeat(8000))),
+            Some(original)
+        );
+        assert_eq!(
+            render(&format!("{base}{}A;", "A[x];".repeat(3000))),
+            Some(edited)
+        );
+    }
+}
+
+#[test]
+fn parser_and_writer_are_bounded_on_a_small_worker_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let header = "graph TD; A\n%%";
+            let full = format!("{header}{}", " ".repeat(MAX_INPUT - header.len()));
+            assert_eq!(render(&full).unwrap(), render("graph TD; A").unwrap());
+            assert!(render(&format!("{full} ")).is_none());
+
+            // A single output byte more must not yield a truncated image.
+            let text = "&".repeat(12_936);
+            let exact = render(&format!("graph LR; A[\"{text}\"]")).unwrap();
+            assert_eq!(exact.len(), 65_536);
+            assert!(render(&format!("graph LR; A[\"{text}Z\"]")).is_none());
+            assert!(render(include_str!("fixtures/chat.mmd")).is_some());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

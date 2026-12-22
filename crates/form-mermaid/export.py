@@ -1,52 +1,62 @@
 #!/usr/bin/env python3
-"""Extract Mobile's fixed filter from a checked Form DiagramRender frame.
+"""Extract the offline Mobile renderer from the pinned Form filter.
 
-This is an update tool, not a build dependency. It never parses a graph or
-implements layout. It accepts only the reviewed term and name table below.
+An update/check tool, not a build dependency. No parser, layout rules or
+fixture answers are compiled from Python. See README.md for trust boundaries.
 """
-
 import argparse
-from collections import defaultdict
 from hashlib import sha256
+import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
+
+from emit import generate
+from lower import Lower
+
 
 HERE = Path(__file__).resolve().parent
 HOST = 'f95c70800ec3abf388df0e2ff28e9b42769b555dd424eed102720f0c43c518c0'
-FRAME = '38ba9dff1d074ca1adade3b59b9d04750b3439aa1fa9fe774e07f5cff321b5df'
-NAMES = '16c58cc2fbf4ab8b0dab72b9aba651426a8c0eeb3a7a663db76c8efc27e51acd'
-# Only the Nat representation is specialized. Recheck these definitions and
-# their argument order when updating the frame, not just their spelling.
-NATIVE = {'zero', 'succ', 'natRec', 'add', 'mul', 'natSub', 'leb', 'beq'}
+# Review definitions, constructor order, arithmetic and the checked
+# replacement statements before changing any of these pins.
+FRAME = '14d38c461bb2935da16bd7784f071bc121f3740f0650010563fc05afc23bde2d'
+NAMES = '97f8e89660a0f6270bb6344995a4c1fe468e55d61ee76b0fd79f766c05009cd0'
+CHAT_FRAME = 'dd0cf4397c3c8a3540198167f3b80049aea6fea818cee3934fba9a018baf69fb'
+CHAT_NAMES = '48332400f74a62dd57788ee01d05aa6151119b96691069ea5d406074cb5fb981'
+CHAT_FIXTURES = {
+    'chat.mmd': '18a4e94a17cd2855c0c0a77866e8855adb60074d136e1a2de37dd5dd8a909d03',
+    'chat.svg': 'aa10fbe0c54230d6f1048e6796b09c141fdd9ea28d78bcac84b4a1c1b1073466',
+}
 
 
-def checked_frame(root):
-    host = root / 'form'
-    if sha256(host.read_bytes()).hexdigest() != HOST:
-        raise ValueError('unreviewed Form host')
-    with tempfile.TemporaryDirectory() as d:
-        out = Path(d) / 'render.bin'
+def checked_frame(root, module, frame_digest, names_digest, laws):
+    with tempfile.TemporaryDirectory(dir=os.getenv('JCODE_SCRATCH_DIR') or None) as d:
+        out = Path(d) / 'checked.bin'
         log = subprocess.check_output(
-            [host, '--proof-frame', 'FormLang/DiagramRender.form', out],
-            cwd=root, env={'PATH': ''}, timeout=120,
+            [root / 'form', '--proof-frame', f'FormLang/{module}.form', out],
+            cwd=root, env={'PATH': ''}, timeout=180,
         )
         data = out.read_bytes()
+    # The final status line contains the temporary file name.
     verdicts = b''.join(log.splitlines(keepends=True)[:-1])
-    if sha256(data).hexdigest() != FRAME or sha256(verdicts).hexdigest() != NAMES:
-        raise ValueError('unreviewed DiagramRender term frame or declaration names')
+    if sha256(data).hexdigest() != frame_digest or sha256(verdicts).hexdigest() != names_digest:
+        raise ValueError(f'unreviewed {module} frame or ordered name table')
     names = [line.split()[1] for line in verdicts.decode('ascii').splitlines()]
-    for name in ('filter_sound', 'd_render_iff', 'd_reject_iff'):
-        if f'checked {name} by term\n'.encode() not in verdicts:
-            raise ValueError(f'missing verdict: {name}')
-    return names, data
+    if verdicts != ''.join(f'checked {name} by term\n' for name in names).encode():
+        raise ValueError('all declarations must be checked by term without axioms')
+    decls = decode(names, data)
+    for name in laws.split():
+        if decls[name][1] != '%proof':
+            raise ValueError(f'missing theorem: {name}')
+    return decls
 
 
 def decode(names, data):
     """Form's one-based global and de Bruijn references, in postfix order."""
     (count,) = struct.unpack_from('<Q', data)
-    assert len(data) == 8 + 16 * count
+    assert len(data) == 8 + 16 * count and len(set(names)) == len(names)
     decls = {}
     stack = []
     for op, n in struct.iter_unpack('<QQ', data[8:]):
@@ -55,6 +65,7 @@ def decode(names, data):
         elif op == 1:
             stack.append(n)
         elif op == 2:
+            assert 0 < n <= len(decls)
             stack.append(names[n - 1])
         elif op == 3:  # opening a binder leaves its domain on the stack
             continue
@@ -73,137 +84,28 @@ def decode(names, data):
     return decls
 
 
-def unroll(term, tag):
-    args = []
-    while isinstance(term, tuple) and term[0] == tag:
-        args.append(term[1])
-        term = term[2]
-    return args, term
+def extract(root):
+    if not __debug__:
+        raise ValueError('run the extractor with Python assertions enabled')
+    if sha256((root / 'form').read_bytes()).hexdigest() != HOST:
+        raise ValueError('unreviewed Form host')
+    program = checked_frame(root, 'DiagramExtraction', FRAME, NAMES,
+                            'filter_sound d_render_iff d_reject_iff d_filter_preserved '
+                            'dgr_one_row_mul d_price_work d_pair_optimal ds_dec_writer ds_dec_optimal '
+                            'd_fast_range dex_append_nil dex_get_bound dex_member dex_intern')
+    code = generate(Lower(program).run(), FRAME).encode('ascii')
 
-
-def spine(term):
-    args = []
-    while isinstance(term, tuple) and term[0] == 'app':
-        args.append(term[2])
-        term = term[1]
-    return term, args[::-1]
-
-
-def erased(domain):
-    # Type parameters and recursor motives are the only erased arguments
-    # in this fragment. Never pass an erased variable to runtime code.
-    return unroll(domain, 'pi')[1] == 'Type'
-
-
-def apply(head, args):
-    tokens = [head]
-    for arg in args:
-        tokens.extend(arg)
-        tokens.append('@')
-    return tokens
-
-
-def applications(arity, code):
-    """Share repeated subterms (Form expands lets), e.g. ranking a graph once.
-
-    Arguments occupy the first slots. Each pair creates the next slot.
-    The last token is the result, possibly an alias or a projection.
-    """
-    stack, pairs = [], {}
-    for token in code:
-        if token == '@':
-            arg, fn = stack.pop(), stack.pop()
-            stack.append(pairs.setdefault((fn, arg), f'${arity + len(pairs)}'))
-        else:
-            stack.append(f'${token}' if isinstance(token, int) else token)
-    assert len(stack) == 1
-    return ' '.join([item for pair in pairs for item in pair] + stack)
-
-
-class Extract:
-    def __init__(self, decls):
-        self.decls = decls
-        self.constructors = defaultdict(list)
-        for name, (typ, body) in decls.items():
-            if body == '%ctor':
-                family, _ = spine(unroll(typ, 'pi')[1])
-                self.constructors[family].append(name)
-        self.rules = {}
-        self.seen = set(NATIVE)
-
-    def constructor(self, name, domains, result):
-        # A value takes one case per constructor. Call the selected case on
-        # the fields, then on the folds of its directly recursive fields.
-        family, _ = spine(result)
-        cases = self.constructors[family]
-        fields = [d for d in domains if not erased(d)]
-        n = len(fields)
-        branches = [[i + n] for i in range(len(cases))]
-        args = [[i] for i in range(n)]
-        args.extend(apply(i, branches) for i, d in enumerate(fields) if spine(d)[0] == family)
-        self.rules[name] = (n + len(cases), apply(n + cases.index(name), args))
-
-    def global_rule(self, name):
-        if name in self.seen:
-            return
-        self.seen.add(name)
-        typ, body = self.decls[name]
-        domains, result = unroll(typ, 'pi')
-        if body == '%ctor':
-            self.constructor(name, domains, result)
-        elif body == '%rec':
-            family, _ = spine(domains[-1])
-            n = len(self.constructors[family])
-            assert n and sum(not erased(d) for d in domains) == n + 1
-            self.rules[name] = (n + 1, apply(n, [[i] for i in range(n)]))
-        elif body in ('%proof', '%type') or result in ('Type', 'Prop'):
-            raise ValueError(f'noncomputational dependency: {name}')
-        else:
-            self.function(name, body, [])
-
-    def function(self, name, term, scope):
-        # Lambda lift: capture just the outer variables the body uses.
-        domains, body = unroll(term, 'lambda')
-        env = scope.copy()
-        for d in domains:
-            env.append(None if erased(d) else len(env))
-        code = self.expression(name, body, env)
-        captures = [i for i in scope if i is not None and i in code]
-        args = captures + [i for i in env[len(scope):] if i is not None]
-        self.rules[name] = (len(args), [args.index(x) if isinstance(x, int) else x for x in code])
-        return apply(name, [[i] for i in captures])
-
-    def expression(self, owner, term, env):
-        head, args = spine(term)
-        if isinstance(head, str):
-            self.global_rule(head)
-            domains, _ = unroll(self.decls[head][0], 'pi')
-            args = [a for i, a in enumerate(args) if i >= len(domains) or not erased(domains[i])]
-            code = [head]
-        elif isinstance(head, int):
-            var = env[-head]
-            assert var is not None
-            code = [var]
-        else:
-            assert head[0] == 'lambda'
-            name = f'{owner}.{len(self.rules)}'
-            code = self.function(name, head, env)
-        for arg in args:
-            code.extend(self.expression(owner, arg, env))
-            code.append('@')
-        return code
-
-    def generate(self):
-        for name in ('yes', 'no', 'nilL', 'consL', 'filterMain'):
-            self.global_rule(name)
-        rows = [
-            '# Modified FormLang extraction. See assets/FormLang-LICENSE.txt.',
-            f'# DiagramRender frame SHA-256 {FRAME}',
-            '# Generated by export.py: name arity [function argument]* result. $i indexes args then applications.',
-        ]
-        for name, (arity, body) in self.rules.items():
-            rows.append(f'{name} {arity} {applications(arity, body)}')
-        return ('\n'.join(rows) + '\n').encode('ascii')
+    # The large fixed example exceeds the standalone normalization budget.
+    # Its separate root composes smaller checked equations for this same
+    # filter. Never put its graph, proposal witnesses or bytes in the app.
+    chart = checked_frame(root, 'DiagramChatSample', CHAT_FRAME, CHAT_NAMES,
+                          'filter_sound d_chat_parse d_chat_proposals d_chat_trace d_chat_solve '
+                          'd_chat_cost d_chat_svg d_chat_filter d_chat_checked')
+    assert 'filterMain' in program and 'filterMain' in chart and 'dChatSource' not in program
+    for name in program.keys() & chart.keys():
+        if chart[name] != program[name]:
+            raise ValueError(f'chart and renderer disagree about {name}')
+    return code
 
 
 def main():
@@ -212,10 +114,11 @@ def main():
     parser.add_argument('--check', action='store_true', help='reject stale output instead of writing')
     args = parser.parse_args()
     root = args.form_checkout.resolve()
-    terms = Extract(decode(*checked_frame(root))).generate()
+    code = extract(root)
     notice = (b'Modified: extracted DiagramRender computation for Jcode Mobile.\n\n'
               + (root / 'LICENSE').read_bytes())
-    files = [(HERE / 'src/diagram.terms', terms),
+    fixtures = HERE / 'tests/fixtures'
+    files = [(HERE / 'src/program.rs', code),
              (HERE.parent.parent / 'assets/FormLang-LICENSE.txt', notice)]
     for name in ('retry', 'build', 'labels'):
         source = root / f'examples/mermaid/{name}.mmd'
@@ -223,8 +126,12 @@ def main():
             [root / 'form', '--filter', 'FormLang/DiagramRender.form', source],
             cwd=root, env={'PATH': ''}, timeout=120,
         )
-        files.append((HERE / 'tests/fixtures' / source.name, source.read_bytes()))
-        files.append((HERE / 'tests/fixtures' / f'{name}.svg', svg))
+        files.extend([(fixtures / source.name, source.read_bytes()), (fixtures / f'{name}.svg', svg)])
+    for name, digest in CHAT_FIXTURES.items():
+        data = (root / 'examples/mermaid' / name).read_bytes()
+        if sha256(data).hexdigest() != digest:
+            raise ValueError(f'unreviewed chat fixture: {name}')
+        files.append((fixtures / name, data))
     for path, data in files:
         if args.check:
             if path.read_bytes() != data:
@@ -232,7 +139,7 @@ def main():
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-    print(f'DiagramRender: {len(terms):,} bytes, sha256 {sha256(terms).hexdigest()}')
+    print(f'DiagramRender: {len(code):,} bytes, sha256 {sha256(code).hexdigest()}')
 
 
 if __name__ == '__main__':

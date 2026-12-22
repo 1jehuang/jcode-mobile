@@ -18,40 +18,62 @@ bounded XML grammar, in-bounds shapes, IDs, endpoints, orthogonal segments
 and caption associations. Unexpected output returns `None`, never a partial
 scene. Keep the source visible on failure.
 
-The parser, layout search, routing and writer are **not** a second Mermaid
-implementation. `export.py` follows `filterMain` in the checked term frame of
-`FormLang/DiagramRender.form`. It removes non-computational arguments, lifts
-lambdas, expresses each inductive value as a fold over its cases and shares
-repeated applications. The generated table is [diagram.terms](src/diagram.terms).
-Only natural-number representation and arithmetic are specialized by the
-evaluator. Subtraction saturates and overflow rejects the render.
+## Execution and evidence
 
-The Form source proof checks the mathematical filter. Mobile does **not** run
-the Linux proof kernel on each message. Extraction, the Rust evaluator, scene
-decoder, font metrics and displayed pixels are not verified by that proof.
-This is not a Form release certificate. See the
+There is one parser, search, router and SVG writer. All come from Form's
+`filterMain`. The app does not run a general term interpreter or load user
+code. [export.py](export.py) admits the pinned host and two specific checked
+frames. The executable frame, `DiagramExtraction.form`, imports the production
+renderer and the proofs for four pointwise substitutions:
+
+| Original | Extracted body | Equality checked in Form |
+| --- | --- | --- |
+| `dRange` | Descending loop, one cell per index | `d_fast_range` |
+| `drkMember` | Search existing IDs without building bit-list prefixes | `dex_member` |
+| `drIntern` | Locate the first ID, reuse bare references and update explicit labels | `dex_intern` |
+| `dsWriteNumber` | Emit decimal digits directly onto the suffix | `ds_dec_writer` |
+
+[lower.py](lower.py) checks the exact equality types. It specializes types
+and higher-order arguments, projects records and retains short-circuiting
+branches. [emit.py](emit.py) turns structural recursion into iterative folds
+and an acyclic set of methods in [program.rs](src/program.rs). Intrinsics
+are limited to natural numbers and list representation operations. The
+runtime uses immutable typed list indices, not recursive ownership. Arithmetic
+above the original 31-bit natural range rejects, subtraction saturates.
+
+The Form proofs concern the source functions. They prove the same winner
+and output, and exact work in specific models (for example, one event per
+pair of legs on different wires). They do **not** verify the extractor,
+Rust code, resource meter, viewer or elapsed time. Mobile does not run the
+proof kernel. This is not a Form release certificate. See the
 [modified snapshot notice](../../assets/FormLang-LICENSE.txt).
 
 The supported input is the Form ASCII `flowchart` / `graph` subset, not all
-Mermaid. The host limits are 16,384 input bytes and 65,536 output bytes. The
-phone also bounds reduction work, live graph storage (two 4 MiB arenas) and
-the application stack. A correct but expensive graph can hit those limits.
-Callers should keep the original source on any failure.
+Mermaid. Each call admits at most 16,384 input bytes, 65,536 output bytes,
+524,288 allocated cells, 65,536 stack entries, and 8 MiB of vector backing
+storage for the pools and fold stack, including space for growth. Native
+work is limited to 32 million charges for blocks, traversals and allocations.
+These are **not** the old interpreter's reductions. A valid graph may still
+hit a limit. Keep the original source visible on any failure.
 
 ## Refresh and check
 
-Normal builds require only the committed table. To check it from the Mobile
-root on Linux x86-64, use a trusted Form checkout (original revision
-`c7d6c188055bebd0e344f37b3501b8cb19be5bd7`):
+Normal builds need only the committed Rust. From the Mobile root on Linux
+x86-64, use a trusted Form checkout at `55121a99028a53baba623e85230cb7dcd2c26714`:
 
 ```sh
+(cd ../form-lang && python3 -B scripts/check-diagram.py)
 python3 -B crates/form-mermaid/export.py --check ../form-lang
 justrust test --locked -p form-mermaid --release
 ```
 
-The exporter pins the host, frame **and** ordered name table. A new frame
-requires reviewing the computational fragment and arithmetic definitions
-before changing the pins. Omit `--check` to regenerate the table, notice and
-three input/output fixtures. The fixtures come from fresh `form --filter`
-runs, not Mobile. The Rust tests compare the complete SVG bytes, including a
-layout that forces multiple heap collections.
+Review the computational definitions, constructor order, arithmetic and
+proof statements before changing the frame or ordered-name pins. Omit
+`--check` to regenerate the program, notice and fixtures. The three smaller
+SVGs come from fresh `form --filter` runs. For the 14-node cycle, direct
+normalization can exceed the standalone checker budget. The separate
+`DiagramChatSample.form` frame proves the exact 505-byte source produces
+the exact 7,890-byte SVG by composing smaller checked equations. Form's
+diagram gate independently binds the files to those literals. The exporter
+checks both file digests and that shared declarations match the executable
+frame. Neither frame's proofs nor the sample graph enter the app binary.
