@@ -168,6 +168,66 @@ fn video_picker_keeps_valid_items_and_sends_without_image_decoding(cx: &mut Test
 }
 
 #[gpui::test]
+fn video_picker_replays_cannot_reinsert_a_removed_clip_or_add_a_camera_still(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("capture".into());
+        app.session.is_processing = true;
+        let library = app.begin_pick(Source::Library).unwrap().request;
+        app.on_media(library, Event::Attachment(video()), cx);
+        app.remove_attachment(app.active_tab, video().id, cx);
+        // A delayed item callback can race removing its tile while other
+        // selections are still loading. A sibling must still be accepted.
+        app.on_media(library, Event::Attachment(video()), cx);
+        app.on_media(library, Event::Attachment(photo()), cx);
+        app.on_media(library, Event::Done, cx);
+        assert_eq!(app.attach.pending, [photo()]);
+
+        // A fresh request can explicitly reselect the clip. A camera request
+        // represents exactly one capture, even if a preview arrives too.
+        let camera = app.begin_pick(Source::Camera).unwrap().request;
+        app.on_media(camera, Event::Attachment(video()), cx);
+        app.on_media(camera, Event::Attachment(SessionImage::new("image/jpeg", vec![7])), cx);
+        app.send_draft(cx);
+        assert!(app.session.transcript.is_empty());
+        app.on_media(camera, Event::Done, cx);
+        app.send_draft(cx);
+        app.on_media(camera, Event::Attachment(video()), cx);
+        app.on_media(camera, Event::Done, cx);
+        app.send_draft(cx);
+        assert_eq!(app.session.pending_interrupts, ["Photos and videos attached."]);
+        assert_eq!(app.session.images_for(app.session.transcript[0].id), [photo(), video()]);
+        assert!(app.attach.pending.is_empty());
+    });
+}
+
+#[gpui::test]
+fn video_limit_uses_the_picker_route_even_after_a_tab_switch(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let cloud = app.active_tab;
+        app.open_local_chat(serde_json::from_value(serde_json::json!({
+            "session_id": "limit", "source": "local", "live": true, "busy": false
+        })).unwrap(), None, cx);
+        let local = app.active_tab;
+        app.attach.pending.push(photo());
+        let request = app.begin_pick(Source::Library).unwrap().request;
+        app.focus_tab(cloud, cx);
+        app.focus_tab(local, cx);
+        app.on_media(request, media::picker_status(4), cx);
+        assert!(app.test_toast().unwrap().contains("1 MiB"));
+        app.on_media(request, Event::Done, cx);
+        assert_eq!(app.attach.pending, [photo()]);
+        app.focus_tab(cloud, cx);
+        let request = app.begin_pick(Source::Camera).unwrap().request;
+        app.on_media(request, media::picker_status(4), cx);
+        assert!(app.test_toast().unwrap().contains("16 MiB"));
+        app.on_media(request, Event::Done, cx);
+    });
+}
+
+#[gpui::test]
 fn mixed_video_draft_supports_removal_and_busy_send(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -464,6 +524,9 @@ fn tray_video_lift_over_send_appends_once_without_sending(cx: &mut TestAppContex
     view.update(cx, |app, cx| {
         let pick = app.attach.target.expect("hold must claim the draft before lift");
         assert_eq!((pick.request, pick.tab, pick.source), (request, tab, Source::Camera));
+        assert!(app.begin_pick(Source::Library).is_none());
+        app.open_video(&video(), cx);
+        assert!(app.attach.holding_video(), "another tap cannot cancel the recording");
         assert!(app.attach.menu && app.attaching_media());
         // The clip is not authorized to enter the draft before release.
         app.on_media(request, Event::Attachment(video()), cx);

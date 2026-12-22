@@ -72,6 +72,23 @@ struct Pick {
     tab: u64,
     source: Source,
     local: bool,
+    // Remember successful callbacks for this batch independently of the
+    // editable tray. Removing a tile must not authorize a late replay.
+    received: [Option<u64>; MAX_ATTACHMENTS],
+}
+
+impl Pick {
+    fn new(request: u64, tab: u64, source: Source, local: bool) -> Self {
+        Self { request, tab, source, local, received: [None; MAX_ATTACHMENTS] }
+    }
+
+    fn accepts(&self, id: u64) -> bool {
+        if self.source == Source::Camera {
+            self.received[0].is_none()
+        } else {
+            !self.received.contains(&Some(id)) && self.received.contains(&None)
+        }
+    }
 }
 
 /// Decoded thumbnails retain loading and failure separately, so broken media
@@ -231,11 +248,20 @@ impl MobileApp {
             }
             Event::Attachment(item) => {
                 let Some(pick) = pick else { return };
-                if self.attach.holding_video() { return; }
-                self.add_attachment_to_tab(pick.tab, pick.local, item);
+                let id = item.id;
+                if self.attach.holding_video() || !pick.accepts(id) { return; }
+                if self.add_attachment_to_tab(pick.tab, pick.local, item)
+                    && let Some(target) = self.attach.target.as_mut()
+                    && let Some(slot) = target.received.iter_mut().find(|slot| slot.is_none())
+                {
+                    *slot = Some(id);
+                }
             }
             Event::Rejected(message) => {
                 let Some(pick) = pick else { return };
+                let message = if pick.local && message == jcode_mobile_core::session::VIDEO_TOO_LARGE {
+                    "Computer sync shares 1 MiB per message. Trim the video or remove an attachment."
+                } else { message };
                 self.attachment_error(pick.tab, message);
             }
             Event::Done | Event::Cancelled | Event::Unavailable => {
@@ -416,12 +442,7 @@ impl MobileApp {
         } else {
             haptics::play(if video { Haptic::Rigid } else { Haptic::Light });
             self.waking_draft = None;
-            self.attach.target = Some(Pick {
-                request,
-                tab: self.active_tab,
-                source: Source::Camera,
-                local,
-            });
+            self.attach.target = Some(Pick::new(request, self.active_tab, Source::Camera, local));
             self.attach.menu = video;
         }
         cx.notify();
@@ -474,24 +495,21 @@ impl MobileApp {
     }
 
     fn begin_pick(&mut self, source: Source) -> Option<Pick> {
+        // A second finger on another action must not cancel a video hold
+        // and launch a different picker under the first finger.
+        if self.attach.target.is_some() {
+            self.toast("Still attaching previous selection…");
+            return None;
+        }
         self.dismiss_attach_menu();
         if self.attach.pending.len() >= MAX_ATTACHMENTS {
             self.toast("Up to 4 attachments per message");
             return None;
         }
-        if self.attach.target.is_some() {
-            self.toast("Still attaching previous selection…");
-            return None;
-        }
         // Once a user starts adding a photo, a prior wake request must never
         // send just the old text if preparation is cancelled or fails.
         self.waking_draft = None;
-        let pick = Pick {
-            request: media::next_request(),
-            tab: self.active_tab,
-            source,
-            local: self.is_local_chat(),
-        };
+        let pick = Pick::new(media::next_request(), self.active_tab, source, self.is_local_chat());
         self.attach.target = Some(pick);
         Some(pick)
     }
@@ -735,16 +753,17 @@ impl MobileApp {
     }
 
     fn open_video(&mut self, clip: &SessionImage, cx: &mut Context<Self>) {
-        self.dismiss_attach_menu();
         // The native player and the microphone share the device audio session.
         if self.voice.starting || self.voice.recording.is_some() || self.voice.busy || self.voice.sending() {
             self.toast("Finish your voice message before playing a video.");
         } else if self.attach.camera || self.attaching_media() {
             self.toast("Finish attaching media before playing a video.");
-        } else if let Err(message) = media::play_video(clip) {
-            self.toast(message);
         } else {
-            haptics::play(Haptic::Light);
+            self.dismiss_attach_menu();
+            match media::play_video(clip) {
+                Ok(()) => haptics::play(Haptic::Light),
+                Err(message) => self.toast(message),
+            }
         }
         cx.notify();
     }
