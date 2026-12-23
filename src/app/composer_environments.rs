@@ -157,7 +157,7 @@ impl MobileApp {
             }
             return rows(session, None);
         };
-        if self.native_status_for(session).is_some() {
+        if self.shows_native_context(preview_tab.unwrap_or(self.active_tab)) {
             let now = sidebar::now_ms();
             let Some(end) = self.native_deadline(preview_tab.unwrap_or(self.active_tab), now)
                 .filter(|_| !self.offline && live_chat(session, row)) else { return Some(&[]) };

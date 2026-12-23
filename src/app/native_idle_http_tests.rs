@@ -1,0 +1,130 @@
+#![cfg(all(debug_assertions, target_os = "linux"))]
+
+use super::*;
+use std::io::{BufRead, BufReader, Read as _, Write};
+use std::{env, thread};
+
+const TOKEN: &str = "idle-review-fixture";
+const CHILD: &str = "JCODE_IDLE_REVIEW_CHILD";
+
+#[gpui::test]
+fn live_idle_unknown_outcome_never_posts(cx: &mut gpui::TestAppContext) {
+    if env::var(CHILD).as_deref() != Ok("1") {
+        return serve_fixture();
+    }
+    let account = continuity::install_test_loopback().unwrap();
+    assert!(account.api_key == TOKEN && continuity::eligible(&account));
+    cx.executor().allow_parking();
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        assert!(app.offline);
+        let mut live = row();
+        live.live = true;
+        app.account = Some(account);
+        // Open offline so the fixture never saves tab history. Reconnect runs the real poll.
+        app.open_local_chat(live, Some(DRAFT.into()), cx);
+        app.offline = false;
+        app.reconnect_local_chat(cx);
+        app.send_draft(cx); // No authority yet, even with a live catalog row.
+        app.active_tab
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.dispatcher.run_until_parked();
+        if view.read_with(cx, |app, _| {
+            app.session.phase == ConnectionPhase::Connected && !app.synced.chats[&tab].native.refreshing
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "idle poll did not settle");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let photo = SessionImage::new("image/jpeg", vec![1]);
+    view.update(cx, |app, cx| {
+        app.attach.pending.push(photo.clone());
+        app.send_draft(cx);
+    });
+    cx.dispatcher.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.session.session_id.as_deref(), Some(SID));
+        assert_eq!(app.session.transcript.len(), 2);
+        assert_paused(app, Status::UnknownOutcome);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.attach.pending, [photo]);
+        assert!(!app.pending_computer_delivery(tab) && !app.local_transfer_in_flight(SID));
+        assert!(app.synced.chats[&tab].native.posted.is_empty());
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        app.offline = true;
+        app.auth_generation += 1;
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.dispatcher.run_until_parked();
+    cx.executor().forbid_parking();
+}
+
+// The hook pins ports in a OnceLock. Confine it and all environment changes to one child.
+fn serve_fixture() {
+    struct Fixture(std::process::Child);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut child = Fixture(std::process::Command::new(env::current_exe().unwrap())
+        .arg("--exact").arg(format!("{module}::live_idle_unknown_outcome_never_posts"))
+        .arg("--nocapture").env_clear().env("HOME", "/nonexistent")
+        .env("LD_LIBRARY_PATH", env::var_os("LD_LIBRARY_PATH").unwrap_or_default())
+        .env(CHILD, "1").env("JCODE_TEST_SESSION", "1").env("JCODE_CONTINUITY_TOKEN", TOKEN)
+        .env("JCODE_CONTINUITY_RELAY_PORT", &port).env("JCODE_CONTINUITY_GATEWAY_PORT", &port)
+        .spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut checked = false;
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "idle loopback child stalled");
+        let (mut socket, _) = match listener.accept() {
+            Ok(pair) => pair,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        socket.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut input = BufReader::new((&socket).take(16_384));
+        let lines: Vec<_> = input.by_ref().lines().map(Result::unwrap).take_while(|s| !s.is_empty()).collect();
+        let request = lines[0].strip_suffix(" HTTP/1.1").unwrap();
+        let header = |name: &str| lines.iter().filter_map(|s| s.split_once(':'))
+            .find_map(|(k, v)| k.eq_ignore_ascii_case(name).then(|| v.trim()));
+        let body = if request.starts_with(&format!("GET /v1/mobile/sessions/{SID}?")) {
+            assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
+            json!({"session":{"session_id":SID,"source":"local","runtime":"serverless","host":"desk",
+                "live":true,"busy":false,"pending_delivery":false,"message_count":2}, "more":false,
+                "messages":[{"seq":1,"role":"user","text":"prior"},{"seq":2,"role":"assistant","text":"checking"}]})
+        } else if request == "GET /health" {
+            json!({"ok":true,"capabilities":["native.continuity.v1"]})
+        } else if request == "POST /v1/auth/exchange" {
+            let size = header("content-length").unwrap().parse().unwrap();
+            let auth: serde_json::Value = serde_json::from_reader(input.take(size)).unwrap();
+            assert_eq!(auth, json!({"account_token":TOKEN,"provider":"anthropic","credentials":{}}));
+            json!({"tenant_id":"fixture","provider":"anthropic","grant":"view-only","expires_in":3600,
+                "imported_providers":0,"stored_providers":[]})
+        } else if request == format!("GET /v1/sessions/{SID}/continuity") {
+            assert_eq!(header("x-jcode-tenant-grant"), Some("view-only"));
+            assert_eq!(header("x-jcode-continuity-view"), Some("mobile"));
+            checked = true;
+            json!({"session_id":SID,"tenant_id":"fixture","state":"blocked","reason":"unknown_outcome",
+                "revision":REV,"failed_turn_id":TURN})
+        } else {
+            panic!("unexpected request in paused chat: {request}");
+        }.to_string();
+        write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    }
+    assert!(child.0.wait().unwrap().success() && checked, "missing verified idle continuity check");
+}

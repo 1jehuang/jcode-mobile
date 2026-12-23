@@ -818,6 +818,11 @@ impl MobileApp {
                 }
                 Ok(command) => match command.message_complete(&chat.session.session_id) {
                     Ok(true) => {
+                        // The receipt can beat the next nonempty transcript.
+                        chat.native.invalidate_idle();
+                        if let Some(hint) = self.synced.hosted.get_mut(&chat.session.session_id) {
+                            hint.started = true;
+                        }
                         chat.pending = None;
                         chat.finish_voice_submission(true);
                         delivered_images = std::mem::take(&mut chat.submitted_images);
@@ -828,6 +833,9 @@ impl MobileApp {
                             && command.session_id.as_deref() == Some(&chat.session.session_id)
                             && command.status == "failed"
                         {
+                            // A refusal can race a previously healthy idle check.
+                            // Ask for current state, never re-post this message.
+                            chat.native.invalidate_idle();
                             chat.pending = None;
                             chat.finish_voice_submission(false);
                             chat.submitted_images.clear();
@@ -1041,6 +1049,12 @@ impl MobileApp {
         });
         match result {
             Ok((command, complete)) => {
+                if let Some(hint) = self.synced.hosted.get_mut(&chat.session.session_id) {
+                    hint.started = true;
+                }
+                if complete {
+                    chat.native.invalidate_idle();
+                }
                 // POST may already return a terminal acknowledgement. Only
                 // queued/running commands need another status poll.
                 chat.pending = (!complete).then_some(command.command_id);
@@ -1078,6 +1092,7 @@ impl MobileApp {
                 }
             }
             Err(e) => {
+                chat.native.invalidate_idle();
                 chat.finish_voice_submission(false);
                 chat.uncertain = true;
                 if let Some(state) = self.local_session_mut(tab) {

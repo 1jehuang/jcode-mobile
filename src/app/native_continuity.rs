@@ -15,7 +15,8 @@ use jcode_mobile_core::{
 mod tests;
 
 // Display availability is short-lived even if the app was suspended without
-// closing its tab. Dispatch always does a separate network preflight.
+// closing its tab. The computer still checks its own pending receipt and
+// dispatching a native turn always requires a separate network preflight.
 const FRESH_MS: u64 = 15_000;
 
 fn fresh(at: u64, now: u64) -> bool {
@@ -66,7 +67,7 @@ impl Status {
             Self::Unavailable => "Unavailable · draft kept",
             Self::Blocked => "Serverless unavailable",
             Self::Failed => "Turn failed · paused",
-            Self::UnknownOutcome => "Unconfirmed · paused",
+            Self::UnknownOutcome => "Check computer · paused",
         }
     }
 
@@ -83,7 +84,7 @@ impl Status {
             Self::Unavailable => "Serverless unavailable · draft kept",
             Self::Blocked => "Serverless continuation unavailable",
             Self::Failed => "Serverless turn failed · send paused",
-            Self::UnknownOutcome => "Last turn unconfirmed · send paused",
+            Self::UnknownOutcome => "Check last tool on computer · send paused",
         }
     }
 }
@@ -143,7 +144,29 @@ struct Verification {
     account: Account,
     generation: u64,
     at: u64,
+    host: Option<String>,
     live: bool,
+    busy: bool,
+    pending: Option<bool>,
+}
+
+impl Verification {
+    fn matches(&self, row: &SyncedSession) -> bool {
+        self.host == row.host && self.live == row.live && self.busy == row.busy
+            && self.pending == row.pending_delivery
+    }
+}
+
+// A tab close drops the grant, cursor and history. Keep only the negative
+// evidence needed to recognize the last *older* committed reply on reopen.
+struct ToolReview {
+    tenant: String,
+    revision: Option<String>,
+}
+
+fn ordinary_failure(snapshot: &Snapshot) -> bool {
+    snapshot.reason.as_deref() == Some("failed")
+        && snapshot.failed_turn_id.as_deref().is_some_and(|id| snapshot.failed(id))
 }
 
 #[derive(Default)]
@@ -152,10 +175,14 @@ pub(super) struct NativeChat {
     // Never let an unchanged read validate a discarded transcript. This
     // marker also survives a blocked response or a transiently missing hint.
     projected: bool,
+    projected_turn: Option<String>,
+    review: Option<ToolReview>,
     relay_at: Option<u64>,
     verified: Option<Verification>,
+    // Losing credentials after a probe cannot create a local-only route.
+    probed: bool,
     refreshing: bool,
-    failed: bool,
+    failed_at: Option<u64>,
     delivery: Option<Delivery>,
     // An edit revokes permission to send or clear, not the pending receipt.
     submitted: Option<String>,
@@ -181,20 +208,36 @@ impl NativeChat {
         self.pending() || self.active()
     }
 
+    fn tool_review(&self) -> bool {
+        self.review.is_some()
+    }
+
     pub(super) fn protected(&self) -> bool {
-        self.projected
-            || self.keep_polling()
-            || self
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| s.reason.as_deref() == Some("unknown_outcome"))
+        self.projected || self.keep_polling() || self.tool_review() || self.closed_draft.is_some()
+    }
+
+    /// A negative idle check has no history or delivery authority. Discard
+    /// its validator on a route change so a real handoff gets the full page.
+    pub(super) fn invalidate_idle(&mut self) {
+        if !self.protected() {
+            self.snapshot = None;
+            self.verified = None;
+            self.failed_at = None;
+            self.refreshing = false;
+        }
+    }
+
+    pub(super) fn return_to_computer(&mut self) {
+        // caught_up already required a fresh read on this idle owner.
+        self.projected = false;
+        self.projected_turn = None;
     }
 
     pub(super) fn end_poll(&mut self, closed: bool) {
         self.relay_at = None;
         self.verified = None;
         self.refreshing = false;
-        self.failed = false;
+        self.failed_at = None;
         self.delivery = match self.delivery.take() {
             Some(Delivery::Preparing | Delivery::Waiting(_)) => None,
             Some(Delivery::Posting(turn)) => Some(Delivery::Uncertain(turn)),
@@ -207,6 +250,7 @@ impl NativeChat {
             // Drop the grant and history validator with the tab. A retained
             // delivery can only resolve against a new full authenticated read.
             self.snapshot = None;
+            self.projected_turn = None;
         }
     }
 
@@ -233,13 +277,19 @@ impl NativeChat {
             || row.busy
             || row.pending_delivery != Some(false)
             || self.pending()
-            || !self.snapshot.as_ref().is_some_and(Snapshot::ready)
+            || self.tool_review()
             || self.valid_until(now_ms()).is_none()
-            || !self.verified.as_ref().is_some_and(|v| v.live)
+            || !self.verified.as_ref().is_some_and(|v| v.matches(row))
         {
             return false;
         }
         let Some(relay) = relay else { return false };
+        let Some(snapshot) = &self.snapshot else { return false };
+        if !snapshot.ready() {
+            // A failed live preview has no committed suffix to wait for.
+            // Only the exact ordinary failure permits leaving that preview.
+            return ordinary_failure(snapshot) && snapshot.failed_turn_id == self.projected_turn;
+        }
         let visible = |e: &&jcode_mobile_core::TranscriptEntry| {
             matches!(e.role, Role::User | Role::Assistant) && !e.text.is_empty() && !e.is_queued
         };
@@ -337,10 +387,13 @@ impl MobileApp {
         }
     }
 
-    // Only retain an editor if closing it could orphan an unresolved send.
+    // Closing a paused tab must not lose the draft being held for review.
     // The matching account's tab is the only place this can be restored.
     pub(super) fn retain_native_draft(&mut self, tab: u64, cx: &Context<Self>) {
-        let Some(chat) = self.synced.chats.get_mut(&tab).filter(|c| c.native.pending()) else {
+        let Some(chat) = self.synced.chats.get_mut(&tab).filter(|c| {
+            c.native.pending() || c.native.tool_review() || c.native.failed_at.is_some()
+                || (c.session.live && c.native.refreshing)
+        }) else {
             return;
         };
         let (input, media) = if tab == self.active_tab {
@@ -370,16 +423,49 @@ impl MobileApp {
         }
     }
 
-    fn native_route(&self, chat: &LocalChat) -> bool {
-        chat.native.protected()
-            || (chat.session.native_serverless() && chat.session.busy)
-            || (self.synced.known_serverless(&chat.session)
-                && (!chat.session.can_message()
-                    || chat.context_poll_ms.is_some_and(|seen| {
-                        now_ms()
-                            .checked_sub(seen)
-                            .is_none_or(|age| age >= super::super::LIVE_FOR_MS)
-                    })))
+    // A read may pause Send without replacing the computer's transcript,
+    // execution details, model or attachment editor with a hosted view.
+    pub(in crate::app) fn shows_native_context(&self, tab: u64) -> bool {
+        let Some(chat) = self.synced.chats.get(&tab) else { return false };
+        let row = &chat.session;
+        chat.native.projected() || chat.native.keep_polling()
+            || (row.native_serverless() && row.busy)
+            || (self.synced.known_serverless(row) && (!row.can_message()
+                || chat.context_poll_ms.is_some_and(|seen| {
+                    now_ms().checked_sub(seen).is_none_or(|age| age >= super::super::LIVE_FOR_MS)
+                })))
+    }
+
+    fn needs_native_check(&self, tab: u64, chat: &LocalChat) -> bool {
+        if chat.native.protected() || self.shows_native_context(tab) {
+            return true;
+        }
+        if !self.account.as_ref().is_some_and(continuity::eligible) {
+            return chat.native.probed;
+        }
+        let row = &chat.session;
+        let hint = self.synced.hosted.get(&row.session_id);
+        if !row.native_serverless() {
+            return hint.is_some_and(|h| h.native);
+        }
+        // A live, idle computer can have lost the stream *during* a tool.
+        // Its heartbeat is not evidence that the previous turn settled.
+        if row.pending_delivery != Some(false) {
+            return true;
+        }
+        // A brand new computer tab has no hosted checkpoint. A list row,
+        // metadata-only poll or forgotten transcript is not an empty window.
+        let now = now_ms();
+        if hint.is_some_and(|h| !h.started) && row.message_count == Some(0)
+            && row.last_message_preview.as_deref().is_none_or(str::is_empty)
+            && chat.native.relay_at.is_some_and(|at| fresh(at, now))
+            && chat.history.empty_window() && chat.delivery_error.is_none()
+            && !self.pending_computer_delivery(tab)
+            && self.tab_session(tab).is_some_and(|s| s.phase == ConnectionPhase::Connected && s.transcript.is_empty())
+        {
+            return false;
+        }
+        self.native_deadline(tab, now).is_none()
     }
 
     pub(in crate::app) fn native_status_for(&self, state: &SessionState) -> Option<Status> {
@@ -389,7 +475,7 @@ impl MobileApp {
             .chats
             .iter()
             .find(|(_, chat)| &chat.session.session_id == id)?;
-        if !self.native_route(chat) {
+        if !self.needs_native_check(tab, chat) {
             return None;
         }
         let native = &chat.native;
@@ -411,6 +497,9 @@ impl MobileApp {
                 _ => Status::Sending,
             });
         }
+        if native.tool_review() && !native.active() && chat.session.native_serverless() {
+            return Some(Status::UnknownOutcome);
+        }
         if self.pending_computer_delivery(tab)
             || chat.submitted_voice.is_some()
             || chat.voice_review.is_some()
@@ -427,7 +516,8 @@ impl MobileApp {
         if self.offline
             || !self.account.as_ref().is_some_and(continuity::eligible)
             || !chat.session.native_serverless()
-            || native.failed
+            || chat.session.pending_delivery.is_none()
+            || native.failed_at.is_some()
             || self.tab_session(tab).and_then(|s| s.session_id.as_ref()) != Some(id)
             || !self.tab_order.contains(&tab)
             || state.phase == ConnectionPhase::Disconnected
@@ -444,8 +534,6 @@ impl MobileApp {
             Status::Unavailable
         } else if snapshot.state == State::Active {
             Status::Working
-        } else if snapshot.reason.as_deref() == Some("unknown_outcome") {
-            Status::UnknownOutcome
         } else if chat.session.live {
             Status::CatchingUp
         } else if !chat.session.offline_for_native() {
@@ -467,7 +555,7 @@ impl MobileApp {
     pub(in crate::app) fn native_deadline(&self, tab: u64, now: u64) -> Option<u64> {
         let chat = self.synced.chats.get(&tab)?;
         let v = chat.native.verified.as_ref()?;
-        if v.live != chat.session.live || !self.synced_request_current(&v.account, v.generation) {
+        if !v.matches(&chat.session) || !self.synced_request_current(&v.account, v.generation) {
             return None;
         }
         chat.native.valid_until(now)
@@ -477,7 +565,7 @@ impl MobileApp {
         if self.offline
             || !continuity::eligible(account)
             || !self.local_chat_current(tab, account, self.auth_generation)
-            || !self.native_route(self.synced.chats.get(&tab)?)
+            || !self.needs_native_check(tab, self.synced.chats.get(&tab)?)
         {
             return None;
         }
@@ -486,10 +574,13 @@ impl MobileApp {
         if !chat.session.native_serverless()
             || !native.relay_at.is_some_and(|at| fresh(at, now_ms()))
             || native.refreshing
+            || (chat.session.live && !chat.session.busy && !native.protected()
+                && native.failed_at.is_some_and(|at| fresh(at, now_ms())))
             || matches!(native.delivery, Some(Delivery::Preparing | Delivery::Posting(_)))
         {
             return None;
         }
+        native.probed = true;
         native.refreshing = true;
         Some(Read {
             id: chat.session.session_id.clone(),
@@ -515,7 +606,7 @@ impl MobileApp {
         };
         let Ok(Update { snapshot, history }) = result else {
             native.verified = None;
-            native.failed = true;
+            native.failed_at = Some(now_ms());
             cx.notify();
             return;
         };
@@ -523,14 +614,52 @@ impl MobileApp {
             native.verified = None;
             return;
         }
-        // A busy heartbeat can precede admission. Probe for an active turn
-        // before expiry without replacing live laptop work with an older
-        // committed snapshot. Once joined, follow it even across reconnects.
-        if chat.session.live
-            && !native.protected()
-            && snapshot.state != State::Active
-            && snapshot.reason.as_deref() != Some("unknown_outcome")
-        {
+        if let Some(hint) = self.synced.hosted.get_mut(&snapshot.session_id) {
+            hint.started = true;
+        }
+        let unknown = snapshot.reason.as_deref() == Some("unknown_outcome");
+        if let Some(review) = &native.review {
+            // A stale success or a conflicting failure says nothing about the
+            // tool. Only a new commitment by this tenant restores availability.
+            if snapshot.tenant_id != review.tenant
+                || (snapshot.ready() && snapshot.revision == review.revision)
+            {
+                native.verified = None;
+                return;
+            }
+            if snapshot.ready() {
+                native.review = None;
+            }
+        }
+        if unknown {
+            native.review = Some(ToolReview {
+                tenant: snapshot.tenant_id.clone(),
+                revision: snapshot.revision.clone(),
+            });
+        }
+        let verification = Verification {
+            account: account.clone(),
+            generation: self.auth_generation,
+            at: now_ms(),
+            host: chat.session.host.clone(),
+            live: chat.session.live,
+            busy: chat.session.busy,
+            pending: chat.session.pending_delivery,
+        };
+        // An idle probe checks admission, not history. Keep the computer's
+        // transcript, draft and attachments. Reuse only this tab's grant and
+        // validator for the next check, never for an offline continuation.
+        if chat.session.live && !native.projected && !native.pending() && snapshot.state != State::Active {
+            if !unknown && chat.session.busy {
+                return;
+            }
+            // An identified, ordinary failure still needs the daemon's exact
+            // receipt check. It is not an unknown side effect or a retry.
+            let checked = snapshot.ready() || ordinary_failure(&snapshot) || unknown;
+            native.failed_at = (!checked).then_some(verification.at);
+            native.verified = checked.then_some(verification);
+            native.snapshot = Some(snapshot);
+            cx.notify();
             return;
         }
         let finished = native.active() && snapshot.state == State::Ready;
@@ -551,13 +680,8 @@ impl MobileApp {
             }
             _ => None,
         };
-        native.failed = false;
-        native.verified = Some(Verification {
-            account: account.clone(),
-            generation: self.auth_generation,
-            at: now_ms(),
-            live: chat.session.live,
-        });
+        native.failed_at = None;
+        native.verified = Some(verification);
         let state = if tab == self.active_tab {
             &mut self.session
         } else if let Some(p) = self.parked.iter_mut().find(|p| p.id == tab) {
@@ -581,6 +705,7 @@ impl MobileApp {
             *state = history;
             chat.history.hosted();
             native.projected = true;
+            native.projected_turn.clone_from(&snapshot.active_turn_id);
         }
         state
             .execution_environments

@@ -3,6 +3,9 @@ use crate::app::navigation_coverage::{draw, mount, tap};
 use jcode_mobile_core::SessionImage;
 use serde_json::json;
 
+#[path = "native_idle_http_tests.rs"]
+mod idle_http_tests;
+
 const SID: &str = "session_phone_fixture";
 const REV: &str = "77777777-a123-4123-8123-000000000001";
 const TURN: &str = "77777777-a123-4123-8123-000000000002";
@@ -117,6 +120,233 @@ fn assert_paused(app: &MobileApp, status: Status) {
     assert!(app.connection.is_none() && app.auto_send.is_none());
 }
 
+fn idle_computer() -> SyncedSession {
+    let mut live = row();
+    live.live = true;
+    live
+}
+
+#[gpui::test]
+fn idle_tool_review_pauses_before_send_and_keeps_the_editor(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let live = idle_computer();
+        app.open_local_chat(live.clone(), Some(DRAFT.into()), cx);
+        let tab = app.active_tab;
+        app.account.as_mut().unwrap().api_base = jcode_mobile_core::cloud::DEFAULT_API_BASE.into();
+        app.offline = false;
+        let account = app.account.clone().unwrap();
+        let photo = SessionImage::new("image/jpeg", vec![1, 2, 3]);
+        app.attach.pending.push(photo.clone());
+        // A live catalog row is not proof of a completed hosted turn.
+        assert_paused(app, Status::Checking);
+        assert!(app.begin_native_read(tab, &account).is_none());
+        relay(app, tab, live.clone(), "last computer result");
+        let read = app.begin_native_read(tab, &account).expect("check idle computer");
+        assert!(app.begin_native_read(tab, &account).is_none());
+        assert_paused(app, Status::Checking);
+        app.send_draft(cx);
+        let mut lost = blocked("unknown_outcome");
+        lost.failed_turn_id = Some(TURN.into());
+        app.finish_native_read(tab, read.reduce(lost.clone()), cx);
+        for _ in 0..2 {
+            relay(app, tab, live.clone(), "last computer result");
+            app.acknowledge_local_delivery(cx);
+            assert_paused(app, Status::UnknownOutcome);
+            app.send_draft(cx);
+            assert!(!app.send_local_voice("follow-up", &[], cx));
+            assert_eq!(app.composer.read(cx).text(), DRAFT);
+            assert_eq!(app.attach.pending, [photo.clone()]);
+            assert_eq!(app.session.transcript.last().unwrap().text, "last computer result");
+            assert!(app.session.error_banner.is_none());
+            assert_eq!(app.debug_share_probe.submitted_count, 0);
+            assert!(app.synced.chats[&tab].native.posted.is_empty());
+        }
+        app.offline = true;
+        app.close_tab(tab, cx);
+        assert!(app.synced.chats[&tab].native.snapshot.is_none(), "drop the grant");
+        app.open_local_chat(live.clone(), Some("notification".into()), cx);
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.attach.pending, [photo]);
+        app.offline = false;
+        // Neither closing the tab nor switching to the offline route makes
+        // the last committed reply proof about the later unconfirmed tool.
+        relay(app, tab, row(), "old computer result");
+        receive(app, tab, ready(), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        relay(app, tab, live, "reviewed on computer");
+        receive(app, tab, ready(), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        lost.reason = Some("failed".into());
+        receive(app, tab, lost, cx);
+        assert_paused(app, Status::UnknownOutcome);
+        // Only a new, verified turn restores the live route. No draft replay.
+        let mut resumed = ready();
+        resumed.revision = Some("77777777-a123-4123-8123-000000000003".into());
+        receive(app, tab, resumed, cx);
+        assert!(app.local_chat_ready(&app.session) && !app.native_text_ready());
+        assert_eq!(app.session.transcript.last().unwrap().text, "reviewed on computer");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn idle_first_poll_cannot_erase_a_durable_serverless_hint(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(idle_computer(), Some(DRAFT.into()), cx);
+        let tab = app.active_tab;
+        app.account.as_mut().unwrap().api_base = jcode_mobile_core::cloud::DEFAULT_API_BASE.into();
+        app.offline = false;
+        let mut missing = idle_computer();
+        missing.runtime = None;
+        relay(app, tab, missing, "last computer result");
+        assert_paused(app, Status::Unavailable);
+        assert!(app.begin_native_read(tab, &app.account.clone().unwrap()).is_none());
+        relay(app, tab, idle_computer(), "last computer result");
+        assert_paused(app, Status::Checking);
+        receive(app, tab, blocked("unknown_outcome"), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        app.offline = true;
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pill-model").is_some(), "a check does not change the chat's route");
+    tap(cx, "attach-photo");
+    view.read_with(cx, |app, cx| {
+        assert!(app.attach.menu, "the computer draft remains editable");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+}
+
+#[gpui::test]
+fn idle_handoff_checks_the_actual_host_after_pending_delivery_settles(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let mut live = idle_computer();
+        live.pending_delivery = Some(true);
+        relay(app, tab, live.clone(), "hosted answer");
+        receive(app, tab, ready(), cx);
+        assert_paused(app, Status::Waiting);
+        live.pending_delivery = Some(false);
+        relay(app, tab, live.clone(), "hosted answer");
+        assert_paused(app, Status::Checking);
+        receive(app, tab, ready(), cx);
+        live.host = Some("different computer".into());
+        relay(app, tab, live, "hosted answer");
+        assert_paused(app, Status::Checking);
+        receive(app, tab, blocked("unknown_outcome"), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn idle_observed_ordinary_failure_returns_only_to_the_live_computer(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        relay(app, tab, idle_computer(), "computer reply");
+        receive(app, tab, active(), cx);
+        assert_paused(app, Status::Working);
+        let mut failure = blocked("failed");
+        failure.failed_turn_id = Some(TURN.into());
+        receive(app, tab, failure, cx);
+        relay(app, tab, idle_computer(), "computer reply");
+        assert!(app.local_chat_ready(&app.session) && !app.native_text_ready());
+        assert!(!app.copy_available(&row()));
+        assert_eq!(app.session.transcript.last().unwrap().text, "computer reply");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn idle_tool_check_is_scoped_short_lived_and_never_projects_an_old_reply(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let mut live = idle_computer();
+        relay(app, tab, live.clone(), "newer computer reply");
+        assert_paused(app, Status::Checking);
+        receive(app, tab, ready(), cx);
+        let account = app.account.clone().unwrap();
+        for _ in 0..3 {
+            relay(app, tab, live.clone(), "newer computer reply");
+            assert!(app.native_status_for(&app.session).is_none());
+            assert!(app.local_chat_ready(&app.session) && !app.copy_available(&live));
+            assert!(app.begin_native_read(tab, &account).is_none());
+            assert_eq!(app.session.transcript.last().unwrap().text, "newer computer reply");
+        }
+        app.synced.chats.get_mut(&tab).unwrap().native.verified.as_mut().unwrap().at = now_ms() - FRESH_MS;
+        assert_paused(app, Status::Checking);
+        let read = app.begin_native_read(tab, &account).unwrap();
+        assert_eq!(read.known.as_ref().unwrap().cursor, ready().cursor, "conditional recheck");
+        app.finish_native_read(tab, Err("connection lost".into()), cx);
+        assert_paused(app, Status::Unavailable);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        live.host = Some("other computer".into());
+        relay(app, tab, live.clone(), "newer computer reply");
+        assert_paused(app, Status::Checking);
+        receive(app, tab, ready(), cx);
+        app.auth_generation += 1;
+        assert_paused(app, Status::Checking);
+        receive(app, tab, ready(), cx);
+        // The idle validator must not stand in for history on a real handoff.
+        relay(app, tab, row(), "computer offline");
+        assert_paused(app, Status::Checking);
+        let read = app.begin_native_read(tab, &account).unwrap();
+        assert!(read.known.is_none());
+        app.finish_native_read(tab, read.reduce(ready()), cx);
+        assert!(app.native_text_ready());
+        assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn idle_tool_check_does_not_strand_a_new_empty_computer_session(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let mut live = idle_computer();
+        live.message_count = Some(0);
+        app.open_local_chat(live.clone(), Some(DRAFT.into()), cx);
+        let tab = app.active_tab;
+        app.account.as_mut().unwrap().api_base = jcode_mobile_core::cloud::DEFAULT_API_BASE.into();
+        app.offline = false;
+        app.apply_local_tail(tab, Ok(Tail::metadata(live.clone())), None);
+        assert_paused(app, Status::Checking);
+        app.apply_local_poll(tab, Ok(SyncedTranscript { session: live.clone(), messages: vec![] }), None);
+        assert!(app.local_chat_ready(&app.session) && !app.native_text_ready());
+        assert!(app.begin_native_read(tab, &app.account.clone().unwrap()).is_none());
+        let mut away = live.clone();
+        away.live = false;
+        app.apply_local_poll(tab, Ok(SyncedTranscript { session: away, messages: vec![] }), None);
+        app.begin_native_read(tab, &app.account.clone().unwrap()).unwrap();
+        app.finish_native_read(tab, Err("no checkpoint yet".into()), cx);
+        assert_paused(app, Status::Unavailable);
+        app.apply_local_poll(tab, Ok(SyncedTranscript { session: live.clone(), messages: vec![] }), None);
+        assert!(app.local_chat_ready(&app.session), "no turn existed during the failed read");
+        // Receipt polling can finish before another transcript ever arrives.
+        app.synced.chats.get_mut(&tab).unwrap().pending = Some(REV.into());
+        app.apply_local_command(tab, Some(Ok(command("message", "done"))));
+        assert_paused(app, Status::Checking);
+        relay(app, tab, live, "not actually empty");
+        assert_paused(app, Status::Checking);
+        receive(app, tab, active(), cx);
+        assert_paused(app, Status::Working);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+}
+
 #[gpui::test]
 fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
@@ -134,6 +364,42 @@ fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mu
         assert_eq!(app.composer.read(cx).text(), DRAFT);
         assert!(app.attach.pending.is_empty());
         app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn idle_rejection_drops_old_permission_and_keeps_the_photo_for_review(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    let photo = SessionImage::new("image/jpeg", vec![1, 2, 3]);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        relay(app, tab, idle_computer(), "computer reply");
+        receive(app, tab, ready(), cx);
+        assert!(app.local_chat_ready(&app.session));
+        let account = app.account.clone().unwrap();
+        let chat = app.synced.chats.get_mut(&tab).unwrap();
+        chat.submitting = true;
+        chat.submitted_voice = Some("photo draft".into());
+        chat.submitted_images = vec![photo.clone()];
+        app.complete_local_submission(tab, &account, app.auth_generation, "photo draft", Ok(command("message", "queued")), cx);
+        let mut refusal = command("message", "failed");
+        refusal.error = Some("Not sent. A tool may have run.".into());
+        app.apply_local_command(tab, Some(Ok(refusal)));
+        assert!(!app.local_chat_ready(&app.session));
+        receive(app, tab, blocked("unknown_outcome"), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        assert_eq!(app.composer.read(cx).text(), DRAFT, "never overwrite a later edit");
+        app.composer.update(cx, |input, cx| input.set_text("", cx));
+        app.offline = true;
+        cx.notify();
+    });
+    draw(cx);
+    tap(cx, "review-computer-message");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "photo draft");
+        assert_eq!(app.attach.pending, [photo]);
+        assert_paused(app, Status::UnknownOutcome);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
     });
 }
 
@@ -235,8 +501,6 @@ fn active_blocked_and_reconnect_keep_hosted_history_until_laptop_catchup(cx: &mu
         receive(app, tab, active(), cx);
         assert!(app.session.is_processing);
         assert_paused(app, Status::Working);
-        receive(app, tab, blocked("unknown_outcome"), cx);
-        assert_paused(app, Status::UnknownOutcome);
         for reason in ["legacy", "failed", "interrupted", "unsupported"] {
             receive(app, tab, blocked(reason), cx);
             assert_eq!(app.native_status_for(&app.session), Some(Status::Blocked));
@@ -244,12 +508,20 @@ fn active_blocked_and_reconnect_keep_hosted_history_until_laptop_catchup(cx: &mu
         }
         receive(app, tab, blocked("handoff"), cx);
         assert_paused(app, Status::Unavailable);
+        receive(app, tab, blocked("unknown_outcome"), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        receive(app, tab, blocked("legacy"), cx);
+        assert_paused(app, Status::UnknownOutcome);
         receive(app, tab, ready(), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        let mut resumed = ready();
+        resumed.revision = Some("77777777-a123-4123-8123-000000000003".into());
+        receive(app, tab, resumed.clone(), cx);
         let mut live = row();
         live.live = true;
         relay(app, tab, live.clone(), "hosted answer");
         assert_paused(app, Status::Checking);
-        receive(app, tab, ready(), cx);
+        receive(app, tab, resumed, cx);
         relay(app, tab, live.clone(), "older computer answer");
         assert_paused(app, Status::CatchingUp);
         assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");

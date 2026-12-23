@@ -77,6 +77,11 @@ fn matches_hint(hint: &mobile_sync::PriorPrompt, id: u64, text: &str) -> bool {
 }
 
 impl History {
+    pub(super) fn empty_window(&self) -> bool {
+        self.validated.is_some() && self.waiting.is_none() && self.pages.last_seq().is_none()
+            && self.pages.prior_prompt.is_none() && self.pages.prompt_count.unwrap_or(0) == 0
+    }
+
     pub(super) fn hosted(&mut self) {
         // Gateway history has a different cursor and no relay sequence
         // numbers. Cancel pending prefixes and reader-mode jump snapshots.
@@ -768,13 +773,21 @@ impl MobileApp {
             return false;
         }
         if !tail.preview_only {
+            if chat.session.host != tail.session.host || chat.session.runtime != tail.session.runtime
+                || chat.session.live != tail.session.live || chat.session.busy != tail.session.busy
+                || chat.session.pending_delivery != tail.session.pending_delivery
+                || chat.session.message_count != tail.session.message_count
+                || (window && tail.revision != h.revision)
+            {
+                chat.native.invalidate_idle();
+            }
             chat.native.relay(Some(&tail.session));
         }
         if chat.native.projected() {
             if !chat.uncertain && !chat.submitting && chat.pending.is_none()
                 && chat.native.caught_up(&tail.session, state, tail.snapshot.as_ref())
             {
-                chat.native = native::NativeChat::default();
+                chat.native.return_to_computer();
                 state.execution_environments = None;
                 state.provider_name = None;
                 *h = History::default();

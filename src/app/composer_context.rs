@@ -261,12 +261,12 @@ impl MobileApp {
         computer: Option<&SyncedSession>,
         preview: bool,
         failover: bool,
+        hosted: bool,
         environments: Option<&[jcode_mobile_core::ExecutionEnvironment]>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, gpui::Stateful<gpui::Div>) {
         let mut facts = Labels::for_session(session, computer);
-        let hosted = computer.is_some() && self.native_status_for(session).is_some();
         if hosted {
             facts.runtime = Some(Runtime::Serverless);
             facts.machine = Machine::Empty;

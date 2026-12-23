@@ -8,6 +8,7 @@ Open the computer conversation from the drawer or a notification. Mobile opens o
 - **Working on serverless…:** mobile is following an active hosted turn. It can show the latest verified history even after the computer disconnects. Keep typing, but wait to send.
 - **Serverless · same chat · text only:** tap Send to continue the original conversation on serverless. Remove attachments first. A voice pull can leave a draft for review, not start a hosted turn. Mobile does not offer a stop, model switch or machine switch for this transport.
 - **Checking, waiting, unavailable or unconfirmed:** the editor remains usable. A stale view, unresolved delivery or unsupported provider does not grant permission to send. Reconnecting does not submit a draft.
+- **Check last tool on computer · send paused:** the connection ended before the previous tool's result was confirmed. The tool may already have run. Open the same chat on the computer, check what changed and follow its review instructions. Continue there until a new turn finishes. The phone keeps your draft and attachments and never resends them on its own.
 - **Create Cloud copy:** an optional, separate action with its own first message. This copies the last computer sync, which can be older than the hosted history. It does not move files, running tools or the original chat. Open the copy explicitly. The original tab and draft stay put.
 
 The ordinary non-hosted computer and Cloud paths are unchanged. Eligible archived non-hosted chats retain their existing labeled **Continue in cloud** transfer. Once the account has seen a serverless hint for a chat, a missing hint or an error cannot turn its Send button into a transfer.
@@ -15,6 +16,8 @@ The ordinary non-hosted computer and Cloud paths are unchanged. Eligible archive
 ## Reads and reconnects
 
 The relay owns presence, computer command receipts and the laptop's last upload. Its `runtime` field is a routing hint, not authorization. The account-scoped computer tab uses conditional history windows for relay transcripts. It can also probe a busy serverless session before desktop presence expires. There is no second chat or optimistic foreground transcript.
+
+A live computer can appear idle after losing a hosted tool result. Before offering Send in an existing hosted chat, the phone checks the original turn without taking over the transcript. A successful idle check lasts at most 15 seconds for the same login, chat, computer and relay state. A new, verified empty chat needs no previous result. A command receipt ends that exception, even if the transcript has not updated yet. A lost tool result stays blocked across reconnects and tab closure. Neither a delivery acknowledgement nor the older committed reply resolves it.
 
 For a hosted view, the production gateway must advertise `native.continuity.v1` and issue an authenticated tenant grant. `GET /v1/sessions/:id/continuity` supplies a verified `History`, current turn IDs, revision and optional execution environments. Reads can revalidate a cursor without downloading the same history again. A blocked response, read failure, unrelated session or missing page cannot replace the verified conversation. An active or unsettled turn continues to be followed while parked. Reopening a closed tab requires a new full authenticated read.
 

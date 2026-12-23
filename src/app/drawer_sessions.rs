@@ -159,7 +159,7 @@ impl Row<'_> {
     fn details<'a>(&'a self, app: &'a MobileApp, now: u64) -> Details<'a> {
         let mut details = self.source.details(self.tab.map(|(_, state)| state));
         let Source::Computer(s) = self.source else { return details };
-        if let Some((tab, state)) = self.tab.filter(|(_, state)| app.native_status_for(state).is_some()) {
+        if let Some((tab, state)) = self.tab.filter(|(tab, _)| app.shows_native_context(*tab)) {
             details.runtime = Some(Runtime::Serverless);
             details.machine_until = app.native_deadline(tab, now).filter(|_| !app.offline);
             details.machine = details.machine_until.and(state.execution_environments.as_deref())
@@ -321,7 +321,7 @@ impl MobileApp {
                 Source::Tab(id, state) => Some((id, state)),
                 _ => id.and_then(|id| open.get(id).copied()),
             };
-            let hosted = tab.is_some_and(|(_, state)| self.native_status_for(state).is_some());
+            let hosted = tab.is_some_and(|(tab, _)| self.shows_native_context(tab));
             let branch = source.branch(tab).filter(|_| !hosted);
             if !source.matches(query) && !branch.is_some_and(|b| b.to_lowercase().contains(query)) {
                 continue;

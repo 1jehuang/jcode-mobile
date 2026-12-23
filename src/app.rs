@@ -3737,10 +3737,13 @@ impl MobileApp {
         let preview = preview_tab.is_some();
         let editable = (!preview && self.voice.sending()).then(|| self.unreserved_attachments());
         let pending = editable.as_deref().unwrap_or(pending);
-        let computer = self.computer_session(preview_tab.unwrap_or(self.active_tab));
+        let tab = preview_tab.unwrap_or(self.active_tab);
+        let computer = self.computer_session(tab);
+        let hosted_view = self.shows_native_context(tab);
         let local = session.computer_draft.is_some() || computer.is_some();
         let hosted = computer.and_then(|_| self.native_status_for(session));
-        let text_only = hosted.is_some() && !pending.is_empty();
+        // Removing media cannot resolve an earlier tool or a pending check.
+        let text_only = hosted.is_some_and(|status| status.ready()) && !pending.is_empty();
         let moving_to_cloud = local
             && session
                 .session_id
@@ -3822,7 +3825,7 @@ impl MobileApp {
         };
         let spare = spare - camera_height;
         let draft_space = line_height * if self.keyboard_up { 6. } else { 1. };
-        let usage = if hosted.is_none() && !compact && spare >= usage_height + draft_space {
+        let usage = if !hosted_view && !compact && spare >= usage_height + draft_space {
             self.render_composer_usage(session, preview_tab, t, window, cx)
         } else {
             None
@@ -3846,7 +3849,7 @@ impl MobileApp {
             let machine = label(host.clone(), t.text_muted, 10.5).truncate();
             (div(), div().id("chat-metadata").child(machine))
         } else {
-            self.render_composer_context(session, computer, preview, cloud_failover, environments, t, cx)
+            self.render_composer_context(session, computer, preview, cloud_failover, hosted_view, environments, t, cx)
         };
         let repository = if choosing {
             div().flex_none().w_full().flex().items_center().gap(px(attachments::ACTION_GAP))
@@ -3987,9 +3990,9 @@ impl MobileApp {
                         if focused { t.text } else { t.text_muted },
                     ))
                     .child(
-                        round_button("attach-photo", if choosing { "×" } else { "+" }, t.text_secondary, !preview && (choosing || hosted.is_none()), t)
+                        round_button("attach-photo", if choosing { "×" } else { "+" }, t.text_secondary, !preview && (choosing || !hosted_view), t)
                             .a11y_button(if choosing { "Close attachments" } else { "Add attachment" })
-                            .when(!preview && (choosing || hosted.is_none()), |d| {
+                            .when(!preview && (choosing || !hosted_view), |d| {
                                 d.on_click(
                                     cx.listener(|this, _, _, cx| this.toggle_attach_menu(cx)),
                                 )

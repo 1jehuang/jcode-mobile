@@ -25,6 +25,14 @@ pub(super) const LIVE_FOR_MS: u64 = 45_000;
 // Don't hold cloud-only accounts for the full HTTP timeout on a stalled list.
 const STARTUP_DISCOVERY_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
+// Login-scoped negative evidence only. A legacy context label protects
+// against transfer but is not a durable native continuation endpoint.
+#[derive(Default)]
+struct HostedHint {
+    native: bool,
+    started: bool,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     startup_list_pending: bool,
@@ -37,7 +45,7 @@ pub(super) struct State {
     chats: std::collections::HashMap<u64, chat::LocalChat>,
     // A missing hint on a later response must not silently turn Send into
     // Transfer. This is a negative guard, never authority to send or attach.
-    hosted: std::collections::HashSet<String>,
+    hosted: std::collections::HashMap<String, HostedHint>,
     pub(super) shortcut_sheet: Option<shortcuts::Sheet>,
     // A source can be closed and reopened under another tab ID mid-command.
     starting_sessions: std::collections::HashSet<String>,
@@ -75,12 +83,16 @@ impl State {
 
     fn remember_runtime(&mut self, row: &SyncedSession) {
         if Self::serverless_hint(row) {
-            self.hosted.insert(row.session_id.clone());
+            let hint = self.hosted.entry(row.session_id.clone()).or_default();
+            hint.native |= row.native_serverless();
+            hint.started |= row.busy || row.pending_delivery == Some(true)
+                || row.message_count.is_some_and(|n| n > 0)
+                || row.last_message_preview.as_deref().is_some_and(|s| !s.is_empty());
         }
     }
 
     fn known_serverless(&self, row: &SyncedSession) -> bool {
-        Self::serverless_hint(row) || self.hosted.contains(&row.session_id)
+        Self::serverless_hint(row) || self.hosted.contains_key(&row.session_id)
     }
 
     /// Preserve stable input order for ties. The drawer sorts the merged feed
@@ -1203,7 +1215,7 @@ impl MobileApp {
                 self.synced.polling = None;
                 self.synced.error = None;
                 let active_source = self.session.session_id.as_deref() == Some(source)
-                    && !self.synced.hosted.contains(source)
+                    && !self.synced.hosted.contains_key(source)
                     && (!self.drawer_open || self.synced.selected.as_deref() == Some(source));
                 if active_source {
                     self.synced.selected = None;
