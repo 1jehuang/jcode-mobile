@@ -13,11 +13,14 @@ impl MobileApp {
         // The preview has its own history, but must never mark a parked
         // transport connected just to hide a transient opening indicator.
         let loaded = self.has_local_history(id) || !session.transcript.is_empty();
-        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded && !self.network_unavailable;
-        let mut status = if self.network_unavailable && !loaded {
-            Some(label(connection_feedback::Notice::Offline.title(), t.error, 12.).text_center())
+        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded && !self.phone_offline();
+        let mut status = if let Some(issue) = self.link_notice(id, session)
+            && issue.kind != connection_feedback::Kind::Connecting
+            && (!parked.lazy_startup || self.phone_offline())
+        {
+            Some(label(issue.title(), issue.color(t), 12.).text_center())
         } else {
-            Self::connection_status_text_for(session)
+            self.connection_status_text_for(id, session)
                 .filter(|_| !(parked.lazy_startup && loaded))
                 .map(|text| orb_row(text, t.text_muted))
         };
@@ -25,7 +28,7 @@ impl MobileApp {
         let glass = glass::Glass::default();
         let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
         let empty = earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
-        let feedback = if !empty && (!parked.lazy_startup || self.network_unavailable) {
+        let feedback = if !empty && (!parked.lazy_startup || self.phone_offline()) {
             self.link_notice(id, session).map(connection_feedback::Placement::Docked)
         } else {
             None
@@ -101,7 +104,7 @@ impl MobileApp {
                 let observed = (!self.map.visible()).then(|| Self::observe_activity(id, session, false, window, cx));
                 rows.push(self.activity_row(id, session, activity, observed, t).into_any_element());
             }
-            if let Some(error) = &session.error_banner && !self.cached_sync_outage(id, session) {
+            if let Some(error) = &session.error_banner {
                 rows.push(banner(error, t.error, t).into_any_element());
                 if rate_limit { rows.push(account_router_card(session, t).into_any_element()); }
             }

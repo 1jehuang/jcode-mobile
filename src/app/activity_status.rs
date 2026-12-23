@@ -76,12 +76,12 @@ impl MobileApp {
     /// The last agent phase may be stale while waiting for the transport.
     /// Report what the phone knows without marking the turn done or failed.
     pub(super) fn delayed_activity(&self, tab: u64, session: &SessionState) -> Option<&'static str> {
-        use connection_feedback::Notice;
-        match self.link_notice(tab, session)? {
-            Notice::Offline => Some("Updates paused while offline"),
-            Notice::SyncRetrying => Some("Sync paused"),
-            Notice::Interrupted => Some("Checking for your reply"),
-            Notice::Slow => Some("Updates delayed"),
+        use connection_feedback::Kind;
+        match self.link_notice(tab, session)?.kind {
+            Kind::Phone => Some("Updates paused while phone is offline"),
+            Kind::Relay(_) | Kind::Hosted => Some("Sync paused"),
+            Kind::Interrupted => Some("Checking for your reply"),
+            Kind::Slow => Some("Updates delayed"),
             _ => None,
         }
     }

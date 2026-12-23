@@ -151,9 +151,11 @@ fn retry_is_not_an_option_for_an_ambiguous_create_or_pending_send(cx: &mut TestA
     draw(cx);
     assert!(cx.debug_bounds("retry-connection").is_some());
     view.update(cx, |app, _| {
-        assert!(app.may_retry_read(Notice::History));
+        let issue = app.link_notice(app.active_tab, &app.session).unwrap();
+        assert_eq!(issue.kind, Kind::History);
+        assert!(app.may_retry_read(issue));
         app.session.apply(history(serde_json::json!([])));
-        assert!(!app.may_retry_read(Notice::History), "late touch after recovery");
+        assert!(!app.may_retry_read(issue), "late touch after recovery");
     });
 }
 
@@ -188,7 +190,7 @@ fn a_replacement_open_gets_its_own_deadline_and_rejects_old_failures(cx: &mut Te
     assert!(cx.debug_bounds("loading-screen").is_none());
     assert!(cx.debug_bounds("retry-connection").is_some());
     view.read_with(cx, |app, _| {
-        assert!(app.session.history_unavailable);
+        assert!(app.session.history_failed_at.is_some());
         assert_eq!(app.session.phase, ConnectionPhase::Connected);
         assert!(app.session.error_banner.is_none());
     });

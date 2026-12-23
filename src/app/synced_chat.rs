@@ -1,5 +1,6 @@
 //! Synced computer history and delivery to sessions still running there.
 use super::{MobileApp, same_account};
+use crate::app::connection_feedback::ReadOutage;
 #[path = "synced_history.rs"]
 mod history;
 #[path = "native_continuity.rs"]
@@ -14,7 +15,7 @@ use jcode_mobile_core::{
     mobile_sync::{self, Command, SyncedSession},
     session::{ConnectionPhase, LinkHealth, SessionState},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const DELIVERY_UNCERTAIN: &str = "Delivery is uncertain. Check the computer before sending again. This message will not be retried automatically.";
 
@@ -23,7 +24,7 @@ const DELIVERY_UNCERTAIN: &str = "Delivery is uncertain. Check the computer befo
 mod tests;
 
 enum LocalPoll {
-    Transcript(Result<Tail, String>),
+    Transcript(Result<Tail, mobile_sync::ReadFailure>),
     Command {
         expected: String,
         result: Result<Command, String>,
@@ -111,9 +112,9 @@ async fn fetch_local_poll(
             }
         } else if metadata_only {
             // Parked chats and verified hosted histories only need presence.
-            LocalPoll::Transcript(mobile_sync::lookup(&account, &id).map(Tail::metadata))
+            LocalPoll::Transcript(mobile_sync::read_lookup(&account, &id).map(Tail::metadata))
         } else {
-            LocalPoll::Transcript(mobile_sync::transcript_window(
+            LocalPoll::Transcript(mobile_sync::read_transcript_window(
                 &account, &id, None, revision.as_deref(),
             ).map(Tail::from))
         }
@@ -137,6 +138,10 @@ async fn fetch_local_poll(
 
 pub(super) struct LocalChat {
     session: SyncedSession,
+    // The relay can be reachable while the computer is no longer accepting
+    // messages. Neither is evidence about a hosted gateway or the phone.
+    relay_outage: Option<ReadOutage>,
+    inactive_since: Option<SystemTime>,
     // Transcript polls can carry a newer account report than the catalog.
     // A swipe-only history read never renews the displayed route or limits.
     context_poll_ms: Option<u64>,
@@ -176,6 +181,8 @@ impl LocalChat {
                 || crate::app::session_facts::live_legacy_sandbox(&session))
                 .then(|| observed_ms.saturating_add(super::LIVE_FOR_MS)),
             session,
+            relay_outage: None,
+            inactive_since: None,
             context_poll_ms: None,
             submitting: false,
             pending: None,
@@ -223,6 +230,14 @@ impl LocalChat {
 }
 
 impl MobileApp {
+    pub(in crate::app) fn relay_outage(&self, tab: u64) -> Option<ReadOutage> {
+        self.synced.chats.get(&tab)?.relay_outage
+    }
+
+    pub(in crate::app) fn computer_inactive_since(&self, tab: u64) -> Option<SystemTime> {
+        self.synced.chats.get(&tab)?.inactive_since
+    }
+
     pub(in crate::app) fn computer_session(&self, tab: u64) -> Option<&SyncedSession> {
         let chat = self.synced.chats.get(&tab)?;
         Some(&chat.session)
@@ -424,8 +439,7 @@ impl MobileApp {
     pub(in crate::app) fn acknowledge_local_delivery(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = self.synced.chats.get_mut(&self.active_tab) {
             chat.uncertain = false;
-            // A newer poll may have replaced the uncertainty warning with a
-            // connectivity error. Checking delivery does not resolve that error.
+            // Acknowledging an uncertain delivery cannot clear a read outage.
             if self.session.error_banner.as_deref().is_some_and(|error| {
                 error == DELIVERY_UNCERTAIN || error.starts_with("Message delivery uncertain: ")
             }) {
@@ -762,7 +776,7 @@ impl MobileApp {
                             Some((
                                 chat.session.session_id.clone(),
                                 chat.pending.clone(),
-                                this.offline,
+                                this.offline || this.phone_offline(),
                                 parked || (chat.native.projected() && !chat.session.live),
                                 chat.history.revision.clone(),
                             ))
@@ -899,7 +913,7 @@ impl MobileApp {
             prior_prompt: None,
             prompt_count: None,
         }));
-        self.apply_local_tail(tab, tail, error);
+        self.apply_local_tail(tab, tail.map_err(|_| mobile_sync::ReadFailure::Unreachable), error);
     }
 
     pub(in crate::app) fn pending_local_voice(&self) -> Option<(&str, &[SessionImage])> {

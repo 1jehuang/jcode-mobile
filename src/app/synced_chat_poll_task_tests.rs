@@ -298,7 +298,7 @@ fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui:
         let tab = app.active_tab;
         app.synced.chats.get_mut(&tab).unwrap().pending = Some(command("queued").command_id);
         app.apply_local_command(tab, Some(Ok(command("failed"))));
-        app.apply_local_tail(tab, Err("timeout".into()), None);
+        app.apply_local_tail(tab, Err(mobile_sync::ReadFailure::Timeout), None);
         assert_eq!(app.session.error_banner.as_deref(), Some("Desktop rejected message"));
         assert_eq!(app.composer.read(cx).text(), "Unsent draft");
         assert!(app.synced.chats[&tab].pending.is_none());

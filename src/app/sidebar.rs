@@ -128,7 +128,7 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn drawer_width(&self) -> f32 {
+    pub(super) fn drawer_width(&self) -> f32 {
         let screen = self.screen_span().map_or_else(|| self.content_width(), |(_, w)| w);
         (screen * WIDTH_SHARE).min(MAX_WIDTH).max(1.)
     }
@@ -583,6 +583,12 @@ pub(super) fn time_ago(created_ms: u64, now_ms: u64) -> String {
 
 /// The label and the first wall-clock millisecond when it will change.
 pub(super) fn time_ago_and_next(created_ms: u64, now_ms: u64) -> (String, u64) {
+    let (age, next) = elapsed_and_next(created_ms, now_ms);
+    (format!("{age} ago"), next)
+}
+
+/// Use the same unit boundaries for an ongoing outage as for a past message.
+pub(super) fn elapsed_and_next(created_ms: u64, now_ms: u64) -> (String, u64) {
     const MIN: u64 = 60_000;
     const HOUR: u64 = 60 * MIN;
     const DAY: u64 = 24 * HOUR;
@@ -597,7 +603,7 @@ pub(super) fn time_ago_and_next(created_ms: u64, now_ms: u64) -> (String, u64) {
     };
     let count = age / unit;
     let next = (count + 1).saturating_mul(unit).min(limit);
-    (format!("{count}{suffix} ago"), created_ms.saturating_add(next))
+    (format!("{count}{suffix}"), created_ms.min(now_ms).saturating_add(next))
 }
 
 #[cfg(test)]

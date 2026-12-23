@@ -10,6 +10,7 @@ mod shortcuts;
 #[path = "niri_layout_tests.rs"]
 mod niri_layout_tests;
 use super::a11y::A11yExt as _;
+use super::connection_feedback::{Notice, ReadOutage};
 use super::{MobileApp, Screen};
 use crate::haptics::{self, Haptic};
 use crate::theme::Theme;
@@ -57,6 +58,11 @@ pub(super) struct State {
     uncertain_command: Option<(String, String)>,
     polling: Option<String>,
     error: Option<String>,
+    // A successful catalog doesn't validate a failed command or notification
+    // read. Retain these independently through refresh starts and retries.
+    catalog_outage: Option<ReadOutage>,
+    commands_outage: Option<ReadOutage>,
+    lookup_outage: Option<ReadOutage>,
     /// Additional pages explicitly requested in the drawer.
     pub(super) visible_pages: usize,
     pub(super) folder_pages: usize,
@@ -578,6 +584,9 @@ impl MobileApp {
         };
         self.keep_current_tab();
         self.synced.external_open += 1;
+        if !self.synced.external_retry.as_ref().is_some_and(|(old, _)| old == &id) {
+            self.synced.lookup_outage = None;
+        }
         if self.route_known_local_chat(&id, reply.clone(), cx) {
             self.synced.external_loading = false;
             self.synced.external_retry = None;
@@ -608,7 +617,7 @@ impl MobileApp {
         let request_account = account.clone();
         let request_id = id.clone();
         let task =
-            cx.background_spawn(async move { mobile_sync::lookup(&request_account, &request_id) });
+            cx.background_spawn(async move { mobile_sync::read_lookup(&request_account, &request_id) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -626,14 +635,15 @@ impl MobileApp {
                 }
                 match result {
                     Ok(session) => {
+                        this.synced.lookup_outage = None;
                         this.synced.external_retry = None;
                         let mut sessions = this.synced.sessions.clone();
                         sessions.retain(|s| s.session_id != id);
                         sessions.push(session);
                         this.apply_external_sessions(id, reply, sessions, cx);
                     }
-                    Err(e) => {
-                        this.synced.error = Some(format!("Tap here to retry opening session: {e}"));
+                    Err(failure) => {
+                        ReadOutage::record(&mut this.synced.lookup_outage, failure);
                         this.fallback_startup_cloud(cx);
                     }
                 }
@@ -759,7 +769,7 @@ impl MobileApp {
             .detach();
         }
         let request_account = account.clone();
-        let task = cx.background_spawn(async move { mobile_sync::list(&request_account) });
+        let task = cx.background_spawn(async move { mobile_sync::read_list(&request_account) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let applied = this.update(cx, |this, cx| {
@@ -771,7 +781,7 @@ impl MobileApp {
             // Opening a conversation must not wait for the transfer receipts.
             let request_account = account.clone();
             let commands = cx
-                .background_spawn(async move { mobile_sync::commands(&request_account) })
+                .background_spawn(async move { mobile_sync::read_commands(&request_account) })
                 .await;
             this.update(cx, |this, cx| {
                 this.complete_synced_commands(&account, generation, epoch, commands, cx);
@@ -952,7 +962,7 @@ impl MobileApp {
         generation: u64,
         epoch: u64,
         foreground: bool,
-        result: Result<Vec<SyncedSession>, String>,
+        result: Result<Vec<SyncedSession>, mobile_sync::ReadFailure>,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.synced_request_current(account, generation) || self.synced.refresh_epoch != epoch {
@@ -960,14 +970,15 @@ impl MobileApp {
         }
         let sessions = match result {
             Ok(sessions) => sessions,
-            Err(error) => {
+            Err(failure) => {
                 self.synced.loading = false;
-                self.synced.error = Some(error);
+                ReadOutage::record(&mut self.synced.catalog_outage, failure);
                 self.fallback_startup_cloud(cx);
                 cx.notify();
                 return false;
             }
         };
+        self.synced.catalog_outage = None;
         // Keep the initial non-niri behavior, but discover newly positioned
         // clients on each fresh list. A closed phone tab stays dismissed until
         // explicitly reopened or a later laptop focus event targets it.
@@ -1022,8 +1033,9 @@ impl MobileApp {
             Ok((sessions, commands)) => (Ok(sessions), commands),
             Err(error) => (Err(error), Ok(vec![])),
         };
-        if self.apply_synced_catalog(account, generation, epoch, false, sessions, cx) {
-            self.complete_synced_commands(account, generation, epoch, commands, cx);
+        let unavailable = |_| mobile_sync::ReadFailure::Unreachable;
+        if self.apply_synced_catalog(account, generation, epoch, false, sessions.map_err(unavailable), cx) {
+            self.complete_synced_commands(account, generation, epoch, commands.map_err(unavailable), cx);
         }
     }
 
@@ -1032,7 +1044,7 @@ impl MobileApp {
         account: &Account,
         generation: u64,
         epoch: u64,
-        result: Result<Vec<Command>, String>,
+        result: Result<Vec<Command>, mobile_sync::ReadFailure>,
         cx: &mut Context<Self>,
     ) {
         if !self.synced_request_current(account, generation) || self.synced.refresh_epoch != epoch {
@@ -1041,6 +1053,7 @@ impl MobileApp {
         self.synced.loading = false;
         match result {
             Ok(mut commands) => {
+                self.synced.commands_outage = None;
                 // A list request can predate a successful copy POST. A stale
                 // inventory cannot drop the source's pending-delivery gate.
                 if let Some(previous) = self.synced.commands.iter().find(|command| {
@@ -1090,7 +1103,7 @@ impl MobileApp {
                     self.poll_transfer(command, account.clone(), cx);
                 }
             }
-            Err(error) => self.synced.error = Some(error),
+            Err(failure) => { ReadOutage::record(&mut self.synced.commands_outage, failure); }
         }
         cx.notify();
     }
@@ -1302,41 +1315,50 @@ impl MobileApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let delayed = (self.synced.loading || self.synced.external_loading)
+        let issue = self.phone_notice().or_else(|| {
+            self.synced.lookup_outage.filter(|_| self.synced.external_retry.is_some())
+                .or(self.synced.catalog_outage)
+                .or(self.synced.commands_outage)
+                .map(Notice::from)
+        });
+        let retry = self.synced.external_retry.is_some() && !self.synced.external_loading && !self.phone_offline();
+        let delayed = issue.is_none() && (self.synced.loading || self.synced.external_loading)
             && super::connection_feedback::slow_wait(
                 SharedString::from(format!("sync-wait-{}-{}-{}", self.auth_generation, self.synced.refresh_epoch, self.synced.external_open)),
                 window, cx,
             );
-        let status = self.synced.error.clone().unwrap_or_else(|| {
-            if self.network_unavailable {
-                "You're offline".into()
-            } else if delayed {
-                super::connection_feedback::Notice::Slow.title().into()
-            } else if self.synced.external_loading {
-                "Finding notification's session…".into()
-            } else if self.synced.loading {
-                if self.synced.sessions.is_empty() {
-                    "Loading synced sessions…"
-                } else {
-                    "Refreshing synced sessions…"
-                }
-                .into()
+        let status = if let Some(issue) = issue {
+            issue.schedule("drawer-outage", window, cx);
+            let cells = ((self.drawer_width() - 36.) / (0.6 * f32::from(crate::system::fs(12.)))) as usize;
+            let title = issue.compact_title(cells.saturating_sub(if retry { 8 } else { 0 }));
+            if retry { format!("{title} · Retry") } else { title }
+        } else if let Some(error) = self.synced.error.clone() {
+            error
+        } else if delayed {
+            "Sync is taking longer than usual".into()
+        } else if self.synced.external_loading {
+            "Finding notification's session…".into()
+        } else if self.synced.loading {
+            if self.synced.sessions.is_empty() {
+                "Loading synced sessions…".into()
             } else {
-                String::new()
+                "Refreshing synced sessions…".into()
             }
-        });
+        } else {
+            String::new()
+        };
         (!status.is_empty()).then(|| {
             div()
                 .id("drawer-local-status")
                 .debug_selector(|| "drawer-local-status".into())
-                .aria_label(status.clone())
-                .role(if self.synced.external_retry.is_some() && !self.synced.external_loading { gpui::Role::Button } else { gpui::Role::Status })
+                .aria_label(if retry { format!("{status}. Tap to retry opening this session.") } else { status.clone() })
+                .role(if retry { gpui::Role::Button } else { gpui::Role::Status })
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some((id, reply)) = this
                         .synced
                         .external_retry
                         .clone()
-                        .filter(|_| !this.synced.external_loading)
+                        .filter(|_| !this.synced.external_loading && !this.phone_offline())
                     {
                         this.open_external_session(id, reply, cx);
                     }
@@ -1351,7 +1373,7 @@ impl MobileApp {
                         .synced
                         .error
                         .as_deref()
-                        .is_some_and(|e| e != mobile_sync::SYNC_UNAVAILABLE) || self.network_unavailable
+                        .is_some_and(|e| e != mobile_sync::SYNC_UNAVAILABLE) || issue.is_some()
                     {
                         t.error
                     } else if delayed {

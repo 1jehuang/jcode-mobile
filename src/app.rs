@@ -146,7 +146,7 @@ pub struct MobileApp {
     /// Test instances never read credentials, connect, or change persistent state.
     offline: bool,
     /// Device-wide path loss, independent of a particular account or server.
-    network_unavailable: bool,
+    phone_offline_since: Option<std::time::SystemTime>,
     /// Soft keyboard currently covers the bottom of the screen.
     keyboard_up: bool,
     screen: Screen,
@@ -446,7 +446,7 @@ impl MobileApp {
             .flatten();
         let mut app = Self {
             offline,
-            network_unavailable: false,
+            phone_offline_since: None,
             screen: Screen::SignIn,
             safe,
             device: None,
@@ -1153,7 +1153,7 @@ impl MobileApp {
 
     fn reconnect(&mut self, cx: &mut Context<Self>) {
         // Keep the existing pump, drafts and in-flight work during path loss.
-        if self.network_unavailable {
+        if self.phone_offline() {
             return;
         }
         // A manual refresh must not replace the pump that owns the receipt.
@@ -1663,7 +1663,7 @@ impl MobileApp {
         if matches!(self.session.phase, ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected) {
             self.waking_draft = None;
         }
-        if self.network_unavailable || self.session.phase != ConnectionPhase::Connected
+        if self.phone_offline() || self.session.phase != ConnectionPhase::Connected
             || self.session.session_id.is_none() || self.attaching_media()
         {
             return;
@@ -1684,7 +1684,7 @@ impl MobileApp {
 
     fn send_draft(&mut self, cx: &mut Context<Self>) {
         // Keyboard submit must respect the same guard as the touch control.
-        if self.network_unavailable || self.attaching_media() || self.voice.starting || self.voice.recording.is_some()
+        if self.phone_offline() || self.attaching_media() || self.voice.starting || self.voice.recording.is_some()
             || self.voice.busy || self.voice.sending()
         {
             return;
@@ -2016,11 +2016,14 @@ impl MobileApp {
         }
     }
 
-    fn render_sign_in(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sign_in(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let code_step = self.login_token.is_some();
         // Keep an explicit action: the iOS number pad has no return key.
         let status: Option<String> = match (code_step, self.signing_in) {
-            _ if self.network_unavailable => Some("You're offline. Check Wi-Fi or mobile data.".into()),
+            _ if let Some(phone) = self.phone_notice() => {
+                phone.schedule("sign-in-outage", window, cx);
+                Some(format!("{}. Check Wi-Fi or mobile data.", phone.title()))
+            }
             (false, true) => Some("Sending a code…".into()),
             (true, true) => Some("Signing in…".into()),
             (true, false) => Some(format!(
@@ -2175,7 +2178,7 @@ impl MobileApp {
                         .on_click(cx.listener(|this, _, _, cx| this.sign_in_step(cx))),
                     )
                     .when_some(status, |d, s| {
-                        let row = if self.signing_in && !self.network_unavailable {
+                        let row = if self.signing_in && !self.phone_offline() {
                             orb_row(s, t.text_secondary)
                         } else {
                             div().child(
@@ -2896,9 +2899,7 @@ impl MobileApp {
         for card in voice_cards {
             rows.push(card.into_any_element());
         }
-        let chat_error = if self.cached_sync_outage(self.active_tab, &self.session) {
-            None
-        } else if self.can_review_cloud_account()
+        let chat_error = if self.can_review_cloud_account()
             && self.session.error_banner.as_deref() == Some(jcode_mobile_core::LOGIN_REFRESH_FAILED)
         {
             Some("Cloud couldn't refresh the provider login. Tap to choose another model, or sign in again on your computer.".to_owned())
@@ -2946,19 +2947,22 @@ impl MobileApp {
         let opening = empty && chat_error.is_none()
             && ((self.open_resumes && self.open_started.is_some()) || self.opening_local_history());
         let problem = self.connection_problem(opening, window, cx);
-        use connection_feedback::{Notice, OpenSpace, Placement};
+        if let Some(notice) = problem {
+            notice.schedule("chat-outage", window, cx);
+        }
+        use connection_feedback::{Kind, Notice, OpenSpace, Placement};
         let space = if empty { self.open_space(window) } else { OpenSpace::Full };
         let compact = space != OpenSpace::Full;
         let composer_only = space == OpenSpace::ComposerOnly && chat_error.is_none();
         let feedback = match problem {
             Some(p) if !empty || composer_only => Some(Placement::Docked(p)),
             Some(p) if chat_error.is_none()
-                && (opening || self.session.session_id.is_some() || self.keyboard_up) => Some(Placement::Panel(p)),
+                && (opening || (self.session.session_id.is_some() && recent.is_none()) || self.keyboard_up) => Some(Placement::Panel(p)),
             // A cached transcript must not jump when progress becomes slow
             // or the fresh snapshot arrives. Share the same fixed-height row.
             None if (opening && composer_only) || (!empty && matches!(self.session.phase,
                 ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. })) => {
-                Some(Placement::Docked(Notice::Connecting))
+                Some(Placement::Docked(Notice::new(Kind::Connecting, None)))
             }
             None if opening && compact => Some(Placement::Opening),
             _ => None,
@@ -3297,25 +3301,25 @@ impl MobileApp {
             .children(recent)
     }
 
-    /// Provisioning/connecting line shown on an empty session.
+    /// The same diagnosis applies to an empty session and a loaded chat.
     fn connection_status_text(&self) -> Option<String> {
-        Self::connection_status_text_for(&self.session)
+        self.connection_status_text_for(self.active_tab, &self.session)
     }
 
-    fn connection_status_text_for(session: &SessionState) -> Option<String> {
-        Some(match &session.phase {
-            ConnectionPhase::Connected | ConnectionPhase::Failed { .. } => return None,
-            ConnectionPhase::Connecting => "Connecting to Jcode Cloud…".to_string(),
-            ConnectionPhase::Provisioning { message } => message.clone(),
-            ConnectionPhase::Reconnecting { attempt } => format!("Reconnecting ({attempt})…"),
-            ConnectionPhase::Disconnected => "Disconnected".into(),
-            ConnectionPhase::Sleeping => "Workspace paused · Send to resume".into(),
-        })
+    fn connection_status_text_for(&self, tab: u64, session: &SessionState) -> Option<String> {
+        let issue = self.link_notice(tab, session)?;
+        if issue.kind == connection_feedback::Kind::Connecting {
+            return Some(match &session.phase {
+                ConnectionPhase::Provisioning { message } => message.clone(),
+                _ => "Connecting to Jcode Cloud…".into(),
+            });
+        }
+        Some(issue.title())
     }
 
     fn connection_status(&self, problem: Option<connection_feedback::Notice>, t: &Theme) -> AnyElement {
         let (row, text) = if let Some(issue) = problem {
-            (label(issue.title(), issue.color(t), 12.).text_center(), issue.title().to_string())
+            (label(issue.title(), issue.color(t), 12.).text_center(), issue.spoken())
         } else if let Some(text) = self.connection_status_text() {
             (orb_row(text.clone(), t.text_muted), text)
         } else {
@@ -3983,7 +3987,7 @@ impl MobileApp {
                             if cells < REMOVE.len() { "Remove attachments" } else { REMOVE }
                         } else if let Some(status) = hosted {
                             status.composer_label(cells)
-                        } else if self.network_unavailable {
+                        } else if self.phone_offline() {
                             "Offline. Your draft stays here."
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
@@ -4104,13 +4108,13 @@ impl MobileApp {
                                 "send",
                                 if sleeping && !has_text { "↻" } else { "↑" },
                                 t.text_strong,
-                                !self.network_unavailable && ready && (has_text || sleeping),
+                                !self.phone_offline() && ready && (has_text || sleeping),
                                 t,
                             )
                             .a11y_button(if attaching {
                                 "Preparing attachment"
-                            } else if self.network_unavailable {
-                                "Offline. Your draft stays here."
+                            } else if self.phone_offline() {
+                                "Phone offline. Your draft stays here."
                             } else if text_only {
                                 "Remove attachments to send on serverless"
                             } else if let Some(status) = hosted {
@@ -4128,7 +4132,7 @@ impl MobileApp {
                             } else {
                                 "Send message"
                             })
-                            .when(!self.network_unavailable && ready && (has_text || sleeping), |d| {
+                            .when(!self.phone_offline() && ready && (has_text || sleeping), |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
                                     let pressed = cx.try_global::<crate::platform::PanInput>()
                                         .and_then(crate::platform::PanInput::tap_started);
@@ -4253,14 +4257,16 @@ impl MobileApp {
                             .px(px(12.))
                             .pb(px(8.))
                             .child(if empty {
-                                let message = if self.network_unavailable {
-                                    "You're offline. Check Wi-Fi or mobile data."
-                                } else if matches!(self.session.phase, ConnectionPhase::Disconnected | ConnectionPhase::Failed { .. } | ConnectionPhase::Reconnecting { .. }) {
-                                    "Not connected. Reconnect to load models."
+                                let message = if let Some(issue) = self.link_notice(self.active_tab, &self.session)
+                                    && issue.kind != connection_feedback::Kind::Connecting
+                                {
+                                    issue.spoken()
+                                } else if matches!(self.session.phase, ConnectionPhase::Failed { .. }) {
+                                    "Cloud connection failed. Reconnect to load models.".to_owned()
                                 } else if connection_feedback::slow_wait(("models-wait", self.session.connection_epoch), window, cx) {
-                                    "Models are slow to load. Check your connection."
+                                    "Models are slow to load. Check your connection.".to_owned()
                                 } else {
-                                    "Loading models…"
+                                    "Loading models…".to_owned()
                                 };
                                 label(message, t.text_secondary, 13.)
                                     .whitespace_normal().p(px(8.))
@@ -4716,7 +4722,7 @@ impl Render for MobileApp {
         let kb_visible = self.device.is_some() && bottom > self.safe.bottom + 0.5;
         let t = Theme::get(cx);
         let body = match self.screen {
-            Screen::SignIn => self.render_sign_in(&t, cx),
+            Screen::SignIn => self.render_sign_in(&t, window, cx),
             Screen::Chat => self.render_chat(&t, window, cx),
             Screen::Settings => self.render_settings(&t, cx),
         };

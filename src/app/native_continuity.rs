@@ -155,7 +155,7 @@ pub(super) struct NativeChat {
     relay_at: Option<u64>,
     verified: Option<Verification>,
     refreshing: bool,
-    failed: bool,
+    failed_since: Option<SystemTime>,
     delivery: Option<Delivery>,
     // An edit revokes permission to send or clear, not the pending receipt.
     submitted: Option<String>,
@@ -194,7 +194,6 @@ impl NativeChat {
         self.relay_at = None;
         self.verified = None;
         self.refreshing = false;
-        self.failed = false;
         self.delivery = match self.delivery.take() {
             Some(Delivery::Preparing | Delivery::Waiting(_)) => None,
             Some(Delivery::Posting(turn)) => Some(Delivery::Uncertain(turn)),
@@ -204,6 +203,7 @@ impl NativeChat {
             self.submitted = None;
         }
         if closed {
+            self.failed_since = None;
             // Drop the grant and history validator with the tab. A retained
             // delivery can only resolve against a new full authenticated read.
             self.snapshot = None;
@@ -396,10 +396,9 @@ impl MobileApp {
 
     // A relay heartbeat proves presence, not that we read the hosted
     // conversation. Keep the warning until its own refresh succeeds.
-    pub(in crate::app) fn hosted_refresh_failed(&self, tab: u64) -> bool {
-        self.synced.chats.get(&tab).is_some_and(|chat| {
-            chat.native.failed && chat.session.native_serverless() && self.native_route(chat)
-        })
+    pub(in crate::app) fn hosted_failed_since(&self, tab: u64) -> Option<SystemTime> {
+        let chat = self.synced.chats.get(&tab)?;
+        chat.native.failed_since.filter(|_| chat.session.native_serverless() && self.native_route(chat))
     }
 
     pub(in crate::app) fn native_status_for(&self, state: &SessionState) -> Option<Status> {
@@ -444,10 +443,10 @@ impl MobileApp {
         {
             return Some(Status::Waiting);
         }
-        if self.offline || self.network_unavailable
+        if self.offline || self.phone_offline()
             || !self.account.as_ref().is_some_and(continuity::eligible)
             || !chat.session.native_serverless()
-            || native.failed
+            || native.failed_since.is_some()
             || self.tab_session(tab).and_then(|s| s.session_id.as_ref()) != Some(id)
             || !self.tab_order.contains(&tab)
             || state.phase == ConnectionPhase::Disconnected
@@ -548,13 +547,16 @@ impl MobileApp {
         };
         let Ok(Update { snapshot, history }) = result else {
             native.verified = None;
-            native.failed = true;
+            native.failed_since.get_or_insert_with(SystemTime::now);
             cx.notify();
             return;
         };
         if snapshot.session_id != chat.session.session_id || !chat.session.native_serverless() {
             native.verified = None;
             return;
+        }
+        if native.failed_since.take().is_some() {
+            cx.notify();
         }
         // A busy heartbeat can precede admission. Probe for an active turn
         // before expiry without replacing live laptop work with an older
@@ -584,7 +586,6 @@ impl MobileApp {
             }
             _ => None,
         };
-        native.failed = false;
         native.verified = Some(Verification {
             account: account.clone(),
             generation: self.auth_generation,

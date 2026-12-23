@@ -17,7 +17,6 @@ use std::time::Instant;
 // A tool-heavy 64-message window can be shorter than one phone screen.
 // Bound the work even for a long run of messages with no visible rows.
 const PREFETCH_PAGES: u8 = 3;
-const POLL_ERROR: &str = "Computer sync unavailable: ";
 
 #[derive(Default)]
 pub(super) struct History {
@@ -346,18 +345,6 @@ impl MobileApp {
         self.synced.chats.get(&tab)?.history.waiting.as_ref()
     }
 
-    /// A failed refresh is not a new transcript item. With messages on
-    /// screen the persistent sync notice owns this error. Keep delivery,
-    /// rate limit and first-open errors actionable in their original place.
-    pub(in crate::app) fn cached_sync_outage(&self, tab: u64, session: &SessionState) -> bool {
-        let Some(error) = session.error_banner.as_deref() else { return false };
-        session.phase == ConnectionPhase::Disconnected
-            && !session.transcript.is_empty()
-            && error.starts_with(POLL_ERROR)
-            && !jcode_mobile_core::account_usage::is_rate_limit(error)
-            && self.synced.chats.get(&tab).is_some_and(|chat| chat.delivery_error.as_deref() != Some(error))
-    }
-
     pub(in crate::app) fn has_local_history(&self, tab: u64) -> bool {
         self.synced
             .chats
@@ -540,17 +527,17 @@ impl MobileApp {
         let h = &self.synced.chats.get(&tab)?.history;
         let cursor = h.pages.first_seq()?;
         let loading = h.loading_before.is_some();
-        let auto = !loading && !h.retry && h.prefetched < PREFETCH_PAGES && !self.offline && !self.network_unavailable;
-        let label = if self.network_unavailable {
-            "You're offline"
+        let auto = !loading && !h.retry && h.prefetched < PREFETCH_PAGES && !self.offline && !self.phone_offline();
+        let label = if let Some(phone) = self.phone_notice() {
+            phone.title()
         } else if loading && crate::app::connection_feedback::slow_wait(
             gpui::SharedString::from(format!("earlier-{tab}-{}", h.load_number)), window, cx,
         ) {
-            crate::app::connection_feedback::Notice::Slow.title()
+            "Loading earlier messages slowly…".to_owned()
         } else if auto {
-            "Loading earlier messages…"
+            "Loading earlier messages…".to_owned()
         } else {
-            h.earlier_label()
+            h.earlier_label().to_owned()
         };
         // When the page is short the pager itself may never scroll off the
         // top. Use it for the same jump rather than obscuring it with a pin.
@@ -563,7 +550,7 @@ impl MobileApp {
             div()
                 .id(("earlier-history", tab))
                 .debug_selector(|| "earlier-history".into())
-                .when(!self.network_unavailable && !loading && (!auto || target.is_some()), |d| d.a11y_text_button())
+                .when(!self.phone_offline() && !loading && (!auto || target.is_some()), |d| d.a11y_text_button())
                 .w_full()
                 .h(px(44.))
                 .flex_none()
@@ -595,7 +582,7 @@ impl MobileApp {
                 })
                 .when(prior.is_none(), |d| d.child(label))
                 .children(prior)
-                .when(!self.network_unavailable && !loading && (!auto || target.is_some()), |d| {
+                .when(!self.phone_offline() && !loading && (!auto || target.is_some()), |d| {
                     d.cursor_pointer()
                         .active(|s| s.bg(t.surface))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -740,7 +727,7 @@ impl MobileApp {
     pub(super) fn apply_local_tail(
         &mut self,
         tab: u64,
-        result: Result<Tail, String>,
+        result: Result<Tail, mobile_sync::ReadFailure>,
         error: Option<String>,
     ) -> bool {
         if let Ok(tail) = &result
@@ -753,7 +740,7 @@ impl MobileApp {
         };
         let result = result.and_then(|tail| {
             if !tail.session.can_transfer() || tail.session.session_id != chat.session.session_id {
-                Err("Computer sync returned a different session or source".into())
+                Err(mobile_sync::ReadFailure::Invalid)
             } else {
                 Ok(tail)
             }
@@ -767,17 +754,15 @@ impl MobileApp {
             return false;
         };
         let mut tail = match result {
-            Err(e) => {
-                // The sync badge already reports this outage. An independent
-                // delivery rejection still needs its own message and action.
-                let banner = Some(chat.delivery_error.clone().unwrap_or_else(|| format!("{POLL_ERROR}{e}")));
-                let changed =
-                    state.phase != ConnectionPhase::Disconnected || state.error_banner != banner;
+            Err(failure) => {
+                // Delivery, rejected prompts and rate limits own the banner.
+                // A failed GET is not a new message or an acknowledgement.
+                let changed = ReadOutage::record(&mut chat.relay_outage, failure)
+                    || state.phase != ConnectionPhase::Disconnected;
                 chat.native.relay(None);
                 chat.environments_until_ms = None;
                 state.phase = ConnectionPhase::Disconnected;
                 state.link_health = LinkHealth::Healthy;
-                state.error_banner = banner;
                 return changed;
             }
             Ok(tail) => tail,
@@ -797,6 +782,15 @@ impl MobileApp {
             return !tail.preview_only && std::mem::take(&mut state.link_health) != LinkHealth::Healthy;
         }
         if !tail.preview_only {
+            chat.relay_outage = None;
+            // A saved conversation is not evidence of a dead computer. Time
+            // only a loss of live presence we observed for this session.
+            // updated_at_ms is an upload time, not a last heartbeat.
+            if tail.session.can_message() {
+                chat.inactive_since = None;
+            } else if chat.session.can_message() {
+                chat.inactive_since = Some(SystemTime::now());
+            }
             chat.native.relay(Some(&tail.session));
         }
         if chat.native.projected() {
@@ -816,9 +810,6 @@ impl MobileApp {
                     || chat.session.pending_delivery != tail.session.pending_delivery
                     || chat.session.runtime != tail.session.runtime;
                 state.phase = ConnectionPhase::Connected;
-                if state.error_banner.as_deref().is_some_and(|e| e.starts_with(POLL_ERROR)) {
-                    state.error_banner = chat.delivery_error.clone();
-                }
                 chat.context_poll_ms = None;
                 chat.environments_until_ms = None;
                 chat.session = tail.session;

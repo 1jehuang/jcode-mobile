@@ -1,7 +1,8 @@
 //! Show network problems where progress would otherwise be the only feedback.
 //! Device reachability, attachment, and a slow read mean different things.
 use super::*;
-use jcode_mobile_core::session::LinkHealth;
+use jcode_mobile_core::{mobile_sync::ReadFailure, session::LinkHealth};
+use std::time::SystemTime;
 
 pub(super) use jcode_mobile_core::connection::SLOW_AFTER;
 
@@ -27,16 +28,49 @@ pub(super) fn slow_wait(
     now.saturating_duration_since(clock.read(cx).0) >= SLOW_AFTER
 }
 
+/// Only verified failures start an outage. Repeated failed polls don't
+/// restart the clock, and a change of cause gets its own observation time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReadOutage {
+    pub failure: ReadFailure,
+    pub since: SystemTime,
+}
+
+impl ReadOutage {
+    pub(super) fn record(slot: &mut Option<Self>, failure: ReadFailure) -> bool {
+        if slot.is_some_and(|last| last.failure == failure) {
+            return false;
+        }
+        *slot = Some(Self { failure, since: SystemTime::now() });
+        true
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Notice {
+pub(super) enum Kind {
     Connecting,
-    Offline,
+    Phone,
     Slow,
-    Retrying,
-    SyncRetrying,
+    Retrying(u32),
+    Relay(ReadFailure),
+    Hosted,
+    Computer,
     Disconnected,
     Interrupted,
     History,
+    Paused,
+}
+
+/// A presentation of existing evidence, not another source of connectivity.
+/// A notice can be rendered by the drawer, a parked tab or an active chat.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Notice {
+    pub kind: Kind,
+    pub since: Option<SystemTime>,
+}
+
+fn display_now() -> SystemTime {
+    SystemTime::now()
 }
 
 /// Empty chats have room for a retry panel. When reading, share the fixed
@@ -56,73 +90,125 @@ pub(super) enum OpenSpace {
     ComposerOnly,
 }
 
+impl From<ReadOutage> for Notice {
+    fn from(outage: ReadOutage) -> Self {
+        Self::new(Kind::Relay(outage.failure), Some(outage.since))
+    }
+}
+
 impl Notice {
-    pub(super) fn title(self) -> &'static str {
-        match self {
-            Self::Connecting => "Connecting…",
-            Self::Offline => "You're offline",
-            Self::Slow => "Connection may be slow",
-            Self::Retrying => "Disconnected · Retrying",
-            Self::SyncRetrying => "Sync paused · Retrying",
-            Self::Disconnected => "Disconnected",
-            Self::Interrupted => "Connection interrupted",
-            Self::History => "Can't load messages",
-        }
+    pub(super) fn new(kind: Kind, since: Option<SystemTime>) -> Self {
+        Self { kind, since }
     }
 
-    fn compact_title(self) -> &'static str {
-        match self {
-            Self::Connecting => self.title(),
-            Self::Offline => "Offline",
-            Self::Slow => "Slow network?",
-            Self::Retrying => "Reconnecting",
-            Self::SyncRetrying => "Retrying sync",
-            Self::Disconnected => "Disconnected",
-            Self::Interrupted => "Link dropped",
-            Self::History => "Load failed",
+    // Name only the failing hop. A timeout or stale session heartbeat
+    // doesn't imply that either physical device is offline.
+    fn words(self) -> (&'static str, &'static str, &'static str) {
+        use Kind::*;
+        use ReadFailure as Read;
+        match self.kind {
+            Connecting => ("Connecting…", "Connecting…", "You can keep typing."),
+            Phone => ("Phone offline", "Phone offline", "Check Wi-Fi or mobile data. Your draft stays here."),
+            Slow => ("Updates delayed", "Slow updates", "Jcode is taking longer than usual. You can keep typing."),
+            Retrying(_) => ("Reconnecting to Cloud", "Cloud retry", "Trying to reconnect to Jcode Cloud. Your draft stays here."),
+            Relay(Read::Unreachable) => ("Sync relay unreachable", "No sync link", "Can't reach Jcode sync. Retrying without resending messages."),
+            Relay(Read::Timeout) => ("Sync timed out", "Sync timeout", "Waiting for the sync service. Retrying automatically."),
+            Relay(Read::Unauthorized) => ("Sync needs sign-in", "Sync sign-in", "Sign in again to refresh synced chats."),
+            Relay(Read::Forbidden) => ("Sync access denied", "Sync denied", "Check which account has access to this chat."),
+            Relay(Read::Missing) => ("Synced chat not found", "Chat missing", "Check that this chat is still synced on your computer."),
+            Relay(Read::Unsupported) => ("Sync not supported", "No sync API", "This server doesn't support mobile sync."),
+            Relay(Read::RateLimited) => ("Sync rate limited", "Sync limited", "The sync service is limiting requests. Please wait."),
+            Relay(Read::Server) => ("Sync service error", "Sync error", "Jcode sync returned an error. Retrying automatically."),
+            Relay(Read::Invalid) => ("Invalid sync response", "Bad sync data", "Couldn't verify the latest sync. Keeping the last confirmed messages."),
+            Hosted => ("Serverless sync failed", "Hosted sync failed", "The sync relay responded, but the serverless chat couldn't refresh."),
+            Computer => ("Computer link lost", "PC link lost", "This chat is no longer live on your computer. Its synced history is still available."),
+            Disconnected => ("Cloud disconnected", "No Cloud link", "Pull down to reconnect to Jcode Cloud."),
+            Interrupted => ("Cloud stream interrupted", "Stream lost", "Checking for your reply without resending."),
+            History => ("Cloud history unavailable", "No history", "Connected to Cloud, but couldn't load messages. Try refreshing."),
+            Paused => ("Workspace paused", "Cloud paused", "Send a message to resume the workspace."),
         }
     }
 
     fn detail(self) -> &'static str {
-        match self {
-            Self::Connecting => "You can keep typing.",
-            Self::Offline => "Check Wi-Fi or mobile data.",
-            Self::Slow => "Jcode is taking longer than usual. Check Wi-Fi or mobile data.",
-            Self::Retrying => "Can't reach Jcode. Check Wi-Fi or mobile data.",
-            Self::SyncRetrying => "Checking for new messages. Your draft stays here.",
-            Self::Disconnected | Self::History => "Check your connection and try again.",
-            Self::Interrupted => "Checking for your reply without resending.",
+        self.words().2
+    }
+
+    fn age(self, now: SystemTime) -> Option<(String, u64)> {
+        let millis = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        Some(sidebar::elapsed_and_next(millis(self.since?), millis(now)))
+    }
+
+    /// A single wakeup at the next displayed unit, not a repeating poll or
+    /// animation. GPUI drops the keyed state when the notice leaves the view.
+    pub(super) fn schedule(self, surface: &'static str, window: &mut Window, cx: &mut Context<MobileApp>) {
+        if self.since.is_none() || !crate::ink_border::window_visible(window) {
+            return;
         }
+        let now = display_now();
+        let Some((_, next)) = self.age(now) else { return };
+        let deadline = SystemTime::UNIX_EPOCH + Duration::from_millis(next);
+        let delay = deadline.duration_since(now).unwrap_or_default();
+        window.use_keyed_state((surface, next), cx, |_, cx| {
+            cx.spawn(async move |clock, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = clock.update(cx, |_, cx| cx.notify());
+            })
+        });
+    }
+
+    fn title_at(self, now: SystemTime, cells: usize) -> String {
+        let (long, short, _) = self.words();
+        let age = self.age(now).map(|(age, _)| age);
+        let suffix = age.as_ref().map_or_else(String::new, |age| format!(" · {age}"));
+        let name = match self.kind {
+            Kind::Retrying(n) if n > 0 => format!("{long} ({n})"),
+            _ => long.to_owned(),
+        };
+        for title in [&name[..], long, short] {
+            if title.chars().count() + suffix.chars().count() <= cells {
+                return format!("{title}{suffix}");
+            }
+        }
+        age.map_or_else(|| short.to_string(), |age| format!("{short} {age}"))
+    }
+
+    pub(super) fn title(self) -> String {
+        self.title_at(display_now(), usize::MAX)
+    }
+
+    pub(super) fn compact_title(self, cells: usize) -> String {
+        self.title_at(display_now(), cells)
+    }
+
+    pub(super) fn spoken(self) -> String {
+        format!("{}. {}", self.title(), self.detail())
     }
 
     pub(super) fn color(self, t: &Theme) -> Hsla {
-        match self {
-            Self::Connecting => t.text_secondary,
-            Self::Slow => t.warning,
+        match self.kind {
+            Kind::Connecting | Kind::Paused => t.text_secondary,
+            Kind::Slow | Kind::Computer => t.warning,
             _ => t.error,
         }
     }
 
-    /// A persistent notice cannot float over the first message like a brief
-    /// review cue. Share its glass face but fit the existing folder/Git row.
-    /// Keep the full message for screen readers even on compact phones.
+    /// A persistent notice shares the existing folder/Git row instead of
+    /// displacing the reader. Keep both the source and time on small phones.
     pub(super) fn render_pill(self, room: f32, preview: bool, t: &Theme) -> (f32, AnyElement) {
-        let cell = f32::from(crate::system::fs(11.)) * 0.6;
-        let width = |s: &str| (cell * s.chars().count() as f32).ceil() + 24.;
-        let text = if width(self.title()) <= room {
-            self.title()
-        } else {
-            self.compact_title()
-        };
-        let width = width(text).min(room.max(0.));
+        let preferred = f32::from(crate::system::fs(11.));
+        let inner = (room - 16.).max(0.);
+        let text = self.compact_title((inner / (preferred * 0.6)) as usize);
+        let ems = text.chars().count() as f32 * 0.6;
+        let size = preferred.min(inner / ems).max(10.);
+        let width = ((size * ems).ceil() + 16.).min(room.max(0.));
         let pill = MobileApp::glass_pill(t)
             .id("connection-status")
             .when(!preview, |d| d.debug_selector(|| "connection-status".into())
                 .role(gpui::Role::Status)
-                .aria_label(format!("{}. {}", self.title(), self.detail())))
-            .w(px(width)).min_h_0().h(px(git_info::summary_height())).max_h_full().py_0()
+                .aria_label(self.spoken()))
+            .w(px(width)).min_h_0().h(px(git_info::summary_height())).max_h_full().py_0().px(px(6.))
             .flex_none().justify_center()
-            .child(div().min_w_0().truncate().text_color(self.color(t))
+            .child(div().min_w_0().truncate().text_color(self.color(t)).text_size(px(size))
                 .when(!preview, |d| d.debug_selector(|| "composer-connection-status".into()))
                 .child(text));
         (width, pill.into_any_element())
@@ -130,26 +216,45 @@ impl Notice {
 }
 
 impl MobileApp {
-    /// Sample existing evidence only. A swipe preview can use this without
-    /// attaching a session, starting a clock or announcing a second status.
+    pub(super) fn phone_offline(&self) -> bool {
+        self.phone_offline_since.is_some()
+    }
+
+    pub(super) fn phone_notice(&self) -> Option<Notice> {
+        self.phone_offline_since.map(|since| Notice::new(Kind::Phone, Some(since)))
+    }
+
+    /// Only an OS path event can implicate the phone. A returning path never
+    /// clears evidence about a different hop. Previews sample without ticking.
     pub(super) fn link_notice(&self, tab: u64, session: &SessionState) -> Option<Notice> {
-        if self.network_unavailable {
-            return Some(Notice::Offline);
+        if let Some(phone) = self.phone_notice() {
+            return Some(phone);
         }
-        match session.phase {
-            ConnectionPhase::Reconnecting { .. } => Some(Notice::Retrying),
-            ConnectionPhase::Disconnected if self.computer_session(tab).is_some() => Some(Notice::SyncRetrying),
-            ConnectionPhase::Disconnected => Some(Notice::Disconnected),
-            ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. } => Some(Notice::Connecting),
-            // Keep a sign-in, entitlement or other specific error actionable.
-            ConnectionPhase::Sleeping | ConnectionPhase::Failed { .. } => None,
-            ConnectionPhase::Connected if self.hosted_refresh_failed(tab) => Some(Notice::SyncRetrying),
+        if let Some(relay) = self.relay_outage(tab) {
+            return Some(relay.into());
+        }
+        if let Some(since) = self.hosted_failed_since(tab) {
+            return Some(Notice::new(Kind::Hosted, Some(since)));
+        }
+        let lost = session.link_lost_at;
+        let (kind, since) = match session.phase {
+            ConnectionPhase::Reconnecting { attempt } => (Kind::Retrying(attempt), lost),
+            ConnectionPhase::Disconnected if self.computer_session(tab).is_some() => return None,
+            ConnectionPhase::Disconnected => (Kind::Disconnected, lost),
+            ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. } if lost.is_some() => (Kind::Retrying(0), lost),
+            ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. } => (Kind::Connecting, None),
+            ConnectionPhase::Sleeping => (Kind::Paused, session.paused_at),
+            // Keep specific errors actionable. A first-time rejection isn't an outage.
+            ConnectionPhase::Failed { .. } if lost.is_none() => return None,
+            ConnectionPhase::Failed { .. } => (Kind::Disconnected, lost),
             ConnectionPhase::Connected => match session.link_health {
-                LinkHealth::Interrupted => Some(Notice::Interrupted),
-                LinkHealth::Slow => Some(Notice::Slow),
-                LinkHealth::Healthy => session.history_unavailable.then_some(Notice::History),
+                LinkHealth::Interrupted => (Kind::Interrupted, lost),
+                LinkHealth::Slow => (Kind::Slow, None),
+                LinkHealth::Healthy if session.history_failed_at.is_some() => (Kind::History, session.history_failed_at),
+                LinkHealth::Healthy => (Kind::Computer, Some(self.computer_inactive_since(tab)?)),
             },
-        }
+        };
+        Some(Notice::new(kind, since))
     }
 
     /// Never infer a network failure from how long a model or a tool runs.
@@ -161,14 +266,14 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> Option<Notice> {
         match self.link_notice(self.active_tab, &self.session) {
-            Some(Notice::Connecting) => {}
+            Some(Notice { kind: Kind::Connecting, .. }) => {}
             None if opening && self.session.phase == ConnectionPhase::Connected => {}
             issue => return issue,
         }
         // Stay on the same clock across progress messages, attach and history.
         let (auth, tab, epoch) = self.read_owner();
         let key = SharedString::from(format!("opening-{auth}-{tab}-{epoch}"));
-        slow_wait(key, window, cx).then_some(Notice::Slow)
+        slow_wait(key, window, cx).then_some(Notice::new(Kind::Slow, None))
     }
 
     fn read_owner(&self) -> (u64, u64, u64) {
@@ -181,19 +286,19 @@ impl MobileApp {
     fn may_retry_read(&self, problem: Notice) -> bool {
         // A receipt or even an empty successful read can arrive between
         // layout and touch-up. Don't reconnect a now-healthy session.
-        let current = match (&self.session.phase, problem) {
-            (ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. }, Notice::Slow) => true,
-            (ConnectionPhase::Connected, Notice::Slow) => {
+        let current = match (&self.session.phase, problem.kind) {
+            (ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. }, Kind::Slow) => true,
+            (ConnectionPhase::Connected, Kind::Slow) => {
                 self.session.link_health == LinkHealth::Slow
                     || (self.open_resumes && self.open_started.is_some())
             }
-            (ConnectionPhase::Connected, Notice::History) => self.session.history_unavailable,
-            (ConnectionPhase::Disconnected, Notice::Disconnected) => !self.is_local_chat(),
+            (ConnectionPhase::Connected, Kind::History) => self.session.history_failed_at.is_some(),
+            (ConnectionPhase::Disconnected, Kind::Disconnected) => !self.is_local_chat(),
             _ => false,
         };
         // Reattach a known session only. A slow create, fork or delivery is
         // ambiguous. Don't replace the pump while it owns voice or media.
-        current && !self.network_unavailable
+        current && !self.phone_offline()
             && self
                 .session
                 .session_id
@@ -262,9 +367,9 @@ impl MobileApp {
                     .id("connection-status")
                     .debug_selector(|| "connection-status".into())
                     .role(gpui::Role::Status)
-                    .aria_label(format!("{}. {}", problem.title(), problem.detail()))
+                    .aria_label(problem.spoken())
                     .when(compact, |d| {
-                        d.child(label(problem.compact_title(), problem.color(t), 12.).truncate())
+                        d.child(label(problem.compact_title(18), problem.color(t), 12.).truncate())
                     })
                     .when(!compact, |d| {
                         d.child(label(problem.title(), problem.color(t), 14.).whitespace_normal())

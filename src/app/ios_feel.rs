@@ -567,6 +567,10 @@ impl MobileApp {
         let show = pull > 0.5 || refreshing;
         let progress = (pull / crate::gestures::PULL_TRIGGER).clamp(0., 1.);
         let finished = refreshing && self.session.phase == ConnectionPhase::Connected;
+        let diagnosis = (show && !dictate).then(|| self.link_notice(self.active_tab, &self.session))
+            .flatten().filter(|issue| self.phone_offline()
+                || refreshing && issue.kind != super::connection_feedback::Kind::Connecting)
+            .map(|issue| issue.compact_title(22));
         let voice_visible = self.feel.voice_gesture.active() || self.feel.voice_gesture.pull > 0.5;
         div()
             .relative()
@@ -604,12 +608,12 @@ impl MobileApp {
                                 .child(crate::ink_border::ink_spinner(22., t.text)),
                         )
                         .child(label(
-                            if dictate && armed {
+                            (if dictate && armed {
                                 "Release to dictate"
                             } else if dictate {
                                 "Scroll past latest to dictate"
-                            } else if self.network_unavailable {
-                                "You're offline"
+                            } else if let Some(status) = diagnosis.as_deref() {
+                                status
                             } else if finished {
                                 "Connected"
                             } else if refreshing
@@ -622,7 +626,7 @@ impl MobileApp {
                                 "Release to reconnect"
                             } else {
                                 "Pull to reconnect"
-                            },
+                            }).to_owned(),
                             t.text_muted,
                             11.,
                         )),

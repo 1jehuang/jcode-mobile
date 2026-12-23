@@ -1309,7 +1309,7 @@ fn validated_hits_skip_redraw_and_recover_after_outage(cx: &mut TestAppContext) 
         assert!(app.apply_local_tail(tab, Ok(tail(40, 50)), None));
         let ptr = app.session.transcript.as_ptr();
         assert!(!app.apply_local_tail(tab, Ok(Tail::metadata(live())), None));
-        assert!(app.apply_local_tail(tab, Err("network".into()), None));
+        assert!(app.apply_local_tail(tab, Err(mobile_sync::ReadFailure::Unreachable), None));
         assert_eq!(app.session.phase, ConnectionPhase::Disconnected);
         assert!(app.apply_local_tail(tab, Ok(Tail::metadata(live())), None));
         assert_eq!(app.session.phase, ConnectionPhase::Connected);

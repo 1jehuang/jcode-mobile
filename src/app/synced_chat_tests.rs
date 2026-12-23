@@ -468,10 +468,8 @@ fn drawn_delivery_ack_preserves_poll_outage_until_recovery(cx: &mut gpui::TestAp
         assert_eq!(app.session.phase, ConnectionPhase::Disconnected);
         assert_eq!(app.composer.read(cx).text(), "Keep uncertain draft");
         assert_eq!(app.session.transcript[1].text, "Last good answer");
-        assert_eq!(
-            app.session.error_banner.as_deref(),
-            Some("Computer sync unavailable: fixture connection refused")
-        );
+        assert!(app.session.error_banner.is_none(), "failed reads aren't delivery banners");
+        assert_eq!(app.relay_outage(app.active_tab).unwrap().failure, mobile_sync::ReadFailure::Unreachable);
     });
     draw(cx);
     assert!(cx.debug_bounds("local-delivery-checked").is_none());
