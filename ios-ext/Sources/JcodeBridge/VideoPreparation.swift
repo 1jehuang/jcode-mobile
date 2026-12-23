@@ -56,7 +56,7 @@ final class VideoPreparation: @unchecked Sendable {
 
     enum Source: Sendable {
         case ready(PickedMedia)
-        case staged(Scratch, Int)
+        case staged(Scratch, Int, label: String)
     }
 
     // The task can outlive the picker, including when cancellation is slow.
@@ -97,7 +97,8 @@ final class VideoPreparation: @unchecked Sendable {
         return url.isFileURL && (host.isEmpty || host == "localhost") && url.path.hasPrefix("/")
     }
 
-    func stage(_ url: URL?, mime: String? = nil, budget: VideoBudget, selectionsLeft: Int = 1) -> Source {
+    func stage(_ url: URL?, mime: String? = nil, budget: VideoBudget, selectionsLeft: Int = 1,
+               includeSourceKey: Bool = false) -> Source {
         guard let url, Self.isLocalFile(url), let mime = mime ?? videoMIME(url), !isCancelled else {
             return .ready(.invalidVideo)
         }
@@ -113,13 +114,22 @@ final class VideoPreparation: @unchecked Sendable {
             return .ready(.invalidVideo)
         }
         let size = Int(info.st_size)
+        // Export bytes can change across picks. Hash the original byte stream,
+        // independent of read boundaries, and keep its key local to this launch.
+        var sourceHash = includeSourceKey ? Hasher() : nil
+        func label(_ mime: String) -> String {
+            guard let sourceHash else { return mime }
+            let key = UInt(bitPattern: sourceHash.finalize())
+            return "\(mime);jcode-source=\(String(key, radix: 16))"
+        }
         do {
             if size <= budget.bytes {
                 guard let data = try readBounded(input, limit: size, cancelled: { isCancelled }),
                       data.count == size, !isCancelled else {
                     return .ready(.invalidVideo)
                 }
-                return .ready(.file(data, mime))
+                data.withUnsafeBytes { sourceHash?.combine(bytes: $0) }
+                return .ready(.file(data, label(mime)))
             }
             let limit = budget.exportBytes(selectionsLeft: selectionsLeft)
             guard size <= 512 * 1024 * 1024, limit >= 64 * 1024, !Thread.isMainThread else {
@@ -134,9 +144,11 @@ final class VideoPreparation: @unchecked Sendable {
             var remaining = size
             while !isCancelled {
                 guard let chunk = try input.read(upToCount: min(256 * 1024, remaining + 1)), !chunk.isEmpty else {
-                    return remaining == 0 ? .staged(scratch, limit) : .ready(.invalidVideo)
+                    guard remaining == 0 else { return .ready(.invalidVideo) }
+                    return .staged(scratch, limit, label: label("video/mp4"))
                 }
                 guard chunk.count <= remaining else { return .ready(.invalidVideo) }
+                chunk.withUnsafeBytes { sourceHash?.combine(bytes: $0) }
                 try output.write(contentsOf: chunk)
                 remaining -= chunk.count
             }
@@ -152,10 +164,13 @@ final class VideoPreparation: @unchecked Sendable {
 
     func prepare(_ source: Source, timeout: DispatchTimeInterval = .seconds(60),
                  encode: @escaping Encode = VideoPreparation.export) -> PickedMedia {
-        let scratch: Scratch, limit: Int
+        let scratch: Scratch, limit: Int, label: String
         switch source {
         case .ready(let item): return isCancelled ? .invalidVideo : item
-        case .staged(let file, let bytes): scratch = file; limit = bytes
+        case .staged(let file, let bytes, let mime):
+            scratch = file
+            limit = bytes
+            label = mime
         }
         guard !Thread.isMainThread else { return .videoTooLarge }
         let result = ExportResult()
@@ -178,7 +193,7 @@ final class VideoPreparation: @unchecked Sendable {
         let stopped = lock.withLock { running = nil; return cancelled }
         guard !stopped else { return .invalidVideo }
         guard let data = result.data, !data.isEmpty, data.count <= limit else { return .videoTooLarge }
-        return .file(data, "video/mp4")
+        return .file(data, label)
     }
 
     // Single writer, read only after a non-cancelled wait succeeds. A late
