@@ -667,7 +667,8 @@ def start(action, profile):
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    profile({'api_base': f'http://127.0.0.1:{server.server_port}', 'api_key': '', 'name': 'Offline preview'})
+    # Sync rejects an empty bearer before contacting the loopback fixture.
+    profile({'api_base': f'http://127.0.0.1:{server.server_port}', 'api_key': 'offline-sample', 'name': 'Offline preview'})
     return ready
 
 
