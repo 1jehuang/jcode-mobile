@@ -458,6 +458,14 @@
       ]
     },
     {
+      "owner": "src/app.rs::impl:MobileApp::new",
+      "renderer": false, "handler": false, "events": {"on_next_frame": 1}, "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {"kind": "platform_device_required", "tests": [], "note": "On Android, verify the first chat frame draws before the notification prompt takes focus. Allow or deny permission and check that the composer and attachment controls respond after returning to the app."}
+      ]
+    },
+    {
       "owner": "src/app.rs::impl:MobileApp::render_live_notice",
       "renderer": true, "handler": false, "events": {}, "controls": {},
       "coverage_scope": "partial",
@@ -5787,7 +5795,7 @@
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
     "control_site_count": 400,
-    "event_site_count": 216,
-    "owner_count": 216
+    "event_site_count": 217,
+    "owner_count": 217
   }
 }
