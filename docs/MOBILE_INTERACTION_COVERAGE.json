@@ -3993,7 +3993,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "After a failed loopback prefetch, no automatic retry occurs. Tapping the 44-point retry control preserves the first row position. Jump loads the waiting tail with the draft intact.",
+          "note": "Two 503 responses retain the same earlier-page clock and never disconnect the chat. The 44-point pager ignores taps while the phone is offline, retries only on request, then restores the first row anchor. Jump loads the waiting tail with the draft intact.",
           "tests": [
             "src/app/synced_history_tests.rs::earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail"
           ]
@@ -4001,6 +4001,7 @@
         {
           "kind": "state_model_mocked",
           "tests": [
+            "src/app/synced_history_tests.rs::a_page_failure_only_follows_its_cursor_even_at_large_text",
             "src/app/synced_history_tests.rs::earlier_history_starts_before_the_edge_and_keeps_the_visible_row",
             "src/app/synced_history_tests.rs::short_history_fills_automatically_without_releasing_follow"
           ],

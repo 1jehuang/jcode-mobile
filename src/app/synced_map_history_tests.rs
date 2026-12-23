@@ -144,7 +144,7 @@ fn map_only_reads_parked_windows_and_revalidates_without_activating(cx: &mut Tes
     let mut buffer = view.read_with(cx, |app, _| {
         assert!(app.has_local_history(tab));
         assert_eq!(
-            app.earlier_preview_label(tab),
+            app.earlier_preview_label(tab).as_ref().map(|(text, _)| text.as_str()),
             Some("Load earlier messages")
         );
         assert_eq!(app.tab_session(tab).unwrap().hidden_user_prompts, Some(98));

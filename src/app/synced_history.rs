@@ -2,7 +2,7 @@
 //! Only shift the window while following. Never splice two unrelated windows
 //! across a gap, or advance an older cursor using a synthetic display id.
 use super::*;
-use crate::app::{Screen, a11y::A11yExt as _};
+use crate::app::{Screen, a11y::A11yExt as _, connection_feedback::Notice};
 use crate::theme::Theme;
 use futures::StreamExt as _;
 use gpui::{AnyElement, div, prelude::*, px};
@@ -31,7 +31,9 @@ pub(super) struct History {
     load_number: u64,
     filling_tail: bool,
     prefetched: u8,
-    retry: bool,
+    // A failed older-page GET belongs to this cursor only. A fresh tail
+    // doesn't repair that page or mean that the whole chat is offline.
+    earlier_outage: Option<ReadOutage>,
     opened: Option<Instant>,
     render_started: Option<Instant>,
     // A parked metadata poll does not validate the transcript.
@@ -141,6 +143,9 @@ impl History {
     }
 
     fn install(&mut self, snapshot: SyncedSnapshot, state: &mut SessionState) {
+        if self.pages.first_seq() != snapshot.pages.first_seq() {
+            self.earlier_outage = None;
+        }
         // A changed response withdrawing an uploader tally revokes its
         // evidence, even for identical rows. An unchanged hit never installs.
         let has_prompt = prompts(snapshot.entries()).next().is_some();
@@ -197,16 +202,6 @@ impl History {
         }
     }
 
-    fn earlier_label(&self) -> &'static str {
-        if self.loading_before.is_some() {
-            "Loading earlier messages…"
-        } else if self.retry {
-            "Retry loading earlier messages"
-        } else {
-            "Load earlier messages"
-        }
-    }
-
     fn begin_earlier(&mut self, cursor: u64) -> Option<u64> {
         if self.loading_before.is_some() || self.pages.first_seq() != Some(cursor) {
             return None;
@@ -216,7 +211,6 @@ impl History {
         self.load_number = self.load_number.wrapping_add(1);
         self.loading_before = Some(cursor);
         self.filling_tail = false;
-        self.retry = false;
         Some(self.load_number)
     }
 
@@ -441,9 +435,33 @@ impl MobileApp {
             .is_some_and(|c| c.history.waiting.is_some())
     }
 
-    pub(in crate::app) fn earlier_preview_label(&self, tab: u64) -> Option<&'static str> {
+    pub(in crate::app) fn earlier_preview_label(&self, tab: u64) -> Option<(String, gpui::Pixels)> {
         let h = &self.synced.chats.get(&tab)?.history;
-        h.pages.first_seq().map(|_| h.earlier_label())
+        h.pages.first_seq()?;
+        Some(self.earlier_label(h, false, false))
+    }
+
+    // A parked preview samples the same label without arming its clock.
+    fn earlier_label(&self, h: &History, auto: bool, slow: bool) -> (String, gpui::Pixels) {
+        let width = self.content_width() - 32.;
+        if let Some(phone) = self.phone_notice() {
+            let (text, size) = phone.fitted_title(width, 13.);
+            return (text, px(size));
+        }
+        let loading = h.loading_before.is_some();
+        if let Some(failure) = h.earlier_outage {
+            let action = if loading { "Retrying · " } else { "Retry history · " };
+            let (text, size) = Notice::from(failure).fitted_with_prefix(width, 12., action);
+            return (text, px(size));
+        }
+        let text = if slow {
+            "Loading earlier messages slowly…"
+        } else if auto || loading {
+            "Loading earlier messages…"
+        } else {
+            "Load earlier messages"
+        };
+        (text.to_owned(), crate::system::fs(13.))
     }
 
     pub(in crate::app) fn prior_prompt(&self, tab: u64) -> Option<&mobile_sync::PriorPrompt> {
@@ -461,7 +479,7 @@ impl MobileApp {
     }
 
     pub(in crate::app) fn show_prior_prompt(&mut self, tab: u64, seq: u64, cx: &mut Context<Self>) {
-        if self.prior_prompt(tab).map(|p| p.seq) != Some(seq) {
+        if self.phone_offline() || self.prior_prompt(tab).map(|p| p.seq) != Some(seq) {
             return;
         }
         if let Some(cursor) = self.synced.chats[&tab].history.pages.first_seq() {
@@ -492,7 +510,6 @@ impl MobileApp {
         if let Some(tail) = h.waiting.take() {
             h.install(tail, &mut self.session);
             h.reading_earlier = false;
-            h.retry = false;
             self.stream_motion.reset();
         }
     }
@@ -503,7 +520,7 @@ impl MobileApp {
             .pages
             .prior_prompt
             .as_ref()
-            .filter(|_| h.loading_before.is_none() && !h.retry)?;
+            .filter(|_| h.loading_before.is_none() && h.earlier_outage.is_none())?;
         let text = jcode_mobile_core::session::user_prompt_text(&prior.text)?;
         Some(
             crate::app::pinned_prompt::preview(
@@ -527,18 +544,19 @@ impl MobileApp {
         let h = &self.synced.chats.get(&tab)?.history;
         let cursor = h.pages.first_seq()?;
         let loading = h.loading_before.is_some();
-        let auto = !loading && !h.retry && h.prefetched < PREFETCH_PAGES && !self.offline && !self.phone_offline();
-        let label = if let Some(phone) = self.phone_notice() {
-            phone.title()
-        } else if loading && crate::app::connection_feedback::slow_wait(
-            gpui::SharedString::from(format!("earlier-{tab}-{}", h.load_number)), window, cx,
-        ) {
-            "Loading earlier messages slowly…".to_owned()
-        } else if auto {
-            "Loading earlier messages…".to_owned()
-        } else {
-            h.earlier_label().to_owned()
-        };
+        let auto = !loading && h.earlier_outage.is_none() && h.prefetched < PREFETCH_PAGES
+            && !self.offline && !self.phone_offline();
+        let failure = h.earlier_outage.map(Notice::from);
+        if !self.phone_offline() && self.transcript_scroll.offset().y >= px(-44.)
+            && let Some(issue) = failure
+        {
+            issue.schedule("earlier-outage", window, cx);
+        }
+        let slow = loading && failure.is_none() && !self.phone_offline()
+            && crate::app::connection_feedback::slow_wait(
+                gpui::SharedString::from(format!("earlier-{tab}-{}", h.load_number)), window, cx,
+            );
+        let (label, font) = self.earlier_label(h, auto, slow);
         // When the page is short the pager itself may never scroll off the
         // top. Use it for the same jump rather than obscuring it with a pin.
         let prior = self.earlier_prompt_preview(tab, t);
@@ -550,7 +568,13 @@ impl MobileApp {
             div()
                 .id(("earlier-history", tab))
                 .debug_selector(|| "earlier-history".into())
-                .when(!self.phone_offline() && !loading && (!auto || target.is_some()), |d| d.a11y_text_button())
+                .when(!self.phone_offline() && !loading && (!auto || target.is_some()), |d| {
+                    if let Some(issue) = failure {
+                        d.a11y_button(format!("Retry loading earlier messages. {}.", issue.spoken_title()))
+                    } else {
+                        d.a11y_text_button()
+                    }
+                })
                 .w_full()
                 .h(px(44.))
                 .flex_none()
@@ -559,7 +583,7 @@ impl MobileApp {
                 .items_center()
                 .justify_center()
                 .text_color(t.text_muted)
-                .text_size(crate::system::fs(13.))
+                .text_size(font)
                 .when(auto, |d| {
                     // Prepaint runs after the real scroll clamp and any prepend
                     // correction. Never page from a previous tab's offset, or
@@ -606,7 +630,7 @@ impl MobileApp {
         auto: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.active_tab != tab || self.offline {
+        if self.active_tab != tab || self.offline || self.phone_offline() {
             return;
         }
         let Some(account) = self.account.clone() else {
@@ -618,7 +642,7 @@ impl MobileApp {
         };
         let poll = chat.poll_generation;
         let h = &mut chat.history;
-        if auto && (h.retry || h.prefetched >= PREFETCH_PAGES) {
+        if auto && (h.earlier_outage.is_some() || h.prefetched >= PREFETCH_PAGES) {
             return;
         }
         let Some(number) = h.begin_earlier(cursor) else {
@@ -638,10 +662,8 @@ impl MobileApp {
         }
         let expected = account.clone();
         let task = cx.background_spawn(async move {
-            let page = mobile_sync::transcript_window(&account, &id, Some(cursor), None)?;
-            let mut messages = page
-                .messages
-                .ok_or_else(|| "Missing older messages".to_owned())?;
+            let page = mobile_sync::read_transcript_window(&account, &id, Some(cursor), None)?;
+            let mut messages = page.messages.ok_or(ReadFailure::Invalid)?;
             // Put the original at the first visible position. Rows preceding
             // it stay reachable via the ordinary exclusive wire cursor.
             let found = target.and_then(|(seq, _)| {
@@ -661,7 +683,7 @@ impl MobileApp {
             if found.is_none() {
                 snapshot.pages.prior_prompt = page.prior_prompt;
             }
-            Ok::<_, String>((snapshot, found.is_some(), skipped))
+            Ok::<_, ReadFailure>((snapshot, found.is_some(), skipped))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -680,6 +702,7 @@ impl MobileApp {
                 }
                 match result {
                     Ok((older, found, skipped)) => {
+                        h.earlier_outage = None;
                         if this.follow {
                             // The newly measured maximum includes the prefix.
                             // Do not animate it as an incoming assistant chunk.
@@ -714,7 +737,9 @@ impl MobileApp {
                             this.load_earlier_history(tab, next, Some((seq, remaining - 1)), false, cx);
                         }
                     }
-                    Err(_) => h.retry = true,
+                    Err(failure) => {
+                        ReadOutage::record(&mut h.earlier_outage, failure);
+                    }
                 }
                 cx.notify();
             });
@@ -838,7 +863,6 @@ impl MobileApp {
                 h.install(snapshot, state);
                 h.reading_earlier = false;
                 h.waiting = None;
-                h.retry = false;
                 h.loading_before = None;
                 changed = true;
             }

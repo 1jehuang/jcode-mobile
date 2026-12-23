@@ -47,7 +47,8 @@ impl MobileApp {
             { rows.uncoalesced = self.disable_transcript_coalescing; }
             // Keep the inert neighbor's scroll geometry identical to the active
             // panel, including the pager's touch target and one column gap.
-            if let Some(label) = earlier {
+            let top = px(if earlier.is_some() { 70. } else { 12. });
+            if let Some((label, font)) = earlier {
                 let prior = self.earlier_prompt_preview(id, t);
                 rows.push(
                     div()
@@ -58,13 +59,12 @@ impl MobileApp {
                         .items_center()
                         .justify_center()
                         .text_color(t.text_muted)
-                        .text_size(crate::system::fs(13.))
+                        .text_size(font)
                         .when(prior.is_none(), |d| d.child(label))
                         .children(prior)
                         .into_any_element(),
                 );
             }
-            let top = px(if earlier.is_some() { 70. } else { 12. });
             let mut geometry = Vec::with_capacity(session.transcript.len());
             for (entry, prompt_n) in transcript_layout::numbered_entries(session) {
                 let key = super::transcript_layout::key(

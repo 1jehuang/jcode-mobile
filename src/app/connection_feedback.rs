@@ -203,8 +203,14 @@ impl Notice {
     /// Prefer the larger system font and shorter words. Only scale the
     /// label down if its elapsed time would otherwise be ellipsized.
     pub(super) fn fitted_title(self, room: f32, base: f32) -> (String, f32) {
+        self.fitted_with_prefix(room, base, "")
+    }
+
+    pub(super) fn fitted_with_prefix(self, room: f32, base: f32, prefix: &str) -> (String, f32) {
         let preferred = f32::from(crate::system::fs(base));
-        let text = self.compact_title((room / (preferred * 0.6)) as usize);
+        let cells = (room / (preferred * 0.6)) as usize;
+        let title = self.compact_title(cells.saturating_sub(prefix.chars().count()));
+        let text = if prefix.is_empty() { title } else { format!("{prefix}{title}") };
         let size = preferred.min(room / (text.chars().count() as f32 * 0.6)).max(10.);
         (text, size)
     }
