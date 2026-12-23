@@ -569,6 +569,42 @@ fn going_offline_during_voice_keeps_caption_and_media_for_review(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn brief_path_loss_keeps_released_voice_and_media_for_review(cx: &mut TestAppContext) {
+    use crate::notify::PushEvent::NetworkUnavailable;
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("known".into());
+        seed(app, "Typed", cx);
+        let photo = SessionImage::new("image/png", vec![3]);
+        app.paste_photo(photo.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        let recording = Recording::test_delayed(Duration::ZERO, Ok("words".into()));
+        let (id, _) = app.stage_voice_segment(&recording, cx);
+        app.on_push(NetworkUnavailable(true), cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        app.voice_segment_done(id, Ok("words".into()), None, cx);
+        assert!(app.session.transcript.is_empty() && !app.voice.sending());
+        assert_eq!(app.composer.read(cx).text(), "Typed words");
+        assert_eq!(app.attach.pending, [photo.clone()]);
+        assert!(app.voice.status().unwrap().contains("draft"));
+
+        // Starting while offline cannot authorize an automatic send either.
+        app.on_push(NetworkUnavailable(true), cx);
+        app.prepare_voice_draft(true, cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        app.finish_dictation(app.voice.generation, app.active_tab, Ok("more".into()), cx);
+        assert!(app.session.transcript.is_empty());
+        assert_eq!(app.composer.read(cx).text(), "Typed words more");
+        assert_eq!(app.attach.pending, [photo]);
+        app.send_draft(cx);
+        assert_eq!(app.session.transcript.len(), 1);
+        assert_eq!(app.session.transcript[0].text, "Typed words more");
+    });
+}
+
+#[gpui::test]
 fn stream_final_errors_keep_reviewable_speech(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);

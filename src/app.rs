@@ -147,6 +147,9 @@ pub struct MobileApp {
     offline: bool,
     /// Device-wide path loss, independent of a particular account or server.
     phone_offline_since: Option<std::time::SystemTime>,
+    /// A loss and recovery can both happen before a pending handoff finishes.
+    /// Only unsubmitted work uses this guard, never a receipt or a read.
+    phone_path_epoch: u64,
     /// Soft keyboard currently covers the bottom of the screen.
     keyboard_up: bool,
     screen: Screen,
@@ -258,8 +261,9 @@ pub struct MobileApp {
     /// Desktop's thinking orbs: transcript activity and connection/sign-in status.
     activity_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     status_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
-    /// Dev hook (JCODE_MOBILE_SEND): message sent once connected.
+    /// One-shot notification, deep link or JCODE_MOBILE_SEND request.
     auto_send: Option<String>,
+    auto_send_path: u64,
     /// Explicit send on a sleeping tab. Keep the editor intact until the same
     /// session has reattached. Edits or navigation cancel the send, not the draft.
     waking_draft: Option<(String, String, Vec<u64>)>,
@@ -447,6 +451,7 @@ impl MobileApp {
         let mut app = Self {
             offline,
             phone_offline_since: None,
+            phone_path_epoch: 0,
             screen: Screen::SignIn,
             safe,
             device: None,
@@ -532,6 +537,7 @@ impl MobileApp {
             auto_send: (!offline)
                 .then(|| std::env::var("JCODE_MOBILE_SEND").ok())
                 .flatten(),
+            auto_send_path: 0,
             waking_draft: None,
             #[cfg(any(test, all(target_os = "android", debug_assertions)))]
             debug_share_probe: Default::default(),
@@ -1252,6 +1258,7 @@ impl MobileApp {
             preview_activity_orb: cx.new(|_| inline_orb()),
             preview_status_orb: cx.new(|_| inline_orb()),
             auto_send: self.auto_send.take(),
+            auto_send_path: self.auto_send_path,
             attachments: std::mem::take(&mut self.attach.pending),
         });
         self.attach.menu = false;
@@ -1292,6 +1299,7 @@ impl MobileApp {
         self.expanded_notices = p.expanded_notices;
         self.follow = p.follow;
         self.auto_send = p.auto_send;
+        self.auto_send_path = p.auto_send_path;
         self.attach.pending = p.attachments;
         self.composer
             .update(cx, |input, cx| input.restore_draft(p.draft, cx));
@@ -1655,6 +1663,11 @@ impl MobileApp {
         }
     }
 
+    fn queue_external_prompt(&mut self, prompt: Option<String>) {
+        self.auto_send = prompt;
+        self.auto_send_path = self.phone_path_epoch;
+    }
+
     /// External prompts belong to their tab and must not overwrite work typed
     /// while that tab was connecting. Preserve selection and scroll as well.
     fn flush_pending_send(&mut self, cx: &mut Context<Self>) {
@@ -1678,7 +1691,13 @@ impl MobileApp {
         // The editor and its media can belong to a still-transcribing voice
         // message. Even temporarily borrowing it would cancel that message.
         if let Some(text) = self.auto_send.take() && !text.trim().is_empty() {
-            self.submit_ready_cloud(text.trim().to_owned(), Vec::new(), cx);
+            if self.auto_send_path == self.phone_path_epoch {
+                self.submit_ready_cloud(text.trim().to_owned(), Vec::new(), cx);
+            } else if let Some(id) = self.session.session_id.clone() {
+                // A fresh tab might not have had an ID yet at path loss.
+                self.session.save_unsent_prompt(id, text);
+                self.restore_recalled_prompt(cx);
+            }
         }
     }
 
@@ -1854,6 +1873,7 @@ struct ParkedTab {
     preview_activity_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     preview_status_orb: Entity<gpui_thinking_orbs::ThinkingOrb>,
     auto_send: Option<String>,
+    auto_send_path: u64,
     expanded_notices: std::collections::HashSet<String>,
     follow: bool,
 }

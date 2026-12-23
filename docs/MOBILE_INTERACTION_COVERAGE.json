@@ -2821,10 +2821,12 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Direct parsed-link dispatch covers signed-out no-op, active/parked reuse, fresh tab/prompt replacement and deferred local dispatch readiness. No URL channel or network is used.",
+          "note": "Direct parsed-link dispatch covers signed-out no-op, active/parked reuse and one-shot send readiness. An offline ask or a parked request interrupted before first attach is kept for review. No OS URL channel is used.",
           "tests": [
             "src/app/deep_link_glue.rs::tests::cold_signed_out_links_never_queue_prompts_or_create_tabs",
             "src/app/deep_link_glue.rs::tests::warm_links_reuse_active_and_parked_sessions_and_replace_pending_prompt",
+            "src/app/deep_link_glue.rs::tests::shared_draft_route_never_sends_on_connection_and_preserves_other_tab",
+            "src/app/account_coverage.rs::brief_path_loss_defers_a_parked_request_without_replacing_the_draft",
             "src/app/account_coverage.rs::deferred_prompt_dispatch_waits_for_ready_session_and_preserves_live_draft"
           ]
         },
@@ -3456,7 +3458,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Cancel leaves the computer untouched. A valid Cloud path or explicit Home opens a blank tab. An empty fork message does nothing. A separate first message enqueues one transfer via loopback without clearing matching drafts.",
+          "note": "Cancel leaves the computer untouched. A valid Cloud path or explicit Home opens a blank tab. An empty fork message does nothing. Confirm while the phone is offline preserves the fork editor. An explicit second tap after recovery enqueues one transfer via loopback without clearing matching drafts.",
           "tests": [
             "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
             "src/app/overlay_coverage.rs::transcript_cloud_alternatives_require_confirmation_and_preserve_the_computer",
@@ -4065,9 +4067,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "At 320 points and 1.6x text, tapping while the lookup is busy or the phone is offline does nothing. After path recovery the 44-point retry opens a known computer chat with an unsent reply. The lookup result is simulated.",
+          "note": "At 320 points and 1.6x text, tapping while the lookup is busy or the phone is offline does nothing. Retry opens a known computer chat or a now-connected Cloud tab with an unsent reply. The lookup result is simulated.",
           "tests": [
-            "src/app/synced_account_isolation_tests.rs::drawer_retry_is_inert_during_lookup_and_phone_loss_then_opens_only_a_draft"
+            "src/app/synced_account_isolation_tests.rs::drawer_retry_is_inert_during_lookup_and_phone_loss_then_opens_only_a_draft",
+            "src/app/synced_account_isolation_tests.rs::drawer_retry_of_cloud_notification_only_recovers_the_reply_for_review"
           ]
         }
       ],
@@ -4497,9 +4500,14 @@
             "src/app/connection_feedback_tests.rs::no_path_interrupts_an_open_immediately_but_recovery_is_not_an_attach",
             "src/app/attachment_tests.rs::sleeping_send_only_replays_the_unchanged_draft_once",
             "src/app/voice_live_tests.rs::going_offline_during_voice_keeps_caption_and_media_for_review",
-            "src/app/account_coverage.rs::deferred_prompt_dispatch_waits_for_ready_session_and_preserves_live_draft"
+            "src/app/voice_live_tests.rs::brief_path_loss_keeps_released_voice_and_media_for_review",
+            "src/app/native_continuity_tests.rs::path_loss_revokes_preflight_but_not_a_posted_receipt",
+            "src/app/account_coverage.rs::brief_path_loss_defers_a_parked_request_without_replacing_the_draft",
+            "src/app/synced_sessions.rs::tests::unavailable_continuation_and_refresh_stay_silent",
+            "src/app/synced_sessions.rs::tests::resolved_cloud_notification_keeps_existing_tab_opening_behavior",
+            "src/push_glue.rs::tests::offline_notification_reply_is_saved_apart_from_an_existing_editor"
           ],
-          "note": "Injected path changes pause pending submissions and keep voice and media drafts. A route returning alone never proves attachment or dispatches the pending input."
+          "note": "Loss and return before the next callback invalidate unsubmitted voice, wake, hosted send, copy and external requests without dropping drafts, media or posted receipts. A route returning alone never proves attachment or dispatches pending input."
         },
         {
           "kind": "state_model_mocked",

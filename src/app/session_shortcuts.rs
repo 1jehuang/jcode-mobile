@@ -366,7 +366,7 @@ impl MobileApp {
         let Some(account) = self.account.clone() else {
             return;
         };
-        if self.offline {
+        if self.offline || self.phone_offline() {
             self.toast("Connect to start a computer session");
             return;
         }
@@ -541,6 +541,8 @@ impl MobileApp {
                 };
                 if text.is_empty() {
                     self.toast("Enter a first message");
+                } else if self.phone_offline() {
+                    self.toast("Phone offline. First message kept for review.");
                 } else if self.offline {
                     self.toast("Connect to fork in Cloud");
                 } else if !self.copy_available(&session) {

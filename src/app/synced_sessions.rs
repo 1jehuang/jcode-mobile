@@ -177,6 +177,7 @@ mod tests {
             app.apply_external_sessions(
                 "local-work".into(),
                 Some("reply from push".into()),
+                Some(app.phone_path_epoch),
                 State::fixture().sessions,
                 cx,
             );
@@ -222,10 +223,15 @@ mod tests {
                 )
                 .unwrap(),
             );
-            app.apply_external_sessions("cloud-work".into(), None, sessions, cx);
+            let path = app.phone_path_epoch;
+            app.on_push(crate::notify::PushEvent::NetworkUnavailable(true), cx);
+            app.on_push(crate::notify::PushEvent::NetworkUnavailable(false), cx);
+            app.apply_external_sessions("cloud-work".into(), Some("Review first".into()), Some(path), sessions, cx);
             assert_eq!(app.tab_order.len(), 2);
             assert!(!app.drawer_open);
             assert!(app.synced.selected.is_none());
+            assert!(app.auto_send.is_none() && app.session.transcript.is_empty());
+            assert_eq!(app.composer.read(cx).text(), "Review first");
         });
     }
 
@@ -235,7 +241,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
         view.update(cx, |app, cx| {
             let tab = app.active_tab;
-            app.apply_external_sessions("not-synced-yet".into(), None, vec![], cx);
+            app.apply_external_sessions("not-synced-yet".into(), None, None, vec![], cx);
             assert_eq!(app.tab_order, [tab]);
             assert!(app.connection.is_none());
             assert!(app.drawer_open);
@@ -513,6 +519,13 @@ mod tests {
             app.synced = State::fixture();
             let (_, feedback) = haptics::capture(|| app.continue_synced_in_cloud(cx));
             assert!(feedback.is_empty(), "empty continuation stays silent");
+            app.transfer_input.update(cx, |input, cx| input.set_text("Keep this draft", cx));
+            app.on_push(crate::notify::PushEvent::NetworkUnavailable(true), cx);
+            let (_, feedback) = haptics::capture(|| app.continue_synced_in_cloud(cx));
+            assert!(feedback.is_empty() && !app.synced.submitting);
+            app.on_push(crate::notify::PushEvent::NetworkUnavailable(false), cx);
+            assert!(app.synced.submitted_draft.is_none() && !app.synced.uncertain_submission);
+            assert_eq!(app.transfer_input.read(cx).text(), "Keep this draft");
             app.synced.submitting = true;
             let (_, feedback) = haptics::capture(|| app.continue_synced_in_cloud(cx));
             assert!(feedback.is_empty(), "busy continuation stays silent");
@@ -580,6 +593,16 @@ impl MobileApp {
         reply: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.resolve_external_session(id, reply, Some(self.phone_path_epoch), cx);
+    }
+
+    fn resolve_external_session(
+        &mut self,
+        id: String,
+        reply: Option<String>,
+        send_path: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(account) = self.account.clone() else {
             return;
         };
@@ -605,7 +628,7 @@ impl MobileApp {
             self.synced.lookup_outage = None;
             self.screen = Screen::Chat;
             self.drawer_open = false;
-            self.open_session(id, reply, cx);
+            self.open_session_at_path(id, reply, send_path, cx);
             return;
         }
         let generation = self.synced.external_open;
@@ -644,7 +667,7 @@ impl MobileApp {
                         let mut sessions = this.synced.sessions.clone();
                         sessions.retain(|s| s.session_id != id);
                         sessions.push(session);
-                        this.apply_external_sessions(id, reply, sessions, cx);
+                        this.apply_external_sessions(id, reply, send_path, sessions, cx);
                     }
                     Err(failure) => {
                         ReadOutage::record(&mut this.synced.lookup_outage, failure);
@@ -666,6 +689,7 @@ impl MobileApp {
         &mut self,
         id: String,
         reply: Option<String>,
+        send_path: Option<u64>,
         sessions: Vec<SyncedSession>,
         cx: &mut Context<Self>,
     ) {
@@ -681,7 +705,7 @@ impl MobileApp {
             self.open_local_chat(session, reply, cx);
         } else if cloud {
             self.drawer_open = false;
-            self.open_session(id, reply, cx);
+            self.open_session_at_path(id, reply, send_path, cx);
         } else {
             self.drawer_open = true;
             self.synced.external_retry = Some((id, reply));
@@ -796,7 +820,7 @@ impl MobileApp {
     }
 
     pub(super) fn continue_synced_in_cloud(&mut self, cx: &mut Context<Self>) {
-        if self.offline {
+        if self.offline || self.phone_offline() {
             return;
         }
         if self.synced.loading
@@ -835,7 +859,7 @@ impl MobileApp {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        if self.offline || self.synced.submitting || self.synced.uncertain_submission
+        if self.offline || self.phone_offline() || self.synced.submitting || self.synced.uncertain_submission
             || self.synced.known_serverless(&session)
             || !self.local_chat_cloud_failover(&self.session)
             || self.session.session_id.as_ref() != Some(&session.session_id)
@@ -906,7 +930,7 @@ impl MobileApp {
                 };
                 if !verified || !same_input || !check.current(app) || !app.copy_available(&session) {
                     app.synced.fork_editor = None;
-                    app.toast("Chat changed. No copy was made.");
+                    app.toast("Couldn’t verify this chat. No copy was made.");
                     cx.notify();
                     return;
                 }
@@ -1373,7 +1397,7 @@ impl MobileApp {
                             && !this.synced.external_loading && !this.phone_offline()
                             && let Some((id, reply)) = this.synced.external_retry.clone()
                         {
-                            this.open_external_session(id, reply, cx);
+                            this.resolve_external_session(id, reply, None, cx);
                         }
                     })))
                 .flex_none()
@@ -1508,7 +1532,7 @@ impl MobileApp {
                     .min_h(px(if selected { 44. } else { 26. }))
                     .text_size(crate::system::fs(12.))
                     .cursor_pointer()
-                    .text_color(if pending { t.text_muted } else { t.accent })
+                    .text_color(if pending || self.phone_offline() { t.text_muted } else { t.accent })
                     .child(if hosted && pending {
                         "Checking Cloud copy…"
                     } else if hosted {
@@ -1520,7 +1544,7 @@ impl MobileApp {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        if pending || this.synced.loading {
+                        if pending || this.synced.loading || this.phone_offline() {
                             return;
                         }
                         if this.synced.selected.as_ref() == Some(&sid) {

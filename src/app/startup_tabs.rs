@@ -43,6 +43,7 @@ impl MobileApp {
             preview_activity_orb: cx.new(|_| inline_orb()),
             preview_status_orb: cx.new(|_| inline_orb()),
             auto_send: None,
+            auto_send_path: self.phone_path_epoch,
             expanded_notices: Default::default(),
             attachments: vec![],
         });

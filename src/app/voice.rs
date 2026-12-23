@@ -34,6 +34,7 @@ fn dispatch_start<F: std::future::Future<Output = Result<Recording, String>> + S
 #[derive(Default)]
 struct VoicePrompt {
     session_id: Option<String>,
+    phone_path_epoch: u64,
     local: bool,
     local_ready: bool,
     images: Vec<SessionImage>,
@@ -527,6 +528,9 @@ impl MobileApp {
         if self.phone_offline() {
             return Err("Phone offline. Voice kept in draft.");
         }
+        if prompt.phone_path_epoch != self.phone_path_epoch {
+            return Err("Connection changed. Review your voice draft before sending.");
+        }
         if text.is_empty() || self.session.session_id.is_none() {
             return Err(self.unsent_voice_status());
         }
@@ -877,6 +881,7 @@ impl MobileApp {
         if auto_send {
             self.voice.live.prompt = VoicePrompt {
                 session_id: self.session.session_id.clone(),
+                phone_path_epoch: self.phone_path_epoch,
                 local: self.is_local_chat(),
                 local_ready: self.local_voice_ready(),
                 images: self.unreserved_attachments(),

@@ -150,6 +150,29 @@ fn drawer_retry_is_inert_during_lookup_and_phone_loss_then_opens_only_a_draft(cx
 }
 
 #[gpui::test]
+fn drawer_retry_of_cloud_notification_only_recovers_the_reply_for_review(cx: &mut TestAppContext) {
+    use super::super::navigation_coverage::{draw, mount, tap};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.session_id = Some("cloud-now-open".into());
+        app.session.phase = crate::app::ConnectionPhase::Connected;
+        app.drawer_open = true;
+        app.drawer_t = 1.;
+        app.synced.external_retry = Some(("cloud-now-open".into(), Some("reply".into())));
+        ReadOutage::record(&mut app.synced.lookup_outage, mobile_sync::ReadFailure::Timeout);
+        cx.notify();
+    });
+    draw(cx);
+    tap(cx, "drawer-local-status");
+    view.update(cx, |app, cx| {
+        app.flush_pending_send(cx);
+        assert!(!app.drawer_open && app.synced.external_retry.is_none());
+        assert!(app.session.transcript.is_empty() && app.auto_send.is_none());
+        assert_eq!(app.composer.read(cx).text(), "reply");
+    });
+}
+
+#[gpui::test]
 fn uncertain_submission_needs_positive_reconciliation(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

@@ -1171,6 +1171,14 @@ impl SessionState {
         true
     }
 
+    /// A link or notification prompt interrupted before dispatch has no
+    /// receipt. Keep it apart from the editor, scoped to its destination.
+    pub fn save_unsent_prompt(&mut self, session_id: String, text: String) {
+        if !text.trim().is_empty() {
+            self.recalled_prompts.entry(session_id).or_default().push_back((text, Vec::new()));
+        }
+    }
+
     pub fn recalled_attachment_count(&self) -> usize {
         self.recalled_prompts.values().flatten().map(|(_, items)| items.len()).sum()
     }

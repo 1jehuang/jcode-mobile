@@ -830,6 +830,7 @@ impl MobileApp {
 pub(in crate::app::synced_sessions) struct CopyCheck {
     owner: Owner,
     origin: u64,
+    phone_path_epoch: u64,
     expected: Snapshot,
 }
 
@@ -853,6 +854,7 @@ impl CopyCheck {
 
     pub(in crate::app::synced_sessions) fn current(&self, app: &MobileApp) -> bool {
         self.origin == app.active_tab
+            && self.phone_path_epoch == app.phone_path_epoch
             && self.owner.current(app)
             && app
                 .tab_session(self.owner.tab)
@@ -881,6 +883,7 @@ impl MobileApp {
         }
         Some(CopyCheck {
             origin: self.active_tab,
+            phone_path_epoch: self.phone_path_epoch,
             owner: Owner {
                 tab,
                 id: source.session_id.clone(),

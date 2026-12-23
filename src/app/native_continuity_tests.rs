@@ -579,9 +579,14 @@ fn path_loss_revokes_preflight_but_not_a_posted_receipt(cx: &mut gpui::TestAppCo
         let tab = open(app, cx);
         receive(app, tab, ready(), cx);
         let account = app.account.clone().unwrap();
+        let copy = app.native_copy_check(&row()).unwrap();
+        app.on_push(NetworkUnavailable(false), cx);
+        assert!(copy.current(app), "duplicate path report is not a loss");
         app.on_push(NetworkUnavailable(true), cx);
         assert_paused(app, Status::Unavailable);
         app.on_push(NetworkUnavailable(false), cx);
+        assert!(!copy.current(app), "a stale preflight cannot create a Cloud copy");
+        assert!(app.native_copy_check(&row()).unwrap().current(app));
 
         let read = app.begin_native_read(tab, &account).unwrap();
         app.send_draft(cx);
