@@ -52,7 +52,7 @@
             "src/app/connection_feedback_tests.rs::offline_reader_keeps_its_position_and_draft_until_an_explicit_send",
             "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery"
           ],
-          "note": "Tap the active status to show and dismiss passive guidance. Exercise expiry, cause changes, another tab, recovery and a pending receipt. The glass overlay itself has no handler."
+          "note": "Tap the active status to show and dismiss passive guidance. Exercise expiry, cause changes, another tab, recovery and scrolling through the tip. Check identical viewport and editor bounds with a queued command, a failed receipt, a phone outage, a running command and a valid acknowledgment. The glass overlay itself has no handler."
         }
       ]
     },

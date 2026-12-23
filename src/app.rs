@@ -3915,12 +3915,13 @@ impl MobileApp {
             Some(connection_feedback::Placement::Panel(_) | connection_feedback::Placement::Opening) => (None, true),
             None => (None, false),
         };
-        // A failed computer refresh gets the same fixed-height badge as
-        // other interrupted links. Only a separate delivery needs a note.
-        let pending_delivery = local && !compact
-            && self.pending_computer_delivery(preview_tab.unwrap_or(self.active_tab));
+        // Use one fixed-height slot from submission through acknowledgment.
+        // Only a different action (such as a transfer) needs a separate note.
+        let tab = preview_tab.unwrap_or(self.active_tab);
+        let awaiting_receipt = local && self.awaiting_message_receipt(tab);
+        let separate_delivery = local && !compact && !awaiting_receipt && self.pending_computer_delivery(tab);
         let show_note = hosted.is_some()
-            || !ready && (attaching || (!panel && (problem.is_none() || pending_delivery)));
+            || !ready && (attaching || (!panel && (problem.is_none() || separate_delivery)));
         let reserve = editor_height + context_height + if panel && self.keyboard_up { 44. } else { 0. }
             + if show_note { line_height + gap } else { 0. } + tray + menu;
         // In a very short landscape keyboard viewport, keep the editable
@@ -4041,6 +4042,8 @@ impl MobileApp {
                             "Phone offline. Draft kept."
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
+                        } else if awaiting_receipt {
+                            "Delivery pending"
                         } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
                             "Starting session… You can keep typing."
                         } else if local && compact {
@@ -4169,6 +4172,8 @@ impl MobileApp {
                                 "Remove attachments to send on serverless"
                             } else if let Some(status) = hosted {
                                 if status.ready() { "Send in this serverless chat" } else { status.label() }
+                            } else if awaiting_receipt {
+                                "Waiting for delivery confirmation"
                             } else if !ready {
                                 "Waiting for connection"
                             } else if sleeping && !has_text {

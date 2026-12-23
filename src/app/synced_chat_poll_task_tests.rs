@@ -328,19 +328,32 @@ fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui:
     let before = (scroll.bounds(), scroll.offset(), scroll.max_offset());
     let editor = cx.debug_bounds("composer-input").unwrap();
     let jump = cx.debug_bounds("jump").unwrap();
-    for step in ["failed GET", "path lost", "path returned", "history restored"] {
+    for step in ["failed GET", "path lost", "path returned", "history restored",
+        "queued", "receipt timeout", "path lost", "path returned", "running", "done"] {
         view.update(cx, |app, cx| {
+            let tab = app.active_tab;
             match step {
-                "failed GET" => app.apply_local_poll(app.active_tab, Err("timeout".into()), None),
-                "history restored" => app.apply_local_poll(app.active_tab, snapshot(true, false, &answer), None),
+                "failed GET" => app.apply_local_poll(tab, Err("timeout".into()), None),
+                "history restored" => app.apply_local_poll(tab, snapshot(true, false, &answer), None),
+                "queued" => app.synced.chats.get_mut(&tab).unwrap().pending = Some(command(step).command_id),
+                "receipt timeout" => {
+                    app.apply_local_command(tab, Some(Err(mobile_sync::ReadFailure::Timeout)));
+                }
+                "running" | "done" => {
+                    app.apply_local_command(tab, Some(Ok(command(step))));
+                    assert!(app.receipt_outage(tab).is_none());
+                    assert_eq!(app.local_chat_ready(&app.session), step == "done");
+                }
                 _ => app.on_push(PushEvent::NetworkUnavailable(step == "path lost"), cx),
             }
             cx.notify();
         });
         draw(cx);
-        assert_eq!(cx.debug_bounds("connection-status").is_none(), step == "history restored", "{step}");
+        assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before, "{step}");
+        let clear = matches!(step, "history restored" | "done");
+        assert_eq!(cx.debug_bounds("connection-status").is_none(), clear, "{step}");
         assert!(cx.debug_bounds("connection-advice").is_none(), "stale help after {step}");
-        if step != "history restored" {
+        if !clear {
             let poll = view.read_with(cx, |app, _| app.local_poll_generation());
             tap(cx, "connection-status");
             draw(cx);
@@ -354,6 +367,12 @@ fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui:
         view.read_with(cx, |app, cx| {
             assert!(!app.follow && app.connection.is_none());
             assert_eq!(app.composer.read(cx).text(), "Unsent draft");
+            if matches!(step, "queued" | "running") {
+                let pending = app.link_notice(app.active_tab, &app.session).unwrap();
+                assert_eq!(pending.title(), "Delivery pending");
+                assert!(pending.since.is_none(), "a working receipt check isn't an outage");
+                assert!(!app.local_chat_ready(&app.session));
+            }
         });
     }
     // A missing receipt is not a rejected delivery. The warning must

@@ -57,6 +57,7 @@ pub(super) enum Kind {
     Slow,
     Retrying(u32),
     Relay(ReadFailure),
+    DeliveryPending,
     Receipt(ReadFailure),
     Hosted,
     Computer,
@@ -132,6 +133,7 @@ impl Notice {
             Relay(Read::RateLimited) => ("Sync rate limited", "Sync limited", "The sync service is limiting requests. Please wait."),
             Relay(Read::Server) => ("Sync service error", "Relay error", "Jcode sync returned an error. Retrying automatically."),
             Relay(Read::Invalid) => ("Invalid sync response", "Bad sync data", "Check your computer for the latest messages."),
+            DeliveryPending => ("Delivery pending", "Delivery pending", "Waiting for confirmation. Don’t resend yet."),
             Receipt(failure) => {
                 let (full, compact) = match failure {
                     Read::Unreachable => ("Receipt relay unreachable", "No receipt link"),
@@ -148,7 +150,7 @@ impl Notice {
                     Read::Unauthorized => "Sign in again to check delivery. Don’t resend yet.",
                     Read::Forbidden => "Check which account can see this chat. Don’t resend yet.",
                     Read::Missing | Read::Unsupported | Read::Invalid => "Check the chat on your computer before sending again.",
-                    _ => "Delivery isn't confirmed. Checking again without resubmitting.",
+                    _ => "Still checking delivery. Don’t resend yet.",
                 };
                 (full, compact, detail)
             }
@@ -179,7 +181,7 @@ impl Notice {
             Relay(Read::Unsupported) => "Check sync support",
             Relay(Read::RateLimited) => "Wait to refresh",
             Relay(_) => "Retrying sync",
-            Receipt(_) => "Don’t resend yet",
+            DeliveryPending | Receipt(_) => "Don’t resend yet",
             Hosted => "Wait for refresh",
             Computer => "Reopen chat on PC",
             Disconnected => "Pull to reconnect",
@@ -270,7 +272,7 @@ impl Notice {
 
     pub(super) fn color(self, t: &Theme) -> Hsla {
         match self.kind {
-            Kind::Connecting | Kind::Paused => t.text_secondary,
+            Kind::Connecting | Kind::Paused | Kind::DeliveryPending => t.text_secondary,
             Kind::Slow | Kind::Computer => t.warning,
             _ => t.error,
         }
@@ -418,7 +420,13 @@ impl MobileApp {
                 LinkHealth::Interrupted => (Kind::Interrupted, lost),
                 LinkHealth::Slow => (Kind::Slow, None),
                 LinkHealth::Healthy if session.history_failed_at.is_some() => (Kind::History, session.history_failed_at),
-                LinkHealth::Healthy => (Kind::Computer, Some(self.computer_inactive_since(tab)?)),
+                LinkHealth::Healthy if let Some(since) = self.computer_inactive_since(tab) => (Kind::Computer, Some(since)),
+                // A working receipt check isn't an outage. It shares the
+                // same slot so an eventual failure or ack never adds a row.
+                LinkHealth::Healthy if !session.transcript.is_empty() && self.awaiting_message_receipt(tab) => {
+                    (Kind::DeliveryPending, None)
+                }
+                LinkHealth::Healthy => return None,
             },
         };
         Some(Notice::new(kind, since))

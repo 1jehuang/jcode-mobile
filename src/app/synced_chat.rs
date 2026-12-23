@@ -435,6 +435,12 @@ impl MobileApp {
         })
     }
 
+    /// An ordinary send in flight or waiting for a command receipt. An
+    /// ambiguous POST, a transfer and a hosted send have separate controls.
+    pub(in crate::app) fn awaiting_message_receipt(&self, tab: u64) -> bool {
+        self.synced.chats.get(&tab).is_some_and(|chat| chat.submitting || chat.pending.is_some())
+    }
+
     pub(in crate::app) fn pending_computer_delivery(&self, tab: u64) -> bool {
         self.synced.chats.get(&tab).is_some_and(|chat| {
             chat.uncertain || chat.submitting || chat.pending.is_some() || chat.native.pending()
