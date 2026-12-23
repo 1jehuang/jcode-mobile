@@ -881,7 +881,7 @@ impl MobileApp {
             };
             let state = self.link_notice(id, session)
                 .filter(|issue| issue.since.is_some() || issue.kind == super::connection_feedback::Kind::Slow)
-                .map(|issue| issue.title())
+                .map(|issue| issue.spoken_title())
                 .unwrap_or_else(|| match &session.phase {
                     ConnectionPhase::Connected if self.computer_session(id).is_some_and(|row| !row.can_message()) => "Synced",
                     ConnectionPhase::Connected if session.is_processing => "Working",

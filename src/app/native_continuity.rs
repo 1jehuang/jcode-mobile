@@ -493,7 +493,7 @@ impl MobileApp {
     }
 
     pub(super) fn begin_native_read(&mut self, tab: u64, account: &Account) -> Option<Read> {
-        if self.offline
+        if self.offline || self.phone_offline()
             || !continuity::eligible(account)
             || !self.local_chat_current(tab, account, self.auth_generation)
             || !self.native_route(self.synced.chats.get(&tab)?)

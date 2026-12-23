@@ -59,6 +59,10 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/app/connection_feedback_tests.rs::a_quiet_turn_is_not_a_disconnect_and_interruption_is_not_a_failed_turn",
+            "src/app/connection_feedback_tests.rs::outage_age_is_elapsed_not_a_last_seen_date_or_a_countdown",
+            "src/app/connection_feedback_tests.rs::compact_diagnoses_keep_the_cause_and_never_blame_the_phone_for_a_read",
+            "src/app/connection_feedback_tests.rs::visible_outage_only_ticks_at_the_next_unit_and_stops_on_recovery",
+            "src/app/synced_chat_tests.rs::phone_overrides_but_never_restarts_a_parked_tabs_outage",
             "src/app/connection_feedback_tests.rs::cached_reader_stays_put_across_connect_slow_and_recovery",
             "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery",
             "src/app/panel_preview.rs::tests::parked_reconnect_keeps_the_destination_in_place_until_focus",
@@ -2086,11 +2090,13 @@
       "controls": {
         "debug_selector:dynamic:block": 1,
         "debug_selector:literal:google": 1,
+        "debug_selector:literal:sign-in-status": 1,
         "debug_selector:literal:use-other-email": 1,
         "id:dynamic:if": 1,
         "id:literal:google": 1,
         "id:literal:sign-in": 1,
         "id:literal:sign-in-form": 1,
+        "id:literal:sign-in-status": 1,
         "id:literal:use-other-email": 1,
         "outline_button:literal:submit-sign-in": 1
       },
@@ -2123,8 +2129,9 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Rendered submit is touched for seven email/code/busy fixture states and use-other-email is activated when available. Assertions prove offline early-return isolation and reset only, not validation readiness, real auth startup or provider success.",
+          "note": "Rendered submit is touched for email/code/busy fixtures and after path loss during sign-out at large text. Recovery keeps the input without starting a login. Real provider success needs a device.",
           "tests": [
+            "src/app/connection_feedback_tests.rs::phone_loss_survives_sign_out_without_erasing_new_login_input",
             "src/app/local_control_coverage.rs::sign_in_submit_touch_preserves_email_code_and_busy_at_offline_boundary"
           ]
         },
@@ -4477,6 +4484,7 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/app/connection_feedback_tests.rs::no_path_interrupts_an_open_immediately_but_recovery_is_not_an_attach",
+            "src/app/attachment_tests.rs::sleeping_send_only_replays_the_unchanged_draft_once",
             "src/app/voice_live_tests.rs::going_offline_during_voice_keeps_caption_and_media_for_review",
             "src/app/account_coverage.rs::deferred_prompt_dispatch_waits_for_ready_session_and_preserves_live_draft"
           ],

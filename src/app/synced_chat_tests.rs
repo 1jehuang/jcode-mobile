@@ -167,6 +167,73 @@ fn command(status: &str) -> Command {
 }
 
 #[gpui::test]
+fn phone_overrides_but_never_restarts_a_parked_tabs_outage(cx: &mut gpui::TestAppContext) {
+    use crate::app::{connection_feedback::Kind, navigation_coverage::mount};
+    use crate::notify::PushEvent::NetworkUnavailable;
+    use jcode_mobile_core::ConnectionOutput::Phase;
+    use mobile_sync::ReadFailure::{Timeout, Unauthorized};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let since = |n| SystemTime::UNIX_EPOCH + Duration::from_secs(n);
+        let current = |app: &MobileApp| app.link_notice(app.active_tab, &app.session).unwrap();
+        let cloud = app.active_tab;
+        app.session.session_id = Some("cloud".into());
+        app.session.apply(Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        app.session.link_lost_at = Some(since(1));
+        app.composer.update(cx, |t, cx| t.set_text("Cloud draft", cx));
+        app.open_local_chat(live(), Some("Local draft".into()), cx);
+        let tab = app.active_tab;
+        app.apply_local_poll(tab, snapshot(true, false, "Cached"), None);
+        assert!(app.apply_local_tail(tab, Err(Timeout), None));
+        let chat = app.synced.chats.get_mut(&tab).unwrap();
+        chat.relay_outage.as_mut().unwrap().since = since(2);
+        assert!(!app.apply_local_tail(tab, Err(Timeout), None), "same read, same outage");
+        assert_eq!(current(app).since, Some(since(2)));
+        assert_eq!(current(app).kind, Kind::Relay(Timeout));
+        app.on_push(NetworkUnavailable(true), cx);
+        assert!(app.phone_offline());
+        app.phone_offline_since = Some(since(3));
+        app.focus_tab(cloud, cx);
+        app.on_push(NetworkUnavailable(true), cx);
+        app.session.apply(Phase(ConnectionPhase::Reconnecting { attempt: 4 }));
+        for id in [cloud, tab] {
+            let phone = app.link_notice(id, app.tab_session(id).unwrap()).unwrap();
+            assert_eq!((phone.kind, phone.since), (Kind::Phone, Some(since(3))));
+        }
+        app.on_push(NetworkUnavailable(false), cx);
+        assert_eq!((current(app).kind, current(app).since), (Kind::Retrying(4), Some(since(1))));
+        assert_eq!(app.composer.read(cx).text(), "Cloud draft");
+        app.session.apply(Phase(ConnectionPhase::Connected));
+        assert!(app.connection_status_text().is_none());
+        app.focus_tab(tab, cx);
+        assert_eq!((current(app).kind, current(app).since), (Kind::Relay(Timeout), Some(since(2))));
+        assert!(app.apply_local_tail(tab, Err(Unauthorized), None), "a new cause has a new clock");
+        assert_eq!(current(app).kind, Kind::Relay(Unauthorized));
+        assert_ne!(current(app).since, Some(since(2)));
+        assert_eq!(app.session.transcript[1].text, "Cached");
+        assert_eq!(app.composer.read(cx).text(), "Local draft");
+        // The relay recovered, but this particular chat is no longer live.
+        app.apply_local_poll(tab, snapshot(false, false, "Cached"), None);
+        assert!(app.relay_outage(tab).is_none());
+        assert_eq!(current(app).kind, Kind::Computer);
+        assert!(current(app).since.is_some());
+        app.synced.chats.get_mut(&tab).unwrap().inactive_since = Some(since(4));
+        app.apply_local_poll(tab, snapshot(false, false, "Cached"), None);
+        assert_eq!(current(app).since, Some(since(4)));
+        app.apply_local_poll(tab, snapshot(true, false, "Updated"), None);
+        assert!(app.connection_status_text().is_none());
+        assert!(app.computer_inactive_since(tab).is_none());
+        app.on_push(NetworkUnavailable(true), cx);
+        assert_ne!(current(app).since, Some(since(3)), "second outage starts afresh");
+        app.on_push(NetworkUnavailable(false), cx);
+        assert!(app.connection_status_text().is_none());
+        assert!(app.auto_send.is_none() && app.connection.is_none());
+        assert_eq!(app.session.transcript[1].text, "Updated");
+        assert_eq!(app.composer.read(cx).text(), "Local draft");
+    });
+}
+
+#[gpui::test]
 fn polling_decodes_tagged_assistant_text_without_reinterpreting_tools(
     cx: &mut gpui::TestAppContext,
 ) {

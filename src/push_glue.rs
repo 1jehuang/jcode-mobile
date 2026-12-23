@@ -203,6 +203,9 @@ impl MobileApp {
                 }
                 self.phone_offline_since = unavailable.then(std::time::SystemTime::now);
                 if unavailable {
+                    // A wake in progress still has its original text and
+                    // attachments in the editor. Require a fresh Send tap.
+                    self.waking_draft = None;
                     self.revoke_native_preflights();
                 } else if !self.offline {
                     // A returning path proves nothing about a particular link.

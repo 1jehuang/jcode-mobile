@@ -741,7 +741,12 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
     assert!(cx.debug_bounds("connection-status").is_some());
     assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
     view.update(cx, |app, cx| {
-        assert!(app.session.error_banner.is_some());
+        let lost = app.relay_outage(app.active_tab).expect("the relay returned HTTP 5xx");
+        assert_eq!(lost.failure, mobile_sync::ReadFailure::Server);
+        assert_eq!(app.link_notice(app.active_tab, &app.session), Some(lost.into()));
+        assert!(app.session.error_banner.is_none(), "a read is not a rejected message");
+        assert_eq!(app.session.transcript.as_ptr(), buffer);
+        assert_eq!(app.composer.read(cx).text(), "keep draft");
         assert!(!app.local_chat_cloud_failover(&app.session));
         assert!(!app.local_chat_ready(&app.session));
         app.send_draft(cx);
@@ -756,6 +761,7 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
     assert!(cx.debug_bounds("connection-status").is_none());
     assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
     view.update(cx, |app, cx| {
+        assert!(app.relay_outage(app.active_tab).is_none());
         assert!(app.computer_session(app.active_tab).unwrap().can_message());
         assert!(!app.local_chat_cloud_failover(&app.session));
         assert!(app.local_chat_ready(&app.session));

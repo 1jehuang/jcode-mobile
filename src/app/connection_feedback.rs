@@ -111,20 +111,20 @@ impl Notice {
             Phone => ("Phone offline", "Phone offline", "Check Wi-Fi or mobile data. Your draft stays here."),
             Slow => ("Updates delayed", "Slow updates", "Jcode is taking longer than usual. You can keep typing."),
             Retrying(_) => ("Reconnecting to Cloud", "Cloud retry", "Trying to reconnect to Jcode Cloud. Your draft stays here."),
-            Relay(Read::Unreachable) => ("Sync relay unreachable", "No sync link", "Can't reach Jcode sync. Retrying without resending messages."),
+            Relay(Read::Unreachable) => ("Sync relay unreachable", "No relay link", "Can't reach Jcode sync. Retrying without resending messages."),
             Relay(Read::Timeout) => ("Sync timed out", "Sync timeout", "Waiting for the sync service. Retrying automatically."),
             Relay(Read::Unauthorized) => ("Sync needs sign-in", "Sync sign-in", "Sign in again to refresh synced chats."),
             Relay(Read::Forbidden) => ("Sync access denied", "Sync denied", "Check which account has access to this chat."),
             Relay(Read::Missing) => ("Synced chat not found", "Chat missing", "Check that this chat is still synced on your computer."),
             Relay(Read::Unsupported) => ("Sync not supported", "No sync API", "This server doesn't support mobile sync."),
             Relay(Read::RateLimited) => ("Sync rate limited", "Sync limited", "The sync service is limiting requests. Please wait."),
-            Relay(Read::Server) => ("Sync service error", "Sync error", "Jcode sync returned an error. Retrying automatically."),
+            Relay(Read::Server) => ("Sync service error", "Relay error", "Jcode sync returned an error. Retrying automatically."),
             Relay(Read::Invalid) => ("Invalid sync response", "Bad sync data", "Couldn't verify the latest sync. Keeping the last confirmed messages."),
             Hosted => ("Serverless sync failed", "Hosted sync failed", "The sync relay responded, but the serverless chat couldn't refresh."),
             Computer => ("Computer link lost", "PC link lost", "This chat is no longer live on your computer. Its synced history is still available."),
             Disconnected => ("Cloud disconnected", "No Cloud link", "Pull down to reconnect to Jcode Cloud."),
             Interrupted => ("Cloud stream interrupted", "Stream lost", "Checking for your reply without resending."),
-            History => ("Cloud history unavailable", "No history", "Connected to Cloud, but couldn't load messages. Try refreshing."),
+            History => ("Cloud history unavailable", "History error", "Connected to Cloud, but couldn't load messages. Try refreshing."),
             Paused => ("Workspace paused", "Cloud paused", "Send a message to resume the workspace."),
         }
     }
@@ -133,9 +133,9 @@ impl Notice {
         self.words().2
     }
 
-    fn age(self, now: SystemTime) -> Option<(String, u64)> {
+    fn age(self, now: SystemTime) -> Option<sidebar::Elapsed> {
         let millis = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        Some(sidebar::elapsed_and_next(millis(self.since?), millis(now)))
+        Some(sidebar::elapsed(millis(self.since?), millis(now)))
     }
 
     /// A single wakeup at the next displayed unit, not a repeating poll or
@@ -145,7 +145,8 @@ impl Notice {
             return;
         }
         let now = display_now();
-        let Some((_, next)) = self.age(now) else { return };
+        let Some(age) = self.age(now) else { return };
+        let next = age.next_ms;
         let deadline = SystemTime::UNIX_EPOCH + Duration::from_millis(next);
         let delay = deadline.duration_since(now).unwrap_or_default();
         window.use_keyed_state((surface, next), cx, |_, cx| {
@@ -158,7 +159,7 @@ impl Notice {
 
     fn title_at(self, now: SystemTime, cells: usize) -> String {
         let (long, short, _) = self.words();
-        let age = self.age(now).map(|(age, _)| age);
+        let age = self.age(now).map(|age| age.short());
         let suffix = age.as_ref().map_or_else(String::new, |age| format!(" · {age}"));
         let name = match self.kind {
             Kind::Retrying(n) if n > 0 => format!("{long} ({n})"),
@@ -180,8 +181,20 @@ impl Notice {
         self.title_at(display_now(), cells)
     }
 
+    fn spoken_title_at(self, now: SystemTime) -> String {
+        let name = self.words().0;
+        match self.age(now) {
+            Some(age) => format!("{name} for {}", age.spoken()),
+            None => name.to_owned(),
+        }
+    }
+
+    pub(super) fn spoken_title(self) -> String {
+        self.spoken_title_at(display_now())
+    }
+
     pub(super) fn spoken(self) -> String {
-        format!("{}. {}", self.title(), self.detail())
+        format!("{}. {}", self.spoken_title(), self.detail())
     }
 
     pub(super) fn color(self, t: &Theme) -> Hsla {

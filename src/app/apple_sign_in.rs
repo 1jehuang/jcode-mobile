@@ -71,7 +71,7 @@ async fn apple_credential() -> Result<(String, String), String> {
 impl MobileApp {
     /// White Apple button (HIG: white style on dark backgrounds).
     pub(super) fn render_apple_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.signing_in;
+        let busy = self.signing_in || self.phone_offline();
         div()
             .w_full()
             .flex()
@@ -103,7 +103,7 @@ impl MobileApp {
     }
 
     fn apple_sign_in(&mut self, cx: &mut Context<Self>) {
-        if self.offline {
+        if self.offline || self.phone_offline() {
             return;
         }
         if self.signing_in {

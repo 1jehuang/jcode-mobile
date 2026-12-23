@@ -746,7 +746,7 @@ impl MobileApp {
 
     /// Email step mails a code; code step exchanges it for an account key.
     fn sign_in_step(&mut self, cx: &mut Context<Self>) {
-        if self.offline {
+        if self.offline || self.phone_offline() {
             return;
         }
         if self.signing_in {
@@ -829,7 +829,7 @@ impl MobileApp {
             cx.notify();
             return;
         }
-        if self.offline || self.signing_in {
+        if self.offline || self.phone_offline() || self.signing_in {
             return;
         }
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2111,6 +2111,7 @@ impl MobileApp {
                                 .text_size(crate::system::fs(14.))
                                 .cursor_pointer()
                                 .active(|s| s.opacity(0.85))
+                                .when(!waiting && self.phone_offline(), |d| d.opacity(0.6))
                                 .when(!waiting, |d| {
                                     d.child(gpui::img(google_mark()).size(px(18.)).flex_none())
                                 })
@@ -2170,7 +2171,7 @@ impl MobileApp {
                             } else {
                                 "Send code"
                             },
-                            !self.signing_in,
+                            !self.signing_in && !self.phone_offline(),
                             t,
                         )
                         .a11y_text_button()
@@ -2189,7 +2190,12 @@ impl MobileApp {
                                     .text_center(),
                             )
                         };
-                        d.child(row.w_full().min_w_0().flex().justify_center())
+                        d.child(row.w_full().min_w_0().flex().justify_center()
+                            .id("sign-in-status")
+                            .debug_selector(|| "sign-in-status".into())
+                            .when_some(self.phone_notice(), |d, issue| d
+                                .role(gpui::Role::Status)
+                                .aria_label(format!("{}. Check Wi-Fi or mobile data.", issue.spoken_title()))))
                     })
                     .when(code_step && !self.signing_in, |d| {
                         d.child(

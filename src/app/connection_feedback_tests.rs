@@ -30,6 +30,133 @@ fn history(messages: serde_json::Value) -> ConnectionOutput {
     })
 }
 
+#[test]
+fn outage_age_is_elapsed_not_a_last_seen_date_or_a_countdown() {
+    const START: u64 = 1_735_689_600_123;
+    let at = |ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms);
+    let phone = Notice::new(Kind::Phone, Some(at(START)));
+    for (ms, age, speech, next) in [
+        (0, "0s", "0 seconds", 1_000),
+        (1_999, "1s", "1 second", 2_000),
+        (17_000, "17s", "17 seconds", 18_000),
+        (59_999, "59s", "59 seconds", 60_000),
+        (60_000, "1m", "1 minute", 120_000),
+        (3_599_999, "59m", "59 minutes", 3_600_000),
+        (3_600_000, "1h", "1 hour", 7_200_000),
+        (86_400_123, "1d", "1 day", 172_800_000),
+        (29 * 86_400_000, "4w", "4 weeks", 30 * 86_400_000),
+        (30 * 86_400_000, "1mo", "1 month", 60 * 86_400_000),
+    ] {
+        let now = at(START + ms);
+        assert_eq!(phone.title_at(now, 40), format!("Phone offline · {age}"));
+        assert_eq!(phone.spoken_title_at(now), format!("Phone offline for {speech}"));
+        assert_eq!(phone.age(now).unwrap().next_ms, START + next);
+    }
+    let rewind = at(START - 5_000);
+    assert_eq!(phone.title_at(rewind, 40), "Phone offline · 0s");
+    assert_eq!(phone.age(rewind).unwrap().next_ms, START - 4_000);
+    assert!(Notice::new(Kind::Connecting, None).age(at(START)).is_none());
+}
+
+#[test]
+fn compact_diagnoses_keep_the_cause_and_never_blame_the_phone_for_a_read() {
+    use ReadFailure::*;
+    let since = SystemTime::UNIX_EPOCH;
+    let now = since + Duration::from_secs(17);
+    for (failure, name) in [
+        (Unreachable, "Sync relay unreachable"), (Timeout, "Sync timed out"),
+        (Unauthorized, "Sync needs sign-in"), (Forbidden, "Sync access denied"),
+        (Missing, "Synced chat not found"), (Unsupported, "Sync not supported"),
+        (RateLimited, "Sync rate limited"), (Server, "Sync service error"),
+        (Invalid, "Invalid sync response"),
+    ] {
+        let issue: Notice = ReadOutage { failure, since }.into();
+        assert_eq!(issue.title_at(now, 40), format!("{name} · 17s"));
+        let small = issue.title_at(now, 15);
+        assert!(small.ends_with("17s"), "{small}");
+        assert!(!small.contains("Phone") && !small.contains("Sync error"), "{small}");
+    }
+    for (kind, expected) in [
+        (Kind::Retrying(2), "Reconnecting to Cloud (2)"),
+        (Kind::Interrupted, "Cloud stream interrupted"),
+        (Kind::Disconnected, "Cloud disconnected"),
+        (Kind::Paused, "Workspace paused"),
+        (Kind::History, "Cloud history unavailable"),
+        (Kind::Computer, "Computer link lost"),
+        (Kind::Hosted, "Serverless sync failed"),
+    ] {
+        let issue = Notice::new(kind, Some(since));
+        assert_eq!(issue.title_at(now, 40), format!("{expected} · 17s"));
+        assert!(issue.title_at(now, 15).ends_with("17s"));
+    }
+}
+
+#[gpui::test]
+fn phone_loss_survives_sign_out_without_erasing_new_login_input(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    let since = view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.on_push(PushEvent::NetworkUnavailable(true), cx);
+        let since = app.phone_offline_since.unwrap();
+        app.sign_out(cx);
+        app.email.update(cx, |input, cx| input.set_text("draft@example.invalid", cx));
+        since
+    });
+    draw(cx);
+    let status = cx.debug_bounds("sign-in-status").unwrap();
+    assert!(status.left() >= px(0.) && status.right() <= px(320.) && status.bottom() <= px(568.), "{status:?}");
+    tap(cx, "submit-sign-in");
+    view.update(cx, |app, cx| {
+        assert_eq!(app.phone_offline_since, Some(since));
+        assert!(!app.signing_in);
+        app.on_push(PushEvent::NetworkUnavailable(false), cx);
+        assert_eq!(app.email.read(cx).text(), "draft@example.invalid");
+        assert!(!app.signing_in && app.login_token.is_none());
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sign-in-status").is_none());
+}
+
+#[gpui::test]
+fn visible_outage_only_ticks_at_the_next_unit_and_stops_on_recovery(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("known".into());
+        app.on_push(PushEvent::NetworkUnavailable(true), cx);
+        app.phone_offline_since = Some(SystemTime::now() - Duration::from_secs(150));
+        assert_eq!(app.connection_status_text().as_deref(), Some("Phone offline · 2m"));
+    });
+    draw(cx);
+    draw(cx);
+    cx.dispatcher.run_until_parked();
+    let wakes = Rc::new(Cell::new(0));
+    let _observe = cx.update(|_, cx| {
+        let wakes = wakes.clone();
+        cx.observe(&view, move |_, _| wakes.set(wakes.get() + 1))
+    });
+    cx.executor().advance_clock(Duration::from_secs(15));
+    assert_eq!(wakes.get(), 0, "don't repaint seconds for a minute label");
+    cx.executor().advance_clock(Duration::from_secs(16));
+    assert_eq!(wakes.get(), 1, "one timer across repeated renders");
+    view.update(cx, |app, cx| {
+        app.phone_offline_since = Some(SystemTime::now() - Duration::from_secs(17));
+        cx.notify();
+    });
+    draw(cx);
+    cx.dispatcher.run_until_parked();
+    view.update(cx, |app, cx| app.on_push(PushEvent::NetworkUnavailable(false), cx));
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_none());
+    wakes.set(0);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    assert_eq!(wakes.get(), 0, "no timer after recovery");
+}
+
 #[gpui::test]
 fn a_slow_open_replaces_the_spinner_once_even_with_reduce_motion(cx: &mut TestAppContext) {
     let _settings = crate::system::settings_fixture(1.6, true, false);
