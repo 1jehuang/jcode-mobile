@@ -14,7 +14,9 @@ Live text aggregates per-session revisions in capture order. Corrections replace
 
 ## From the swipe to the first words
 
-An eligible upward pull on the input line prepares an iOS worker, interruption observers and the inactive session. Only crossing START (32 visible points, 40 raw points from rest) can request permission, activate audio or record. A shallow pull doesn't use the microphone or either recognizer. START dispatches before copying the draft. If a previous segment still owns the mic, the next start waits in the background.
+An eligible upward pull on the input line prepares an iOS worker and interruption observers. If permission is already granted and the app's audio session is still at its idle default, the worker can set recording preferences during the pull. It skips this step if another recording is still using the session or START has already arrived. Only crossing START (32 visible points, 40 raw points from rest) can request permission, activate audio or record. A shallow pull doesn't use the microphone or either recognizer.
+
+START dispatches before copying the draft. A new iOS worker waits only for native setup or release, not for the previous segment's background finalizer. It rechecks the shared session's category, mode and options before activation, including after video playback. **AirPods and other Bluetooth hands-free microphones** are eligible alongside wired and built-in input. iOS chooses the input. The app doesn't poll for a headset or force a second route change. If iOS rejects the hands-free option, the worker tries the ordinary recording configuration once before activation.
 
 For streaming, iOS requests a 5 ms hardware I/O interval before activation. This is a preference, not a guarantee. Audio Queue starts with two 5 ms mono PCM16 buffers, then reuses 10 ms buffers. A bounded callback handoff replaces polling a growing WAV file. The worker posts the first level, then assembles 50 ms frames for the relay. A successful start and either a running queue or actual input are required before the ready signal. Unsupported setup can use AVAudioRecorder and the WAV tail reader instead, but never switch mid-recording. Overflow stops capture rather than dropping speech.
 
@@ -43,6 +45,8 @@ To check microphone startup separately from recognition, run `python3 scripts/mo
 
 With local `JCODE_MOBILE_PERF=1`, compare these additional fixed-label durations:
 
+- `voice.ios.mic_wait` measures native slot acquisition. `voice.ios.configure` measures only configuration remaining after START. Compare both with `voice.ios.activate`, which can include the system switching a Bluetooth route.
+- `voice.ios.ready_hfp`, `voice.ios.ready_builtin` and `voice.ios.ready_other` split `voice.ios.request_to_record` by the input iOS reports just after readiness. This is a route class, not a headset name or ID. It doesn't track later route changes or measure the first audible word.
 - `voice.ios.queue_to_callback`: queue start to first nonempty callback. `voice.ios.request_to_record` and `voice.ios.first_pcm`: native request to readiness and to the first queued audio processed by the worker. Compare `voice.ios.activate`, `voice.ios.queue_start` and the recorder fallback's `voice.ios.record`.
 - `voice.start_to_ui` and `voice.start_to_words`: committed gesture to accepted ready callback and first nonempty editor update, including any previous-mic wait. These are not screen presentation measurements.
 - `voice.relay_configure` and `voice.relay_first_words`: connection setup and the first cloud words measured from network startup. Neither is a device preview time.

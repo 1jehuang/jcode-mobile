@@ -85,6 +85,12 @@ This validates public-certificate transport, not a physical iPhone recording.
    while cleanup finishes, but simultaneous capture sessions must never occur.
 7. Confirm network/service errors preserve the draft and allow retry. Test both
    Wi-Fi and cellular to exercise the native certificate path on actual hardware.
+8. Compare the phone mic, a wired mic and connected AirPods. With AirPods
+   selected, put the phone out of speaking range and verify the first word of
+   a short phrase. Try a second pull immediately, then play and close a video
+   and try again. Disconnect the headset between pulls and check the phone mic
+   still works. A shallow pull must not open the mic or interrupt other audio.
+   Compare [startup timings](LIVE_VOICE.md#checking-latency) on the same route.
 
 Native compilation, rootless TLS probes and automated gesture tests do not
 substitute for this physical-device acceptance checklist.

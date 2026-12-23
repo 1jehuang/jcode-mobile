@@ -4,6 +4,8 @@
 mod audio_queue;
 #[cfg(any(target_os = "ios", test))]
 mod mic_slot;
+#[cfg(any(target_os = "ios", test))]
+mod record_session;
 
 use std::sync::{
     Mutex,
@@ -339,7 +341,7 @@ impl Preparation {
         Self {
             pull: Some(PullTiming { swipe: at, start: at }),
             #[cfg(target_os = "ios")]
-            pending: imp::prepare().ok(),
+            pending: imp::prepare(true).ok(),
         }
     }
 
@@ -826,6 +828,7 @@ mod android_acceptance {
 #[cfg(target_os = "ios")]
 mod imp {
     use super::audio_queue::{Control, Queue, Request};
+    use super::record_session::{self, Profile, Session, Setup};
     use objc2::{
         msg_send,
         rc::{Allocated, Retained},
@@ -848,6 +851,11 @@ mod imp {
     #[link(name = "AVFoundation", kind = "framework")]
     unsafe extern "C" {
         static AVAudioSessionInterruptionNotification: *mut AnyObject;
+        static AVAudioSessionCategorySoloAmbient: &'static NSString;
+        static AVAudioSessionCategoryRecord: &'static NSString;
+        static AVAudioSessionModeDefault: &'static NSString;
+        static AVAudioSessionPortBluetoothHFP: &'static NSString;
+        static AVAudioSessionPortBuiltInMic: &'static NSString;
     }
     #[link(name = "UIKit", kind = "framework")]
     unsafe extern "C" {
@@ -898,7 +906,7 @@ mod imp {
         worker: Worker,
     }
 
-    pub(super) fn prepare() -> Result<Pending, String> {
+    pub(super) fn prepare(for_pull: bool) -> Result<Pending, String> {
         let (start, requested) = mpsc::sync_channel::<Start>(1);
         let (ready_tx, ready_rx) = futures::channel::oneshot::channel();
         let live = Arc::new(super::Live::default());
@@ -916,17 +924,30 @@ mod imp {
                         Ok(observers) => observers,
                         Err(error) => { let _ = ready_tx.send(Err(error)); return Ok(Vec::new()); }
                     };
-                    // All AVFoundation objects stay here. Until START we hold
-                    // neither the exclusive reservation nor an active audio session.
+                    // All AVFoundation objects stay here. No activation, prompt,
+                    // queue or recorder until we receive an explicit START.
                     let prepared = unsafe { Capture::prepare() };
-                    let Ok(Start { pcm, cancel, sent, pull }) = requested.recv() else {
+                    let start = record_session::await_start(&requested, || {
+                        if for_pull && let Ok(capture) = &prepared {
+                            MIC.warm_if_idle(|| {
+                                // Until START only interruption or dropping the
+                                // preparation can cancel this speculative work.
+                                let _ = record_session::configure(capture, Setup::WarmPull, || {
+                                    ready_tx.is_canceled() || control.has_request()
+                                });
+                            });
+                        }
+                    });
+                    let Some(Start { pcm, cancel, sent, pull }) = start else {
                         return Ok(Vec::new()); // abandoned pull
                     };
                     // A quick reversal detaches the previous worker. Keep the
                     // wait here, never on the UI or behind a relay handshake.
-                    let reservation = match MIC.reserve(
-                        &control, &cancel, || ready_tx.is_canceled(), Duration::from_secs(1),
-                    ) {
+                    let reservation = {
+                        let _span = crate::perf::span("voice.ios.mic_wait");
+                        MIC.reserve(&control, &cancel, || ready_tx.is_canceled(), Duration::from_secs(1))
+                    };
+                    let reservation = match reservation {
                         Ok(guard) => guard,
                         Err(error) => { let _ = ready_tx.send(Err(error)); return Ok(Vec::new()); }
                     };
@@ -948,9 +969,13 @@ mod imp {
                         let _ = ready_tx.send(Err("Recording interrupted during setup".into()));
                         return Ok(Vec::new());
                     }
-                    crate::perf::record("voice.ios.request_to_record", sent.elapsed());
+                    let ready_after = sent.elapsed();
                     if ready_tx.send(Ok(())).is_err() {
                         return Ok(Vec::new());
+                    }
+                    if crate::perf::start().is_some() {
+                        crate::perf::record("voice.ios.request_to_record", ready_after);
+                        crate::perf::record(capture.ready_label(), ready_after);
                     }
                     if boosted {
                         // SAFETY: restore normal scheduling for ongoing recording.
@@ -1058,7 +1083,7 @@ mod imp {
     ) -> Result<(Worker, super::NativeReady), String> {
         let Pending { start, ready, worker } = match pending {
             Some(pending) => pending,
-            None => prepare()?,
+            None => prepare(false)?,
         };
         // If prewarming failed, ready carries the worker's actual error.
         let _ = start.try_send(Start {
@@ -1124,7 +1149,80 @@ mod imp {
         session: Retained<AnyObject>,
         active: bool,
     }
+    // SAFETY: the session and all returned objects stay on the recording
+    // worker in its autorelease pool. The category options are NSUInteger.
+    impl Session for Capture {
+        fn permitted(&self) -> bool {
+            let status: usize = unsafe { msg_send![&*self.session, recordPermission] };
+            status == u32::from_be_bytes(*b"grnt") as usize
+        }
+
+        fn profile(&self) -> Profile {
+            unsafe {
+                let category: Retained<NSString> = msg_send![&*self.session, category];
+                if &*category == AVAudioSessionCategoryRecord {
+                    let mode: Retained<NSString> = msg_send![&*self.session, mode];
+                    Profile::Record {
+                        default_mode: &*mode == AVAudioSessionModeDefault,
+                        options: msg_send![&*self.session, categoryOptions],
+                    }
+                } else if &*category == AVAudioSessionCategorySoloAmbient {
+                    Profile::SoloAmbient
+                } else {
+                    Profile::Other
+                }
+            }
+        }
+
+        fn set_record(&self, options: usize) -> Result<(), String> {
+            unsafe {
+                let mut error: *mut AnyObject = std::ptr::null_mut();
+                let ok: Bool = msg_send![&*self.session,
+                    setCategory: AVAudioSessionCategoryRecord,
+                    mode: AVAudioSessionModeDefault,
+                    options: options,
+                    error: &mut error
+                ];
+                if !ok.as_bool() {
+                    return Err(native_error("Cannot configure microphone session", error));
+                }
+            }
+            Ok(())
+        }
+
+        fn preferred_io(&self) -> f64 {
+            unsafe { msg_send![&*self.session, preferredIOBufferDuration] }
+        }
+
+        fn prefer_io(&self, seconds: f64) {
+            // A preference, not a requirement. Not every route honors 5 ms.
+            unsafe {
+                let mut ignored: *mut AnyObject = std::ptr::null_mut();
+                let _: Bool = msg_send![&*self.session, setPreferredIOBufferDuration: seconds, error: &mut ignored];
+            }
+        }
+    }
     impl Capture {
+        // Query the actual input only after readiness and only in opt-in
+        // profiling. Never fetch a device name/UID or put a port in a log.
+        fn ready_label(&self) -> &'static str {
+            unsafe {
+                let route: Retained<AnyObject> = msg_send![&*self.session, currentRoute];
+                let inputs: Retained<AnyObject> = msg_send![&*route, inputs];
+                let first: Option<Retained<AnyObject>> = msg_send![&*inputs, firstObject];
+                if let Some(input) = first {
+                    let kind: Retained<NSString> = msg_send![&*input, portType];
+                    if &*kind == AVAudioSessionPortBluetoothHFP {
+                        return "voice.ios.ready_hfp";
+                    }
+                    if &*kind == AVAudioSessionPortBuiltInMic {
+                        return "voice.ios.ready_builtin";
+                    }
+                }
+                "voice.ios.ready_other"
+            }
+        }
+
         // SAFETY: called only on the recording worker inside an autorelease pool.
         unsafe fn prepare() -> Result<Self, String> {
             unsafe {
@@ -1141,12 +1239,6 @@ mod imp {
                 }
                 Ok(Self { recorder: None, session, active: false })
             }
-        }
-
-        fn permitted(&self) -> bool {
-            // AVAudioSessionRecordPermissionGranted is an NSUInteger FourCC.
-            let status: usize = unsafe { msg_send![&*self.session, recordPermission] };
-            status == u32::from_be_bytes(*b"grnt") as usize
         }
 
         unsafe fn new_recorder(&self) -> Result<(Retained<AnyObject>, TempPath), String> {
@@ -1240,30 +1332,10 @@ mod imp {
                         return Err("Recording canceled while waiting for microphone permission".into());
                     }
                 }
-                let category = NSString::from_str("AVAudioSessionCategoryRecord");
-                // Deactivation normally leaves the category in place. Read the
-                // shared session again, rather than caching assumptions across
-                // interruptions or reconfiguring it on every short utterance.
-                let current: Retained<NSString> = msg_send![&*self.session, category];
-                if current != category {
-                    let mut error: *mut AnyObject = std::ptr::null_mut();
-                    let ok: Bool = msg_send![&*self.session, setCategory: &*category, error: &mut error];
-                    if !ok.as_bool() {
-                        return Err(native_error("Cannot configure microphone session", error));
-                    }
-                }
-                if cancelled() {
-                    return Err("Recording interrupted during setup".into());
-                }
-                if streaming {
-                    // Request a short hardware quantum before activation. It's
-                    // a hint: unsupported routes must still be able to record.
-                    const IO_SECONDS: f64 = 0.005;
-                    let preferred: f64 = msg_send![&*self.session, preferredIOBufferDuration];
-                    if preferred <= 0. || preferred > IO_SECONDS {
-                        let mut ignored: *mut AnyObject = std::ptr::null_mut();
-                        let _: Bool = msg_send![&*self.session, setPreferredIOBufferDuration: IO_SECONDS, error: &mut ignored];
-                    }
+                {
+                    let _span = crate::perf::span("voice.ios.configure");
+                    let setup = if streaming { Setup::Stream } else { Setup::File };
+                    record_session::configure(&self, setup, &cancelled)?;
                 }
                 let mut error: *mut AnyObject = std::ptr::null_mut();
                 let ok: Bool = {

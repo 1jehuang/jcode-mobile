@@ -67,6 +67,12 @@ impl Control {
         }
     }
 
+    /// Before START there is no cancellation token or callback yet, but an
+    /// interruption observer may already have told this worker to stand down.
+    pub(super) fn has_request(&self) -> bool {
+        self.request.load(Ordering::Acquire) != 0
+    }
+
     pub(super) fn stopping(&self, cancel: &AtomicBool) -> Result<bool, String> {
         let request = self.request.load(Ordering::Acquire);
         if request == Request::Interrupt as u8 {

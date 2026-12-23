@@ -1,6 +1,6 @@
-//! Only the native worker may hold this slot, from permission through teardown.
+//! Serialize inactive preferences and actual mic ownership on native workers.
 //! A quick undo frees the UI immediately, not the OS microphone. Wait only for
-//! an owner already stopping, never queue one live recording behind another.
+//! setup writes or teardown, never queue one live recording behind another.
 
 use super::audio_queue::Control;
 use std::{
@@ -8,9 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Owner {
-    control: Arc<Control>,
-    cancel: Arc<AtomicBool>,
+enum Owner {
+    Warming,
+    Capture {
+        control: Arc<Control>,
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 pub(super) struct MicSlot {
@@ -28,6 +31,21 @@ impl MicSlot {
         }
     }
 
+    /// Don't wait for a previous owner, hold the lock across OS calls, or
+    /// keep the slot while waiting for START. A real request can still abort.
+    pub(super) fn warm_if_idle(&self, warm: impl FnOnce()) {
+        let Ok(mut owner) = self.owner.try_lock() else {
+            return;
+        };
+        if owner.is_some() {
+            return;
+        }
+        *owner = Some(Owner::Warming);
+        drop(owner);
+        let _release = Reservation(self);
+        warm();
+    }
+
     pub(super) fn reserve(
         &self,
         control: &Arc<Control>,
@@ -43,7 +61,9 @@ impl MicSlot {
             }
             let Some(owner) = &*slot else { break };
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || matches!(owner.control.stopping(&owner.cancel), Ok(false)) {
+            let live = matches!(owner, Owner::Capture { control, cancel }
+                if matches!(control.stopping(cancel), Ok(false)));
+            if remaining.is_zero() || live {
                 return Err(
                     "Another microphone recording is starting, recording, or cleaning up".into(),
                 );
@@ -55,7 +75,7 @@ impl MicSlot {
                 .wait_timeout(slot, remaining.min(Duration::from_millis(20)))
                 .unwrap_or_else(|e| e.into_inner());
         }
-        *slot = Some(Owner {
+        *slot = Some(Owner::Capture {
             control: control.clone(),
             cancel: cancel.clone(),
         });
@@ -79,8 +99,42 @@ mod tests {
     const BUDGET: Duration = Duration::from_secs(1);
 
     #[test]
-    fn quick_retry_waits_for_canceled_start_or_recording_but_never_a_live_owner() {
-        for starting in [true, false] {
+    fn inactive_setup_skips_a_busy_slot_including_teardown() {
+        let slot = MicSlot::new();
+        let (control, _inbox) = Control::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        assert!(!control.has_request());
+        let owner = slot.reserve(&control, &cancel, || false, BUDGET).unwrap();
+        slot.warm_if_idle(|| panic!("active microphone"));
+        control.send(Request::Stop);
+        assert!(control.has_request());
+        slot.warm_if_idle(|| panic!("still deactivating"));
+        drop(owner);
+        let mut warmed = false;
+        let (next, _inbox) = Control::channel();
+        slot.warm_if_idle(|| {
+            slot.warm_if_idle(|| panic!("concurrent preflight"));
+            assert!(
+                slot.owner.try_lock().is_ok(),
+                "OS calls must not hold the lock"
+            );
+            assert!(
+                slot.reserve(&next, &cancel, || false, Duration::ZERO)
+                    .is_err()
+            );
+            assert!(slot.reserve(&next, &cancel, || true, BUDGET).is_err());
+            warmed = true;
+        });
+        assert!(warmed);
+        assert!(
+            slot.reserve(&next, &cancel, || false, Duration::ZERO)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn repeated_start_waits_for_stop_or_cancel_but_never_a_live_owner() {
+        for request in [None, Some(Request::Cancel), Some(Request::Stop)] {
             let slot = MicSlot::new();
             let (a, _inbox) = Control::channel();
             let cancel = Arc::new(AtomicBool::new(false));
@@ -88,10 +142,10 @@ mod tests {
             let (b, _inbox) = Control::channel();
             let next = Arc::new(AtomicBool::new(false));
             assert!(slot.reserve(&b, &next, || false, BUDGET).is_err());
-            if starting {
-                cancel.store(true, Ordering::Release);
+            if let Some(request) = request {
+                a.send(request);
             } else {
-                a.send(Request::Cancel);
+                cancel.store(true, Ordering::Release); // Cancel during startup.
             }
             assert!(slot.reserve(&b, &next, || false, Duration::ZERO).is_err());
             let (tx, rx) = mpsc::channel();
@@ -111,7 +165,7 @@ mod tests {
                 });
                 rx.recv_timeout(BUDGET).unwrap();
                 assert!(!retry.is_finished());
-                drop(old); // the canceled worker has now deactivated the audio session
+                drop(old); // the previous worker has now deactivated the audio session
                 retry.join().unwrap();
             });
             assert!(slot.reserve(&b, &next, || false, Duration::ZERO).is_ok());
