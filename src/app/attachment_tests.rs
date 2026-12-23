@@ -1966,6 +1966,40 @@ mod inline {
     }
 
     #[gpui::test]
+    fn tray_video_hold_survives_a_competing_draft_photo_tap(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        let draft = png(160);
+        let open = selector("open-photo", draft.id);
+        view.update(cx, |app, cx| app.paste_photo(draft.clone(), cx));
+        draw(cx);
+        cx.run_until_parked();
+        let (request, at) = press_tray_preview(&view, cx, 501);
+        tap(cx, open);
+        // Capture can suppress the tap itself. Also exercise the callback
+        // from an already hit-tested chip, as with the video player action.
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                assert!(app.attach.holding_video());
+                app.open_draft_photo(app.active_tab, draft.id, window, cx);
+            });
+        });
+        view.read_with(cx, |app, _| {
+            assert!(app.attach.holding_video(), "a photo tap must not cancel the recording");
+            assert!(app.attach.viewer.is_none());
+        });
+        touch_at(cx, 7, Ended, at);
+        view.update(cx, |app, cx| {
+            app.on_media(request, Event::Attachment(video()), cx);
+            app.on_media(request, Event::Done, cx);
+            assert_eq!(app.attach.pending, [draft, video()]);
+            assert!(app.session.transcript.is_empty());
+        });
+        tap(cx, open);
+        draw(cx);
+        assert!(cx.debug_bounds("draft-viewer-close").is_some());
+    }
+
+    #[gpui::test]
     fn draft_tap_opens_a_full_detail_viewer_without_changing_the_draft(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
         let draft = png(960);

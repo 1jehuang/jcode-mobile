@@ -926,6 +926,7 @@ impl MobileApp {
         if self.active_tab != tab
             || !self.camera_unobstructed()
             || self.attach.camera
+            || self.attach.holding_video()
             || !self
                 .attach
                 .pending
