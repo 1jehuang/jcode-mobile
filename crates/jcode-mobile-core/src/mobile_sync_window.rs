@@ -73,7 +73,17 @@ pub fn transcript_window(
     before: Option<u64>,
     known: Option<&str>,
 ) -> Result<TranscriptWindow, String> {
-    read_window(account, id, before, known, false)
+    read_window(account, id, before, known, false).map_err(Into::into)
+}
+
+/// Like `transcript_window`, preserving failures on every legacy page too.
+pub fn read_transcript_window(
+    account: &Account,
+    id: &str,
+    before: Option<u64>,
+    known: Option<&str>,
+) -> Result<TranscriptWindow, ReadFailure> {
+    read_window(account, id, before, known, false).map_err(|e| e.failure)
 }
 
 /// Read at most one recent window for an inert parked session. Never walk
@@ -83,7 +93,7 @@ pub fn preview_window(
     id: &str,
     known: Option<&str>,
 ) -> Result<TranscriptWindow, String> {
-    read_window(account, id, None, known, true)
+    read_window(account, id, None, known, true).map_err(Into::into)
 }
 
 fn read_window(
@@ -92,7 +102,7 @@ fn read_window(
     before: Option<u64>,
     known: Option<&str>,
     preview: bool,
-) -> Result<TranscriptWindow, String> {
+) -> Result<TranscriptWindow, SyncError> {
     let path = transcript_path(id)?;
     let mut query = format!("{path}?after_seq=-1&tail=1&prompt_hint=1");
     if let Some(cursor) = before {
@@ -130,7 +140,7 @@ fn read_window(
             prompt_count: None,
         });
     }
-    parse_window(value, id, before, known)
+    parse_window(value, id, before, known).map_err(Into::into)
 }
 
 pub(super) fn parse_window(

@@ -15,9 +15,90 @@ mod live_tests;
 
 #[path = "mobile_sync_window.rs"]
 mod window;
-pub use window::{PriorPrompt, TranscriptWindow, preview_window, transcript_window};
+pub use window::{
+    PriorPrompt, TranscriptWindow, preview_window, read_transcript_window, transcript_window,
+};
 
 pub const SYNC_UNAVAILABLE: &str = "Synced sessions are not available on this server yet";
+
+/// Evidence from a read, without account, session or server-provided text.
+/// Never use a failed read to infer whether a command was delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadFailure {
+    Unreachable,
+    Timeout,
+    Unauthorized,
+    Forbidden,
+    Missing,
+    Unsupported,
+    RateLimited,
+    Server,
+    Invalid,
+}
+
+impl ReadFailure {
+    fn http(status: u16, operation: &str) -> Self {
+        match status {
+            401 => Self::Unauthorized,
+            402 | 403 => Self::Forbidden,
+            // A collection request identifies no individual resource to be missing.
+            404 if matches!(operation, "list" | "commands") => Self::Unsupported,
+            404 => Self::Missing,
+            405 | 501 => Self::Unsupported,
+            408 | 504 => Self::Timeout,
+            429 => Self::RateLimited,
+            500..=599 => Self::Server,
+            _ => Self::Invalid,
+        }
+    }
+
+    fn transport(error: ureq::Error) -> Self {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        // Streaming JSON can wrap a body timeout or disconnect in serde's I/O error.
+        let error = match error {
+            ureq::Error::Json(e) if e.is_io() => std::io::Error::from(e).into(),
+            other => other,
+        };
+        match error {
+            ureq::Error::Timeout(_) => Self::Timeout,
+            ureq::Error::Io(e) if matches!(e.kind(), TimedOut | WouldBlock) => Self::Timeout,
+            ureq::Error::Io(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::Tls(_)
+            | ureq::Error::Rustls(_) => Self::Unreachable,
+            _ => Self::Invalid,
+        }
+    }
+}
+
+// Keep the legacy error message separate from the evidence, including when
+// following additional pages on a server without the window protocol.
+struct SyncError {
+    failure: ReadFailure,
+    message: String,
+}
+
+impl From<String> for SyncError {
+    fn from(message: String) -> Self {
+        Self {
+            failure: ReadFailure::Invalid,
+            message,
+        }
+    }
+}
+
+impl From<&str> for SyncError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<SyncError> for String {
+    fn from(error: SyncError) -> Self {
+        error.message
+    }
+}
 
 fn agent() -> &'static ureq::Agent {
     // The agent stores no account headers or transcript results. Its transport
@@ -451,6 +532,15 @@ fn transcript_path(id: &str) -> Result<String, String> {
 
 /// Read one synced session's metadata without fetching the full transcript.
 pub fn lookup(account: &Account, id: &str) -> Result<SyncedSession, String> {
+    fetch_metadata(account, id).map_err(Into::into)
+}
+
+/// Read and verify one session's metadata without fetching history.
+pub fn read_lookup(account: &Account, id: &str) -> Result<SyncedSession, ReadFailure> {
+    fetch_metadata(account, id).map_err(|e| e.failure)
+}
+
+fn fetch_metadata(account: &Account, id: &str) -> Result<SyncedSession, SyncError> {
     let path = transcript_path(id)?;
     let value = request(
         account,
@@ -458,7 +548,7 @@ pub fn lookup(account: &Account, id: &str) -> Result<SyncedSession, String> {
         &format!("{path}?metadata=1&limit=1&after_seq=-1"),
         None,
     )?;
-    parse_metadata(value, id)
+    parse_metadata(value, id).map_err(Into::into)
 }
 
 fn parse_metadata(value: serde_json::Value, id: &str) -> Result<SyncedSession, String> {
@@ -523,7 +613,7 @@ pub fn probe_computer_open(
 /// wakes a cloud host, issues a command, or continues the synced session.
 pub fn transcript(account: &Account, id: &str) -> Result<SyncedTranscript, String> {
     let path = transcript_path(id)?;
-    read_transcript(account, id, &path, None)
+    read_transcript(account, id, &path, None).map_err(Into::into)
 }
 
 fn read_transcript(
@@ -531,7 +621,7 @@ fn read_transcript(
     id: &str,
     path: &str,
     mut first: Option<serde_json::Value>,
-) -> Result<SyncedTranscript, String> {
+) -> Result<SyncedTranscript, SyncError> {
     let mut messages = Vec::new();
     let mut after_seq: i64 = -1;
     loop {
@@ -748,7 +838,7 @@ fn request(
     operation: &'static str,
     path: &str,
     body: Option<serde_json::Value>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SyncError> {
     let mut timing = RequestTiming {
         operation,
         started: Instant::now(),
@@ -762,7 +852,7 @@ fn request_timed(
     path: &str,
     body: Option<serde_json::Value>,
     timing: &mut RequestTiming,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SyncError> {
     request_with_disposition(account, path, body, timing, &mut false)
 }
 
@@ -772,7 +862,7 @@ fn request_with_disposition(
     body: Option<serde_json::Value>,
     timing: &mut RequestTiming,
     rejected: &mut bool,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SyncError> {
     let url = format!("{}{path}", account.api_base.trim_end_matches('/'));
     let agent = agent();
     let auth = crate::execution::bearer(&account.api_key).map_err(|_| "Invalid account credential")?;
@@ -784,7 +874,10 @@ fn request_with_disposition(
             .send_json(body),
         None => agent.get(&url).header("Authorization", auth).header("Cache-Control", "no-store").call(),
     }
-    .map_err(|_| "Could not reach mobile sync")?;
+    .map_err(|e| SyncError {
+        failure: ReadFailure::transport(e),
+        message: "Could not reach mobile sync".into(),
+    })?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) && status < 400 {
         return Err("Unexpected mobile sync response".into());
@@ -800,11 +893,20 @@ fn request_with_disposition(
         400..=499 => "http_error",
         _ => "invalid_json",
     };
-    let value: serde_json::Value = response.body_mut().read_json().map_err(|e| e.to_string())?;
+    let failure = ReadFailure::http(status, timing.operation);
+    let value: serde_json::Value = response.body_mut().read_json().map_err(|e| SyncError {
+        message: e.to_string(),
+        failure: if status >= 400 {
+            failure
+        } else {
+            ReadFailure::transport(e)
+        },
+    })?;
     // Only a structured rejection before enqueue is safe to classify as not
     // sent. A timeout, truncated response or server fault can follow a commit.
     *rejected = matches!(status, 400..=404 | 409 | 413 | 422 | 429)
         && value["error"]["code"].is_string();
+    // Preserve the legacy availability notice, never classify reads by this text.
     if status == 404
         && value["error"]["code"] == "not_found"
         && value["error"]["message"]
@@ -812,13 +914,19 @@ fn request_with_disposition(
             .is_some_and(|m| m.starts_with("no route for "))
     {
         timing.outcome = "unavailable";
-        return Err(SYNC_UNAVAILABLE.into());
+        return Err(SyncError {
+            failure,
+            message: SYNC_UNAVAILABLE.into(),
+        });
     }
     if status >= 400 {
-        return Err(value["error"]["message"]
-            .as_str()
-            .unwrap_or("Mobile sync request failed")
-            .into());
+        return Err(SyncError {
+            failure,
+            message: value["error"]["message"]
+                .as_str()
+                .unwrap_or("Mobile sync request failed")
+                .into(),
+        });
     }
     timing.outcome = "success";
     if let Some(field) = match timing.operation {
@@ -836,13 +944,35 @@ fn request_with_disposition(
 }
 
 pub fn list(account: &Account) -> Result<Vec<SyncedSession>, String> {
-    let mut value = request(
+    fetch_list(account).map_err(Into::into)
+}
+
+/// Read the account's inventory, preserving an empty successful result.
+pub fn read_list(account: &Account) -> Result<Vec<SyncedSession>, ReadFailure> {
+    fetch_list(account).map_err(|e| e.failure)
+}
+
+fn fetch_list(account: &Account) -> Result<Vec<SyncedSession>, SyncError> {
+    let value = request(
         account,
         "list",
         "/mobile/sessions?limit=500&include_live=1",
         None,
     )?;
-    serde_json::from_value(value["sessions"].take()).map_err(|e| e.to_string())
+    inventory_rows(value, "sessions")
+}
+
+fn inventory_rows<T: serde::de::DeserializeOwned>(
+    mut value: serde_json::Value,
+    field: &str,
+) -> Result<Vec<T>, SyncError> {
+    // Mutable string indexing would panic on a non-object reply. Missing or
+    // malformed rows are invalid, not evidence of a successful empty list.
+    let rows = value
+        .get_mut(field)
+        .map(serde_json::Value::take)
+        .unwrap_or(serde_json::Value::Null);
+    serde_json::from_value(rows).map_err(|e| e.to_string().into())
 }
 
 /// Legacy continuation. A stale or unknown row never opts in to a serverless copy.
@@ -961,7 +1091,7 @@ pub fn submit_message(
     let mut rejected = false;
     let mut value = request_with_disposition(
         account, "/mobile/commands", Some(body), &mut timing, &mut rejected,
-    ).map_err(|e| if rejected { Rejected(e) } else { Uncertain(e) })?;
+    ).map_err(|e| if rejected { Rejected(e.message) } else { Uncertain(e.message) })?;
     let command: Command = serde_json::from_value(value["command"].take())
         .map_err(|e| Uncertain(e.to_string()))?;
     validate_command_id(&command.command_id).map_err(Uncertain)?;
@@ -1003,13 +1133,60 @@ pub fn command(account: &Account, id: &str) -> Result<Command, String> {
 }
 
 pub fn commands(account: &Account) -> Result<Vec<Command>, String> {
+    fetch_commands(account).map_err(Into::into)
+}
+
+/// Read the command inventory using the same receipt-only request as `commands`.
+pub fn read_commands(account: &Account) -> Result<Vec<Command>, ReadFailure> {
+    fetch_commands(account).map_err(|e| e.failure)
+}
+
+fn fetch_commands(account: &Account) -> Result<Vec<Command>, SyncError> {
     let value = request(account, "commands", "/mobile/commands?receipt=1", None)?;
-    serde_json::from_value(value["commands"].clone()).map_err(|e| e.to_string())
+    inventory_rows(value, "commands")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_success_preserves_failed_receipts_and_conditional_history_hits() {
+        use serde_json::json;
+        let (account, request) = mock_response(
+            200,
+            json!({"commands":[{
+                "command_id":"12345678-1234-1234-1234-123456789abc", "kind":"message",
+                "session_id":"s", "status":"failed", "error":"timeout"
+            }]}),
+        );
+        let receipt = read_commands(&account).unwrap().pop().unwrap();
+        assert_eq!(receipt.message_complete("s").unwrap_err(), "timeout");
+        assert!(
+            request
+                .join()
+                .unwrap()
+                .starts_with("GET /v1/mobile/commands?receipt=1 ")
+        );
+
+        let revision = "a".repeat(64);
+        let (account, request) = mock_response(
+            200,
+            json!({
+                "session":{"session_id":"s","source":"local"}, "messages":[],
+                "revision":revision, "older":false, "more":false, "unchanged":true
+            }),
+        );
+        let hit = read_transcript_window(&account, "s", None, Some(&revision)).unwrap();
+        assert!(hit.messages.is_none());
+        assert!(
+            request
+                .join()
+                .unwrap()
+                .contains(&format!("&if_window={revision} "))
+        );
+    }
+
     #[test]
     fn durable_request_outcomes_distinguish_lists_and_failures() {
         for (operation, status, body, expected) in [
