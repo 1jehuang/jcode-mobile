@@ -173,10 +173,27 @@ fn idle_tool_review_pauses_before_send_and_keeps_the_editor(cx: &mut gpui::TestA
         // Neither closing the tab nor switching to the offline route makes
         // the last committed reply proof about the later unconfirmed tool.
         relay(app, tab, row(), "old computer result");
+        let mut foreign = ready();
+        foreign.tenant_id = "another-tenant".into();
+        foreign.revision = Some("77777777-a123-4123-8123-000000000006".into());
+        receive(app, tab, foreign, cx);
+        assert_paused(app, Status::UnknownOutcome);
         receive(app, tab, ready(), cx);
         assert_paused(app, Status::UnknownOutcome);
         relay(app, tab, live, "reviewed on computer");
         receive(app, tab, ready(), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        // A repeated blocked view can omit the optional revision. It must
+        // not erase the earlier checkpoint, even after discarding the tab.
+        let mut partial = lost.clone();
+        partial.revision = None;
+        receive(app, tab, partial, cx);
+        assert_paused(app, Status::UnknownOutcome);
+        receive(app, tab, ready(), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        let mut same = ready();
+        same.revision = Some(REV.to_ascii_uppercase());
+        receive(app, tab, same, cx);
         assert_paused(app, Status::UnknownOutcome);
         lost.reason = Some("failed".into());
         receive(app, tab, lost, cx);
@@ -187,6 +204,45 @@ fn idle_tool_review_pauses_before_send_and_keeps_the_editor(cx: &mut gpui::TestA
         receive(app, tab, resumed, cx);
         assert!(app.local_chat_ready(&app.session) && !app.native_text_ready());
         assert_eq!(app.session.transcript.last().unwrap().text, "reviewed on computer");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn missing_review_revision_keeps_a_known_parent_but_allows_first_commit(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let mut lost = blocked("unknown_outcome");
+        lost.revision = None;
+        lost.failed_turn_id = Some("77777777-a123-4123-8123-000000000000".into());
+        receive(app, tab, lost.clone(), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        receive(app, tab, ready(), cx);
+        assert!(app.native_text_ready(), "no earlier checkpoint existed");
+        receive(app, tab, active(), cx);
+        lost.failed_turn_id = Some(TURN.into());
+        receive(app, tab, lost, cx);
+        assert_paused(app, Status::UnknownOutcome);
+        let wire = app.synced.chats[&tab].native.snapshot.as_ref().unwrap();
+        assert_eq!(wire.revision, None, "the gateway view must not be filled in");
+        receive(app, tab, ready(), cx);
+        assert_paused(app, Status::UnknownOutcome);
+        // A later tool can also lose its result. Its own parent takes precedence.
+        let mut later = blocked("unknown_outcome");
+        later.failed_turn_id = Some("77777777-a123-4123-8123-000000000004".into());
+        later.revision = Some("77777777-a123-4123-8123-000000000003".into());
+        let mut stale = ready();
+        stale.revision = later.revision.clone();
+        receive(app, tab, later, cx);
+        receive(app, tab, stale, cx);
+        assert_paused(app, Status::UnknownOutcome);
+        let mut resumed = ready();
+        resumed.revision = Some("77777777-a123-4123-8123-000000000005".into());
+        receive(app, tab, resumed, cx);
+        assert!(app.native_text_ready());
         assert_eq!(app.composer.read(cx).text(), DRAFT);
         assert_eq!(app.debug_share_probe.submitted_count, 0);
         app.offline = true;
@@ -386,7 +442,13 @@ fn idle_rejection_drops_old_permission_and_keeps_the_photo_for_review(cx: &mut g
         refusal.error = Some("Not sent. A tool may have run.".into());
         app.apply_local_command(tab, Some(Ok(refusal)));
         assert!(!app.local_chat_ready(&app.session));
-        receive(app, tab, blocked("unknown_outcome"), cx);
+        assert!(app.synced.chats[&tab].native.snapshot.is_none(), "drop the grant after refusal");
+        let mut lost = blocked("unknown_outcome");
+        lost.revision = None;
+        lost.failed_turn_id = Some(TURN.into());
+        receive(app, tab, lost, cx);
+        assert_paused(app, Status::UnknownOutcome);
+        receive(app, tab, ready(), cx);
         assert_paused(app, Status::UnknownOutcome);
         assert_eq!(app.composer.read(cx).text(), DRAFT, "never overwrite a later edit");
         app.composer.update(cx, |input, cx| input.set_text("", cx));

@@ -157,11 +157,47 @@ impl Verification {
     }
 }
 
-// A tab close drops the grant, cursor and history. Keep only the negative
-// evidence needed to recognize the last *older* committed reply on reopen.
+// A grant can expire or be dropped before we learn that a tool result was
+// lost. Keep only the tenant and last committed ID as negative evidence in
+// this session's tab. Neither field authorizes a send or a history read.
+#[derive(Default)]
 struct ToolReview {
     tenant: String,
     revision: Option<String>,
+    required: bool,
+}
+
+impl ToolReview {
+    // Called after checking the login and session. Refuse a conflicting
+    // tenant or the unchanged reply that preceded the unconfirmed tool.
+    fn observe(&mut self, view: &Snapshot) -> bool {
+        if self.tenant != view.tenant_id {
+            if self.required {
+                return false;
+            }
+            self.tenant.clone_from(&view.tenant_id);
+            self.revision = None;
+        }
+        if view.reason.as_deref() == Some("unknown_outcome") {
+            self.required = true;
+        } else if self.required {
+            if !view.ready() {
+                return true; // A busy or failed turn cannot resolve the tool.
+            }
+            if self.revision.as_deref().zip(view.revision.as_deref())
+                .is_some_and(|(old, new)| old.eq_ignore_ascii_case(new))
+            {
+                return false;
+            }
+            self.required = false;
+        }
+        // A blocked read can omit this field, especially on a first turn.
+        // Never replace a known parent with an absence or alter the wire view.
+        if view.revision.is_some() {
+            self.revision.clone_from(&view.revision);
+        }
+        true
+    }
 }
 
 fn ordinary_failure(snapshot: &Snapshot) -> bool {
@@ -176,7 +212,7 @@ pub(super) struct NativeChat {
     // marker also survives a blocked response or a transiently missing hint.
     projected: bool,
     projected_turn: Option<String>,
-    review: Option<ToolReview>,
+    review: ToolReview,
     relay_at: Option<u64>,
     verified: Option<Verification>,
     // Losing credentials after a probe cannot create a local-only route.
@@ -209,7 +245,7 @@ impl NativeChat {
     }
 
     fn tool_review(&self) -> bool {
-        self.review.is_some()
+        self.review.required
     }
 
     pub(super) fn protected(&self) -> bool {
@@ -618,24 +654,9 @@ impl MobileApp {
             hint.started = true;
         }
         let unknown = snapshot.reason.as_deref() == Some("unknown_outcome");
-        if let Some(review) = &native.review {
-            // A stale success or a conflicting failure says nothing about the
-            // tool. Only a new commitment by this tenant restores availability.
-            if snapshot.tenant_id != review.tenant
-                || (snapshot.ready() && snapshot.revision == review.revision)
-            {
-                native.verified = None;
-                return;
-            }
-            if snapshot.ready() {
-                native.review = None;
-            }
-        }
-        if unknown {
-            native.review = Some(ToolReview {
-                tenant: snapshot.tenant_id.clone(),
-                revision: snapshot.revision.clone(),
-            });
+        if !native.review.observe(&snapshot) {
+            native.verified = None;
+            return;
         }
         let verification = Verification {
             account: account.clone(),
