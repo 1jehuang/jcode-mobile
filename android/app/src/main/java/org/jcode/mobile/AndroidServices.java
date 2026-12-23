@@ -169,14 +169,18 @@ public final class AndroidServices {
     // Lifecycle and callbacks share the main looper. The registered callback
     // holds only this static helper and the application service, not an Activity.
     private static final class NetworkPath {
+        private static final long HANDOFF_GRACE_MS = 100;
         private final Handler main = new Handler(Looper.getMainLooper());
         private ConnectivityManager manager;
         private ConnectivityManager.NetworkCallback callback;
         private Network current;
         private final Runnable lost = () -> {
             if (current == null) return;
-            current = null;
-            nativeNetworkUnavailable(true);
+            // A replacement may already be active even if its onAvailable
+            // isn't queued yet. Recheck outside the network callback.
+            try { current = manager.getActiveNetwork(); }
+            catch (RuntimeException unavailable) { return; } // Unknown is not offline.
+            if (current == null) nativeNetworkUnavailable(true);
         };
 
         void start(Context context) {
@@ -192,9 +196,9 @@ public final class AndroidServices {
                         current = network;
                     }
                     @Override public void onLost(Network network) {
-                        // Ignore loss of the previous default, and let an already
-                        // queued replacement win without flashing offline.
-                        if (callback == this && network.equals(current)) main.post(lost);
+                        // Android can still return the lost network for several
+                        // milliseconds. Let the snapshot settle or a handoff cancel it.
+                        if (callback == this && network.equals(current)) main.postDelayed(lost, HANDOFF_GRACE_MS);
                     }
                 };
                 manager.registerDefaultNetworkCallback(next, main);
