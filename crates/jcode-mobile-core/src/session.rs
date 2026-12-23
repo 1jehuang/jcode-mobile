@@ -6,7 +6,7 @@ use jcode_sdk::{ApiEvent, HistoryMessage, TurnStopReason, transcript};
 pub use jcode_sdk::transcript::user_prompt_text;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 mod citations;
 pub use citations::assistant_display_text;
@@ -822,7 +822,12 @@ struct PendingRecall {
 pub struct SessionState {
     pub phase: ConnectionPhase,
     pub link_health: LinkHealth,
-    pub history_unavailable: bool,
+    /// First observed loss on this attachment. Retained across backoff,
+    /// progress and manual retry. The default dormant tab has no loss time.
+    pub link_lost_at: Option<SystemTime>,
+    /// Independent reads and deliberate idling are not a lost connection.
+    pub history_failed_at: Option<SystemTime>,
+    pub paused_at: Option<SystemTime>,
     pub transcript: Vec<TranscriptEntry>,
     /// Whole Cloud record, even when only a tail is loaded on the phone.
     pub stored_transcript_bytes: u64,
@@ -927,7 +932,9 @@ impl Default for SessionState {
         Self {
             phase: ConnectionPhase::Disconnected,
             link_health: LinkHealth::Healthy,
-            history_unavailable: false,
+            link_lost_at: None,
+            history_failed_at: None,
+            paused_at: None,
             transcript: vec![],
             stored_transcript_bytes: 0,
             hidden_user_prompts: Some(0),
@@ -1343,13 +1350,18 @@ impl SessionState {
         match output {
             ConnectionOutput::LinkHealth(health) => {
                 if self.phase == ConnectionPhase::Connected {
+                    if health == LinkHealth::Interrupted {
+                        self.link_lost_at.get_or_insert_with(SystemTime::now);
+                    } else {
+                        self.link_lost_at = None;
+                    }
                     self.link_health = health;
                 }
                 return;
             }
             ConnectionOutput::HistoryUnavailable => {
                 if self.phase == ConnectionPhase::Connected {
-                    self.history_unavailable = true;
+                    self.history_failed_at.get_or_insert_with(SystemTime::now);
                 }
                 return;
             }
@@ -1390,9 +1402,27 @@ impl SessionState {
     }
 
     fn apply_phase(&mut self, phase: ConnectionPhase) {
+        // Use wall time to include time suspended on a phone. These clocks
+        // never authorize reconnects, delivery, or other network operations.
+        if phase != ConnectionPhase::Sleeping {
+            self.paused_at = None;
+        }
+        match &phase {
+            ConnectionPhase::Reconnecting { .. } | ConnectionPhase::Disconnected => {
+                self.link_lost_at.get_or_insert_with(SystemTime::now);
+            }
+            ConnectionPhase::Sleeping => {
+                self.paused_at.get_or_insert_with(SystemTime::now);
+                self.link_lost_at = None;
+            }
+            ConnectionPhase::Connected => self.link_lost_at = None,
+            // Neither a new attempt nor giving up proves recovery. A fatal
+            // error on first attachment is not by itself evidence of a loss.
+            _ => {}
+        }
         if phase != ConnectionPhase::Connected {
             self.link_health = LinkHealth::Healthy;
-            self.history_unavailable = false;
+            self.history_failed_at = None;
             self.serving_route = None;
             self.local_turn.sandbox = None;
             self.local_turn.uploading = None;
@@ -1666,7 +1696,7 @@ impl SessionState {
                 }
             }
             History { session_id, messages, images } => {
-                self.history_unavailable = false;
+                self.history_failed_at = None;
                 self.apply_history(session_id, messages, images);
             }
             SidePaneImages { session_id, images }

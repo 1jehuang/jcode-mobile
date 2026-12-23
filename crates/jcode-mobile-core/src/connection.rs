@@ -807,6 +807,9 @@ fn run(
                     }, &snapshots);
                 }
                 fetch_snapshot(&client, jcode_sdk::ApiRequest::ListModels { session_id: sid.clone() }, &snapshots);
+                // This belongs to attachment, not to the live command loop.
+                // Direct Cloud delivers its complete board through SSE only.
+                if renewal.is_none() { fetch_todo_state(&client, &sid, &snapshots, ConnectionOutput::Event); }
                 drop(snapshots);
                 let end = session_loop(&client, &sid, busy, &stream, &inbox, &emit_live, started,
                     std::mem::take(&mut showed_cached), initial, renewal, &recall, &composer, config.direct_video_sheet);
@@ -944,8 +947,6 @@ fn session_loop(
         });
     }
     let (results, outcomes) = mpsc::channel::<ApiEvent>();
-    // Direct Cloud delivers the complete pinned card through SSE only.
-    if renewal.is_none() { fetch_todo_state(client, sid, &results); }
     // Attach already pushes RuntimeInfo (routes are ~700 KB). Requesting it
     // too puts a third copy ahead of history on the one channel. Only ask
     // if an older server has not pushed it shortly after attach.
@@ -1257,7 +1258,7 @@ fn session_loop(
                 // server's persisted state (same source as the TUI card).
                 let todo_changed = matches!(&event, ApiEvent::ToolDone { name, .. } if name.eq_ignore_ascii_case("todo"));
                 if renewal.is_none() && (todo_changed || turn_ended) {
-                    fetch_todo_state(client, sid, &results);
+                    fetch_todo_state(client, sid, &results, std::convert::identity);
                 }
                 if turn_ended {
                     joined_busy = false;
@@ -1314,13 +1315,13 @@ fn run_request(client: &JcodeClient, sid: &str, request: Request, results: &Send
 
 /// Fetch the pinned todo board in the background. Older servers lack the
 /// capability; their error reply is dropped rather than shown as a banner.
-fn fetch_todo_state(client: &JcodeClient, sid: &str, out: &mpsc::Sender<ApiEvent>) {
+fn fetch_todo_state<T: Send + 'static>(client: &JcodeClient, sid: &str, out: &Sender<T>, wrap: fn(ApiEvent) -> T) {
     let (client, sid, out) = (client.clone(), sid.to_string(), out.clone());
     std::thread::spawn(move || {
         if let Ok(frame) = client.request(jcode_sdk::ApiRequest::GetTodoState { session_id: sid })
             && matches!(frame.event, ApiEvent::TodoState { .. })
         {
-            let _ = out.send(frame.event);
+            let _ = out.send(wrap(frame.event));
         }
     });
 }
@@ -2498,6 +2499,44 @@ mod tests {
     }
 
     #[test]
+    fn outage_clock_belongs_to_the_link_not_the_attempt_or_history_read() {
+        use ConnectionOutput::{HistoryUnavailable, LinkHealth as Health, Phase};
+        use ConnectionPhase::{Connected, Connecting, Disconnected, Failed, Reconnecting, Sleeping};
+        let mut session = crate::SessionState::default();
+        let earlier = std::time::UNIX_EPOCH + Duration::from_secs(12345);
+        assert_eq!(session.link_lost_at, None, "a dormant tab did not drop");
+        session.apply(Phase(Connected));
+        session.apply(Health(LinkHealth::Slow));
+        assert_eq!(session.link_lost_at, None, "slow is not disconnected");
+        session.apply(HistoryUnavailable);
+        assert!(session.history_failed_at.is_some());
+        session.history_failed_at = Some(earlier);
+        session.apply(HistoryUnavailable);
+        session.apply(Health(LinkHealth::Interrupted));
+        assert!(session.link_lost_at.is_some());
+        session.apply(Health(LinkHealth::Healthy));
+        assert_eq!(session.link_lost_at, None);
+        assert_eq!(session.history_failed_at, Some(earlier));
+        session.apply(Phase(Reconnecting { attempt: 1 }));
+        assert!(session.link_lost_at.is_some());
+        assert_eq!(session.history_failed_at, None);
+        session.link_lost_at = Some(earlier);
+        for phase in [Reconnecting { attempt: 2 }, Failed { reason: "limit".into() }, Connecting] {
+            session.apply(Phase(phase));
+            session.apply(Health(LinkHealth::Healthy)); // stale event while unattached
+            assert_eq!(session.link_lost_at, Some(earlier));
+        }
+        session.apply(Phase(Connected));
+        assert_eq!(session.link_lost_at, None);
+        session.apply(Phase(Sleeping));
+        assert_eq!(session.link_lost_at, None);
+        assert!(session.paused_at.is_some());
+        session.apply(Phase(Disconnected));
+        assert_eq!(session.paused_at, None);
+        assert!(session.link_lost_at.is_some_and(|t| t > earlier));
+    }
+
+    #[test]
     fn announces_loss_before_waiting_for_a_retry() {
         let factory: TransportFactory = Arc::new(|| Err(jcode_sdk::Error::new(ErrorKind::Timeout, "timeout")));
         let mut cfg = Config::custom(factory);
@@ -2552,9 +2591,9 @@ mod tests {
             state.apply(rx.recv_timeout(timeout).unwrap());
         }
         assert_eq!(state.link_health, LinkHealth::Slow);
-        assert!(state.is_processing && !state.history_unavailable);
+        assert!(state.is_processing && state.history_failed_at.is_none());
         finish.send(()).unwrap();
-        while !state.history_unavailable || state.link_health != LinkHealth::Healthy {
+        while state.history_failed_at.is_none() || state.link_health != LinkHealth::Healthy {
             state.apply(rx.recv_timeout(timeout).unwrap());
             assert!(state.error_banner.is_none());
         }
@@ -2562,7 +2601,7 @@ mod tests {
         assert!(state.is_processing);
         assert!(state.alerts.is_empty());
         conn.send(|id| Request::GetHistory { id });
-        while state.history_unavailable { state.apply(rx.recv_timeout(timeout).unwrap()); }
+        while state.history_failed_at.is_some() { state.apply(rx.recv_timeout(timeout).unwrap()); }
         assert_eq!(state.session_id.as_deref(), Some("chat"));
         conn.stop();
         finish.send(()).unwrap();
