@@ -434,6 +434,55 @@ private Pine Cove comparisons, binaries or source ledger into a public run.
 | `library-uncertain` | `send-text` | Withhold confirmation. Keep the draft visible. A second request fails the capture. |
 | `library-copy` | Still | Open the drawer to show the last-sync warning. Do not tap the copy control. |
 
+### Active same-chat follow-ups
+
+For comparisons against #117, **both** apps already have the native reader.
+Prepare the separately receipted loopback runner for each source. Keep the
+internal Pine Cove and public Book club recipes, artifacts and captures separate.
+The verified source selects a traffic check only. Both apps get the same
+synthetic inputs and taps within a comparison. No side options go in a recipe.
+
+Use the [seven unpinned internal templates](examples/phone-followups.json) and
+[example coverage plan](examples/phone-followup-coverage.json) for a private
+Linux GPUI review. Use the fixture names as slugs. Follow the [signed internal
+review example](#execution-environment-previews) with `phone-followups.json`
+instead of `execution-environments.json` and the actual signed build numbers.
+The suggested crops, outlines and alt text are starting points, not evidence.
+Check them against both renders. Never use the internal templates for a public run.
+
+| Internal | Public | Video | Review target |
+| --- | --- | --- | --- |
+| `same-chat-live` | `library-live` | `send-text` | The computer is live and busy. Look for an empty editor and one **Submitted** card while the computer command stays queued. |
+| `same-chat-idle` | Internal only | `send-text` | The computer is live but idle. Compare the baseline’s computer submission with the active hosted answer and **Sent** card. |
+| `same-chat-interleave` | `library-interleave` | `send-text` | The computer is offline. Watch the queued draft clear only after the matching injection. |
+| `same-chat-owner` | Internal only | `send-text` | The saved reply is active but its progress check returns 404. Look for “Can’t reach this reply” and the original draft. No message is submitted. |
+| `same-chat-missed` | `library-missed` | `send-text` | The turn ends at submission (409). Check the completed answer, the refusal notice and the editable draft. |
+| `same-chat-unconfirmed` | Internal only | `send-text` | The turn ends **after** queuing without injection proof. The question stays in the editor. Look for “I checked the chat. Allow another message” without tapping it. |
+| `same-chat-echo` | `library-echo` | Still | Send the opening question to the idle computer during setup. Only the hosted reply echoes it. Check that a redundant **Sent** card is gone. |
+
+Each four-second internal clip types “When is the last ferry?” before recording
+and taps Send once at `(710, 1524)` in native pixels. On #117 only the idle
+clip submits a message. The still requires a completed computer message and
+active history on **both** sides. The loopback never adds the prompt to the
+computer transcript. Verify visible text, prompt count and status separately.
+
+The hosted path requires a mobile `/progress` check for this turn, a fresh
+authenticated check that the computer is still idle or offline, then **one**
+mobile `/interleave` POST. A 202 is not proof of delivery. Two real progress
+polls return no events. The next read either finds the completed history with
+no proof or gets a mobile `interleaved` user event with the exact client ID,
+not the message text. A `/result` read, retry, transfer or fallback fails the
+capture. None of these timings are performance measurements.
+
+For the separate public Book club comparison, an example input fragment
+without build IDs, copy or audience-specific metadata:
+
+```json
+{"fixture":"library-echo","appearance":"light","draft":"","crop":[0,976,780,656]}
+```
+
+### Phone dimensions and crops
+
 Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
 named fixture, not arbitrary shell commands or side-dependent scene options.
 `crop` is `[x, y, width, height]` in native **pixels**. Optional `focus` uses the

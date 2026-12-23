@@ -17,15 +17,22 @@ PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-vi
 PUBLIC_REVIEW = {'market-swipe': 'swipe-ready', 'market-fresh': 'swipe-live',
                  'market-followup': 'review-update', 'market-wait': 'review-update'}
 PUBLIC_CONTINUITY = {'library-reply': 'same-chat-finish', 'library-send': 'same-chat-send',
-                     'library-uncertain': 'same-chat-uncertain', 'library-copy': 'same-chat-copy'}
+                     'library-uncertain': 'same-chat-uncertain', 'library-copy': 'same-chat-copy',
+                     'library-live': 'same-chat-live', 'library-interleave': 'same-chat-interleave',
+                     'library-missed': 'same-chat-missed', 'library-echo': 'same-chat-echo'}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
            **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844))}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
+FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
+             'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
+             'same-chat-unconfirmed': 'send-text', 'same-chat-owner': 'send-text', 'same-chat-echo': None}
 CONTINUITY = {'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
               'same-chat-copy': None, 'same-chat-unknown': None, 'same-chat-waiting': None,
-              'same-chat-finish': 'observe', 'same-chat-send': 'send-text', 'same-chat-uncertain': 'send-text'}
+              'same-chat-finish': 'observe', 'same-chat-send': 'send-text', 'same-chat-uncertain': 'send-text',
+              **FOLLOWUPS}
 CONTINUITY_ACTIONS = CONTINUITY.keys() | PUBLIC_CONTINUITY.keys()
+FOLLOWUP_ACTIONS = {name for name in CONTINUITY_ACTIONS if PUBLIC_CONTINUITY.get(name, name) in FOLLOWUPS}
 INTERNAL_DEVICES = dict.fromkeys((
     'version-label', 'session-map-offset', 'voice-signal', *MEDIA, *CONTINUITY,
     'sandbox-working', 'sandbox-sidebar', 'pull-refresh',
@@ -131,6 +138,10 @@ def capture(scene, binary, fixture=None, *, frames=None):
     from PIL import Image
 
     args, env = sandbox(scene, binary, fixture)
+    if scene['fixture'] in FOLLOWUP_ACTIONS:
+        if fixture not in ('baseline', 'candidate'):
+            raise ValueError('Missing verified follow-up preview source')
+        env['JCODE_VISUAL_CHECK_SOURCE'] = fixture
     stdin = {'stdin': subprocess.DEVNULL}
     if scene['fixture'] == 'version-label':
         if not isinstance(fixture, bytes):
@@ -215,6 +226,9 @@ def launch(w, h):
 def _inside(action, video=None, *coordinates):
     from PIL import ImageGrab
 
+    # Receipt-derived expectation only. Neither the app nor the loopback
+    # service gets a build switch or a side-dependent input.
+    source = os.environ.pop('JCODE_VISUAL_CHECK_SOURCE', None)
     w, h = (v * 2 for v in SIZES[action])
     start_display(w, h)
     if action in PUBLIC_SYNC:
@@ -289,7 +303,7 @@ def _inside(action, video=None, *coordinates):
             market.enter(_xdotool)
         gestures.record(plan, crop, app, _xdotool)
         if action in CONTINUITY_ACTIONS:
-            chat.check()
+            chat.check(source)
         if action in PUBLIC_REVIEW and action != 'market-swipe' and not market.updated.is_set():
             raise RuntimeError('No live update during market review')
         if (action in INTERNAL_DEVICES and action not in CONTINUITY and action in internal['REVIEW_UPDATES']
@@ -317,7 +331,7 @@ def _inside(action, video=None, *coordinates):
     time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
     if action in CONTINUITY_ACTIONS:
-        chat.check()
+        chat.check(source)
     if action in MEDIA:
         internal['check_media'](action, frame)
     low, high = frame.convert('L').getextrema()

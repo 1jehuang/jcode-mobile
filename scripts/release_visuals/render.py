@@ -124,10 +124,11 @@ def release_plan(number):
 
 
 def _preview(scene, side):
-    # The earlier app has no native reader. The candidate's separately
-    # receipted debug runner enables only its Linux test transport.
+    # Original continuity comparisons predate the native reader on the left.
+    # Active follow-ups need the receipted Linux test transport on both sides.
     version = scene[side]
-    if scene['fixture'] in phone.CONTINUITY_ACTIONS and side == 'after':
+    action = scene['fixture']
+    if action in phone.FOLLOWUP_ACTIONS or (action in phone.CONTINUITY_ACTIONS and side == 'after'):
         return previews.CONTINUITY_PREFIX + version, previews.CONTINUITY_FIXTURE
     return version, previews.APP
 
@@ -179,7 +180,9 @@ def main(argv=None):
             version, name = _preview(scene, side)
             binary, proof = previews.verified(args.artifacts, version, pins[scene[side]], name)
             fixture = None
-            if scene['fixture'] == 'version-label':
+            if scene['fixture'] in phone.FOLLOWUP_ACTIONS:
+                fixture = 'baseline' if proof['revision'] == pins[scene['before']]['revision'] else 'candidate'
+            elif scene['fixture'] == 'version-label':
                 fixture = previews.installed_plist(scene, side, pins)
             elif scene['fixture'] == 'connected-draft':
                 ref = previews.FIXTURE_SOURCE

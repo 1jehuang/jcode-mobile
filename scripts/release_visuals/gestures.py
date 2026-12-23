@@ -125,7 +125,10 @@ TIMELINES = {
     # Only the Send button is tapped. The simulator withholds the response.
     'send-photo': Timeline(('media-submitted',), rest(8) + hold(2, 710, 1524) + rest(50), 16),
     # A single explicit Send, then enough time to see another real history poll.
-    'send-text': Timeline(('same-chat-send', 'same-chat-uncertain', 'library-send', 'library-uncertain'),
+    'send-text': Timeline(('same-chat-send', 'same-chat-uncertain', 'library-send', 'library-uncertain',
+                           'same-chat-live', 'same-chat-interleave', 'same-chat-missed',
+                           'same-chat-idle', 'same-chat-unconfirmed', 'same-chat-owner',
+                           'library-live', 'library-interleave', 'library-missed'),
                           rest(16) + hold(3, 710, 1524) + rest(77), 84),
     # Press inside the viewfinder without obscuring the shutter's color with
     # the contact marker. Use the draft after lifting as the poster.

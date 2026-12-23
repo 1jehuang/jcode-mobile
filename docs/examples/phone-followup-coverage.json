@@ -1,0 +1,14 @@
+[
+  {
+    "text": "Send a text follow-up while a reply is still coming in, even when your computer is idle or offline.",
+    "scenes": ["same-chat-live", "same-chat-idle", "same-chat-interleave"]
+  },
+  {
+    "text": "If Jcode can’t confirm delivery, it keeps your draft so you can check the chat before sending again.",
+    "scenes": ["same-chat-owner", "same-chat-missed", "same-chat-unconfirmed"]
+  },
+  {
+    "text": "Messages already in the conversation no longer show a second Sent card.",
+    "scenes": ["same-chat-echo"]
+  }
+]

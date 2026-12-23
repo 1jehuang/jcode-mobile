@@ -44,7 +44,7 @@ class ContinuityTests(unittest.TestCase):
                     render.validate(scene | dict(published_at='2026-12-21T00:00:00Z'), self.pins)
                 if timeline:
                     samples = gestures.timeline(timeline, name, scene['crop']).samples
-                    self.assertEqual([p for p in samples if p], [(710, 1524)] * 3 if name in fixture.SEND else [])
+                    self.assertEqual([p for p in samples if p], [(710, 1524)] * 3 if timeline == 'send-text' else [])
 
     def test_public_library_uses_only_public_sources_and_its_exact_timeline(self):
         for name, action in phone.PUBLIC_CONTINUITY.items():
@@ -61,7 +61,9 @@ class ContinuityTests(unittest.TestCase):
                 self.assertIn('--unshare-all', args)
                 self.assertEqual(env['JCODE_TEST_SESSION'], '1')
                 self.assertFalse({'DISPLAY', 'JCODE_CONTINUITY_TOKEN', 'JCODE_MOBILE_SEND'} & env.keys())
-                self.assertEqual(render._preview(scene, 'before'), ('build-1', previews.APP))
+                before = ((previews.CONTINUITY_PREFIX + 'build-1', previews.CONTINUITY_FIXTURE)
+                          if action in fixture.FOLLOWUPS else ('build-1', previews.APP))
+                self.assertEqual(render._preview(scene, 'before'), before)
                 self.assertEqual(render._preview(scene, 'after'),
                                  (previews.CONTINUITY_PREFIX + 'build-2', previews.CONTINUITY_FIXTURE))
                 for changed in (dict(draft=' '), dict(draft='private'), dict(video='tap-image'),
@@ -72,7 +74,7 @@ class ContinuityTests(unittest.TestCase):
                     render.validate({k: v for k, v in scene.items() if k != 'published_at'}, self.pins, internal=True)
                 if timeline:
                     samples = gestures.timeline(timeline, name, scene['crop']).samples
-                    self.assertEqual([p for p in samples if p], [(710, 1524)] * 3 if action in fixture.SEND else [])
+                    self.assertEqual([p for p in samples if p], [(710, 1524)] * 3 if timeline == 'send-text' else [])
 
     def test_library_uses_distinct_matched_data_and_never_retries_a_send(self):
         turn = '1f8f2168-006b-4657-b102-b99747df13e5'
@@ -120,6 +122,69 @@ class ContinuityTests(unittest.TestCase):
             render.main(['--internal', '--prepare', '--jcode', 'sibling', '--artifacts', 'bins', str(path)])
         build.assert_called_once_with(Path('bins'), Path('sibling'), {'build-1', target}, self.pins)
 
+    def test_active_comparisons_use_two_native_receipts_and_bind_the_checker_to_their_sources(self):
+        self.assertEqual(phone.FOLLOWUPS, dict.fromkeys(fixture.ACTIVE_SEND, 'send-text') | {fixture.ECHO: None})
+        self.assertEqual(phone.FOLLOWUP_ACTIONS, {*fixture.FOLLOWUPS, 'library-live', 'library-interleave',
+                                                 'library-missed', 'library-echo'})
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / 'build-2/live.json'
+        path.parent.mkdir()
+        scene = self.scene | dict(fixture=fixture.LIVE, video='send-text', title='A second question',
+                                  caption='Tap Send', alt_before='Draft stays', alt_after='Question queued')
+        path.write_text(json.dumps(scene))
+        pins, targets = {}, set()
+        for build, info in self.pins.items():
+            pin = {key: info['revision'][0] * size for key, size in previews.PIN_LENGTHS.items()}
+            pins[build] = pin | info
+            target = previews.CONTINUITY_PREFIX + build
+            targets.add(target)
+            folder = root / target
+            folder.mkdir()
+            runner = folder / previews.CONTINUITY_FIXTURE
+            runner.write_bytes(build.encode())  # Inert test bytes, never executed.
+            files = {runner.name: previews.common.sha256(runner)}
+            (folder / 'receipt.json').write_text(json.dumps(dict(source=pin, files=files)))
+
+        def inspect(_path, _output, capture, _pins, *, check):
+            for side in ('before', 'after'):
+                _, proof = capture(scene, side, frames=io.BytesIO())
+                self.assertEqual(proof['revision'], pins[scene[side]]['revision'])
+
+        args = ['--internal', '--artifacts', str(root), str(path)]
+        with (patch.object(previews, 'internal_sources', return_value=pins), patch.object(previews, 'prepare') as build,
+              patch.object(render.video, 'render', side_effect=inspect), patch.object(phone, 'capture') as capture,
+              patch('builtins.print')):
+            render.main(['--prepare', '--jcode', 'sibling', *args])
+            build.assert_called_once_with(root, Path('sibling'), targets, pins)
+            render.main(['--output', str(root / 'review'), *args])
+        self.assertEqual([call.args[2] for call in capture.call_args_list], ['baseline', 'candidate'])
+        with self.assertRaisesRegex(ValueError, 'Only named'):
+            render.validate(scene | dict(source='baseline'), pins, internal=True)
+
+    def test_private_followup_templates_cover_every_note_and_require_both_pins(self):
+        examples = previews.ROOT / 'docs/examples'
+        templates = json.loads((examples / 'phone-followups.json').read_bytes())
+        notes = json.loads((examples / 'phone-followup-coverage.json').read_bytes())
+        actions = [item['fixture'] for item in templates]
+        self.assertCountEqual(actions, fixture.FOLLOWUPS)
+        self.assertEqual(actions, [name for note in notes for name in note['scenes']])
+        self.assertFalse(any(previews.common.PRIVATE.search(note['text']) for note in notes))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / self.scene['after']
+        folder.mkdir()
+        paths = []
+        for template in templates:
+            self.assertFalse({'before', 'after', 'published_at', 'entry'} & template.keys())
+            scene = template | {side: self.scene[side] for side in previews.common.SIDES}
+            path = folder / f"{scene['fixture']}.json"
+            path.write_text(json.dumps(scene))
+            paths.append(path)
+            for side in previews.common.SIDES:
+                self.assertEqual(render._preview(scene, side),
+                                 (previews.CONTINUITY_PREFIX + scene[side], previews.CONTINUITY_FIXTURE))
+        self.assertEqual(len(render.recipes(paths, self.pins, internal=True)), len(templates))
+        with self.assertRaisesRegex(ValueError, 'Both internal builds'):
+            render.recipes(paths, {}, internal=True)
+
     def test_fresh_native_read_completes_original_turn_without_changing_the_computer_upload(self):
         chat = fixture.Chat('same-chat-finish')
         page = chat.page(False)
@@ -143,7 +208,7 @@ class ContinuityTests(unittest.TestCase):
             chat.check()
 
     def test_blocked_unknown_and_pending_are_not_a_send_or_copy_request(self):
-        for name in phone.CONTINUITY.keys() - set(fixture.SEND) - {'same-chat-finish'}:
+        for name in phone.CONTINUITY.keys() - set(fixture.SEND) - set(fixture.FOLLOWUPS) - {'same-chat-finish'}:
             with self.subTest(name=name), patch.object(fixture, '_private'):
                 chat = fixture.Chat(name)
                 touch = Mock()
@@ -217,3 +282,313 @@ class ContinuityTests(unittest.TestCase):
         req.send_error.assert_called_once_with(405)
         self.assertTrue(chat.invalid)
         self.assertIsNone(chat.sent)
+
+
+class FollowupTests(unittest.TestCase):
+    relay_auth = {'Authorization': 'Bearer ' + fixture.TOKEN}
+    read = {'X-Jcode-Tenant-Grant': 'preview-anthropic', 'X-Jcode-Continuity-View': 'mobile',
+            'Cache-Control': 'no-cache, no-store'}
+    owner = read | {'X-Jcode-Tenant-Grant': 'preview-openai'}
+    write = owner | {'Cache-Control': 'no-store'}
+    client = '1f8f2168-006b-4657-b102-b99747df13e5'
+    commands = '/v1/mobile/commands'
+    metadata = '/v1/mobile/sessions/' + fixture.SESSION + '?metadata=1&limit=1&after_seq=-1'
+    interleave = fixture.TURN_PATH + '/interleave'
+    progress = fixture.TURN_PATH + '/progress'
+
+    def setUp(self):
+        self.enterContext(patch.object(fixture, '_private'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+
+    def service(self, action, library=False):
+        # Exercise the real dispatch paths without any sockets or X server.
+        self.relay, self.gateway = Mock(server_port=8001), Mock(server_port=8002)
+        with (patch.dict(os.environ), patch.object(fixture.threading, 'Thread'),
+              patch.object(fixture, 'ThreadingHTTPServer', side_effect=[self.relay, self.gateway]) as servers):
+            chat = fixture.start(action, Mock(), library=library)
+        self.handler = servers.call_args.args[1]
+        return chat
+
+    def request(self, path, headers, body=None, *, relay=False, status=200):
+        data = json.dumps(body).encode()
+        req = Mock(path=path, server=self.relay if relay else self.gateway, rfile=io.BytesIO(data),
+                   headers=headers | {'Content-Length': len(data)})
+        (self.handler.do_GET if body is None else self.handler.do_POST)(req)
+        if status in (404, 405) and not req.reply.called:
+            req.send_error.assert_called_once_with(status)
+            req.reply.assert_not_called()
+            return
+        req.send_error.assert_not_called()
+        req.reply.assert_called_once()
+        self.assertEqual(req.reply.call_args.args[0], status)
+        return req.reply.call_args.args[1]
+
+    def snapshot(self, known=None, *, provider=False):
+        headers = (self.owner if provider else self.read).copy()
+        if known:
+            headers['X-Jcode-Continuity-Known'] = known
+        return self.request('/v1/sessions/' + fixture.SESSION + '/continuity', headers)
+
+    def active(self, action, library=False):
+        chat = self.service(action, library)
+        self.assertIn('turns.progress.v1', self.request('/health', {})['capabilities'])
+        page = chat.page(False)
+        self.assertEqual(page['session']['live'], action in (fixture.LIVE, fixture.IDLE))
+        self.assertEqual(page['session']['busy'], action == fixture.LIVE)
+        self.assertFalse(page['session']['pending_delivery'])
+        active = self.snapshot()
+        self.assertEqual((active['state'], active['active_turn_id']), ('active', fixture.TURN))
+        self.assertEqual(active['history']['messages'][-1]['content'], chat.partial)
+        with self.assertRaisesRegex(RuntimeError, 'verified'):
+            chat.check('baseline')  # A missing setup tap is not a disabled Send.
+        touch = Mock()
+        chat.interact(touch)
+        self.assertEqual(touch.call_args_list[0].args[-2:], ('type', chat.draft))
+        self.assertEqual(touch.call_count, 2)  # Only the video timeline taps Send.
+        if action != fixture.IDLE:
+            chat.check('baseline')
+        with self.assertRaisesRegex(RuntimeError, 'owner check' if action == fixture.OWNER else 'receipt'):
+            chat.check('candidate')
+        with self.assertRaisesRegex(RuntimeError, 'verified'):
+            chat.check()
+        with patch.object(Path, 'is_file', return_value=False), self.assertRaisesRegex(RuntimeError, 'verified'):
+            chat.check('baseline')
+        return chat, active['cursor']
+
+    def preflight(self, chat, cursor):
+        view = self.snapshot(cursor, provider=True)
+        self.assertEqual(view['active_turn_id'], fixture.TURN)
+        if chat.action == fixture.OWNER:
+            self.assertEqual(self.request(self.progress, self.owner, status=404)['error']['code'], 'turn_not_found')
+            return
+        self.assertEqual(self.request(self.progress, self.owner), {'seq': 1, 'events': []})
+        auth = self.relay_auth | {'Cache-Control': 'no-cache, no-store'}
+        self.assertEqual(self.request(self.metadata, auth, relay=True), {'session': chat.session})
+
+    def queued(self, chat, cursor):
+        self.preflight(chat, cursor)
+        body = dict(client_id=self.client, content=chat.draft, display_role='user')
+        self.assertEqual(self.request(self.interleave, self.write, body, status=202), {'queued': True})
+        for _ in range(2):
+            self.assertNotIn('history', self.snapshot(cursor))
+            self.assertEqual(self.request(self.progress, self.read), {'seq': 1, 'events': []})
+            with self.assertRaisesRegex(RuntimeError, 'receipt'):
+                chat.check('candidate')  # Neither a 202 nor the parent ID is delivery.
+        return body
+
+    def test_live_tap_requires_one_computer_command_and_a_matching_receipt_read(self):
+        for library in (False, True):
+            chat, cursor = self.active(fixture.LIVE, library)
+            message = dict(kind='message', session_id=fixture.SESSION, text=chat.draft)
+            if library:
+                message['supports_inline_html'] = True
+            reply = self.request(self.commands, self.relay_auth, message, relay=True)
+            self.assertEqual(reply['command'], dict(kind='message', session_id=fixture.SESSION,
+                                                    command_id=fixture.COMMAND, status='queued'))
+            self.assertEqual(self.request(self.commands, self.relay_auth, relay=True)['commands'], [reply['command']])
+            with self.assertRaisesRegex(RuntimeError, 'receipt'):
+                chat.check('candidate')
+            receipt = self.commands + '/' + fixture.COMMAND + '?receipt=1'
+            self.assertEqual(self.request(receipt, self.relay_auth, relay=True), reply)
+            self.assertNotIn('history', self.snapshot(cursor))
+            chat.check('candidate')
+            with self.assertRaisesRegex(RuntimeError, 'disabled'):
+                chat.check('baseline')
+            self.request(self.commands, self.relay_auth, message, relay=True, status=405)
+            with self.assertRaisesRegex(RuntimeError, 'unexpected'):
+                chat.check('candidate')
+
+    def test_idle_baseline_uses_only_the_computer_without_waiting_for_a_hosted_read(self):
+        chat = self.service(fixture.IDLE)
+        page = chat.page(False)
+        touch = Mock()
+        chat.interact(touch)
+        self.assertEqual(touch.call_args_list[0].args[-2:], ('type', chat.draft))
+        self.assertEqual(touch.call_count, 2)
+        with self.assertRaisesRegex(RuntimeError, 'receipt'):
+            chat.check('baseline')  # A missing POST is not an idle computer send.
+        message = dict(kind='message', session_id=fixture.SESSION, text=chat.draft)
+        reply = self.request(self.commands, self.relay_auth, message, relay=True)
+        self.assertEqual(reply['command']['status'], 'queued')
+        with self.assertRaisesRegex(RuntimeError, 'receipt'):
+            chat.check('baseline')
+        self.request(self.commands + '/' + fixture.COMMAND + '?receipt=1', self.relay_auth, relay=True)
+        chat.check('baseline')
+        self.assertFalse(chat.active_history.is_set())
+        self.snapshot()
+        with self.assertRaisesRegex(RuntimeError, 'correct route'):
+            chat.check('candidate')
+        candidate, _ = self.active(fixture.IDLE)
+        self.assertEqual(candidate.page(False), page)
+
+    def test_offline_and_idle_taps_require_exact_content_free_injection_proof(self):
+        for action, library in ((fixture.INTERLEAVE, False), (fixture.INTERLEAVE, True), (fixture.IDLE, False)):
+            chat, cursor = self.active(action, library)
+            body = self.queued(chat, cursor)
+            self.assertNotIn('history', self.snapshot(cursor))
+            event = dict(kind='interleaved', display_role='user', client_ids=[self.client])
+            self.assertEqual(self.request(self.progress, self.read), {'seq': 2, 'events': [event]})
+            self.assertNotIn(chat.draft, json.dumps(self.snapshot()))
+            chat.check('candidate')
+            with self.assertRaises(RuntimeError):
+                chat.check('baseline')
+            self.request(self.interleave, self.write, body, status=405)
+            with self.assertRaisesRegex(RuntimeError, 'unexpected'):
+                chat.check('candidate')
+
+    def test_queued_without_proof_requires_a_new_finished_history_and_no_retry(self):
+        chat, cursor = self.active(fixture.UNCONFIRMED)
+        body = self.queued(chat, cursor)
+        ready = self.snapshot(cursor)
+        self.assertEqual((ready['state'], ready['revision']), ('ready', fixture.TURN))
+        self.assertEqual(ready['history']['messages'][-1]['content'], chat.answer)
+        self.assertNotIn(chat.draft, json.dumps(ready))
+        chat.check('candidate')
+        self.request(self.interleave, self.write, body, status=405)
+        with self.assertRaisesRegex(RuntimeError, 'unexpected'):
+            chat.check('candidate')
+
+    def test_failed_owner_check_refreshes_active_history_without_a_post(self):
+        chat, cursor = self.active(fixture.OWNER)
+        self.preflight(chat, cursor)
+        with self.assertRaisesRegex(RuntimeError, 'fresh read'):
+            chat.check('candidate')
+        self.assertEqual(self.snapshot(cursor)['active_turn_id'], fixture.TURN)
+        self.assertIsNone(chat.sent)
+        chat.check('candidate')
+        with self.assertRaisesRegex(RuntimeError, 'disabled'):
+            chat.check('baseline')
+        body = dict(client_id=self.client, content=chat.draft, display_role='user')
+        self.request(self.interleave, self.write, body, status=405)
+        with self.assertRaisesRegex(RuntimeError, 'unexpected'):
+            chat.check('candidate')
+
+    def test_finished_turn_requires_a_fresh_read_without_echo_retry_or_transfer(self):
+        for library in (False, True):
+            chat, cursor = self.active(fixture.MISSED, library)
+            self.preflight(chat, cursor)
+            body = dict(client_id=self.client, content=chat.draft, display_role='user')
+            error = self.request(self.interleave, self.write, body, status=409)
+            self.assertEqual(error['error']['code'], 'turn_finished')
+            with self.assertRaisesRegex(RuntimeError, 'receipt'):
+                chat.check('candidate')
+            ready = self.snapshot(cursor)
+            self.assertEqual((ready['state'], ready['revision']), ('ready', fixture.TURN))
+            self.assertEqual(ready['history']['messages'][-1]['content'], chat.answer)
+            self.assertNotIn(chat.draft, json.dumps(ready))
+            chat.check('candidate')
+            transfer = dict(kind='transfer', session_id=fixture.SESSION, text=chat.draft)
+            self.request(self.commands, self.relay_auth, transfer, relay=True, status=405)
+            with self.assertRaisesRegex(RuntimeError, 'unexpected'):
+                chat.check('candidate')
+
+    def test_real_idle_send_precedes_busy_gateway_echo_without_a_relay_echo(self):
+        for library in (False, True):
+            chat = self.service(fixture.ECHO, library)
+            idle = chat.page(False)
+            self.assertTrue(idle['session']['live'])
+            self.assertFalse(idle['session']['busy'])
+            self.assertNotIn(chat.draft, json.dumps(idle))
+            prior = self.snapshot()
+            self.assertEqual(prior['state'], 'ready')
+            self.assertNotIn(chat.draft, json.dumps(prior))
+            message = dict(kind='message', session_id=fixture.SESSION, text=chat.draft)
+
+            def click(*args):
+                if args != ('mousemove', 710, 1524, 'click', 1):
+                    return
+                self.assertFalse(chat.session['busy'])
+                reply = self.request(self.commands, self.relay_auth, message, relay=True)
+                self.assertEqual(reply['command']['status'], 'done')
+                self.assertTrue(chat.session['busy'])
+                self.assertEqual(chat.page(False)['messages'], idle['messages'])
+                echo = self.snapshot(prior['cursor'])
+                self.assertEqual(echo['state'], 'active')
+                rows = echo['history']['messages']
+                self.assertEqual(rows[-2], dict(role='user', content=chat.draft))
+                self.assertEqual(sum(row['content'] == chat.draft for row in rows), 1)
+                self.assertNotIn('history', self.snapshot(echo['cursor']))
+
+            touch = Mock(side_effect=click)
+            chat.interact(touch)
+            self.assertEqual(touch.call_args_list[0].args[-2:], ('type', chat.draft))
+            self.assertEqual(touch.call_count, 3)
+            chat.check('baseline')
+            chat.check('candidate')
+            self.request(self.commands, self.relay_auth, message, relay=True, status=405)
+            self.assertTrue(chat.invalid)
+
+    def test_wrong_grant_origin_turn_role_client_or_extra_fields_fail_closed(self):
+        body = dict(client_id=self.client, content=fixture.DRAFT, display_role='user')
+        bad = [(self.interleave, self.write | {'X-Jcode-Tenant-Grant': 'preview-anthropic'}, body, False),
+               (self.interleave, self.write, body, True), (self.interleave, self.owner, body, False),
+               (self.interleave, {k: v for k, v in self.write.items() if k != 'X-Jcode-Continuity-View'}, body, False),
+               (self.interleave, self.write | {'X-Jcode-Turn-Id': fixture.TURN}, body, False),
+               (self.interleave, self.write | self.relay_auth, body, False),
+               (self.interleave.replace(fixture.TURN, fixture.REVISION), self.write, body, False)]
+        for changed in (dict(display_role='assistant'), dict(client_id=fixture.TURN), dict(client_id='not-a-uuid'),
+                        dict(client_id=3), dict(content=fixture.LibraryChat.draft), dict(images=[])):
+            bad.append((self.interleave, self.write, body | changed, False))
+        for path, headers, payload, relay in bad:
+            with self.subTest(path=path, payload=payload, relay=relay):
+                chat, cursor = self.active(fixture.INTERLEAVE)
+                self.preflight(chat, cursor)
+                self.request(path, headers, payload, relay=relay, status=405)
+                self.assertIsNone(chat.sent)
+                with self.assertRaisesRegex(RuntimeError, 'unexpected'):
+                    chat.check('baseline')
+
+    def test_interleave_needs_one_provider_progress_then_exact_relay_check(self):
+        body = dict(client_id=self.client, content=fixture.DRAFT, display_role='user')
+        auth = self.relay_auth | {'Cache-Control': 'no-cache, no-store'}
+        for stage in ('no probe', 'no recheck', 'stale relay', 'wrong auth', 'missing cache control'):
+            with self.subTest(stage=stage):
+                chat, _ = self.active(fixture.INTERLEAVE)
+                self.request(self.metadata, auth, relay=True)
+                if stage != 'no probe':
+                    self.request(self.progress, self.owner)
+                if stage == 'stale relay':
+                    self.request(self.metadata.split('?')[0], auth, relay=True)
+                if stage in ('wrong auth', 'missing cache control'):
+                    self.request(self.metadata, self.relay_auth if stage == 'missing cache control' else {}, relay=True)
+                self.request(self.interleave, self.write, body, status=405)
+                self.assertIsNone(chat.sent)
+                self.assertTrue(chat.invalid)
+        chat, _ = self.active(fixture.INTERLEAVE)
+        self.request(self.progress, self.owner)
+        self.request(self.progress, self.owner, status=404)
+        self.assertTrue(chat.invalid)
+
+    def test_progress_scope_and_result_reads_are_checked_even_with_a_correct_receipt(self):
+        for headers in ({}, self.owner | self.relay_auth, self.read, self.write,
+                        {k: v for k, v in self.owner.items() if k != 'X-Jcode-Continuity-View'}):
+            chat, _ = self.active(fixture.INTERLEAVE)
+            self.request(self.progress, headers, status=404)
+            self.assertTrue(chat.invalid)
+        for path, relay in ((self.progress.replace(fixture.TURN, fixture.REVISION), False),
+                            (self.progress + '?extra=1', False), (self.progress, True),
+                            (fixture.TURN_PATH + '/result', False), (fixture.TURN_PATH + '/result?poll=1', True)):
+            with self.subTest(path=path, relay=relay):
+                chat, cursor = self.active(fixture.INTERLEAVE)
+                self.queued(chat, cursor)
+                self.request(path, self.read, status=404, relay=relay)
+                self.snapshot(cursor)
+                self.assertEqual(self.request(self.progress, self.read)['events'][0]['client_ids'], [self.client])
+                with self.assertRaisesRegex(RuntimeError, 'unexpected'):
+                    chat.check('candidate')
+
+    def test_live_rejects_wrong_message_and_receipt_even_when_another_request_would_match(self):
+        message = dict(kind='message', session_id=fixture.SESSION, text=fixture.DRAFT)
+        for change in (dict(kind='transfer'), dict(session_id='other'), dict(text='other'),
+                       dict(images=[]), dict(supports_inline_html=False), dict(supports_inline_html=1)):
+            chat, _ = self.active(fixture.LIVE)
+            self.request(self.commands, self.relay_auth, message | change, relay=True, status=405)
+            self.assertTrue(chat.invalid)
+            self.assertIsNone(chat.sent)
+        for receipt in (fixture.COMMAND, fixture.REVISION + '?receipt=1'):
+            chat, _ = self.active(fixture.LIVE)
+            self.request(self.commands, self.relay_auth, message, relay=True)
+            self.request(self.commands + '/' + receipt, self.relay_auth, relay=True, status=404)
+            self.request(self.commands + '/' + fixture.COMMAND + '?receipt=1', self.relay_auth, relay=True)
+            with self.assertRaisesRegex(RuntimeError, 'unexpected'):
+                chat.check('candidate')
