@@ -238,7 +238,13 @@ impl MobileApp {
 
     pub(in crate::app) fn receipt_outage(&self, tab: u64) -> Option<ReadOutage> {
         let chat = self.synced.chats.get(&tab)?;
-        chat.receipt_outage.filter(|_| chat.pending.is_some())
+        if chat.pending.is_some() { return chat.receipt_outage; }
+        let transfer = self.synced.polling.as_ref()?;
+        self.synced.transfer_outage.filter(|_| self.synced.commands.iter().any(|c| {
+            c.command_id == *transfer && c.kind == "transfer"
+                && c.session_id.as_ref() == Some(&chat.session.session_id)
+                && matches!(c.status.as_str(), "queued" | "running")
+        }))
     }
 
     pub(in crate::app) fn computer_inactive_since(&self, tab: u64) -> Option<SystemTime> {

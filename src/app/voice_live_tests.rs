@@ -560,7 +560,7 @@ fn going_offline_during_voice_keeps_caption_and_media_for_review(cx: &mut TestAp
         revision(app, "partial", cx);
         app.on_push(crate::notify::PushEvent::NetworkUnavailable(true), cx);
         app.finish_dictation(app.voice.generation, app.active_tab, Ok("voice".into()), cx);
-        assert_eq!(app.voice.status().as_deref(), Some("Offline. Voice kept in draft."));
+        assert_eq!(app.voice.status().as_deref(), Some("Phone offline. Voice kept in draft."));
         app.on_push(crate::notify::PushEvent::NetworkUnavailable(false), cx);
         assert_eq!(app.composer.read(cx).text(), "Typed voice");
         assert_eq!(app.attach.pending, [photo]);

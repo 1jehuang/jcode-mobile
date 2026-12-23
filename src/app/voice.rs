@@ -503,7 +503,7 @@ impl MobileApp {
         } else if self.session.phase == ConnectionPhase::Sleeping {
             "Workspace asleep. Voice kept in draft. Tap send to resume."
         } else {
-            "Session not connected. Voice kept in draft."
+            "Cloud not ready. Voice kept in draft."
         }
     }
 
@@ -525,7 +525,7 @@ impl MobileApp {
             return Err("Attachments changed. Review voice draft before sending.");
         }
         if self.phone_offline() {
-            return Err("Offline. Voice kept in draft.");
+            return Err("Phone offline. Voice kept in draft.");
         }
         if text.is_empty() || self.session.session_id.is_none() {
             return Err(self.unsent_voice_status());

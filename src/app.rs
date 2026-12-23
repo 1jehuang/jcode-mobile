@@ -3994,7 +3994,7 @@ impl MobileApp {
                         } else if let Some(status) = hosted {
                             status.composer_label(cells)
                         } else if self.phone_offline() {
-                            "Offline. Your draft stays here."
+                            "Phone offline. Draft kept."
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
                         } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
@@ -4007,7 +4007,7 @@ impl MobileApp {
                             session.phase,
                             ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected | ConnectionPhase::Reconnecting { .. }
                         ) {
-                            "Not connected. Your draft stays here."
+                            "Cloud not ready. Draft kept."
                         } else {
                             "Connecting… Keep typing."
                         },

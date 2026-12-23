@@ -62,6 +62,7 @@ pub(super) struct State {
     // read. Retain these independently through refresh starts and retries.
     catalog_outage: Option<ReadOutage>,
     commands_outage: Option<ReadOutage>,
+    transfer_outage: Option<ReadOutage>,
     lookup_outage: Option<ReadOutage>,
     /// Additional pages explicitly requested in the drawer.
     pub(super) visible_pages: usize,
@@ -590,6 +591,7 @@ impl MobileApp {
         if self.route_known_local_chat(&id, reply.clone(), cx) {
             self.synced.external_loading = false;
             self.synced.external_retry = None;
+            self.synced.lookup_outage = None;
             return;
         }
         let already_open = self.session.session_id.as_deref() == Some(&id)
@@ -600,6 +602,7 @@ impl MobileApp {
         if self.offline || already_open {
             self.synced.external_loading = false;
             self.synced.external_retry = None;
+            self.synced.lookup_outage = None;
             self.screen = Screen::Chat;
             self.drawer_open = false;
             self.open_session(id, reply, cx);
@@ -630,6 +633,7 @@ impl MobileApp {
                 this.synced.external_loading = false;
                 if !this.external_lookup_origin_current(origin_tab, &origin_session) {
                     this.synced.external_retry = None;
+                    this.synced.lookup_outage = None;
                     cx.notify();
                     return;
                 }
@@ -1171,7 +1175,7 @@ impl MobileApp {
         generation: u64,
         id: &str,
         source: &str,
-        result: Result<Command, String>,
+        result: Result<Command, mobile_sync::ReadFailure>,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.synced_request_current(account, generation)
@@ -1181,6 +1185,7 @@ impl MobileApp {
         }
         let result = match result {
             Ok(command) => {
+                self.synced.transfer_outage = None;
                 if command.command_id != id
                     || command.kind != "transfer"
                     || command.session_id.as_deref() != Some(source)
@@ -1200,9 +1205,10 @@ impl MobileApp {
                 self.synced.commands.insert(0, command.clone());
                 command.destination(source)
             }
-            Err(error) => {
-                self.synced.error = Some(format!("Waiting for cloud: {error}"));
-                cx.notify();
+            Err(failure) => {
+                if ReadOutage::record(&mut self.synced.transfer_outage, failure) {
+                    cx.notify();
+                }
                 return false;
             }
         };
@@ -1260,6 +1266,7 @@ impl MobileApp {
             return;
         };
         let id = command.command_id;
+        self.synced.transfer_outage = None;
         self.synced.polling = Some(id.clone());
         let generation = self.auth_generation;
         cx.spawn(async move |this, cx| {
@@ -1280,7 +1287,7 @@ impl MobileApp {
                 let a = account.clone();
                 let command_id = id.clone();
                 let result = cx
-                    .background_spawn(async move { mobile_sync::command(&a, &command_id) })
+                    .background_spawn(async move { mobile_sync::read_command(&a, &command_id) })
                     .await;
                 let stop = this
                     .update(cx, |this, cx| {
@@ -1296,6 +1303,7 @@ impl MobileApp {
                     && this.synced.polling.as_deref() == Some(&id)
                 {
                     this.synced.polling = None;
+                    this.synced.transfer_outage = None;
                     this.synced.error = Some(
                         "Cloud continuation is still pending. Refresh to check its status.".into(),
                     );
@@ -1307,6 +1315,13 @@ impl MobileApp {
         .detach();
     }
 
+    fn drawer_issue(&self) -> Option<Notice> {
+        self.phone_notice()
+            .or_else(|| self.synced.lookup_outage.filter(|_| self.synced.external_retry.is_some()).map(Notice::from))
+            .or_else(|| self.synced.transfer_outage.map(ReadOutage::receipt_notice))
+            .or_else(|| self.synced.catalog_outage.or(self.synced.commands_outage).map(Notice::from))
+    }
+
     /// Refresh feedback sits outside the scrolling rows so it cannot displace
     /// a session under the user's finger. Failed external opens remain tappable.
     pub(super) fn drawer_sync_status(
@@ -1315,23 +1330,20 @@ impl MobileApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let issue = self.phone_notice().or_else(|| {
-            self.synced.lookup_outage.filter(|_| self.synced.external_retry.is_some())
-                .or(self.synced.catalog_outage)
-                .or(self.synced.commands_outage)
-                .map(Notice::from)
-        });
+        let issue = self.drawer_issue();
+        let owner = (self.auth_generation, self.synced.external_open);
         let retry = self.synced.external_retry.is_some() && !self.synced.external_loading && !self.phone_offline();
         let delayed = issue.is_none() && (self.synced.loading || self.synced.external_loading)
             && super::connection_feedback::slow_wait(
                 SharedString::from(format!("sync-wait-{}-{}-{}", self.auth_generation, self.synced.refresh_epoch, self.synced.external_open)),
                 window, cx,
             );
+        let mut size = crate::system::fs(12.);
         let status = if let Some(issue) = issue {
             issue.schedule("drawer-outage", window, cx);
-            let cells = ((self.drawer_width() - 36.) / (0.6 * f32::from(crate::system::fs(12.)))) as usize;
-            let title = issue.compact_title(cells.saturating_sub(if retry { 8 } else { 0 }));
-            if retry { format!("{title} · Retry") } else { title }
+            let (title, fitted) = issue.fitted_title(self.drawer_width() - 36., 12.);
+            size = px(fitted);
+            title
         } else if let Some(error) = self.synced.error.clone() {
             error
         } else if delayed {
@@ -1348,26 +1360,27 @@ impl MobileApp {
             String::new()
         };
         (!status.is_empty()).then(|| {
+            let spoken = issue.map_or_else(|| status.clone(), Notice::spoken_title);
             div()
                 .id("drawer-local-status")
                 .debug_selector(|| "drawer-local-status".into())
-                .aria_label(if retry { format!("{status}. Tap to retry opening this session.") } else { status.clone() })
+                .aria_label(if retry { format!("{spoken}. Tap to retry opening this session.") } else { spoken })
                 .role(if retry { gpui::Role::Button } else { gpui::Role::Status })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some((id, reply)) = this
-                        .synced
-                        .external_retry
-                        .clone()
-                        .filter(|_| !this.synced.external_loading && !this.phone_offline())
-                    {
-                        this.open_external_session(id, reply, cx);
-                    }
-                }))
+                .when(retry, |d| d
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if owner == (this.auth_generation, this.synced.external_open)
+                            && !this.synced.external_loading && !this.phone_offline()
+                            && let Some((id, reply)) = this.synced.external_retry.clone()
+                        {
+                            this.open_external_session(id, reply, cx);
+                        }
+                    })))
                 .flex_none()
-                .h(px(20.))
+                .flex().flex_col().justify_center()
+                .min_h(px(if retry { 44. } else { 20. }))
                 .mx(px(16.))
-                .truncate()
-                .text_size(crate::system::fs(12.))
+                .text_size(size)
                 .text_color(
                     if self
                         .synced
@@ -1382,7 +1395,8 @@ impl MobileApp {
                         t.text_muted
                     },
                 )
-                .child(status)
+                .child(div().truncate().child(status))
+                .when(retry, |d| d.child(super::label("Tap to retry", t.text, 11.)))
                 .into_any_element()
         })
     }

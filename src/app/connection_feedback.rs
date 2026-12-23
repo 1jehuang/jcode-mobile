@@ -44,6 +44,10 @@ impl ReadOutage {
         *slot = Some(Self { failure, since: SystemTime::now() });
         true
     }
+
+    pub(super) fn receipt_notice(self) -> Notice {
+        Notice::new(Kind::Receipt(self.failure), Some(self.since))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,7 +137,7 @@ impl Notice {
                     Read::Server => ("Receipt service error", "Receipt error"),
                     Read::Invalid => ("Invalid sync receipt", "Bad receipt"),
                 };
-                (full, compact, "Delivery isn't confirmed. Checking again without resending your message.")
+                (full, compact, "Delivery isn't confirmed. Checking again without resubmitting.")
             }
             Hosted => ("Serverless sync failed", "Hosted sync failed", "The sync relay responded, but the serverless chat couldn't refresh."),
             Computer => ("Computer link lost", "PC link lost", "This chat is no longer live on your computer. Its synced history is still available."),
@@ -196,6 +200,15 @@ impl Notice {
         self.title_at(display_now(), cells)
     }
 
+    /// Prefer the larger system font and shorter words. Only scale the
+    /// label down if its elapsed time would otherwise be ellipsized.
+    pub(super) fn fitted_title(self, room: f32, base: f32) -> (String, f32) {
+        let preferred = f32::from(crate::system::fs(base));
+        let text = self.compact_title((room / (preferred * 0.6)) as usize);
+        let size = preferred.min(room / (text.chars().count() as f32 * 0.6)).max(10.);
+        (text, size)
+    }
+
     fn spoken_title_at(self, now: SystemTime) -> String {
         let name = self.words().0;
         match self.age(now) {
@@ -223,11 +236,9 @@ impl Notice {
     /// A persistent notice shares the existing folder/Git row instead of
     /// displacing the reader. Keep both the source and time on small phones.
     pub(super) fn render_pill(self, room: f32, preview: bool, t: &Theme) -> (f32, AnyElement) {
-        let preferred = f32::from(crate::system::fs(11.));
         let inner = (room - 16.).max(0.);
-        let text = self.compact_title((inner / (preferred * 0.6)) as usize);
+        let (text, size) = self.fitted_title(inner, 11.);
         let ems = text.chars().count() as f32 * 0.6;
-        let size = preferred.min(inner / ems).max(10.);
         let width = ((size * ems).ceil() + 16.).min(room.max(0.));
         let pill = MobileApp::glass_pill(t)
             .id("connection-status")
@@ -262,7 +273,7 @@ impl MobileApp {
             return Some(relay.into());
         }
         if let Some(receipt) = self.receipt_outage(tab) {
-            return Some(Notice::new(Kind::Receipt(receipt.failure), Some(receipt.since)));
+            return Some(receipt.receipt_notice());
         }
         if let Some(since) = self.hosted_failed_since(tab) {
             return Some(Notice::new(Kind::Hosted, Some(since)));
@@ -272,6 +283,8 @@ impl MobileApp {
             ConnectionPhase::Reconnecting { attempt } => (Kind::Retrying(attempt), lost),
             ConnectionPhase::Disconnected if self.computer_session(tab).is_some() => return None,
             ConnectionPhase::Disconnected => (Kind::Disconnected, lost),
+            // Asking whether a computer chat has returned isn't a heartbeat.
+            ConnectionPhase::Provisioning { .. } if let Some(since) = self.computer_inactive_since(tab) => (Kind::Computer, Some(since)),
             ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. } if lost.is_some() => (Kind::Retrying(0), lost),
             ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. } => (Kind::Connecting, None),
             ConnectionPhase::Sleeping => (Kind::Paused, session.paused_at),
@@ -400,7 +413,9 @@ impl MobileApp {
                     .role(gpui::Role::Status)
                     .aria_label(problem.spoken())
                     .when(compact, |d| {
-                        d.child(label(problem.compact_title(18), problem.color(t), 12.).truncate())
+                        let room = self.content_width() - 28. - if retry { 106. } else { 0. };
+                        let (text, size) = problem.fitted_title(room, 12.);
+                        d.child(div().text_size(px(size)).text_color(problem.color(t)).truncate().child(text))
                     })
                     .when(!compact, |d| {
                         d.child(label(problem.title(), problem.color(t), 14.).whitespace_normal())

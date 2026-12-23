@@ -63,6 +63,9 @@
             "src/app/connection_feedback_tests.rs::compact_diagnoses_keep_the_cause_and_never_blame_the_phone_for_a_read",
             "src/app/connection_feedback_tests.rs::visible_outage_only_ticks_at_the_next_unit_and_stops_on_recovery",
             "src/app/synced_chat_tests.rs::phone_overrides_but_never_restarts_a_parked_tabs_outage",
+            "src/app/synced_chat_tests.rs::drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline",
+            "src/app/synced_chat_tests.rs::drawn_delivery_ack_preserves_poll_outage_until_recovery",
+            "src/app/native_continuity_tests.rs::a_good_relay_poll_cannot_hide_a_failed_hosted_read",
             "src/app/connection_feedback_tests.rs::cached_reader_stays_put_across_connect_slow_and_recovery",
             "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery",
             "src/app/panel_preview.rs::tests::parked_reconnect_keeps_the_destination_in_place_until_focus",
@@ -4048,16 +4051,20 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "After scrolling, injected loading, error and idle states leave the measured computer rows in place. A missing notification target sets a drawer error and records a retry without opening a cloud tab.",
+          "note": "A refresh failure keeps the cached rows in place. Inventory, command list and transfer receipt failures clear only on the corresponding read for this login. A missing notification target never opens a guessed Cloud host.",
           "tests": [
+            "src/app/synced_account_isolation_tests.rs::catalog_and_receipt_timers_require_their_own_current_success",
+            "src/app/synced_account_isolation_tests.rs::a_transfer_receipt_problem_belongs_to_its_source_not_the_cloud_tab",
             "src/app/synced_sessions.rs::tests::refresh_and_error_leave_synced_row_bounds_unchanged",
             "src/app/synced_sessions.rs::tests::unsynced_notification_target_does_not_guess_a_cloud_host"
           ]
         },
         {
-          "kind": "gap",
-          "note": "The status strip is not tapped to retry a notification lookup or to verify that another tap is ignored while the lookup is in flight.",
-          "tests": []
+          "kind": "hit_tested",
+          "note": "At 320 points and 1.6x text, tapping while the lookup is busy or the phone is offline does nothing. After path recovery the 44-point retry opens a known computer chat with an unsent reply. The lookup result is simulated.",
+          "tests": [
+            "src/app/synced_account_isolation_tests.rs::drawer_retry_is_inert_during_lookup_and_phone_loss_then_opens_only_a_draft"
+          ]
         }
       ],
       "coverage_scope": "partial",
