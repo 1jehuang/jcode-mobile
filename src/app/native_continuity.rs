@@ -537,8 +537,6 @@ impl MobileApp {
             return Some(Status::UnknownOutcome);
         }
         if self.pending_computer_delivery(tab)
-            || chat.submitted_voice.is_some()
-            || chat.voice_review.is_some()
             || chat.session.pending_delivery == Some(true)
             || (!chat.session.live && chat.session.busy)
             || self.synced.commands.iter().any(|command| {

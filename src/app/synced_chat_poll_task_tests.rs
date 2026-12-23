@@ -133,25 +133,30 @@ fn production_poll_tasks_acknowledge_before_gated_history(cx: &mut gpui::TestApp
         app.apply_local_poll(tab, snapshot(true, false, "Old snapshot"), None);
         let sent = jcode_mobile_core::SessionImage::new("image/jpeg", vec![1]);
         let newer = jcode_mobile_core::SessionImage::new("image/jpeg", vec![2]);
-        app.attach.pending = vec![sent.clone(), newer];
+        app.attach.pending = vec![newer];
         let chat = app.synced.chats.get_mut(&tab).unwrap();
-        chat.pending = Some(command("queued").command_id);
-        chat.submitted_images = vec![sent];
+        chat.outbox.seed_post("Photo", vec![sent]);
         app.offline = false;
         // This is the exact task factory used by poll_local_chat. Retain the
         // handles rather than detaching them so termination is also verified.
         (tab, app.local_chat_poll_tasks(tab, None, cx))
     });
+    // Leave the receipt task asleep while the history request is blocked.
+    // Accepting this POST must wake it without advancing the two-second clock.
+    pump_until(cx, |_| fixture.started.load(Ordering::SeqCst) == 1);
+    view.update(cx, |app, cx| {
+        app.complete_local_submission(tab, &fixture.account, app.auth_generation, Ok(command("queued")), cx);
+    });
     pump_until(cx, |_| fixture.started.load(Ordering::SeqCst) == 3);
     fixture.status.send(()).unwrap();
     pump_until(cx, |cx| {
-        view.update(cx, |app, _| app.synced.chats[&tab].pending.is_none())
+        view.update(cx, |app, _| app.synced.chats[&tab].outbox.pending().is_none())
     });
     let acknowledged = start.elapsed();
     view.update(cx, |app, _| {
         assert!(app.local_chat_ready(&app.session));
         assert_eq!(app.session.transcript[1].text, "Old snapshot");
-        assert!(app.synced.chats[&tab].submitted_images.is_empty());
+        assert!(!app.synced.chats[&tab].outbox.retained());
         assert_eq!(app.attach.pending.len(), 1);
         assert_eq!(app.attach.pending[0].bytes.as_ref(), &vec![2]);
     });
@@ -185,7 +190,7 @@ fn offline_open_reconnect_restarts_read_only_delivery_polls(cx: &mut gpui::TestA
         app.open_local_chat(live(), Some("Keep my draft".into()), cx);
         let tab = app.active_tab;
         let chat = app.synced.chats.get_mut(&tab).unwrap();
-        chat.pending = Some(command("queued").command_id);
+        chat.outbox.seed_receipt(command("queued").command_id, vec![]);
         assert_eq!(chat.poll_generation, 0, "offline open must not poll");
         app.offline = false;
         app.reconnect(cx);
@@ -197,7 +202,7 @@ fn offline_open_reconnect_restarts_read_only_delivery_polls(cx: &mut gpui::TestA
     fixture.history.send(()).unwrap();
     pump_until(cx, |cx| {
         view.update(cx, |app, _| {
-            app.synced.chats[&tab].pending.is_none() && app.session.transcript.len() == 1
+            app.synced.chats[&tab].outbox.pending().is_none() && app.session.transcript.len() == 1
         })
     });
     view.update(cx, |app, cx| {
@@ -236,8 +241,8 @@ fn production_poll_tasks_fence_late_auth_account_tab_and_poll_completions(
             let sent = jcode_mobile_core::SessionImage::new("image/jpeg", vec![7]);
             app.attach.pending = vec![sent.clone()];
             let chat = app.synced.chats.get_mut(&tab).unwrap();
-            chat.pending = Some(command("queued").command_id);
-            chat.submitted_images = vec![sent];
+            chat.outbox = Default::default();
+            chat.outbox.seed_receipt(command("queued").command_id, vec![sent]);
             app.offline = false;
             (tab, app.local_chat_poll_tasks(tab, None, cx))
         });
@@ -260,11 +265,11 @@ fn production_poll_tasks_fence_late_auth_account_tab_and_poll_completions(
         fixture.server.join().unwrap();
         view.update(cx, |app, _| {
             assert_eq!(
-                app.synced.chats[&tab].pending.as_deref(),
+                app.synced.chats[&tab].outbox.pending(),
                 Some(command("queued").command_id.as_str()),
                 "{fence}"
             );
-            assert_eq!(app.synced.chats[&tab].submitted_images.len(), 1, "{fence}");
+            assert_eq!(app.synced.chats[&tab].outbox.receipt_images(), 1, "{fence}");
             assert_eq!(app.attach.pending.len(), 1, "{fence}");
             assert_eq!(app.session.transcript[1].text, "Unchanged", "{fence}");
             assert!(app.session.error_banner.is_none(), "{fence}");

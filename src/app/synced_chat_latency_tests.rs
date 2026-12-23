@@ -81,7 +81,7 @@ fn delayed_history_does_not_gate_pending_command_ack(cx: &mut gpui::TestAppConte
             app.open_local_chat(live(), None, cx);
             let tab = app.active_tab;
             app.apply_local_poll(tab, snapshot(true, false, "Old snapshot"), None);
-            app.synced.chats.get_mut(&tab).unwrap().pending = Some(command("queued").command_id);
+            app.synced.chats.get_mut(&tab).unwrap().outbox.seed_receipt(command("queued").command_id, vec![]);
             let start = Instant::now();
             let transcript = if independent {
                 let history_account = account.clone();
@@ -90,7 +90,7 @@ fn delayed_history_does_not_gate_pending_command_ack(cx: &mut gpui::TestAppConte
                 });
                 let status = mobile_sync::command(&account, &command("queued").command_id);
                 app.apply_local_command(tab, Some(status));
-                assert!(app.synced.chats[&tab].pending.is_none());
+                assert!(app.synced.chats[&tab].outbox.pending().is_none());
                 assert!(app.local_chat_ready(&app.session));
                 assert_eq!(app.session.transcript[1].text, "Old snapshot");
                 durations.push(start.elapsed());
@@ -101,10 +101,10 @@ fn delayed_history_does_not_gate_pending_command_ack(cx: &mut gpui::TestAppConte
                 history.join().unwrap()
             } else {
                 let transcript = mobile_sync::transcript(&account, "local-chat");
-                assert!(app.synced.chats[&tab].pending.is_some());
+                assert!(app.synced.chats[&tab].outbox.pending().is_some());
                 let status = mobile_sync::command(&account, &command("queued").command_id);
                 app.apply_local_poll(tab, transcript.clone(), Some(status));
-                assert!(app.synced.chats[&tab].pending.is_none());
+                assert!(app.synced.chats[&tab].outbox.pending().is_none());
                 durations.push(start.elapsed());
                 transcript
             };

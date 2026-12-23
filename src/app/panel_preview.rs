@@ -20,7 +20,8 @@ impl MobileApp {
         let earlier = self.earlier_preview_label(id);
         let glass = glass::Glass::default();
         let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
-        let empty = earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
+        let queue = self.pending_prompts(id, t, cx);
+        let empty = queue.is_none() && earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
         let body = if empty && opening {
             loading_screen("Opening session…", t, self.started).into_any_element()
         } else if empty {
@@ -92,6 +93,7 @@ impl MobileApp {
                 let observed = (!self.map.visible()).then(|| Self::observe_activity(id, session, false, window, cx));
                 rows.push(self.activity_row(id, session, activity, observed, t).into_any_element());
             }
+            if let Some(queue) = queue { rows.push(queue); }
             if let Some(error) = &session.error_banner {
                 rows.push(banner(error, t.error, t).into_any_element());
                 if rate_limit { rows.push(account_router_card(session, t).into_any_element()); }

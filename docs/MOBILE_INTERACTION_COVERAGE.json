@@ -63,6 +63,15 @@
           "note": "Target a single client ID on the real SDK with a loopback peer. Mocked voice completions check successful delivery, failure and cancellation of a different segment."
         },
         {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_chat_swipe_tests.rs::swipe_computer_duplicate_preserves_neighbors_and_attachment_only_draft",
+            "src/app/synced_chat_swipe_tests.rs::computer_receipt_and_in_flight_post_do_not_offer_take_back",
+            "src/app/synced_chat_swipe_tests.rs::computer_http_acceptance_promotes_dragged_post_before_lift"
+          ],
+          "note": "Seeded computer outbox. A waiting post can return to the composer, but not a receipt, a POST already in flight or a row promoted before lift."
+        },
+        {
           "kind": "platform_device_required",
           "tests": [],
           "note": "Check live service timing, haptic feedback, native pointer cancellations and interaction with the keyboard on a phone. The ordered Direct worker has separate loopback HTTP coverage."
@@ -518,6 +527,13 @@
       "coverage_scope": "partial",
       "coverage": [
         {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
+          ],
+          "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
+        },
+        {
           "kind": "state_model_mocked",
           "tests": [
             "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview",
@@ -531,11 +547,11 @@
           "note": "Arbitrary provider content and exhaustive physical-device rendering are not proven by these fixtures."
         },
         {
-          "kind": "hit_tested",
+          "kind": "state_model_mocked",
           "tests": [
-            "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
+            "src/app/voice.rs::tests::queued_phone_cards_move_from_speech_to_cloud_without_duplicates"
           ],
-          "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
+          "note": "Queued speech is not an ordinary delivered prompt. Both mock Cloud cards keep their own selector until delivery."
         },
         {
           "kind": "hit_tested",
@@ -1602,7 +1618,8 @@
           "note": "Jump-to-latest and both visible/empty error banners are tapped in offline rendered fixtures; local follow and draft state are asserted.",
           "tests": [
             "src/app/composer_coverage.rs::transcript_jump_control_restores_follow_without_discarding_draft",
-            "src/app/composer_coverage.rs::transcript_and_empty_error_banners_dismiss_safely_offline"
+            "src/app/composer_coverage.rs::transcript_and_empty_error_banners_dismiss_safely_offline",
+            "src/app/composer_coverage.rs::missing_cloud_account_opens_routes_without_retrying_or_changing_a_pin"
           ]
         },
         {
@@ -1701,7 +1718,6 @@
         "id:literal:chat-metadata": 1,
         "id:literal:composer-input": 1,
         "outline_button:literal:local-delivery-checked": 1,
-        "outline_button:literal:review-computer-message": 1,
         "round_button:literal:attach-photo": 1,
         "round_button:literal:cancel-dictation": 1,
         "round_button:literal:send": 1,
@@ -1785,18 +1801,11 @@
             "src/app/voice_live_tests.rs::failed_speech_does_not_lend_photos_to_a_following_pull"
           ],
           "note": "Auto-send uses photos from the start of the gesture. Later edits stay separate. Removing an attachment revokes the original send. Microphone and transcription events are synthetic."
-        },
-        {
-          "kind": "state_model_mocked",
-          "tests": [
-            "src/app/synced_chat_photo_tests.rs::failed_voice_submission_restores_only_on_explicit_review"
-          ],
-          "note": "A failed computer voice send can be restored only on explicit review and cannot overwrite a typed draft."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 6
+        "on_click": 5
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_composer_for",
@@ -3259,10 +3268,11 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Voice gesture ownership is seeded without real Recording objects. Native capture startup and interruptions require device checks.",
+          "note": "Seeded recordings exercise release, cancellation and ordered loopback computer POSTs, not real audio. Native capture startup and interruptions require device checks.",
           "tests": [
             "src/app/voice_controls_tests.rs::reverse_during_startup_then_pull_again_keeps_the_same_capture",
             "src/app/voice_controls_tests.rs::one_held_finger_sends_each_pulled_message_in_order",
+            "src/app/voice_controls_tests.rs::deep_release_posts_speech_once_behind_unconfirmed_computer_messages",
             "src/app/voice_controls_tests.rs::cancel_discards_every_queued_voice_message",
             "src/app/voice_controls_tests.rs::failed_queued_segment_keeps_its_live_preview_for_review",
             "src/app/voice_controls_tests.rs::voice_release_finishes_at_every_depth",
@@ -3893,6 +3903,25 @@
       "handler": false,
       "owner": "src/app/drawer_sessions.rs::impl:MobileApp::render_session_list",
       "renderer": true
+    },
+    {
+      "controls": {"outline_button:literal:review-computer-message": 1},
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "A failed send cannot replace a newer photo. An uncertain send stays hidden until checked, then restores the original caption and photo for review without resending.",
+          "tests": [
+            "src/app/synced_chat_photo_tests.rs::closed_uncertain_local_photo_is_restored_on_reopen",
+            "src/app/synced_chat_photo_tests.rs::unsuccessful_front_holds_followup_photos_for_ordered_manual_review",
+            "src/app/synced_chat_photo_tests.rs::photo_acknowledgement_preserves_new_attachments_and_parked_tabs"
+          ]
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {"on_click": 1},
+      "handler": false,
+      "owner": "src/app/synced_delivery.rs::impl:MobileApp::local_review_control",
+      "renderer": false
     },
     {
       "controls": {
@@ -5457,6 +5486,14 @@
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
           ],
           "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/synced_chat_tests.rs::queued_phone_cards_distinguish_sends_before_first_history",
+            "src/app/voice.rs::tests::queued_phone_cards_move_from_speech_to_cloud_without_duplicates"
+          ],
+          "note": "Seeded text, partial speech, Cloud and computer sends render distinct, bounded cards. Native dictation and VoiceOver remain device checks."
         }
       ],
       "coverage_scope": "partial"
@@ -5511,6 +5548,64 @@
             "src/app/git_info_tests.rs::git_cards_fit_phone_widths_and_expand_without_touching_the_composer"
           ],
           "note": "Tap to expand the five-row fold and scroll to changed files, preserving the composer draft."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:macro:format:literal:computer-{kind}-{i}": 1,
+        "debug_selector:macro:format:literal:computer-sent-{i}": 1
+      },
+      "owner": "src/app/synced_delivery.rs::impl:MobileApp::pending_prompts",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_chat_tests.rs::queued_phone_cards_match_wrapped_echo_once_and_restore_failure",
+            "src/app/synced_chat_tests.rs::simulator_keyboard_keeps_pending_prompt_below_intent_and_above_editor"
+          ],
+          "note": "A wrapped echo leaves only the outstanding card. Tap review to restore rejected text. The narrow keyboard leaves room for a pending send and a tappable inline plan."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/synced_chat_tests.rs::queued_phone_cards_distinguish_sends_before_first_history",
+            "src/app/synced_chat_tests.rs::queued_phone_cards_survive_done_until_the_actual_echo"
+          ],
+          "note": "Long sends fit before the first page. Q positions stay in the gutter and disappear on echo. A done receipt leaves a sent preview until a new human echo, not an old copy or a system notice."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:macro:format:literal:voice-photos-{id}": 1,
+        "debug_selector:macro:format:literal:voice-queued-{id}": 1
+      },
+      "owner": "src/app/voice.rs::impl:MobileApp::pending_voice_prompts",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/voice.rs::tests::queued_phone_cards_move_from_speech_to_cloud_without_duplicates"
+          ],
+          "note": "Out-of-order voice transcripts retain Q1 and Q2 as they move into the Cloud queue without altering an unrelated draft. No microphone is opened."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/voice_live_tests.rs::pending_voice_photo_parks_with_its_own_tab_and_ignores_late_completion",
+            "src/app/synced_chat_photo_tests.rs::refused_voice_photo_stays_with_draft_instead_of_sending_text",
+            "src/app/voice_controls_tests.rs::deep_release_posts_speech_once_behind_unconfirmed_computer_messages"
+          ],
+          "note": "Only the owning pending message previews reserved photos. Changing tabs, a refused enqueue and a late completion cannot duplicate or silently drop them."
         }
       ],
       "coverage_scope": "partial"
@@ -5587,30 +5682,6 @@
             "src/app/composer_coverage.rs::queued_text_uses_the_delivered_bubble_without_a_status_row"
           ],
           "note": "Checks native single-line paint order, rounded contour steps, clipping and compact queued height without asserting exact platform-specific raster pixels."
-        }
-      ]
-    },
-    {
-      "renderer": false,
-      "handler": false,
-      "events": {},
-      "controls": {
-        "debug_selector:literal:computer-voice-pending": 1,
-        "debug_selector:macro:format:literal:voice-photos-{id}": 1,
-        "debug_selector:macro:format:literal:voice-queued-{id}": 1
-      },
-      "owner": "src/app/voice.rs::impl:MobileApp::pending_voice_prompts",
-      "coverage_scope": "partial",
-      "coverage": [
-        {
-          "kind": "state_model_mocked",
-          "tests": [
-            "src/app/voice_live_tests.rs::pending_voice_photo_parks_with_its_own_tab_and_ignores_late_completion",
-            "src/app/synced_chat_photo_tests.rs::refused_voice_photo_stays_with_draft_instead_of_sending_text",
-            "src/app/synced_chat_photo_http_tests.rs::voice_pull_sends_only_original_photo_to_ready_computer",
-            "src/app/synced_chat_photo_http_tests.rs::voice_pull_without_photo_uses_same_ready_computer_route"
-          ],
-          "note": "Only the owning pending message previews reserved photos. Changing tabs, a refused send and a late completion cannot duplicate or silently drop them."
         }
       ]
     },
@@ -5797,8 +5868,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 400,
+    "control_site_count": 401,
     "event_site_count": 217,
-    "owner_count": 217
+    "owner_count": 219
   }
 }

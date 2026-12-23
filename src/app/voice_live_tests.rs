@@ -580,14 +580,13 @@ fn stream_failure_stops_capture_surface_and_keeps_review_draft(cx: &mut TestAppC
             seed(app, "Original draft", cx);
             revision(app, "recognized speech", cx);
             app.voice.auto_send = true;
-            app.voice.locked = true;
             app.finish_live_voice(app.voice.generation, app.active_tab, Err(error.into()), cx);
             assert_eq!(
                 app.composer.read(cx).text(),
                 "Original draft recognized speech"
             );
             assert!(app.voice.recording.is_none());
-            assert!(!app.voice.auto_send && !app.voice.locked && !app.voice.busy);
+            assert!(!app.voice.auto_send && !app.voice.busy);
             assert!(app.voice.error.as_deref().unwrap().starts_with(error));
             assert!(app.session.transcript.is_empty());
             assert!(!app.poll_live_voice(app.voice.generation, app.active_tab, cx));

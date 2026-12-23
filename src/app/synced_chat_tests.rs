@@ -2,6 +2,9 @@ use super::*;
 use crate::app::{self, lifecycle_coverage::fixture_app};
 use jcode_mobile_core::session::Role;
 
+#[path = "synced_chat_swipe_tests.rs"]
+mod swipe_tests;
+
 #[path = "synced_chat_latency_tests.rs"]
 mod latency_tests;
 
@@ -13,6 +16,215 @@ mod photo_tests;
 
 fn live() -> SyncedSession {
     serde_json::from_value(serde_json::json!({"session_id":"local-chat","source":"local","title":"Computer task","live":true,"busy":false})).unwrap()
+}
+
+#[gpui::test]
+fn simulator_keyboard_keeps_pending_prompt_below_intent_and_above_editor(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, tap};
+    use gpui::{Focusable, px};
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(660.)));
+    let composer = view.update(cx, |app, cx| {
+        app.device = Some((320., 660.));
+        let local = serde_json::from_value(serde_json::json!({
+            "session_id":"queued", "source":"local", "live":true, "busy":true,
+            "todo_plan":{"user_intention":"Check the keyboard and queued prompt on a narrow phone"},
+            "todos":[{"id":"1", "status":"in_progress", "content":"Verify progress", "priority":"high"}],
+            "todo_progress":{"done":5005,"total":5027}
+        })).unwrap();
+        app.open_local_chat(local, None, cx);
+        app.session.phase = ConnectionPhase::Connected;
+        app.follow = true;
+        app.synced.chats.get_mut(&app.active_tab).unwrap().outbox.seed_post("Review tap targets", vec![]);
+        app.composer.clone()
+    });
+    cx.update(|window, cx| window.focus(&composer.focus_handle(cx), cx));
+    draw(cx);
+    draw(cx);
+    let keyboard = cx.debug_bounds("sim-keyboard").unwrap();
+    let board = cx.debug_bounds("pinned-todos").unwrap();
+    let intent = cx.debug_bounds("pinned-todo-intention").unwrap();
+    let count = cx.debug_bounds("pinned-todo-count").unwrap();
+    let queued = cx.debug_bounds("computer-sending-0").unwrap();
+    let input = cx.debug_bounds("chat-composer").unwrap();
+    assert!(intent.right() <= count.left() && count.right() <= board.right());
+    assert!(board.bottom() <= queued.top(), "{board:?} obscures {queued:?}");
+    assert!(queued.bottom() <= input.top() && input.bottom() <= keyboard.top() + px(1.),
+        "queue {queued:?}, editor {input:?}, keyboard {keyboard:?}");
+    tap(cx, "pinned-todo-chevron");
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("sim-keyboard").is_none());
+    assert!(cx.debug_bounds("pinned-todo-window").is_some());
+    assert!(cx.debug_bounds("computer-sending-0").is_some());
+}
+
+#[gpui::test]
+fn queued_phone_cards_distinguish_sends_before_first_history(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount};
+    use gpui::px;
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(640.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 640.));
+        app.open_local_chat(live(), None, cx);
+        let queue = &mut app.synced.chats.get_mut(&app.active_tab).unwrap().outbox;
+        queue.seed_receipt(command("queued").command_id, vec![]);
+        queue.seed_post(&"very long dictation 👩🏽‍💻\n".repeat(500), vec![]);
+        queue.seed_post("Another follow-up", vec![]);
+        cx.notify();
+    });
+    draw(cx);
+    let mut bottom = px(0.);
+    for (id, badge, body) in [
+        ("computer-queued-0", "queue-number-1", "queue-body-1"),
+        ("computer-sending-1", "queue-number-2", "queue-body-2"),
+        ("computer-queued-2", "queue-number-3", "queue-body-3"),
+    ] {
+        let row = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
+        let number = cx.debug_bounds(badge).unwrap();
+        let text = cx.debug_bounds(body).unwrap();
+        assert!(row.left() >= px(6.) && row.right() <= px(314.), "{row:?}");
+        assert!(number.is_contained_within(&row) && text.is_contained_within(&row));
+        assert!(number.right() < text.left() && text.left() >= px(30.));
+        assert!(row.top() >= bottom && row.size.height > px(20.) && row.size.height < px(100.));
+        bottom = row.bottom();
+    }
+    assert!(bottom <= cx.debug_bounds("chat-composer").unwrap().top());
+    view.read_with(cx, |app, _| assert!(app.session.transcript.is_empty()));
+}
+
+#[gpui::test]
+fn auto_account_completion_does_not_wait_for_a_user_prompt_echo(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount};
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        app.apply_local_poll(tab, snapshot(true, false, "Previous reply"), None);
+        let queue = &mut app.synced.chats.get_mut(&tab).unwrap().outbox;
+        queue.seed_post("/model auto-account", vec![]);
+        let owner = app.account.clone().unwrap();
+        app.complete_local_submission(tab, &owner, app.auth_generation, Ok(command("queued")), cx);
+        tab
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-queued-0").is_some());
+    view.update(cx, |app, cx| {
+        app.apply_local_poll(tab, snapshot(true, false, "Previous reply"), Some(Ok(command("done"))));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-queued-0").is_none());
+    assert!(cx.debug_bounds("computer-sent-0").is_none());
+    view.update(cx, |app, cx| {
+        let owner = app.account.clone().unwrap();
+        for text in ["  /model auto-account\n", "/model auto-account is a command"] {
+            app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post(text, vec![]);
+            app.complete_local_submission(tab, &owner, app.auth_generation, Ok(command("done")), cx);
+        }
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-sent-0").is_some(), "ordinary prose waits for its echo");
+    assert!(cx.debug_bounds("computer-sent-1").is_none());
+}
+
+#[gpui::test]
+fn queued_phone_cards_survive_done_until_the_actual_echo(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount};
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        app.apply_local_poll(tab, snapshot(true, true, "Answer"), None);
+        let q = &mut app.synced.chats.get_mut(&tab).unwrap().outbox;
+        q.observe_history(&app.session);
+        q.seed_post("Question", vec![]);
+        let account = app.account.clone().unwrap();
+        app.complete_local_submission(tab, &account, app.auth_generation, Ok(command("queued")), cx);
+        app.apply_local_poll(tab, snapshot(true, true, "Answer"), Some(Ok(command("done"))));
+        assert!(!app.synced.chats[&tab].outbox.retained());
+        cx.notify();
+        tab
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-queued-0").is_none());
+    assert!(cx.debug_bounds("computer-sent-0").is_some());
+    view.update(cx, |app, cx| {
+        let mut history = snapshot(true, true, "Answer").unwrap();
+        history.messages.push(serde_json::from_value(serde_json::json!({
+            "seq": 9, "role": "system", "text": "Question"
+        })).unwrap());
+        app.apply_local_poll(tab, Ok(history), None);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-sent-0").is_some());
+    view.update(cx, |app, cx| {
+        let mut history = snapshot(true, true, "Answer").unwrap();
+        history.messages.push(serde_json::from_value(serde_json::json!({
+            "seq": 10, "role": "user", "text": "<transcription>Question</transcription>"
+        })).unwrap());
+        app.apply_local_poll(tab, Ok(history), None);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("entry-10").is_some());
+    assert!(cx.debug_bounds("computer-sent-0").is_none());
+    assert!(cx.debug_bounds("queue-number-1").is_none());
+}
+
+#[gpui::test]
+fn queued_phone_cards_match_wrapped_echo_once_and_restore_failure(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, tap};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        app.apply_local_poll(tab, snapshot(true, false, "Previous answer"), None);
+        let queue = &mut app.synced.chats.get_mut(&tab).unwrap().outbox;
+        // Seeding bypasses the POST, including its pre-send baseline.
+        queue.observe_history(&app.session);
+        queue.seed_post("Question", vec![]);
+        let account = app.account.clone().unwrap();
+        app.complete_local_submission(tab, &account, app.auth_generation, Ok(command("queued")), cx);
+        app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post("Question", vec![]);
+        // The historical copy is not evidence that either new send arrived.
+        app.apply_local_poll(tab, snapshot(true, false, "Previous answer"), None);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-queued-0").is_some());
+    assert!(cx.debug_bounds("computer-sending-1").is_some());
+    view.update(cx, |app, cx| {
+        let tab = app.active_tab;
+        let mut history = snapshot(true, true, "Previous answer").unwrap();
+        history.messages.push(serde_json::from_value(serde_json::json!({
+            "seq": 9, "role": "user", "text": "<transcription>Question</transcription>"
+        })).unwrap());
+        app.apply_local_poll(tab, Ok(history), None);
+        assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 2);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-queued-0").is_none());
+    assert!(cx.debug_bounds("computer-sending-1").is_some());
+    view.update(cx, |app, cx| {
+        let tab = app.active_tab;
+        app.apply_local_command(tab, Some(Ok(command("done"))));
+        let account = app.account.clone().unwrap();
+        app.complete_local_submission(tab, &account, app.auth_generation,
+            Err(mobile_sync::SubmissionError::Rejected("Not sent".into())), cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-sending-0").is_none());
+    tap(cx, "review-computer-message");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "Question");
+        assert!(!app.synced.chats[&app.active_tab].outbox.retained());
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
 }
 
 #[gpui::test]
@@ -290,14 +502,14 @@ fn message_status_never_navigates_and_failures_do_not_retry(cx: &mut gpui::TestA
     view.update(cx, |app, cx| {
         app.open_local_chat(live(), None, cx);
         let local = app.active_tab;
-        app.synced.chats.get_mut(&local).unwrap().pending = Some(command("queued").command_id);
+        app.synced.chats.get_mut(&local).unwrap().outbox.seed_receipt(command("queued").command_id, vec![]);
         for status in ["queued", "running"] {
             app.apply_local_poll(
                 local,
                 snapshot(true, true, "Working"),
                 Some(Ok(command(status))),
             );
-            assert!(!app.local_chat_ready(&app.session));
+            assert!(app.local_chat_ready(&app.session), "confirmed enqueue must allow a follow-up");
             assert_eq!(app.active_tab, local);
         }
         app.apply_local_poll(
@@ -308,19 +520,19 @@ fn message_status_never_navigates_and_failures_do_not_retry(cx: &mut gpui::TestA
         assert!(app.local_chat_ready(&app.session));
         assert_eq!(app.session.session_id.as_deref(), Some("local-chat"));
         assert_eq!(app.tab_order.len(), 2);
-        app.synced.chats.get_mut(&local).unwrap().pending = Some(command("queued").command_id);
+        app.synced.chats.get_mut(&local).unwrap().outbox.seed_receipt(command("queued").command_id, vec![]);
         app.apply_local_poll(
             local,
             snapshot(true, true, "Done"),
             Some(Err("Network unavailable".into())),
         );
-        assert!(app.synced.chats[&local].pending.is_some());
+        assert!(app.synced.chats[&local].outbox.pending().is_some());
         app.apply_local_poll(
             local,
             snapshot(true, false, "Done"),
             Some(Ok(command("failed"))),
         );
-        assert!(app.synced.chats[&local].pending.is_none());
+        assert!(app.synced.chats[&local].outbox.pending().is_none());
         assert!(
             app.session
                 .error_banner
@@ -357,7 +569,7 @@ fn uncertain_submission_and_offline_preserve_draft_and_account_fences(
             .update(cx, |input, cx| input.set_text("Keep my message", cx));
         app.send_draft(cx);
         assert_eq!(app.composer.read(cx).text(), "Keep my message");
-        assert!(!app.synced.chats[&local].submitting);
+        assert!(!app.synced.chats[&local].outbox.retained());
         app.synced.chats.get_mut(&local).unwrap().uncertain = true;
         app.apply_local_poll(local, snapshot(true, false, "Existing"), None);
         assert!(!app.local_chat_ready(&app.session));
@@ -407,13 +619,13 @@ fn drawn_terminal_submission_across_tabs_does_not_wait_for_another_ack(
     view.update(cx, |app, cx| {
         app.composer
             .update(cx, |input, cx| input.set_text("Cloud draft", cx));
-        app.open_local_chat(live(), Some("Submitted locally".into()), cx);
+        app.open_local_chat(live(), None, cx);
         app.apply_local_poll(app.active_tab, snapshot(true, false, "Existing"), None);
         app.synced
             .chats
             .get_mut(&app.active_tab)
             .unwrap()
-            .submitting = true;
+            .outbox.seed_post("Submitted", vec![]);
         cx.notify();
     });
     tap(cx, "tab-0");
@@ -424,7 +636,6 @@ fn drawn_terminal_submission_across_tabs_does_not_wait_for_another_ack(
             1,
             &account,
             app.auth_generation,
-            "Submitted locally",
             Ok(command("done")),
             cx,
         );
@@ -438,7 +649,7 @@ fn drawn_terminal_submission_across_tabs_does_not_wait_for_another_ack(
             app.local_chat_ready(&app.session),
             "a terminal POST acknowledgement must not need a second poll acknowledgement"
         );
-        assert!(app.synced.chats[&1].pending.is_none());
+        assert!(app.synced.chats[&1].outbox.pending().is_none());
     });
 }
 
@@ -451,12 +662,12 @@ fn drawn_delivery_ack_preserves_poll_outage_until_recovery(cx: &mut gpui::TestAp
         let tab = app.active_tab;
         app.apply_local_poll(tab, snapshot(true, false, "Last good answer"), None);
         let account = app.account.clone().unwrap();
+        app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post("Earlier submit", vec![]);
         app.complete_local_submission(
             tab,
             &account,
             app.auth_generation,
-            "Keep uncertain draft",
-            Err("response lost".into()),
+            Err(mobile_sync::SubmissionError::Uncertain("response lost".into())),
             cx,
         );
         app.apply_local_poll(tab, Err("fixture connection refused".into()), None);
@@ -504,12 +715,12 @@ fn drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline(
         app.open_local_chat(live(), Some("Still my draft".into()), cx);
         let tab = app.active_tab;
         let account = app.account.clone().unwrap();
+        app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post("Earlier submit", vec![]);
         app.complete_local_submission(
             tab,
             &account,
             app.auth_generation,
-            "Still my draft",
-            Err("response lost".into()),
+            Err(mobile_sync::SubmissionError::Uncertain("response lost".into())),
             cx,
         );
         app.apply_local_poll(tab, snapshot(false, false, "Offline answer"), None);
@@ -539,7 +750,7 @@ fn drawn_parked_pending_send_keeps_new_draft_and_replaces_transcript_in_order(
             .chats
             .get_mut(&app.active_tab)
             .unwrap()
-            .submitting = true;
+            .outbox.seed_post("Submitted", vec![]);
         // Typing is allowed while the submission response is in flight.
         app.composer
             .update(cx, |input, cx| input.set_text("New follow-up draft", cx));
@@ -554,17 +765,16 @@ fn drawn_parked_pending_send_keeps_new_draft_and_replaces_transcript_in_order(
             1,
             &account,
             app.auth_generation,
-            "Submitted draft",
             Ok(command("queued")),
             cx,
         );
-        assert!(app.synced.chats[&1].pending.is_some());
+        assert!(app.synced.chats[&1].outbox.pending().is_some());
         app.apply_local_poll(
             1,
             snapshot(true, true, "Partial"),
             Some(Ok(command("running"))),
         );
-        assert!(app.synced.chats[&1].pending.is_some());
+        assert!(app.synced.chats[&1].outbox.pending().is_some());
         app.apply_local_poll(
             1,
             snapshot(true, false, "Rewritten final"),
@@ -579,7 +789,7 @@ fn drawn_parked_pending_send_keeps_new_draft_and_replaces_transcript_in_order(
         assert_eq!(app.composer.read(cx).text(), "New follow-up draft");
         assert!(app.local_chat_ready(&app.session));
         assert!(!app.session.is_processing);
-        assert!(app.synced.chats[&1].pending.is_none());
+        assert!(app.synced.chats[&1].outbox.pending().is_none());
         assert_eq!(
             app.session
                 .transcript
