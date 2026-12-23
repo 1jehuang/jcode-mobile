@@ -414,7 +414,7 @@ impl Recording {
     }
     pub fn changes(&self) -> Arc<tokio::sync::Notify> {
         let changed = self.events.lock().unwrap_or_else(|e| e.into_inner()).changed.clone();
-        #[cfg(any(target_os = "ios", test))]
+        #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
         if let Some(capture) = &self.capture {
             capture.watch_first_level(&changed);
         }
