@@ -36,7 +36,7 @@ fn provider_label(name: Option<&str>) -> String {
     }
 }
 
-pub(super) fn api_cost(session: &SessionState, computer: Option<&SyncedSession>) -> Option<SessionApiCost> {
+fn api_cost(session: &SessionState, computer: Option<&SyncedSession>) -> Option<SessionApiCost> {
     let sid = session.session_id.as_deref()?;
     if sid.is_empty() || session.phase != ConnectionPhase::Connected || session.computer_draft.is_some() {
         return None;
@@ -81,10 +81,6 @@ impl CostLabel {
         let width = (size * advance).ceil() + 3.;
         Self { text, detail, width, size }
     }
-}
-
-pub(super) fn cost_width(cost: SessionApiCost, em: f32, available: f32) -> f32 {
-    CostLabel::new(cost, em, available).width
 }
 
 impl<'a> Labels<'a> {
@@ -254,18 +250,21 @@ impl<'a> Line<'a> {
 }
 
 impl MobileApp {
-    /// Build both rows from the same session, including when previewing a parked tab.
+    /// The repository above the editor and the single status line below it
+    /// always describe the same tab, including during swipe previews.
     pub(super) fn render_composer_context(
         &self,
         session: &SessionState,
         computer: Option<&SyncedSession>,
-        preview: bool,
+        preview_tab: Option<u64>,
         failover: bool,
         hosted: bool,
-        environments: Option<&[jcode_mobile_core::ExecutionEnvironment]>,
         t: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, gpui::Stateful<gpui::Div>) {
+        let preview = preview_tab.is_some();
+        let environments = self.composer_environments(session, computer, preview_tab, window, cx);
         let mut facts = Labels::for_session(session, computer);
         if hosted {
             facts.runtime = Some(Runtime::Serverless);
@@ -277,7 +276,7 @@ impl MobileApp {
         if environments.is_some() {
             facts.machine = Machine::Empty;
         }
-        let has_environments = environments.is_some_and(|rows| !rows.is_empty());
+        let activity = environments.filter(|rows| !rows.is_empty());
         let ink = Ink::new(t, facts.runtime);
         let cloud = computer.is_none();
         // JetBrains Mono advances by 0.6em. Use the chat column, not the
@@ -288,8 +287,14 @@ impl MobileApp {
         let available = (self.content_width() - 24.).max(0.);
         let cost = api_cost(session, computer).filter(|_| !hosted).map(|c| CostLabel::new(c, em, available));
         let cost_room = cost.as_ref().map_or(0., |c| c.width + gap);
+        // A reported device takes the machine slot, not a second row. Leave
+        // space for a short name and state before compacting the route. The
+        // cloud mark already identifies Serverless, as on a chat without tools.
+        let cloud_width = (em * 1.6).clamp(20., 32.);
+        let pair_room = (available - cost_room - cloud_width - 2. * gap).max(0.);
+        let activity_min = activity.map_or(0., |_| composer_environments::compact_width(em, pair_room));
         let saved = facts.runtime == Some(Runtime::Synced);
-        let room = (available - cost_room) / cell
+        let room = (available - cost_room - activity_min) / cell
             - if failover {
                 SENDS_TO_CLOUD.len() as f32
             } else {
@@ -298,41 +303,69 @@ impl MobileApp {
         // The last-used model is optional on a saved chat. At accessibility
         // sizes prefer the destination to several ellipses.
         let show_route = !hosted && !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
-        let show_machine = !has_environments && (!failover || room >= 8.);
+        let show_machine = activity.is_none() && (!failover || room >= 8.);
+        // At the largest sizes keep one useful model target rather than
+        // squeezing the model and method into two separate ellipses.
+        let combined = show_route && activity.is_some() && pair_room - activity_min < 7. * cell + gap;
         let show_provider = (show_route || hosted && !self.keyboard_up)
             && !saved && !facts.provider.is_empty() && room >= 25.;
-        let runtime_caption = if has_environments && show_route && room >= 40. && cost.is_none() {
-            Runtime::Serverless.label()
-        } else { "" };
         let effort = session.serving_route.as_ref().and_then(|r| r.reasoning_effort.as_deref())
             .or_else(|| clean(session.reasoning_effort.as_deref()))
-            .filter(|_| show_route && cloud && session.model_name.is_some() && (cost.is_none() || room >= 23.));
+            .filter(|_| show_route && cloud && session.model_name.is_some());
+        let show_effort = effort.is_some() && !combined && (cost.is_none() || room >= 23.);
         let fields = usize::from(show_machine)
             + usize::from(show_route)
             + usize::from(show_provider)
-            + usize::from(show_route && !saved)
-            + usize::from(effort.is_some());
-        let gaps = (fields + usize::from(facts.runtime.is_some() || failover)).saturating_sub(1);
-        let caption_width = if runtime_caption.is_empty() { 0. } else { (runtime_caption.len() as f32 * cell).ceil() + 4. };
-        let width = (available - cost_room - gap * gaps as f32 - caption_width).max(0.);
-        let line = Line::fit(
+            + usize::from(show_route && !saved && !combined)
+            + usize::from(show_effort);
+        let gaps = (fields + usize::from(activity.is_some()) + usize::from(facts.runtime.is_some() || failover)).saturating_sub(1);
+        let width = (available - cost_room - gap * gaps as f32).max(0.);
+        let mut line = Line::fit(
             &facts,
             failover,
             show_route,
-            effort,
-            ((width / cell) as usize).saturating_sub(if show_provider { facts.provider.len() } else { 0 }),
+            effort.filter(|_| show_effort),
+            (((width - activity_min) / cell) as usize).saturating_sub(if show_provider { facts.provider.len() } else { 0 }),
         );
+        if combined { line.method = ""; }
         // Leave the destination intact. In extreme widths even minimum tap
         // widths must yield, rather than pushing a neighbor off the screen.
-        let cloud_width = (em * 1.6).max(20.);
         let remaining = width - line.runtime.map_or(0., |rt| match rt {
             RuntimeMark::Cloud => cloud_width,
             RuntimeMark::Text(text) => (text.len() as f32 * cell).ceil() + 2.,
         });
-        let share = (remaining / fields.max(1) as f32).max(0.);
-        // Width floors protect long names from truncation. Don't turn them
-        // into uneven gutters around short methods like API.
         let text_width = |s: &str| (s.chars().take(24).count() as f32 * cell).ceil();
+        let route_width = text_width(line.model) + text_width(line.method)
+            + line.effort.map_or(0., |s| text_width(s).max(20.))
+            + if show_provider { text_width(&facts.provider) } else { 0. };
+        let (activity, activity_width) = if let Some(rows) = activity {
+            // Page within the actual space left by this tab's route. Reserve
+            // a usable target for each control even at large text sizes.
+            let budget = (remaining - route_width).max(activity_min)
+                .min((remaining - 18. * fields as f32).max(0.)).floor();
+            let (strip, used) = self.render_environments(rows, preview, budget, t, window, cx);
+            (Some(strip), used)
+        } else { (None, 0.) };
+        let remaining = remaining - activity_width;
+        let share = (remaining / fields.max(1) as f32).max(0.);
+        // Don't paint or reserve a second cloud beside the runtime mark.
+        let icon = facts.machine.icon();
+        let machine_icon = (icon != Icon::Svg("icons/cloud.svg") || line.machine.is_empty()
+            || line.runtime != Some(RuntimeMark::Cloud)).then_some(icon);
+        let machine_width = if !show_machine { 0. } else if line.machine.is_empty() {
+            cloud_width.max(24.)
+        } else {
+            text_width(line.machine) + machine_icon.map_or(0., |_| em * 1.3 + 3.)
+        };
+        // Usage is opportunistic. Never squeeze the destination, the model
+        // picker or a dollar amount to fit a percentage.
+        let usage = if hosted { None } else {
+            let spare = remaining - machine_width - route_width - gap;
+            self.render_composer_usage(session, preview_tab, spare, t, window, cx)
+        };
+        let (inline_usage, usage_detail) = usage.map_or((None, None), |u| (u.inline, Some(u.detail)));
+        let usage_visible = inline_usage.is_some();
+        let usage_target = if line.runtime.is_some() { "pill-runtime" } else { "pill-machine" };
         // Git owns only the space after the path. Leave it most of the row
         // even for long paths, and give the folder the whole row without Git.
         // The metadata row below the input still gets the full width.
@@ -369,6 +402,10 @@ impl MobileApp {
                 full.to_owned()
             } else if id == "pill-account" && facts.method == "Auth unknown" {
                 "Authentication method not reported".to_owned()
+            } else if id == "pill-model" && combined {
+                let mut detail = format!("Model: {full}. Authentication: {}", facts.method);
+                if let Some(effort) = effort { detail.push_str(&format!(". Reasoning: {effort}")); }
+                detail
             } else {
                 format!("{kind}: {full}")
             };
@@ -419,11 +456,20 @@ impl MobileApp {
                     )
                 })
                 .when(!preview, |d| {
+                    // A tap always reveals full counts. When there's no space
+                    // for a usage label, speak them on this target instead.
+                    let full = match &usage_detail {
+                        Some(usage) if id == usage_target => format!("{detail}. {usage}"),
+                        _ => detail.clone(),
+                    };
                     d.cursor_pointer()
-                        .a11y_button(detail.clone())
+                        .a11y_button(if usage_visible { detail } else { full.clone() })
+                        .when(self.keyboard_up && (id == "pill-cost" || id == usage_target && usage_detail.is_some()), |d| {
+                            d.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if !interactive {
-                                this.toast(&detail);
+                                this.toast(&full);
                             } else if id == "location" {
                                 this.open_dir_picker(window, cx);
                             } else {
@@ -460,7 +506,6 @@ impl MobileApp {
                 .when(git.is_none(), |d| d.flex_1()),
             )
             .children(git);
-        let machine_icon = facts.machine.icon();
         let metadata = div()
             .id("chat-metadata")
             .debug_selector(|| selector("chat-metadata"))
@@ -475,11 +520,12 @@ impl MobileApp {
             .overflow_hidden()
             .when_some(line.runtime, |d, mark| {
                 let (full, text, icon) = match mark {
-                    RuntimeMark::Cloud => (Runtime::Serverless.label(), runtime_caption, Some(Icon::Svg("icons/cloud.svg"))),
+                    RuntimeMark::Cloud => (Runtime::Serverless.label(), "", Some(Icon::Svg("icons/cloud.svg"))),
                     RuntimeMark::Text(name) => (name, name, None),
                 };
                 d.child(pill("pill-runtime", "Runtime", full, text, 0., icon))
             })
+            .children(activity)
             .when(show_machine, |d| {
                 d.child(pill(
                     "pill-machine",
@@ -491,12 +537,10 @@ impl MobileApp {
                     facts.machine.label(),
                     line.machine,
                     24.,
-                    // Don't paint two clouds next to one another when the
-                    // execution machine's name is already visible.
-                    (machine_icon != Icon::Svg("icons/cloud.svg") || line.machine.is_empty()
-                        || line.runtime != Some(RuntimeMark::Cloud)).then_some(machine_icon),
+                    machine_icon,
                 ))
             })
+            .children(inline_usage)
             .when(show_route, |d| {
                 d.child(pill(
                     "pill-model",
@@ -534,8 +578,7 @@ impl MobileApp {
             .when_some(cost.as_ref(), |d, c| {
                 d.child(pill("pill-cost", "", &c.detail, &c.text, 0., None)
                     .flex_none().w(px(c.width))
-                    .when(!show_route && !has_environments, |p| p.ml_auto())
-                    .when(self.keyboard_up && !preview, |p| p.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())))
+                    .when(!show_route, |p| p.ml_auto()))
             });
         (repository, metadata)
     }

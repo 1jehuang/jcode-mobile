@@ -91,7 +91,9 @@ Tap a small **+** between cards to insert a tab there. The card on the left (or 
 
 The sidebar shows the Git branch next to the repo on the second line when a live computer reports it or the Cloud tab has inspected its checkout. Search by branch name to find matching sessions.
 
-Below the editor, the left side shows the inference runtime and the machine running tools. A purple ink cloud means **Serverless**. With the keyboard closed, the right side shows the model and authentication method (such as OAuth or API key) as space allows, not an email address. Tap Git status next to the `/repo` (`±` and a file count, or `✓` for clean) to see the branch and changes.
+The single line below the editor shows the runtime and tool locations on the left. A purple ink cloud means **Serverless**. **Idle** means no tool is currently running on that device, not that the chat failed. Tap a compact status for details or an arrow to see more locations. Tap the runtime for full context and limit readings when reported.
+
+With the keyboard closed, the right side shows the model and authentication method (such as OAuth or API key) as space allows, not an email address. Tap Git status next to the `/repo` (`±` and a file count, or `✓` for clean) to see the branch and changes.
 
 **Synced** means the conversation is saved but that session isn't accepting messages on the computer. Other sessions on the same computer can still be live. **Sends to Cloud** tells you where the next message will go, even while the keyboard is open. Opening a conversation never transfers it.
 

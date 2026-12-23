@@ -3791,14 +3791,9 @@ impl MobileApp {
         // The repository and metadata rows include their touch padding.
         // Adding Git beside the folder never takes a line from the editor.
         let gap = if compact { 1. } else { 2. };
-        let environments = self.composer_environments(session, computer, preview_tab, window, cx);
-        let mut activity = environments.filter(|rows| !rows.is_empty()).map(|rows| {
-            self.render_environments(rows, preview_tab, t, window, cx)
-        });
-        // Typing already hides the model controls. Share that space with the
-        // activity strip rather than taking another line from a short editor.
-        let extra = if activity.is_some() && !self.keyboard_up { composer_context::line_height() + gap } else { 0. };
-        let context_height = git_info::summary_height() + composer_context::line_height() + 4. * gap + extra;
+        // Activity and usage share the single metadata line. A report arriving
+        // or expiring must not move the editor or change the draft's line limit.
+        let context_height = git_info::summary_height() + composer_context::line_height() + 4. * gap;
         // Reserve both the full button targets and the bare input’s 10pt
         // insets on the first frame after a Dynamic Type change.
         let editor_height = (line_height + 20.).max(COMPOSER_BUTTON_SIZE);
@@ -3814,9 +3809,6 @@ impl MobileApp {
         let plan_space = if self.keyboard_up && session.todo_state.as_ref().is_some_and(|s| !s.todos.is_empty()) {
             48.
         } else { 0. };
-        // While typing, spend only space left after a full six-line editor.
-        // An absent reading or a compact keyboard costs no extra gap or row.
-        let usage_height = composer_usage::height() + gap;
         let spare = available - reserve - plan_space;
         let camera_height = if choosing {
             self.attach.viewfinder_height(row_width, available, spare)
@@ -3824,13 +3816,6 @@ impl MobileApp {
             0.
         };
         let spare = spare - camera_height;
-        let draft_space = line_height * if self.keyboard_up { 6. } else { 1. };
-        let usage = if !hosted_view && !compact && spare >= usage_height + draft_space {
-            self.render_composer_usage(session, preview_tab, t, window, cx)
-        } else {
-            None
-        };
-        let spare = spare - if usage.is_some() { usage_height } else { 0. };
         let max_lines = (spare / line_height).floor().clamp(1., 6.) as usize;
         let voice_hint = (!preview && self.show_voice_hint()).then(|| {
             crate::voice_visual::PullHint::fit(row_width - 2. * (COMPOSER_BUTTON_SIZE + input_gap))
@@ -3843,13 +3828,13 @@ impl MobileApp {
                 cx.notify();
             });
         }
-        let (repository, mut metadata) = if let Some(host) = &session.computer_draft {
+        let (repository, metadata) = if let Some(host) = &session.computer_draft {
             // The computer has not returned a route yet. No Cloud defaults
             // or clickable folder/model controls belong to this editor.
             let machine = label(host.clone(), t.text_muted, 10.5).truncate();
             (div(), div().id("chat-metadata").child(machine))
         } else {
-            self.render_composer_context(session, computer, preview, cloud_failover, hosted_view, environments, t, cx)
+            self.render_composer_context(session, computer, preview_tab, cloud_failover, hosted_view, t, window, cx)
         };
         let repository = if choosing {
             div().flex_none().w_full().flex().items_center().gap(px(attachments::ACTION_GAP))
@@ -3858,9 +3843,6 @@ impl MobileApp {
         } else {
             repository
         };
-        if self.keyboard_up {
-            metadata = metadata.children(activity.take());
-        }
         div()
             .id("chat-composer")
             .children(self.render_attachment_tray(pending, preview, t, cx))
@@ -4073,9 +4055,7 @@ impl MobileApp {
                         },
                     ),
             )
-            .children(activity)
             .child(metadata)
-            .children(usage)
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one

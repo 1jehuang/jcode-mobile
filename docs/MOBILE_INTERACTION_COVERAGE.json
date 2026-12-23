@@ -2351,9 +2351,11 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Raw taps page through the environments or explain the compact shapes, preserve keyboard focus and leave the draft unchanged. The adjacent model picker still opens.",
+          "note": "Device reports share the route line without moving the editor. Raw taps page through the environments or explain compact shapes, preserve keyboard focus and leave the draft unchanged. The adjacent model picker still opens.",
           "tests": [
-            "src/app/composer_environments_tests.rs::one_optional_line_preserves_all_controls_and_safe_area",
+            "src/app/composer_environments_tests.rs::computer_activity_never_moves_the_editor_or_creates_a_second_footer",
+            "src/app/composer_environments_tests.rs::inline_activity_preserves_all_controls_and_safe_area",
+            "src/app/composer_environments_tests.rs::activity_usage_and_cost_share_the_route_even_at_maximum_text",
             "src/app/composer_environments_tests.rs::compact_shapes_explain_activity_without_dismissing_the_keyboard",
             "src/app/composer_environments_tests.rs::typing_shares_one_route_line_and_keeps_the_draft_and_status_pages"
           ]
@@ -2390,10 +2392,11 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Injected usage frames and heartbeats check context, quota ownership, reset deadlines and swipe previews. GPUI checks the read-only row, scaled widths, safe area and a long draft above the simulated keyboard. No native IME, screen reader or live provider is exercised.",
+          "note": "Injected frames check context, quota ownership, reset deadlines and swipe previews. GPUI checks whole inline readings, runtime detail fallback, safe area and long drafts above the simulated keyboard. No native IME, screen reader or live provider is exercised.",
           "tests": [
-            "src/app/composer_usage_tests.rs::whole_usage_facts_compact_before_omitting_limits",
-            "src/app/composer_usage_tests.rs::usage_is_one_read_only_line_above_the_safe_area",
+            "src/app/composer_usage_tests.rs::whole_usage_facts_fit_only_the_spare_pixels",
+            "src/app/composer_usage_tests.rs::a_single_limit_keeps_the_tightest_window_even_when_reported_last",
+            "src/app/composer_usage_tests.rs::usage_fits_beside_the_route_without_moving_the_editor",
             "src/app/composer_usage_tests.rs::usage_yields_to_the_keyboard_and_keeps_the_long_draft",
             "src/app/composer_usage_tests.rs::limits_follow_only_a_fresh_unambiguous_workspace_route",
             "src/app/composer_usage_tests.rs::direct_computer_report_expires_and_never_follows_an_archived_route",

@@ -66,7 +66,11 @@ means a connected sandbox. Tap the mark for its meaning. A named computer
 or a persistent Cloud VM keeps its own label. The donut indicates general
 work, connecting or refreshing, never an environment change.
 
-When a chat reports locations, the activity row replaces the single mark.
+When a chat reports locations, they replace the machine mark on the same
+line as the runtime. They never add a line or move the editor. **Idle**
+describes tools on that target, not the outcome of the turn. Tap abbreviated
+states for details or the arrow to page through locations. Context and limit
+readings use spare width. Tap the runtime for the full available readings.
 Busy and idle sandboxes have a core. Offline sandboxes have an empty frame
 and an explicit status. The sidebar summarizes one current location, preferring
 busy over idle in report order. A report containing only offline locations

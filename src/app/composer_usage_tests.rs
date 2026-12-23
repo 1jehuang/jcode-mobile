@@ -6,6 +6,8 @@ use jcode_mobile_core::mobile_sync::{SyncedSession, SyncedTranscript};
 use serde_json::{Value, json};
 use std::time::Instant;
 
+const CLOUD_DETAIL: &str = "Context: 42000 of 200000 tokens used. 5h: 78% left. 7d: 17% left";
+
 fn event(value: Value) -> ConnectionOutput {
     ConnectionOutput::Event(serde_json::from_value(value).unwrap())
 }
@@ -30,29 +32,62 @@ fn cloud(s: &mut SessionState) {
 }
 
 #[test]
-fn whole_usage_facts_compact_before_omitting_limits() {
+fn whole_usage_facts_fit_only_the_spare_pixels() {
     let mut s = SessionState::default();
     cloud(&mut s);
     let windows: Vec<_> = s.account_usage[1].windows.iter().collect();
-    let fit = |cells| Line::fit(s.context_window, &windows, cells).unwrap();
-    assert_eq!(fit(56).context, "Context 42k/200k (21%)");
-    assert_eq!(fit(56).limits, "5h 78% · 7d 17% left");
-    assert_eq!(fit(25).limits, "7d 17% left");
-    assert_eq!(fit(12).context, "Ctx 21%");
-    assert!(fit(12).limits.is_empty());
-    assert_eq!(
-        spoken(s.context_window, &windows),
-        "Context: 42000 of 200000 tokens used. 5h: 78% left. 7d: 17% left"
-    );
-    assert!(Line::fit(ContextWindow::default(), &[], 100).is_none());
+    for scale in [1., 1.6, 3.1] {
+        let _settings = crate::system::settings_fixture(scale, false, false);
+        let cell = f32::from(crate::system::fs(FONT_SIZE)) * 0.6;
+        let fit = |available| {
+            let line = Line::fit(s.context_window, &windows, available).unwrap();
+            assert!(line.width <= available);
+            line
+        };
+        let wide = fit(56. * cell);
+        assert_eq!(wide.context, "Context 42k/200k (21%)");
+        let both = fit(32. * cell);
+        assert_eq!(both.context, "Ctx 21%");
+        assert_eq!(both.limits, "5h 78% · 7d 17% left");
+        assert_eq!(wide.limits, both.limits);
+        let tight = fit(25. * cell);
+        assert_eq!(tight.context, "Ctx 21%");
+        assert_eq!(tight.limits, "7d 17% left");
+        let context = fit(12. * cell);
+        assert_eq!(context.context, "Ctx 21%");
+        assert!(context.limits.is_empty());
+        assert_eq!(fit(context.width).width, context.width);
+        for available in [context.width - 0.5, 0., -5.] {
+            assert!(Line::fit(s.context_window, &windows, available).is_none());
+        }
+    }
+    assert_eq!(spoken(s.context_window, &windows), CLOUD_DETAIL);
+    assert!(Line::fit(ContextWindow::default(), &[], 100.).is_none());
     let legacy = ContextWindow {
         used: Some(1234),
         budget: None,
     };
     assert_eq!(
-        Line::fit(legacy, &[], 40).unwrap().context,
+        Line::fit(legacy, &[], 240.).unwrap().context,
         "Context 1.2k tokens"
     );
+}
+
+#[test]
+fn a_single_limit_keeps_the_tightest_window_even_when_reported_last() {
+    let mut s = SessionState::default();
+    cloud(&mut s);
+    s.account_usage[1].windows.push(UsageWindow {
+        label: "Opus".into(),
+        left_pct: 0,
+        resets_at_ms: None,
+    });
+    let windows: Vec<_> = s.account_usage[1].windows.iter().collect();
+    let tight = Line::fit(ContextWindow::default(), &windows, 90.).unwrap();
+    assert_eq!(tight.limits, "Opus 0% left");
+    assert_eq!(tight.least_left, Some(0));
+    assert!(tight.context.is_empty());
+    assert!(Line::fit(ContextWindow::default(), &windows, tight.width - 0.5).is_none());
 }
 
 fn resize(view: &Entity<MobileApp>, cx: &mut VisualTestContext, w: f32, h: f32) {
@@ -67,7 +102,7 @@ fn resize(view: &Entity<MobileApp>, cx: &mut VisualTestContext, w: f32, h: f32) 
 }
 
 #[gpui::test]
-fn usage_is_one_read_only_line_above_the_safe_area(cx: &mut TestAppContext) {
+fn usage_fits_beside_the_route_without_moving_the_editor(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, _| {
         app.session.session_id = Some("vm".into());
@@ -82,7 +117,7 @@ fn usage_is_one_read_only_line_above_the_safe_area(cx: &mut TestAppContext) {
     });
     draw(cx);
     let after = cx.debug_bounds("chat-composer").unwrap();
-    assert_eq!(after.size.height - before.size.height, px(height() + 2.));
+    assert_eq!(after, before);
     tap(cx, "chat-usage");
     view.read_with(cx, |app, _| {
         assert!(!app.model_picker && !app.dir_picker && !app.keyboard_up)
@@ -92,14 +127,28 @@ fn usage_is_one_read_only_line_above_the_safe_area(cx: &mut TestAppContext) {
         for width in [280., 320., 390., 740.] {
             resize(&view, cx, width, 844.);
             let meta = cx.debug_bounds("chat-metadata").unwrap();
-            let row = cx.debug_bounds("chat-usage").unwrap();
             assert!(meta.top() >= cx.debug_bounds("composer-input").unwrap().bottom());
-            assert!(row.top() >= meta.bottom() && row.bottom() <= px(844. - 34.));
-            assert!((row.size.height - px(height())).abs() <= px(1.));
-            assert_eq!(row.size.width, meta.size.width);
+            assert!(meta.bottom() <= px(844. - 34.));
+            let Some(row) = cx.debug_bounds("chat-usage") else {
+                assert!(
+                    scale > 1. || width < 320.,
+                    "usage missing on a {width}pt phone"
+                );
+                tap(cx, "pill-runtime");
+                view.read_with(cx, |app, _| {
+                    let detail = app.test_toast().unwrap();
+                    assert!(detail.contains(CLOUD_DETAIL));
+                    assert!(!detail.contains('@') && !detail.contains("home"));
+                });
+                continue;
+            };
+            assert_eq!(row.center().y, meta.center().y);
+            assert_eq!(row.size.height, meta.size.height);
+            assert!(row.left() >= cx.debug_bounds("pill-machine").unwrap().right());
+            assert!(row.right() <= cx.debug_bounds("pill-model").unwrap().left());
             let context = cx.debug_bounds("usage-context").unwrap();
             let limits = cx.debug_bounds("usage-limits");
-            if scale == 1. {
+            if scale == 1. && width >= 390. {
                 assert!(limits.is_some());
             }
             for part in [Some(context), limits].into_iter().flatten() {
@@ -128,14 +177,15 @@ fn usage_yields_to_the_keyboard_and_keeps_the_long_draft(cx: &mut TestAppContext
         app.composer.clone()
     });
     cx.update(|w, cx| w.focus(&composer.focus_handle(cx), cx));
-    for (width, h, visible) in [(390., 844., true), (320., 568., false), (568., 320., false)] {
+    for (width, h) in [(390., 844.), (320., 568.), (568., 320.)] {
         resize(&view, cx, width, h);
         let keyboard = cx.debug_bounds("sim-keyboard").unwrap();
-        assert_eq!(cx.debug_bounds("chat-usage").is_some(), visible);
+        let row = cx.debug_bounds("chat-usage").unwrap();
+        assert_eq!(
+            row.center().y,
+            cx.debug_bounds("chat-metadata").unwrap().center().y
+        );
         for id in ["composer-input", "send", "chat-metadata", "chat-usage"] {
-            if id == "chat-usage" && !visible {
-                continue;
-            }
             let b = cx.debug_bounds(id).unwrap();
             assert!(
                 b.top() >= px(68.) && b.bottom() <= keyboard.top(),
@@ -144,7 +194,7 @@ fn usage_yields_to_the_keyboard_and_keeps_the_long_draft(cx: &mut TestAppContext
         }
         composer.read_with(cx, |input, _| {
             assert_eq!(input.text(), draft);
-            if visible {
+            if h >= 844. {
                 assert_eq!(input.visible_lines, Some(6));
             }
         });

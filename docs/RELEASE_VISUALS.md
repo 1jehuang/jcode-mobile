@@ -144,8 +144,9 @@ computer, all idle, explicitly empty, a held swipe between chats, the small
 keyboard and larger text. The private loopback server provides the same
 synthetic transcript to both apps. Only the live serverless context supplies
 `execution_environments`. The source computer alone is not evidence of use.
-An empty list removes the activity line. An omitted list does not clear a
-fresh report for the same live chat, host and runtime or extend its lifetime.
+An empty list restores the machine mark on the same footer line. An omitted
+list neither clears a fresh report for the same live chat, host and runtime
+nor extends its lifetime.
 
 For a **local development preview** use a Linux checkout with cached Rust
 dependencies and the [capture prerequisites](#capture-and-check). Run from

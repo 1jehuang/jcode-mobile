@@ -83,7 +83,59 @@ fn long_names_and_large_text_keep_every_environment_reachable_in_order() {
 }
 
 #[gpui::test]
-fn one_optional_line_preserves_all_controls_and_safe_area(cx: &mut TestAppContext) {
+fn computer_activity_never_moves_the_editor_or_creates_a_second_footer(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let mut computer: SyncedSession = serde_json::from_value(json!({
+        "session_id":"desk", "source":"local", "host":"xps14", "live":true,
+        "context":{"runtime":"serverless", "model":"gpt-6.3-astra", "auth_method":"api_key",
+                   "execution_environments":[]}
+    })).unwrap();
+    let poll = |app: &mut MobileApp, computer: &SyncedSession| {
+        app.apply_local_poll(app.active_tab, Ok(SyncedTranscript {
+            session: computer.clone(), messages: vec![],
+        }), None);
+    };
+    view.update(cx, |app, cx| {
+        app.open_local_chat(computer.clone(), None, cx);
+        poll(app, &computer);
+    });
+    for typing in [false, true] {
+        if typing { tap(cx, "composer-input"); }
+        resize(&view, cx, 390., 844.);
+        let editor = cx.debug_bounds("composer-input").unwrap();
+        let footer = cx.debug_bounds("chat-composer").unwrap();
+        for state in [Some(Idle), Some(Busy), Some(Offline), None] {
+            computer.context.as_mut().unwrap().execution_environments = Some(state.into_iter().map(|state| {
+                ExecutionEnvironment { kind: Device, name: "xps14".into(), state }
+            }).collect());
+            view.update(cx, |app, cx| {
+                poll(app, &computer);
+                cx.notify();
+            });
+            draw(cx);
+            assert_eq!(cx.debug_bounds("composer-input"), Some(editor), "{state:?}, typing={typing}");
+            assert_eq!(cx.debug_bounds("chat-composer"), Some(footer));
+            let meta = cx.debug_bounds("chat-metadata").unwrap();
+            assert_eq!(meta.top() - cx.debug_bounds("send").unwrap().bottom(), footer.bottom() - meta.bottom());
+            assert_eq!(cx.debug_bounds("pill-machine").is_some(), state.is_none());
+            assert_eq!(cx.debug_bounds("pill-model").is_some(), !typing);
+            assert_eq!(cx.debug_bounds("pill-account").is_some(), !typing);
+            if let Some(state) = state {
+                let chip = cx.debug_bounds(match state {
+                    Idle => "environment-0-Idle",
+                    Busy => "environment-0-Busy",
+                    Offline => "environment-0-Offline",
+                }).unwrap();
+                assert_eq!(chip.center().y, meta.center().y);
+                assert!(chip.left() >= cx.debug_bounds("pill-runtime").unwrap().right());
+                assert!(chip.right() <= cx.debug_bounds("pill-model").map_or(meta.right(), |b| b.left()));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn inline_activity_preserves_all_controls_and_safe_area(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, _| {
         app.session.session_id = Some("legacy-vm".into());
@@ -102,7 +154,7 @@ fn one_optional_line_preserves_all_controls_and_safe_area(cx: &mut TestAppContex
     view.update(cx, |app, _| cloud(&mut app.session, mixed()));
     resize(&view, cx, 390., 844.);
     let after = cx.debug_bounds("chat-composer").unwrap();
-    assert_eq!(after.size.height - before.size.height, px(line_height() + 2.));
+    assert_eq!(after, before);
     for scale in [1., 1.6, 2., 3.1] {
         let _settings = crate::system::settings_fixture(scale, false, false);
         for width in [280., 320., 390., 740.] {
@@ -110,13 +162,17 @@ fn one_optional_line_preserves_all_controls_and_safe_area(cx: &mut TestAppContex
             let strip = cx.debug_bounds("chat-environments").unwrap();
             let meta = cx.debug_bounds("chat-metadata").unwrap();
             assert!(strip.top() >= cx.debug_bounds("send").unwrap().bottom());
-            assert!(strip.bottom() <= meta.top() && meta.bottom() <= px(844. - 34.));
-            assert_eq!(strip.size.width, meta.size.width);
+            assert_eq!(strip.center().y, meta.center().y);
+            assert!(meta.bottom() <= px(844. - 34.));
             assert!(cx.debug_bounds("pill-machine").is_none());
             let mut left = meta.left();
-            for name in ["pill-runtime", "pill-model", "pill-effort", "pill-account"] {
-                let b = cx.debug_bounds(name).unwrap();
-                assert!(b.left() >= left && b.right() <= meta.right(), "{name}: {b:?} in {meta:?}");
+            for name in ["pill-runtime", "chat-environments", "pill-model", "pill-effort", "pill-account"] {
+                let Some(b) = cx.debug_bounds(name) else {
+                    assert!(matches!(name, "pill-effort" | "pill-account") && scale > 2. && width < 390.);
+                    continue;
+                };
+                assert!(b.left() >= left && b.right() <= meta.right() && b.size.width >= px(18.),
+                    "{name}: {b:?} in {meta:?} at {width}/{scale}");
                 left = b.right();
             }
             let mut left = strip.left();
@@ -124,7 +180,7 @@ fn one_optional_line_preserves_all_controls_and_safe_area(cx: &mut TestAppContex
                 ["environment-0-Busy", "environment-1-Idle", "environment-2-Offline", "environments-page"]
             {
                 let Some(b) = cx.debug_bounds(name) else {
-                    assert!(name == "environments-page" || scale > 1. || width < 320.);
+                    assert!(name == "environments-page" || cx.debug_bounds("environments-page").is_some());
                     continue;
                 };
                 assert!(
@@ -141,6 +197,66 @@ fn one_optional_line_preserves_all_controls_and_safe_area(cx: &mut TestAppContex
     resize(&view, cx, 390., 844.);
     tap(cx, "pill-model");
     view.read_with(cx, |app, _| assert!(app.model_picker && !app.dir_picker));
+}
+
+#[gpui::test]
+fn activity_usage_and_cost_share_the_route_even_at_maximum_text(cx: &mut TestAppContext) {
+    use jcode_mobile_core::{ServingRoute, SessionApiCost, session::ContextWindow};
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        cloud(&mut app.session, mixed());
+        app.session.apply(ConnectionOutput::ServingRoute {
+            session_id: SESSION.into(),
+            route: ServingRoute {
+                provider: Some("anthropic"), model: Some("claude-opus-5-5".into()),
+                auth_method: Some("api_key"), reasoning_effort: Some("medium".into()),
+                session_api_cost: Some(SessionApiCost { nanos: 1_578_000_000, partial: true }),
+            },
+        });
+        app.session.context_window = ContextWindow { used: Some(42_000), budget: Some(200_000) };
+        app.composer.update(cx, |input, cx| input.set_text("Unsent", cx));
+    });
+    // At 740pt the docked sidebar leaves only 440pt for the conversation.
+    for (width, scale) in [(1024., 1.), (740., 1.), (390., 1.), (320., 1.8), (320., 3.1), (280., 3.1)] {
+        let _settings = crate::system::settings_fixture(scale, true, false);
+        resize(&view, cx, width, 844.);
+        let meta = cx.debug_bounds("chat-metadata").unwrap();
+        let mut left = meta.left();
+        for name in ["pill-runtime", "chat-environments", "chat-usage", "pill-model", "pill-effort",
+            "pill-provider", "pill-account", "pill-cost"] {
+            let Some(b) = cx.debug_bounds(name) else {
+                assert!(width < 1024. && matches!(name, "chat-usage" | "pill-effort" | "pill-provider" | "pill-account"),
+                    "missing {name} at {width}/{scale}");
+                continue;
+            };
+            assert!(b.left() >= left && b.right() <= meta.right() && b.size.width >= px(18.),
+                "{name} {b:?} outside {meta:?} at {width}/{scale}");
+            assert_eq!(b.center().y, meta.center().y);
+            left = b.right();
+        }
+        assert_eq!(left, meta.right());
+        let editor_bottom = cx.debug_bounds("composer-input").unwrap().bottom()
+            .max(cx.debug_bounds("send").unwrap().bottom());
+        assert!((meta.top() - editor_bottom).abs() <= px(3.), "{width}/{scale}: {meta:?}, {editor_bottom:?}");
+        assert!(cx.debug_bounds("chat-composer").unwrap().bottom() - meta.bottom() <= px(3.));
+        if scale > 2. {
+            let mark = cx.debug_bounds("environment-0-Busy").unwrap();
+            let next = cx.debug_bounds("environments-page").unwrap();
+            assert!(mark.size.width >= px(scale * FONT_SIZE * 0.6) && mark.right() <= next.left());
+            assert!(next.right() <= cx.debug_bounds("chat-environments").unwrap().right());
+        }
+    }
+    let _settings = crate::system::settings_fixture(3.1, true, false);
+    tap(cx, "environments-page");
+    draw(cx);
+    assert!(cx.debug_bounds("environment-1-Idle").is_some());
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.test_toast(), Some("Sandbox 2, Idle"));
+        assert_eq!(app.composer.read(cx).text(), "Unsent");
+        assert!(!app.model_picker && !app.keyboard_up);
+    });
+    tap(cx, "pill-model");
+    view.read_with(cx, |app, _| assert!(app.model_picker));
 }
 
 #[gpui::test]

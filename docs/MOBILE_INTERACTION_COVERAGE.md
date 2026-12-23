@@ -8,10 +8,10 @@ focused zoom, pinch, pan and fit. Raw synced-chat contacts exercise scroll and
 tab isolation. Check native text selection, screen-reader traversal and gesture
 arbitration on phones separately.
 
-The execution row under the composer has GPUI checks for paging, keyboard
-focus and chat ownership. Synthetic snapshots cover active, idle, disconnected,
-empty and stale reports. Verify VoiceOver focus and announcements with the
-native keyboard on an iPhone separately.
+The single status line under the composer has GPUI checks for paging, keyboard
+focus, fixed editor position and chat ownership. Synthetic snapshots cover
+active, idle, disconnected, empty and stale reports. Verify VoiceOver focus
+and announcements with the native keyboard on an iPhone separately.
 
 Photo attachments have rendered regressions for opening the source menu,
 removing a draft photo, and sending a photo-only prompt. Synthetic callback
@@ -116,7 +116,7 @@ external entry points.
 | Computer and Cloud quotas | Real renderer with synthetic attached, duplicate and expired account reports. The full inventory can be opened on a narrow screen. | These tests never request provider quota or sign in. |
 | Workspace tabs | `crowded_header_fits_and_switches_all_tabs` checks the single fitted row. `paging_stops_at_workspace_edges_and_skips_interleaved_cloud_tabs` and `holding_another_workspace_for_options_does_not_focus_it` exercise row boundaries, previews, map switching and touch jitter. | Narrow marks keep full-height targets. Physical touch precision, frame pacing and VoiceOver still need a device. |
 | Composer routing | `metadata_picker_actions_preserve_each_tabs_unsent_draft` hit-tests model, sign-in method and location paths. Runtime and executor align left. Model and method align right without email. `sends_to_cloud_is_inline_only_when_ready_and_survives_typing` checks the destination with and without the keyboard. `synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands` exercises saved history, a failed read and live recovery. | Computer details reveal the full label rather than opening Cloud controls. Loopback reads do not exercise physical devices or a live transfer. |
-| Composer context and limits | `usage_is_one_read_only_line_above_the_safe_area` and `usage_yields_to_the_keyboard_and_keeps_the_long_draft` check the optional row at narrow widths and large type. `live_limits_use_the_same_host_and_never_borrow_cloud_context_in_a_swipe` checks source ownership. | Simulated keyboard and injected reports only. A computer heartbeat reports limits, not context tokens. Native VoiceOver and live provider reporting need device checks. |
+| Composer context and limits | `usage_fits_beside_the_route_without_moving_the_editor` and `activity_usage_and_cost_share_the_route_even_at_maximum_text` check the shared line at narrow widths and large type. `usage_yields_to_the_keyboard_and_keeps_the_long_draft` checks editing. `live_limits_use_the_same_host_and_never_borrow_cloud_context_in_a_swipe` checks source ownership. | Simulated keyboard and injected reports only. A computer heartbeat reports limits, not context tokens. Native VoiceOver and live provider reporting need device checks. |
 | Header, session tabs, drawer entry | The top-right plus creates a tab without losing the previous draft. Raw tests exercise the leftmost 10% boundary, full close across the scrim, and swiping beyond the last tab with and without an account. | Physical momentum and VoiceOver require device checks. |
 | Map insertion and movement | Move both fingers during the first pinch, lift either and keep dragging. Tap a gap in a phone strip, desktop stack or between columns. A drag over a gap never inserts. The laptop draft opens on tap and retains typing and photos until confirmation. | Loopback laptop only. No fabricated window or automatic Cloud fallback. |
 | Laptop creation | Hold a message on a busy laptop and open a new session there. Verify separate drafts and rejection of stale destinations. | Fixture HTTP receipts, not live inference. |

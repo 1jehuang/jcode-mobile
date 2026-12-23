@@ -63,6 +63,14 @@ fn details(rows: &[ExecutionEnvironment]) -> String {
 const GAP: f32 = 12.;
 const INNER: f32 = 3.;
 
+/// A short device name and a state mark normally share the space with
+/// the route. At minimum keep the mark and next-page arrow distinct.
+pub(super) fn compact_width(em: f32, room: f32) -> f32 {
+    let cell = em * 0.6;
+    let short = (em * 1.35).ceil() + 2. * INNER + (6. * cell).ceil() + 3.;
+    short.min((room / 2.).max(2. * cell.ceil() + INNER + 6.))
+}
+
 struct Layout {
     icon: f32,
     cell: f32,
@@ -77,6 +85,14 @@ impl Layout {
     fn width(&self, row: &ExecutionEnvironment) -> f32 {
         let cells = row.name.len() + status(row.state, self.words).chars().count();
         self.icon + 2. * INNER + (cells as f32 * self.cell).ceil() + 3.
+    }
+
+    fn total(&self, rows: &[ExecutionEnvironment]) -> f32 {
+        rows.iter().map(|row| self.width(row) + GAP).sum::<f32>() - GAP
+    }
+
+    fn gap(&self) -> f32 {
+        if self.numbered { GAP } else { INNER }
     }
 
     fn name(&self, row: &ExecutionEnvironment) -> String {
@@ -100,12 +116,11 @@ impl Layout {
             pages: vec![],
             available,
         };
-        let total = |line: &Self| rows.iter().map(|r| line.width(r) + GAP).sum::<f32>() - GAP;
         // Keep the complete names before stepping down to distinct shapes.
-        if total(&line) > available {
+        if line.total(rows) > available {
             line.words = false;
         }
-        if rows.len() <= 1 || total(&line) <= available {
+        if rows.len() <= 1 || line.total(rows) <= available {
             line.pages.push(0..rows.len());
             return line;
         }
@@ -115,7 +130,7 @@ impl Layout {
         let cells = (2 * digits + 2) as f32;
         line.numbered = available > line.icon + GAP + 2. * INNER + (cells + 4.) * line.cell + 6.;
         let pager = if line.numbered { cells } else { 1. };
-        line.available = (available - GAP - pager * line.cell - 3.).max(0.);
+        line.available = (available - line.gap() - (pager * line.cell).ceil() - 3.).max(0.);
         let mut start = 0;
         let mut used = 0.;
         for (index, row) in rows.iter().enumerate() {
@@ -184,23 +199,15 @@ impl MobileApp {
     pub(super) fn render_environments(
         &self,
         rows: &[ExecutionEnvironment],
-        preview_tab: Option<u64>,
+        preview: bool,
+        available: f32,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let preview = preview_tab.is_some();
+    ) -> (gpui::Stateful<gpui::Div>, f32) {
         let em = f32::from(crate::system::fs(FONT_SIZE));
-        // Same 12pt insets as the editor. While typing leave the cloud mark
-        // and the route row's gap untouched.
-        let reserved = if self.keyboard_up {
-            let tab = preview_tab.unwrap_or(self.active_tab);
-            let cost = self.tab_session(tab).and_then(|session| composer_context::api_cost(session, self.computer_session(tab)));
-            (em * 1.6).max(20.) + 6. + cost.map_or(0., |c| {
-                composer_context::cost_width(c, em, self.content_width() - 24.) + 6.
-            })
-        } else { 0. };
-        let mut layout = Layout::fit(rows, (self.content_width() - 24. - reserved).max(0.), em);
+        let mut layout = Layout::fit(rows, available, em);
+        let width = layout.total(rows).min(available);
         let count = layout.pages.len();
         let pager = (count > 1 && !preview)
             .then(|| window.use_keyed_state(("execution-page", self.active_tab), cx, |_, _| 0usize));
@@ -210,7 +217,7 @@ impl MobileApp {
         // Paging can leave room for the full state on an otherwise tight line.
         if count > 1 {
             layout.words = true;
-            layout.words = visible.iter().map(|r| layout.width(r) + GAP).sum::<f32>() - GAP <= layout.available;
+            layout.words = layout.total(visible) <= layout.available;
         }
         let spoken = details(visible);
         let prefix = if preview { "preview-" } else { "" };
@@ -218,24 +225,28 @@ impl MobileApp {
             .id("chat-environments")
             .debug_selector(|| format!("{prefix}chat-environments"))
             .min_w_0()
+            .w(px(width))
+            .flex_none()
             .h(px(line_height()))
             .line_height(px(line_height()))
             .flex()
             .items_center()
-            .gap(px(GAP))
+            .gap(px(layout.gap()))
             .whitespace_nowrap()
             .overflow_hidden()
             .when(!preview && self.keyboard_up, |d| {
                 d.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            })
-            .when(self.keyboard_up, |d| d.flex_1())
-            .when(!self.keyboard_up, |d| d.w_full().flex_none().justify_center());
+            });
         if let Some(pager) = pager {
+            let next = (page + 1) % count;
+            let next_rows = &rows[layout.pages[next].clone()];
+            let explain = (layout.total(next_rows) > layout.available).then(|| details(next_rows));
             strip = strip
                 .cursor_pointer()
                 .a11y_button(format!("Environments, page {} of {count}. {spoken}. Show next page", page + 1))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    pager.update(cx, |value, _| *value = (page + 1) % count);
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    pager.update(cx, |value, _| *value = next);
+                    if let Some(text) = &explain { app.toast(text); }
                     cx.notify();
                 }));
         } else if !preview && !layout.words {
@@ -248,12 +259,16 @@ impl MobileApp {
         } else if !preview {
             strip = strip.role(gpui::Role::Status).aria_label(format!("Execution environments. {spoken}"));
         }
+        // Keep the state shape intact before fitting an icon or a name. Full
+        // names and states remain available on tap and to screen readers.
+        let side = layout.icon.min(layout.available - layout.cell.ceil() - INNER - 3.);
+        let show_name = layout.available >= layout.icon + 2. * INNER + (3. * layout.cell).ceil() + 3.;
         for index in range {
             let row = &rows[index];
             let ink = color(row.state, t);
             let (icon, h) = match row.kind {
-                EnvironmentKind::Sandbox => (Icon::Kernel { active: row.state != EnvironmentState::Offline }, layout.icon),
-                EnvironmentKind::Device => (Icon::Svg("icons/laptop.svg"), layout.icon * 0.75),
+                EnvironmentKind::Sandbox => (Icon::Kernel { active: row.state != EnvironmentState::Offline }, side),
+                EnvironmentKind::Device => (Icon::Svg("icons/laptop.svg"), side * 0.75),
             };
             let word = status(row.state, true);
             let chip = div()
@@ -264,8 +279,8 @@ impl MobileApp {
                 .items_center()
                 .gap(px(INNER))
                 .overflow_hidden()
-                .child(crate::ink_border::ink_icon(icon, layout.icon, h, ink))
-                .child(label(layout.name(row), t.text, FONT_SIZE).min_w_0().truncate())
+                .when(side >= 10., |d| d.child(crate::ink_border::ink_icon(icon, side, h, ink)))
+                .when(show_name, |d| d.child(label(layout.name(row), t.text, FONT_SIZE).min_w_0().truncate()))
                 .child(
                     label(status(row.state, layout.words), ink, FONT_SIZE)
                         .flex_none()
@@ -281,7 +296,7 @@ impl MobileApp {
                     .flex_none(),
             );
         }
-        strip
+        (strip, width)
     }
 }
 
