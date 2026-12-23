@@ -260,6 +260,8 @@ where
 
 pub struct Recording {
     capture: Option<crate::voice_capture::Recording>,
+    #[cfg(test)]
+    pub(crate) test_stop_requested: Arc<AtomicBool>,
     commit_guard: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
     events: Arc<Mutex<Events>>,
     cancel: Arc<AtomicBool>,
@@ -388,6 +390,8 @@ impl Recording {
         // The worker owns a separate clone, so UI polling cannot block networking.
         let mut recording = Self {
             capture: None,
+            #[cfg(test)]
+            test_stop_requested: Default::default(),
             commit_guard: Some(commit_guard),
             events,
             cancel,
@@ -436,6 +440,8 @@ impl Recording {
     /// will join it and validate its final samples is still busy. Never drop
     /// the commit guard from the gesture or the native callback.
     pub fn request_stop(&self) {
+        #[cfg(test)]
+        self.test_stop_requested.store(true, Ordering::Release);
         if let Some(capture) = self.capture.as_ref() {
             capture.request_stop();
         }
@@ -502,17 +508,12 @@ async fn listening_capture<T>(
     Ok(capture)
 }
 
-/// Hands the microphone from a finalizing segment to the next one. The next
-/// start waits (off the UI thread) until the previous capture released it.
+/// Blocking backends wait off the UI thread until the previous capture releases
+/// the microphone. iOS workers arbitrate capture themselves through MicSlot.
 #[derive(Clone, Default)]
 pub struct MicGate(Arc<(Mutex<bool>, std::sync::Condvar)>);
 
 impl MicGate {
-    /// Never contend with a finalizer on the gesture thread.
-    pub fn is_open(&self) -> bool {
-        self.0.0.try_lock().is_ok_and(|open| *open)
-    }
-
     pub fn open(&self) {
         if let Ok(mut open) = self.0.0.lock() {
             *open = true;
@@ -610,6 +611,7 @@ impl Recording {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<i16>>(1);
         Self {
             capture: None,
+            test_stop_requested: Default::default(),
             commit_guard: Some(tx),
             events: Arc::new(Mutex::new(Events::default())),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1032,6 +1034,7 @@ mod tests {
         (
             Recording {
                 capture: None,
+                test_stop_requested: Default::default(),
                 commit_guard: Some(tx),
                 events: Arc::new(Mutex::new(Events::default())),
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -1081,7 +1084,6 @@ mod tests {
     #[test]
     fn mic_gate_waits_for_release_and_opens_on_every_exit() {
         let gate = MicGate::default();
-        assert!(!gate.is_open());
         assert!(!gate.wait(std::time::Duration::from_millis(5)));
         let opener = gate.clone();
         let handle = std::thread::spawn(move || {
@@ -1090,9 +1092,6 @@ mod tests {
         assert!(gate.wait(std::time::Duration::from_secs(5)));
         handle.join().unwrap();
         assert!(gate.wait(std::time::Duration::ZERO));
-        assert!(gate.is_open());
-        let _held = gate.0.0.lock().unwrap();
-        assert!(!gate.is_open(), "the UI should never block on a contended gate");
     }
 
     #[test]

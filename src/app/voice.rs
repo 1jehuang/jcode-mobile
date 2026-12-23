@@ -4,15 +4,19 @@ use crate::voice_stream::{Completion, MicGate, Recording};
 use jcode_mobile_core::SessionImage;
 use std::collections::VecDeque;
 
-/// Don't queue START behind unrelated executor work if the backend can
-/// launch asynchronously. A previous segment may still own the microphone.
+// Only iOS can enqueue START synchronously and arbitrate exclusive capture
+// on its own worker. Other backends need a background caller and a MicGate.
+const NATIVE_MIC_HANDOFF: bool = cfg!(target_os = "ios");
+
+/// The previous worker already has its stop signal. Let the next iOS worker
+/// wait on MicSlot for teardown, not on a finalizer that may not have run yet.
 fn dispatch_start<F: std::future::Future<Output = Result<Recording, String>> + Send + 'static>(
     cx: &Context<MobileApp>,
-    nonblocking: bool,
+    native_handoff: bool,
     gate: Option<MicGate>,
     start: impl FnOnce() -> F + Send + 'static,
 ) -> futures::future::Either<F, gpui::Task<Result<Recording, String>>> {
-    if nonblocking && gate.as_ref().is_none_or(MicGate::is_open) {
+    if native_handoff {
         futures::future::Either::Left(start())
     } else {
         futures::future::Either::Right(cx.background_spawn(async move {
@@ -97,7 +101,7 @@ pub(super) struct VoiceState {
     live: LiveDictation,
     segments: VecDeque<Segment>,
     next_segment: u64,
-    /// Opens once the most recent segment released the microphone.
+    /// Blocking backends only. Opens when the last segment releases capture.
     mic_gate: Option<MicGate>,
 }
 impl VoiceState {
@@ -586,9 +590,9 @@ impl MobileApp {
     fn queue_voice_segment(&mut self, recording: Recording, cx: &mut Context<Self>) {
         let release = crate::perf::span("voice.release_to_result");
         let (id, owned) = self.stage_voice_segment(&recording, cx);
-        let gate = MicGate::default();
-        self.voice.mic_gate = Some(gate.clone());
-        let task = cx.background_spawn(async move { recording.stop(Some(gate)) });
+        let gate = (!NATIVE_MIC_HANDOFF).then(MicGate::default);
+        self.voice.mic_gate = gate.clone();
+        let task = cx.background_spawn(async move { recording.stop(gate) });
         cx.spawn(async move |this, cx| {
             let Completion { result, review } = task.await;
             drop(release);
@@ -909,7 +913,7 @@ impl MobileApp {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.voice.cancel = Some(cancel.clone());
         // The iOS recorder lives on its own thread and wakes this task directly.
-        let task = dispatch_start(cx, cfg!(target_os = "ios"), gate, move || {
+        let task = dispatch_start(cx, NATIVE_MIC_HANDOFF, gate, move || {
             Recording::start(account, preparation, cancel)
         });
         // Still in this same input event, before any callback can change the draft.
@@ -948,14 +952,61 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn voice_start_dispatches_in_the_gesture_turn_only_for_a_free_async_mic(cx: &mut TestAppContext) {
+    fn voice_release_signals_stop_before_the_segment_finalizer(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::Acquire;
+
         cx.update(init);
         let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
-        for (async_mic, previous, eager) in [
-            (true, None, true),
-            (true, Some(true), true),
-            (true, Some(false), false),
-            (false, None, false),
+        for release_during_startup in [false, true] {
+            let gate = view.update(cx, |app, cx| {
+                app.prepare_voice_draft(true, cx);
+                app.voice.starting = true;
+                app.voice.busy = true;
+                let recording = Recording::test_delayed(Duration::ZERO, Ok("first".into()));
+                let stopped = recording.test_stop_requested.clone();
+                let cancelled = recording.cancel_handle();
+                if release_during_startup {
+                    app.finish_overscroll_voice(cx);
+                    assert!(app.voice.stop_requested);
+                }
+                app.voice_started(app.voice.generation, app.active_tab, Ok(recording), cx);
+                if !release_during_startup {
+                    assert!(!stopped.load(Acquire));
+                    app.finish_overscroll_voice(cx);
+                }
+                // A new pull is possible now, before any executor tick.
+                assert!(app.voice.sending() && !app.voice.busy && app.voice.recording.is_none());
+                assert!(stopped.load(Acquire) && !cancelled.load(Acquire));
+                let gate = app.voice.mic_gate.clone();
+                assert_eq!(gate.is_some(), !cfg!(target_os = "ios"));
+                if let Some(gate) = &gate {
+                    assert!(!gate.wait(Duration::ZERO));
+                }
+                app.cancel_voice(cx);
+                assert!(cancelled.load(Acquire));
+                gate
+            });
+            cx.run_until_parked();
+            if let Some(gate) = gate {
+                assert!(gate.wait(Duration::ZERO), "cancelled finalizer stranded the mic");
+            }
+            view.read_with(cx, |app, _| {
+                assert!(!app.voice.sending() && app.session.transcript.is_empty());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn voice_start_dispatches_in_the_gesture_turn_only_for_native_handoff(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+        for (native_handoff, previous) in [
+            (true, None),
+            (true, Some(true)),
+            (true, Some(false)),
+            (false, None),
+            (false, Some(true)),
+            (false, Some(false)),
         ] {
             let gate = previous.map(|open| {
                 let gate = MicGate::default();
@@ -965,13 +1016,17 @@ mod tests {
             let (start, started) = std::sync::mpsc::channel();
             let (ready, native) = futures::channel::oneshot::channel();
             let task = view.update(cx, |_, cx| {
-                dispatch_start(cx, async_mic, gate.clone(), move || {
+                dispatch_start(cx, native_handoff, gate.clone(), move || {
                     start.send(()).unwrap();
                     async move { native.await.unwrap() }
                 })
             });
-            assert_eq!(started.try_recv().is_ok(), eager, "before any executor tick");
-            if let Some(gate) = gate { gate.open(); }
+            assert_eq!(
+                started.try_recv().is_ok(), native_handoff,
+                "before any executor tick, gate: {previous:?}"
+            );
+            // The native worker must start and report readiness without a finalizer tick.
+            if !native_handoff && let Some(gate) = &gate { gate.open(); }
             view.update(cx, |app, cx| {
                 app.voice.starting = true;
                 app.voice.busy = true;
@@ -982,10 +1037,13 @@ mod tests {
                 }).detach();
             });
             cx.run_until_parked();
-            if !eager { started.try_recv().unwrap(); }
+            if !native_handoff { started.try_recv().unwrap(); }
             view.read_with(cx, |app, _| assert!(app.voice.starting && app.voice.recording.is_none()));
             assert!(ready.send(Ok(Recording::test_delayed(Duration::ZERO, Ok(String::new())))).is_ok());
             cx.run_until_parked(); // No polling timer or simulated clock advance.
+            if native_handoff && let Some(gate) = gate {
+                assert_eq!(Some(gate.wait(Duration::ZERO)), previous, "gate changed during START");
+            }
             view.update(cx, |app, cx| {
                 assert!(!app.voice.starting && app.voice.recording.is_some());
                 app.cancel_voice(cx);
