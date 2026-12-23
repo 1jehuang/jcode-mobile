@@ -73,6 +73,19 @@ impl MobileApp {
         })
     }
 
+    /// The last agent phase may be stale while waiting for the transport.
+    /// Report what the phone knows without marking the turn done or failed.
+    pub(super) fn delayed_activity(&self, tab: u64, session: &SessionState) -> Option<&'static str> {
+        use connection_feedback::Notice;
+        match self.link_notice(tab, session)? {
+            Notice::Offline => Some("Updates paused while offline"),
+            Notice::SyncRetrying => Some("Sync paused"),
+            Notice::Interrupted => Some("Checking for your reply"),
+            Notice::Slow => Some("Updates delayed"),
+            _ => None,
+        }
+    }
+
     pub(super) fn activity_row(
         &self,
         tab: u64,
@@ -81,6 +94,11 @@ impl MobileApp {
         observed: Option<Duration>,
         t: &Theme,
     ) -> gpui::Div {
+        if let Some(status) = self.delayed_activity(tab, session) {
+            // Reserve the same height as the ink spinner and one line.
+            return div().w_full().min_w_0().min_h(px(20.)).flex().items_center()
+                .child(label(status, t.text_secondary, 12.).min_w_0().truncate());
+        }
         let local = self.computer_session(tab);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

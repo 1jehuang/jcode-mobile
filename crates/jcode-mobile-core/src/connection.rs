@@ -8,7 +8,7 @@
 //! Threads instead of async keep the core runtime-free, which matters for the
 //! iOS target where GPUI owns the main loop.
 
-use crate::session::{ConnectionOutput, ConnectionPhase, SessionImage};
+use crate::session::{ConnectionOutput, ConnectionPhase, LinkHealth, SessionImage};
 use jcode_sdk::{ApiEvent, ConnectOptions, ErrorKind, JcodeClient, Transport};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -21,6 +21,10 @@ mod cloud_runtime;
 mod composer_poll;
 pub(crate) use cloud_runtime::require_serverless;
 pub use crate::execution::CloudPreparation;
+
+/// A warning threshold, not a timeout. An outstanding request can still succeed.
+/// Streams with a negotiated heartbeat use a longer silence window.
+pub const SLOW_AFTER: Duration = Duration::from_secs(5);
 
 /// Opens a fresh transport for each (re)connect attempt.
 pub type TransportFactory = Arc<dyn Fn() -> jcode_sdk::Result<Box<dyn Transport>> + Send + Sync>;
@@ -645,9 +649,14 @@ fn run(
         let mut listed_this_link = false;
         let opening_fork = config.fork_from.is_some();
         let mut history = None;
-        phase(if attempt == 0 { ConnectionPhase::Connecting } else { ConnectionPhase::Reconnecting { attempt } });
+        if attempt == 0 { phase(ConnectionPhase::Connecting); }
+        // A failed link stays visibly disconnected through backoff and the
+        // following handshake. Provisioning is progress, not a reconnection.
+        let progress = |output| {
+            if attempt == 0 { emit(output); }
+        };
         let mut renewal = None;
-        let opened = open(&config, &mut workspace, &inbox, &emit);
+        let opened = open(&config, &mut workspace, &inbox, &progress);
         // A late preflight must not survive to a retry or lease renewal.
         config.prepared = None;
         let outcome = opened.map_err(classify).and_then(|(client, lease)| {
@@ -666,9 +675,9 @@ fn run(
             if let Some(source) = config.fork_from.as_deref() {
                 // Attach exactly the requested source. Never fall back to a new
                 // empty session when the source no longer exists.
-                startup_progress(cloud, StartupStage::Attach, &emit);
+                startup_progress(cloud, StartupStage::Attach, &progress);
                 client.attach_session(source).map_err(classify_attach)?;
-                startup_progress(cloud, StartupStage::Fork, &emit);
+                startup_progress(cloud, StartupStage::Fork, &progress);
                 let fork = crate::timing::timed("session fork", || client.fork_session(source)).map_err(|e| {
                     record_error(&e.kind);
                     // A lost response may still have created a fork. Do not
@@ -680,7 +689,7 @@ fn run(
                 // this first attach or the subsequent runtime check fails.
                 config.fork_from = None;
                 let stream = client.events(target_session.as_deref());
-                startup_progress(cloud, StartupStage::Attach, &emit);
+                startup_progress(cloud, StartupStage::Attach, &progress);
                 let session = client.attach_session(target_session.as_deref().unwrap()).map_err(classify_attach)?;
                 return Ok((client, session, stream));
             }
@@ -709,7 +718,7 @@ fn run(
                 if pending.stopped { return Err(Failure::Stopped); }
             }
             let stream = client.events(target_session.as_deref());
-            startup_progress(cloud, if target_session.is_some() { StartupStage::Attach } else { StartupStage::Create }, &emit);
+            startup_progress(cloud, if target_session.is_some() { StartupStage::Attach } else { StartupStage::Create }, &progress);
             let session = if is_fork {
                 // A fork must never silently become a blank conversation.
                 client.attach_session(target_session.as_deref().unwrap()).map_err(classify_attach)?
@@ -747,7 +756,7 @@ fn run(
                 }
                 // Do not trust a launch flag alone. Old companion binaries or a
                 // restored local route must not run a queued prompt on the VM.
-                startup_progress(cloud, StartupStage::ValidateRuntime, &emit);
+                startup_progress(cloud, StartupStage::ValidateRuntime, &progress);
                 let frame = crate::timing::timed("session runtime validation", || {
                     let frame = client.request(jcode_sdk::ApiRequest::GetRuntimeInfo {
                         session_id: session.session_id.clone(),
@@ -798,8 +807,6 @@ fn run(
                     }, &snapshots);
                 }
                 fetch_snapshot(&client, jcode_sdk::ApiRequest::ListModels { session_id: sid.clone() }, &snapshots);
-                // Direct Cloud delivers the complete pinned card through SSE only.
-                if renewal.is_none() { fetch_todo_state(&client, &sid, &snapshots); }
                 drop(snapshots);
                 let end = session_loop(&client, &sid, busy, &stream, &inbox, &emit_live, started,
                     std::mem::take(&mut showed_cached), initial, renewal, &recall, &composer, config.direct_video_sheet);
@@ -843,6 +850,7 @@ fn run(
             phase(ConnectionPhase::Failed { reason });
             return;
         }
+        phase(ConnectionPhase::Reconnecting { attempt });
         let delay = (config.base_backoff * 2u32.saturating_pow(attempt - 1)).min(Duration::from_secs(30));
         crate::timing::event("session retry", &format!("attempt={attempt} backoff={}ms", delay.as_millis()));
         if !inbox.lock().unwrap().sleep(delay) {
@@ -871,22 +879,36 @@ fn execution_boundary(renew: Option<Instant>, busy: bool, idle: Duration) -> Opt
 
 /// Fire history before the other snapshots on the single SSH channel. All
 /// requests remain independent so a withheld reply never blocks commands.
-fn initial_history(client: &JcodeClient, sid: &str) -> (Sender<ApiEvent>, Receiver<ApiEvent>) {
+fn initial_history(client: &JcodeClient, sid: &str) -> (Sender<ConnectionOutput>, Receiver<ConnectionOutput>) {
     let (tx, rx) = mpsc::channel();
     fetch_snapshot(client, jcode_sdk::ApiRequest::GetHistory { session_id: sid.into() }, &tx);
     (tx, rx)
 }
 
-fn fetch_snapshot(client: &JcodeClient, req: jcode_sdk::ApiRequest, out: &Sender<ApiEvent>) {
+fn fetch_snapshot(client: &JcodeClient, req: jcode_sdk::ApiRequest, out: &Sender<ConnectionOutput>) {
     let (client, out) = (client.clone(), out.clone());
     let label = format!("initial {}", snapshot_name(&req));
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
-        let reply = client.request(req);
+        let history = match &req {
+            jcode_sdk::ApiRequest::GetHistory { session_id } => Some(session_id.clone()),
+            _ => None,
+        };
+        let reply = client.request(req).map(|frame| frame.event);
         crate::timing::stage(&label, start.elapsed());
-        if let Ok(frame) = reply {
-            let _ = out.send(frame.event);
-        }
+        // The SDK can return either a transport error or an error frame.
+        // Neither is an empty transcript or an error in a live user turn.
+        let output = match (history, reply) {
+            (Some(expected), Ok(event))
+                if matches!(&event, ApiEvent::History { session_id, .. } if session_id == &expected) =>
+            {
+                ConnectionOutput::Event(event)
+            }
+            (Some(_), _) => ConnectionOutput::HistoryUnavailable,
+            (None, Ok(event)) => ConnectionOutput::Event(event),
+            (None, Err(_)) => return,
+        };
+        let _ = out.send(output);
     });
 }
 
@@ -902,7 +924,7 @@ fn session_loop(
     emit: &dyn Fn(ConnectionOutput),
     started: std::time::Instant,
     showed_cached: bool,
-    initial: Receiver<ApiEvent>,
+    initial: Receiver<ConnectionOutput>,
     lease: Option<crate::execution::Lease>,
     recall: &RecallLink,
     composer: &Arc<AtomicBool>,
@@ -922,6 +944,8 @@ fn session_loop(
         });
     }
     let (results, outcomes) = mpsc::channel::<ApiEvent>();
+    // Direct Cloud delivers the complete pinned card through SSE only.
+    if renewal.is_none() { fetch_todo_state(client, sid, &results); }
     // Attach already pushes RuntimeInfo (routes are ~700 KB). Requesting it
     // too puts a third copy ahead of history on the one channel. Only ask
     // if an older server has not pushed it shortly after attach.
@@ -936,6 +960,7 @@ fn session_loop(
     // and the reducer merges them after the history.
     let mut history_superseded = false;
     let mut initial_history_seen = false;
+    let mut history_deadline = Some(Instant::now() + SLOW_AFTER);
     // Joined a turn already in flight. If the first live content is a delta,
     // its start was never seen and the live message is truncated, so resync
     // from history when the turn ends. Tool events carry their own identity.
@@ -1017,6 +1042,7 @@ fn session_loop(
         });
         (owner, tx)
     });
+    let mut health = LinkHealth::Healthy;
     let mut busy = attached_busy;
     // Include time spent suspended on phones whose monotonic clock pauses.
     let mut last_action = std::time::SystemTime::now();
@@ -1024,8 +1050,13 @@ fn session_loop(
     let end = 'session: loop {
         for result in recalls.try_iter() { emit(result); }
         if changed.try_iter().count() > 0 { emit(ConnectionOutput::InterruptQueueChanged); }
-        while let Ok(event) = initial.try_recv() {
-            if matches!(event, ApiEvent::History { .. }) {
+        while let Ok(output) = initial.try_recv() {
+            if matches!(output, ConnectionOutput::HistoryUnavailable) {
+                history_deadline = None;
+                if history_superseded { continue; }
+            }
+            if matches!(output, ConnectionOutput::Event(ApiEvent::History { .. })) {
+                history_deadline = None;
                 if !initial_history_seen {
                     crate::timing::stage("session history", started.elapsed());
                 }
@@ -1044,7 +1075,7 @@ fn session_loop(
                     continue;
                 }
             }
-            emit(ConnectionOutput::Event(event));
+            emit(output);
         }
         let (queued, woken) = {
             let mut i = inbox.lock().unwrap();
@@ -1146,6 +1177,18 @@ fn session_loop(
             });
         }
         let next = stream.next_timeout(Duration::from_millis(50));
+        // History can still be outstanding after attachment, including on a
+        // cached tab or an automatic retry whose open timer has been retired.
+        let mut status = lease.as_ref().map_or(LinkHealth::Healthy, |link| link.turn_health());
+        if status == LinkHealth::Healthy && !history_superseded
+            && history_deadline.is_some_and(|due| Instant::now() >= due)
+        {
+            status = LinkHealth::Slow;
+        }
+        if status != health {
+            health = status;
+            emit(ConnectionOutput::LinkHealth(status));
+        }
         // Even an activity-only progress frame must reach the composer. Drain
         // the coalesced snapshot before any corresponding terminal SDK event.
         if let Some(output) = lease.as_ref().and_then(|link| link.take_environments(sid)) {
@@ -2451,6 +2494,78 @@ mod tests {
         assert_eq!(state.transcript[1].text, "live");
         conn.stop();
         release.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn announces_loss_before_waiting_for_a_retry() {
+        let factory: TransportFactory = Arc::new(|| Err(jcode_sdk::Error::new(ErrorKind::Timeout, "timeout")));
+        let mut cfg = Config::custom(factory);
+        cfg.base_backoff = Duration::from_secs(30);
+        let (conn, rx) = Connection::start_with_channel(cfg, None);
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(next(), ConnectionOutput::Phase(ConnectionPhase::Connecting));
+        assert_eq!(next(), ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        conn.stop();
+        assert_eq!(next(), ConnectionOutput::Phase(ConnectionPhase::Disconnected));
+    }
+
+    #[test]
+    fn failed_initial_history_is_not_a_turn_error_and_a_fresh_read_clears_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let timeout = SLOW_AFTER + Duration::from_secs(5);
+        let (finish, hold) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(timeout)).unwrap();
+            let mut reads = 0;
+            for line in BufReader::new(socket.try_clone().unwrap()).lines() {
+                let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let event = match request["req"].as_str().unwrap() {
+                    "hello" => json!({"ev":"hello_ok","version":API_VERSION_MAJOR,"server":"fake"}),
+                    "attach_session" => json!({"ev":"attached","session":{"session_id":"chat","status":"running"}}),
+                    "get_history" => {
+                        reads += 1;
+                        if reads == 1 {
+                            // Simulate the read hanging after a successful attach.
+                            hold.recv_timeout(timeout).unwrap();
+                            json!({"ev":"error","code":"internal","message":"private response"})
+                        } else {
+                            json!({"ev":"history","session_id":"chat","messages":[]})
+                        }
+                    }
+                    "send_message" | "create_session" => panic!("history retry must be read-only"),
+                    _ => continue,
+                };
+                reply(&mut socket, request["id"].as_u64(), event);
+                if reads == 2 {
+                    hold.recv_timeout(timeout).unwrap();
+                    break;
+                }
+            }
+        });
+        let cfg = Config::custom(Arc::new(move || Ok(Box::new(Tcp(TcpStream::connect(addr).unwrap())))));
+        let (conn, rx) = Connection::start_with_channel(cfg, Some("chat".into()));
+        let mut state = crate::SessionState::default();
+        while state.link_health == LinkHealth::Healthy {
+            state.apply(rx.recv_timeout(timeout).unwrap());
+        }
+        assert_eq!(state.link_health, LinkHealth::Slow);
+        assert!(state.is_processing && !state.history_unavailable);
+        finish.send(()).unwrap();
+        while !state.history_unavailable || state.link_health != LinkHealth::Healthy {
+            state.apply(rx.recv_timeout(timeout).unwrap());
+            assert!(state.error_banner.is_none());
+        }
+        assert_eq!(state.phase, ConnectionPhase::Connected);
+        assert!(state.is_processing);
+        assert!(state.alerts.is_empty());
+        conn.send(|id| Request::GetHistory { id });
+        while state.history_unavailable { state.apply(rx.recv_timeout(timeout).unwrap()); }
+        assert_eq!(state.session_id.as_deref(), Some("chat"));
+        conn.stop();
+        finish.send(()).unwrap();
         server.join().unwrap();
     }
 

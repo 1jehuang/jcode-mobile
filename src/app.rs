@@ -40,6 +40,7 @@ mod cloud_machine;
 mod cloud_recovery_tests;
 #[cfg(test)]
 mod composer_coverage;
+mod connection_feedback;
 #[cfg(test)]
 mod coverage_inventory;
 mod default_dir;
@@ -144,6 +145,8 @@ enum SignInOutcome {
 pub struct MobileApp {
     /// Test instances never read credentials, connect, or change persistent state.
     offline: bool,
+    /// Device-wide path loss, independent of a particular account or server.
+    network_unavailable: bool,
     /// Soft keyboard currently covers the bottom of the screen.
     keyboard_up: bool,
     screen: Screen,
@@ -443,6 +446,7 @@ impl MobileApp {
             .flatten();
         let mut app = Self {
             offline,
+            network_unavailable: false,
             screen: Screen::SignIn,
             safe,
             device: None,
@@ -1083,6 +1087,8 @@ impl MobileApp {
             let _ = tx.unbounded_send(o);
         });
         self.connection = Some(conn);
+        // Do not flash the default Disconnected state before the pump runs.
+        self.session.apply(ConnectionOutput::Phase(ConnectionPhase::Connecting));
         self.open_started = Some(std::time::Instant::now());
         self.open_resumes = resumes;
         self.stream_motion.reset();
@@ -1094,6 +1100,7 @@ impl MobileApp {
     /// Retries and terminal failures also cannot retain an initial-open epoch.
     fn retire_open_latency_for(&mut self, output: &ConnectionOutput) {
         let retire = match output {
+            ConnectionOutput::HistoryUnavailable => true,
             ConnectionOutput::Event(jcode_mobile_core::ApiEvent::History { messages, .. }) => {
                 messages.is_empty()
             }
@@ -1145,6 +1152,10 @@ impl MobileApp {
     }
 
     fn reconnect(&mut self, cx: &mut Context<Self>) {
+        // Keep the existing pump, drafts and in-flight work during path loss.
+        if self.network_unavailable {
+            return;
+        }
         // A manual refresh must not replace the pump that owns the receipt.
         if self.session.recall_in_flight() {
             self.toast("Taking a message back. Refresh in a moment.");
@@ -1574,8 +1585,14 @@ impl MobileApp {
                             ConnectionOutput::Event(jcode_mobile_core::ApiEvent::Attached { session })
                                 if this.session.session_id.as_ref() != Some(&session.session_id)));
                         for o in batch {
+                            let history = matches!(&o, ConnectionOutput::Event(jcode_mobile_core::ApiEvent::History { .. }));
                             this.retire_open_latency_for(&o);
                             this.session.apply(o);
+                            // A valid snapshot containing only hidden metadata
+                            // completes an open just like an empty snapshot.
+                            if history && this.session.transcript.is_empty() {
+                                this.open_started = None;
+                            }
                         }
                         if newly_attached {
                             this.remember_active_tab();
@@ -1646,8 +1663,8 @@ impl MobileApp {
         if matches!(self.session.phase, ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected) {
             self.waking_draft = None;
         }
-        if self.session.phase != ConnectionPhase::Connected || self.session.session_id.is_none()
-            || self.attaching_media()
+        if self.network_unavailable || self.session.phase != ConnectionPhase::Connected
+            || self.session.session_id.is_none() || self.attaching_media()
         {
             return;
         }
@@ -1667,7 +1684,7 @@ impl MobileApp {
 
     fn send_draft(&mut self, cx: &mut Context<Self>) {
         // Keyboard submit must respect the same guard as the touch control.
-        if self.attaching_media() || self.voice.starting || self.voice.recording.is_some()
+        if self.network_unavailable || self.attaching_media() || self.voice.starting || self.voice.recording.is_some()
             || self.voice.busy || self.voice.sending()
         {
             return;
@@ -2003,6 +2020,7 @@ impl MobileApp {
         let code_step = self.login_token.is_some();
         // Keep an explicit action: the iOS number pad has no return key.
         let status: Option<String> = match (code_step, self.signing_in) {
+            _ if self.network_unavailable => Some("You're offline. Check Wi-Fi or mobile data.".into()),
             (false, true) => Some("Sending a code…".into()),
             (true, true) => Some("Signing in…".into()),
             (true, false) => Some(format!(
@@ -2157,7 +2175,7 @@ impl MobileApp {
                         .on_click(cx.listener(|this, _, _, cx| this.sign_in_step(cx))),
                     )
                     .when_some(status, |d, s| {
-                        let row = if self.signing_in {
+                        let row = if self.signing_in && !self.network_unavailable {
                             orb_row(s, t.text_secondary)
                         } else {
                             div().child(
@@ -2737,7 +2755,7 @@ impl MobileApp {
             self.transcript_scroll.scroll_to_bottom();
         }
         let at_bottom = self.follow || max - off < px(56.);
-        let earlier = self.earlier_history_control(t, cx);
+        let earlier = self.earlier_history_control(t, window, cx);
         let has_earlier = earlier.is_some();
         let entries = &self.session.transcript;
         let mut todos = self.todos_for(None, t, window, cx);
@@ -2842,7 +2860,8 @@ impl MobileApp {
             .map(|notice| self.render_live_notice(notice, &self.expanded_notices, t, cx))
             .collect();
         if let Some(a) = self.activity() {
-            let observed = Self::observe_activity(self.active_tab, &self.session, at_bottom, window, cx);
+            let ticking = at_bottom && self.delayed_activity(self.active_tab, &self.session).is_none();
+            let observed = Self::observe_activity(self.active_tab, &self.session, ticking, window, cx);
             self.activity_orb
                 .update(cx, |o, cx| o.set_state(orb_state(a), cx));
             // Live notices ("Interrupted") share the activity row's steady
@@ -2877,7 +2896,9 @@ impl MobileApp {
         for card in voice_cards {
             rows.push(card.into_any_element());
         }
-        let chat_error = if self.can_review_cloud_account()
+        let chat_error = if self.cached_sync_outage(self.active_tab, &self.session) {
+            None
+        } else if self.can_review_cloud_account()
             && self.session.error_banner.as_deref() == Some(jcode_mobile_core::LOGIN_REFRESH_FAILED)
         {
             Some("Cloud couldn't refresh the provider login. Tap to choose another model, or sign in again on your computer.".to_owned())
@@ -2922,14 +2943,36 @@ impl MobileApp {
         if stationary && inline_html::available() && self.html_unobstructed() {
             self.html.begin(self.active_tab, &self.transcript_scroll, &glass);
         }
-        let body = if empty
-            && ((self.open_resumes && self.open_started.is_some()) || self.opening_local_history())
-        {
-            loading_screen("Opening session…", t, self.started).into_any_element()
+        let opening = empty && chat_error.is_none()
+            && ((self.open_resumes && self.open_started.is_some()) || self.opening_local_history());
+        let problem = self.connection_problem(opening, window, cx);
+        use connection_feedback::{Notice, OpenSpace, Placement};
+        let space = if empty { self.open_space(window) } else { OpenSpace::Full };
+        let compact = space != OpenSpace::Full;
+        let composer_only = space == OpenSpace::ComposerOnly && chat_error.is_none();
+        let feedback = match problem {
+            Some(p) if !empty || composer_only => Some(Placement::Docked(p)),
+            Some(p) if chat_error.is_none()
+                && (opening || self.session.session_id.is_some() || self.keyboard_up) => Some(Placement::Panel(p)),
+            // A cached transcript must not jump when progress becomes slow
+            // or the fresh snapshot arrives. Share the same fixed-height row.
+            None if (opening && composer_only) || (!empty && matches!(self.session.phase,
+                ConnectionPhase::Connecting | ConnectionPhase::Provisioning { .. })) => {
+                Some(Placement::Docked(Notice::Connecting))
+            }
+            None if opening && compact => Some(Placement::Opening),
+            _ => None,
+        };
+        let body = if composer_only && feedback.is_some() {
+            div().flex_1().min_h_0().into_any_element()
+        } else if let Some(Placement::Panel(problem)) = feedback {
+            self.connection_panel(problem, compact, t, cx)
+        } else if opening {
+            loading_screen("Opening session…", t, self.started, compact).into_any_element()
         } else if empty {
             self.empty_panel(recent, t)
                 .when(!self.feel_reconnect_visible(), |d| {
-                    d.child(self.connection_status(t))
+                    d.child(self.connection_status(problem, t))
                 })
                 .when_some(chat_error, |d, e| {
                     d.child(
@@ -3066,7 +3109,7 @@ impl MobileApp {
             .flex_col()
             .size_full()
             .when(
-                !empty
+                !empty && feedback.is_none()
                     && !self.feel_reconnect_visible()
                     && !matches!(
                         self.session.phase,
@@ -3078,13 +3121,13 @@ impl MobileApp {
                             .px(px(14.))
                             .py(px(6.))
                             .ink_bottom(t.text_muted)
-                            .child(self.connection_status(t)),
+                            .child(self.connection_status(None, t)),
                     )
                 },
             )
             .child(glass.stack(body, todos.pinned, t.background))
             .children(camera)
-            .child(self.render_composer(t, window, cx))
+            .child(self.render_composer(feedback, t, window, cx))
             .into_any_element();
         self.feel_voice_surface(content, t, cx)
     }
@@ -3270,13 +3313,17 @@ impl MobileApp {
         })
     }
 
-    fn connection_status(&self, t: &Theme) -> AnyElement {
-        let Some(text) = self.connection_status_text() else {
+    fn connection_status(&self, problem: Option<connection_feedback::Notice>, t: &Theme) -> AnyElement {
+        let (row, text) = if let Some(issue) = problem {
+            (label(issue.title(), issue.color(t), 12.).text_center(), issue.title().to_string())
+        } else if let Some(text) = self.connection_status_text() {
+            (orb_row(text.clone(), t.text_muted), text)
+        } else {
             return div().into_any_element();
         };
-        orb_row(text, t.text_muted)
-            .id("connection-status")
+        row.id("connection-status")
             .debug_selector(|| "connection-status".into())
+            .role(gpui::Role::Status).aria_label(text)
             .into_any_element()
     }
 
@@ -3706,9 +3753,21 @@ impl MobileApp {
             .into_any_element()
     }
 
+    fn chat_height(&self, window: &Window) -> f32 {
+        let height = self.device.map_or(f32::from(window.viewport_size().height), |(_, h)| h);
+        let (top, base) = if self.device.is_some() {
+            (self.safe.top, self.safe.bottom)
+        } else {
+            let safe = window.window_insets().safe_area;
+            (f32::from(safe.top), f32::from(safe.bottom))
+        };
+        (height - top - base - self.kb_lift - 48.).max(0.)
+    }
+
     /// Phone editor with session-specific route and execution metadata.
     fn render_composer(
         &self,
+        feedback: Option<connection_feedback::Placement>,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3718,6 +3777,7 @@ impl MobileApp {
             &self.composer,
             &self.attach.pending,
             None,
+            feedback,
             t,
             window,
             cx,
@@ -3730,6 +3790,7 @@ impl MobileApp {
         composer: &Entity<TextInput>,
         pending: &[jcode_mobile_core::SessionImage],
         preview_tab: Option<u64>,
+        feedback: Option<connection_feedback::Placement>,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3760,16 +3821,7 @@ impl MobileApp {
         // A six-line draft must not grow through the software keyboard on
         // compact phones. Keep the draft intact and let TextInput scroll its
         // caret within a viewport-sized number of visible lines instead.
-        let height = self
-            .device
-            .map_or(f32::from(window.viewport_size().height), |(_, h)| h);
-        let (top, base) = if self.device.is_some() {
-            (self.safe.top, self.safe.bottom)
-        } else {
-            let safe = window.window_insets().safe_area;
-            (f32::from(safe.top), f32::from(safe.bottom))
-        };
-        let available = (height - top - base - self.kb_lift - 48.).max(0.);
+        let available = self.chat_height(window);
         let compact = self.keyboard_up && available < 240.;
         let line_height = f32::from(crate::system::fs(20.));
         // Reserve composer chrome and metadata before budgeting visible rows.
@@ -3802,9 +3854,21 @@ impl MobileApp {
         let gutter = 12.;
         let input_gap = 4.;
         let row_width = self.content_width() - 2. * gutter;
-        let show_status = !ready || hosted.is_some();
-        let reserve = editor_height + context_height
-            + if show_status { line_height + gap } else { 0. } + tray + menu;
+        // Reserve one full touch target above the editor for the compact
+        // warning and retry. Don't repeat the connecting note underneath it.
+        let (problem, panel) = match feedback {
+            Some(connection_feedback::Placement::Docked(issue)) => (Some(issue), false),
+            Some(connection_feedback::Placement::Panel(_) | connection_feedback::Placement::Opening) => (None, true),
+            None => (None, false),
+        };
+        // A failed computer refresh gets the same fixed-height badge as
+        // other interrupted links. Only a separate delivery needs a note.
+        let pending_delivery = local && !compact
+            && self.pending_computer_delivery(preview_tab.unwrap_or(self.active_tab));
+        let show_note = hosted.is_some()
+            || !ready && (attaching || (!panel && (problem.is_none() || pending_delivery)));
+        let reserve = editor_height + context_height + if panel && self.keyboard_up { 44. } else { 0. }
+            + if show_note { line_height + gap } else { 0. } + tray + menu;
         // In a very short landscape keyboard viewport, keep the editable
         // line, send button and routing warning ahead of the repository.
         let show_repository = choosing || !compact || available >= reserve;
@@ -3840,13 +3904,14 @@ impl MobileApp {
                 cx.notify();
             });
         }
+        let badge = problem.filter(|_| (self.keyboard_up || (show_repository && !choosing)) && session.computer_draft.is_none());
         let (repository, mut metadata) = if let Some(host) = &session.computer_draft {
             // The computer has not returned a route yet. No Cloud defaults
             // or clickable folder/model controls belong to this editor.
             let machine = label(host.clone(), t.text_muted, 10.5).truncate();
             (div(), div().id("chat-metadata").child(machine))
         } else {
-            self.render_composer_context(session, computer, preview, cloud_failover, environments, t, cx)
+            self.render_composer_context(session, computer, preview, cloud_failover, environments, badge, show_repository, t, cx)
         };
         let repository = if choosing {
             div().flex_none().w_full().flex().items_center().gap(px(attachments::ACTION_GAP))
@@ -3902,7 +3967,7 @@ impl MobileApp {
                 },
             )
             .when(!preview && session.has_recalled_prompt(), |d| d.child(self.recalled_control(t, cx)))
-            .when(show_status, |d| {
+            .when(show_note, |d| {
                 // Allow for the frame, status insets and 0.6em mono advance.
                 let cells = ((self.content_width() - 40.) / (0.6 * f32::from(crate::system::fs(10.5)))) as usize;
                 d.child(
@@ -3918,6 +3983,8 @@ impl MobileApp {
                             if cells < REMOVE.len() { "Remove attachments" } else { REMOVE }
                         } else if let Some(status) = hosted {
                             status.composer_label(cells)
+                        } else if self.network_unavailable {
+                            "Offline. Your draft stays here."
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
                         } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
@@ -3928,16 +3995,16 @@ impl MobileApp {
                             "Waiting for your computer or message delivery. Your draft stays here."
                         } else if matches!(
                             session.phase,
-                            ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected
+                            ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected | ConnectionPhase::Reconnecting { .. }
                         ) {
                             "Not connected. Your draft stays here."
                         } else {
-                            "Connecting… You can keep typing."
+                            "Connecting… Keep typing."
                         },
                         if hosted.is_some() { t.text_secondary } else { t.text_muted },
                         10.5,
                     )
-                    .debug_selector(|| "composer-connection-status".into())
+                    .when(problem.is_none(), |d| d.debug_selector(|| "composer-connection-status".into()))
                     .truncate()
                     .px(px(8.)),
                 )
@@ -3971,6 +4038,7 @@ impl MobileApp {
                     )))
             })
             .children(self.tray_viewfinder(camera_height, t, cx))
+            .children(problem.filter(|_| badge.is_none()).map(|p| p.render_pill(self.content_width() - 24., preview, t).1))
             .when(show_repository, |d| d.child(repository))
             .child(
                 div()
@@ -4036,11 +4104,13 @@ impl MobileApp {
                                 "send",
                                 if sleeping && !has_text { "↻" } else { "↑" },
                                 t.text_strong,
-                                ready && (has_text || sleeping),
+                                !self.network_unavailable && ready && (has_text || sleeping),
                                 t,
                             )
                             .a11y_button(if attaching {
                                 "Preparing attachment"
+                            } else if self.network_unavailable {
+                                "Offline. Your draft stays here."
                             } else if text_only {
                                 "Remove attachments to send on serverless"
                             } else if let Some(status) = hosted {
@@ -4058,7 +4128,7 @@ impl MobileApp {
                             } else {
                                 "Send message"
                             })
-                            .when(ready && (has_text || sleeping), |d| {
+                            .when(!self.network_unavailable && ready && (has_text || sleeping), |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
                                     let pressed = cx.try_global::<crate::platform::PanInput>()
                                         .and_then(crate::platform::PanInput::tap_started);
@@ -4077,7 +4147,7 @@ impl MobileApp {
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one
     /// switches the session to that model on that provider.
-    fn render_model_picker(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_model_picker(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use jcode_mobile_core::routes::{method_label, route_spec};
         let current_model = self.session.model_name.clone().unwrap_or_default();
         let current_provider = self.session.provider_name.clone().unwrap_or_default();
@@ -4183,8 +4253,17 @@ impl MobileApp {
                             .px(px(12.))
                             .pb(px(8.))
                             .child(if empty {
-                                label("Loading models…", t.text_muted, 13.)
-                                    .p(px(8.))
+                                let message = if self.network_unavailable {
+                                    "You're offline. Check Wi-Fi or mobile data."
+                                } else if matches!(self.session.phase, ConnectionPhase::Disconnected | ConnectionPhase::Failed { .. } | ConnectionPhase::Reconnecting { .. }) {
+                                    "Not connected. Reconnect to load models."
+                                } else if connection_feedback::slow_wait(("models-wait", self.session.connection_epoch), window, cx) {
+                                    "Models are slow to load. Check your connection."
+                                } else {
+                                    "Loading models…"
+                                };
+                                label(message, t.text_secondary, 13.)
+                                    .whitespace_normal().p(px(8.))
                                     .into_any_element()
                             } else {
                                 rows.into_any_element()
@@ -4660,7 +4739,7 @@ impl Render for MobileApp {
                 .flex()
                 .flex_col()
                 .child(body)
-                .child(self.render_model_picker(&t, cx))
+                .child(self.render_model_picker(&t, window, cx))
                 .into_any_element()
         } else {
             body
@@ -5248,6 +5327,7 @@ pub(crate) fn loading_screen(
     caption: &'static str,
     t: &crate::theme::Theme,
     started: std::time::Instant,
+    compact: bool,
 ) -> impl IntoElement {
     div()
         .debug_selector(|| "loading-screen".into())
@@ -5258,6 +5338,6 @@ pub(crate) fn loading_screen(
         .items_center()
         .justify_center()
         .gap(px(14.))
-        .child(crate::donut::animated_donut(120., t.text_strong, started))
+        .when(!compact, |d| d.child(crate::donut::animated_donut(120., t.text_strong, started)))
         .child(label(caption, t.text_muted, 13.))
 }

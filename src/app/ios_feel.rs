@@ -608,6 +608,8 @@ impl MobileApp {
                                 "Release to dictate"
                             } else if dictate {
                                 "Scroll past latest to dictate"
+                            } else if self.network_unavailable {
+                                "You're offline"
                             } else if finished {
                                 "Connected"
                             } else if refreshing

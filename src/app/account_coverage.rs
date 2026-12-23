@@ -352,6 +352,11 @@ fn deferred_prompt_dispatch_waits_for_ready_session_and_preserves_live_draft(
             "phase alone is not session readiness"
         );
         app.session.session_id = Some("fixture-session".into());
+        app.on_push(crate::notify::PushEvent::NetworkUnavailable(true), cx);
+        app.flush_pending_send(cx);
+        assert_eq!(app.auto_send.as_deref(), Some("External prompt"));
+        app.on_push(crate::notify::PushEvent::NetworkUnavailable(false), cx);
+        assert!(app.session.transcript.is_empty(), "network restoration is not a receipt");
         app.flush_pending_send(cx);
         assert!(app.auto_send.is_none());
         assert_eq!(app.composer.read(cx).text(), "Keep typed draft 👩🏽‍💻");

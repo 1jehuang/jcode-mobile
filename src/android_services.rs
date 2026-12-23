@@ -273,6 +273,15 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeResume(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeNetworkUnavailable(
+    _: JNIEnv,
+    _: jni::objects::JClass,
+    unavailable: jni::sys::jboolean,
+) {
+    crate::notify::network_unavailable(unavailable == jni::sys::JNI_TRUE);
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeSettingsChanged(
     _: JNIEnv,
     _: JObject,

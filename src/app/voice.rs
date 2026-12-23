@@ -524,6 +524,9 @@ impl MobileApp {
         }) {
             return Err("Attachments changed. Review voice draft before sending.");
         }
+        if self.network_unavailable {
+            return Err("Offline. Voice kept in draft.");
+        }
         if text.is_empty() || self.session.session_id.is_none() {
             return Err(self.unsent_voice_status());
         }

@@ -52,9 +52,9 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **216 owners, 216 static event-call sites, and
-400 control/helper-family sites**. Of those owners, 202 have named regression
-evidence and 14 have only explicit gap or platform/device requirements. These
+The reviewed snapshot records **219 owners, 217 static event-call sites, and
+406 control/helper-family sites**. Of those owners, 204 have named regression
+evidence and 15 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
 
@@ -94,6 +94,7 @@ external entry points.
 | Email code form and use-other-email | `email_auth_outcomes_retry_cancel_and_stale_success_are_isolated` injects auth completions and hit-tests the local cancellation control | Delivery of an email, account persistence, real verification, and provider failures are not exercised. |
 | Browser login cancellation | `browser_cancel_old_failure_and_old_success_cannot_replace_new_login` injects old/current completion identities | Native browser launch, OAuth return URLs, and real cancellation timing need a platform run. |
 | Interactive sign-in illustration | `raw_touch_rotates_the_rendered_donut` drives touch through the rendered illustration | Cross-platform mouse capture, multi-pointer conflicts, and animation smoothness need manual checks. |
+| Slow or disconnected chats | GPUI advances a single open past five seconds, replaces a stale pump, taps a read-only computer retry, and checks reader position, pending voice, media and draft recovery. Gated sockets distinguish delayed history from a failed turn. Cloud tests require a single POST across a dropped stream and result lookup. | On iOS and Android check cold offline launch, Wi-Fi to cellular handoff, backgrounding and recovery. Verify VoiceOver or TalkBack announcements. A route returning is not proof the server is reachable. |
 | Chat transcript and follow state | `live_tools_release_follow_on_small_upward_scroll`, `attached_cloud_history_and_footer_stay_inside_phone` check scroll/follow and narrow layouts | Live socket streaming and every tool/markdown branch are not implied by fixture rendering. |
 | Inline HTML | `mounts_without_opening_and_only_the_title_can_expand` checks a connected first mount and matching reader. `full_width_header_opens_the_reader_at_large_type` checks a narrow screen. `preview_prompt_is_a_bounded_unsent_draft_not_a_url` checks handoff to a separate draft. | GPUI uses a recording host. Check browser return, pickers and screen-reader activation on each platform. See [connected previews](INLINE_HTML.md) for WebKit and Android fixtures. |
 | Prompt handoff | `pinned_prompt_unfolds_to_the_inline_bubble_in_both_directions` checks each side of contact and the compact height. `pinned_prompt_hands_off_without_covering_the_incoming_turn` checks the outgoing clip. `pinned_prompt_large_type_keeps_the_width_of_a_late_paste_line` checks a 320-point screen at 1.6× text. | Uses native layout bounds and simulated scrolling, not physical touch momentum. |
