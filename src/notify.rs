@@ -435,7 +435,6 @@ pub(crate) fn android_reply(session_id: String, text: String) {
 mod imp {
     pub fn install() {
         log::warn!("Android remote push is unavailable: server registration supports APNs only, not FCM");
-        let _ = crate::android_services::call_bool("notificationPermission", "");
     }
     pub fn clear_badge() { let _ = crate::android_services::call_bool("clearNotifications", ""); }
     pub fn request_permission() { let _ = crate::android_services::call_bool("notificationPermission", ""); }

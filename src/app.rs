@@ -560,6 +560,11 @@ impl MobileApp {
         };
         if !offline {
             app.install_push(cx);
+            // Android opens a separate permission activity even for a fixed
+            // denial. Let NativeActivity finish its first GPUI draw before
+            // making it handle pause and focus loss for that activity.
+            #[cfg(target_os = "android")]
+            window.on_next_frame(|_, _| crate::notify::request_permission());
             app.install_deep_links(cx);
         }
         // Native picks and clipboard imports are local operations. The preview
