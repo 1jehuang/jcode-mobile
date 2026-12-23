@@ -17,6 +17,8 @@ use std::time::Instant;
 struct Live {
     requested: AtomicBool,
     state: Mutex<LiveState>,
+    #[cfg(any(target_os = "ios", test))]
+    first_level: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>>,
 }
 #[derive(Default)]
 struct LiveState {
@@ -42,6 +44,16 @@ impl Live {
             } else {
                 0.0
             });
+            // Only the first sample bypasses the UI's meter timer. Release
+            // the lock before waking its nonblocking reader. Levels already
+            // present at registration are read by the initial UI poll.
+            #[cfg(any(target_os = "ios", test))]
+            if state.levels.len() == 1 {
+                drop(state);
+                if let Some(changed) = self.first_level.get() {
+                    changed.notify_one();
+                }
+            }
         }
     }
     fn publish(&self, bytes: Option<Vec<u8>>) {
@@ -451,6 +463,13 @@ pub struct Recording {
 }
 
 impl Recording {
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn watch_first_level(&self, changed: &std::sync::Arc<tokio::sync::Notify>) {
+        if let Some(worker) = &self.worker {
+            let _ = worker.live.first_level.set(changed.clone());
+        }
+    }
+
     /// Nonblocking capture/stream failure polling. Errors are retained until drop.
     pub fn error(&self) -> Option<String> {
         #[cfg(any(target_os = "ios", target_os = "linux", target_os = "android"))]
@@ -947,8 +966,10 @@ mod imp {
                         let _span = crate::perf::span("voice.ios.mic_wait");
                         MIC.reserve(&control, &cancel, || ready_tx.is_canceled(), Duration::from_secs(1))
                     };
-                    let reservation = match reservation {
-                        Ok(guard) => guard,
+                    // Borrow the slot in the post-disposal hook. On any earlier
+                    // failure the queue and session must drop before the slot.
+                    let mut reservation = match reservation {
+                        Ok(guard) => Some(guard),
                         Err(error) => { let _ = ready_tx.send(Err(error)); return Ok(Vec::new()); }
                     };
                     let streaming = pcm.is_some();
@@ -983,9 +1004,13 @@ mod imp {
                     }
                     let path = match source {
                         Source::Queue(queue) => {
-                            let bytes = queue.record(&commands, &cancel, &worker_live, &mut stream, Some(sent))?;
-                            capture.stop();
-                            drop(reservation);
+                            let bytes = queue.record(
+                                &commands, &cancel, &worker_live, &mut stream, Some(sent),
+                                || {
+                                    capture.stop();
+                                    drop(reservation.take());
+                                },
+                            )?;
                             control.stopping(&cancel)?;
                             stream.finish()?;
                             if let (Some(pull), Some(pcm)) = (pull, stream.first_pcm) {

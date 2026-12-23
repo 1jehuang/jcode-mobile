@@ -413,7 +413,12 @@ impl Recording {
         self.cancel.clone()
     }
     pub fn changes(&self) -> Arc<tokio::sync::Notify> {
-        self.events.lock().unwrap_or_else(|e| e.into_inner()).changed.clone()
+        let changed = self.events.lock().unwrap_or_else(|e| e.into_inner()).changed.clone();
+        #[cfg(any(target_os = "ios", test))]
+        if let Some(capture) = &self.capture {
+            capture.watch_first_level(&changed);
+        }
+        changed
     }
     pub fn poll_transcript(&self) -> Option<String> {
         self.events.lock().ok()?.transcript.take()

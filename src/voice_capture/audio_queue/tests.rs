@@ -165,6 +165,7 @@ fn two_short_buffers_then_steady_input_preserve_640_ms_of_backlog() {
     control.send(Request::Stop);
     let (tx, mut rx) = tokio::sync::mpsc::channel(13);
     let mut stream = PcmStream::new(Some(tx));
+    let mut released = false;
     let wav = queue
         .record(
             &inbox,
@@ -172,8 +173,14 @@ fn two_short_buffers_then_steady_input_preserve_640_ms_of_backlog() {
             &Live::default(),
             &mut stream,
             None,
+            || {
+                check_end(&["flush", "stop", "dispose"]);
+                assert!(rx.try_recv().is_err(), "drained before releasing the mic");
+                released = true;
+            },
         )
         .unwrap();
+    assert!(released);
     assert_eq!(&wav[44..], pcm);
     assert!(stream.first_pcm.is_some(), "drain retained the first callback timestamp");
     stream.finish().unwrap();
@@ -181,6 +188,29 @@ fn two_short_buffers_then_steady_input_preserve_640_ms_of_backlog() {
         assert_eq!(rx.try_recv().unwrap(), frame);
     }
     assert!(rx.try_recv().is_err() && rx.is_closed());
+}
+
+#[test]
+fn wake_meter_once_on_first_retained_input_not_empty_or_subsequent_callbacks() {
+    use futures::FutureExt;
+    let (_queue, control, inbox) = start();
+    let live = Live::default();
+    let changed = Arc::new(tokio::sync::Notify::new());
+    live.first_level.set(changed.clone()).unwrap();
+    let mut stream = PcmStream::default();
+    let mut audio = Vec::new();
+    let mut meter = Default::default();
+    deliver_buffer(&control, &[], INTRO_BYTES);
+    for i in 0..12 {
+        deliver_buffer(&control, &[1; INTRO_BYTES], INTRO_BYTES);
+        assert!(changed.notified().now_or_never().is_none());
+        inbox.try_recv().unwrap().unwrap().append(
+            &mut audio, &mut meter, &live, &mut stream, Instant::now(), None,
+        ).unwrap();
+        assert_eq!(changed.notified().now_or_never().is_some(), i == 0);
+        assert!(live.state.try_lock().unwrap().levels[0] > 0.0);
+    }
+    assert_eq!(live.state.lock().unwrap().levels.len(), 2);
 }
 
 #[test]
@@ -220,6 +250,7 @@ fn first_input_can_arrive_during_flush_or_synchronous_stop() {
                 &live,
                 &mut stream,
                 Some(Instant::now()),
+                || {},
             )
             .unwrap();
         assert_eq!(live.state.lock().unwrap().levels.len(), 1);
@@ -273,7 +304,7 @@ fn callback_streams_before_stop_and_keeps_every_sample_from_flush_and_stop() {
             control.send(Request::Stop); // later synchronous join
         });
         queue
-            .record(&inbox, &AtomicBool::new(false), &live, &mut stream, None)
+            .record(&inbox, &AtomicBool::new(false), &live, &mut stream, None, || {})
             .unwrap()
     });
     check_end(&["flush", "stop", "dispose"]);
@@ -324,6 +355,7 @@ fn early_pcm_proves_running_but_cannot_override_a_failed_start_or_trigger_fallba
                     &Live::default(),
                     &mut PcmStream::default(),
                     None,
+                    || {},
                 )
                 .unwrap();
             assert_eq!(&wav[44..], &[0x12, 0x34]);
@@ -347,6 +379,7 @@ fn cancel_and_interruption_override_a_queued_stop_without_flushing() {
             &live,
             &mut PcmStream::new(Some(tx)),
             None,
+            || panic!("cancel must unwind through normal cleanup"),
         );
         assert!(result.is_err());
         assert!(live.state.lock().unwrap().levels.is_empty());
@@ -376,6 +409,7 @@ fn stop_rejects_empty_or_broken_capture_and_never_skips_disposal() {
             &Live::default(),
             &mut PcmStream::default(),
             None,
+            || assert!(!matches!(failure, "flush" | "stop")),
         );
         assert!(result.is_err(), "{failure}");
         check_end(&["flush", "stop", "dispose"]);
@@ -407,7 +441,8 @@ fn invalid_buffers_requeue_failures_and_handoff_overflow_fail_closed() {
                     &AtomicBool::new(false),
                     &Live::default(),
                     &mut PcmStream::default(),
-                    None
+                    None,
+                    || {},
                 )
                 .is_err()
         );
@@ -431,6 +466,7 @@ fn a_full_inbox_cannot_lose_stop_and_transport_backpressure_fails_the_recording(
             &Live::default(),
             &mut stream,
             None,
+            || {},
         );
         if capacity == 1 {
             assert!(result.unwrap_err().contains("keep up"));
@@ -454,6 +490,7 @@ fn duration_limit_automatically_stops_and_drains_pending_audio() {
             &Live::default(),
             &mut PcmStream::default(),
             None,
+            || {},
         )
         .unwrap();
     assert_eq!(&wav[44..], &[23, 4]);
@@ -548,6 +585,7 @@ fn paced_first_input_model() {
                     &live,
                     &mut PcmStream::new(Some(tx)),
                     None,
+                    || {},
                 )
                 .unwrap();
             assert_eq!(&wav[44..], pcm);
