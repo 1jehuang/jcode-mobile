@@ -24,9 +24,11 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
            **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844))}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
+# Both sources need the native runner, even for a follow-up left in the editor.
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
-             'same-chat-unconfirmed': 'send-text', 'same-chat-owner': 'send-text', 'same-chat-echo': None}
+             'same-chat-unconfirmed': 'send-text', 'same-chat-owner': 'send-text', 'same-chat-echo': None,
+             'same-chat-paused': None, 'same-chat-paused-large': None}
 CONTINUITY = {'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
               'same-chat-copy': None, 'same-chat-unknown': None, 'same-chat-waiting': None,
               'same-chat-finish': 'observe', 'same-chat-send': 'send-text', 'same-chat-uncertain': 'send-text',
@@ -57,7 +59,8 @@ INTERNAL_DEVICES = dict.fromkeys((
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'route-running', 'route-unpriced', 'route-partial',
 ), (390, 844))
-INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'execution-large', 'route-keyboard'), (320, 568)))
+LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
+INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *LARGE_TEXT), (320, 568)))
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
 SIZES = DEVICES | INTERNAL_DEVICES
@@ -106,7 +109,7 @@ def sandbox(scene, binary, fixture):
         args.extend(['--ro-bind', str(fixture), '/fixture'])
     if action in REPOS:
         env['JCODE_MOBILE_TEXT_SCALE'] = '0.8'
-    if action == 'execution-large':
+    if action in LARGE_TEXT:
         env['JCODE_MOBILE_TEXT_SCALE'] = '1.8'
     if action in INTERNAL_DEVICES or action == 'connected-draft':
         env['JCODE_MOBILE_KEYBOARD'] = '1' if action in (

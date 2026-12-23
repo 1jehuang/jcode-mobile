@@ -29,7 +29,8 @@ class ContinuityTests(unittest.TestCase):
             fixture.Chat('same-chat-send').interact(self.fail)
         for name, timeline in phone.CONTINUITY.items():
             with self.subTest(name=name), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
-                scene = self.scene | dict(fixture=name)
+                w, h = phone.SIZES[name]
+                scene = self.scene | dict(fixture=name, crop=[0, 0, w * 2, h * 2])
                 if timeline:
                     scene['video'] = timeline
                 render.validate(scene, self.pins, internal=True)
@@ -123,9 +124,10 @@ class ContinuityTests(unittest.TestCase):
         build.assert_called_once_with(Path('bins'), Path('sibling'), {'build-1', target}, self.pins)
 
     def test_active_comparisons_use_two_native_receipts_and_bind_the_checker_to_their_sources(self):
-        self.assertEqual(phone.FOLLOWUPS, dict.fromkeys(fixture.ACTIVE_SEND, 'send-text') | {fixture.ECHO: None})
-        self.assertEqual(phone.FOLLOWUP_ACTIONS, {*fixture.FOLLOWUPS, 'library-live', 'library-interleave',
-                                                 'library-missed', 'library-echo'})
+        self.assertEqual(phone.FOLLOWUPS, dict.fromkeys(fixture.ACTIVE_SEND, 'send-text')
+                         | dict.fromkeys((fixture.ECHO, *fixture.PAUSED)))
+        self.assertEqual(phone.FOLLOWUP_ACTIONS, {*fixture.FOLLOWUPS, *fixture.PAUSED, 'library-live',
+                                                 'library-interleave', 'library-missed', 'library-echo'})
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = root / 'build-2/live.json'
         path.parent.mkdir()
@@ -397,6 +399,54 @@ class FollowupTests(unittest.TestCase):
             self.request(self.commands, self.relay_auth, message, relay=True, status=405)
             with self.assertRaisesRegex(RuntimeError, 'unexpected'):
                 chat.check('candidate')
+
+    def test_idle_unknown_stills_keep_the_draft_and_only_the_candidate_reads_before_send(self):
+        for name, size, scale, editor in [('same-chat-paused', '390x844', None, 1524),
+                                          ('same-chat-paused-large', '320x568', '1.8', 1008)]:
+            with self.subTest(name=name), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+                scene = dict(fixture=name, appearance='light', draft='', before='build-1', after='build-2')
+                _, env = phone.sandbox(scene, '/app', None)
+                self.assertEqual((env['JCODE_MOBILE_SIZE'], env.get('JCODE_MOBILE_TEXT_SCALE')), (size, scale))
+                for side in ('before', 'after'):
+                    self.assertEqual(render._preview(scene, side),
+                                     (previews.CONTINUITY_PREFIX + scene[side], previews.CONTINUITY_FIXTURE))
+                chat = self.service(name)
+                page = chat.page(False)
+                self.assertTrue(page['messages'])
+                row = page['session']
+                self.assertEqual((row['source'], row['runtime'], row['live'], row['busy'], row['pending_delivery']),
+                                 ('local', 'serverless', True, False, False))
+                with self.assertRaises(RuntimeError):
+                    chat.check('baseline')
+                touch = Mock()
+                chat.interact(touch)
+                self.assertEqual(touch.call_count, 2)
+                self.assertEqual(touch.call_args_list[0].args, ('mousemove', 240, editor, 'click', 1,
+                                                               'sleep', '0.25', 'type', fixture.DRAFT))
+                chat.check('baseline')
+                with patch.object(Path, 'is_file', return_value=False), self.assertRaises(RuntimeError):
+                    chat.check('baseline')
+                with self.assertRaises(RuntimeError):
+                    chat.check('candidate')
+                view = self.snapshot()
+                self.assertEqual((view['state'], view['reason']), ('blocked', 'unknown_outcome'))
+                self.assertNotIn('history', view)
+                self.assertEqual(chat.page(False), page)
+                chat.check('candidate')
+                with self.assertRaises(RuntimeError):
+                    chat.check('baseline')
+                message = dict(kind='message', session_id=fixture.SESSION, text=chat.draft)
+                self.request(self.commands, self.relay_auth, message, relay=True, status=405)
+                with self.assertRaises(RuntimeError):
+                    chat.check('candidate')
+
+    def test_idle_unknown_rejects_wrong_origin_or_non_mobile_reads(self):
+        for headers, relay in [(self.read, True), (self.read | self.relay_auth, False),
+                               (self.write, False), ({}, False)]:
+            chat = self.service('same-chat-paused')
+            self.request('/v1/sessions/' + fixture.SESSION + '/continuity', headers, relay=relay, status=404)
+            self.assertTrue(chat.invalid)
+            self.assertFalse(chat.states)
 
     def test_idle_baseline_uses_only_the_computer_without_waiting_for_a_hosted_read(self):
         chat = self.service(fixture.IDLE)

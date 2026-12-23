@@ -22,10 +22,13 @@ HOSTED = (INTERLEAVE, IDLE, MISSED, UNCONFIRMED, OWNER)
 ACTIVE_SEND = (LIVE, *HOSTED)
 WORKING = ('same-chat-active', 'same-chat-finish', *ACTIVE_SEND)
 FOLLOWUPS = (*ACTIVE_SEND, ECHO)
+PAUSED = ('same-chat-paused', 'same-chat-paused-large')
 SEND = ('same-chat-send', 'same-chat-uncertain')
-WITH_DRAFT = (*SEND, *FOLLOWUPS, 'same-chat-ready', 'same-chat-blocked', 'same-chat-unknown', 'same-chat-waiting')
+WITH_DRAFT = (*SEND, *FOLLOWUPS, *PAUSED,
+              'same-chat-ready', 'same-chat-blocked', 'same-chat-unknown', 'same-chat-waiting')
 TRANSFER = dict(kind='transfer', session_id=SESSION, command_id=REVISION, status='queued')
-BLOCKED = {'same-chat-blocked': 'legacy', 'same-chat-copy': 'legacy', 'same-chat-unknown': 'unknown_outcome'}
+BLOCKED = {'same-chat-blocked': 'legacy', 'same-chat-copy': 'legacy',
+           **dict.fromkeys(('same-chat-unknown', *PAUSED), 'unknown_outcome')}
 DRAFT = 'When is the last ferry?'
 HISTORY = (
     ('user', 'Plan a day at Pine Cove.'),
@@ -88,7 +91,7 @@ class Chat:
         # The last computer sync never changes, even when the hosted reply arrives.
         self.messages = [dict(seq=i, role=role, text=text) for i, (role, text) in enumerate(rows)]
         self.session = dict(session_id=SESSION, title=self.title, host='Laptop', source='local', runtime='serverless',
-                            live=action in (LIVE, IDLE, ECHO), busy=action == LIVE,
+                            live=action in (LIVE, IDLE, ECHO, *PAUSED), busy=action == LIVE,
                             pending_delivery=action == 'same-chat-waiting',
                             cwd='/projects/' + self.folder, message_count=len(rows), transcript_bytes=1024)
 
@@ -229,8 +232,9 @@ class Chat:
             # read. Both sides wait for its transcript, not a version switch.
             if self.action in ACTIVE_SEND and self.action != IDLE and not self.active_history.wait(6):
                 raise RuntimeError('Missing active history before Send')
-            touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', self.draft)
-            touch('sleep', '0.35', 'mousemove', 400, 800, 'click', 1, 'sleep', '0.35')
+            editor, dismiss = (1008, 440) if self.action == 'same-chat-paused-large' else (1524, 800)
+            touch('mousemove', 240, editor, 'click', 1, 'sleep', '0.25', 'type', self.draft)
+            touch('sleep', '0.35', 'mousemove', 400, dismiss, 'click', 1, 'sleep', '0.35')
             self.draft_ready = True
             if self.action == ECHO:
                 touch('mousemove', 710, 1524, 'click', 1)
@@ -259,7 +263,14 @@ class Chat:
                     raise RuntimeError('Expected one follow-up and its receipt or finished history on the correct route')
             return
         expected = {'ready'}
-        if self.action in BLOCKED:
+        if self.action in PAUSED:
+            # Both runners have the reader. #117 never asks about an idle
+            # computer before Send. Neither side should submit this draft.
+            if (not native or source not in ('baseline', 'candidate') or not self.ready.is_set()
+                    or not self.draft_ready or self.sent):
+                raise RuntimeError('Missing verified idle chat or unsent draft')
+            expected = {'blocked'} if source == 'candidate' else set()
+        elif self.action in BLOCKED:
             expected = {'blocked'}
         elif self.action == 'same-chat-active':
             expected = {'active'}
@@ -353,11 +364,14 @@ def start(action, profile, *, library=False):
             elif (path == '/v1/sessions/' + SESSION + '/continuity'
                   and self.headers.get('X-Jcode-Continuity-View') == 'mobile'
                   and self.headers.get('X-Jcode-Tenant-Grant') in ('preview-openai', 'preview-anthropic')):
-                return self.reply(200, chat.snapshot(self.headers.get('X-Jcode-Continuity-Known')))
+                if action not in PAUSED or (not query and _mobile_grant(self.headers, 'no-cache, no-store')):
+                    return self.reply(200, chat.snapshot(self.headers.get('X-Jcode-Continuity-Known')))
+            if action in PAUSED and path.endswith('/continuity'):
+                chat.invalid = True
             # Even an unsuccessful /result read would try to claim the original
             # stream. A later correct receipt must not rescue that comparison.
-            if action in FOLLOWUPS and ('/turns/' in path or path.endswith(('/progress', '/result'))
-                                        or path.startswith('/v1/mobile/commands/')):
+            if action in (*FOLLOWUPS, *PAUSED) and ('/turns/' in path or path.endswith(('/progress', '/result'))
+                                                    or path.startswith('/v1/mobile/commands/')):
                 chat.invalid = True
             self.send_error(404)
 
