@@ -139,6 +139,9 @@ fn production_poll_tasks_acknowledge_before_gated_history(cx: &mut gpui::TestApp
         let chat = app.synced.chats.get_mut(&tab).unwrap();
         chat.pending = Some(command("queued").command_id);
         chat.submitted_images = vec![sent];
+        app.apply_local_command(tab, Some(Err(ReadFailure::Timeout)));
+        assert!(app.receipt_outage(tab).is_some());
+        assert_eq!(app.attach.pending.len(), 2, "a missing ACK cannot remove any photos");
         app.offline = false;
         // This is the exact task factory used by poll_local_chat. Retain the
         // handles rather than detaching them so termination is also verified.
@@ -151,6 +154,7 @@ fn production_poll_tasks_acknowledge_before_gated_history(cx: &mut gpui::TestApp
     });
     let acknowledged = start.elapsed();
     view.update(cx, |app, _| {
+        assert!(app.receipt_outage(tab).is_none());
         assert!(app.local_chat_ready(&app.session));
         assert_eq!(app.session.transcript[1].text, "Old snapshot");
         assert!(app.synced.chats[&tab].submitted_images.is_empty());
@@ -282,22 +286,38 @@ fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui:
             assert_eq!(app.composer.read(cx).text(), "Unsent draft");
         });
     }
-    // A separate delivery error is actionable even while sync is paused.
+    // A missing receipt is not a rejected delivery. The warning must
+    // outlast a good transcript GET without overriding a failed one.
     view.update(cx, |app, cx| {
-        app.apply_local_poll(app.active_tab, Err("timeout".into()), None);
-        app.apply_local_command(app.active_tab, Some(Err("Check message delivery".into())));
+        use crate::app::connection_feedback::Kind;
+        use mobile_sync::ReadFailure::{Missing, Unreachable};
+        let tab = app.active_tab;
+        app.synced.chats.get_mut(&tab).unwrap().pending = Some(command("queued").command_id);
+        app.apply_local_poll(tab, Err("timeout".into()), None);
+        app.apply_local_command(tab, Some(Err(Missing)));
+        assert_eq!(app.link_notice(tab, &app.session).unwrap().kind, Kind::Relay(Unreachable));
+        let first = app.receipt_outage(tab).unwrap();
+        app.apply_local_poll(tab, snapshot(true, false, &answer), None);
+        app.apply_local_command(tab, Some(Err(Missing)));
+        let issue = app.link_notice(tab, &app.session).unwrap();
+        assert_eq!(issue.kind, Kind::Receipt(Missing));
+        assert_eq!(issue.since, Some(first.since));
+        assert!(issue.title().starts_with("Receipt not found · "));
+        assert!(!app.local_chat_ready(&app.session));
+        assert!(!app.local_delivery_uncertain(&app.session));
+        assert_eq!(app.session.phase, ConnectionPhase::Connected);
         cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("err").is_some());
+    assert!(cx.debug_bounds("err").is_none());
     assert!(cx.debug_bounds("connection-status").is_some());
 
     // The receipt and history loops finish independently. A later timeout
     // must not replace an actual rejection with a generic sync warning.
     view.update(cx, |app, cx| {
         let tab = app.active_tab;
-        app.synced.chats.get_mut(&tab).unwrap().pending = Some(command("queued").command_id);
         app.apply_local_command(tab, Some(Ok(command("failed"))));
+        assert!(app.receipt_outage(tab).is_none());
         app.apply_local_tail(tab, Err(mobile_sync::ReadFailure::Timeout), None);
         assert_eq!(app.session.error_banner.as_deref(), Some("Desktop rejected message"));
         assert_eq!(app.composer.read(cx).text(), "Unsent draft");

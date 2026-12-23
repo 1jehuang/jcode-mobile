@@ -12,7 +12,7 @@ use crate::app::niri_layout::Tile;
 use gpui::{AppContext, Context};
 use jcode_mobile_core::{
     SessionImage,
-    mobile_sync::{self, Command, SyncedSession},
+    mobile_sync::{self, Command, ReadFailure, SyncedSession},
     session::{ConnectionPhase, LinkHealth, SessionState},
 };
 use std::time::{Duration, Instant, SystemTime};
@@ -24,10 +24,10 @@ const DELIVERY_UNCERTAIN: &str = "Delivery is uncertain. Check the computer befo
 mod tests;
 
 enum LocalPoll {
-    Transcript(Result<Tail, mobile_sync::ReadFailure>),
+    Transcript(Result<Tail, ReadFailure>),
     Command {
         expected: String,
-        result: Result<Command, String>,
+        result: Result<Command, ReadFailure>,
     },
 }
 
@@ -107,7 +107,7 @@ async fn fetch_local_poll(
         if command_poll {
             let expected = pending.expect("command polls require a pending command");
             LocalPoll::Command {
-                result: mobile_sync::command(&account, &expected),
+                result: mobile_sync::read_command(&account, &expected),
                 expected,
             }
         } else if metadata_only {
@@ -141,6 +141,7 @@ pub(super) struct LocalChat {
     // The relay can be reachable while the computer is no longer accepting
     // messages. Neither is evidence about a hosted gateway or the phone.
     relay_outage: Option<ReadOutage>,
+    receipt_outage: Option<ReadOutage>,
     inactive_since: Option<SystemTime>,
     // Transcript polls can carry a newer account report than the catalog.
     // A swipe-only history read never renews the displayed route or limits.
@@ -182,6 +183,7 @@ impl LocalChat {
                 .then(|| observed_ms.saturating_add(super::LIVE_FOR_MS)),
             session,
             relay_outage: None,
+            receipt_outage: None,
             inactive_since: None,
             context_poll_ms: None,
             submitting: false,
@@ -232,6 +234,11 @@ impl LocalChat {
 impl MobileApp {
     pub(in crate::app) fn relay_outage(&self, tab: u64) -> Option<ReadOutage> {
         self.synced.chats.get(&tab)?.relay_outage
+    }
+
+    pub(in crate::app) fn receipt_outage(&self, tab: u64) -> Option<ReadOutage> {
+        let chat = self.synced.chats.get(&tab)?;
+        chat.receipt_outage.filter(|_| chat.pending.is_some())
     }
 
     pub(in crate::app) fn computer_inactive_since(&self, tab: u64) -> Option<SystemTime> {
@@ -855,46 +862,49 @@ impl MobileApp {
     fn apply_local_command(
         &mut self,
         tab: u64,
-        command: Option<Result<Command, String>>,
+        command: Option<Result<Command, ReadFailure>>,
     ) -> Option<String> {
         let chat = self.synced.chats.get_mut(&tab)?;
-        let mut error = chat.delivery_error.clone();
-        let mut delivered_images = Vec::new();
-        if let Some(command) = command {
-            match command {
-                Ok(command) if chat.pending.as_deref() != Some(&command.command_id) => {
-                    error = Some("Computer returned a different message command".into());
+        let Some(result) = command else { return chat.delivery_error.clone() };
+        let expected = chat.pending.as_ref()?;
+        // A failed GET or malformed receipt cannot acknowledge, reject, or
+        // authorize a second POST. Only a valid receipt clears this clock.
+        let command = match result {
+            Ok(command) if &command.command_id == expected => command,
+            Ok(_) => return None, // Late reply for a different message.
+            Err(failure) => {
+                ReadOutage::record(&mut chat.receipt_outage, failure);
+                return None;
+            }
+        };
+        let outcome = command.message_complete(&chat.session.session_id);
+        if outcome.is_err() && !(command.kind == "message" && command.status == "failed"
+            && command.session_id.as_ref() == Some(&chat.session.session_id))
+        {
+            ReadOutage::record(&mut chat.receipt_outage, ReadFailure::Invalid);
+            return None;
+        }
+        chat.receipt_outage = None;
+        match outcome {
+            Ok(false) => None,
+            Ok(true) => {
+                chat.pending = None;
+                chat.finish_voice_submission(true);
+                let delivered = std::mem::take(&mut chat.submitted_images);
+                self.remove_submitted_photos(tab, &delivered);
+                None
+            }
+            Err(error) => {
+                chat.pending = None;
+                chat.finish_voice_submission(false);
+                chat.submitted_images.clear();
+                chat.delivery_error = Some(error.clone());
+                if let Some(state) = self.local_session_mut(tab) {
+                    state.error_banner = Some(error.clone());
                 }
-                Ok(command) => match command.message_complete(&chat.session.session_id) {
-                    Ok(true) => {
-                        chat.pending = None;
-                        chat.finish_voice_submission(true);
-                        delivered_images = std::mem::take(&mut chat.submitted_images);
-                    }
-                    Ok(false) => {}
-                    Err(e) => {
-                        if command.kind == "message"
-                            && command.session_id.as_deref() == Some(&chat.session.session_id)
-                            && command.status == "failed"
-                        {
-                            chat.pending = None;
-                            chat.finish_voice_submission(false);
-                            chat.submitted_images.clear();
-                            chat.delivery_error = Some(e.clone());
-                        }
-                        error = Some(e);
-                    }
-                },
-                Err(e) => error = Some(e),
+                Some(error)
             }
         }
-        self.remove_submitted_photos(tab, &delivered_images);
-        if let Some(error) = &error {
-            if let Some(state) = self.local_session_mut(tab) {
-                state.error_banner = Some(error.clone());
-            }
-        }
-        error
     }
 
     #[cfg(test)]
@@ -904,7 +914,7 @@ impl MobileApp {
         transcript: Result<SyncedTranscript, String>,
         command: Option<Result<Command, String>>,
     ) {
-        let error = self.apply_local_command(tab, command);
+        let error = self.apply_local_command(tab, command.map(|c| c.map_err(|_| ReadFailure::Unreachable)));
         let tail = transcript.map(|transcript| Tail::from(mobile_sync::TranscriptWindow {
             session: transcript.session,
             messages: Some(transcript.messages),
@@ -1093,6 +1103,7 @@ impl MobileApp {
                 // POST may already return a terminal acknowledgement. Only
                 // queued/running commands need another status poll.
                 chat.pending = (!complete).then_some(command.command_id);
+                chat.receipt_outage = None;
                 // Compare before a terminal POST removes its own attachments.
                 // A new clip can reuse the caption, including while still picking.
                 let owns_caption = |text: &str, draft: &[SessionImage]| {

@@ -161,6 +161,29 @@ fn read_status_survives_invalid_json_and_ignores_server_prose() {
 }
 
 #[test]
+fn receipt_reads_distinguish_a_lost_check_from_a_rejected_message() {
+    use ReadFailure::*;
+    const ID: &str = "12345678-1234-1234-1234-123456789abc";
+    let (account, task) = scripted_server(vec![
+        (504, ""),
+        (404, r#"{"error":{"message":"private server text"}}"#),
+        (200, r#"{"command":{"command_id":"other","kind":"message","status":"done"}}"#),
+        (200, r#"{"command":{"command_id":"12345678-1234-1234-1234-123456789abc","kind":"message","session_id":"s","status":"failed","error":"rejected"}}"#),
+    ]);
+    assert_eq!(read_command(&account, "bad").unwrap_err(), Invalid);
+    for failure in [Timeout, Missing, Invalid] {
+        assert_eq!(read_command(&account, ID).unwrap_err(), failure);
+    }
+    let receipt = read_command(&account, ID).unwrap();
+    assert_eq!(receipt.message_complete("s").unwrap_err(), "rejected");
+    let requests: Vec<_> = task.join().unwrap().into_iter().flatten().collect();
+    assert_eq!(requests.len(), 4);
+    for request in requests {
+        assert!(request.starts_with(&format!("GET /v1/mobile/commands/{ID}?receipt=1 ")));
+    }
+}
+
+#[test]
 fn read_validation_is_not_a_transport_outage_or_empty_inventory() {
     use ReadFailure::Invalid;
     let (account, task) = scripted_server(vec![

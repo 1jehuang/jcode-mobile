@@ -88,7 +88,7 @@ fn delayed_history_does_not_gate_pending_command_ack(cx: &mut gpui::TestAppConte
                 let history = std::thread::spawn(move || {
                     mobile_sync::transcript(&history_account, "local-chat")
                 });
-                let status = mobile_sync::command(&account, &command("queued").command_id);
+                let status = mobile_sync::read_command(&account, &command("queued").command_id);
                 app.apply_local_command(tab, Some(status));
                 assert!(app.synced.chats[&tab].pending.is_none());
                 assert!(app.local_chat_ready(&app.session));

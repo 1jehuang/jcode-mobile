@@ -761,7 +761,7 @@ fn computer_receipt_and_voice_review_hold_the_native_send_and_copy(cx: &mut gpui
         for result in [
             Ok(wrong),
             Ok(command("transfer", "done")),
-            Err("lost receipt".into()),
+            Err(mobile_sync::ReadFailure::Unreachable),
             Ok(command("message", "running")),
         ] {
             app.apply_local_command(tab, Some(result));

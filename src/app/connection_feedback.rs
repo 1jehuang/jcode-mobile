@@ -53,6 +53,7 @@ pub(super) enum Kind {
     Slow,
     Retrying(u32),
     Relay(ReadFailure),
+    Receipt(ReadFailure),
     Hosted,
     Computer,
     Disconnected,
@@ -120,6 +121,20 @@ impl Notice {
             Relay(Read::RateLimited) => ("Sync rate limited", "Sync limited", "The sync service is limiting requests. Please wait."),
             Relay(Read::Server) => ("Sync service error", "Relay error", "Jcode sync returned an error. Retrying automatically."),
             Relay(Read::Invalid) => ("Invalid sync response", "Bad sync data", "Couldn't verify the latest sync. Keeping the last confirmed messages."),
+            Receipt(failure) => {
+                let (full, compact) = match failure {
+                    Read::Unreachable => ("Receipt relay unreachable", "No relay link"),
+                    Read::Timeout => ("Receipt check timed out", "Receipt timeout"),
+                    Read::Unauthorized => ("Sign in for receipts", "Sync sign-in"),
+                    Read::Forbidden => ("Receipt access denied", "Receipt denied"),
+                    Read::Missing => ("Receipt not found", "No receipt"),
+                    Read::Unsupported => ("Receipts unsupported", "No receipt API"),
+                    Read::RateLimited => ("Receipt checks limited", "Sync limited"),
+                    Read::Server => ("Receipt service error", "Receipt error"),
+                    Read::Invalid => ("Invalid sync receipt", "Bad receipt"),
+                };
+                (full, compact, "Delivery isn't confirmed. Checking again without resending your message.")
+            }
             Hosted => ("Serverless sync failed", "Hosted sync failed", "The sync relay responded, but the serverless chat couldn't refresh."),
             Computer => ("Computer link lost", "PC link lost", "This chat is no longer live on your computer. Its synced history is still available."),
             Disconnected => ("Cloud disconnected", "No Cloud link", "Pull down to reconnect to Jcode Cloud."),
@@ -245,6 +260,9 @@ impl MobileApp {
         }
         if let Some(relay) = self.relay_outage(tab) {
             return Some(relay.into());
+        }
+        if let Some(receipt) = self.receipt_outage(tab) {
+            return Some(Notice::new(Kind::Receipt(receipt.failure), Some(receipt.since)));
         }
         if let Some(since) = self.hosted_failed_since(tab) {
             return Some(Notice::new(Kind::Hosted, Some(since)));

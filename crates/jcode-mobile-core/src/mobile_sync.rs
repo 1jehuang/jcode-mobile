@@ -1122,6 +1122,16 @@ fn validate_command_id(id: &str) -> Result<(), String> {
 }
 
 pub fn command(account: &Account, id: &str) -> Result<Command, String> {
+    fetch_command(account, id).map_err(Into::into)
+}
+
+/// A failed receipt GET says nothing about whether the POST succeeded.
+/// A valid receipt with status "failed" is still a successful read.
+pub fn read_command(account: &Account, id: &str) -> Result<Command, ReadFailure> {
+    fetch_command(account, id).map_err(|e| e.failure)
+}
+
+fn fetch_command(account: &Account, id: &str) -> Result<Command, SyncError> {
     validate_command_id(id)?;
     let value = request(account, "command", &format!("/mobile/commands/{id}?receipt=1"), None)?;
     let command: Command =
