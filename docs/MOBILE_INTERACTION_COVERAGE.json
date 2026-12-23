@@ -2093,6 +2093,7 @@
       "controls": {
         "debug_selector:dynamic:block": 1,
         "debug_selector:literal:google": 1,
+        "debug_selector:literal:sign-in-heading": 1,
         "debug_selector:literal:sign-in-status": 1,
         "debug_selector:literal:use-other-email": 1,
         "id:dynamic:if": 1,
@@ -2114,8 +2115,9 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Provider layout and browser cancellation/late-completion identity are fixture assertions. These do not prove provider button success.",
+          "note": "Measured sign-in heading, logo, fields and provider targets stay inside the viewport through path loss and recovery on compact and normal phones, including 1.6x text. Provider success is not simulated.",
           "tests": [
+            "src/app/connection_feedback_tests.rs::sign_in_status_fits_without_moving_the_form_or_clipping_the_heading",
             "src/app/scroll_tests.rs::phone_sign_in_offers_apple_and_google_before_email_code",
             "src/app/account_coverage.rs::browser_cancel_old_failure_and_old_success_cannot_replace_new_login"
           ]
@@ -2134,6 +2136,7 @@
           "kind": "hit_tested",
           "note": "Rendered submit is touched for email/code/busy fixtures and after path loss during sign-out at large text. Recovery keeps the input without starting a login. Real provider success needs a device.",
           "tests": [
+            "src/app/connection_feedback_tests.rs::offline_sign_in_keeps_the_active_field_and_guidance_above_the_keyboard",
             "src/app/connection_feedback_tests.rs::phone_loss_survives_sign_out_without_erasing_new_login_input",
             "src/app/local_control_coverage.rs::sign_in_submit_touch_preserves_email_code_and_busy_at_offline_boundary"
           ]

@@ -2016,27 +2016,45 @@ impl MobileApp {
         }
     }
 
+    // Preserve the 44pt buttons at large type without letting their text
+    // spill past the background (especially when dimmed on a dark screen).
+    fn provider_font(&self, base: f32, title: &str, mark_and_gap: f32) -> gpui::Pixels {
+        let room = self.content_width() - 40. - 16. - mark_and_gap;
+        crate::system::fs(base).min(px((room / (0.6 * title.chars().count() as f32)).max(11.)))
+    }
+
     fn render_sign_in(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let code_step = self.login_token.is_some();
+        let height = self.usable_height(window);
+        let compact = height + self.kb_lift < 580. || crate::system::text_scale() > 1.25;
+        let gap = if compact { 8. } else { 14. };
+        // On a short keyboard viewport keep the active field, submit button
+        // and explanation together. A pending browser login can still be canceled.
+        let providers = !code_step
+            && (!self.keyboard_up || height >= 360. || self.browser_login.is_some());
+        // Reserve the guidance lines, not a fixed 220pt of bottom padding.
+        // Going offline (or from 9s to 10s) must not move the tap targets.
+        const HELP: &str = "Check Wi-Fi or mobile data.";
+        let line = crate::system::fs(18.);
+        let help_width = HELP.len() as f32 * 0.6 * f32::from(crate::system::fs(13.));
+        let status_height = line * if help_width > self.content_width() - 40. { 3. } else { 2. };
         // Keep an explicit action: the iOS number pad has no return key.
         let status: Option<String> = match (code_step, self.signing_in) {
             _ if let Some(phone) = self.phone_notice() => {
                 phone.schedule("sign-in-outage", window, cx);
-                Some(format!("{}. Check Wi-Fi or mobile data.", phone.title()))
+                Some(format!("{}\n{HELP}", phone.title()))
             }
             (false, true) => Some("Sending a code…".into()),
             (true, true) => Some("Signing in…".into()),
             (true, false) => Some(format!(
-                "We emailed a code to {}. Enter it above.",
+                "Enter the code sent to\n{}",
                 self.email.read(cx).text().trim()
             )),
             (false, false) => None,
         };
-        let apple =
-            (!code_step && !cfg!(target_os = "android")).then(|| self.render_apple_button(cx));
-        // Fixed layout: branding fills whatever space is left above, the form
-        // is pinned to the bottom. The screen's bottom padding grows with the
-        // keyboard, so the form rides up above it and nothing else moves.
+        let apple = (providers && !cfg!(target_os = "android")).then(|| self.render_apple_button(cx));
+        // Only spare space goes below the form. Keep the whole stack scrollable
+        // for large accessibility sizes, long account errors and landscape.
         div()
             .id("sign-in")
             .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
@@ -2045,56 +2063,60 @@ impl MobileApp {
             })
             .size_full()
             .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .px(px(20.))
-            .child(
+            .when(height < 480., |d| d.child(div().flex_1().min_h_0()))
+            .when(height >= 480., |d| d.child(
                 div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
+                    .flex_auto()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(18.))
+                    .gap(px(gap))
+                    .pb(px(gap))
                     .child(crate::donut::spinning_donut(
-                        140.,
+                        if compact { 80. } else { 140. },
                         t.text_strong,
                         self.started,
                     ))
                     .child(
                         label("Sign in to Jcode Cloud", t.text_strong, 22.)
+                            .debug_selector(|| "sign-in-heading".into())
                             .w_full()
                             .min_w_0()
                             .whitespace_normal()
                             .text_center()
                             .line_height(crate::system::fs(30.)),
                     ),
-            )
+            ))
             .child(
                 div()
                     .id("sign-in-form")
                     .w_full()
                     .min_w_0()
-                    .max_h_full()
-                    .overflow_y_scroll()
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .gap(px(14.))
-                    // Keyboard hidden: a spacer holds the form near the
-                    // middle. It shrinks as the keyboard slides up, so the
-                    // form glides onto the keyboard instead of jumping.
-                    .pb(px(16. + (220. - self.kb_lift).max(0.)))
+                    .gap(px(gap))
+                    .pb(px(gap))
                     .when_some(self.sign_in_error.clone(), |d, e| {
                         d.child(banner(&e, t.error, t))
                     })
                     .children(apple)
                     // Apple is offered alongside Google on iOS and in the
                     // phone preview. Both use the same Jcode account backend.
-                    .when(!code_step, |d| {
+                    .when(providers, |d| {
                         let waiting = self.browser_login.is_some();
+                        let title = if waiting {
+                            format!("{} Google · Tap to cancel", spinner_glyph(self.spinner_step))
+                        } else {
+                            "Continue with Google".to_owned()
+                        };
                         d.child(
                             div()
                                 .id("google")
@@ -2108,21 +2130,14 @@ impl MobileApp {
                                 .rounded_full()
                                 .bg(gpui::white())
                                 .text_color(gpui::black())
-                                .text_size(crate::system::fs(14.))
+                                .text_size(self.provider_font(14., &title, if waiting { 0. } else { 28. }))
                                 .cursor_pointer()
                                 .active(|s| s.opacity(0.85))
                                 .when(!waiting && self.phone_offline(), |d| d.opacity(0.6))
                                 .when(!waiting, |d| {
                                     d.child(gpui::img(google_mark()).size(px(18.)).flex_none())
                                 })
-                                .child(if waiting {
-                                    format!(
-                                        "{} Waiting for Google… (tap to cancel)",
-                                        spinner_glyph(self.spinner_step)
-                                    )
-                                } else {
-                                    "Continue with Google".into()
-                                })
+                                .child(title)
                                 .on_click(cx.listener(|this, _, _, cx| this.google_sign_in(cx))),
                         )
                         .child(
@@ -2178,7 +2193,7 @@ impl MobileApp {
                         .flex_none()
                         .on_click(cx.listener(|this, _, _, cx| this.sign_in_step(cx))),
                     )
-                    .when_some(status, |d, s| {
+                    .child(div().min_h(status_height).when_some(status, |d, s| {
                         let row = if self.signing_in && !self.phone_offline() {
                             orb_row(s, t.text_secondary)
                         } else {
@@ -2186,6 +2201,7 @@ impl MobileApp {
                                 label(s, t.text_secondary, 13.)
                                     .w_full()
                                     .min_w_0()
+                                    .line_height(line)
                                     .whitespace_normal()
                                     .text_center(),
                             )
@@ -2195,8 +2211,8 @@ impl MobileApp {
                             .debug_selector(|| "sign-in-status".into())
                             .when_some(self.phone_notice(), |d, issue| d
                                 .role(gpui::Role::Status)
-                                .aria_label(format!("{}. Check Wi-Fi or mobile data.", issue.spoken_title()))))
-                    })
+                                .aria_label(format!("{}. {HELP}", issue.spoken_title()))))
+                    }))
                     .when(code_step && !self.signing_in, |d| {
                         d.child(
                             div()
@@ -2218,6 +2234,7 @@ impl MobileApp {
                         )
                     }),
             )
+            .child(div().flex_1().flex_grow(2.).min_h_0())
             .into_any_element()
     }
 
@@ -3763,7 +3780,7 @@ impl MobileApp {
             .into_any_element()
     }
 
-    fn chat_height(&self, window: &Window) -> f32 {
+    fn usable_height(&self, window: &Window) -> f32 {
         let height = self.device.map_or(f32::from(window.viewport_size().height), |(_, h)| h);
         let (top, base) = if self.device.is_some() {
             (self.safe.top, self.safe.bottom)
@@ -3771,7 +3788,11 @@ impl MobileApp {
             let safe = window.window_insets().safe_area;
             (f32::from(safe.top), f32::from(safe.bottom))
         };
-        (height - top - base - self.kb_lift - 48.).max(0.)
+        (height - top - base - self.kb_lift).max(0.)
+    }
+
+    fn chat_height(&self, window: &Window) -> f32 {
+        (self.usable_height(window) - 48.).max(0.)
     }
 
     /// Phone editor with session-specific route and execution metadata.

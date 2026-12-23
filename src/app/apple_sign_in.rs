@@ -72,6 +72,7 @@ impl MobileApp {
     /// White Apple button (HIG: white style on dark backgrounds).
     pub(super) fn render_apple_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.signing_in || self.phone_offline();
+        let title = "Sign in with Apple";
         div()
             .w_full()
             .flex()
@@ -90,13 +91,13 @@ impl MobileApp {
                     .rounded(px(10.))
                     .bg(gpui::white())
                     .text_color(gpui::black())
-                    .text_size(crate::system::fs(17.))
+                    .text_size(self.provider_font(17., title, 23.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .cursor_pointer()
                     .active(|s| s.opacity(0.85))
                     .when(busy, |d| d.opacity(0.6))
                     .child(gpui::img(apple_logo()).size(px(17.)).mb(px(2.)).flex_none())
-                    .child("Sign in with Apple")
+                    .child(title)
                     .on_click(cx.listener(|this, _, _, cx| this.apple_sign_in(cx))),
             )
             .into_any_element()

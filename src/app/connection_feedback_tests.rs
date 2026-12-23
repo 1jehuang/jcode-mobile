@@ -92,6 +92,90 @@ fn compact_diagnoses_keep_the_cause_and_never_blame_the_phone_for_a_read() {
 }
 
 #[gpui::test]
+fn sign_in_status_fits_without_moving_the_form_or_clipping_the_heading(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| app.sign_out(cx));
+    for (w, h, scale, top, bottom) in [
+        (360., 640., 1., 24., 24.),
+        (320., 568., 1.6, 20., 0.),
+        (390., 844., 1., 47., 34.),
+    ] {
+        let _settings = crate::system::settings_fixture(scale, true, true);
+        cx.simulate_resize(gpui::size(px(w), px(h)));
+        view.update(cx, |app, cx| {
+            app.device = Some((w, h));
+            app.safe = SafeArea { top, bottom };
+            cx.notify();
+        });
+        let mut resting = None;
+        for unavailable in [false, true, false] {
+            view.update(cx, |app, cx| app.on_push(PushEvent::NetworkUnavailable(unavailable), cx));
+            draw(cx);
+            let hero = cx.debug_bounds("interactive-hero-donut").unwrap();
+            let title = cx.debug_bounds("sign-in-heading").unwrap();
+            let apple = cx.debug_bounds("sign-in-with-apple").unwrap();
+            let email = cx.debug_bounds("email-input").unwrap();
+            let submit = cx.debug_bounds("submit-sign-in").unwrap();
+            assert!(hero.top() >= px(top) && hero.bottom() <= title.top(), "{w}pt: {hero:?} {title:?}");
+            assert!(title.bottom() <= apple.top(), "{w}pt: {title:?} {apple:?}");
+            assert!(submit.bottom() <= px(h - bottom));
+            let controls = (apple, email, submit);
+            assert_eq!(*resting.get_or_insert(controls), controls, "{w}pt: moving targets");
+            let status = cx.debug_bounds("sign-in-status");
+            assert_eq!(status.is_some(), unavailable);
+            if let Some(status) = status {
+                assert!(status.top() >= submit.bottom() && status.bottom() <= px(h - bottom), "{w}pt: {status:?}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn offline_sign_in_keeps_the_active_field_and_guidance_above_the_keyboard(cx: &mut TestAppContext) {
+    if std::env::var("JCODE_MOBILE_KEYBOARD").as_deref() == Ok("0") {
+        return;
+    }
+    let _settings = crate::system::settings_fixture(1.6, true, false);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.sign_out(cx);
+    });
+    for (selector, code_step, text) in [("email-input", false, "reader@example.test"), ("code-input", true, "123")] {
+        view.update(cx, |app, cx| {
+            app.login_token = code_step.then(|| "local-token".to_owned());
+            cx.notify();
+        });
+        tap(cx, selector);
+        cx.simulate_input(text);
+        draw(cx);
+        let input = cx.debug_bounds(selector).unwrap();
+        let submit = cx.debug_bounds("submit-sign-in").unwrap();
+        view.update(cx, |app, cx| {
+            assert!(app.keyboard_up);
+            app.on_push(PushEvent::NetworkUnavailable(true), cx);
+        });
+        draw(cx);
+        let status = cx.debug_bounds("sign-in-status").unwrap();
+        assert_eq!(cx.debug_bounds(selector), Some(input));
+        assert_eq!(cx.debug_bounds("submit-sign-in"), Some(submit));
+        assert!(input.top() >= px(20.) && input.bottom() <= submit.top());
+        assert!(submit.bottom() <= status.top() && status.bottom() <= px(568. - crate::sim_keyboard::HEIGHT), "{status:?}");
+        view.update(cx, |app, cx| {
+            app.on_push(PushEvent::NetworkUnavailable(false), cx);
+            assert!(!app.signing_in);
+            let field = if code_step { &app.code } else { &app.email };
+            assert_eq!(field.read(cx).text(), text);
+        });
+        draw(cx);
+        assert_eq!(cx.debug_bounds(selector), Some(input));
+        cx.update(|window, cx| window.blur(cx));
+        draw(cx);
+    }
+}
+
+#[gpui::test]
 fn phone_loss_survives_sign_out_without_erasing_new_login_input(cx: &mut TestAppContext) {
     let _settings = crate::system::settings_fixture(1.6, true, true);
     let (view, cx) = mount(cx);
