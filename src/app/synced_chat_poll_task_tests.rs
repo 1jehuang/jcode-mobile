@@ -243,6 +243,68 @@ fn offline_open_reconnect_restarts_read_only_delivery_polls(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn compact_computer_advice_keeps_the_send_destination_visible(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::mount;
+    use crate::notify::PushEvent::NetworkUnavailable;
+    use gpui::{px, size};
+
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(size(px(320.), px(568.)));
+    let photo = jcode_mobile_core::SessionImage::new("image/png", vec![1, 2, 3]);
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.open_local_chat(live(), Some("Unsent".into()), cx);
+        app.apply_local_poll(app.active_tab, snapshot(true, false, "Cached answer"), None);
+        app.attach.pending.push(photo.clone());
+        cx.notify();
+    });
+    tap(cx, "composer-input");
+    draw(cx);
+    let input = cx.debug_bounds("composer-input").unwrap();
+    let remove = cx.debug_bounds("attachment-0").unwrap();
+    view.update(cx, |app, cx| {
+        app.apply_local_poll(app.active_tab, snapshot(false, false, "Cached answer"), None);
+        assert!(app.local_chat_cloud_failover(&app.session));
+        cx.notify();
+    });
+    // A good read says the computer session is no longer live. Both the
+    // elapsed time and the destination for a *new* send must still fit.
+    for unavailable in [false, true, false] {
+        view.update(cx, |app, cx| app.on_push(NetworkUnavailable(unavailable), cx));
+        draw(cx);
+        let line = cx.debug_bounds("chat-metadata").unwrap();
+        let route = cx.debug_bounds("composer-sends-to-cloud").unwrap();
+        let status = cx.debug_bounds("connection-status").unwrap();
+        assert!(route.left() >= line.left() && route.right() < status.left());
+        assert!(status.right() <= line.right(), "{status:?} clipped in {line:?}");
+        assert!(status.bottom() <= px(568. - crate::sim_keyboard::HEIGHT));
+        assert!(cx.debug_bounds("connection-advice").is_none());
+        tap(cx, "connection-status");
+        draw(cx);
+        let help = cx.debug_bounds("connection-advice").unwrap();
+        assert!(status.contains(&help.center()));
+        assert_eq!(cx.debug_bounds("connection-status"), Some(status));
+        assert_eq!(cx.debug_bounds("composer-sends-to-cloud"), Some(route));
+        assert_eq!(cx.debug_bounds("composer-input"), Some(input));
+        assert_eq!(cx.debug_bounds("attachment-0"), Some(remove));
+    }
+    cx.simulate_input("!");
+    view.update(cx, |app, cx| {
+        assert!(app.keyboard_up && app.auto_send.is_none() && !app.synced.submitting);
+        assert_eq!(app.attach.pending, [photo]);
+        let draft = app.composer.read(cx).text();
+        assert!(draft.contains('!') && draft.replace('!', "") == "Unsent");
+        app.apply_local_poll(app.active_tab, snapshot(true, false, "Cached answer"), None);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_none());
+    assert!(cx.debug_bounds("connection-advice").is_none());
+    assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
+}
+
+#[gpui::test]
 fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui::TestAppContext) {
     use crate::app::navigation_coverage::mount;
     use crate::notify::PushEvent;
@@ -277,6 +339,14 @@ fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui:
         });
         draw(cx);
         assert_eq!(cx.debug_bounds("connection-status").is_none(), step == "history restored", "{step}");
+        assert!(cx.debug_bounds("connection-advice").is_none(), "stale help after {step}");
+        if step != "history restored" {
+            let poll = view.read_with(cx, |app, _| app.local_poll_generation());
+            tap(cx, "connection-status");
+            draw(cx);
+            assert!(cx.debug_bounds("connection-advice").is_some());
+            view.read_with(cx, |app, _| assert_eq!(poll, app.local_poll_generation()));
+        }
         assert!(cx.debug_bounds("err").is_none(), "no duplicate error in the transcript: {step}");
         assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before, "{step}");
         assert_eq!(cx.debug_bounds("composer-input"), Some(editor), "{step}");
@@ -314,8 +384,12 @@ fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui:
 
     // The receipt and history loops finish independently. A later timeout
     // must not replace an actual rejection with a generic sync warning.
+    tap(cx, "connection-status");
+    draw(cx);
+    assert!(cx.debug_bounds("connection-advice").is_some());
     view.update(cx, |app, cx| {
         let tab = app.active_tab;
+        assert!(app.pending_computer_delivery(tab) && app.receipt_outage(tab).is_some());
         app.apply_local_command(tab, Some(Ok(command("failed"))));
         assert!(app.receipt_outage(tab).is_none());
         app.apply_local_tail(tab, Err(mobile_sync::ReadFailure::Timeout), None);
@@ -327,6 +401,7 @@ fn cached_computer_reader_stays_put_across_poll_loss_and_recovery(cx: &mut gpui:
     draw(cx);
     assert!(cx.debug_bounds("err").is_some());
     assert!(cx.debug_bounds("connection-status").is_some());
+    assert!(cx.debug_bounds("connection-advice").is_none());
 }
 
 #[gpui::test]

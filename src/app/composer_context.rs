@@ -291,7 +291,7 @@ impl MobileApp {
         // The keyboard can leave room for only the editor, a photo and
         // metadata. In that case use the space vacated by the model controls
         // rather than pushing the attachment or input under the keyboard.
-        let mut badge = problem.map(|p| p.render_pill(total - 118., preview, t));
+        let mut badge = problem.map(|p| p.render_pill(self, total - 118., preview, t, cx));
         let lower_badge = if !show_repository || (!preview && self.attach.menu) { badge.take() } else { None };
         let available = total - lower_badge.as_ref().map_or(0., |(w, _)| w + gap);
         let cost = api_cost(session, computer).filter(|_| !hosted).map(|c| CostLabel::new(c, em, available));
@@ -425,7 +425,13 @@ impl MobileApp {
                                 d.font_weight(gpui::FontWeight::BOLD)
                             })
                             .when(destination, |d| {
-                                d.debug_selector(|| selector("composer-sends-to-cloud"))
+                                // A photo and the keyboard can put the outage
+                                // clock on this same line. Fit the full route
+                                // rather than clipping either label at the edge.
+                                let cells = SENDS_TO_CLOUD.len() as f32 * 0.6;
+                                let size = em.min((available - 4.) / cells);
+                                d.text_size(px(size.max(10.)))
+                                    .debug_selector(|| selector("composer-sends-to-cloud"))
                             }),
                     )
                 })

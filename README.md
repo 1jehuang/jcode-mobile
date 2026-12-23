@@ -67,6 +67,17 @@ Tap a mark to switch tabs, or swipe across the chat away from the left edge to m
 - **New session on the same laptop:** Long-press a tab or chat message from a supported live laptop session. Choose a new session in that repo or in the laptop's home directory, or fork the session. If the menu offers a Cloud alternative instead, it asks for confirmation before using Cloud.
 - **Settings:** Open the sessions drawer and tap the account row with the gear at the bottom.
 
+### When chat stops updating
+
+In a chat with saved messages, tap the connection status beside the editor for a recovery tip. Tap again to dismiss it, or wait six seconds. With the keyboard open, the tip replaces the label briefly so you can keep editing. Tapping the status never retries a request or sends a message.
+
+- **Phone offline · 17s** means the phone has reported no network path for 17 seconds. Check Wi-Fi or mobile data. A timeout alone doesn't trigger this label.
+- **Sync relay unreachable** means Jcode couldn't refresh synced messages. It retries the read. **Computer chat inactive** means the relay answered, but the chat is no longer live. Reopen it in Jcode on your computer. If the editor says **Sends to Cloud**, a new send continues there instead.
+- **Reconnecting to Cloud** means the Cloud session itself lost its connection. Wait for it to reconnect. If it stays **Cloud disconnected**, pull down to reconnect. A slow update alone doesn't mean the connection failed.
+- **Receipt** warnings mean Jcode couldn't confirm delivery, not that the message was rejected. Check the conversation before sending again.
+
+The time is how long Jcode has observed that problem, not the age of the last message. When the phone reconnects, a separate service problem can still be visible with its own elapsed time. Recovery doesn't resend messages. Review any unsent draft and attachments, then tap **Send** when ready.
+
 ### Taking back a follow-up
 
 Swipe left on a **Q** message until **Take back** appears, then lift. Slide back before lifting to cancel. Only that message and its attachments return to the editor. Finish an existing draft first. If you started typing while waiting for confirmation, finish your draft and tap **Restore message**.

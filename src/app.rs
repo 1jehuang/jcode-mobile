@@ -150,6 +150,7 @@ pub struct MobileApp {
     /// A loss and recovery can both happen before a pending handoff finishes.
     /// Only unsubmitted work uses this guard, never a receipt or a read.
     phone_path_epoch: u64,
+    connection_advice: Option<connection_feedback::Advice>,
     /// Soft keyboard currently covers the bottom of the screen.
     keyboard_up: bool,
     screen: Screen,
@@ -452,6 +453,7 @@ impl MobileApp {
             offline,
             phone_offline_since: None,
             phone_path_epoch: 0,
+            connection_advice: None,
             screen: Screen::SignIn,
             safe,
             device: None,
@@ -3175,6 +3177,7 @@ impl MobileApp {
             .child(glass.stack(body, todos.pinned, t.background))
             .children(camera)
             .child(self.render_composer(feedback, t, window, cx))
+            .children(self.render_connection_advice(feedback, t, &glass))
             .into_any_element();
         self.feel_voice_surface(content, t, cx)
     }
@@ -4089,7 +4092,7 @@ impl MobileApp {
                     )))
             })
             .children(self.tray_viewfinder(camera_height, t, cx))
-            .children(problem.filter(|_| badge.is_none()).map(|p| p.render_pill(self.content_width() - 24., preview, t).1))
+            .children(problem.filter(|_| badge.is_none()).map(|p| p.render_pill(self, self.content_width() - 24., preview, t, cx).1))
             .when(show_repository, |d| d.child(repository))
             .child(
                 div()

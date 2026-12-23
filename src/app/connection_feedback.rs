@@ -87,6 +87,13 @@ pub(super) enum Placement {
     Docked(Notice),
 }
 
+/// A tap explains the *current* status. No refresh, send or focus change.
+pub(super) struct Advice {
+    owner: (u64, u64, u64),
+    issue: Notice,
+    _dismiss: gpui::Task<()>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OpenSpace {
     Full,
@@ -114,42 +121,72 @@ impl Notice {
         match self.kind {
             Connecting => ("Connecting…", "Connecting…", "You can keep typing."),
             Phone => ("Phone offline", "Phone offline", "Check Wi-Fi or mobile data. Your draft stays here."),
-            Slow => ("Updates delayed", "Slow updates", "Jcode is taking longer than usual. You can keep typing."),
-            Retrying(_) => ("Reconnecting to Cloud", "Cloud retry", "Trying to reconnect to Jcode Cloud. Your draft stays here."),
-            Relay(Read::Unreachable) => ("Sync relay unreachable", "No relay link", "Can't reach Jcode sync. Retrying without resending messages."),
-            Relay(Read::Timeout) => ("Sync timed out", "Sync timeout", "Waiting for the sync service. Retrying automatically."),
+            Slow => ("Updates delayed", "Slow updates", "Updates are slow. You can keep typing."),
+            Retrying(_) => ("Reconnecting to Cloud", "Cloud retry", "Cloud is reconnecting. You can keep typing."),
+            Relay(Read::Unreachable) => ("Sync relay unreachable", "No relay link", "Retrying sync. No messages will be resent."),
+            Relay(Read::Timeout) => ("Sync timed out", "Sync timeout", "Sync will retry. You can keep typing."),
             Relay(Read::Unauthorized) => ("Sync needs sign-in", "Sync sign-in", "Sign in again to refresh synced chats."),
             Relay(Read::Forbidden) => ("Sync access denied", "Sync denied", "Check which account has access to this chat."),
             Relay(Read::Missing) => ("Synced chat not found", "Chat missing", "Check that this chat is still synced on your computer."),
-            Relay(Read::Unsupported) => ("Sync not supported", "No sync API", "This server doesn't support mobile sync."),
+            Relay(Read::Unsupported) => ("Sync not supported", "No sync API", "Use a server that supports mobile sync."),
             Relay(Read::RateLimited) => ("Sync rate limited", "Sync limited", "The sync service is limiting requests. Please wait."),
             Relay(Read::Server) => ("Sync service error", "Relay error", "Jcode sync returned an error. Retrying automatically."),
-            Relay(Read::Invalid) => ("Invalid sync response", "Bad sync data", "Couldn't verify the latest sync. Keeping the last confirmed messages."),
+            Relay(Read::Invalid) => ("Invalid sync response", "Bad sync data", "Check your computer for the latest messages."),
             Receipt(failure) => {
                 let (full, compact) = match failure {
-                    Read::Unreachable => ("Receipt relay unreachable", "No relay link"),
+                    Read::Unreachable => ("Receipt relay unreachable", "No receipt link"),
                     Read::Timeout => ("Receipt check timed out", "Receipt timeout"),
-                    Read::Unauthorized => ("Sign in for receipts", "Sync sign-in"),
+                    Read::Unauthorized => ("Sign in for receipts", "Receipt login"),
                     Read::Forbidden => ("Receipt access denied", "Receipt denied"),
                     Read::Missing => ("Receipt not found", "No receipt"),
                     Read::Unsupported => ("Receipts unsupported", "No receipt API"),
-                    Read::RateLimited => ("Receipt checks limited", "Sync limited"),
+                    Read::RateLimited => ("Receipt checks limited", "Receipts limited"),
                     Read::Server => ("Receipt service error", "Receipt error"),
                     Read::Invalid => ("Invalid sync receipt", "Bad receipt"),
                 };
-                (full, compact, "Delivery isn't confirmed. Checking again without resubmitting.")
+                let detail = match failure {
+                    Read::Unauthorized => "Sign in again to check delivery. Don’t resend yet.",
+                    Read::Forbidden => "Check which account can see this chat. Don’t resend yet.",
+                    Read::Missing | Read::Unsupported | Read::Invalid => "Check the chat on your computer before sending again.",
+                    _ => "Delivery isn't confirmed. Checking again without resubmitting.",
+                };
+                (full, compact, detail)
             }
-            Hosted => ("Serverless sync failed", "Hosted sync failed", "The sync relay responded, but the serverless chat couldn't refresh."),
-            Computer => ("Computer link lost", "PC link lost", "This chat is no longer live on your computer. Its synced history is still available."),
+            Hosted => ("Serverless sync failed", "Hosted sync failed", "Wait for the serverless chat to refresh."),
+            Computer => ("Computer chat inactive", "PC chat inactive", "Reopen this chat in Jcode on your computer."),
             Disconnected => ("Cloud disconnected", "No Cloud link", "Pull down to reconnect to Jcode Cloud."),
             Interrupted => ("Cloud stream interrupted", "Stream lost", "Checking for your reply without resending."),
-            History => ("Cloud history unavailable", "History error", "Connected to Cloud, but couldn't load messages. Try refreshing."),
+            History => ("Cloud history unavailable", "History error", "Pull down to reload your Cloud messages."),
             Paused => ("Workspace paused", "Cloud paused", "Send a message to resume the workspace."),
         }
     }
 
     fn detail(self) -> &'static str {
         self.words().2
+    }
+
+    // With the keyboard up there may be no transcript space at all. Use
+    // only the existing pill for the hint, never cover a caption or photo.
+    fn short_advice(self) -> &'static str {
+        use Kind::*;
+        use ReadFailure as Read;
+        match self.kind {
+            Connecting | Slow | Retrying(_) => "Keep typing",
+            Phone => "Check Wi-Fi or data",
+            Relay(Read::Unauthorized) | Receipt(Read::Unauthorized) => "Sign in again",
+            Relay(Read::Forbidden) | Receipt(Read::Forbidden) => "Check account",
+            Relay(Read::Missing | Read::Invalid) => "Check on computer",
+            Relay(Read::Unsupported) => "Check sync support",
+            Relay(Read::RateLimited) => "Wait to refresh",
+            Relay(_) => "Retrying sync",
+            Receipt(_) => "Don’t resend yet",
+            Hosted => "Wait for refresh",
+            Computer => "Reopen chat on PC",
+            Disconnected => "Pull to reconnect",
+            Interrupted => "Wait for reply",
+            History => "Pull to refresh",
+            Paused => "Send to resume",
+        }
     }
 
     fn age(self, now: SystemTime) -> Option<sidebar::Elapsed> {
@@ -241,26 +278,106 @@ impl Notice {
 
     /// A persistent notice shares the existing folder/Git row instead of
     /// displacing the reader. Keep both the source and time on small phones.
-    pub(super) fn render_pill(self, room: f32, preview: bool, t: &Theme) -> (f32, AnyElement) {
-        let inner = (room - 16.).max(0.);
+    pub(super) fn render_pill(
+        self, app: &MobileApp, room: f32, preview: bool, t: &Theme, cx: &mut Context<MobileApp>,
+    ) -> (f32, AnyElement) {
+        let mark = f32::from(crate::system::fs(12.)).clamp(12., 16.);
+        let chrome = 16. + 4. + mark;
+        let inner = (room - chrome).max(0.);
         let (text, size) = self.fitted_title(inner, 11.);
-        let ems = text.chars().count() as f32 * 0.6;
-        let width = ((size * ems).ceil() + 16.).min(room.max(0.));
+        let expanded = !preview && app.advising(self);
+        let inline = app.keyboard_up && expanded;
+        // Fit both faces before laying out the surrounding controls. Even
+        // a short status like “No receipt” must leave room for the advice.
+        let hint = self.short_advice();
+        let hint_ems = hint.chars().count() as f32 * 0.6;
+        let title_width = size * text.chars().count() as f32 * 0.6;
+        let hint_width = if app.keyboard_up { 10. * hint_ems } else { 0. };
+        let width = (title_width.max(hint_width).ceil() + chrome).min(room.max(0.));
+        let (text, size) = if inline {
+            let max_size = (width - chrome) / hint_ems;
+            (hint.to_owned(), f32::from(crate::system::fs(11.)).min(max_size).max(10.))
+        } else {
+            (text, size)
+        };
+        let owner = app.read_owner();
         let pill = MobileApp::glass_pill(t)
             .id("connection-status")
             .when(!preview, |d| d.debug_selector(|| "connection-status".into())
-                .role(gpui::Role::Status)
-                .aria_label(self.spoken()))
+                .a11y_button(if expanded { format!("{} Dismiss help.", self.spoken()) } else { self.spoken() })
+                .cursor_pointer()
+                .active(|s| s.opacity(0.7))
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation(); // Keep the editor focused, unlike tapping the background.
+                })
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    cx.stop_propagation();
+                    if app.read_owner() == owner {
+                        app.toggle_connection_advice(self, cx);
+                    }
+                })))
             .w(px(width)).min_h_0().h(px(git_info::summary_height())).max_h_full().py_0().px(px(6.))
-            .flex_none().justify_center()
+            .flex_none().justify_center().gap(px(4.))
             .child(div().min_w_0().truncate().text_color(self.color(t)).text_size(px(size))
-                .when(!preview, |d| d.debug_selector(|| "composer-connection-status".into()))
-                .child(text));
+                .when(!preview && !inline, |d| d.debug_selector(|| "composer-connection-status".into()))
+                .when(inline, |d| d.debug_selector(|| "connection-advice".into()))
+                .child(text))
+            .child(div().size(px(mark)).flex_none().rounded_full().border_1().border_color(t.text_secondary)
+                .flex().items_center().justify_center().line_height(px(mark - 2.))
+                .text_size(px(mark - 2.)).text_color(t.text_secondary).child(if expanded { "×" } else { "i" }));
         (width, pill.into_any_element())
     }
 }
 
 impl MobileApp {
+    fn advising(&self, issue: Notice) -> bool {
+        self.connection_advice.as_ref().is_some_and(|a| {
+            a.owner == self.read_owner() && a.issue.since == issue.since
+                && (a.issue.kind == issue.kind || matches!((a.issue.kind, issue.kind), (Kind::Retrying(_), Kind::Retrying(_))))
+        })
+    }
+
+    fn toggle_connection_advice(&mut self, issue: Notice, cx: &mut Context<Self>) {
+        if self.advising(issue) {
+            self.connection_advice = None;
+        } else {
+            let dismiss = cx.spawn(async move |app, cx| {
+                cx.background_executor().timer(Duration::from_secs(6)).await;
+                let _ = app.update(cx, |app, cx| {
+                    app.connection_advice = None;
+                    cx.notify();
+                });
+            });
+            self.connection_advice = Some(Advice { owner: self.read_owner(), issue, _dismiss: dismiss });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_connection_advice(
+        &mut self, feedback: Option<Placement>, t: &Theme, glass: &glass::Glass,
+    ) -> Option<AnyElement> {
+        let advice = self.connection_advice.as_ref()?;
+        if self.drawer_open || self.map.visible()
+            || !matches!(feedback, Some(Placement::Docked(issue)) if self.advising(issue))
+        {
+            self.connection_advice = None;
+            return None;
+        }
+        if self.keyboard_up {
+            return None; // Shown in place instead.
+        }
+        // Like the review notice, float above the reader without reserving
+        // layout space or a hit target. The same pill dismisses it early.
+        Some(div().absolute().left(px(12.)).right(px(12.)).top(px(6.)).flex().justify_center()
+            .child(Self::glass_pill(t)
+                .id("connection-advice").debug_selector(|| "connection-advice".into())
+                .px(px(18.)).py(px(7.))
+                .child(glass.notice_face(1.))
+                .child(div().min_w_0().text_center().whitespace_normal().child(advice.issue.detail())))
+            .into_any_element())
+    }
+
     pub(super) fn phone_offline(&self) -> bool {
         self.phone_offline_since.is_some()
     }

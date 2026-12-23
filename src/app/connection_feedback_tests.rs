@@ -82,7 +82,7 @@ fn compact_diagnoses_keep_the_cause_and_never_blame_the_phone_for_a_read() {
         (Kind::Disconnected, "Cloud disconnected"),
         (Kind::Paused, "Workspace paused"),
         (Kind::History, "Cloud history unavailable"),
-        (Kind::Computer, "Computer link lost"),
+        (Kind::Computer, "Computer chat inactive"),
         (Kind::Hosted, "Serverless sync failed"),
     ] {
         let issue = Notice::new(kind, Some(since));
@@ -480,6 +480,17 @@ fn offline_reader_keeps_its_position_and_draft_until_an_explicit_send(cx: &mut T
     assert_eq!((scroll.bounds(), scroll.offset()), before);
     assert_eq!(cx.debug_bounds("jump"), Some(jump));
     assert_eq!(cx.debug_bounds("composer-input"), Some(editor));
+    tap(cx, "connection-status");
+    draw(cx);
+    let help = cx.debug_bounds("connection-advice").expect("visible recovery advice");
+    assert!(help.left() >= px(0.) && help.right() <= px(320.) && help.bottom() < jump.top());
+    assert_eq!((scroll.bounds(), scroll.offset()), before);
+    assert_eq!(cx.debug_bounds("composer-input"), Some(editor));
+    assert_eq!(cx.debug_bounds("connection-status"), Some(pill));
+    assert!(cx.debug_bounds("retry-connection").is_none());
+    tap(cx, "connection-status");
+    draw(cx);
+    assert!(cx.debug_bounds("connection-advice").is_none());
     tap(cx, "send");
     view.update(cx, |app, cx| {
         app.send_draft(cx); // Keyboard submit cannot bypass the touch guard.
@@ -536,6 +547,14 @@ fn offline_with_photo_keeps_keyboard_draft_and_attachment_targets(cx: &mut TestA
     assert!(remove.top() >= header.bottom(), "{remove:?} {header:?}");
     assert!(!state.intersects(&input) && !state.intersects(&remove));
     assert!(state.top() >= header.bottom() && state.bottom() <= px(568. - crate::sim_keyboard::HEIGHT));
+    tap(cx, "connection-status");
+    draw(cx);
+    let advice = cx.debug_bounds("connection-advice").unwrap();
+    assert!(!advice.intersects(&input) && !advice.intersects(&remove));
+    assert!(state.contains(&advice.center()), "advice={advice:?}, pill={state:?}");
+    assert_eq!(cx.debug_bounds("composer-input"), Some(input));
+    assert_eq!(cx.debug_bounds("attachment-0"), Some(remove));
+    view.read_with(cx, |app, _| assert!(app.keyboard_up));
     tap(cx, "send");
     view.update(cx, |app, cx| {
         assert_eq!(app.attach.pending, [photo.clone()]);
@@ -569,6 +588,82 @@ fn offline_with_photo_keeps_keyboard_draft_and_attachment_targets(cx: &mut TestA
         assert!(app.attach.pending.is_empty());
         assert_eq!(app.composer.read(cx).text(), "Check this");
     });
+}
+
+#[gpui::test]
+fn cached_advice_is_read_only_and_scoped_to_the_visible_outage(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    let (tab, epoch) = view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.session.session_id = Some("known".into());
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.apply(history(serde_json::json!([
+            {"role":"assistant","content":"Cached paragraph.\n".repeat(100)}
+        ])));
+        app.follow = false;
+        app.composer.update(cx, |input, cx| input.set_text("Not sent", cx));
+        app.session.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        cx.notify();
+        (app.active_tab, app.session.connection_epoch)
+    });
+    draw(cx);
+    let scroll = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+    scroll.set_offset(gpui::point(px(0.), px(-180.)));
+    draw(cx);
+    let before = (scroll.bounds(), scroll.offset());
+    tap(cx, "connection-status");
+    draw(cx);
+    let advice = cx.debug_bounds("connection-advice").unwrap();
+    assert_eq!((scroll.bounds(), scroll.offset()), before);
+    // The glass tip must not consume a scroll over the first message.
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: advice.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40.))),
+        touch_phase: gpui::TouchPhase::Moved,
+        modifiers: Default::default(),
+    });
+    draw(cx);
+    assert!(scroll.offset().y < before.1.y);
+    let before = (scroll.bounds(), scroll.offset());
+    view.update(cx, |app, cx| {
+        app.session.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 2 }));
+        cx.notify();
+    });
+    advance(cx, Duration::from_secs(3));
+    assert!(cx.debug_bounds("connection-advice").is_some());
+    advance(cx, Duration::from_secs(4));
+    assert!(cx.debug_bounds("connection-advice").is_none());
+    tap(cx, "connection-status");
+    view.update(cx, |app, cx| app.on_push(PushEvent::NetworkUnavailable(true), cx));
+    draw(cx);
+    assert!(cx.debug_bounds("connection-advice").is_none(), "don't keep Cloud advice over a phone outage");
+    tap(cx, "connection-status");
+    draw(cx);
+    assert!(cx.debug_bounds("connection-advice").is_some());
+    assert_eq!((scroll.bounds(), scroll.offset()), before);
+    view.update(cx, |app, cx| {
+        assert_eq!(app.session.connection_epoch, epoch);
+        assert!(!app.follow && app.connection.is_none() && app.auto_send.is_none());
+        assert_eq!(app.composer.read(cx).text(), "Not sent");
+        assert_eq!(app.session.transcript.len(), 1);
+        app.new_tab(cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("connection-advice").is_none());
+    view.update(cx, |app, cx| app.focus_tab(tab, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("connection-advice").is_none());
+    tap(cx, "connection-status");
+    view.update(cx, |app, cx| {
+        app.on_push(PushEvent::NetworkUnavailable(false), cx);
+        app.session.apply(ConnectionOutput::Phase(ConnectionPhase::Connected));
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("connection-advice").is_none());
+    assert!(cx.debug_bounds("connection-status").is_none());
+    assert_eq!((scroll.bounds(), scroll.offset()), before);
 }
 
 #[gpui::test]
