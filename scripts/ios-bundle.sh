@@ -59,8 +59,8 @@ cat > "$APP/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>sh.jcode.mobile.rust</string>
-  <key>CFBundleName</key><string>jcode (Rust)</string>
-  <key>CFBundleDisplayName</key><string>jcode rs</string>
+  <key>CFBundleName</key><string>Jcode Mobile</string>
+  <key>CFBundleDisplayName</key><string>Jcode Mobile</string>
   <key>CFBundleExecutable</key><string>jcode-mobile</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>

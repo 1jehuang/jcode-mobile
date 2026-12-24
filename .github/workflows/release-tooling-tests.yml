@@ -3,6 +3,8 @@ name: Mobile release tooling tests
 on:
   push:
     paths:
+      - 'appstore/metadata.json'
+      - 'scripts/ios-ext.sh'
       - 'changelog/discord-visuals/**'
       - 'scripts/discord_*.py'
       - 'changelog/visuals/**'
@@ -30,6 +32,8 @@ on:
       - '.github/workflows/release-tooling-tests.yml'
   pull_request:
     paths:
+      - 'appstore/metadata.json'
+      - 'scripts/ios-ext.sh'
       - 'changelog/discord-visuals/**'
       - 'scripts/discord_*.py'
       - 'changelog/visuals/**'
