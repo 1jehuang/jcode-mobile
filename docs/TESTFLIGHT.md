@@ -4,6 +4,15 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798070236, dictation startup and AirPods, December 24, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `485dbe090ac432037e390563ff91a26b89707db7` on #117 `e3550e55`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `118`. Managed build `20261223-235753682-15`, stamp `20261223-2356+485dbe09`. IPA SHA-256 `05758cd74f7dd9b939a35550abbc0fb3bf8195a5008f2d73785bafedc11eed78`.
+- Seven voice files only. Offers the hands-free microphone without forcing a route. An authorized upward pull can prepare inactive session preferences, but only crossing START can prompt, activate or open input. The next eligible pull dispatches directly and can claim the microphone after synchronous disposal and deactivation, before processing the previous buffered tail. No mic is held open between recordings.
+- The locked workspace passed 1,421 tests, 24 ignored. The separate paced PCM test passed 50 trials. Verified 524 Mobile and 2,868 sibling source files before and after signing, four arm64 signatures, three distribution profiles, 41 resource seals, voice bridge exports and input route markers. The synthetic integration run preserved all 207,675 samples across 101 captures with 100 forced handoffs, one commit each and no overlap.
+- **Measurement.** GPUI virtual clock, not iPhone or Bluetooth latency. Run the same composer swipe and native Rust capture worker against an AudioToolbox stand-in and in-memory relay. After readiness and an empty first poll, advance the UI clock 5 ms, deliver 80 mono PCM16 samples at 16 kHz, wait for worker retention and drain ready UI tasks. Advance in 1 ms steps until the composer has a nonzero level. All 20 trials on #117 took 16 ms from readiness, all 20 on #118 took 5 ms. A separate sweep with first input at 5 to 100 ms in 5 ms steps added no timer wait on #118. This measures UI state, not display scanout, first words or actual headset startup. Hosted runs `20261223-155803149-3158392`, `20261223-155717397-3148961`, `20261223-155829403-3165349`.
+- No iPhone or AirPods were connected. Check headset choice, first and last words, repeat after playback and disconnects on hardware per [voice dictation](voice-dictation.md#physical-iphone-acceptance-checklist). A fresh swipe while the first startup is still unresolved is not queued.
+
 ## Build 1797890019, same-chat serverless replies, December 21, 2026 (UTC)
 
 - **Internal only.** At 22:34:31 UTC App Store Connect showed one `COMPLETE` upload with no errors or warnings. iOS 1.0 build `a90e54e4-b675-45a7-acb2-fc07261a5907` was `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. The next ordinal advanced to `118`.

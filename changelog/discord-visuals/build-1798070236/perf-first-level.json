@@ -1,0 +1,14 @@
+{
+  "before": "build-1797890019",
+  "after": "build-1798070236",
+  "title": "Mic ready to first meter update",
+  "performance": {
+    "before": 16,
+    "after": 5,
+    "unit": "ms",
+    "method": "GPUI test clock, simulated audio at 5 ms",
+    "statistic": "median",
+    "runs": 20,
+    "graphic": "bars"
+  }
+}
