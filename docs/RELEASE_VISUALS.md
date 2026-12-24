@@ -417,6 +417,24 @@ version checks, sends or forced destination selections.
 | `market-followup` | `review-update` | A follow-up arrives in Market. Watch the reader advance without a touch. |
 | `market-wait` | `review-update` | Start with all four tabs working. Watch the empty Inbox open the first reply on its own. |
 
+### Cached chat during a sync outage
+
+Use `relay-outage` and `relay-advice` for the internal Notes chat. For a
+separate public comparison use `garden-outage` and `garden-advice`. Both
+use the stock app, a 375×667-point phone and an empty recipe `draft`.
+[relay.py](../scripts/release_visuals/relay.py) serves a live computer chat
+on private loopback with a dummy key. It types a fixed draft without sending,
+then resets a conditional transcript read for the exact window already loaded.
+
+- With `"video": "observe"` on the outage fixture, watch the transcript,
+  elapsed status and draft until the next poll confirms the unchanged chat.
+- For a still, the retry fails too. The advice fixture uses Reduce Transparency
+  and taps the status position on both apps. Keep the tip and the draft in frame.
+
+The app measures elapsed time itself. Check the fresh captures for a stable
+timer and reject any clipped or unrelated feedback. This demonstrates a
+failed sync read, not phone reachability, a Cloud failure or message delivery.
+
 ### Public same-chat comparisons
 
 Use a fresh public artifact directory, an empty draft and the synthetic Book

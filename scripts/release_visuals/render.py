@@ -61,8 +61,11 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Expected the matched same-chat timeline')
     if fixture in phone.PUBLIC_REVIEW and (draft or scene.get('video') != phone.PUBLIC_REVIEW[fixture]):
         raise ValueError('Expected an empty draft and the matched market review timeline')
+    if fixture in phone.RELAY:
+        if draft or ('video' in scene and (scene['video'] != 'observe' or fixture.endswith('-advice'))):
+            raise ValueError('Use an empty draft and reserve observe for relay recovery')
     empty = (fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC or fixture in phone.PUBLIC_REVIEW
-             or fixture in phone.PUBLIC_CONTINUITY)
+             or fixture in phone.PUBLIC_CONTINUITY or fixture in phone.PUBLIC_RELAY)
     if not internal and empty != (not draft.strip()):
         raise ValueError('Use an empty draft for tabs and synced sessions, a nonempty draft for composer fixtures')
     x, y, w, h = scene['crop']

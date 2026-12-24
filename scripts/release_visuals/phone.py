@@ -65,6 +65,11 @@ LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
 INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *LARGE_TEXT), (320, 568)))
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
+INTERNAL_RELAY = ('relay-outage', 'relay-advice')
+PUBLIC_RELAY = ('garden-outage', 'garden-advice')
+RELAY = (*INTERNAL_RELAY, *PUBLIC_RELAY)
+INTERNAL_DEVICES.update(dict.fromkeys(INTERNAL_RELAY, (375, 667)))
+DEVICES.update(dict.fromkeys(PUBLIC_RELAY, (375, 667)))
 SIZES = DEVICES | INTERNAL_DEVICES
 
 
@@ -98,6 +103,12 @@ def sandbox(scene, binary, fixture):
                               draft=scene['draft'], motion='video' in scene)
     if action in INTERNAL_DEVICES:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('internal.py')), '/internal.py'])
+    if action in RELAY:
+        args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('relay.py')), '/fixtures/relay.py'])
+        env.update(JCODE_MOBILE_OPEN_URL='jcode://session/preview', JCODE_MOBILE_KEYBOARD='0')
+        if action.endswith('-advice'):
+            # Keep the native tip legible without sampling live glass blur.
+            env['JCODE_MOBILE_REDUCE_TRANSPARENCY'] = '1'
     if action in CONTINUITY_ACTIONS:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('continuity.py')), '/fixtures/continuity.py'])
         env.update(JCODE_TEST_SESSION='1', JCODE_HOME='/tmp/home/.jcode', TMPDIR='/tmp', JCODE_MOBILE_KEYBOARD='0')
@@ -236,7 +247,13 @@ def _inside(action, video=None, *coordinates):
     source = os.environ.pop('JCODE_VISUAL_CHECK_SOURCE', None)
     w, h = (v * 2 for v in SIZES[action])
     start_display(w, h)
-    if action in PUBLIC_SYNC:
+    ready = internal = None
+    if action in RELAY:
+        sys.path.insert(0, '/fixtures')
+        import relay
+        link = relay.start(action, _profile, recover=video == 'observe')
+        ready = link.ready
+    elif action in PUBLIC_SYNC:
         sys.path.insert(0, '/fixtures')  # Only the read-only helper is mounted here.
         import public_sync
         ready = public_sync.start(action, _profile)
@@ -270,8 +287,7 @@ def _inside(action, video=None, *coordinates):
             raise ValueError('Expected the loopback-only simulator fixture')
         _profile(account)
     app = launch(w, h)
-    if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC or action in PUBLIC_REVIEW
-            or action in PUBLIC_CONTINUITY) and not ready.wait(timeout=8):
+    if ready is not None and not ready.wait(timeout=8):
         raise RuntimeError('Synthetic chat did not load')
     if action in ('connected-draft', *MEDIA):
         _wait_stage(fixture, 'api_history')
@@ -281,6 +297,8 @@ def _inside(action, video=None, *coordinates):
     time.sleep(1.4)
     if action in CONTINUITY_ACTIONS:
         chat.interact(_xdotool)
+    if action in RELAY:
+        link.interact(_xdotool)
     if video is not None:
         sys.path.insert(0, '/fixtures')
         import gestures
@@ -307,17 +325,19 @@ def _inside(action, video=None, *coordinates):
         if action in PUBLIC_REVIEW:
             market.enter(_xdotool)
         gestures.record(plan, crop, app, _xdotool)
+        if action in RELAY:
+            link.check()
         if action in CONTINUITY_ACTIONS:
             chat.check(source)
         if action in PUBLIC_REVIEW and action != 'market-swipe' and not market.updated.is_set():
             raise RuntimeError('No live update during market review')
-        if (action in INTERNAL_DEVICES and action not in CONTINUITY and action in internal['REVIEW_UPDATES']
+        if (internal is not None and action in internal['REVIEW_UPDATES']
                 and not internal['REVIEW_FINISHED'].is_set()):
             raise RuntimeError('Did not deliver the session update during review')
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
         return
-    if action in INTERNAL_DEVICES and action not in CONTINUITY:
+    if internal is not None:
         internal['interact'](action, _xdotool)
         if action == 'refresh-photo':
             _wait_stage(fixture, 'photo_refresh')
@@ -335,6 +355,8 @@ def _inside(action, video=None, *coordinates):
     settle = 0.7 if action in ('doom-backlog', 'doom-send', 'doom-working') else 1.2
     time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+    if action in RELAY:
+        link.check()
     if action in CONTINUITY_ACTIONS:
         chat.check(source)
     if action in MEDIA:
