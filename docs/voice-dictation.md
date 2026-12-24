@@ -28,6 +28,12 @@ logged by the dictation implementation.
 
 ## First input and repeat recordings on iOS
 
+**Dictation defaults to your phone or a wired microphone.** It skips the
+Bluetooth microphone handoff, even if headphones are connected. To use
+AirPods for input, tap **Settings → Bluetooth mic: Off** to allow **Auto**.
+Earlier versions did not save Auto, so select it again after upgrading if you
+want headset input. Your choice is now remembered.
+
 **The 5 ms in Public Beta #118 was not the time to open the microphone.**
 The [test](TESTFLIGHT.md#build-1798070236-dictation-startup-and-airpods-december-24-2026-utc)
 started with a ready recorder and supplied its first simulated audio 5 ms
@@ -50,10 +56,10 @@ pull on the message field, not in the transcript.
    audio, not when it recognized speech. Compare it with **Mic ready**,
    **meter** and **live words**. A late first word alone isn't a slow mic.
 3. Note the input and **Longest mic step**. If you're using a Bluetooth
-   headset, leave it connected. Tap **Bluetooth mic: Auto** to switch it
-   **Off** for dictation and repeat under the same conditions. Compare a
-   few starts each way, keeping first use and immediate repeats separate.
-   Check the reported input actually changed. Tap again to restore **Auto**.
+   headset, leave it connected. Compare a few starts with **Bluetooth mic**
+   set to **Off** and **Auto** under the same conditions. Keep first use
+   and immediate repeats separate. Check whether the reported input changed
+   and restore your preferred setting afterwards.
 
 Only the most recent reading is shown. To report the issue, the input type,
 step and times are enough. Don't share audio, transcripts or raw device logs.
@@ -62,16 +68,17 @@ step and times are enough. Don't share audio, transcripts or raw device logs.
 | --- | --- |
 | **Swipe to start** is long, **First audio** is short | Most of the wait happened before the recording request. The swipe timer begins with the first eligible movement, not touch-down. |
 | **First audio** is late and **iOS activation** or **Starting input** dominates | The wait is in audio setup, before transcription. If it consistently shrinks when the input changes from Bluetooth to built-in, the route is a likely contributor. |
-| **Recorder fallback** takes about a second | The preferred input path did not start normally. The fallback times the first readable file sample, so the meter can appear earlier. |
+| **Recorder fallback** is the longest step | The preferred input path did not start normally. The fallback times the first readable file sample, so the meter can appear earlier. |
 | **First audio** and **meter** are early, **live words** are late | Input reached the app. Check when you began speaking and when recognition produced text, rather than assuming the mic opened late. |
 
 ### Capture behavior
 
 The first level wakes the composer directly. If audio arrived before the
 composer subscribed, the initial poll reads the stored level. Subsequent
-levels use the normal meter timer. This changes when the app can update the
-waveform, not the time iOS needs to activate a Bluetooth microphone, the
-display refresh rate, or the 50 ms audio frames sent to the relay.
+levels use the normal meter timer. Live transcription gets the first direct
+audio packet immediately, then the rest of the first 50 ms window. The
+following windows are unchanged. The iOS audio session is not activated
+until you start dictating.
 
 On release, the recording worker flushes, stops and disposes of the input
 queue, then deactivates the audio session. A new recording can take the mic
