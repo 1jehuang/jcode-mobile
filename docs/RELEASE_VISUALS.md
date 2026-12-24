@@ -533,6 +533,26 @@ Never time a source fallback against a successful diagram. For the separate
 [uncached layout benchmark](../scripts/bench-mermaid/README.md), use only the
 two **build** medians from a fresh run on each audience’s verified source pair.
 
+### Starting in a repository
+
+Use `repo-` (internal, lake map) or `atlas-` (public, city atlas) with an
+empty `draft`. Both versions start from the same synthetic computer and one
+**Common repos** row on a 440×956-point phone. The private loopback server
+expects exactly one start, no message. These fixtures use the stock app.
+
+| Suffix | What to compare |
+| --- | --- |
+| `open` | Tap the repo with the response held. Look for the chosen folder, connection status and focused editor. |
+| `typing` | Type the same keys during the hold, without tapping the editor. |
+| `ready` | Acknowledge the start and serve an empty history. Check the unsent text and Send arrow. A receipt or metadata alone does not qualify. |
+| `failed` | Reject the same start. Look for feedback, an editable draft and a disabled Send arrow. |
+
+Use `[0,1620,880,244]` as a starting crop for stills, expanding upward for
+the failure message. Only `open` accepts `tap-repo`. The clip uses a fixed
+keyboard layout from the start, **not** a measurement of keyboard animation.
+`[0,444,880,796]` keeps both the tap and the editor above those keys. Measure
+tap to visible destination separately with the [paced replay](MOBILE_LATENCY_REPORT.md#paced-gpui-replay-not-iphone-timings).
+
 ### Phone dimensions and crops
 
 Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
@@ -556,6 +576,7 @@ with libx264 and `ffprobe`. Allow several GiB for uncompressed temporary frames.
 | `video` | Matching fixture and action |
 | --- | --- |
 | `observe` | Record an animation without injecting input. A static crop is rejected. |
+| `tap-repo` | `repo-open` or `atlas-open`: tap one Common repos row, hold the response for two seconds and finish on the confirmed empty chat. |
 | `tap-image`, `inspect-image` | `image-viewer`: open, or open then zoom and drag. |
 | `trace-trail`, `zoom-trail` | `trail-chart`: tap the decision, then copy and follow its branches, or zoom in, drag and tap Fit. |
 | `hold-draft`, `swipe-tabs` | `edit-menu`: hold the draft. `six-tabs`: swipe across chat. |

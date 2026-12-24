@@ -71,6 +71,11 @@ INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *
 LARGE_TEXT = (*INTERNAL_LARGE_TEXT, 'studio-activity-large', 'library-paused-large')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
+INTERNAL_REPO_OPEN = ('repo-open', 'repo-typing', 'repo-ready', 'repo-failed')
+PUBLIC_REPO_OPEN = ('atlas-open', 'atlas-typing', 'atlas-ready', 'atlas-failed')
+REPO_OPEN = (*INTERNAL_REPO_OPEN, *PUBLIC_REPO_OPEN)
+INTERNAL_DEVICES.update(dict.fromkeys(INTERNAL_REPO_OPEN, (440, 956)))
+DEVICES.update(dict.fromkeys(PUBLIC_REPO_OPEN, (440, 956)))
 INTERNAL_RELAY = ('relay-outage', 'relay-advice')
 PUBLIC_RELAY = ('garden-outage', 'garden-advice')
 RELAY = (*INTERNAL_RELAY, *PUBLIC_RELAY)
@@ -130,7 +135,11 @@ def sandbox(scene, binary, fixture):
         env['JCODE_MOBILE_TEXT_SCALE'] = '0.8'
     if action in LARGE_TEXT:
         env['JCODE_MOBILE_TEXT_SCALE'] = '1.8'
-    if action in INTERNAL_DEVICES or action == 'connected-draft':
+    if action in REPO_OPEN:
+        args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('repo_open.py')), '/fixtures/repo_open.py'])
+        env.update(JCODE_MOBILE_TEXT_SCALE='0.8', JCODE_MOBILE_KEYBOARD='1' if 'video' in scene else '0',
+                   JCODE_MOBILE_REDUCE_TRANSPARENCY='1', JCODE_MOBILE_DIAGNOSTICS_OFF='1')
+    elif action in INTERNAL_DEVICES or action == 'connected-draft':
         env['JCODE_MOBILE_KEYBOARD'] = '1' if action in (
             'attachment-keyboard', 'execution-keyboard', 'route-keyboard', 'md-mermaid-keyboard') else '0'
     elif action in PUBLIC_REVIEW:
@@ -259,6 +268,11 @@ def _inside(action, video=None, *coordinates):
         import relay
         link = relay.start(action, _profile, recover=video == 'observe')
         ready = link.ready
+    elif action in REPO_OPEN:
+        sys.path.insert(0, '/fixtures')
+        import repo_open
+        repo = repo_open.start(action, _profile, clip=video == 'tap-repo')
+        ready = repo.ready
     elif action in PUBLIC_SYNC:
         sys.path.insert(0, '/fixtures')  # Only the read-only helper is mounted here.
         import public_sync
@@ -305,6 +319,8 @@ def _inside(action, video=None, *coordinates):
         chat.interact(_xdotool)
     if action in RELAY:
         link.interact(_xdotool)
+    if action in REPO_OPEN:
+        repo.interact(_xdotool)
     if video is not None:
         sys.path.insert(0, '/fixtures')
         import gestures
@@ -331,6 +347,8 @@ def _inside(action, video=None, *coordinates):
         if action in PUBLIC_REVIEW:
             market.enter(_xdotool)
         gestures.record(plan, crop, app, _xdotool)
+        if action in REPO_OPEN:
+            repo.check()
         if action in RELAY:
             link.check()
         if action in CONTINUITY_ACTIONS:
@@ -361,6 +379,8 @@ def _inside(action, video=None, *coordinates):
     settle = 0.7 if action in ('doom-backlog', 'doom-send', 'doom-working') else 1.2
     time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+    if action in REPO_OPEN:
+        repo.check()
     if action in RELAY:
         link.check()
     if action in CONTINUITY_ACTIONS:

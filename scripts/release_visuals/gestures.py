@@ -50,6 +50,9 @@ TIMELINES = {
     # Same footer point on both apps, safely below the editor and Send.
     'tap-environment': Timeline(('start-tab', 'sandbox-working'),
                                 rest(12) + hold(3, 100, 1594) + rest(57), 33),
+    # One Common repos row. Keep the poster inside the held start request,
+    # then show the empty chat bind without tapping the editor or Send.
+    'tap-repo': Timeline(('repo-open', 'atlas-open'), rest(16) + hold(3, 440, 554) + rest(89), 44),
     'tap-image': Timeline(('image-viewer',), rest(12) + hold(3, 250, 540) + rest(45), 44),
     'inspect-image': Timeline(('image-viewer',), rest(12) + hold(3, 250, 540) + rest(21)
                              + hold(3, 375, 1170) + rest(18) + drag(18, (520, 640), (230, 510))
