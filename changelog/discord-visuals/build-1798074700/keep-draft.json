@@ -1,0 +1,12 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "title": "Keep editing after a failed start",
+  "caption": "The computer could not start the session. The folder and unsent text stay together.",
+  "alt_before": "A session error and sync warning appear above an empty message field.",
+  "alt_after": "The notice reads “Not connected. Draft kept.” The lake-map editor still says “Add a boat launch” and Send is dim.",
+  "fixture": "repo-failed",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1554, 880, 310]
+}

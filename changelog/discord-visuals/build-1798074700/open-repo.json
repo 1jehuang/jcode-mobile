@@ -1,0 +1,14 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "title": "One tap from Home",
+  "caption": "Tap lake-map once. Watch for the folder name and cursor while the computer starts the chat.",
+  "alt_before": "Opening session appears above an empty message field. The folder name is missing.",
+  "alt_after": "The selected lake-map folder and a cursor in the message field appear above the Laptop label.",
+  "fixture": "repo-open",
+  "video": "tap-repo",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 444, 880, 796],
+  "focus": [0, 590, 880, 206]
+}

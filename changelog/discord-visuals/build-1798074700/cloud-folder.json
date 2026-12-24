@@ -1,0 +1,13 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "title": "Start a draft in Cloud",
+  "caption": "Select trail-guide and type while the Cloud VM is still connecting.",
+  "alt_before": "Two connection notices sit above trail-guide. The message field is empty.",
+  "alt_after": "The message field under trail-guide contains Add a boat launch, with Cloud VM below and Send still dim.",
+  "fixture": "repo-cloud",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1522, 880, 342],
+  "focus": [0, 130, 880, 212]
+}

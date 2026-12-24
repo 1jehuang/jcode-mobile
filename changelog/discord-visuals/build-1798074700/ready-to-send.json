@@ -1,0 +1,12 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "title": "Ready to send",
+  "caption": "Let the computer finish connecting. The message stays in the editor until you tap Send.",
+  "alt_before": "The lake-map chat has an empty message field and a dim Send arrow.",
+  "alt_after": "Add a boat launch is still in the lake-map editor. The Send arrow is bright.",
+  "fixture": "repo-ready",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1620, 880, 244]
+}
