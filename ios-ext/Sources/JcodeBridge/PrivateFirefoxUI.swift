@@ -30,6 +30,8 @@ private final class PrivateFirefoxUI: UIViewController {
     private var browser: PrivateFirefoxView?
     private var launch = PrivateFirefoxLaunch.idle
     private var gate = PrivateFirefoxFrameGate()
+    private var lease: PrivateFirefoxLease?
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private init(_ entry: PrivateFirefoxEntry, owner: UIWindow) {
         self.entry = entry
@@ -145,6 +147,7 @@ private final class PrivateFirefoxUI: UIViewController {
 
     private func stop() {
         gate = PrivateFirefoxFrameGate()
+        lease = nil
         launch = .idle
         operation?.cancel()
         operation = nil
@@ -232,10 +235,11 @@ private final class PrivateFirefoxUI: UIViewController {
         if address != nil {
             screen.note("Use Face ID or Touch ID to connect directly. Your screen and typing stay out of chat.")
             screen.note("The agent’s tab and session aren’t imported. Done or disconnect closes this private window. Extension and profile sign-ins may persist.")
-            screen.note("Vault opens your extension. Quick Fill requires a fresh biometric check. You confirm payments in Firefox.")
+            screen.note("Vault and Quick Fill request shortcuts you configure on the computer. You still review and submit in Firefox.")
             screen.note("Sessions end after 2 minutes idle or 15 minutes total.")
             screen.button("Take Control", "hand.tap") { [weak self] _ in self?.start(.connect) }
             if entry == .settings {
+                screen.button("Shortcut Setup", style: .plain()) { [weak self] _ in self?.setupHelp() }
                 screen.button("Remove Pairing", style: .plain(), destructive: true) { [weak self] _ in self?.removePairing() }
             }
         }
@@ -245,6 +249,17 @@ private final class PrivateFirefoxUI: UIViewController {
 
     private func cancelButton(_ screen: PrivateFirefoxReview) {
         screen.button("Cancel", style: .plain()) { [weak self] _ in self?.reset("Canceled.") }
+    }
+
+    private func setupHelp() {
+        guard active, entry == .settings else { return }
+        let screen = PrivateFirefoxReview("Extension shortcuts", symbol: "keyboard")
+        screen.note("Install your vault’s Firefox extension in this separate profile. You can always use its own menu or inline picker.")
+        screen.note("Optional: enable shortcuts on the computer. Vault sends Ctrl+Shift+Y. Quick Fill requires a site approved on the computer and a new biometric check.")
+        screen.note("In Firefox use Keys → URL, type about:addons, then press Enter. Choose the gear → Manage Extension Shortcuts.")
+        screen.note("Select only the field for filling the last-used card. Set card shortcut sends Ctrl+Shift+7. Verify the binding and any conflicts before use. If your vault lacks this command, use its picker instead.")
+        screen.button("Back") { [weak self] _ in self?.review() }
+        show(screen)
     }
 
     private func removePairing() {
@@ -319,6 +334,8 @@ private final class PrivateFirefoxUI: UIViewController {
 
     private func start(_ job: Job) {
         guard active, operation == nil else { return }
+        if case .send = job, !withinLease() { return }
+        let requested = now
         let title: String?
         switch job {
         case .pair: title = "Pairing computer…"
@@ -348,7 +365,11 @@ private final class PrivateFirefoxUI: UIViewController {
                 }
                 guard let self, !Task.isCancelled, self.client === client else { return }
                 self.operation = nil
-                if let reply { self.display(reply, after: job, requestedIn: focus) }
+                if let reply, case .send(let command) = job {
+                    guard self.withinLease() else { return }
+                    self.lease?.received(command, status: reply.status, requested: requested, at: self.now)
+                    self.display(reply, after: job, requestedIn: focus)
+                }
                 else if case .pair = job { self.reset("Paired. Take Control when you’re ready.") }
                 else { self.connected() }
             } catch {
@@ -373,6 +394,11 @@ private final class PrivateFirefoxUI: UIViewController {
 
     private func connected() {
         launch = .authenticated(entry)
+        lease = PrivateFirefoxLease(started: now)
+        // This tick also expires a held gesture or unanswered site choice.
+        let timer = Timer(timeInterval: 0.25, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
+        refresh = timer
+        RunLoop.main.add(timer, forMode: .common)
         if case .request(let host) = entry { offerSite(host) }
         else { openBrowser(openSuggestion: false) }
     }
@@ -380,18 +406,24 @@ private final class PrivateFirefoxUI: UIViewController {
     private func openBrowser(openSuggestion: Bool) {
         guard active, operation == nil, let first = launch.take(openSuggestion: openSuggestion) else { return }
         let browser = PrivateFirefoxView(frame: .zero)
-        browser.send = { [weak self] in self?.submit($0, began: $1) }
+        browser.send = { [weak self] in self?.submit($0, began: $1) ?? false }
         browser.requestCard = { [weak self] in self?.authorizeCard(began: $0) }
         self.browser = browser
         start(.send(first))
-        let timer = Timer(timeInterval: 0.25, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
-        refresh = timer
-        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func withinLease() -> Bool {
+        guard let lease else { return false }
+        guard now < lease.deadline else {
+            reset("Private session expired. Check Firefox before repeating an action.")
+            return false
+        }
+        return true
     }
 
     @objc private func poll() {
-        guard active, let browser, operation == nil, !gate.cardPinned,
-              view.isHidden || !browser.trackingInput else { return }
+        guard withinLease(), active, let browser, operation == nil, !gate.cardPinned,
+              view.isHidden || (!browser.trackingInput && lease?.mayPoll(at: now) == true) else { return }
         start(.send(.frame))
     }
 
@@ -407,15 +439,19 @@ private final class PrivateFirefoxUI: UIViewController {
         start(.send(card))
     }
 
-    private func submit(_ command: PrivateFirefoxCommand, began: TimeInterval) {
-        guard active, !view.isHidden, let browser, page === browser, browser.isUserInteractionEnabled else { return }
+    private func submit(_ command: PrivateFirefoxCommand, began: TimeInterval) -> Bool {
+        guard active, !view.isHidden, let browser, page === browser, browser.isUserInteractionEnabled,
+              withinLease() else { return false }
         let decision = gate.accept(command, began: began, polling: operation != nil, at: ProcessInfo.processInfo.systemUptime)
         switch decision {
-        case .reject: browser.hint("Page refreshed. Nothing sent. Check the screen.")
+        case .reject:
+            browser.hint("Page refreshed. Nothing sent. Check the screen.")
+            return false
         case .wait, .send:
             browser.hint()
             browser.isUserInteractionEnabled = false
             if decision == .send { start(.send(command)) }
+            return true
         }
     }
 
@@ -429,7 +465,10 @@ private final class PrivateFirefoxUI: UIViewController {
             }
         }
         switch reply.status {
-        case .stale: browser.hint("The page changed. Review it before trying again.")
+        case .stale:
+            if case .send(.frame) = job {
+                if browser.hasDraft { browser.hint("The page changed. Unsent text was cleared.") }
+            } else { browser.hint("The page changed. Review it before trying again.") }
         case .unavailable: browser.hint("That action isn’t available on this page.")
         case .sent: browser.hint("Shortcut requested. Check Firefox before continuing.")
         case .ready: break
@@ -452,7 +491,7 @@ private final class PrivateFirefoxUI: UIViewController {
             reset("Could not display Firefox safely. The session ended.")
             return
         }
-        if gate.frame?.host != reply.host || gate.frame?.assignCard != reply.assignCard { browser.clearInput() }
+        if gate.changedTarget(reply) { browser.clearInput() }
         browser.display(image, reply)
         browser.isUserInteractionEnabled = true
         show(browser)

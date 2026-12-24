@@ -7,6 +7,7 @@ struct PrivateFirefoxViewTests {
     static func main() {
         entry()
         launch()
+        lease()
         pixels()
         frameLifecycle()
         cardPin()
@@ -44,6 +45,39 @@ struct PrivateFirefoxViewTests {
         // Invalid bytes must not silently fall through to trusted settings.
         let invalid: [CChar] = [-1, 0]
         precondition(invalid.withUnsafeBufferPointer { PrivateFirefoxEntry($0.baseAddress) } == nil)
+    }
+
+    static func lease() {
+        // Slow replies arriving just before the next 250 ms tick must still
+        // leave a full interval for an exact-sequence Quick Fill tap.
+        for latency in [0.24, 0.49, 0.74] {
+            var clock = PrivateFirefoxLease(started: 0)
+            clock.received(.frame, status: .ready, requested: 0, at: latency)
+            var gate = PrivateFirefoxFrameGate()
+            _ = gate.display(frame(), at: latency)
+            precondition(!clock.mayPoll(at: latency + 0.01))
+            precondition(!clock.mayPoll(at: latency + 0.24))
+            guard case .card? = gate.pinCard(began: latency + 0.08, polling: false, at: latency + 0.2) else {
+                preconditionFailure()
+            }
+            precondition(clock.mayPoll(at: latency + 0.25))
+        }
+        var clock = PrivateFirefoxLease(started: 1)
+        clock.received(.navigate("demo.test"), status: .ready, requested: 10, at: 12)
+        clock.received(.frame, status: .ready, requested: 20, at: 21)
+        clock.received(.card, status: .stale, requested: 30, at: 31)
+        clock.received(.vault, status: .unavailable, requested: 40, at: 41)
+        precondition(clock.deadline == 121 && !clock.mayPoll(at: 121))
+        // A held gesture stops polling. A late success cannot revive the lease.
+        var held = clock
+        held.received(.text("demo"), status: .ready, requested: 120, at: 122)
+        precondition(held.deadline == 121)
+        clock.received(.card, status: .sent, requested: 50, at: 61)
+        precondition(clock.deadline == 170)
+        for time in stride(from: 100.0, through: 850, by: 50) {
+            clock.received(.tap(x: 1, y: 2), status: .ready, requested: time, at: time + 1)
+        }
+        precondition(clock.deadline == 901 && !clock.mayPoll(at: 901))
     }
 
     static func pixels() {
@@ -215,15 +249,24 @@ struct PrivateFirefoxViewTests {
         for invalid in ["", "\n", "\t", "\r", "\u{7f}", "é", "🙂", "paste"] {
             precondition(!draft.append(invalid))
         }
-        precondition(draft.take() == nil)
+        precondition(draft.text == nil)
         for _ in 0..<128 { precondition(draft.append("~")) }
         precondition(!draft.append("a") && draft.count == 128)
         draft.delete()
         precondition(draft.append(" "))
-        precondition(draft.take() == String(repeating: "~", count: 127) + " ")
-        precondition(draft.take() == nil && draft.count == 0)
+        let text = String(repeating: "~", count: 127) + " "
+        var gate = PrivateFirefoxFrameGate()
+        _ = gate.display(frame(), at: 10)
+        precondition(gate.accept(.text(draft.text!), began: 9, polling: false, at: 10.1) == .reject)
+        precondition(draft.text == text && draft.count == 128)
+        precondition(!gate.changedTarget(frame(2)))
+        for target in [frame(status: .stale), frame(host: "next.test"), frame(card: false), frame(vault: false)] {
+            precondition(gate.changedTarget(target))
+        }
+        draft.clear()
+        precondition(draft.text == nil && draft.count == 0)
         precondition(draft.append("x"))
         draft.clear()
-        precondition(draft.take() == nil)
+        precondition(draft.text == nil)
     }
 }

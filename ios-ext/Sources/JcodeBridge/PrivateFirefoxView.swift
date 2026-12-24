@@ -115,7 +115,7 @@ final class PrivateFirefoxReview: UIScrollView {
 }
 
 final class PrivateFirefoxView: UIStackView {
-    var send: ((PrivateFirefoxCommand, TimeInterval) -> Void)?
+    var send: ((PrivateFirefoxCommand, TimeInterval) -> Bool)?
     var requestCard: ((TimeInterval) -> Void)?
     private let origin = UILabel()
     private let cardPanel = UIStackView()
@@ -131,6 +131,7 @@ final class PrivateFirefoxView: UIStackView {
     }
 
     var trackingCard: Bool { card.isTracking }
+    var hasDraft: Bool { keyboard.hasText }
     var trackingInput: Bool {
         trackingCard || canvas.isTracking || canvas.isZooming || [typing, keys, tools].contains { row in
             row.arrangedSubviews.contains { ($0 as? UIControl)?.isTracking == true }
@@ -232,8 +233,10 @@ final class PrivateFirefoxView: UIStackView {
         discard.accessibilityLabel = "Discard unsent text and close keyboard"
         discard.widthAnchor.constraint(equalToConstant: 44).isActive = true
         let insert = FirefoxButton("Insert", nil, style: .filled()) { [weak self] began in
-            guard let self, let text = self.keyboard.take() else { return }
-            self.issue(.text(text), began)
+            // Admission consumes the draft. A locally rejected press has
+            // not written anything, so the user can still review or edit it.
+            guard let self, let text = self.keyboard.text, self.send?(.text(text), began) == true else { return }
+            self.clearInput()
         }
         insert.isEnabled = false
         keyboard.changed = { [weak insert] in insert?.isEnabled = $0 }
@@ -276,32 +279,35 @@ final class PrivateFirefoxView: UIStackView {
     }
 
     private func issue(_ command: PrivateFirefoxCommand, _ began: TimeInterval) {
-        guard canChangeFocus else { return }
+        guard canChangeFocus, send?(command, began) == true else { return }
         keyboard.clear()
         showTyping(false)
-        send?(command, began)
     }
 
     func authorizingCard() {
         isUserInteractionEnabled = false
         card.isEnabled = false
         card.configuration?.showsActivityIndicator = true
-        hint("Authorizing. Done cancels.")
+        hint("Authorizing. Done closes the session.")
     }
 
     func display(_ image: UIImage?, _ frame: PrivateFirefoxReply) {
         if let image { canvas.image = image }
         let action = frame.cardAction
         let setup = action == .assign
-        let site = setup ? "Firefox · Add-ons Manager" : frame.host.map { "https://\($0)" }
+        let site = setup ? "Firefox · Add-ons Manager" : frame.host.map { "Tab: https://\($0)" }
         origin.text = site ?? "No verified HTTPS site"
         origin.textColor = site == nil ? .secondaryLabel : .label
         vault.isEnabled = frame.vault
         let title = setup ? "Set card shortcut" : "Quick Fill last card"
         if card.configuration?.title != title { card.configuration?.title = title }
         if card.configuration?.showsActivityIndicator == true { card.configuration?.showsActivityIndicator = false }
-        cardNote.text = setup ? "Click the last-used card shortcut field first."
-                              : "Face ID or Touch ID. You still submit in Firefox."
+        switch action {
+        case .assign: cardNote.text = "Check the selected row is your vault’s last-used card command."
+        case .fill: cardNote.text = "Face ID or Touch ID requests the shortcut. Check Firefox before submitting."
+        case nil: cardNote.text = frame.host == nil ? "Use your extension in Firefox, or choose a shortcut field in Add-ons."
+                                                   : "Quick Fill needs an allowed site. Tap outside form fields to focus the page."
+        }
         card.accessibilityLabel = site.map { "\(title) on \($0)" }
         card.accessibilityHint = cardNote.text
         card.isEnabled = action != nil

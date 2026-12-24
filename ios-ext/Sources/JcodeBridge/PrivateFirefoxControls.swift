@@ -66,6 +66,35 @@ extension PrivateFirefoxReply {
     }
 }
 
+/// The local privacy cutoff does not depend on a network callback, a timer
+/// tick landing between gestures, or whether Firefox is still responding.
+struct PrivateFirefoxLease {
+    private let absolute: TimeInterval
+    private(set) var deadline: TimeInterval
+    private var nextPoll: TimeInterval
+
+    init(started: TimeInterval) {
+        absolute = started + 15 * 60
+        deadline = started + 120
+        nextPoll = started
+    }
+
+    func mayPoll(at now: TimeInterval) -> Bool { now >= nextPoll && now < deadline }
+
+    mutating func received(_ command: PrivateFirefoxCommand, status: PrivateFirefoxStatus,
+                           requested: TimeInterval, at now: TimeInterval) {
+        guard requested <= now, now < deadline else { return }
+        // Give the user a real tap interval after a response, even if the
+        // network takes almost exactly a multiple of the timer period.
+        nextPoll = now + 0.25
+        guard status == .ready || status == .sent else { return }
+        switch command {
+        case .frame, .navigate, .close: break
+        default: deadline = min(absolute, requested + 120)
+        }
+    }
+}
+
 /// At most one deliberate action can wait for a read. A changed frame, a
 /// timeout, an interruption or an already issued action invalidates the touch.
 struct PrivateFirefoxFrameGate {
@@ -106,10 +135,14 @@ struct PrivateFirefoxFrameGate {
         visibleSince != nil && (0...1.5).contains(now - refreshedAt)
     }
 
+    func changedTarget(_ next: PrivateFirefoxReply) -> Bool {
+        next.status == .stale || next.host != frame?.host || next.card != frame?.card ||
+            next.assignCard != frame?.assignCard || next.vault != frame?.vault
+    }
+
     mutating func display(_ next: PrivateFirefoxReply, at now: TimeInterval) -> PrivateFirefoxCommand? {
         cardPinned = false
-        let same = next.status == .ready && next.host == frame?.host && next.vault == frame?.vault &&
-                   next.card == frame?.card && next.assignCard == frame?.assignCard && next.jpeg == frame?.jpeg
+        let same = next.status == .ready && !changedTarget(next) && next.jpeg == frame?.jpeg
         frame = next
         if !same || !fresh(now) {
             invalidate()
@@ -167,10 +200,7 @@ struct PrivateFirefoxDraft {
 
     mutating func delete() { _ = value.popLast() }
     mutating func clear() { value = "" }
-    mutating func take() -> String? {
-        defer { clear() }
-        return value.isEmpty ? nil : value
-    }
+    var text: String? { value.isEmpty ? nil : value }
 }
 
 #if canImport(UIKit)
@@ -316,7 +346,7 @@ final class PrivateFirefoxKeyboard: UIControl, UIKeyInput {
     }
 
     func deleteBackward() { draft.delete(); refresh() }
-    func take() -> String? { defer { refresh() }; return draft.take() }
+    var text: String? { draft.text }
     func clear() { resignFirstResponder(); draft.clear(); refresh() }
 
     private func refresh() {
