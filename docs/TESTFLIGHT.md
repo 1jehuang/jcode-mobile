@@ -6,7 +6,7 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1798141988, rebuild of 121 with no app changes, December 24, 2026 (UTC)
 
-- **Internal only.** App Store Connect showed the build as `VALID` and `IN_BETA_TESTING` internally at 20:08 UTC. External state `READY_FOR_BETA_SUBMISSION`, waiting for the managed queue. JcodeTestFlightOrdinal `122`.
+- **External release.** App Store Connect showed the build as `VALID`, in Public Beta and `IN_BETA_TESTING` internally and externally at 20:12 UTC. JcodeTestFlightOrdinal `122`. Discord message `1585751445314076673`, text only.
 - **Signed Mobile** `67a666b0678a2442923a31d3c2b1bcf65d9cc509`. **Jcode** `8d45fe231c9c7e5aaad5d30773f63ce139ed5b33`. **IPA SHA-256** `115413bfac79cb2f3e0dd9f6a5a9654bc29a57f532fc2d4ea2a616c07754d240`. Source SHA-256 `ef75c49397f311d495ada868f5875c0cbd8f4b5ac05ca30ab642d59c63a18074`, identical to 121.
 - Text-only notes because nothing visible changed. The full suite was not rerun. It passed on `4088e59`, which has the same app inputs. No physical iPhone test.
 
