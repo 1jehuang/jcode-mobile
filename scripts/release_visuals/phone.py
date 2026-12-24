@@ -12,18 +12,22 @@ import time
 
 # Only named actions, never scene-supplied commands, environment, or URLs.
 # Geometry is in points. X11 draws at 2x, including text and vector icons.
+PUBLIC_ACTIVITY = {'studio-activity': (390, 844), 'studio-activity-large': (320, 568)}
 PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-viewer': (375, 667),
-               'trail-chart': (390, 844), 'trail-keyboard': (390, 844), 'trail-syntax': (390, 844)}
+               'trail-chart': (390, 844), 'trail-keyboard': (390, 844), 'trail-syntax': (390, 844),
+               **PUBLIC_ACTIVITY}
 PUBLIC_REVIEW = {'market-swipe': 'swipe-ready', 'market-fresh': 'swipe-live',
                  'market-followup': 'review-update', 'market-wait': 'review-update'}
 PUBLIC_CONTINUITY = {'library-reply': 'same-chat-finish', 'library-send': 'same-chat-send',
                      'library-uncertain': 'same-chat-uncertain', 'library-copy': 'same-chat-copy',
                      'library-live': 'same-chat-live', 'library-interleave': 'same-chat-interleave',
                      'library-missed': 'same-chat-missed', 'library-echo': 'same-chat-echo',
+                     'library-paused': 'same-chat-paused', 'library-paused-large': 'same-chat-paused-large',
                      'library-loop': 'md-mermaid-loop', 'library-wire': 'md-mermaid-wire'}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
-           **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844))}
+           **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844)),
+           'library-paused-large': (320, 568)}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
 # Both sources need the native runner, even for a follow-up left in the editor.
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
@@ -62,8 +66,9 @@ INTERNAL_DEVICES = dict.fromkeys((
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'route-running', 'route-unpriced', 'route-partial',
 ), (390, 844))
-LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
-INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *LARGE_TEXT), (320, 568)))
+INTERNAL_LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
+INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *INTERNAL_LARGE_TEXT), (320, 568)))
+LARGE_TEXT = (*INTERNAL_LARGE_TEXT, 'studio-activity-large', 'library-paused-large')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
 SIZES = DEVICES | INTERNAL_DEVICES

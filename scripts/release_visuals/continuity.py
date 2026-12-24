@@ -354,6 +354,12 @@ class LibraryChat(Chat):
     draft = 'What if two people pick the same line?'
     reply = 'Ask what each person noticed about it.'
 
+    def __init__(self, action):
+        super().__init__(action)
+        if action in PAUSED:
+            # Keep the draft and alert together even at 1.8x text on the narrow phone.
+            self.draft = 'Who reads next?'
+
 
 def start(action, profile, *, library=False):
     _private()

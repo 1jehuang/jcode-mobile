@@ -3,6 +3,7 @@ import base64
 import io
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -20,7 +21,8 @@ class PublicSyncTests(unittest.TestCase):
         pins = previews.sources()
         scenes = render.recipes(sorted(previews.SCENES.glob('*/*.json')), pins)
         linked = {s['fixture']: s for _, s in scenes if s.get('fixture') in phone.PUBLIC_SYNC}
-        self.assertEqual(linked.keys(), phone.PUBLIC_SYNC.keys())
+        # Studio recipes have unpinned examples until the first public release.
+        self.assertEqual(linked.keys() | set(public_sync.STUDIO), phone.PUBLIC_SYNC.keys())
         for action, scene in linked.items():
             with self.subTest(action=action), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
                 args, env = phone.sandbox(scene, '/app', None)
@@ -32,6 +34,84 @@ class PublicSyncTests(unittest.TestCase):
                 for extra in (dict(draft='changed'), dict(messages=[]), dict(api_base='http://localhost')):
                     with self.assertRaises(ValueError):
                         render.validate(scene | extra, pins)
+
+    def test_public_composer_examples_are_unpinned_stills_with_fixed_inputs(self):
+        examples = json.loads((previews.ROOT / 'docs/examples/public-composer.json').read_bytes())
+        self.assertCountEqual([s['fixture'] for s in examples], [*public_sync.STUDIO, 'library-paused',
+                                                                 'library-paused-large'])
+        pins = {'build-1': dict(revision='1' * 40, staged=False), 'build-2': dict(revision='2' * 40)}
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'build-2'
+        folder.mkdir()
+        paths = []
+        for template in examples:
+            self.assertFalse({'before', 'after', 'published_at', 'entry', 'video'} & template.keys())
+            path = folder / (template['fixture'] + '.json')
+            scene = template | dict(before='build-1', after='build-2', published_at='2026-12-21T00:00:00Z')
+            path.write_text(json.dumps(scene))
+            paths.append(path)
+        for path, scene in render.recipes(paths, pins):
+            action = path.stem
+            with self.subTest(action=action), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+                args, env = phone.sandbox(scene, '/app', None)
+                large = action.endswith('-large')
+                self.assertEqual(env['JCODE_MOBILE_SIZE'], '320x568' if large else '390x844')
+                self.assertEqual(env.get('JCODE_MOBILE_TEXT_SCALE'), '1.8' if large else None)
+                self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '0')
+                self.assertNotIn('/internal.py', args)
+                self.assertNotIn('/icon.png', args)
+                studio = action in public_sync.STUDIO
+                self.assertEqual('/fixtures/public_sync.py' in args, studio)
+                self.assertEqual('/fixtures/continuity.py' in args, not studio)
+                self.assertEqual(env.get('JCODE_MOBILE_OPEN_URL'), 'jcode://session/preview' if studio else None)
+                for side in ('before', 'after'):
+                    expected = previews.APP if studio else previews.CONTINUITY_FIXTURE
+                    self.assertEqual(render._preview(scene, side)[1], expected)
+                for change in (dict(draft='x'), dict(draft=' '), dict(video='observe'), dict(source='candidate'),
+                               dict(messages=[]), dict(api_base='http://localhost')):
+                    with self.assertRaises(ValueError):
+                        render.validate(scene | change, pins)
+                with self.assertRaisesRegex(ValueError, 'Unknown phone fixture'):
+                    render.validate({k: v for k, v in scene.items() if k != 'published_at'}, pins, internal=True)
+
+    def test_studio_serves_one_live_context_and_no_command_writes(self):
+        self.assertCountEqual(public_sync.STUDIO, phone.PUBLIC_ACTIVITY)
+        page = public_sync.snapshot('studio-activity')
+        self.assertEqual(page, public_sync.snapshot('studio-activity-large'))
+        row = page['session']
+        self.assertEqual((row['host'], row['live'], row['busy']), ('Studio', True, True))
+        self.assertNotIn('runtime', row)  # Not a native continuity session.
+        self.assertEqual(row['context']['runtime'], 'serverless')
+        self.assertEqual([(r['kind'], r['name'], r['state']) for r in row['context']['execution_environments']],
+                         [('device', 'Press', 'busy'), ('sandbox', 'Sandbox 3', 'idle'), ('device', 'Proof', 'offline')])
+        self.assertIn('poster', page['messages'][0]['text'])
+        with self.assertRaises(ValueError):
+            public_sync.snapshot('execution-mixed')
+        account = {}
+        with (patch.object(public_sync, '__file__', '/fixtures/public_sync.py'),
+              patch.object(Path, 'is_file', return_value=True),
+              patch.object(public_sync, 'ThreadingHTTPServer') as server,
+              patch.object(public_sync.threading, 'Thread')):
+            server.return_value.server_port = 12345
+            ready = public_sync.start('studio-activity', account.update)
+        address, handler = server.call_args.args
+        self.assertEqual(address, ('127.0.0.1', 0))
+        self.assertEqual(account['api_base'], 'http://127.0.0.1:12345')
+        self.assertEqual(account['api_key'], 'studio-preview-only')
+        self.assertFalse(hasattr(handler, 'do_POST'))
+        unexpected = Mock(path='/mobile/sessions/other?after_seq=-1')
+        handler.do_GET(unexpected)
+        unexpected.send_error.assert_called_once_with(404)
+        for path, expected in [('/auth/verify', {'name': 'Offline preview'}),
+                               ('/mobile/commands?receipt=1', {'commands': []}),
+                               ('/mobile/sessions?limit=500&include_live=1', {'sessions': [row]}),
+                               ('/mobile/sessions/preview?metadata=1&limit=1&after_seq=-1', {'session': row}),
+                               ('/mobile/sessions/preview?after_seq=-1&tail=1&prompt_hint=1', page)]:
+            self.assertFalse(ready.is_set())
+            request = Mock(path=path, wfile=io.BytesIO())
+            handler.do_GET(request)
+            request.send_response.assert_called_once_with(200)
+            self.assertEqual(json.loads(request.wfile.getvalue()), expected)
+        self.assertTrue(ready.is_set())
 
     def test_trail_charts_use_text_only_and_keyboard_does_not_change_the_reply(self):
         page = public_sync.snapshot('trail-chart')
