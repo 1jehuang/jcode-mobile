@@ -61,6 +61,8 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Expected the matched same-chat timeline')
     if fixture in phone.PUBLIC_REVIEW and (draft or scene.get('video') != phone.PUBLIC_REVIEW[fixture]):
         raise ValueError('Expected an empty draft and the matched market review timeline')
+    if fixture in phone.PUBLIC_ACTIVITY and (draft or 'video' in scene):
+        raise ValueError('Studio activity requires a still comparison with an empty draft')
     empty = (fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC or fixture in phone.PUBLIC_REVIEW
              or fixture in phone.PUBLIC_CONTINUITY)
     if not internal and empty != (not draft.strip()):
@@ -127,9 +129,9 @@ def _preview(scene, side):
     # The first same-chat comparison predates the Linux test transport on
     # one side. Later comparisons use the same debug runner on both.
     version = scene[side]
-    action = scene['fixture']
-    if action in phone.CONTINUITY_ACTIONS and (
-            side == 'after' or action in phone.MATCHED_CHATS or action in phone.FOLLOWUP_ACTIONS):
+    action = phone.PUBLIC_CONTINUITY.get(scene['fixture'], scene['fixture'])
+    if action in phone.CONTINUITY and (
+            side == 'after' or action in phone.MATCHED_CHATS or action in phone.FOLLOWUPS):
         return previews.CONTINUITY_PREFIX + version, previews.CONTINUITY_FIXTURE
     return version, previews.APP
 

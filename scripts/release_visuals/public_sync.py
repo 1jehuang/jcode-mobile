@@ -7,6 +7,9 @@ from pathlib import Path
 import threading
 
 
+STUDIO = ('studio-activity', 'studio-activity-large')
+
+
 def snapshot(action):
     session = dict(session_id='preview', source='local', title='Release notes', live=True,
                    busy=action == 'jump-status')
@@ -26,6 +29,15 @@ def snapshot(action):
                     dict(role='user', text='Run the tests.'),
                     dict(role='assistant', text='🔧 bash: cargo test', display_text='', tool_calls=[
                         dict(id='tests', name='bash', input=dict(command='cargo test'))])]
+    elif action in STUDIO:
+        # Display-only facts from the live context, not a hosted chat or a tool run.
+        session.update(title='Poster studio', host='Studio', busy=True, context=dict(
+            runtime='serverless', execution_machine='Studio', repo='posters', model='gpt-5.2', auth_method='oauth',
+            execution_environments=[dict(kind='device', name='Press', state='busy'),
+                                    dict(kind='sandbox', name='Sandbox 3', state='idle'),
+                                    dict(kind='device', name='Proof', state='offline')]))
+        messages = [dict(role='user', text='Check the poster margins.'),
+                    dict(role='assistant', text='I’ll compare the print and screen layouts.')]
     elif action in ('trail-chart', 'trail-keyboard'):
         messages = [dict(role='user', text='How do we choose a trail?'),
                     dict(role='assistant', text=(
@@ -57,18 +69,24 @@ def start(action, profile):
     page = snapshot(action)
     ready = threading.Event()
     # Old snapshots predate session metadata and the optional tail protocol.
-    # The trail examples use the newer client, with a complete two-row page.
+    # Trail and studio examples use newer clients, with a complete two-row page.
     lookup = {'/mobile/sessions/preview?limit=1&after_seq=-1'}
     transcript = {'/mobile/sessions/preview?after_seq=-1'}
-    trail = action in ('trail-chart', 'trail-keyboard', 'trail-syntax')
-    if trail:
+    studio = action in STUDIO
+    current = studio or action in ('trail-chart', 'trail-keyboard', 'trail-syntax')
+    if current:
         meta = '/mobile/sessions/preview?metadata=1&limit=1&after_seq=-1'
         lookup.update((meta, meta + '&live_tail=1&prompt_hint=1'))
         transcript.add('/mobile/sessions/preview?after_seq=-1&tail=1&prompt_hint=1')
 
     class Session(BaseHTTPRequestHandler):
         def do_GET(self):
-            if trail and self.path == '/mobile/sessions':
+            if studio and self.path == '/auth/verify':
+                body = dict(name='Offline preview')
+            elif studio and self.path == '/mobile/commands?receipt=1':
+                body = dict(commands=[])
+            elif (current and self.path == '/mobile/sessions') or (
+                    studio and self.path == '/mobile/sessions?limit=500&include_live=1'):
                 body = dict(sessions=[page['session']])
             elif self.path in lookup:
                 body = dict(session=page['session'])
@@ -91,7 +109,9 @@ def start(action, profile):
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Session)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    profile(dict(api_key='', name='Offline preview', api_base=f'http://127.0.0.1:{server.server_port}'))
+    # The studio pins reject empty bearer values before reaching loopback.
+    profile(dict(api_key='studio-preview-only' if studio else '', name='Offline preview',
+                 api_base=f'http://127.0.0.1:{server.server_port}'))
     return ready
 
 

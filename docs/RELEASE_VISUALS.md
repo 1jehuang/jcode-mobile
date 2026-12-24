@@ -435,6 +435,24 @@ private Pine Cove comparisons, binaries or source ledger into a public run.
 | `library-uncertain` | `send-text` | Withhold confirmation. Keep the draft visible. A second request fails the capture. |
 | `library-copy` | Still | Open the drawer to show the last-sync warning. Do not tap the copy control. |
 
+### Public composer stills
+
+The [four unpinned examples](examples/public-composer.json) use an empty
+recipe draft. Add the verified public build pair, exact `entry` and UTC
+`published_at` only after release. Review the suggested crops and descriptions
+against both captures. Each `-large` variant uses the same inputs on a 320×568
+phone with 1.8× text instead of the standard 390×844 phone.
+
+* `studio-activity` and `studio-activity-large` use the stock app and read-only
+  public sync fixture. The poster studio reports Press busy, Sandbox 3 idle
+  and Proof offline. A fixed dummy key lets the current client reach private
+  loopback. No tool runs. Compare the status lines, not account usage.
+* `library-paused` and `library-paused-large` use the separately receipted
+  continuity runner on **both** sides. The computer is live but idle. Type
+  “Who reads next?” without tapping Send. The earlier app makes no hosted
+  read. The newer app checks the last result and sees an unknown outcome.
+  Check the full and compact warnings and the unchanged draft.
+
 ### Active same-chat follow-ups
 
 For comparisons against #117, **both** apps already have the native reader.
@@ -481,6 +499,21 @@ without build IDs, copy or audience-specific metadata:
 ```json
 {"fixture":"library-echo","appearance":"light","draft":"","crop":[0,976,780,656]}
 ```
+
+### Larger Mermaid flowcharts
+
+Use the receipted same-chat runner on **both** sides, an empty draft and no
+`video`. Both transports serve the same two messages within each comparison.
+Prepare the public Book club examples separately from the private ones.
+
+| Internal | Public | Review target |
+| --- | --- | --- |
+| `md-mermaid-loop` | `library-loop` | A delivery round or a book return. Compare the source block with the 14-node diagram, including the line back to the first step. |
+| `md-mermaid-wire` | `library-wire` | One tap at `(491, 459)` in native pixels on Edit → Save. Keep the highlighted line and the selection caption in view. Check for File → Send or Book → Lend on the older app. |
+
+Never time a source fallback against a successful diagram. For the separate
+[uncached layout benchmark](../scripts/bench-mermaid/README.md), use only the
+two **build** medians from a fresh run on each audience’s verified source pair.
 
 ### Phone dimensions and crops
 

@@ -23,6 +23,7 @@ ACTIVE_SEND = (LIVE, *HOSTED)
 WORKING = ('same-chat-active', 'same-chat-finish', *ACTIVE_SEND)
 FOLLOWUPS = (*ACTIVE_SEND, ECHO)
 PAUSED = ('same-chat-paused', 'same-chat-paused-large')
+LOOP, WIRE = 'md-mermaid-loop', 'md-mermaid-wire'
 SEND = ('same-chat-send', 'same-chat-uncertain')
 WITH_DRAFT = (*SEND, *FOLLOWUPS, *PAUSED,
               'same-chat-ready', 'same-chat-blocked', 'same-chat-unknown', 'same-chat-waiting')
@@ -65,6 +66,7 @@ class Chat:
     history, partial, answer, draft, reply = HISTORY, PARTIAL, ANSWER, DRAFT, REPLY
 
     diagram = (
+        'Delivery route', 'deliveries',
         'How does a delivery round work?',
         '### Delivery loop\n\n```mermaid\n'
         'flowchart TD\nA[Take order] --> B[Check address]\nB --> C{Nearby?}\n'
@@ -74,17 +76,18 @@ class Chat:
         'K --> M\nL --> M\nD --> N[Next order]\nM --> N\nN --> A\n'
         '```',
     )
+    wire = (
+        'File actions', 'file-actions',
+        'Show the edit and save steps.',
+        '```mermaid\nflowchart TD; A[File]; B[Read]; C((Sync)); D[Save]; E(Edit); '
+        'F(Send); A --> C; A --> D; A --> B; E ==> D; A --> F\n```',
+    )
 
     def __init__(self, action):
-        if action == 'md-mermaid-loop':
-            self.title, self.folder = 'Delivery route', 'deliveries'
-            question, self.answer = self.diagram
+        if action in (LOOP, WIRE):
+            data = self.diagram if action == LOOP else self.wire
+            self.title, self.folder, question, self.answer = data
             self.history = (('user', question),)
-        elif action == 'md-mermaid-wire':
-            self.title, self.folder = 'File actions', 'file-actions'
-            self.history = (('user', 'Show the edit and save steps.'),)
-            self.answer = ('```mermaid\nflowchart TD; A[File]; B[Read]; C((Sync)); D[Save]; E(Edit); '
-                           'F(Send); A --> C; A --> D; A --> B; E ==> D; A --> F\n```')
         elif action not in (*WITH_DRAFT, 'same-chat-copy', 'same-chat-active', 'same-chat-finish'):
             raise ValueError('Unknown same-chat fixture')
         self.action = action
@@ -239,7 +242,11 @@ class Chat:
 
     def interact(self, touch):
         _private()
-        if self.action == 'same-chat-copy':
+        if self.action == WIRE:
+            # Midpoint of Edit → Save in the 2x phone preview. A nearby
+            # transparent button for the last edge used to intercept this tap.
+            touch('mousemove', 491, 459, 'click', 1, 'sleep', '0.35')
+        elif self.action == 'same-chat-copy':
             # Open the drawer on both versions without tapping the copy option.
             touch('mousemove', 24, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 125, 670,
                   'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1, 'sleep', '0.5')
@@ -283,7 +290,10 @@ class Chat:
                     raise RuntimeError('Expected one follow-up and its receipt or finished history on the correct route')
             return
         expected = {'ready'}
-        if self.action in PAUSED:
+        if self.action in (LOOP, WIRE):
+            if not native or not self.ready.is_set() or self.sent:
+                raise RuntimeError('Expected a read-only flowchart in the native chat preview')
+        elif self.action in PAUSED:
             # Both runners have the reader. #117 never asks about an idle
             # computer before Send. Neither side should submit this draft.
             if (not native or source not in ('baseline', 'candidate') or not self.ready.is_set()
@@ -310,6 +320,24 @@ class Chat:
 class LibraryChat(Chat):
     """Separate public editorial inputs. Same transport, timing and controls on both sides."""
     title, folder = 'Book club', 'book-club'
+    diagram = (
+        title, folder,
+        'How do we handle book returns?',
+        '### Book returns\n\n```mermaid\n'
+        'flowchart TD\nA[Scan book] --> B[Review holds]\nB --> C{On hold?}\n'
+        'C -->|No| D[Reshelve]\nC -->|Yes| E[Find reader]\nE --> F[Send note]\n'
+        'F --> G[Wait]\nG --> H[Pack]\nH --> I{Pickup?}\nI -->|Desk| J[Checkout]\n'
+        'I -->|Door| K[Deliver]\nI -->|Box| L[Locker]\nJ --> M[Log loan]\n'
+        'K --> M\nL --> M\nD --> N[Next book]\nM --> N\nN --> A\n'
+        '```',
+    )
+    # Keep all six labels four letters long so the same tap hits the same stroke.
+    wire = (
+        title, folder,
+        'Show the book catalog actions.',
+        '```mermaid\nflowchart TD; A[Book]; B[Read]; C((Sync)); D[Save]; E(Edit); '
+        'F(Lend); A --> C; A --> D; A --> B; E ==> D; A --> F\n```',
+    )
     history = (
         ('user', 'Help me plan a book club at the library.'),
         ('assistant', 'Pick a short story everyone can read in a week.'),
@@ -325,6 +353,12 @@ class LibraryChat(Chat):
     answer = partial + ' Take turns sharing why it stood out.'
     draft = 'What if two people pick the same line?'
     reply = 'Ask what each person noticed about it.'
+
+    def __init__(self, action):
+        super().__init__(action)
+        if action in PAUSED:
+            # Keep the draft and alert together even at 1.8x text on the narrow phone.
+            self.draft = 'Who reads next?'
 
 
 def start(action, profile, *, library=False):
