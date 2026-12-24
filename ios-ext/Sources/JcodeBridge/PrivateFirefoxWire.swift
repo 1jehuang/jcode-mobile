@@ -236,15 +236,17 @@ struct PrivateFirefoxWire {
               sequence < .max, packet.dropFirst().firstUInt32 == sequence + 1 else { throw invalid }
         let start = packet.startIndex
         let flags = packet[start + 6], size = Int(packet[start + 7])
-        guard let status = PrivateFirefoxStatus(rawValue: packet[start + 5]), flags <= 5,
+        guard let status = PrivateFirefoxStatus(rawValue: packet[start + 5]), flags <= 4,
               size <= 120, packet.count > 8 + size else { throw invalid }
         switch command {
         case .card: guard status != .ready, status != .sent || authorized else { throw invalid }
-        case .vault: break
+        case .vault: guard status != .ready else { throw invalid }
         default: guard status != .sent else { throw invalid }
         }
         let name = size == 0 ? nil : String(decoding: packet.dropFirst(8).prefix(size), as: UTF8.self)
-        guard name.map(privateFirefoxHost) ?? (flags & 2 == 0),
+        // Page shortcuts require a verified HTTPS host. The manager can
+        // only offer assignment, never a menu key that it could record.
+        guard name.map(privateFirefoxHost) ?? (flags & 3 == 0),
               flags & 4 == 0 || name == nil else { throw invalid }
         let jpeg = Data(packet.dropFirst(8 + size))
         guard Self.validImage(jpeg) else { throw invalid }

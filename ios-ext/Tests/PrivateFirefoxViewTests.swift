@@ -204,10 +204,11 @@ struct PrivateFirefoxViewTests {
     }
 
     static func cardTargets() {
-        let manager = frame(host: nil, card: false, assignCard: true)
-        let unknown = frame(host: nil, card: false)
+        let manager = frame(host: nil, vault: false, card: false, assignCard: true)
+        let unknown = frame(host: nil, vault: false, card: false)
         precondition(frame().cardAction == .fill("demo.test") && manager.cardAction == .assign)
         for invalid in [unknown, frame(host: nil), frame(card: false), frame(assignCard: true),
+                        frame(host: nil, vault: true, card: false, assignCard: true),
                         frame(host: nil, assignCard: true), frame(card: false, assignCard: true)] {
             var gate = PrivateFirefoxFrameGate()
             precondition(invalid.cardAction == nil && gate.display(invalid, at: 1) == nil)
@@ -224,6 +225,7 @@ struct PrivateFirefoxViewTests {
         }
         var gate = PrivateFirefoxFrameGate()
         precondition(gate.display(manager, at: 1) == nil)
+        precondition(gate.accept(.vault, began: 1.1, polling: false, at: 1.2) == .reject)
         precondition(gate.pinCard(began: 1.1, polling: true, at: 1.2) == nil)
         guard case .card? = gate.pinCard(began: 1.3, polling: false, at: 1.4) else { preconditionFailure() }
         gate.loseFocus()

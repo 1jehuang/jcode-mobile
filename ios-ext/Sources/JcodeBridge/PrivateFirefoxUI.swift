@@ -255,7 +255,8 @@ private final class PrivateFirefoxUI: UIViewController {
         guard active, entry == .settings else { return }
         let screen = PrivateFirefoxReview("Extension shortcuts", symbol: "keyboard")
         screen.note("Install your vault’s Firefox extension in this separate profile. You can always use its own menu or inline picker.")
-        screen.note("Optional: enable shortcuts on the computer. Vault sends Ctrl+Shift+Y. Quick Fill requires a site approved on the computer and a new biometric check.")
+        screen.note("Optional: enable shortcuts on the computer. Vault sends Ctrl+Shift+U on a focused HTTPS page. Use it only if this opens your vault menu, not a fill or submit command.")
+        screen.note("Quick Fill requires a site approved on the computer and a new biometric check. Close any popup and tap outside text fields to focus the page.")
         screen.note("In Firefox use Keys → URL, type about:addons, then press Enter. Choose the gear → Manage Extension Shortcuts.")
         screen.note("Select only the field for filling the last-used card. Set card shortcut sends Ctrl+Shift+7. Verify the binding and any conflicts before use. If your vault lacks this command, use its picker instead.")
         screen.button("Back") { [weak self] _ in self?.review() }

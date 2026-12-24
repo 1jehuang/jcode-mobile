@@ -60,7 +60,7 @@ extension PrivateFirefoxReply {
     var cardAction: CardAction? {
         switch (card, host, assignCard) {
         case (true, let host?, false) where privateFirefoxHost(host): return .fill(host)
-        case (false, nil, true): return .assign
+        case (false, nil, true) where !vault: return .assign
         default: return nil
         }
     }

@@ -198,6 +198,7 @@ struct PrivateFirefoxWireTests {
             rejects(try wire.cardChallenge(bad))
         }
         rejects(try wire.reply(Sample.frame(2), to: .card, authorized: true))
+        rejects(try wire.reply(Sample.frame(2), to: .vault))
         rejects(try wire.reply(Sample.frame(2, status: 3), to: .card))
         let stale = try wire.reply(Sample.frame(2, status: 1, flags: 0, name: ""), to: .card)
         precondition(stale.status == .stale && stale.host == nil && !stale.vault && !stale.card)
@@ -208,13 +209,15 @@ struct PrivateFirefoxWireTests {
 
     static func shortcutSetup() async throws {
         var wire = Wire()
-        let manager = Sample.frame(flags: 5, name: "")
-        for invalid in [Sample.frame(flags: 4), Sample.frame(flags: 5), Sample.frame(flags: 6, name: ""),
+        let manager = Sample.frame(flags: 4, name: "")
+        for invalid in [Sample.frame(flags: 1, name: ""), Sample.frame(flags: 5, name: ""),
+                        Sample.frame(flags: 4), Sample.frame(flags: 5), Sample.frame(flags: 6, name: ""),
                         Sample.frame(flags: 7, name: ""), Sample.frame(flags: 4, name: "about:addons")] {
             rejects(try wire.reply(invalid, to: .frame))
         }
         let setup = try wire.reply(manager, to: .frame)
-        precondition(setup.host == nil && setup.assignCard && !setup.card && setup.vault)
+        precondition(setup.host == nil && setup.assignCard && !setup.card && !setup.vault)
+        rejects(try wire.request(.vault))
         let assignment = try wire.cardChallenge(Sample.assignment)
         guard case .assignCard = assignment.purpose else { preconditionFailure() }
         for wrong in [Sample.card, bytes("C") + Sample.assignment.dropFirst(), Sample.assignment.dropLast(),
