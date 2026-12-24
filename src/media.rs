@@ -514,7 +514,7 @@ mod imp {
         let data = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
         emit(
             request,
-            Event::Attachment(SessionImage::new(media_type, data)),
+            Event::Attachment(SessionImage::from_picker(media_type, data)),
         );
     }
 

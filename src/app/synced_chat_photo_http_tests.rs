@@ -6,7 +6,10 @@ fn photo_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppCo
 
 #[gpui::test]
 fn video_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppContext) {
-    let video = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
+    let video = SessionImage::from_picker(
+        "video/webm;jcode-source=faeedad3eb99ec".into(),
+        vec![0x1a, 0x45, 0xdf, 0xa3],
+    );
     check_local_attachment(cx, video, "Video attached.", "video/webm", "GkXfow==");
 }
 

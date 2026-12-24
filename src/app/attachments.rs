@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui::{AnyElement, Context, Pixels, RenderImage, Size, div, prelude::*, px, size};
+use jcode_mobile_core::session::PickerIdentity;
 use jcode_mobile_core::{LocalIntent, Request, SessionImage, startup_sessions::ReviewSession};
 
 use super::a11y::A11yExt as _;
@@ -86,7 +87,7 @@ struct Pick {
     local: bool,
     // Remember successful callbacks for this batch independently of the
     // editable tray. Removing a tile must not authorize a late replay.
-    received: [Option<u64>; MAX_ATTACHMENTS],
+    received: [Option<PickerIdentity>; MAX_ATTACHMENTS],
 }
 
 impl Pick {
@@ -94,11 +95,12 @@ impl Pick {
         Self { request, tab, source, local, received: [None; MAX_ATTACHMENTS] }
     }
 
-    fn accepts(&self, id: u64) -> bool {
+    fn accepts(&self, id: PickerIdentity) -> bool {
         if self.source == Source::Camera {
             self.received[0].is_none()
         } else {
-            !self.received.contains(&Some(id)) && self.received.contains(&None)
+            self.received.iter().any(Option::is_none)
+                && !self.received.iter().flatten().any(|old| old.matches(id))
         }
     }
 }
@@ -262,7 +264,7 @@ impl MobileApp {
             }
             Event::Attachment(item) => {
                 let Some(pick) = pick else { return };
-                let id = item.id;
+                let id = item.picker_identity();
                 if !self.attach.holding_video() && pick.accepts(id)
                     && self.add_attachment_to_tab(pick.tab, pick.local, item)
                     && let Some(target) = self.attach.target.as_mut()
@@ -347,7 +349,7 @@ impl MobileApp {
         // Validate the candidate before changing the draft. A reply is always
         // first and replaces only the old quote, never an unrelated attachment.
         let mut next = pending.into_owned(); // SessionImage shares its bytes.
-        if self.voice.reserves(tab, item.id) {
+        if self.voice.reserves(tab, &item) {
             self.attachment_error(tab, "Already attached to a queued voice message.");
             return false;
         }
@@ -357,7 +359,7 @@ impl MobileApp {
         }
         if let Err(error) = item.validate_attachment() {
             self.attachment_error(tab, error);
-        } else if next.iter().any(|old| old.id == item.id) {
+        } else if next.iter().any(|old| old.picker_identity().matches(item.picker_identity())) {
             self.attachment_error(tab, "Already attached to this message.");
         } else {
             next.insert(if item.is_reply { 0 } else { next.len() }, item.clone());

@@ -39,6 +39,7 @@ impl SessionImage {
             bytes: bytes.into(),
             is_reply: false,
             file_name: Some(name),
+            picker_source: None,
         }
     }
 

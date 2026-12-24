@@ -12,6 +12,8 @@ mod citations;
 pub use citations::assistant_display_text;
 mod echo;
 mod files;
+mod picker;
+pub use picker::PickerIdentity;
 mod rejected;
 use rejected::DirectIssue;
 pub use files::{FILE_TOO_LARGE, MAX_FILE_BYTES, validate_file_budget};
@@ -277,7 +279,7 @@ enum AssistantPhase {
 
 /// A draft or transcript attachment. Only photos and videos use SDK `images`.
 /// `id` is a content hash, stable across clones, for UI decode caches.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct SessionImage {
     pub id: u64,
     pub media_type: String,
@@ -285,6 +287,16 @@ pub struct SessionImage {
     /// A photo swiped into the draft. The original bytes travel as ordinary media.
     pub is_reply: bool,
     file_name: Option<String>,
+    // Local duplicate detection only. A history echo never carries this key.
+    picker_source: Option<u64>,
+}
+
+// A clip reconstructed from history must equal the same picked payload.
+impl PartialEq for SessionImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.media_type == other.media_type && self.bytes == other.bytes
+            && self.is_reply == other.is_reply && self.file_name == other.file_name
+    }
 }
 
 impl std::fmt::Debug for SessionImage {
@@ -305,7 +317,8 @@ impl SessionImage {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hash);
-        Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes), is_reply: false, file_name: None }
+        Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes),
+            is_reply: false, file_name: None, picker_source: None }
     }
 
     pub fn is_video(&self) -> bool {

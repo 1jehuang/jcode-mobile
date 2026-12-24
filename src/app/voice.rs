@@ -109,8 +109,11 @@ impl VoiceState {
         !self.segments.is_empty()
     }
 
-    pub(super) fn reserves(&self, tab: u64, id: u64) -> bool {
-        self.segments.iter().any(|s| s.tab == tab && s.prompt.contains(id))
+    pub(super) fn reserves(&self, tab: u64, item: &SessionImage) -> bool {
+        let id = item.picker_identity();
+        self.segments.iter().any(|s| {
+            s.tab == tab && s.prompt.images.iter().any(|old| old.picker_identity().matches(id))
+        })
     }
 
     pub(super) fn draft_only(&self) -> bool {
@@ -196,7 +199,7 @@ impl MobileApp {
     /// A released pull displays its own photos. Neither a subsequent pull nor
     /// the editable tray may claim those same photos while it transcribes.
     pub(super) fn unreserved_attachments(&self) -> Vec<SessionImage> {
-        self.attach.pending.iter().filter(|image| !self.voice.reserves(self.active_tab, image.id))
+        self.attach.pending.iter().filter(|image| !self.voice.reserves(self.active_tab, image))
             .cloned().collect()
     }
 
