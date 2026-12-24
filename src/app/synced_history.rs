@@ -812,8 +812,15 @@ impl MobileApp {
             return !tail.preview_only && std::mem::take(&mut state.link_health) != LinkHealth::Healthy;
         }
         if !tail.preview_only {
-            if chat.session.host != tail.session.host || chat.session.runtime != tail.session.runtime
-                || chat.session.live != tail.session.live || chat.session.busy != tail.session.busy
+            let owner_changed = chat.session.host != tail.session.host
+                || chat.session.runtime != tail.session.runtime
+                || chat.session.live != tail.session.live;
+            // A later heartbeat must not revive a queued send on a different
+            // computer. Busy and pending alone are normal as Q1 is picked up.
+            if owner_changed || (tail.session.native_serverless() && tail.session.pending_delivery.is_none()) {
+                chat.outbox.hold_unsent();
+            }
+            if owner_changed || chat.session.busy != tail.session.busy
                 || chat.session.pending_delivery != tail.session.pending_delivery
                 || chat.session.message_count != tail.session.message_count
                 || (window && tail.revision != h.revision)
