@@ -2606,6 +2606,8 @@ impl MobileApp {
             None
         };
         self.prepare_swipe_preview(cx);
+        self.resume_local_tail_if_following();
+        self.reconcile_pending_prompts();
         let preview = neighbor.and_then(|id| self.render_panel_preview(id, t, window, cx));
         if settling || self.swipe.dragging() {
             window.request_animation_frame();
@@ -2704,7 +2706,6 @@ impl MobileApp {
             self.stream_motion.reset();
             self.stream_identity = Some(identity);
         }
-        self.resume_local_tail_if_following();
         self.note_local_history_render();
         #[cfg(test)]
         let now = self.stream_test_now.unwrap_or_else(std::time::Instant::now);
@@ -2872,10 +2873,10 @@ impl MobileApp {
                 rows.push(notice);
             }
         }
-        let voice_cards = self.pending_voice_prompts(t, cx);
-        let has_voice_cards = !voice_cards.is_empty();
-        for card in voice_cards {
-            rows.push(card.into_any_element());
+        let queue = self.pending_prompts(self.active_tab, t, cx);
+        let has_queue = queue.is_some();
+        if let Some(queue) = queue {
+            rows.push(queue);
         }
         let chat_error = if self.can_review_cloud_account()
             && self.session.error_banner.as_deref() == Some(jcode_mobile_core::LOGIN_REFRESH_FAILED)
@@ -2902,7 +2903,7 @@ impl MobileApp {
             }
         }
         let empty = !has_earlier
-            && !has_voice_cards
+            && !has_queue
             && entries.is_empty()
             && self.session.notices.is_empty()
             && !self.session.is_reasoning
@@ -3752,12 +3753,17 @@ impl MobileApp {
         let processing = session.is_processing;
         let sleeping = !local && session.phase == ConnectionPhase::Sleeping;
         let attaching = !preview && self.attaching_media();
+        let delivery = local.then(|| self.local_delivery_status(session)).flatten();
         let ready = !attaching && !text_only
             && session.session_id.is_some()
-            && (sleeping
-                || (session.phase == ConnectionPhase::Connected
-                    && (!local || self.local_chat_ready(session))));
+            && if local {
+                self.local_chat_ready(session)
+                    && (!self.offline || session.phase == ConnectionPhase::Connected)
+            } else {
+                sleeping || session.phase == ConnectionPhase::Connected
+            };
         let cloud_failover = ready && local && self.local_chat_cloud_failover(session);
+        let show_status = !ready || delivery.is_some() || hosted.is_some();
         let has_text = !composer.read(cx).text().trim().is_empty() || !pending.is_empty();
         let focused = !preview && composer.read(cx).is_focused(window);
         // A six-line draft must not grow through the software keyboard on
@@ -3800,7 +3806,6 @@ impl MobileApp {
         let gutter = 12.;
         let input_gap = 4.;
         let row_width = self.content_width() - 2. * gutter;
-        let show_status = !ready || hosted.is_some();
         let reserve = editor_height + context_height
             + if show_status { line_height + gap } else { 0. } + tray + menu;
         // In a very short landscape keyboard viewport, keep the editable
@@ -3886,6 +3891,7 @@ impl MobileApp {
                     )
                 },
             )
+            .when(!preview && local, |d| d.children(self.local_review_control(t, cx)))
             .when(!preview && session.has_recalled_prompt(), |d| d.child(self.recalled_control(t, cx)))
             .when(show_status, |d| {
                 // Allow for the frame, status insets and 0.6em mono advance.
@@ -3901,16 +3907,20 @@ impl MobileApp {
                         } else if text_only {
                             const REMOVE: &str = "Serverless accepts text only. Remove attachments.";
                             if cells < REMOVE.len() { "Remove attachments" } else { REMOVE }
-                        } else if let Some(status) = hosted {
-                            status.composer_label(cells)
                         } else if moving_to_cloud {
                             "Moving session to cloud…"
+                        } else if let Some(status) = delivery.as_deref() {
+                            status
+                        } else if let Some(status) = hosted {
+                            status.composer_label(cells)
                         } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
                             "Starting session… You can keep typing."
-                        } else if local && compact {
-                            "Waiting for your computer"
+                        } else if local && session.phase == ConnectionPhase::Connected {
+                            "Waiting to send. Your draft stays here."
+                        } else if local && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
+                            "Checking session…"
                         } else if local {
-                            "Waiting for your computer or message delivery. Your draft stays here."
+                            "Computer sync unavailable. Your draft stays here."
                         } else if matches!(
                             session.phase,
                             ConnectionPhase::Failed { .. } | ConnectionPhase::Disconnected
@@ -3918,7 +3928,7 @@ impl MobileApp {
                             "Not connected. Your draft stays here."
                         } else {
                             "Connecting… You can keep typing."
-                        },
+                        }.to_owned(),
                         if hosted.is_some() { t.text_secondary } else { t.text_muted },
                         10.5,
                     )
@@ -3943,18 +3953,6 @@ impl MobileApp {
                     )
                 },
             )
-            .when_some((!preview && local).then(|| self.local_voice_review_ready(cx)).flatten(), |d, ready| {
-                let title = if ready {
-                    "Restore voice message to review"
-                } else {
-                    "Finish this draft to review an earlier voice message"
-                };
-                d.child(outline_button("review-computer-message", title, ready, t)
-                    .a11y_button(title)
-                    .when(ready, |button| button.on_click(
-                        cx.listener(|this, _, _, cx| this.review_local_voice(cx)),
-                    )))
-            })
             .children(self.tray_viewfinder(camera_height, t, cx))
             .when(show_repository, |d| d.child(repository))
             .child(

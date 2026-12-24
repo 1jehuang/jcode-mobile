@@ -784,7 +784,7 @@ impl MobileApp {
             chat.native.relay(Some(&tail.session));
         }
         if chat.native.projected() {
-            if !chat.uncertain && !chat.submitting && chat.pending.is_none()
+            if !chat.uncertain && !chat.outbox.retained()
                 && chat.native.caught_up(&tail.session, state, tail.snapshot.as_ref())
             {
                 chat.native.return_to_computer();

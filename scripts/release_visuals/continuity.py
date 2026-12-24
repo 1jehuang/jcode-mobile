@@ -64,8 +64,28 @@ class Chat:
     title, folder = 'Pine Cove', 'pine-cove'
     history, partial, answer, draft, reply = HISTORY, PARTIAL, ANSWER, DRAFT, REPLY
 
+    diagram = (
+        'How does a delivery round work?',
+        '### Delivery loop\n\n```mermaid\n'
+        'flowchart TD\nA[Take order] --> B[Check address]\nB --> C{Nearby?}\n'
+        'C -->|No| D[Book courier]\nC -->|Yes| E[Plan route]\nE --> F[Load van]\n'
+        'F --> G[Drive]\nG --> H[Park]\nH --> I{Drop off?}\nI -->|Desk| J[Reception]\n'
+        'I -->|Door| K[Ring bell]\nI -->|Box| L[Locker]\nJ --> M[Log delivery]\n'
+        'K --> M\nL --> M\nD --> N[Next order]\nM --> N\nN --> A\n'
+        '```',
+    )
+
     def __init__(self, action):
-        if action not in (*WITH_DRAFT, 'same-chat-copy', 'same-chat-active', 'same-chat-finish'):
+        if action == 'md-mermaid-loop':
+            self.title, self.folder = 'Delivery route', 'deliveries'
+            question, self.answer = self.diagram
+            self.history = (('user', question),)
+        elif action == 'md-mermaid-wire':
+            self.title, self.folder = 'File actions', 'file-actions'
+            self.history = (('user', 'Show the edit and save steps.'),)
+            self.answer = ('```mermaid\nflowchart TD; A[File]; B[Read]; C((Sync)); D[Save]; E(Edit); '
+                           'F(Send); A --> C; A --> D; A --> B; E ==> D; A --> F\n```')
+        elif action not in (*WITH_DRAFT, 'same-chat-copy', 'same-chat-active', 'same-chat-finish'):
             raise ValueError('Unknown same-chat fixture')
         self.action = action
         self.ready = threading.Event()

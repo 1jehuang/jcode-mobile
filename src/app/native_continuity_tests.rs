@@ -120,6 +120,26 @@ fn assert_paused(app: &MobileApp, status: Status) {
     assert!(app.connection.is_none() && app.auto_send.is_none());
 }
 
+#[gpui::test]
+fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, 1]);
+        assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
+        assert!(app.session.defer_voice_draft("earlier audio".into(), vec![clip.clone()]));
+        assert!(!app.session.stage_recalled_prompt("not another withdrawal".into(), vec![]));
+        receive(app, tab, ready(), cx);
+        assert_eq!(app.session.recalled_attachment_count(), 2);
+        assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip.clone()])));
+        assert_eq!(app.session.take_recalled_prompt(), Some(("earlier audio".into(), vec![clip])));
+        assert!(!app.session.owns_recall());
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert!(app.attach.pending.is_empty());
+        app.offline = true;
+    });
+}
+
 fn idle_computer() -> SyncedSession {
     let mut live = row();
     live.live = true;
@@ -391,7 +411,7 @@ fn idle_tool_check_does_not_strand_a_new_empty_computer_session(cx: &mut gpui::T
         app.apply_local_poll(tab, Ok(SyncedTranscript { session: live.clone(), messages: vec![] }), None);
         assert!(app.local_chat_ready(&app.session), "no turn existed during the failed read");
         // Receipt polling can finish before another transcript ever arrives.
-        app.synced.chats.get_mut(&tab).unwrap().pending = Some(REV.into());
+        app.synced.chats.get_mut(&tab).unwrap().outbox.seed_receipt(REV.into(), vec![]);
         app.apply_local_command(tab, Some(Ok(command("message", "done"))));
         assert_paused(app, Status::Checking);
         relay(app, tab, live, "not actually empty");
@@ -399,26 +419,6 @@ fn idle_tool_check_does_not_strand_a_new_empty_computer_session(cx: &mut gpui::T
         receive(app, tab, active(), cx);
         assert_paused(app, Status::Working);
         assert_eq!(app.composer.read(cx).text(), DRAFT);
-        app.offline = true;
-    });
-}
-
-#[gpui::test]
-fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = mount(cx);
-    view.update(cx, |app, cx| {
-        let tab = open(app, cx);
-        let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, 1]);
-        assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
-        assert!(app.session.defer_voice_draft("earlier audio".into(), vec![clip.clone()]));
-        assert!(!app.session.stage_recalled_prompt("not another withdrawal".into(), vec![]));
-        receive(app, tab, ready(), cx);
-        assert_eq!(app.session.recalled_attachment_count(), 2);
-        assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip.clone()])));
-        assert_eq!(app.session.take_recalled_prompt(), Some(("earlier audio".into(), vec![clip])));
-        assert!(!app.session.owns_recall());
-        assert_eq!(app.composer.read(cx).text(), DRAFT);
-        assert!(app.attach.pending.is_empty());
         app.offline = true;
     });
 }
@@ -433,11 +433,8 @@ fn idle_rejection_drops_old_permission_and_keeps_the_photo_for_review(cx: &mut g
         receive(app, tab, ready(), cx);
         assert!(app.local_chat_ready(&app.session));
         let account = app.account.clone().unwrap();
-        let chat = app.synced.chats.get_mut(&tab).unwrap();
-        chat.submitting = true;
-        chat.submitted_voice = Some("photo draft".into());
-        chat.submitted_images = vec![photo.clone()];
-        app.complete_local_submission(tab, &account, app.auth_generation, "photo draft", Ok(command("message", "queued")), cx);
+        app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post("photo draft", vec![photo.clone()]);
+        app.complete_local_submission(tab, &account, app.auth_generation, Ok(command("message", "queued")), cx);
         let mut refusal = command("message", "failed");
         refusal.error = Some("Not sent. A tool may have run.".into());
         app.apply_local_command(tab, Some(Ok(refusal)));
@@ -945,13 +942,18 @@ fn cloud_copy_is_separate_and_stale_inventory_cannot_release_pending_work(cx: &m
 }
 
 #[gpui::test]
-fn computer_receipt_and_voice_review_hold_the_native_send_and_copy(cx: &mut gpui::TestAppContext) {
+fn computer_receipt_survives_close_and_invalidates_a_native_preflight(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         let tab = open(app, cx);
         receive(app, tab, ready(), cx);
         let owner = pending(app, tab, Delivery::Preparing);
-        app.synced.chats.get_mut(&tab).unwrap().pending = Some(REV.into());
+        app.synced
+            .chats
+            .get_mut(&tab)
+            .unwrap()
+            .outbox
+            .seed_receipt(REV.into(), vec![SessionImage::new("image/jpeg", vec![2])]);
         assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));
         assert_paused(app, Status::Waiting);
         app.offline = true;
@@ -971,14 +973,58 @@ fn computer_receipt_and_voice_review_hold_the_native_send_and_copy(cx: &mut gpui
         ] {
             app.apply_local_command(tab, Some(result));
             assert_paused(app, Status::Waiting);
-            assert_eq!(app.synced.chats[&tab].pending.as_deref(), Some(REV));
+            let queue = &app.synced.chats[&tab].outbox;
+            assert_eq!(queue.pending(), Some(REV));
+            assert_eq!(queue.receipt_images(), 1);
         }
         app.apply_local_command(tab, Some(Ok(command("message", "done"))));
         assert!(app.native_text_ready());
-        app.synced.chats.get_mut(&tab).unwrap().voice_review = Some(("prior voice".into(), vec![]));
-        assert_paused(app, Status::Waiting);
+        assert_eq!(app.synced.chats[&tab].outbox.receipt_images(), 0);
         assert_eq!(app.composer.read(cx).text(), "later draft");
         app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn hosting_mid_queue_retains_followups_for_explicit_review(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let mut live = row();
+        live.live = true;
+        live.busy = true;
+        relay(app, tab, live, "desktop started");
+        let queue = &mut app.synced.chats.get_mut(&tab).unwrap().outbox;
+        queue.seed_post("same text", vec![]);
+        queue.seed_post("keep this follow-up", vec![]);
+        receive(app, tab, active(), cx);
+        assert_paused(app, Status::Waiting);
+        // Even if the catalog still says live, the queued follow-up must not
+        // escape onto the wire after joining an active gateway turn.
+        app.account.as_mut().unwrap().api_base = "http://127.0.0.1:1/v1".into();
+        let account = app.account.clone().unwrap();
+        app.complete_local_submission(tab, &account, app.auth_generation, Ok(command("message", "queued")), cx);
+        assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 1);
+        assert_eq!(app.synced.chats[&tab].outbox.pending(), Some(REV));
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        app.offline = true;
+        app.composer.update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-queued-0").is_some());
+    view.update(cx, |app, cx| {
+        let tab = app.active_tab;
+        app.apply_local_command(tab, Some(Ok(command("message", "done"))));
+        assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 0);
+        assert_paused(app, Status::Waiting);
+        cx.notify();
+    });
+    tap(cx, "review-computer-message");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "keep this follow-up");
+        assert!(!app.pending_computer_delivery(app.active_tab));
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
     });
 }
 

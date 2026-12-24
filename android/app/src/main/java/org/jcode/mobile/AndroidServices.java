@@ -515,9 +515,9 @@ public final class AndroidServices {
                         if (camera) android.util.Log.i("jcode", "Camera JPEG delivered to native media, bytes=" + bytes.length);
                     } else if (mime != null) {
                         unreadable = 5;
-                        deliverStream(request, uri, mime, false, room, batch == null ? 1 : uris.size() - i);
+                        deliverVideo(request, uri, mime, camera, room, batch == null ? 1 : uris.size() - i);
                     } else if (files) {
-                        deliverStream(request, uri, name != null ? name : displayName(uri), true, room, 1);
+                        deliverFile(request, uri, name != null ? name : displayName(uri));
                     } else {
                         unreadable = 5;
                         throw new IOException("Unsupported media type");
@@ -575,24 +575,25 @@ public final class AndroidServices {
         } catch (RuntimeException ignored) { /* Display names are optional. Never use the URI as a name. */ }
         return "attachment";
     }
-    private void deliverStream(long request, Uri uri, String mimeOrName, boolean file, int maxVideo, int selectionsLeft) throws IOException {
+    private void deliverVideo(long request, Uri uri, String mime, boolean camera, int maxVideo, int selectionsLeft) throws IOException {
+        if (!currentMedia(request)) return;
+        VideoInput clip = maxVideo <= 0 ? null : VideoInput.read(activity.getCacheDir(), mime,
+                maxVideo, selectionsLeft, camera, () -> currentMedia(request), activity.getContentResolver().openInputStream(uri));
+        if (!currentMedia(request)) return;
+        if (clip == null) nativeMedia(request, 4, null, null);
+        else if (clip.bytes.length == 0) nativeMedia(request, 5, null, null);
+        else nativeMedia(request, 0, clip.bytes, clip.callbackMime());
+    }
+    private void deliverFile(long request, Uri uri, String name) throws IOException {
         if (!currentMedia(request)) return;
         byte[] bytes;
-        if (file) {
-            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-                if (in == null) throw new IOException("Unreadable document");
-                bytes = readBounded(in, MAX_FILE_BYTES, () -> currentMedia(request));
-            }
-        } else {
-            VideoInput clip = maxVideo <= 0 ? null : VideoInput.read(activity.getCacheDir(), mimeOrName,
-                    maxVideo, selectionsLeft, () -> currentMedia(request), activity.getContentResolver().openInputStream(uri));
-            bytes = clip == null ? null : clip.bytes;
-            if (clip != null) mimeOrName = clip.mime;
+        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("Unreadable document");
+            bytes = readBounded(in, MAX_FILE_BYTES, () -> currentMedia(request));
         }
         if (!currentMedia(request)) return;
-        if (bytes == null) nativeMedia(request, file ? 9 : 4, null, null);
-        else if (!file && bytes.length == 0) nativeMedia(request, 5, null, null);
-        else nativeMedia(request, file ? 8 : 0, bytes, mimeOrName);
+        if (bytes == null) nativeMedia(request, 9, null, null);
+        else nativeMedia(request, 8, bytes, name);
     }
     // Provider lengths and camera size hints are not authoritative. Probe
     // exactly one byte past the limit, and never retain an oversized payload.

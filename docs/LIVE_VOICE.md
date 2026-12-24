@@ -60,7 +60,7 @@ Voice works from the input line at any scroll position. Starting a pull there do
 
 The microphone appears below the input line, flanked by 24 ink marks. Faint dots show silence. As you speak, the strokes grow taller and darker on light backgrounds or brighter on dark backgrounds. Peaks grow with the space revealed by the pull, up to 64 points. A square-root scale makes normal speech easier to see without amplifying the recording. Small, stable differences in pen shape do not smooth the measured levels. A missing meter snapshot holds the previous marks until a new reading arrives. Linux and direct iOS capture measure PCM in 50 ms windows. The iOS recorder fallback uses native metering. Native objects remain off the UI thread.
 
-Pull up from the input line and speak while holding. Lift to send at any depth. To discard a longer recording and its provisional speech, tap cancel.
+Pull upward from the input line, speak while holding, then release at any depth to finish and send. After speaking for more than half a second, moving back down also finishes that segment. Cancel immediately discards capture and provisional speech.
 
 **Quick undo:** returning to 16 visible points or less within 500 ms of START immediately hides the mic and discards only this pull, even during startup or if the return is first reported at lift. It does not wait for recognition. A quick lift without that return still sends. A later return finishes a segment for [repeated dictation](VOICE_REPEAT.md).
 
@@ -80,7 +80,7 @@ Pull up from the input line and speak while holding. Lift to send at any depth. 
 
 The desktop launcher's local GPUI backend must include commit `a535f3f` or later. Previously it emitted only scroll movement and ignored compositor axis-stop events, so a stationary speaking pause could be mistaken for release.
 
-The backend now emits `Started` for the first finger delta and zero-delta `Ended` only after all active native axes stop. Pauses remain held. Mouse wheels retain legacy unphased behavior. Backend and application regressions cover pauses, diagonal stops, deep reversals and lifts at every depth.
+The backend now emits `Started` for the first finger delta and zero-delta `Ended` only after all active native axes stop. Pauses remain held. Mouse wheels retain legacy unphased behavior. Backend and application regressions cover pauses, diagonal stops, deep reversal and release-to-send at every depth.
 
 ## Validation boundaries
 

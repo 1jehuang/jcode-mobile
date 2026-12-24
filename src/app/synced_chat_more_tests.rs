@@ -143,9 +143,9 @@ fn closed_local_delivery_state_survives_reopen_and_late_completion(cx: &mut gpui
             let generation = app.auth_generation;
             let chat = app.synced.chats.get_mut(&tab).unwrap();
             match outcome {
-                "queued" => chat.pending = Some(command("queued").command_id),
+                "queued" => chat.outbox.seed_receipt(command("queued").command_id, vec![]),
                 "uncertain" => chat.uncertain = true,
-                _ => chat.submitting = true,
+                _ => chat.outbox.seed_post("Submitted", vec![]),
             }
             app.close_tab(tab, cx);
             if outcome == "submitting" {
@@ -153,7 +153,6 @@ fn closed_local_delivery_state_survives_reopen_and_late_completion(cx: &mut gpui
                     tab,
                     &account,
                     generation,
-                    "Submitted",
                     Ok(command("queued")),
                     cx,
                 );
@@ -167,20 +166,20 @@ fn closed_local_delivery_state_survives_reopen_and_late_completion(cx: &mut gpui
                 let result = if outcome == "late_ack" {
                     Ok(command("queued"))
                 } else {
-                    Err("fixture lost POST response".into())
+                    Err(mobile_sync::SubmissionError::Uncertain("fixture lost POST response".into()))
                 };
-                app.complete_local_submission(tab, &account, generation, "Submitted", result, cx);
+                app.complete_local_submission(tab, &account, generation, result, cx);
             }
             app.apply_local_poll(app.active_tab, snapshot(true, false, "Recovered"), None);
             assert!(
-                !app.local_chat_ready(&app.session),
-                "closing {outcome} must not unlock duplicate sends"
+                app.local_chat_ready(&app.session) == !matches!(outcome, "uncertain" | "late_error"),
+                "closing {outcome} must retain receipts and block uncertain sends"
             );
             if matches!(outcome, "uncertain" | "late_error") {
                 assert!(app.local_delivery_uncertain(&app.session));
                 app.acknowledge_local_delivery(cx);
             } else {
-                assert!(app.synced.chats[&app.active_tab].pending.is_some());
+                assert!(app.synced.chats[&app.active_tab].outbox.pending().is_some());
                 app.apply_local_poll(
                     app.active_tab,
                     snapshot(true, false, "Done"),
@@ -258,7 +257,7 @@ fn composer_sends_local_command_and_receives_synced_answer(cx: &mut gpui::TestAp
     cx.run_until_parked();
     view.update(cx, |app, cx| {
         let local = app.active_tab;
-        assert!(app.synced.chats[&local].pending.is_some());
+        assert!(app.synced.chats[&local].outbox.pending().is_some());
         assert_eq!(app.composer.read(cx).text(), "");
         assert!(app.connection.is_none());
         app.apply_local_poll(
@@ -266,7 +265,7 @@ fn composer_sends_local_command_and_receives_synced_answer(cx: &mut gpui::TestAp
             snapshot(true, true, "Working"),
             Some(Ok(command("running"))),
         );
-        assert!(!app.local_chat_ready(&app.session));
+        assert!(app.local_chat_ready(&app.session));
         app.apply_local_poll(
             local,
             snapshot(true, false, "Answer from computer"),
@@ -332,17 +331,18 @@ fn submission_completion_preserves_new_typing_and_parked_drafts(cx: &mut gpui::T
         app.apply_local_poll(local, snapshot(true, false, "Existing"), None);
         app.composer
             .update(cx, |input, cx| input.set_text("New typing", cx));
+        app.synced.chats.get_mut(&local).unwrap().outbox.seed_post("Submitted text", vec![]);
         app.complete_local_submission(
             local,
             &account,
             generation,
-            "Submitted text",
             Ok(command("queued")),
             cx,
         );
         assert_eq!(app.composer.read(cx).text(), "New typing");
-        assert!(app.synced.chats[&local].pending.is_some());
-        app.synced.chats.get_mut(&local).unwrap().pending = None;
+        assert!(app.synced.chats[&local].outbox.pending().is_some());
+        app.apply_local_command(local, Some(Ok(command("done"))));
+        app.synced.chats.get_mut(&local).unwrap().outbox.seed_post("New typing", vec![]);
         app.focus_tab(cloud, cx);
         app.composer
             .update(cx, |input, cx| input.set_text("Cloud is untouched", cx));
@@ -350,39 +350,37 @@ fn submission_completion_preserves_new_typing_and_parked_drafts(cx: &mut gpui::T
             local,
             &account,
             generation,
-            "New typing",
             Ok(command("queued")),
             cx,
         );
         assert_eq!(app.composer.read(cx).text(), "Cloud is untouched");
         app.focus_tab(local, cx);
-        assert_eq!(app.composer.read(cx).text(), "");
+        assert_eq!(app.composer.read(cx).text(), "New typing", "identical newer draft survives an acknowledgement");
         app.composer
             .update(cx, |input, cx| input.set_text("Keep on network error", cx));
-        app.synced.chats.get_mut(&local).unwrap().pending = None;
+        app.apply_local_command(local, Some(Ok(command("done"))));
+        app.synced.chats.get_mut(&local).unwrap().outbox.seed_post("Earlier send", vec![]);
         app.complete_local_submission(
             local,
             &account,
             generation,
-            "Keep on network error",
-            Err("response lost".into()),
+            Err(mobile_sync::SubmissionError::Uncertain("response lost".into())),
             cx,
         );
         assert!(app.local_delivery_uncertain(&app.session));
         assert_eq!(app.composer.read(cx).text(), "Keep on network error");
         app.acknowledge_local_delivery(cx);
         assert!(!app.local_delivery_uncertain(&app.session));
-        assert!(app.synced.chats[&local].pending.is_none());
+        assert!(app.synced.chats[&local].outbox.pending().is_none());
         assert_eq!(app.composer.read(cx).text(), "Keep on network error");
         app.complete_local_submission(
             local,
             &account,
             generation.wrapping_add(1),
-            "Keep on network error",
             Ok(command("queued")),
             cx,
         );
-        assert!(app.synced.chats[&local].pending.is_none());
+        assert!(app.synced.chats[&local].outbox.pending().is_none());
         assert_eq!(app.composer.read(cx).text(), "Keep on network error");
     });
 }
@@ -398,16 +396,16 @@ fn late_pre_close_submission_does_not_clear_identical_reopened_draft(
         let tab = app.active_tab;
         let account = app.account.clone().unwrap();
         let generation = app.auth_generation;
-        app.synced.chats.get_mut(&tab).unwrap().submitting = true;
+        app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post("Submitted", vec![]);
         app.close_tab(tab, cx);
         app.open_local_chat(live(), Some("Same text".into()), cx);
         assert_eq!(app.active_tab, tab);
         app.complete_local_submission(
-            tab, &account, generation, "Same text", Ok(command("queued")), cx,
+            tab, &account, generation, Ok(command("queued")), cx,
         );
         assert_eq!(app.composer.read(cx).text(), "Same text");
-        assert!(app.synced.chats[&tab].pending.is_some());
-        assert!(!app.local_chat_ready(&app.session));
+        assert!(app.synced.chats[&tab].outbox.pending().is_some());
+        assert!(app.local_chat_ready(&app.session));
     });
 }
 

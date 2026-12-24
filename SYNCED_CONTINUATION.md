@@ -15,6 +15,10 @@ The ordinary non-hosted computer and Cloud paths are unchanged. Eligible archive
 
 ## Reads and reconnects
 
+The tab fetches authenticated transcript pages. Tool calls stay on one line. Completed calls show estimated output tokens at the right (green below 4k, amber from 4k, red from 12k). Tapping never opens raw command output or moves the reading position. Original synced text and inline images stay intact.
+
+   For supported live computer sessions, a row above the editor shows the branch, tracked changes (`~`), untracked files (`?`), upstream differences and available line totals. Tap it for the summary and short HEAD. The opt-in computer heartbeat sends counts and identifiers, not filenames, patches or commit subjects. Mobile never sends computer paths to a Cloud VM for Git inspection.
+
 The relay owns presence, computer command receipts and the laptop's last upload. Its `runtime` field is a routing hint, not authorization. The account-scoped computer tab uses conditional history windows for relay transcripts. It can also probe a busy serverless session before desktop presence expires. There is no second chat or optimistic foreground transcript.
 
 A live computer can appear idle after losing a hosted tool result. Before offering Send in an existing hosted chat, the phone checks the original turn without taking over the transcript. A successful idle check lasts at most 15 seconds for the same login, chat, computer and relay state. A new, verified empty chat needs no previous result. A command receipt ends that exception, even if the transcript has not updated yet. A lost tool result stays blocked across reconnects and tab closure. Neither a delivery acknowledgement nor the older committed reply resolves it.
@@ -31,7 +35,7 @@ A returning heartbeat is not enough to replace hosted history. Mobile waits for 
 4. An exact accepted receipt can clear only the unchanged submitted draft. A lost response keeps it. Only that turn's active ID or committed revision on a later authenticated read confirms it. Matching text, elapsed time, a newer revision or a failed turn ID never proves success. An exact failed ID is displayed as a failure, not a retry grant. Unknown outcomes and unsettled sends block both Send and copy.
 5. Pending receipts and unresolved editor contents are retained in memory for the same login across tab closure. Older callbacks cannot clear newer edits or another tab. A manual computer-delivery acknowledgement cannot dismiss a hosted receipt.
 
-Computer command delivery remains independent of gateway reads. `POST /v1/mobile/commands` with `kind: message` still targets the computer. A transition into hosted work does not turn a pending computer message or voice draft into a serverless request. Only an exact matching command can settle an outstanding receipt. The explicit hosted copy uses `kind: transfer` with `explicit_copy: true` only after a separate fresh gateway and relay check. Active, unknown and unresolved states cannot use that action.
+Computer command delivery remains independent of gateway reads. `POST /v1/mobile/commands` with `kind: message` still targets the computer. The outbox preserves its order, bounded queue, separate receipt polling and manual review. A transition into hosted work does not turn queued computer messages into serverless requests. Only an exact matching command can settle an outstanding receipt. The explicit hosted copy uses `kind: transfer` with `explicit_copy: true` only after a separate fresh gateway and relay check. Active, unknown and unresolved states cannot use that action.
 
 ## Validation
 

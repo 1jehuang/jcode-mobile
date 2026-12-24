@@ -14,6 +14,7 @@ import ObjectiveC.runtime
 #endif
 
 /// status 0: one attachment (bytes, len, media type).
+/// Photos and Files movies include a private ;jcode-source=<hex> suffix for Rust.
 /// status 1: finished, every item was processed.
 /// status 2: the user cancelled.
 /// status 3: unavailable (no camera, permission denied, nothing readable).
@@ -103,7 +104,7 @@ private func readDocument(_ url: URL, video: VideoPreparation, budget: VideoBudg
     // A provider's coordinated URL may differ from the name the user picked.
     if let mime = videoMIME(url) {
         let source: VideoPreparation.Source = coordinated(.ready(.invalidVideo)) {
-            video.stage($0, mime: mime, budget: budget)
+            video.stage($0, mime: mime, budget: budget, includeSourceKey: true)
         }
         // Neither the read coordination nor the security scope spans export.
         return video.prepare(source)
@@ -402,7 +403,7 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
            !provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
             progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [video, budget] url, _ in
                 // The provider may delete its file as soon as this block returns.
-                let source = video.stage(url, budget: budget, selectionsLeft: results.count)
+                let source = video.stage(url, budget: budget, selectionsLeft: results.count, includeSourceKey: true)
                 DispatchQueue.global(qos: .userInitiated).async { next(video.prepare(source)) }
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {

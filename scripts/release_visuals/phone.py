@@ -29,7 +29,9 @@ FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
              'same-chat-unconfirmed': 'send-text', 'same-chat-owner': 'send-text', 'same-chat-echo': None,
              'same-chat-paused': None, 'same-chat-paused-large': None}
-CONTINUITY = {'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
+MATCHED_CHATS = ('md-mermaid-loop', 'md-mermaid-wire')
+CONTINUITY = {**dict.fromkeys(MATCHED_CHATS),
+              'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
               'same-chat-copy': None, 'same-chat-unknown': None, 'same-chat-waiting': None,
               'same-chat-finish': 'observe', 'same-chat-send': 'send-text', 'same-chat-uncertain': 'send-text',
               **FOLLOWUPS}

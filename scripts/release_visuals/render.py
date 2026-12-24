@@ -124,11 +124,12 @@ def release_plan(number):
 
 
 def _preview(scene, side):
-    # Original continuity comparisons predate the native reader on the left.
-    # Active follow-ups need the receipted Linux test transport on both sides.
+    # The first same-chat comparison predates the Linux test transport on
+    # one side. Later comparisons use the same debug runner on both.
     version = scene[side]
     action = scene['fixture']
-    if action in phone.FOLLOWUP_ACTIONS or (action in phone.CONTINUITY_ACTIONS and side == 'after'):
+    if action in phone.CONTINUITY_ACTIONS and (
+            side == 'after' or action in phone.MATCHED_CHATS or action in phone.FOLLOWUP_ACTIONS):
         return previews.CONTINUITY_PREFIX + version, previews.CONTINUITY_FIXTURE
     return version, previews.APP
 

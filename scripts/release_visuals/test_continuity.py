@@ -47,6 +47,19 @@ class ContinuityTests(unittest.TestCase):
                     samples = gestures.timeline(timeline, name, scene['crop']).samples
                     self.assertEqual([p for p in samples if p], [(710, 1524)] * 3 if timeline == 'send-text' else [])
 
+    def test_large_loop_is_the_same_text_on_both_transports(self):
+        scene = self.scene | dict(fixture='md-mermaid-loop')
+        for side in ('before', 'after'):
+            self.assertEqual(render._preview(scene, side),
+                             (previews.CONTINUITY_PREFIX + scene[side], previews.CONTINUITY_FIXTURE))
+        chat = fixture.Chat(scene['fixture'])
+        rows = chat.page(False)['messages']
+        self.assertEqual([row['role'] for row in rows], ['user', 'assistant'])
+        answer = rows[-1]['text']
+        self.assertEqual(answer.count('-->'), 17)
+        self.assertIn('N --> A\n```', answer)
+        self.assertEqual(answer, chat.snapshot(None)['history']['messages'][-1]['content'])
+
     def test_public_library_uses_only_public_sources_and_its_exact_timeline(self):
         for name, action in phone.PUBLIC_CONTINUITY.items():
             timeline = phone.CONTINUITY[action]

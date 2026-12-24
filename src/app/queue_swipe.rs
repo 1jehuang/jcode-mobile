@@ -19,6 +19,7 @@ const TAKE_BACK: f32 = 80.;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Source {
     Cloud(u64),
+    Computer(u64),
     Voice(u64),
 }
 
@@ -152,6 +153,7 @@ impl MobileApp {
                     } else { None }
                 } else { None }
             }
+            Source::Computer(id) => self.take_queued_post(id),
             Source::Voice(id) => {
                 if self.take_queued_voice(id) {
                     self.restore_recalled_prompt(cx);
