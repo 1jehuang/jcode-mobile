@@ -6,12 +6,14 @@ use jcode_sdk::{ApiEvent, HistoryMessage, TurnStopReason, transcript};
 pub use jcode_sdk::transcript::user_prompt_text;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 mod citations;
 pub use citations::assistant_display_text;
 mod echo;
 mod files;
+mod picker;
+pub use picker::PickerIdentity;
 mod rejected;
 use rejected::DirectIssue;
 pub use files::{FILE_TOO_LARGE, MAX_FILE_BYTES, validate_file_budget};
@@ -168,9 +170,22 @@ pub enum ConnectionPhase {
     Failed { reason: String },
 }
 
+/// A live link can stop delivering updates while the turn is still running.
+/// This is display-only evidence, never a receipt or permission to resend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkHealth {
+    #[default]
+    Healthy,
+    Slow,
+    Interrupted,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionOutput {
     Phase(ConnectionPhase),
+    LinkHealth(LinkHealth),
+    /// The initial read failed, not the attachment or the user's turn.
+    HistoryUnavailable,
     Event(ApiEvent),
     /// Direct Cloud display metadata. Not an SDK command or transcript entry.
     ExecutionEnvironments { session_id: String, environments: Vec<crate::ExecutionEnvironment> },
@@ -264,7 +279,7 @@ enum AssistantPhase {
 
 /// A draft or transcript attachment. Only photos and videos use SDK `images`.
 /// `id` is a content hash, stable across clones, for UI decode caches.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct SessionImage {
     pub id: u64,
     pub media_type: String,
@@ -272,6 +287,19 @@ pub struct SessionImage {
     /// A photo swiped into the draft. The original bytes travel as ordinary media.
     pub is_reply: bool,
     file_name: Option<String>,
+    // Local duplicate detection only. A history echo never carries this key.
+    picker_source: Option<u64>,
+    // The Direct worker prepares the transport clone off the UI thread. Share
+    // only its JPEG content ID with the original, never a second media buffer.
+    direct_sheet: Option<std::sync::Arc<std::sync::OnceLock<u64>>>,
+}
+
+// A clip reconstructed from history must equal the same picked payload.
+impl PartialEq for SessionImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.media_type == other.media_type && self.bytes == other.bytes
+            && self.is_reply == other.is_reply && self.file_name == other.file_name
+    }
 }
 
 impl std::fmt::Debug for SessionImage {
@@ -292,7 +320,22 @@ impl SessionImage {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hash);
-        Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes), is_reply: false, file_name: None }
+        let media_type = media_type.into();
+        let direct_sheet = media_type.starts_with("video/").then(Default::default);
+        Self { id: hash.finish(), media_type, bytes: bytes.into(), is_reply: false,
+            file_name: None, picker_source: None, direct_sheet }
+    }
+
+    pub(crate) fn direct_preview(&self, jpeg: Vec<u8>) -> Self {
+        let preview = Self::new("image/jpeg", jpeg);
+        if let Some(sheet) = &self.direct_sheet {
+            let _ = sheet.set(preview.id);
+        }
+        preview
+    }
+
+    fn sheet_id(&self) -> Option<u64> {
+        self.direct_sheet.as_ref()?.get().copied()
     }
 
     pub fn is_video(&self) -> bool {
@@ -808,6 +851,13 @@ struct PendingRecall {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionState {
     pub phase: ConnectionPhase,
+    pub link_health: LinkHealth,
+    /// First observed loss on this attachment. Retained across backoff,
+    /// progress and manual retry. The default dormant tab has no loss time.
+    pub link_lost_at: Option<SystemTime>,
+    /// Independent reads and deliberate idling are not a lost connection.
+    pub history_failed_at: Option<SystemTime>,
+    pub paused_at: Option<SystemTime>,
     pub transcript: Vec<TranscriptEntry>,
     /// Whole Cloud record, even when only a tail is loaded on the phone.
     pub stored_transcript_bytes: u64,
@@ -824,6 +874,10 @@ pub struct SessionState {
     /// An explicit Home launch must bypass both the saved directory and recent
     /// session restore, even when the first connection needs a retry.
     pub requested_home: bool,
+    /// An explicit repo choice leaves the start screen even with zero messages.
+    /// The short label is display-only until attach. It is never a checkout
+    /// path, a session identity or permission to send to the source computer.
+    pub selected_repo: Option<String>,
     /// Unbound computer editor. This host is for display and layout only,
     /// never a session ID or authority to attach, send or fall back to Cloud.
     pub computer_draft: Option<String>,
@@ -911,6 +965,10 @@ impl Default for SessionState {
     fn default() -> Self {
         Self {
             phase: ConnectionPhase::Disconnected,
+            link_health: LinkHealth::Healthy,
+            link_lost_at: None,
+            history_failed_at: None,
+            paused_at: None,
             transcript: vec![],
             stored_transcript_bytes: 0,
             hidden_user_prompts: Some(0),
@@ -918,6 +976,7 @@ impl Default for SessionState {
             tool_images: HashMap::new(),
             requested_workspace: crate::Workspace::Discover,
             requested_home: false,
+            selected_repo: None,
             computer_draft: None,
             connection_epoch: 0,
             session_id: None,
@@ -1147,6 +1206,14 @@ impl SessionState {
         true
     }
 
+    /// A link or notification prompt interrupted before dispatch has no
+    /// receipt. Keep it apart from the editor, scoped to its destination.
+    pub fn save_unsent_prompt(&mut self, session_id: String, text: String) {
+        if !text.trim().is_empty() {
+            self.recalled_prompts.entry(session_id).or_default().push_back((text, Vec::new()));
+        }
+    }
+
     pub fn recalled_attachment_count(&self) -> usize {
         self.recalled_prompts.values().flatten().map(|(_, items)| items.len()).sum()
     }
@@ -1324,6 +1391,23 @@ impl SessionState {
 
     pub fn apply(&mut self, output: ConnectionOutput) {
         match output {
+            ConnectionOutput::LinkHealth(health) => {
+                if self.phase == ConnectionPhase::Connected {
+                    if health == LinkHealth::Interrupted {
+                        self.link_lost_at.get_or_insert_with(SystemTime::now);
+                    } else {
+                        self.link_lost_at = None;
+                    }
+                    self.link_health = health;
+                }
+                return;
+            }
+            ConnectionOutput::HistoryUnavailable => {
+                if self.phase == ConnectionPhase::Connected {
+                    self.history_failed_at.get_or_insert_with(SystemTime::now);
+                }
+                return;
+            }
             ConnectionOutput::InterruptQueueChanged => return,
             ConnectionOutput::ServingRoute { session_id, route } => {
                 if self.phase == ConnectionPhase::Connected && !session_id.is_empty()
@@ -1361,7 +1445,27 @@ impl SessionState {
     }
 
     fn apply_phase(&mut self, phase: ConnectionPhase) {
+        // Use wall time to include time suspended on a phone. These clocks
+        // never authorize reconnects, delivery, or other network operations.
+        if phase != ConnectionPhase::Sleeping {
+            self.paused_at = None;
+        }
+        match &phase {
+            ConnectionPhase::Reconnecting { .. } | ConnectionPhase::Disconnected => {
+                self.link_lost_at.get_or_insert_with(SystemTime::now);
+            }
+            ConnectionPhase::Sleeping => {
+                self.paused_at.get_or_insert_with(SystemTime::now);
+                self.link_lost_at = None;
+            }
+            ConnectionPhase::Connected => self.link_lost_at = None,
+            // Neither a new attempt nor giving up proves recovery. A fatal
+            // error on first attachment is not by itself evidence of a loss.
+            _ => {}
+        }
         if phase != ConnectionPhase::Connected {
+            self.link_health = LinkHealth::Healthy;
+            self.history_failed_at = None;
             self.serving_route = None;
             self.local_turn.sandbox = None;
             self.local_turn.uploading = None;
@@ -1634,7 +1738,10 @@ impl SessionState {
                     }
                 }
             }
-            History { session_id, messages, images } => self.apply_history(session_id, messages, images),
+            History { session_id, messages, images } => {
+                self.history_failed_at = None;
+                self.apply_history(session_id, messages, images);
+            }
             SidePaneImages { session_id, images }
                 if self.session_id.as_ref().is_none_or(|id| id == &session_id) => {
                 self.session_id.get_or_insert(session_id);
@@ -1765,6 +1872,7 @@ impl SessionState {
                 self.local_turn.sandbox = None;
                 self.local_turn.uploading = None;
                 self.is_processing = true;
+                if let Some(id) = self.local_turn.outgoing { self.record_receipt(&[id]); }
             }
             SoftInterruptInjected { session_id, client_ids, display_role, .. } => {
                 if self.session_id.as_deref().is_some_and(|id| id != session_id)
@@ -1780,7 +1888,7 @@ impl SessionState {
                 let resolved: Vec<_> = client_ids.iter()
                     .filter_map(|id| self.resolve_pending_interrupt(Some(id))).collect();
                 if !resolved.is_empty() && resolved.len() == count {
-                    self.record_injection(resolved);
+                    self.record_receipt(&resolved);
                 }
             }
             // No request or session identity. Only the SDK waiter can confirm a recall.
@@ -2116,9 +2224,10 @@ impl SessionState {
                 }
             }
         }
-        self.transcript = transcript;
+        let previous = std::mem::replace(&mut self.transcript, transcript);
         let end = self.hidden_user_prompts.unwrap_or_default() + prompt_ordinal;
-        self.reconcile_prompt_echoes(end, previous_base.is_some() && self.hidden_user_prompts.is_some());
+        self.reconcile_prompt_echoes(end, previous_base.is_some() && self.hidden_user_prompts.is_some(),
+            &previous[live_from..], &local_images);
     }
 
     // A running tool can outlive arbitrarily many text/reasoning phases.
@@ -2156,7 +2265,19 @@ impl SessionState {
         let attachment_only = self.attachment_only.contains(&entry);
         let row = self.take_pending_interrupt(entry)?;
         let text = if attachment_only { String::new() } else { row.text };
-        Some((text, self.images.remove(&entry).unwrap_or_default()))
+        Some((text, self.take_draft_media(entry)))
+    }
+
+    fn take_draft_media(&mut self, entry: u64) -> Vec<SessionImage> {
+        let mut media = self.images.remove(&entry).unwrap_or_default();
+        // A retry can render a different JPEG. Detach even an unset ID:
+        // a stopped worker may still finish decoding the previous attempt.
+        for item in &mut media {
+            if let Some(sheet) = &mut item.direct_sheet {
+                *sheet = Default::default();
+            }
+        }
+        media
     }
 
     fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) -> Option<u64> {
@@ -3726,6 +3847,31 @@ mod tests {
     }
 
     #[test]
+    fn history_video_echo_idle_stale_snapshot_does_not_reopen_an_identical_sheet() {
+        let session = || "session_exec-live".to_owned();
+        let mut s = SessionState { phase: ConnectionPhase::Connected, ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        let movie = clip(1);
+        let sheet = movie.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        let rows = || vec![hm("user", "first"), hm("user", "same")];
+        s.apply_history(session(), rows(), vec![rendered(1, &sheet)]);
+        s.apply_history(session(), vec![hm("user", "first")], vec![]);
+        s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        s.attach_images_to_last_prompt(vec![movie.clone()]);
+        ev(&mut s, E::MessageAccepted { session_id: session() });
+        s.apply_history(session(), rows(), vec![rendered(1, &sheet)]);
+        assert_eq!(s.transcript.len(), 3);
+        assert_eq!(s.images_for(s.transcript[1].id), [sheet.clone()]);
+        assert_eq!(s.images_for(s.transcript[2].id), [movie.clone()]);
+        let mut current = rows();
+        current.push(hm("user", "same"));
+        s.apply_history(session(), current, vec![rendered(1, &sheet), rendered(2, &sheet)]);
+        assert_eq!(s.transcript.len(), 3);
+        assert_eq!(s.images_for(s.transcript[1].id), [sheet]);
+        assert_eq!(s.images_for(s.transcript[2].id), [movie]);
+    }
+
+    #[test]
     fn history_video_echo_reuses_only_verified_same_session_prompt_ordinals() {
         let mut s = SessionState::default();
         s.apply_history(sid(), vec![hm("user", "same"), hm("user", "same")],
@@ -3798,23 +3944,91 @@ mod tests {
     }
 
     #[test]
+    fn history_video_echo_direct_sheet_waits_for_acceptance_and_never_follows_a_bare_caption() {
+        let session = || "session_exec-live".to_owned();
+        let mut s = SessionState { phase: ConnectionPhase::Connected, session_id: Some(session()), ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        let video = clip(1);
+        s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        s.attach_images_to_last_prompt(vec![video.clone()]);
+        let sheet = video.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        s.apply_history(session(), vec![hm("user", "same")], vec![rendered(0, &sheet)]);
+        assert!(s.uploading_media());
+        assert_eq!(s.images_for(s.transcript[0].id), [sheet]);
+        assert_eq!(s.images_for(s.transcript[1].id), [clip(1)]);
+        ev(&mut s, E::MessageAccepted { session_id: session() });
+        assert_eq!(s.transcript.len(), 1);
+        assert_eq!(s.images_for(s.transcript[0].id), [clip(1)]);
+        s.apply_history(session(), vec![hm("user", "same")], vec![]);
+        assert!(s.images.is_empty());
+    }
+
+    #[test]
+    fn history_video_echo_shorter_history_before_acceptance_keeps_the_raced_slot() {
+        let session = || "session_exec-live".to_owned();
+        let mut s = SessionState { phase: ConnectionPhase::Connected, session_id: Some(session()), ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        let movie = clip(1);
+        s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        s.attach_images_to_last_prompt(vec![movie.clone()]);
+        let sheet = movie.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        s.apply_history(session(), vec![hm("user", "same")], vec![rendered(0, &sheet)]);
+        s.apply_history(session(), vec![], vec![]);
+        ev(&mut s, E::MessageAccepted { session_id: session() });
+        s.apply_history(session(), vec![hm("user", "same"), hm("user", "same")],
+            vec![rendered(0, &sheet), rendered(1, &sheet)]);
+        assert_eq!(s.transcript.len(), 2);
+        assert_eq!(s.images_for(s.transcript[0].id), [movie]);
+        assert_eq!(s.images_for(s.transcript[1].id), [sheet]);
+    }
+
+    #[test]
+    fn history_video_echo_retry_uses_only_the_new_attempts_sheet() {
+        let session = || "session_exec-live".to_owned();
+        let mut s = SessionState { phase: ConnectionPhase::Connected, session_id: Some(session()), ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        let first = SessionImage::from_picker("video/webm;jcode-source=12".into(), clip(1).bytes.to_vec());
+        s.apply_intent(LocalIntent::UserSentMessage("watch".into()));
+        s.attach_images_to_last_prompt(vec![first.clone()]);
+        s.reject_direct_prompt(crate::connection::UPLOAD_STOPPED);
+        ev(&mut s, E::TurnDone { session_id: session(), pending_soft_interrupts: None });
+        let (text, retry) = s.take_rejected_prompt(s.transcript[0].id).unwrap();
+        assert_eq!(retry[0].picker_source, Some(0x12));
+        assert!(std::sync::Arc::ptr_eq(&first.bytes, &retry[0].bytes));
+        s.apply_intent(LocalIntent::UserSentMessage(text));
+        s.attach_images_to_last_prompt(retry.clone());
+        let stale = first.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        let current = retry[0].direct_preview(vec![0xff, 0xd8, 0xff, 2, 0xff, 0xd9]);
+        ev(&mut s, E::MessageAccepted { session_id: session() });
+        s.apply_history(session(), vec![hm("user", "watch"), hm("user", "watch")],
+            vec![rendered(0, &stale), rendered(1, &current)]);
+        assert_eq!(s.transcript.len(), 2);
+        assert_eq!(s.images_for(s.transcript[0].id), [stale]);
+        assert_eq!(s.images_for(s.transcript[1].id), [first]);
+    }
+
+    #[test]
     fn history_video_echo_direct_sheet_cannot_resolve_an_uncertain_follow_up() {
         let mut s = SessionState { session_id: Some(sid()), is_processing: true, ..Default::default() };
         ev(&mut s, E::HelloOk { version: 1, server: "direct".into(),
             capabilities: vec!["mobile.cloud.v1".into(), "soft_interrupt_ids".into()] });
         s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
         s.bind_queued_interrupt(41);
-        s.attach_images_to_last_prompt(vec![clip(1)]);
+        let original = clip(1);
+        let sheet = original.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        s.attach_images_to_last_prompt(vec![original]);
         let row = s.transcript[0].id;
         ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
-        s.apply_history(sid(), vec![hm("user", "same")], vec![rendered(0, &photo(1))]);
+        s.apply_history(sid(), vec![hm("user", "same"), hm("user", "same")],
+            vec![rendered(0, &photo(1)), rendered(1, &sheet)]);
         ev(&mut s, injected("s", &["ios-41"], None));
         assert!(s.interrupt_unconfirmed(row));
         assert_eq!(s.images_for(row), [clip(1)]);
         ev(&mut s, injected("s", &["ios-41"], Some("user")));
         assert!(!s.interrupt_unconfirmed(row));
-        assert_eq!(s.transcript.len(), 1);
+        assert_eq!(s.transcript.len(), 2);
         assert_eq!(s.images_for(s.transcript[0].id), [photo(1)]);
+        assert_eq!(s.images_for(s.transcript[1].id), [clip(1)]);
     }
 
     #[test]

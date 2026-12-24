@@ -5,7 +5,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.math.BigInteger;
 import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -27,28 +29,84 @@ public final class MediaPickerContract {
         check(large.available() == 1); // No provider reads past the single oversize probe.
     }
 
+    private static String stagedMime(File cache, byte[] source, int limit, boolean camera, byte output) throws Exception {
+        class Provider extends ByteArrayInputStream {
+            boolean closed;
+            Provider() { super(source); }
+            @Override public int read(byte[] b, int off, int len) {
+                return super.read(b, off, Math.min(4093, len)); // Short provider reads.
+            }
+            @Override public void close() { check(!closed && available() == 0); closed = true; }
+        }
+        Provider stream = new Provider();
+        VideoInput clip = VideoInput.read(cache, "video/quicktime", limit, 1, camera, () -> true, stream,
+                (staged, share, current) -> {
+                    check(stream.closed && share == limit && Arrays.equals(source, Files.readAllBytes(staged.toPath())));
+                    return new byte[]{output}; // Stand in for MediaMuxer's varying output.
+                });
+        check("video/mp4".equals(clip.mime) && Arrays.equals(clip.bytes, new byte[]{output}));
+        return clip.callbackMime();
+    }
+
+    private static void movieKeys(File cache) throws Exception {
+        int chunk = 64 * 1024;
+        byte[] source = new byte[2 * chunk + 1];
+        for (int i = 0; i < source.length; i++) source[i] = (byte)(i * 31 + 7);
+        source[chunk] = (byte)0xff; // The single-byte probe is data, not EOF.
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(source);
+        String tag = ";jcode-source=" + new BigInteger(1, Arrays.copyOf(digest, 8)).toString(16);
+        VideoInput direct = VideoInput.read(null, "video/quicktime", source.length, 1, false, () -> true,
+                new ByteArrayInputStream(source));
+        check("video/quicktime".equals(direct.mime) && (direct.mime + tag).equals(direct.callbackMime()));
+        String expected = "video/mp4" + tag;
+        check(expected.equals(stagedMime(cache, source, chunk, false, (byte)1)));
+        check(expected.equals(stagedMime(cache, source, chunk, false, (byte)2)));
+        check(expected.equals(stagedMime(cache, source, 2 * chunk, false, (byte)3)));
+        for (int i : new int[]{0, chunk - 1, chunk, chunk + 1, source.length - 1}) {
+            source[i] ^= 1;
+            check(!expected.equals(stagedMime(cache, source, chunk, false, (byte)1)));
+            source[i] ^= 1;
+        }
+        VideoInput camera = VideoInput.read(null, "video/mp4", source.length, 1, true, () -> true,
+                new ByteArrayInputStream(source));
+        check("video/mp4".equals(camera.callbackMime()));
+        check("video/mp4".equals(stagedMime(cache, source, chunk, true, (byte)1)));
+    }
+
     private static void providerVideo() throws Exception {
         int limit = 128 * 1024;
+        // DocumentsUI can advertise a QuickTime file as video/mp4. Only the
+        // major brand identifies it, not a compatible brand or the filename.
+        byte[] mov = {0, 0, 0, 20, 'f','t','y','p', 'q','t',' ',' ', 0, 0, 2, 0, 'q','t',' ',' '};
+        VideoInput quicktime = VideoInput.read(null, "video/mp4", limit, 1, false, () -> true,
+                new ByteArrayInputStream(mov));
+        check(quicktime.callbackMime().startsWith("video/quicktime;jcode-source=") && Arrays.equals(mov, quicktime.bytes));
+        check(VideoInput.read(null, "video/mp4", limit, 1, false, () -> true,
+                new ByteArrayInputStream(mov, 0, 16)).mime.equals("video/mp4"));
+        mov[8] = 'i'; mov[9] = 's'; mov[10] = 'o'; mov[11] = 'm';
+        check(VideoInput.read(null, "video/mp4", limit, 1, false, () -> true,
+                new ByteArrayInputStream(mov)).mime.equals("video/mp4"));
         byte[] bytes = new byte[limit];
         bytes[limit - 1] = 35;
         // A fitting original never needs a cache or an encoder, even in a batch.
-        VideoInput direct = VideoInput.read(null, "video/quicktime", limit, 4, () -> true,
+        VideoInput direct = VideoInput.read(null, "video/quicktime", limit, 4, false, () -> true,
                 new ByteArrayInputStream(bytes));
         check("video/quicktime".equals(direct.mime) && Arrays.equals(direct.bytes, bytes));
         ByteArrayOutputStream copied = new ByteArrayOutputStream();
         check(VideoInput.copy(new ByteArrayInputStream(bytes), copied, limit - 1, () -> true) == 35);
         check(copied.size() == limit - 1);
         ByteArrayInputStream tiny = new ByteArrayInputStream(new byte[limit + 8]);
-        check(VideoInput.read(null, "video/mp4", limit, 3, () -> true, tiny) == null && tiny.available() == 7);
+        check(VideoInput.read(null, "video/mp4", limit, 3, false, () -> true, tiny) == null && tiny.available() == 7);
         File cache = Files.createTempDirectory("video-input-test-").toFile();
         try {
+            movieKeys(cache);
             ByteArrayInputStream canceled = new ByteArrayInputStream(new byte[limit * 3]);
             try {
-                VideoInput.read(cache, "video/mp4", limit, 1, () -> canceled.available() >= limit * 2, canceled);
+                VideoInput.read(cache, "video/mp4", limit, 1, false, () -> canceled.available() >= limit * 2, canceled);
                 throw new AssertionError("Staged after picker cancellation");
             } catch (InterruptedIOException expected) { check(canceled.available() == limit * 2 - 1); }
             try {
-                VideoInput.read(cache, "video/mp4", limit, 1, () -> true, new ByteArrayInputStream(new byte[limit + 5]) {
+                VideoInput.read(cache, "video/mp4", limit, 1, false, () -> true, new ByteArrayInputStream(new byte[limit + 5]) {
                     @Override public void close() throws IOException { throw new IOException("Provider close failed"); }
                 });
                 throw new AssertionError("Accepted a provider failure");
@@ -219,6 +277,7 @@ public final class MediaPickerContract {
         check(AndroidServices.recordingSeconds(true, 64 * 1024) == 1);
         check(AndroidServices.recordingSeconds(true, 64 * 1024 - 1) == 0);
         providerVideo();
+        System.out.println("PASS: original movie keys across direct reads, staged encodes and changed budgets, excluding camera");
         orderedBudget();
         System.out.println("PASS: one-read movie staging and ordered picker acknowledgement, cancellation and timeout");
         bounds(AndroidServices.videoBudget(true, 713109));
@@ -235,6 +294,7 @@ public final class MediaPickerContract {
             check("video/quicktime".equals(AndroidServices.mediaMime("video/mov", files)));
             check("video/mp4".equals(AndroidServices.mediaMime(" VIDEO/X-M4V ", files)));
             check("video/mp4".equals(AndroidServices.mediaMime("video/mp4; codecs=avc1", files)));
+            check("video/mp4".equals(AndroidServices.mediaMime("video/mp4;jcode-source=deadbeef", files)));
             check("video/webm".equals(AndroidServices.mediaMime("video/webm", files)));
         }
         bounds(64 * 1024);

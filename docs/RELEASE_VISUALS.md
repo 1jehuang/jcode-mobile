@@ -59,7 +59,14 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    file or user account is needed. `voice` holds the pull below the recording
    threshold. `voice-signal` feeds fixed PCM to the real Linux meter in the
    private namespace while the loopback connection stays pending. It never
-   releases to send or tests transcription. Never invent UI for unavailable gestures.
+   releases to send or tests transcription. `voice-starting` and
+   `voice-starting-large` hold the same pull with an open pipe and **no bytes**.
+   Silent samples would already count as input. `voice-auto` and `voice-off`
+   open signed-out Settings. Before using Off, check that the same tap lands
+   in empty space on the baseline and leaves its Auto frame unchanged. The
+   corresponding public fixtures use the `dictation-` prefix. None can show
+   actual headset selection or the iOS-only Last dictation timing. Never
+   invent UI for unavailable gestures.
 4. Render both sides twice and replay them. Use a fresh private directory:
 
    ```sh
@@ -417,6 +424,24 @@ version checks, sends or forced destination selections.
 | `market-followup` | `review-update` | A follow-up arrives in Market. Watch the reader advance without a touch. |
 | `market-wait` | `review-update` | Start with all four tabs working. Watch the empty Inbox open the first reply on its own. |
 
+### Cached chat during a sync outage
+
+Use `relay-outage` and `relay-advice` for the internal Notes chat. For a
+separate public comparison use `garden-outage` and `garden-advice`. Both
+use the stock app, a 375×667-point phone and an empty recipe `draft`.
+[relay.py](../scripts/release_visuals/relay.py) serves a live computer chat
+on private loopback with a dummy key. It types a fixed draft without sending,
+then resets a conditional transcript read for the exact window already loaded.
+
+- With `"video": "observe"` on the outage fixture, watch the transcript,
+  elapsed status and draft until the next poll confirms the unchanged chat.
+- For a still, the retry fails too. The advice fixture uses Reduce Transparency
+  and taps the status position on both apps. Keep the tip and the draft in frame.
+
+The app measures elapsed time itself. Check the fresh captures for a stable
+timer and reject any clipped or unrelated feedback. This demonstrates a
+failed sync read, not phone reachability, a Cloud failure or message delivery.
+
 ### Public same-chat comparisons
 
 Use a fresh public artifact directory, an empty draft and the synthetic Book
@@ -434,6 +459,24 @@ private Pine Cove comparisons, binaries or source ledger into a public run.
 | `library-send` | `send-text` | Tap Send once. Look for the follow-up and reply in the original conversation. |
 | `library-uncertain` | `send-text` | Withhold confirmation. Keep the draft visible. A second request fails the capture. |
 | `library-copy` | Still | Open the drawer to show the last-sync warning. Do not tap the copy control. |
+
+### Public composer stills
+
+The [four unpinned examples](examples/public-composer.json) use an empty
+recipe draft. Add the verified public build pair, exact `entry` and UTC
+`published_at` only after release. Review the suggested crops and descriptions
+against both captures. Each `-large` variant uses the same inputs on a 320×568
+phone with 1.8× text instead of the standard 390×844 phone.
+
+* `studio-activity` and `studio-activity-large` use the stock app and read-only
+  public sync fixture. The poster studio reports Press busy, Sandbox 3 idle
+  and Proof offline. A fixed dummy key lets the current client reach private
+  loopback. No tool runs. Compare the status lines, not account usage.
+* `library-paused` and `library-paused-large` use the separately receipted
+  continuity runner on **both** sides. The computer is live but idle. Type
+  “Who reads next?” without tapping Send. The earlier app makes no hosted
+  read. The newer app checks the last result and sees an unknown outcome.
+  Check the full and compact warnings and the unchanged draft.
 
 ### Active same-chat follow-ups
 
@@ -482,6 +525,43 @@ without build IDs, copy or audience-specific metadata:
 {"fixture":"library-echo","appearance":"light","draft":"","crop":[0,976,780,656]}
 ```
 
+### Larger Mermaid flowcharts
+
+Use the receipted same-chat runner on **both** sides, an empty draft and no
+`video`. Both transports serve the same two messages within each comparison.
+Prepare the public Book club examples separately from the private ones.
+
+| Internal | Public | Review target |
+| --- | --- | --- |
+| `md-mermaid-loop` | `library-loop` | A delivery round or a book return. Compare the source block with the 14-node diagram, including the line back to the first step. |
+| `md-mermaid-wire` | `library-wire` | One tap at `(491, 459)` in native pixels on Edit → Save. Keep the highlighted line and the selection caption in view. Check for File → Send or Book → Lend on the older app. |
+
+Never time a source fallback against a successful diagram. For the separate
+[uncached layout benchmark](../scripts/bench-mermaid/README.md), use only the
+two **build** medians from a fresh run on each audience’s verified source pair.
+
+### Starting in a repository
+
+Use `repo-` (internal, lake map) or `atlas-` (public, city atlas) with an
+empty `draft`. Both versions start from the same synthetic computer on a
+440×956-point phone. Tap the first **Common repos** row in the stock app.
+The private loopback server expects one computer start (or a pending Cloud
+probe for `cloud`), never a message.
+
+| Suffix | What to compare |
+| --- | --- |
+| `open` | Tap the repo with the response held. Look for the chosen folder, connection status and focused editor. |
+| `typing` | Type the same keys during the hold, without tapping the editor. |
+| `ready` | Acknowledge the start and serve an empty history. Check the unsent text and Send arrow. A receipt or metadata alone does not qualify. |
+| `failed` | Reject the same start. Look for feedback, an editable draft and a disabled Send arrow. |
+| `cloud` | Put a cached Cloud folder above the computer row. Hold the connection probe after the tap and type without touching the editor. No Cloud machine is provisioned. |
+
+Use `[0,1620,880,244]` as a starting crop for stills, expanding upward for
+the failure message. Only `open` accepts `tap-repo`. The clip uses a fixed
+keyboard layout from the start, **not** a measurement of keyboard animation.
+`[0,444,880,796]` keeps both the tap and the editor above those keys. Measure
+tap to visible destination separately with the [paced replay](MOBILE_LATENCY_REPORT.md#paced-gpui-replay-not-iphone-timings).
+
 ### Phone dimensions and crops
 
 Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
@@ -505,6 +585,7 @@ with libx264 and `ffprobe`. Allow several GiB for uncompressed temporary frames.
 | `video` | Matching fixture and action |
 | --- | --- |
 | `observe` | Record an animation without injecting input. A static crop is rejected. |
+| `tap-repo` | `repo-open` or `atlas-open`: tap one Common repos row, hold the response for two seconds and finish on the confirmed empty chat. |
 | `tap-image`, `inspect-image` | `image-viewer`: open, or open then zoom and drag. |
 | `trace-trail`, `zoom-trail` | `trail-chart`: tap the decision, then copy and follow its branches, or zoom in, drag and tap Fit. |
 | `hold-draft`, `swipe-tabs` | `edit-menu`: hold the draft. `six-tabs`: swipe across chat. |

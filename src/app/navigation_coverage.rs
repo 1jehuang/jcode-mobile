@@ -189,18 +189,19 @@ fn directory_recent_row_and_start_suggestions_hit_test(cx: &mut TestAppContext) 
         assert_eq!(app.session.working_dir.as_deref(), Some("/other"));
         assert!(!app.dir_picker);
     });
-    view.update(cx, |app, cx| {
-        app.session.working_dir = Some("/repo".into());
-        cx.notify();
-    });
+    // Explicitly choosing a destination leaves home, even when its chat
+    // has no history. A fresh + still has access to the cached catalog.
+    tap(cx, "new-session");
     tap(cx, "recent-dir-0");
     view.read_with(cx, |app, _| {
         assert_eq!(app.session.working_dir.as_deref(), Some("/other"));
         assert!(app.connection.is_none());
     });
+    tap(cx, "new-session");
     tap(cx, "suggested-session-0");
     view.read_with(cx, |app, _| {
-        assert_eq!(app.tab_order.len(), 2);
+        assert_eq!(app.tab_order.len(), 4);
+        assert_eq!(app.session.session_id.as_deref(), Some("session_fixture_1700000001000"));
         assert!(app.connection.is_none());
     });
 }
@@ -856,7 +857,7 @@ pub(super) fn check_crowded_header(
                     assert!((mark.center().x - bounds.center().x).abs() <= px(1.));
                 }
                 assert_eq!(mark.size.width, px(if positioned && id != focus { 3. } else { 6. }));
-                assert_eq!(mark.size.height, px(8.), "empty chat {id}");
+                assert_eq!(mark.size.height, px(24.), "empty chat {id}");
                 if id == focus {
                     assert!(mark.bottom() < underline.top());
                     assert!((underline.center().x - mark.center().x).abs() <= px(1.));

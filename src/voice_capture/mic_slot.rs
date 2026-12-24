@@ -31,6 +31,15 @@ impl MicSlot {
         }
     }
 
+    /// A delayed read of the shared audio route belongs to this recording
+    /// only while this exact reservation is live and not stopping.
+    pub(super) fn is_recording(&self, expected: &Arc<Control>) -> bool {
+        self.owner.try_lock().is_ok_and(|slot| {
+            matches!(slot.as_ref(), Some(Owner::Capture { control, cancel })
+                if Arc::ptr_eq(control, expected) && matches!(control.stopping(cancel), Ok(false)))
+        })
+    }
+
     /// Don't wait for a previous owner, hold the lock across OS calls, or
     /// keep the slot while waiting for START. A real request can still abort.
     pub(super) fn warm_if_idle(&self, warm: impl FnOnce()) {
@@ -105,14 +114,17 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         assert!(!control.has_request());
         let owner = slot.reserve(&control, &cancel, || false, BUDGET).unwrap();
+        assert!(slot.is_recording(&control));
         slot.warm_if_idle(|| panic!("active microphone"));
         control.send(Request::Stop);
+        assert!(!slot.is_recording(&control));
         assert!(control.has_request());
         slot.warm_if_idle(|| panic!("still deactivating"));
         drop(owner);
         let mut warmed = false;
         let (next, _inbox) = Control::channel();
         slot.warm_if_idle(|| {
+            assert!(!slot.is_recording(&next));
             slot.warm_if_idle(|| panic!("concurrent preflight"));
             assert!(
                 slot.owner.try_lock().is_ok(),
@@ -126,10 +138,11 @@ mod tests {
             warmed = true;
         });
         assert!(warmed);
-        assert!(
-            slot.reserve(&next, &cancel, || false, Duration::ZERO)
-                .is_ok()
-        );
+        let _owner = slot
+            .reserve(&next, &cancel, || false, Duration::ZERO)
+            .unwrap();
+        assert!(!slot.is_recording(&control));
+        assert!(slot.is_recording(&next));
     }
 
     #[test]

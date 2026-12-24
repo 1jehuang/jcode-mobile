@@ -511,25 +511,6 @@ def start(action, profile):
             Path('/tmp/submission.json').write_text(json.dumps(expected))
         ready.set()  # phone.py waits separately for the private SDK simulator.
         return ready
-    if action == 'voice-signal':
-        import atexit
-        import socket
-        # The private tmpfs supplies PCM instead of a device. Keep the pipe
-        # open at the last sample until the private display is torn down.
-        source = Path('/tmp/audio')
-        source.mkdir()
-        (source / 'sample').write_bytes(voice_pcm())
-        reader = source / 'parec'
-        reader.write_text('#!/bin/sh\ncat /tmp/audio/sample && exec sleep 15\n')
-        reader.chmod(0o700)
-        os.environ['PATH'] = f"{source}:{os.environ['PATH']}"
-        # Hold setup pending on private loopback. No handshake or transcription.
-        listener = socket.create_server(('127.0.0.1', 0))
-        atexit.register(listener.close)
-        profile(dict(api_base=f'https://127.0.0.1:{listener.getsockname()[1]}',
-                     api_key='offline-sample', name='Offline preview'))
-        ready.set()
-        return ready
     if action == 'draft-file':
         path = Path('/tmp') / DOCUMENT['name']
         path.write_text(DOCUMENT['text'])
@@ -950,10 +931,6 @@ def interact(action, touch):
         # Start 20% across: inside the older drawer zone but outside the new edge.
         touch('mousemove', 156, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 240, 670,
               'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1)
-    elif action == 'voice-signal':
-        # Keep the pull held. Never release to send.
-        touch('mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 372, 1495,
-              'sleep', '0.08', 'mousemove', 372, 1280)
     elif action == 'voice':
         # Hold below the 32 pt recording threshold. No microphone or submission.
         touch('mousemove', 380, 545, 'click', '--repeat', 24, '--delay', 25, 4, 'sleep', '0.7',

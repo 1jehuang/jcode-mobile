@@ -128,7 +128,7 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn drawer_width(&self) -> f32 {
+    pub(super) fn drawer_width(&self) -> f32 {
         let screen = self.screen_span().map_or_else(|| self.content_width(), |(_, w)| w);
         (screen * WIDTH_SHARE).min(MAX_WIDTH).max(1.)
     }
@@ -583,21 +583,46 @@ pub(super) fn time_ago(created_ms: u64, now_ms: u64) -> String {
 
 /// The label and the first wall-clock millisecond when it will change.
 pub(super) fn time_ago_and_next(created_ms: u64, now_ms: u64) -> (String, u64) {
+    let age = elapsed(created_ms, now_ms);
+    (format!("{} ago", age.short()), age.next_ms)
+}
+
+/// Same boundaries for a past message and an ongoing outage. Don't make a
+/// screen reader guess whether e.g. "1m" means a meter, month or minute.
+pub(super) struct Elapsed {
+    count: u64,
+    suffix: &'static str,
+    unit: &'static str,
+    pub next_ms: u64,
+}
+
+impl Elapsed {
+    pub(super) fn short(&self) -> String {
+        format!("{}{}", self.count, self.suffix)
+    }
+
+    pub(super) fn spoken(&self) -> String {
+        let plural = if self.count == 1 { "" } else { "s" };
+        format!("{} {}{plural}", self.count, self.unit)
+    }
+}
+
+pub(super) fn elapsed(created_ms: u64, now_ms: u64) -> Elapsed {
     const MIN: u64 = 60_000;
     const HOUR: u64 = 60 * MIN;
     const DAY: u64 = 24 * HOUR;
     let age = now_ms.saturating_sub(created_ms);
-    let (unit, suffix, limit) = match age {
-        a if a < MIN => (1_000, "s", MIN),
-        a if a < HOUR => (MIN, "m", HOUR),
-        a if a < DAY => (HOUR, "h", DAY),
-        a if a < 7 * DAY => (DAY, "d", 7 * DAY),
-        a if a < 30 * DAY => (7 * DAY, "w", 30 * DAY),
-        _ => (30 * DAY, "mo", u64::MAX),
+    let (ms, suffix, unit, limit) = match age {
+        a if a < MIN => (1_000, "s", "second", MIN),
+        a if a < HOUR => (MIN, "m", "minute", HOUR),
+        a if a < DAY => (HOUR, "h", "hour", DAY),
+        a if a < 7 * DAY => (DAY, "d", "day", 7 * DAY),
+        a if a < 30 * DAY => (7 * DAY, "w", "week", 30 * DAY),
+        _ => (30 * DAY, "mo", "month", u64::MAX),
     };
-    let count = age / unit;
-    let next = (count + 1).saturating_mul(unit).min(limit);
-    (format!("{count}{suffix} ago"), created_ms.saturating_add(next))
+    let count = age / ms;
+    let next = (count + 1).saturating_mul(ms).min(limit);
+    Elapsed { count, suffix, unit, next_ms: created_ms.min(now_ms).saturating_add(next) }
 }
 
 #[cfg(test)]

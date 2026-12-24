@@ -1,0 +1,14 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "title": "Repo tap to visible folder and input",
+  "performance": {
+    "before": 1442.32,
+    "after": 11.92,
+    "unit": "ms",
+    "method": "Paced GPUI simulation, not connection time",
+    "statistic": "median",
+    "runs": 5,
+    "graphic": "bars"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "published_at": "2026-12-24T01:32:30Z",
+  "entry": "New Cloud tabs wait less when a background connection stalls.",
+  "title": "Cloud channel open and first ping",
+  "performance": {
+    "before": 1999.581,
+    "after": 253.505,
+    "unit": "ms",
+    "method": "Warm SSH, stalled spare, loopback simulation",
+    "statistic": "median",
+    "runs": 5,
+    "graphic": "bars"
+  }
+}

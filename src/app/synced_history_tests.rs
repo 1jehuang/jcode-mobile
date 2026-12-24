@@ -120,7 +120,7 @@ fn numbered_window(seq: u64, count: Option<usize>) -> TranscriptWindow {
 }
 
 #[gpui::test]
-fn tab_size_refreshes_without_loading_or_replacing_a_transcript(cx: &mut TestAppContext) {
+fn history_size_refresh_does_not_resize_the_tab_or_replace_its_transcript(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let mut row = live();
     row.transcript_bytes = Some(1024);
@@ -129,15 +129,16 @@ fn tab_size_refreshes_without_loading_or_replacing_a_transcript(cx: &mut TestApp
         cx.notify();
     });
     draw(cx);
-    let small = cx.debug_bounds("tab-mark-1").unwrap();
+    let initial = cx.debug_bounds("tab-mark-1").unwrap();
     view.update(cx, |app, cx| {
         row.transcript_bytes = Some(256 * 1024);
         app.refresh_laptop_tiles(&[row.clone()]);
+        assert_eq!(app.computer_session(1).unwrap().transcript_bytes, row.transcript_bytes);
         assert!(app.parked[0].lazy_startup && app.parked[0].session.transcript.is_empty());
         cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("tab-mark-1").unwrap().size.height > small.size.height);
+    assert_eq!(cx.debug_bounds("tab-mark-1"), Some(initial));
     view.update(cx, |app, cx| {
         app.focus_tab(1, cx);
         let mut window = numbered_window(480, Some(42));
@@ -150,11 +151,12 @@ fn tab_size_refreshes_without_loading_or_replacing_a_transcript(cx: &mut TestApp
             hit.session.transcript_bytes = Some(4 * 1024 * 1024);
             assert_eq!(app.apply_local_tail(1, Ok(hit.into()), None), expected_redraw);
         }
+        assert_eq!(app.computer_session(1).unwrap().transcript_bytes, Some(4 * 1024 * 1024));
         assert_eq!(app.session.transcript.as_ptr(), buffer);
         cx.notify();
     });
     draw(cx);
-    assert_eq!(cx.debug_bounds("tab-mark-1").unwrap().size.height, px(26.));
+    assert_eq!(cx.debug_bounds("tab-mark-1").unwrap().size.height, initial.size.height);
 }
 
 #[gpui::test]
@@ -741,7 +743,12 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
     assert!(cx.debug_bounds("connection-status").is_some());
     assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
     view.update(cx, |app, cx| {
-        assert!(app.session.error_banner.is_some());
+        let lost = app.relay_outage(app.active_tab).expect("the relay returned HTTP 5xx");
+        assert_eq!(lost.failure, mobile_sync::ReadFailure::Server);
+        assert_eq!(app.link_notice(app.active_tab, &app.session), Some(lost.into()));
+        assert!(app.session.error_banner.is_none(), "a read is not a rejected message");
+        assert_eq!(app.session.transcript.as_ptr(), buffer);
+        assert_eq!(app.composer.read(cx).text(), "keep draft");
         assert!(!app.local_chat_cloud_failover(&app.session));
         assert!(!app.local_chat_ready(&app.session));
         app.send_draft(cx);
@@ -756,6 +763,7 @@ fn synced_history_is_not_a_disconnect_and_only_live_sessions_accept_commands(
     assert!(cx.debug_bounds("connection-status").is_none());
     assert!(cx.debug_bounds("composer-sends-to-cloud").is_none());
     view.update(cx, |app, cx| {
+        assert!(app.relay_outage(app.active_tab).is_none());
         assert!(app.computer_session(app.active_tab).unwrap().can_message());
         assert!(!app.local_chat_cloud_failover(&app.session));
         assert!(app.local_chat_ready(&app.session));
@@ -775,6 +783,7 @@ fn earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail(
 ) {
     let older = format!("{TAIL}&before_seq=25");
     let (base, seen, server) = requests(vec![
+        (older.clone(), json!({"error":{"message":"first page outage"}})),
         (older.clone(), json!({"error":{"message":"test outage"}})),
         (older, page(0, 25)),
     ]);
@@ -803,14 +812,43 @@ fn earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail(
         px(44.)
     );
     pump(cx, |cx| {
-        view.read_with(cx, |app, _| app.synced.chats[&tab].history.retry)
+        view.read_with(cx, |app, _| app.synced.chats[&tab].history.earlier_outage.is_some())
     });
     draw(cx);
     assert_eq!(seen.load(Ordering::SeqCst), 1, "no automatic retry loop");
-    view.read_with(cx, |app, _| {
+    let first = view.read_with(cx, |app, _| {
         assert_eq!(app.session.phase, ConnectionPhase::Connected);
         assert_eq!(app.session.transcript.len(), 64);
         assert!(app.session.error_banner.is_none());
+        assert!(app.link_notice(tab, &app.session).is_none());
+        app.synced.chats[&tab].history.earlier_outage.unwrap()
+    });
+    assert_eq!(first.failure, ReadFailure::Server);
+    view.update(cx, |app, cx| {
+        let (label, _) = app.earlier_preview_label(tab).unwrap();
+        assert!(label.starts_with("Retry history · Sync service error · "), "{label}");
+        app.on_push(crate::notify::PushEvent::NetworkUnavailable(true), cx);
+    });
+    draw(cx);
+    tap(cx, "earlier-history");
+    view.update(cx, |app, cx| {
+        assert!(app.synced.chats[&tab].history.loading_before.is_none());
+        assert!(app.earlier_preview_label(tab).unwrap().0.starts_with("Phone offline · "));
+        app.on_push(crate::notify::PushEvent::NetworkUnavailable(false), cx);
+        assert_eq!(app.synced.chats[&tab].history.earlier_outage, Some(first));
+    });
+    draw(cx);
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    tap(cx, "earlier-history");
+    pump(cx, |cx| {
+        view.read_with(cx, |app, _| app.synced.chats[&tab].history.loading_before.is_none())
+    });
+    draw(cx);
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    assert_eq!(cx.debug_bounds("entry-25"), Some(anchor));
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.synced.chats[&tab].history.earlier_outage, Some(first));
+        assert!(app.relay_outage(tab).is_none());
     });
     tap(cx, "earlier-history");
     pump(cx, |cx| {
@@ -821,6 +859,7 @@ fn earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail(
     assert!(cx.debug_bounds("earlier-history").is_none());
     view.update(cx, |app, cx| {
         assert!(!app.follow);
+        assert!(app.synced.chats[&tab].history.earlier_outage.is_none());
         assert_eq!(app.session.transcript[0].id, 0);
         app.apply_local_tail(tab, Ok(tail(125, 189)), None);
         assert!(app.local_tail_waiting());
@@ -842,7 +881,7 @@ fn earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail(
         );
     });
     server.join().unwrap();
-    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
 }
 
 #[gpui::test]
@@ -1309,7 +1348,7 @@ fn validated_hits_skip_redraw_and_recover_after_outage(cx: &mut TestAppContext) 
         assert!(app.apply_local_tail(tab, Ok(tail(40, 50)), None));
         let ptr = app.session.transcript.as_ptr();
         assert!(!app.apply_local_tail(tab, Ok(Tail::metadata(live())), None));
-        assert!(app.apply_local_tail(tab, Err("network".into()), None));
+        assert!(app.apply_local_tail(tab, Err(mobile_sync::ReadFailure::Unreachable), None));
         assert_eq!(app.session.phase, ConnectionPhase::Disconnected);
         assert!(app.apply_local_tail(tab, Ok(Tail::metadata(live())), None));
         assert_eq!(app.session.phase, ConnectionPhase::Connected);
@@ -1322,6 +1361,37 @@ fn validated_hits_skip_redraw_and_recover_after_outage(cx: &mut TestAppContext) 
         assert_eq!(app.synced.chats[&tab].history.pages.first_seq(), Some(40));
         app.apply_local_tail(tab, Ok(tail(0, 0)), None);
         assert!(app.session.transcript.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_page_failure_only_follows_its_cursor_even_at_large_text(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        cx.notify();
+    });
+    draw(cx);
+    view.update(cx, |app, cx| {
+        assert!(app.content_width() <= 320.);
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        app.apply_local_tail(tab, Ok(tail(30, 60)), None);
+        let outage = ReadOutage {
+            failure: ReadFailure::Timeout,
+            since: SystemTime::now() - Duration::from_secs(150),
+        };
+        app.synced.chats.get_mut(&tab).unwrap().history.earlier_outage = Some(outage);
+        app.apply_local_tail(tab, Ok(tail(30, 61)), None);
+        let (text, font) = app.earlier_preview_label(tab).unwrap();
+        assert!(text.starts_with("Retry history · Sync timeout") && text.ends_with("2m"), "{text}");
+        assert!(f32::from(font) * 0.6 * text.chars().count() as f32 <= app.content_width() - 31.);
+        assert_eq!(app.synced.chats[&tab].history.earlier_outage, Some(outage));
+        app.apply_local_tail(tab, Ok(tail(31, 62)), None);
+        assert!(app.synced.chats[&tab].history.earlier_outage.is_none());
+        assert_eq!(app.earlier_preview_label(tab).unwrap().0, "Load earlier messages");
     });
 }
 

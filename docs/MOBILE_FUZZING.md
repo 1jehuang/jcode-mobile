@@ -323,7 +323,7 @@ configuration, and failure steps with the test revision. The remaining checklist
 - Pull up from the input line while reading an older reply. Check that the mic
   appears without jumping to the latest message, waveform peaks fit the reveal
   (up to 64 points), and scrolling the transcript alone never starts recording.
-- Deny then grant microphone permission, start/release/lock/cancel a recording,
+- Deny then grant microphone permission, start/hold/release/cancel a recording,
   interrupt/background it, and verify successful transcription cannot overwrite a
   newly typed draft or arrive in another tab. Verify the recording time limit.
 - Use an authorized test service to disconnect/reconnect during streaming, send,

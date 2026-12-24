@@ -55,6 +55,51 @@ fn composer_git_row_above_editor_opens_only_git(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn connection_feedback_leaves_git_and_the_reader_in_place(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, tap};
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("existing".into());
+        app.session.apply_synced_messages(serde_json::from_value(serde_json::json!([
+            {"seq":1,"role":"assistant","text":"Existing answer"}
+        ])).unwrap());
+        app.git_info.snapshot = Some(GitSnapshot {
+            branch: "feature/long-name-that-must-truncate".into(),
+            status: " M file.rs".into(), ..Default::default()
+        });
+        cx.notify();
+    });
+    draw(cx);
+    let reader = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+    let before = reader.bounds();
+    let input = cx.debug_bounds("composer-input").unwrap();
+    view.update(cx, |app, cx| {
+        app.session.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        cx.notify();
+    });
+    draw(cx);
+    let repo = cx.debug_bounds("location").unwrap();
+    let git = cx.debug_bounds("composer-git-status").unwrap();
+    let pill = cx.debug_bounds("connection-status").unwrap();
+    assert_eq!(reader.bounds(), before);
+    assert_eq!(cx.debug_bounds("composer-input"), Some(input));
+    assert!(repo.right() < git.left() && git.right() < pill.left());
+    assert!(repo.size.width >= px(44.) && git.size.width >= px(44.));
+    assert!(pill.right() <= px(308.) && pill.bottom() <= input.top());
+    tap(cx, "connection-status");
+    view.read_with(cx, |app, _| assert!(!app.git_info.open && !app.dir_picker));
+    tap(cx, "composer-git-status");
+    view.read_with(cx, |app, _| assert!(app.git_info.open && !app.dir_picker));
+    tap(cx, "close-git");
+    tap(cx, "location");
+    view.read_with(cx, |app, _| assert!(!app.git_info.open && app.dir_picker));
+}
+
+#[gpui::test]
 fn plus_fits_the_repo_and_git_beside_actions_with_the_keyboard_up(cx: &mut TestAppContext) {
     use crate::app::navigation_coverage::{draw, mount, tap};
     let _settings = crate::system::settings_fixture(1.4, true, false);

@@ -46,5 +46,23 @@
     "jcode_revision": "6f3dd2be37d30f494f3ac2ffc6ee0e6d66a18c95",
     "gpui_revision": "3589779ef865497a475632dd6be232d6bfc1a97c",
     "lock_sha256": "30621eb9233fec26089fce53c803b1d446fdef6e90c38114d32332a653d9cf13"
+  },
+  "build-1798070236": {
+    "revision": "485dbe090ac432037e390563ff91a26b89707db7",
+    "jcode_revision": "6f3dd2be37d30f494f3ac2ffc6ee0e6d66a18c95",
+    "gpui_revision": "3589779ef865497a475632dd6be232d6bfc1a97c",
+    "lock_sha256": "30621eb9233fec26089fce53c803b1d446fdef6e90c38114d32332a653d9cf13"
+  },
+  "build-1798073780": {
+    "revision": "f557fdfc8ebde7458c8753c19bb56d71d6a74882",
+    "jcode_revision": "6f3dd2be37d30f494f3ac2ffc6ee0e6d66a18c95",
+    "gpui_revision": "3589779ef865497a475632dd6be232d6bfc1a97c",
+    "lock_sha256": "30621eb9233fec26089fce53c803b1d446fdef6e90c38114d32332a653d9cf13"
+  },
+  "build-1798074700": {
+    "revision": "dab256f7e5c40362321b054ed8743ef4e6839398",
+    "jcode_revision": "6f3dd2be37d30f494f3ac2ffc6ee0e6d66a18c95",
+    "gpui_revision": "3589779ef865497a475632dd6be232d6bfc1a97c",
+    "lock_sha256": "30621eb9233fec26089fce53c803b1d446fdef6e90c38114d32332a653d9cf13"
   }
 }

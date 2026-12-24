@@ -1,0 +1,14 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "published_at": "2026-12-24T01:32:30Z",
+  "entry": "Your draft stays in place when the chat connects. If you tapped Send too early, tap it again when it lights up.",
+  "title": "Send when ready",
+  "caption": "Once the computer connects, check the text and the arrow. Nothing sends by itself.",
+  "alt_before": "The city-atlas editor is empty and the Send arrow is dim.",
+  "alt_after": "The draft still reads “Mark the bike paths” and the Send arrow is bright.",
+  "fixture": "atlas-ready",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1620, 880, 244]
+}

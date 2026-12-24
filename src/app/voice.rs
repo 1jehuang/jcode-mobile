@@ -4,6 +4,9 @@ use crate::voice_stream::{Completion, MicGate, Recording};
 use jcode_mobile_core::SessionImage;
 use std::collections::VecDeque;
 
+#[path = "voice_settings.rs"]
+mod settings;
+
 // Only iOS can enqueue START synchronously and arbitrate exclusive capture
 // on its own worker. Other backends need a background caller and a MicGate.
 const NATIVE_MIC_HANDOFF: bool = cfg!(target_os = "ios");
@@ -34,8 +37,8 @@ fn dispatch_start<F: std::future::Future<Output = Result<Recording, String>> + S
 #[derive(Default)]
 struct VoicePrompt {
     session_id: Option<String>,
+    phone_path_epoch: u64,
     local: bool,
-    local_ready: bool,
     images: Vec<SessionImage>,
     changed: bool,
 }
@@ -88,10 +91,11 @@ impl LiveDictation {
 #[derive(Default)]
 pub(super) struct VoiceState {
     pub(super) preparation: Option<crate::voice_capture::Preparation>,
+    #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+    pub(super) last_mic: Option<settings::LastMic>,
     pub recording: Option<Recording>,
     pub busy: bool,
     pub starting: bool,
-    pub locked: bool,
     pub auto_send: bool,
     pub began: Option<std::time::Instant>,
     pub(super) stop_requested: bool,
@@ -110,8 +114,11 @@ impl VoiceState {
         !self.segments.is_empty()
     }
 
-    pub(super) fn reserves(&self, tab: u64, id: u64) -> bool {
-        self.segments.iter().any(|s| s.tab == tab && s.prompt.contains(id))
+    pub(super) fn reserves(&self, tab: u64, item: &SessionImage) -> bool {
+        let id = item.picker_identity();
+        self.segments.iter().any(|s| {
+            s.tab == tab && s.prompt.images.iter().any(|old| old.picker_identity().matches(id))
+        })
     }
 
     pub(super) fn draft_only(&self) -> bool {
@@ -143,13 +150,8 @@ impl VoiceState {
                 }
                 .into(),
             )
-        } else if self.recording.is_some() && self.locked {
-            Some("Mic locked on. Tap Stop and send, or cancel to discard.".into())
         } else if self.recording.is_some() && self.auto_send {
-            Some(
-                "Recording. Move back down to finish, or release while deeply pulled to lock."
-                    .into(),
-            )
+            Some("Recording. Release to send, or cancel to discard.".into())
         } else if self.recording.is_some() {
             Some("Recording. Tap stop to transcribe, or cancel to discard.".into())
         } else if self.busy && self.live.draft_only {
@@ -202,29 +204,20 @@ impl MobileApp {
     /// A released pull displays its own photos. Neither a subsequent pull nor
     /// the editable tray may claim those same photos while it transcribes.
     pub(super) fn unreserved_attachments(&self) -> Vec<SessionImage> {
-        self.attach.pending.iter().filter(|image| !self.voice.reserves(self.active_tab, image.id))
+        self.attach.pending.iter().filter(|image| !self.voice.reserves(self.active_tab, image))
             .cloned().collect()
     }
 
     pub(super) fn pending_voice_prompts(
         &self,
+        tab: u64,
+        offset: usize,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::Div> {
-        let tab = self.active_tab;
-        let mut cards = Vec::new();
-        if let Some((text, images)) = self.pending_local_voice() {
-            let photos = self.render_prompt_photos(images, t, cx);
-            cards.push(Self::pending_card(1, "Sending", text, photos, t)
-                .debug_selector(|| "computer-voice-pending".into()));
-        }
-        let offset = cards.len() + self.session.pending_interrupts.len();
-        cards.extend(self.voice.segments.iter().filter(|s| s.tab == tab).enumerate().map(|(i, segment)| {
+        self.voice.segments.iter().filter(|s| s.tab == tab).enumerate().map(|(i, segment)| {
             let (stage, text) = match &segment.result {
-                Some(Ok(text)) if !text.trim().is_empty() => {
-                    let review = segment.prompt.changed || (segment.prompt.local && !segment.prompt.local_ready);
-                    (if review { "Needs review" } else { "Queued" }, text)
-                }
+                Some(Ok(text)) if !text.trim().is_empty() && !segment.prompt.changed => ("Queued", text),
                 Some(_) => ("Needs review", &segment.partial),
                 None => ("Transcribing…", &segment.partial),
             };
@@ -236,8 +229,7 @@ impl MobileApp {
                     self.swipe_to_recall(row, queue_swipe::Source::Voice(id), t, cx)
                 })
                 .debug_selector(move || format!("voice-queued-{id}"))
-        }));
-        cards
+        }).collect()
     }
 
     // The previous segment can still fail, leaving its own text and photos
@@ -298,6 +290,10 @@ impl MobileApp {
             self.voice.live.shown = Some(text);
             if !self.voice.live.heard_words && !self.voice.live.transcript.trim().is_empty() {
                 self.voice.live.heard_words = true;
+                #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+                if let Some(last) = &mut self.voice.last_mic {
+                    last.words.get_or_insert_with(std::time::Instant::now);
+                }
                 if let Some(started) = self.voice.began {
                     crate::perf::record("voice.start_to_words", started.elapsed());
                 }
@@ -347,6 +343,10 @@ impl MobileApp {
         }
         // An unavailable meter snapshot is not a sudden drop to silence.
         if !levels.is_empty() && levels != self.voice.live.levels {
+            #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+            if let Some(last) = &mut self.voice.last_mic {
+                last.meter.get_or_insert_with(std::time::Instant::now);
+            }
             self.voice.live.levels = levels;
             cx.notify();
         }
@@ -436,7 +436,6 @@ impl MobileApp {
         self.feel_voice_motion_changed();
         self.voice.busy = false;
         self.voice.starting = false;
-        self.voice.locked = false;
         self.voice.stop_requested = false;
         self.voice.began = None;
         let auto_send = std::mem::take(&mut self.voice.auto_send);
@@ -486,24 +485,34 @@ impl MobileApp {
         cx.notify();
     }
 
-    // A refused handoff must never trigger a transfer to Cloud.
+    // A refused handoff isn't evidence that the network changed. In particular
+    // a full outbox or a pending transfer must never trigger a cloud resend.
     fn unsent_voice_status(&self) -> &'static str {
         if self.is_local_chat() {
             if self.local_delivery_uncertain(&self.session) {
                 "Voice kept in draft. Check the previous delivery first."
             } else if self.native_status_for(&self.session).is_some() {
                 "Voice kept in draft. Review before sending on serverless."
+            } else if self
+                .session
+                .session_id
+                .as_deref()
+                .is_some_and(|id| self.local_transfer_in_flight(id))
+            {
+                "Session moving to Cloud. Voice kept in draft."
             } else if self.local_chat_cloud_failover(&self.session) {
                 "Voice kept in draft, not sent to Cloud."
             } else if matches!(self.session.phase, ConnectionPhase::Provisioning { .. }) {
                 "Checking session. Voice kept in draft."
+            } else if !self.local_chat_ready(&self.session) {
+                "Computer outbox unavailable. Voice kept in draft."
             } else {
-                "Voice kept in draft. Review before sending to your computer."
+                "Voice kept in draft, not sent."
             }
         } else if self.session.phase == ConnectionPhase::Sleeping {
             "Workspace asleep. Voice kept in draft. Tap send to resume."
         } else {
-            "Session not connected. Voice kept in draft."
+            "Cloud not ready. Voice kept in draft."
         }
     }
 
@@ -524,11 +533,17 @@ impl MobileApp {
         }) {
             return Err("Attachments changed. Review voice draft before sending.");
         }
+        if self.phone_offline() {
+            return Err("Phone offline. Voice kept in draft.");
+        }
+        if prompt.phone_path_epoch != self.phone_path_epoch {
+            return Err("Connection changed. Review your voice draft before sending.");
+        }
         if text.is_empty() || self.session.session_id.is_none() {
             return Err(self.unsent_voice_status());
         }
         if prompt.local {
-            if !prompt.local_ready || !self.send_local_voice(text, &prompt.images, cx) {
+            if !self.send_local_voice(text, &prompt.images, cx) {
                 return Err(self.unsent_voice_status());
             }
         } else {
@@ -548,7 +563,7 @@ impl MobileApp {
         if !prompt.images.is_empty() {
             self.stream_motion.reset();
         }
-        // Only remove photos handed to the computer submission or Cloud.
+        // The outbox (including any later review) or Cloud now owns the media.
         self.attach.pending.retain(|image| !prompt.contains(image.id));
         Ok(())
     }
@@ -580,7 +595,6 @@ impl MobileApp {
         self.voice.cancel = None;
         self.voice.busy = false;
         self.voice.starting = false;
-        self.voice.locked = false;
         self.voice.auto_send = false;
         self.voice.stop_requested = false;
         self.voice.began = None;
@@ -711,7 +725,6 @@ impl MobileApp {
         self.voice.generation = self.voice.generation.wrapping_add(1);
         self.voice.busy = false;
         self.voice.starting = false;
-        self.voice.locked = false;
         self.voice.auto_send = false;
         self.voice.stop_requested = false;
         self.voice.began = None;
@@ -744,20 +757,12 @@ impl MobileApp {
     /// A release during permission/startup is remembered and handled exactly once.
     pub(super) fn finish_overscroll_voice(&mut self, cx: &mut Context<Self>) {
         self.feel_voice_motion_changed();
-        self.voice.locked = false;
         if self.voice.starting {
             self.voice.stop_requested = true;
         } else if self.voice.recording.is_some() {
             self.transcribe_voice(cx);
         }
         cx.notify();
-    }
-
-    pub(super) fn lock_overscroll_voice(&mut self, cx: &mut Context<Self>) {
-        if self.voice.starting || self.voice.recording.is_some() {
-            self.voice.locked = true;
-            cx.notify();
-        }
     }
 
     pub(super) fn toggle_voice(&mut self, cx: &mut Context<Self>) {
@@ -792,7 +797,6 @@ impl MobileApp {
         self.feel_voice_motion_changed();
         self.voice.busy = true;
         self.voice.starting = false;
-        self.voice.locked = false;
         self.voice.stop_requested = false;
         let generation = self.voice.generation;
         let tab = self.active_tab;
@@ -832,6 +836,10 @@ impl MobileApp {
                 if let Some(start) = self.voice.began {
                     crate::perf::record("voice.start_to_ui", start.elapsed());
                 }
+                #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+                {
+                    self.voice.last_mic = recording.startup().map(settings::LastMic::new);
+                }
                 self.voice.cancel = Some(recording.cancel_handle());
                 self.voice.recording = Some(recording);
                 if self.voice.stop_requested {
@@ -845,7 +853,6 @@ impl MobileApp {
                 self.voice.cancel = None;
                 self.voice.error = Some(error);
                 self.voice.live = LiveDictation::default();
-                self.voice.locked = false;
                 self.voice.auto_send = false;
                 self.voice.began = None;
                 self.voice.stop_requested = false;
@@ -874,11 +881,19 @@ impl MobileApp {
         if auto_send {
             self.voice.live.prompt = VoicePrompt {
                 session_id: self.session.session_id.clone(),
+                phone_path_epoch: self.phone_path_epoch,
                 local: self.is_local_chat(),
-                local_ready: self.local_voice_ready(),
                 images: self.unreserved_attachments(),
                 changed: false,
             };
+        }
+    }
+
+    pub(super) fn dictation_mic(&self) -> crate::voice_capture::Mic {
+        if self.prefs.disable_bluetooth_mic {
+            crate::voice_capture::Mic::PhoneOrWired
+        } else {
+            crate::voice_capture::Mic::Automatic
         }
     }
 
@@ -901,13 +916,14 @@ impl MobileApp {
         self.voice.busy = true;
         self.voice.starting = true;
         self.voice.stop_requested = false;
-        self.voice.locked = false;
         self.voice.began = Some(std::time::Instant::now());
         self.voice.generation = self.voice.generation.wrapping_add(1);
         let generation = self.voice.generation;
         let tab = self.active_tab;
         let gate = self.voice.mic_gate.clone();
-        let preparation = self.voice.preparation.take().unwrap_or_default();
+        let preparation = self.voice.preparation.take().unwrap_or_else(|| {
+            crate::voice_capture::Preparation::unprepared(self.dictation_mic())
+        });
         // Cancellation must reach the worker even while waiting for the
         // previous segment or a first-use permission prompt.
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1131,6 +1147,14 @@ mod tests {
                 app.voice.auto_send = false;
                 app.voice_segment_done(1, Ok("Second dictation".into()), None, cx);
             });
+            // These seeded segments skip the real pull. Let the first frame
+            // set the mic's processing target, then settle it before locating
+            // the caption so a slow frame can't move it out from under touch.
+            draw(cx);
+            view.update(cx, |app, _| {
+                app.feel.voice_gesture.snap_to_target();
+                assert_eq!(app.feel.voice_gesture.pull, crate::voice_visual::PROCESSING_REST);
+            });
             swipe(cx, "queue-body-2");
             view.update(cx, |app, cx| {
                 assert!(app.session.has_recalled_prompt() && app.unreserved_attachments().is_empty());
@@ -1148,6 +1172,8 @@ mod tests {
             draw(cx);
             if outcome != "success" {
                 view.update(cx, |app, cx| {
+                    // The mic is now retreating. Settle it before tapping.
+                    app.feel.voice_gesture.snap_to_target();
                     assert!(app.session.pending_interrupts.is_empty());
                     assert_eq!(app.attach.pending, photos[..1]);
                     assert_eq!(app.composer.read(cx).text(), if outcome == "failure" { "partial 0" } else { "" });
@@ -1171,7 +1197,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn mocked_startup_failure_release_lock_and_retry_states(cx: &mut TestAppContext) {
+    fn mocked_startup_failure_release_and_retry_states(cx: &mut TestAppContext) {
         cx.update(init);
         let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
         view.update(cx, |app, cx| {
@@ -1188,8 +1214,6 @@ mod tests {
                 app.voice.status().as_deref(),
                 Some("Finishing microphone startup…")
             );
-            app.lock_overscroll_voice(cx);
-            assert!(app.voice.locked);
             app.voice_started(
                 app.voice.generation,
                 app.active_tab,
@@ -1197,7 +1221,7 @@ mod tests {
                 cx,
             );
             assert!(app.voice.has_error());
-            assert!(!app.voice.starting && !app.voice.busy && !app.voice.locked);
+            assert!(!app.voice.starting && !app.voice.busy);
             assert!(!app.voice.auto_send && !app.voice.stop_requested);
             assert!(app.voice.began.is_none() && app.voice.recording.is_none());
             assert_eq!(app.unreserved_attachments(), [photo]);
@@ -1379,7 +1403,6 @@ mod tests {
             app.voice.auto_send = true;
             app.finish_overscroll_voice(cx);
             assert!(app.voice.stop_requested);
-            app.lock_overscroll_voice(cx);
             let generation = app.voice.generation;
             app.cancel_voice(cx);
             app.voice_started(
@@ -1388,7 +1411,7 @@ mod tests {
                 Err("late permission failure".into()),
                 cx,
             );
-            assert!(!app.voice.busy && !app.voice.locked && !app.voice.auto_send);
+            assert!(!app.voice.busy && !app.voice.auto_send);
             assert!(app.voice.error.is_none());
             assert!(app.session.transcript.is_empty());
         });

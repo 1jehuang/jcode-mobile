@@ -99,8 +99,13 @@ server-side attachment latency. No outliers are removed from the summaries.
 - After a successful open, one independent, unattached API client is prepared
   in the background. The next caller takes exclusive ownership of it, avoiding
   SSH channel startup, bridge startup and API hello on the foreground path.
-  A miss opens normally without waiting for the refill. Only one refill can
-  run per cache entry, and no user session or message is created speculatively.
+  A miss with no worker opens normally. If a refill is already in flight, one
+  foreground caller can wait up to 250 ms for that hello. A stuck refill used
+  to cost the tab its entire two-second timeout. Now the caller can start its
+  own channel on the same master using only the remaining startup budget.
+  A slow but successful refill can still become the next spare. This trades
+  a possible overlapping API process for a bounded wait, not another login,
+  session creation or message. Ready spares still transfer immediately.
 - Prepared clients older than 30 seconds or already known to be closed are
   discarded. Eviction/sign-out drops the spare, while a weak owner prevents
   a late background refill from resurrecting an evicted cache. A refill still

@@ -1,0 +1,14 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "title": "Cloud channel open and first ping",
+  "performance": {
+    "before": 1999.04,
+    "after": 254.406,
+    "unit": "ms",
+    "method": "Warm SSH, stalled spare, loopback simulation",
+    "statistic": "median",
+    "runs": 5,
+    "graphic": "bars"
+  }
+}

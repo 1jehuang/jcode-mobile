@@ -1,0 +1,14 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "published_at": "2026-12-24T01:32:30Z",
+  "entry": "Tap a repo on Home and start typing right away. The chat opens while your computer or Cloud VM connects.",
+  "title": "Type without another tap",
+  "caption": "Type “Mark the bike paths” after choosing the repo, without tapping the message field.",
+  "alt_before": "A starting notice sits above an empty editor. The Send arrow is dim.",
+  "alt_after": "The city-atlas editor contains “Mark the bike paths” with the cursor at the end. Send is still dim.",
+  "fixture": "atlas-typing",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1620, 880, 244]
+}

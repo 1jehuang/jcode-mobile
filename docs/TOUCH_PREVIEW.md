@@ -109,8 +109,7 @@ preview connects to real services and uses real stored accounts, not mock data.
 Pull-to-talk records real audio on Linux.
 It requires `parec` and a PulseAudio-compatible server (PipeWire PulseAudio works).
 Pull up from the input line at any scroll position. Hold to speak, then release
-to transcribe and send. Release while still deeply pulled to lock hands-free, then tap
-**the microphone** to stop and send, or **Cancel dictation** in the input line to discard.
+to transcribe and send. This works even on a deep pull. Use **Cancel dictation** in the input line to discard.
 
 Move back down without lifting to finish a segment, then pull up again to start
 another. The 24 waveform bars can reach 64 points when fully revealed. Scrolling

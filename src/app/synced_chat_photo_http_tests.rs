@@ -1,32 +1,32 @@
 use super::*;
 #[gpui::test]
 fn photo_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppContext) {
-    check_local_attachment(cx, Some(photo(1)), "Photo attached.", "image/jpeg", "AQ==", false);
+    check_local_attachment(cx, photo(1), "Photo attached.", "image/jpeg", "AQ==".into());
 }
 
 #[gpui::test]
 fn video_only_local_draft_reaches_computer_http_command(cx: &mut gpui::TestAppContext) {
-    let video = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
-    check_local_attachment(cx, Some(video), "Video attached.", "video/webm", "GkXfow==", false);
-}
-
-#[gpui::test]
-fn voice_pull_sends_only_original_photo_to_ready_computer(cx: &mut gpui::TestAppContext) {
-    check_local_attachment(cx, Some(photo(1)), "spoken", "image/jpeg", "AQ==", true);
-}
-
-#[gpui::test]
-fn voice_pull_without_photo_uses_same_ready_computer_route(cx: &mut gpui::TestAppContext) {
-    check_local_attachment(cx, None, "spoken", "", "", true);
+    let bytes = include_bytes!("../../crates/jcode-mobile-core/tests/fixtures/stages.webm");
+    let video = SessionImage::from_picker(
+        "video/webm;jcode-source=6d70babe601c3a88".into(),
+        bytes.to_vec(),
+    );
+    let original = SessionImage::new("video/webm", bytes.to_vec());
+    check_local_attachment(
+        cx,
+        video,
+        "Video attached.",
+        "video/webm",
+        original.wire().1,
+    );
 }
 
 fn check_local_attachment(
     cx: &mut gpui::TestAppContext,
-    attachment: Option<SessionImage>,
+    attachment: SessionImage,
     caption: &'static str,
     mime: &'static str,
-    data: &'static str,
-    voice: bool,
+    data: String,
 ) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -62,14 +62,15 @@ fn check_local_attachment(
             .unwrap();
         bytes.resize(end + length, 0);
         socket.read_exact(&mut bytes[end..]).unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes[end..]).unwrap();
-        let mut expected = serde_json::json!({"kind":"message","session_id":"local-chat","text":caption});
-        if !mime.is_empty() {
-            expected["images"] = serde_json::json!([{"media_type":mime,"data":data}]);
-        }
-        assert_eq!(body, expected);
+        let mut body: serde_json::Value = serde_json::from_slice(&bytes[end..]).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"kind":"message","session_id":"local-chat","text":caption,"images":[{"media_type":mime,"data":data}]})
+        );
+        let images = body["images"].take();
         let body = serde_json::json!({"command":{"command_id":"12345678-1234-1234-1234-123456789abc","kind":"message","session_id":"local-chat","status":"queued"}}).to_string();
         write!(socket, "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        images
     });
     cx.update(app::init);
     let (view, cx) = cx.add_window_view(fixture_app);
@@ -78,44 +79,35 @@ fn check_local_attachment(
         app.account.as_mut().unwrap().api_key = "photo-fixture".into();
         app.open_local_chat(live(), None, cx);
         app.apply_local_poll(app.active_tab, snapshot(true, false, "Existing"), None);
-        app.attach.pending.extend(attachment.clone());
+        app.attach.pending.push(attachment.clone());
         app.offline = false;
-        if voice {
-            // Even an exact text match is not permission to clear a typed draft.
-            app.composer.update(cx, |input, cx| input.set_text("spoken", cx));
-            release_voice(app, true, cx);
-        } else {
-            app.send_local_draft(cx);
-        }
+        app.send_local_draft(cx);
         app.attach.pending.push(photo(2));
     });
     cx.run_until_parked();
-    view.update(cx, |app, cx| {
+    view.update(cx, |app, _| {
         let tab = app.active_tab;
-        assert_eq!(app.debug_share_probe.submitted_count, 1);
-        assert!(app.synced.chats[&tab].pending.is_some());
-        if voice {
-            assert_eq!(app.composer.read(cx).text(), "spoken");
-            assert_eq!(app.attach.pending, [photo(2)]);
-            assert_eq!(app.pending_local_voice(), Some(("spoken", attachment.as_slice())));
-            app.attach.pending.extend(attachment.clone());
-        } else {
-            assert_eq!(app.attach.pending, [attachment.clone().unwrap(), photo(2)]);
-        }
-        app.apply_local_poll(
-            tab,
-            snapshot(true, false, "Computer answer"),
-            Some(Ok(command("done"))),
+        assert!(app.synced.chats[&tab].outbox.pending().is_some());
+        assert_eq!(app.attach.pending, vec![photo(2)]);
+        assert_eq!(app.synced.chats[&tab].outbox.receipt_images(), 1);
+        // Echo exactly what crossed the socket, not the in-memory draft.
+        let images = server.join().unwrap();
+        let mut history = snapshot(true, false, "Computer answer").unwrap();
+        history.messages.push(
+            serde_json::from_value(serde_json::json!({
+                "seq":9, "role":"user", "text":caption, "images":images
+            }))
+            .unwrap(),
         );
-        let mut remaining = vec![photo(2)];
-        if voice {
-            remaining.extend(attachment);
-            assert_eq!(app.composer.read(cx).text(), "spoken");
-            assert!(app.pending_local_voice().is_none());
-        }
-        assert_eq!(app.attach.pending, remaining);
+        app.apply_local_poll(tab, Ok(history), Some(Ok(command("done"))));
+        assert_eq!(app.attach.pending, vec![photo(2)]);
         assert_eq!(app.session.transcript[1].text, "Computer answer");
+        let restored = app.session.images_for(9);
+        assert_eq!(restored, std::slice::from_ref(&attachment));
+        assert!(!std::sync::Arc::ptr_eq(
+            &restored[0].bytes,
+            &attachment.bytes
+        ));
         app.offline = true;
     });
-    server.join().unwrap();
 }

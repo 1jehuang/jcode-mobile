@@ -57,6 +57,7 @@ impl PullHint {
 pub enum Phase {
     Pulling,
     Preparing,
+    AwaitingInput,
     Recording,
     DeviceDraft,
     Transcribing,
@@ -68,6 +69,7 @@ impl Phase {
         match self {
             Self::Pulling => "Pull to speak",
             Self::Preparing => "Preparing microphone",
+            Self::AwaitingInput => "Waiting for audio",
             Self::Recording => "Listening",
             Self::DeviceDraft => "On-device draft",
             Self::Transcribing => "Transcribing",
@@ -77,7 +79,7 @@ impl Phase {
     fn instruction(self) -> &'static str {
         match self {
             Self::Pulling => "Pull to start recording",
-            Self::Preparing => "Waiting for microphone, not recording",
+            Self::Preparing | Self::AwaitingInput => "Wait for audio input before speaking",
             Self::Recording => "Release to send. Swipe back down immediately to discard. Move back down to finish after speaking, or tap cancel to discard",
             Self::DeviceDraft => "Cloud voice limit reached. Stop to review your words. Nothing will be sent automatically.",
             Self::Transcribing => "Turning your voice into text",
@@ -264,9 +266,13 @@ mod tests {
         assert!(bar_geometry(0, 0.04, 52.).2 > 10.);
     }
     #[test]
-    fn preparing_never_claims_recording() {
+    fn wait_for_the_first_level_before_announcing_listening() {
         assert_eq!(Phase::Preparing.label(), "Preparing microphone");
-        assert!(Phase::Preparing.instruction().contains("not recording"));
+        assert_eq!(Phase::AwaitingInput.label(), "Waiting for audio");
+        for phase in [Phase::Preparing, Phase::AwaitingInput] {
+            assert_eq!(phase.instruction(), "Wait for audio input before speaking");
+        }
+        assert_eq!(Phase::Recording.label(), "Listening");
     }
     #[test]
     fn recording_explains_release_to_send() {
@@ -290,7 +296,7 @@ mod tests {
     }
     #[test]
     fn async_phase_changes_never_move_the_reveal() {
-        for phase in [Phase::Pulling, Phase::Preparing, Phase::Recording, Phase::DeviceDraft, Phase::Transcribing, Phase::Error] {
+        for phase in [Phase::Pulling, Phase::Preparing, Phase::AwaitingInput, Phase::Recording, Phase::DeviceDraft, Phase::Transcribing, Phase::Error] {
             for pull in [0., 8., 16., 32., 44., 64., 96., 120., HEIGHT] {
                 assert_eq!(reveal_height(pull, phase), pull);
             }

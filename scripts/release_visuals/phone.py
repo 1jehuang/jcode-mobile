@@ -12,24 +12,31 @@ import time
 
 # Only named actions, never scene-supplied commands, environment, or URLs.
 # Geometry is in points. X11 draws at 2x, including text and vector icons.
+PUBLIC_ACTIVITY = {'studio-activity': (390, 844), 'studio-activity-large': (320, 568)}
 PUBLIC_SYNC = {'synced-result': (390, 844), 'jump-status': (390, 844), 'image-viewer': (375, 667),
-               'trail-chart': (390, 844), 'trail-keyboard': (390, 844), 'trail-syntax': (390, 844)}
+               'trail-chart': (390, 844), 'trail-keyboard': (390, 844), 'trail-syntax': (390, 844),
+               **PUBLIC_ACTIVITY}
 PUBLIC_REVIEW = {'market-swipe': 'swipe-ready', 'market-fresh': 'swipe-live',
                  'market-followup': 'review-update', 'market-wait': 'review-update'}
 PUBLIC_CONTINUITY = {'library-reply': 'same-chat-finish', 'library-send': 'same-chat-send',
                      'library-uncertain': 'same-chat-uncertain', 'library-copy': 'same-chat-copy',
                      'library-live': 'same-chat-live', 'library-interleave': 'same-chat-interleave',
-                     'library-missed': 'same-chat-missed', 'library-echo': 'same-chat-echo'}
+                     'library-missed': 'same-chat-missed', 'library-echo': 'same-chat-echo',
+                     'library-paused': 'same-chat-paused', 'library-paused-large': 'same-chat-paused-large',
+                     'library-loop': 'md-mermaid-loop', 'library-wire': 'md-mermaid-wire'}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
-           **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844))}
+           **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844)),
+           'library-paused-large': (320, 568)}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
 # Both sources need the native runner, even for a follow-up left in the editor.
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
              'same-chat-unconfirmed': 'send-text', 'same-chat-owner': 'send-text', 'same-chat-echo': None,
              'same-chat-paused': None, 'same-chat-paused-large': None}
-CONTINUITY = {'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
+MATCHED_CHATS = ('md-mermaid-loop', 'md-mermaid-wire')
+CONTINUITY = {**dict.fromkeys(MATCHED_CHATS),
+              'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
               'same-chat-copy': None, 'same-chat-unknown': None, 'same-chat-waiting': None,
               'same-chat-finish': 'observe', 'same-chat-send': 'send-text', 'same-chat-uncertain': 'send-text',
               **FOLLOWUPS}
@@ -59,10 +66,28 @@ INTERNAL_DEVICES = dict.fromkeys((
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'route-running', 'route-unpriced', 'route-partial',
 ), (390, 844))
-LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
-INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *LARGE_TEXT), (320, 568)))
+INTERNAL_LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
+INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *INTERNAL_LARGE_TEXT), (320, 568)))
+LARGE_TEXT = (*INTERNAL_LARGE_TEXT, 'studio-activity-large', 'library-paused-large',
+              'voice-starting-large', 'dictation-starting-large')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
+INTERNAL_REPO_OPEN = ('repo-open', 'repo-typing', 'repo-ready', 'repo-failed', 'repo-cloud')
+PUBLIC_REPO_OPEN = ('atlas-open', 'atlas-typing', 'atlas-ready', 'atlas-failed', 'atlas-cloud')
+REPO_OPEN = (*INTERNAL_REPO_OPEN, *PUBLIC_REPO_OPEN)
+INTERNAL_DEVICES.update(dict.fromkeys(INTERNAL_REPO_OPEN, (440, 956)))
+DEVICES.update(dict.fromkeys(PUBLIC_REPO_OPEN, (440, 956)))
+INTERNAL_RELAY = ('relay-outage', 'relay-advice')
+PUBLIC_RELAY = ('garden-outage', 'garden-advice')
+RELAY = (*INTERNAL_RELAY, *PUBLIC_RELAY)
+INTERNAL_DEVICES.update(dict.fromkeys(INTERNAL_RELAY, (375, 667)))
+DEVICES.update(dict.fromkeys(PUBLIC_RELAY, (375, 667)))
+INTERNAL_MIC = ('voice-starting', 'voice-starting-large', 'voice-auto', 'voice-off')
+PUBLIC_MIC = ('dictation-starting', 'dictation-starting-large', 'dictation-auto', 'dictation-off')
+MIC = (*INTERNAL_MIC, *PUBLIC_MIC)
+MIC_SETTINGS = tuple(name for name in MIC if name.endswith(('-auto', '-off')))
+INTERNAL_DEVICES.update(dict.fromkeys(INTERNAL_MIC, (390, 844)))
+DEVICES.update(dict.fromkeys(PUBLIC_MIC, (390, 844)))
 SIZES = DEVICES | INTERNAL_DEVICES
 
 
@@ -96,6 +121,12 @@ def sandbox(scene, binary, fixture):
                               draft=scene['draft'], motion='video' in scene)
     if action in INTERNAL_DEVICES:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('internal.py')), '/internal.py'])
+    if action in RELAY:
+        args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('relay.py')), '/fixtures/relay.py'])
+        env.update(JCODE_MOBILE_OPEN_URL='jcode://session/preview', JCODE_MOBILE_KEYBOARD='0')
+        if action.endswith('-advice'):
+            # Keep the native tip legible without sampling live glass blur.
+            env['JCODE_MOBILE_REDUCE_TRANSPARENCY'] = '1'
     if action in CONTINUITY_ACTIONS:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('continuity.py')), '/fixtures/continuity.py'])
         env.update(JCODE_TEST_SESSION='1', JCODE_HOME='/tmp/home/.jcode', TMPDIR='/tmp', JCODE_MOBILE_KEYBOARD='0')
@@ -111,7 +142,11 @@ def sandbox(scene, binary, fixture):
         env['JCODE_MOBILE_TEXT_SCALE'] = '0.8'
     if action in LARGE_TEXT:
         env['JCODE_MOBILE_TEXT_SCALE'] = '1.8'
-    if action in INTERNAL_DEVICES or action == 'connected-draft':
+    if action in REPO_OPEN:
+        args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('repo_open.py')), '/fixtures/repo_open.py'])
+        env.update(JCODE_MOBILE_TEXT_SCALE='0.8', JCODE_MOBILE_KEYBOARD='1' if 'video' in scene else '0',
+                   JCODE_MOBILE_REDUCE_TRANSPARENCY='1', JCODE_MOBILE_DIAGNOSTICS_OFF='1')
+    elif action in INTERNAL_DEVICES or action in PUBLIC_MIC or action == 'connected-draft':
         env['JCODE_MOBILE_KEYBOARD'] = '1' if action in (
             'attachment-keyboard', 'execution-keyboard', 'route-keyboard', 'md-mermaid-keyboard') else '0'
     elif action in PUBLIC_REVIEW:
@@ -130,6 +165,8 @@ def sandbox(scene, binary, fixture):
         env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
     elif action in ('git-clean', 'edit-menu'):
         env['JCODE_MOBILE_DEMO'] = 'git-clean' if action == 'git-clean' else 'todos'
+    if action in MIC_SETTINGS:
+        env['JCODE_MOBILE_DEMO'] = 'todos'  # Offline phone mode, no profile.
     command = ['/usr/bin/python3', '-I', '/phone.py', action]
     if 'video' in scene:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('gestures.py')), '/fixtures/gestures.py'])
@@ -191,6 +228,67 @@ def _xdotool(*args):
     return subprocess.check_output(['xdotool', *map(str, args)], text=True, timeout=12).strip()
 
 
+def _start_mic(action):
+    if action in MIC_SETTINGS:
+        return  # Use the stock offline demo, not an account or a voice connection.
+    if __file__ != '/phone.py' or not Path('/preview').is_file():
+        raise RuntimeError('Synthetic audio requires the phone capture namespace')
+    import atexit
+    import socket
+    # With no PCM, cat writes zero bytes. Sleep keeps stdout open instead of EOF.
+    pcm = b''
+    if action == 'voice-signal':
+        import runpy
+        pcm = runpy.run_path('/internal.py')['voice_pcm']()
+    source = Path('/tmp/audio')
+    source.mkdir()
+    (source / 'sample').write_bytes(pcm)
+    reader = source / 'parec'
+    reader.write_text('#!/bin/sh\ncat /tmp/audio/sample && exec sleep 15\n')
+    reader.chmod(0o700)
+    os.environ['PATH'] = f"{source}:{os.environ['PATH']}"
+    # Hold setup pending on private loopback. No handshake or transcription.
+    listener = socket.create_server(('127.0.0.1', 0))
+    atexit.register(listener.close)
+    _profile(dict(api_base=f'https://127.0.0.1:{listener.getsockname()[1]}',
+                  api_key='offline-sample', name='Offline preview'))
+
+
+def _interact_mic(action, touch):
+    if action not in MIC_SETTINGS:
+        # Keep the pull held. Never release to send.
+        touch('mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 372, 1495,
+              'sleep', '0.08', 'mousemove', 372, 1280)
+        return
+    # Open the drawer from its left edge and tap the signed-out footer.
+    touch('mousemove', 24, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 125, 670,
+          'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1)
+    _wait_mic_row(1568, (140, 220))
+    touch('mousemove', 200, 1568, 'click', 1)
+    # Both edges of Opening tab must be in place before capturing or tapping.
+    _wait_mic_row(1074, (32, 35), (745, 748))
+    if action.endswith('-off'):
+        # Inside Auto, but in the gap above New session on the previous layout.
+        touch('mousemove', 390, 1252, 'click', 1)
+
+
+def _wait_mic_row(y, *columns):
+    if __file__ != '/phone.py' or not Path('/preview').is_file():
+        raise RuntimeError('Settings require the phone capture namespace')
+    from PIL import ImageGrab
+    # Navigation can take longer on a busy software renderer. Check only
+    # shared controls in the private display, never the mic label itself.
+    deadline = time.monotonic() + 5
+    time.sleep(.5)
+    while time.monotonic() < deadline:
+        row = ImageGrab.grab(bbox=(0, y, 780, y + 10), xdisplay=os.environ['DISPLAY']).convert('L')
+        ranges = (row.crop((left, 0, right, 10)).getextrema() for left, right in columns)
+        if all(high - low > 36 for low, high in ranges):
+            return
+        time.sleep(.1)
+    raise RuntimeError('The Settings screen did not settle')
+
+
 def _wait_stage(fixture, stage):
     deadline = time.monotonic() + 8
     while f'"{stage}"' not in Path('/tmp/stages').read_text():
@@ -234,7 +332,21 @@ def _inside(action, video=None, *coordinates):
     source = os.environ.pop('JCODE_VISUAL_CHECK_SOURCE', None)
     w, h = (v * 2 for v in SIZES[action])
     start_display(w, h)
-    if action in PUBLIC_SYNC:
+    ready = internal = None
+    mic = action in MIC or action == 'voice-signal'
+    if mic:
+        _start_mic(action)
+    elif action in RELAY:
+        sys.path.insert(0, '/fixtures')
+        import relay
+        link = relay.start(action, _profile, recover=video == 'observe')
+        ready = link.ready
+    elif action in REPO_OPEN:
+        sys.path.insert(0, '/fixtures')
+        import repo_open
+        repo = repo_open.start(action, _profile, clip=video == 'tap-repo')
+        ready = repo.ready
+    elif action in PUBLIC_SYNC:
         sys.path.insert(0, '/fixtures')  # Only the read-only helper is mounted here.
         import public_sync
         ready = public_sync.start(action, _profile)
@@ -268,8 +380,7 @@ def _inside(action, video=None, *coordinates):
             raise ValueError('Expected the loopback-only simulator fixture')
         _profile(account)
     app = launch(w, h)
-    if (action in INTERNAL_DEVICES or action in PUBLIC_SYNC or action in PUBLIC_REVIEW
-            or action in PUBLIC_CONTINUITY) and not ready.wait(timeout=8):
+    if ready is not None and not ready.wait(timeout=8):
         raise RuntimeError('Synthetic chat did not load')
     if action in ('connected-draft', *MEDIA):
         _wait_stage(fixture, 'api_history')
@@ -279,6 +390,10 @@ def _inside(action, video=None, *coordinates):
     time.sleep(1.4)
     if action in CONTINUITY_ACTIONS:
         chat.interact(_xdotool)
+    if action in RELAY:
+        link.interact(_xdotool)
+    if action in REPO_OPEN:
+        repo.interact(_xdotool)
     if video is not None:
         sys.path.insert(0, '/fixtures')
         import gestures
@@ -305,17 +420,23 @@ def _inside(action, video=None, *coordinates):
         if action in PUBLIC_REVIEW:
             market.enter(_xdotool)
         gestures.record(plan, crop, app, _xdotool)
+        if action in REPO_OPEN:
+            repo.check()
+        if action in RELAY:
+            link.check()
         if action in CONTINUITY_ACTIONS:
             chat.check(source)
         if action in PUBLIC_REVIEW and action != 'market-swipe' and not market.updated.is_set():
             raise RuntimeError('No live update during market review')
-        if (action in INTERNAL_DEVICES and action not in CONTINUITY and action in internal['REVIEW_UPDATES']
+        if (internal is not None and action in internal['REVIEW_UPDATES']
                 and not internal['REVIEW_FINISHED'].is_set()):
             raise RuntimeError('Did not deliver the session update during review')
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
         return
-    if action in INTERNAL_DEVICES and action not in CONTINUITY:
+    if mic:
+        _interact_mic(action, _xdotool)
+    elif internal is not None:
         internal['interact'](action, _xdotool)
         if action == 'refresh-photo':
             _wait_stage(fixture, 'photo_refresh')
@@ -333,6 +454,10 @@ def _inside(action, video=None, *coordinates):
     settle = 0.7 if action in ('doom-backlog', 'doom-send', 'doom-working') else 1.2
     time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+    if action in REPO_OPEN:
+        repo.check()
+    if action in RELAY:
+        link.check()
     if action in CONTINUITY_ACTIONS:
         chat.check(source)
     if action in MEDIA:

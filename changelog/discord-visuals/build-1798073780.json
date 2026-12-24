@@ -1,0 +1,18 @@
+[
+  {
+    "text": "Hold your swipe and wait for “Starting…” or “Wait…” to disappear before speaking. The label clears when the mic gets its first reading, even in a quiet room.",
+    "scenes": ["starting", "starting-large"]
+  },
+  {
+    "text": "After dictating, check Settings → Last dictation for the mic used, time to first audio and the slowest step.",
+    "text_only": "The timing appears only after iOS captures audio. A Linux preview cannot establish the input route or the time to first audio on an iPhone."
+  },
+  {
+    "text": "If your headset is slow to start, tap Bluetooth mic: Auto in Settings to switch it Off. Try again with your phone or a wired mic.",
+    "scenes": ["mic-auto", "mic-off"]
+  },
+  {
+    "text": "Swiping up from the message field now works even if your finger drifts slightly sideways at first.",
+    "text_only": "The missed gesture requires a finger changing direction after touch axis lock. The Linux mouse path already starts dictation in both versions."
+  }
+]

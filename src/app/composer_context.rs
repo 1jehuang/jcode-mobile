@@ -84,7 +84,19 @@ impl CostLabel {
 }
 
 impl<'a> Labels<'a> {
-    fn for_session(session: &SessionState, computer: Option<&'a SyncedSession>) -> Self {
+    fn for_session(session: &'a SessionState, computer: Option<&'a SyncedSession>) -> Self {
+        if let Some(host) = session.computer_draft.as_deref() {
+            // Only the choice itself is known. The host hasn't reported an
+            // executor, model, branch or actual working directory yet.
+            return Self {
+                runtime: None,
+                machine: Machine::Named(host),
+                repo: session.selected_repo.clone().unwrap_or_default(),
+                model: String::new(),
+                provider: String::new(),
+                method: "",
+            };
+        }
         if let Some(row) = computer {
             let live = row.context.as_ref().filter(|_| row.can_message());
             let place = Location::computer(row);
@@ -259,6 +271,8 @@ impl MobileApp {
         preview_tab: Option<u64>,
         failover: bool,
         hosted: bool,
+        problem: Option<connection_feedback::Notice>,
+        show_repository: bool,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -278,13 +292,20 @@ impl MobileApp {
         }
         let activity = environments.filter(|rows| !rows.is_empty());
         let ink = Ink::new(t, facts.runtime);
-        let cloud = computer.is_none();
+        let pending = session.computer_draft.is_some();
+        let cloud = computer.is_none() && !pending;
         // JetBrains Mono advances by 0.6em. Use the chat column, not the
         // whole iPad, and exclude the editor's 12pt insets on either side.
         let em = f32::from(crate::system::fs(FONT_SIZE));
         let cell = em * 0.6;
         let gap = cell.clamp(4., 6.);
-        let available = (self.content_width() - 24.).max(0.);
+        let total = (self.content_width() - 24.).max(0.);
+        // The keyboard can leave room for only the editor, a photo and
+        // metadata. In that case use the space vacated by the model controls
+        // rather than pushing the attachment or input under the keyboard.
+        let mut badge = problem.map(|p| p.render_pill(self, total - 118., preview, t, cx));
+        let lower_badge = if !show_repository || (!preview && self.attach.menu) { badge.take() } else { None };
+        let available = total - lower_badge.as_ref().map_or(0., |(w, _)| w + gap);
         let cost = api_cost(session, computer).filter(|_| !hosted).map(|c| CostLabel::new(c, em, available));
         let cost_room = cost.as_ref().map_or(0., |c| c.width + gap);
         // A reported device takes the machine slot, not a second row. Leave
@@ -302,7 +323,7 @@ impl MobileApp {
             };
         // The last-used model is optional on a saved chat. At accessibility
         // sizes prefer the destination to several ellipses.
-        let show_route = !hosted && !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
+        let show_route = !pending && !hosted && !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
         let show_machine = activity.is_none() && (!failover || room >= 8.);
         // At the largest sizes keep one useful model target rather than
         // squeezing the model and method into two separate ellipses.
@@ -359,7 +380,7 @@ impl MobileApp {
         };
         // Usage is opportunistic. Never squeeze the destination, the model
         // picker or a dollar amount to fit a percentage.
-        let usage = if hosted { None } else {
+        let usage = if hosted || pending { None } else {
             let spare = remaining - machine_width - route_width - gap;
             self.render_composer_usage(session, preview_tab, spare, t, window, cx)
         };
@@ -370,14 +391,17 @@ impl MobileApp {
         // even for long paths, and give the folder the whole row without Git.
         // The metadata row below the input still gets the full width.
         let repo_room = if !preview && self.attach.menu {
-            (available - attachments::ACTIONS_WIDTH - attachments::ACTION_GAP).max(0.)
+            (total - attachments::ACTIONS_WIDTH - attachments::ACTION_GAP).max(0.)
         } else {
-            available
+            total
         };
+        // Preserve both the folder and Git buttons even at 1.6x text. A
+        // warning shares this row rather than covering a pinned prompt.
+        let repo_room = repo_room - badge.as_ref().map_or(0., |(width, _)| width + gap);
         let repo_width = (text_width(&facts.repo) + 18.)
             .max(64.)
             .min((repo_room * 0.4).floor());
-        let git = if preview || hosted {
+        let git = if preview || hosted || pending {
             None
         } else {
             self.render_git_summary(repo_room - repo_width - gap, t, cx)
@@ -414,7 +438,7 @@ impl MobileApp {
                 "pill-runtime" => ink.runtime,
                 "pill-machine" if facts.machine == Machine::Empty => t.text_secondary,
                 "pill-machine" => ink.machine,
-                "location" => ink.repo,
+                "location" | "pending-location" => ink.repo,
                 "pill-model" => ink.model,
                 "pill-cost" => t.text_strong,
                 _ => t.text_secondary,
@@ -451,11 +475,18 @@ impl MobileApp {
                                 d.font_weight(gpui::FontWeight::BOLD)
                             })
                             .when(destination, |d| {
-                                d.debug_selector(|| selector("composer-sends-to-cloud"))
+                                // A photo and the keyboard can put the outage
+                                // clock on this same line. Fit the full route
+                                // rather than clipping either label at the edge.
+                                let cells = SENDS_TO_CLOUD.len() as f32 * 0.6;
+                                let size = em.min((available - 4.) / cells);
+                                d.text_size(px(size.max(10.)))
+                                    .debug_selector(|| selector("composer-sends-to-cloud"))
                             }),
                     )
                 })
-                .when(!preview, |d| {
+                .when(!preview && pending, |d| d.role(gpui::Role::Label).aria_label(detail.clone()))
+                .when(!preview && !pending, |d| {
                     // A tap always reveals full counts. When there's no space
                     // for a usage label, speak them on this target instead.
                     let full = match &usage_detail {
@@ -490,10 +521,12 @@ impl MobileApp {
             .flex()
             .items_center()
             .gap(px(gap))
-            .child(
+            // Home and Fork do not know a checkout yet. Don't announce
+            // a blank "Selected folder" or reserve a row for it.
+            .when(!pending || !facts.repo.is_empty(), |d| d.child(
                 pill(
-                    "location",
-                    "Repository or directory",
+                    if pending { "pending-location" } else { "location" },
+                    if pending { "Selected folder" } else { "Repository or directory" },
                     &facts.repo,
                     &facts.repo,
                     0.,
@@ -504,8 +537,9 @@ impl MobileApp {
                 .justify_start()
                 .when(git.is_some(), |d| d.w(px(repo_width)).flex_none())
                 .when(git.is_none(), |d| d.flex_1()),
-            )
-            .children(git);
+            ))
+            .children(git)
+            .children(badge.map(|(_, pill)| pill));
         let metadata = div()
             .id("chat-metadata")
             .debug_selector(|| selector("chat-metadata"))
@@ -529,7 +563,9 @@ impl MobileApp {
             .when(show_machine, |d| {
                 d.child(pill(
                     "pill-machine",
-                    if saved {
+                    if pending {
+                        "Target computer"
+                    } else if saved {
                         "Source computer"
                     } else {
                         "Execution machine"
@@ -579,7 +615,8 @@ impl MobileApp {
                 d.child(pill("pill-cost", "", &c.detail, &c.text, 0., None)
                     .flex_none().w(px(c.width))
                     .when(!show_route, |p| p.ml_auto()))
-            });
+            })
+            .children(lower_badge.map(|(_, pill)| pill));
         (repository, metadata)
     }
 }
@@ -659,7 +696,8 @@ mod tests {
     #[test]
     fn footer_keeps_auth_method_without_an_address_or_abbreviating_the_destination() {
         let computer = row();
-        let facts = Labels::for_session(&SessionState::default(), Some(&computer));
+        let session = SessionState::default();
+        let facts = Labels::for_session(&session, Some(&computer));
         let full = Line::fit(&facts, false, true, None, 90);
         assert_eq!(full.method, "OAuth");
         assert_eq!(full.machine, "buildbox");

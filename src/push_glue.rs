@@ -121,6 +121,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn offline_notification_reply_is_saved_apart_from_an_existing_editor(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(fixture_app);
+        view.update(cx, |app, cx| {
+            app.session.session_id = Some("push-fixture".into());
+            app.session.phase = ConnectionPhase::Connected;
+            app.composer.update(cx, |input, cx| input.set_text("another draft", cx));
+            app.on_push(PushEvent::NetworkUnavailable(true), cx);
+            app.on_push(PushEvent::Reply {
+                session_id: "push-fixture".into(),
+                text: "reply for review".into(),
+            }, cx);
+            app.on_push(PushEvent::NetworkUnavailable(false), cx);
+            app.flush_pending_send(cx);
+            assert!(app.session.transcript.is_empty() && app.auto_send.is_none());
+            assert_eq!(app.composer.read(cx).text(), "another draft");
+            assert!(app.session.has_recalled_prompt());
+            app.composer.update(cx, |input, cx| input.set_text("", cx));
+            app.restore_recalled_prompt(cx);
+            assert_eq!(app.composer.read(cx).text(), "reply for review");
+            assert!(!app.session.has_recalled_prompt());
+        });
+    }
+
+    #[gpui::test]
     fn offline_disconnected_reply_waits_and_parked_session_is_reused(cx: &mut TestAppContext) {
         cx.update(init);
         let (view, cx) = cx.add_window_view(fixture_app);
@@ -195,6 +220,29 @@ impl MobileApp {
 
     pub(super) fn on_push(&mut self, event: PushEvent, cx: &mut Context<Self>) {
         match event {
+            PushEvent::NetworkUnavailable(unavailable) => {
+                // Repeated observations (including foreground re-registration)
+                // must not move the start of an ongoing phone outage.
+                if self.phone_offline_since.is_some() == unavailable {
+                    return;
+                }
+                self.phone_offline_since = unavailable.then(std::time::SystemTime::now);
+                self.phone_path_epoch = self.phone_path_epoch.wrapping_add(1);
+                if unavailable {
+                    // A wake in progress still has its original text and
+                    // attachments in the editor. Require a fresh Send tap.
+                    self.waking_draft = None;
+                    self.revoke_native_preflights();
+                    self.hold_queued_computer_messages();
+                } else if !self.offline {
+                    // A returning path proves nothing about a particular link.
+                    // Probe existing connections only, never attach or resend.
+                    for link in self.connection.iter().chain(self.parked.iter().filter_map(|p| p.connection.as_ref())) {
+                        link.wake();
+                    }
+                }
+                cx.notify();
+            }
             PushEvent::Token(token) => {
                 self.push_token = Some(token);
                 self.register_push(cx);
@@ -350,12 +398,22 @@ impl MobileApp {
         .detach();
     }
 
-    /// Focus the tab showing `session_id`, or resume it in a new tab. With
-    /// `reply`, send it to that session as soon as it is connected.
+    /// Focus the tab showing `session_id`, or resume it in a new tab.
     pub(super) fn open_session(
         &mut self,
         session_id: String,
         reply: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_session_at_path(session_id, reply, Some(self.phone_path_epoch), cx);
+    }
+
+    /// A failed-lookup Retry authorizes opening the chat, not sending a reply.
+    pub(super) fn open_session_at_path(
+        &mut self,
+        session_id: String,
+        reply: Option<String>,
+        send_path: Option<u64>,
         cx: &mut Context<Self>,
     ) {
         if self.account.is_none() {
@@ -379,7 +437,7 @@ impl MobileApp {
                     self.park_active(cx);
                     self.active_tab = id;
                     self.session = SessionState::default();
-                    self.start_connection(Some(session_id), cx);
+                    self.start_connection(Some(session_id.clone()), cx);
                 }
             }
         }
@@ -387,9 +445,14 @@ impl MobileApp {
         // the requested conversation before dispatching its inline reply.
         self.reveal_review_tab(cx);
         if let Some(text) = reply {
-            if self.session.phase != ConnectionPhase::Connected {
+            if self.phone_offline() || send_path != Some(self.phone_path_epoch) {
+                // The cached Cloud phase can outlive the phone path. Keep an
+                // inline reply separate from any typing, picker or voice draft.
+                self.session.save_unsent_prompt(session_id, text);
+                self.restore_recalled_prompt(cx);
+            } else if self.session.phase != ConnectionPhase::Connected {
                 // pump sends it once the resumed session connects
-                self.auto_send = Some(text);
+                self.queue_external_prompt(Some(text));
                 if self.session.phase == ConnectionPhase::Sleeping && let Some(c) = &self.connection {
                     c.resume();
                 }

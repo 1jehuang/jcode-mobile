@@ -8,8 +8,8 @@ One held finger can send several voice messages in a row:
    half second, that finishes the segment and sends it in the background.
    For a shorter message, lift instead of swiping back down.
 3. Without lifting, pull back up to 32 points to record the next segment.
-4. To end the gesture, lift. If a recording is still active, a lift at any
-   depth finishes it once.
+4. Repeat as often as you like. Lifting during a recording sends that segment
+   exactly once, no matter how deeply you pulled.
 
 ## How it works
 

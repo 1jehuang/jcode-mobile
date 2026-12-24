@@ -819,7 +819,7 @@ class InternalTests(unittest.TestCase):
     def test_voice_signal_uses_24_fixed_pcm_windows_and_never_releases(self):
         import struct
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
-            internal.start('voice-signal', self.fail)
+            phone._start_mic('voice-signal')
         self.assertEqual(phone.INTERNAL_DEVICES['voice-signal'], phone.INTERNAL_DEVICES['voice'])
         frames = list(struct.iter_unpack('<800h', internal.voice_pcm()))
         self.assertEqual(len(frames), 24)
@@ -827,9 +827,77 @@ class InternalTests(unittest.TestCase):
         self.assertGreater(max(map(abs, frames[14])), 10000)
         self.assertTrue(all(sum(frame) == 0 for frame in frames))
         touch = Mock()
-        internal.interact('voice-signal', touch)
+        phone._interact_mic('voice-signal', touch)
         self.assertIn('mousedown', touch.call_args.args)
         self.assertNotIn('mouseup', touch.call_args.args)
+
+    def test_mic_stills_keep_separate_audiences_and_fixed_inputs(self):
+        for prefix, private in (('voice', True), ('dictation', False)):
+            for state in ('starting', 'starting-large', 'auto', 'off'):
+                action = f'{prefix}-{state}'
+                scene = self.scene | dict(fixture=action)
+                if not private:
+                    scene.update(published_at='2026-12-20T00:00:00Z')
+                with self.subTest(action=action), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+                    render.validate(scene, self.pins, internal=private)
+                    for change in (dict(draft=' '), dict(video='observe'), dict(samples=1)):
+                        with self.assertRaises(ValueError):
+                            render.validate(scene | change, self.pins, internal=private)
+                    args, env = phone.sandbox(scene, '/app', None)
+                    self.assertEqual('/internal.py' in args, private)
+                    self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '0')
+                    self.assertEqual(env.get('JCODE_MOBILE_TEXT_SCALE'), '1.8' if state == 'starting-large' else None)
+                    self.assertEqual(env.get('JCODE_MOBILE_DEMO'), 'todos' if state in ('auto', 'off') else None)
+                    self.assertFalse({'DISPLAY', 'JCODE_MOBILE_SEND', 'JCODE_MOBILE_USE_CLI_ACCOUNT'} & env.keys())
+
+    def test_wait_for_first_sample_holds_the_signal_gesture_with_an_empty_open_pipe(self):
+        signal = Mock()
+        phone._interact_mic('voice-signal', signal)
+        for action in ('voice-starting', 'voice-starting-large', 'dictation-starting', 'dictation-starting-large'):
+            with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, 'namespace'):
+                phone._start_mic(action)
+            with (patch.object(phone, '__file__', '/phone.py'), patch.object(Path, 'is_file', return_value=True),
+                  patch.object(Path, 'mkdir'), patch.object(Path, 'chmod'), patch.object(Path, 'write_bytes') as pcm,
+                  patch.object(Path, 'write_text') as reader, patch.dict(phone.os.environ, PATH='/bin'),
+                  patch('socket.create_server') as server, patch('atexit.register'), patch.object(phone, '_profile')):
+                phone._start_mic(action)
+                server.assert_called_once_with(('127.0.0.1', 0))
+                pcm.assert_called_once_with(b'')
+                self.assertIn('exec sleep 15', reader.call_args.args[0])
+                self.assertEqual(phone.os.environ['PATH'], '/tmp/audio:/bin')
+            touch = Mock()
+            phone._interact_mic(action, touch)
+            self.assertEqual(touch.call_args_list, signal.call_args_list)
+
+    def test_mic_settings_use_the_signed_out_footer_and_only_off_taps_the_baseline_gap(self):
+        for prefix in ('voice', 'dictation'):
+            auto, off = Mock(), Mock()
+            for state, touch in (('auto', auto), ('off', off)):
+                action = f'{prefix}-{state}'
+                with patch.object(phone, '_profile', self.fail), patch('socket.create_server', self.fail):
+                    phone._start_mic(action)
+                with patch.object(phone, '_wait_mic_row') as ready:
+                    phone._interact_mic(action, touch)
+                    self.assertEqual(ready.call_count, 2)
+            self.assertEqual(auto.call_count, 2)
+            self.assertEqual(auto.call_args.args[-5:], ('mousemove', 200, 1568, 'click', 1))
+            self.assertEqual(off.call_args_list[:-1], auto.call_args_list)
+            self.assertEqual(off.call_args.args[-5:], ('mousemove', 390, 1252, 'click', 1))
+
+    def test_unsettled_settings_never_taps_the_mic_toggle(self):
+        with self.assertRaisesRegex(RuntimeError, 'namespace'):
+            phone._wait_mic_row(1568, (140, 220))
+        touch = Mock()
+        with (patch.object(phone, '__file__', '/phone.py'), patch.object(Path, 'is_file', return_value=True),
+              patch.object(phone.time, 'monotonic', side_effect=[0, 1, 2, 3, 8]), patch.object(phone.time, 'sleep'),
+              patch.dict(phone.os.environ, DISPLAY=':private'), patch('PIL.ImageGrab.grab') as grab):
+            grab.return_value = Image.new('L', (780, 10), 255)
+            grab.return_value.putpixel((160, 5), 0)  # The footer is ready.
+            grab.return_value.putpixel((34, 5), 0)  # A single edge is not the settled screen.
+            with self.assertRaisesRegex(RuntimeError, 'did not settle'):
+                phone._interact_mic('voice-off', touch)
+            self.assertEqual(touch.call_count, 2)
+            self.assertEqual(grab.call_args.kwargs['xdisplay'], ':private')
 
     def test_fitted_and_offset_maps_use_the_same_six_app_cards_without_a_server(self):
         self.enterContext(patch.object(internal, '__file__', '/internal.py'))

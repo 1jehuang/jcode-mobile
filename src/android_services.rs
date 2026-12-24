@@ -252,7 +252,7 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeMedia(
             && len as usize <= SessionImage::byte_limit(&mime)
             && let Ok(data) = env.convert_byte_array(&bytes)
         {
-            return emit(request, Event::Attachment(SessionImage::new(mime, data)));
+            return emit(request, Event::Attachment(SessionImage::from_picker(mime, data)));
         }
     }
     emit(request, Event::Rejected("Could not attach this file."));
@@ -270,6 +270,15 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeResume(
             crate::ios_ext::handle_urls(vec![url.into()]);
         }
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeNetworkUnavailable(
+    _: JNIEnv,
+    _: jni::objects::JClass,
+    unavailable: jni::sys::jboolean,
+) {
+    crate::notify::network_unavailable(unavailable == jni::sys::JNI_TRUE);
 }
 
 #[unsafe(no_mangle)]

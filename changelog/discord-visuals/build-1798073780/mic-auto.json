@@ -1,0 +1,13 @@
+{
+  "before": "build-1798070236",
+  "after": "build-1798073780",
+  "title": "Let iOS choose the mic",
+  "caption": "The new Bluetooth mic setting starts on Auto. This keeps your headset available for dictation.",
+  "alt_before": "Settings lists New session and Clear conversation with no microphone control.",
+  "alt_after": "Bluetooth mic: Auto appears above New session with a tip for slow headsets.",
+  "fixture": "voice-auto",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1212, 780, 352],
+  "focus": [0, 16, 780, 102]
+}

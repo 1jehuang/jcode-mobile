@@ -547,6 +547,64 @@ fn auto_send_sends_only_authoritative_voice_and_restores_typed_draft(cx: &mut Te
 }
 
 #[gpui::test]
+fn going_offline_during_voice_keeps_caption_and_media_for_review(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("known".into());
+        seed(app, "Typed", cx);
+        let photo = SessionImage::new("image/png", vec![3]);
+        app.paste_photo(photo.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        revision(app, "partial", cx);
+        app.on_push(crate::notify::PushEvent::NetworkUnavailable(true), cx);
+        app.finish_dictation(app.voice.generation, app.active_tab, Ok("voice".into()), cx);
+        assert_eq!(app.voice.status().as_deref(), Some("Phone offline. Voice kept in draft."));
+        app.on_push(crate::notify::PushEvent::NetworkUnavailable(false), cx);
+        assert_eq!(app.composer.read(cx).text(), "Typed voice");
+        assert_eq!(app.attach.pending, [photo]);
+        assert!(!app.voice.auto_send && app.session.transcript.is_empty());
+    });
+}
+
+#[gpui::test]
+fn brief_path_loss_keeps_released_voice_and_media_for_review(cx: &mut TestAppContext) {
+    use crate::notify::PushEvent::NetworkUnavailable;
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("known".into());
+        seed(app, "Typed", cx);
+        let photo = SessionImage::new("image/png", vec![3]);
+        app.paste_photo(photo.clone(), cx);
+        app.prepare_voice_draft(true, cx);
+        let recording = Recording::test_delayed(Duration::ZERO, Ok("words".into()));
+        let (id, _) = app.stage_voice_segment(&recording, cx);
+        app.on_push(NetworkUnavailable(true), cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        app.voice_segment_done(id, Ok("words".into()), None, cx);
+        assert!(app.session.transcript.is_empty() && !app.voice.sending());
+        assert_eq!(app.composer.read(cx).text(), "Typed words");
+        assert_eq!(app.attach.pending, [photo.clone()]);
+        assert!(app.voice.status().unwrap().contains("draft"));
+
+        // Starting while offline cannot authorize an automatic send either.
+        app.on_push(NetworkUnavailable(true), cx);
+        app.prepare_voice_draft(true, cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        app.finish_dictation(app.voice.generation, app.active_tab, Ok("more".into()), cx);
+        assert!(app.session.transcript.is_empty());
+        assert_eq!(app.composer.read(cx).text(), "Typed words more");
+        assert_eq!(app.attach.pending, [photo]);
+        app.send_draft(cx);
+        assert_eq!(app.session.transcript.len(), 1);
+        assert_eq!(app.session.transcript[0].text, "Typed words more");
+    });
+}
+
+#[gpui::test]
 fn stream_final_errors_keep_reviewable_speech(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
@@ -580,14 +638,13 @@ fn stream_failure_stops_capture_surface_and_keeps_review_draft(cx: &mut TestAppC
             seed(app, "Original draft", cx);
             revision(app, "recognized speech", cx);
             app.voice.auto_send = true;
-            app.voice.locked = true;
             app.finish_live_voice(app.voice.generation, app.active_tab, Err(error.into()), cx);
             assert_eq!(
                 app.composer.read(cx).text(),
                 "Original draft recognized speech"
             );
             assert!(app.voice.recording.is_none());
-            assert!(!app.voice.auto_send && !app.voice.locked && !app.voice.busy);
+            assert!(!app.voice.auto_send && !app.voice.busy);
             assert!(app.voice.error.as_deref().unwrap().starts_with(error));
             assert!(app.session.transcript.is_empty());
             assert!(!app.poll_live_voice(app.voice.generation, app.active_tab, cx));
@@ -792,6 +849,52 @@ fn voice_limit_during_next_start_does_not_adopt_user_edits(cx: &mut TestAppConte
         assert_eq!(app.composer.read(cx).text(), "Deliberate edit");
         assert_eq!(app.debug_share_probe.submitted_count, 0);
     });
+}
+
+#[gpui::test]
+fn startup_note_waits_for_input_not_words_and_keeps_stop_target_fixed(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    for (width, scale) in [(320., 1.), (320., 1.15), (320., 1.6), (390., 1.)] {
+        let _style = crate::system::settings_fixture(scale, scale > 1., width < 390.);
+        cx.simulate_resize(gpui::size(px(width), px(844.)));
+        view.update(cx, |app, cx| {
+            seed(app, "Draft", cx);
+            app.prepare_voice_draft(true, cx);
+            app.feel.voice_gesture.reset();
+            app.feel.voice_gesture.feed(-40., false);
+            // Seed a held gesture without arming the desktop wheel-idle timer.
+            app.feel.voice_wheel_at = None;
+            app.voice.starting = true;
+            app.voice.busy = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let meter = cx.debug_bounds("voice-live-waveform").unwrap();
+        let stop = cx.debug_bounds("stop-dictation").unwrap();
+        let input = cx.debug_bounds("composer-input").unwrap();
+        let note = cx.debug_bounds("voice-starting").unwrap();
+        assert!(note.left() >= meter.right() && note.right() <= px(width), "{width}: {note:?}");
+        assert!(note.top() >= meter.top() && note.bottom() <= meter.bottom(), "{scale}: {note:?} vs {meter:?}");
+        for first_input in [false, true] {
+            view.update(cx, |app, cx| {
+                app.voice.starting = false;
+                app.voice.busy = false;
+                if first_input {
+                    app.voice.live.levels.push(0.); // Silence is real input too.
+                } else {
+                    app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok(String::new())));
+                }
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("voice-starting").is_none(), first_input);
+            assert_eq!(cx.debug_bounds("voice-live-waveform"), Some(meter));
+            assert_eq!(cx.debug_bounds("stop-dictation"), Some(stop));
+            assert_eq!(cx.debug_bounds("composer-input"), Some(input));
+        }
+        view.update(cx, |app, cx| app.cancel_voice(cx));
+    }
 }
 
 #[gpui::test]

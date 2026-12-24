@@ -389,6 +389,7 @@ impl Queue {
         live: &Live,
         stream: &mut PcmStream,
         sent: Option<Instant>,
+        release_mic: impl FnOnce(),
     ) -> Result<Vec<u8>, String> {
         let started = self.started.ok_or("Microphone input was not started")?;
         let mut audio = Vec::new();
@@ -415,7 +416,10 @@ impl Queue {
                 }
             }
         }
-        // No more producers after close. Check callback failures before sending
+        // No more producers after synchronous disposal. A new pull needn't
+        // wait for this recording's buffered tail or a full-size WAV copy.
+        release_mic();
+        // Check callback failures before sending
         // any remaining frames and include the synchronous flush/stop tail.
         self.control.stopping(cancel)?;
         for packet in inbox.try_iter().flatten() {
@@ -455,9 +459,10 @@ impl Packet {
                 "voice.ios.queue_to_callback",
                 at.saturating_duration_since(started),
             );
-            stream.captured(at);
             // An early level never delays or fragments the 50 ms stream frames.
             live.level(super::pcm_level(bytes));
+            // Use callback arrival, not worker scheduling or meter delivery.
+            stream.captured(at);
         }
         meter.push(bytes, live);
         Ok(())

@@ -122,9 +122,9 @@ mod tests {
         let number = cx.debug_bounds("workspace-number-1").unwrap();
         assert!(number.right() < cx.debug_bounds("tab-mark-0").unwrap().left());
         let resting = cx.debug_bounds("tab-focus").unwrap().size.width;
-        assert!(
-            a.size.height < b.size.height,
-            "the longer parked chat is taller"
+        assert_eq!(
+            a.size.height, b.size.height,
+            "history does not resize a tab"
         );
         assert_eq!(a.size.width, b.size.width, "both are in the same workspace");
         wheel(cx, panel, Started, 0.);
@@ -231,7 +231,8 @@ mod tests {
         assert_eq!(cx.debug_bounds("tab-flow-0"), Some(busy));
         assert!(cx.debug_bounds("tab-busy-0").is_none());
         assert!(cx.debug_bounds("tab-flow-1").is_none());
-        assert!(busy.size.height > selected.size.height);
+        assert_eq!(busy.size.height, selected.size.height);
+        assert_eq!(busy.top(), selected.top());
         assert!(selected.size.width < target.size.width / 4.);
         assert_eq!(focus_x(cx), selected.center().x);
         tap(cx, "tab-0");
@@ -348,7 +349,8 @@ mod tests {
         assert!(cx.debug_bounds("workspace-number-1").unwrap().right() < a.left());
         assert!(cx.debug_bounds("workspace-number-3").is_none());
         assert_eq!(a.size.width, b.size.width);
-        assert!(a.size.width > c.size.width && a.size.height > b.size.height);
+        assert!(a.size.width > c.size.width);
+        assert_eq!([a, b, c, d].map(|r| r.size.height), [a.size.height; 4]);
         tap(cx, "tab-mark-3");
         draw(cx);
         view.read_with(cx, |app, _| assert_eq!(app.active_tab, 3));
@@ -366,6 +368,7 @@ mod tests {
         }
         assert!(c.size.width < mid[0].size.width && mid[0].size.width < a.size.width);
         for (mark, hit) in mid.into_iter().zip(hits(cx)) {
+            assert_eq!(mark.size.height, a.size.height);
             assert_eq!(mark.intersect(&hit), mark);
         }
         assert!(cx.debug_bounds("workspace-number-1").is_none());
@@ -379,10 +382,7 @@ mod tests {
         assert_eq!(focus_x(cx), w.center().x);
         assert_eq!(x.size.width, c.size.width);
         assert_eq!(z.size.width, a.size.width);
-        assert_eq!(
-            [x, y, z].map(|r| r.size.height),
-            [a, b, c].map(|r| r.size.height)
-        );
+        assert_eq!([x, y, z, w].map(|r| r.size.height), [a.size.height; 4]);
         tap(cx, "tab-mark-2");
         draw(cx);
         assert_eq!(cx.debug_bounds("workspace-number-3"), Some(label));

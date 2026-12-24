@@ -26,6 +26,62 @@ Linux preview streams `parec` output through a PulseAudio-compatible server.
 Audio, waveform history, provider credentials and raw provider responses are not
 logged by the dictation implementation.
 
+## First input and repeat recordings on iOS
+
+**The 5 ms in Public Beta #118 was not the time to open the microphone.**
+The [test](TESTFLIGHT.md#build-1798070236-dictation-startup-and-airpods-december-24-2026-utc)
+started with a ready recorder and supplied its first simulated audio 5 ms
+later. The meter updated immediately. If setup takes 1,995 ms, the same test
+still reports 5 ms even though it took 2,000 ms from the recording request.
+Those are example delays, not measurements of your phone.
+
+Pull up and hold. **Starting…** (**Wait…** with larger text) disappears
+when the first meter reading arrives. Quiet input counts. You don't need to
+wait for words to appear. If you don't see the microphone at all, start the
+pull on the message field, not in the transcript.
+
+### Check a slow start
+
+1. After granting permission, dictate a short phrase. Open **Settings** and
+   find **Last dictation** under **Bluetooth mic**. The reading stays in
+   memory, contains no audio or speech, and clears when you sign out.
+2. Check **Swipe to start** separately. The other times run from crossing
+   the recording threshold. **First audio** tells you when the app received
+   audio, not when it recognized speech. Compare it with **Mic ready**,
+   **meter** and **live words**. A late first word alone isn't a slow mic.
+3. Note the input and **Longest mic step**. If you're using a Bluetooth
+   headset, leave it connected. Tap **Bluetooth mic: Auto** to switch it
+   **Off** for dictation and repeat under the same conditions. Compare a
+   few starts each way, keeping first use and immediate repeats separate.
+   Check the reported input actually changed. Tap again to restore **Auto**.
+
+Only the most recent reading is shown. To report the issue, the input type,
+step and times are enough. Don't share audio, transcripts or raw device logs.
+
+| What you see | What it tells you |
+| --- | --- |
+| **Swipe to start** is long, **First audio** is short | Most of the wait happened before the recording request. The swipe timer begins with the first eligible movement, not touch-down. |
+| **First audio** is late and **iOS activation** or **Starting input** dominates | The wait is in audio setup, before transcription. If it consistently shrinks when the input changes from Bluetooth to built-in, the route is a likely contributor. |
+| **Recorder fallback** takes about a second | The preferred input path did not start normally. The fallback times the first readable file sample, so the meter can appear earlier. |
+| **First audio** and **meter** are early, **live words** are late | Input reached the app. Check when you began speaking and when recognition produced text, rather than assuming the mic opened late. |
+
+### Capture behavior
+
+The first level wakes the composer directly. If audio arrived before the
+composer subscribed, the initial poll reads the stored level. Subsequent
+levels use the normal meter timer. This changes when the app can update the
+waveform, not the time iOS needs to activate a Bluetooth microphone, the
+display refresh rate, or the 50 ms audio frames sent to the relay.
+
+On release, the recording worker flushes, stops and disposes of the input
+queue, then deactivates the audio session. A new recording can take the mic
+while the old worker processes its private, already copied samples. Those
+samples must still pass validation before the first message can be sent.
+The app does not keep an idle microphone open to make the next pull faster.
+If the first recording is still **starting** when you lift, wait for it to
+finish starting before making another pull. A separate swipe during that
+interval is not saved for later.
+
 ## TLS certificate trust
 
 The shared voice transport uses an explicit Rustls connector with the bundled
@@ -91,6 +147,8 @@ This validates public-certificate transport, not a physical iPhone recording.
    and try again. Disconnect the headset between pulls and check the phone mic
    still works. A shallow pull must not open the mic or interrupt other audio.
    Compare [startup timings](LIVE_VOICE.md#checking-latency) on the same route.
+   Repeat the [Auto and Off comparison](#check-a-slow-start). Verify the setting
+   survives restart, and that the timing does not.
 
 Native compilation, rootless TLS probes and automated gesture tests do not
 substitute for this physical-device acceptance checklist.

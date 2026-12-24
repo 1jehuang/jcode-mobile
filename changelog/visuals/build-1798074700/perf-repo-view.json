@@ -1,0 +1,16 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "published_at": "2026-12-24T01:32:30Z",
+  "entry": "Tap a repo on Home and start typing right away. The chat opens while your computer or Cloud VM connects.",
+  "title": "Repo tap to visible folder and input",
+  "performance": {
+    "before": 1442,
+    "after": 11.89,
+    "unit": "ms",
+    "method": "Paced GPUI simulation, not connection time",
+    "statistic": "median",
+    "runs": 5,
+    "graphic": "bars"
+  }
+}

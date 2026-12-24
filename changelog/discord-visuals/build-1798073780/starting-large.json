@@ -1,0 +1,12 @@
+{
+  "before": "build-1798070236",
+  "after": "build-1798073780",
+  "title": "A shorter cue at larger text sizes",
+  "caption": "With larger text, “Wait…” fits next to the meter without moving the microphone.",
+  "alt_before": "The green microphone and dotted meter have no label while waiting for input.",
+  "alt_after": "The microphone and dotted meter stay gray with “Wait…” on the right.",
+  "fixture": "voice-starting-large",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [162, 1488, 528, 128]
+}

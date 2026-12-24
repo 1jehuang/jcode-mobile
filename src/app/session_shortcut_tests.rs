@@ -452,6 +452,9 @@ fn computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor(cx: &mut 
         }
         view.update(cx, |app, _| app.offline = false);
         tap(cx, key);
+        // Only a repo choice has a folder to announce before attachment.
+        assert_eq!(cx.debug_bounds("pending-location").is_some(), kind == "local_repo");
+        assert!(cx.debug_bounds("location").is_none());
         cx.dispatcher.run_until_parked();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !view.read_with(cx, |app, _| app.has_local_history(app.active_tab)) {
@@ -646,6 +649,7 @@ fn cloud_shortcut_fields_and_actions_stay_above_the_keyboard(cx: &mut TestAppCon
 
 #[gpui::test]
 fn legacy_fork_needs_a_separate_message_and_keeps_identical_drafts(cx: &mut TestAppContext) {
+    use crate::notify::PushEvent::NetworkUnavailable;
     let (view, cx) = setup(cx);
     let (base, server) = api("transfer", "unused", &[]);
     let tab = computer(&view, cx, base, false);
@@ -658,6 +662,14 @@ fn legacy_fork_needs_a_separate_message_and_keeps_identical_drafts(cx: &mut Test
         app.transfer_input
             .update(cx, |input, cx| input.set_text("Source draft", cx));
         app.offline = false;
+        app.on_push(NetworkUnavailable(true), cx);
+    });
+    tap(cx, "shortcut-confirm");
+    view.update(cx, |app, cx| {
+        assert!(!app.local_transfer_in_flight("parent"));
+        assert_eq!(app.shortcut_input().unwrap().read(cx).text(), "Source draft");
+        app.on_push(NetworkUnavailable(false), cx);
+        assert!(!app.local_transfer_in_flight("parent"));
     });
     tap(cx, "shortcut-confirm");
     cx.dispatcher.run_until_parked();

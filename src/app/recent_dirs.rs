@@ -4,7 +4,7 @@
 use crate::ink_border::InkBorder;
 use crate::platform::PanInput;
 use crate::theme::Theme;
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*, px};
 use jcode_mobile_core::{Request, Workspace, jcode_sdk::SessionInfo, mobile_sync::SyncedSession};
 use std::cell::Cell;
 use std::cmp::Reverse;
@@ -470,14 +470,21 @@ impl MobileApp {
                                 .child(super::label(action, t.text_secondary, 12.).flex_none()))
                             .child(super::label(detail, t.text_muted, 11.5).min_w_0().truncate()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !active || !placement.accepts(this, cx) { return; }
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !active || !placement.accepts(this, cx) || this.session.selected_repo.is_some() { return; }
                         if let Some(source) = &start {
                             this.start_in_computer_repo(source, cx);
                         } else if let Some((id, host)) = &resume {
                             this.resume_in_dir(id, host.as_deref(), &path, cx);
+                            return;
                         } else {
                             this.start_in_dir(path.clone(), workspace, cx);
+                        }
+                        // Focus belongs to this tap, not to a receipt that can
+                        // arrive after the user has already switched tabs.
+                        if this.session.selected_repo.is_some() && !this.attach.menu {
+                            window.focus(&this.composer.focus_handle(cx), cx);
+                            window.request_virtual_keyboard();
                         }
                     }));
             if i < top { col = col.child(card); } else { more.push(card); }

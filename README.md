@@ -26,7 +26,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - Tap **+** to show three icons beside the repo: **camera** for photos or video, **gallery** for saved photos or videos, and **file** to browse any file type. On iPhone with camera access, tap the live preview for a photo or hold it to record video and lift to attach. Tap **×** to close the preview. On Android, choose **Record video** and confirm the take in the camera app. Attaching a clip doesn't send it.
 - Attach up to four items. Non-media files share a 64 KiB limit per message and travel inline as text or base64, not as workspace uploads.
 - Recording targets about **20 seconds** in a computer-synced chat and **90 seconds** in Cloud. Computer sync shares **1 MiB** across all attachments, so other items can shorten recording time. Cloud allows **16 MiB per clip**. The phone tries to compress oversized clips without trimming them. If a clip won't fit, shorten it or remove other items from a synced draft.
-- Attach MP4, MOV or WebM. Sending the original requires a compatible model and connection. Computer sync also needs a live computer and compatible sync service. When the composer says **Cloud gets video frames only, no audio**, the phone sends a sheet of still frames instead of the movie.
+- Attach MP4, MOV or WebM. Sending the original requires a compatible model and connection. Computer sync also needs a live computer and compatible sync service. When the composer says **Cloud gets video frames only, no audio**, the phone sends a sheet of still frames instead of the movie. You can still play the local clip in the open chat, but Cloud can only restore the frames after a restart.
 - Tap the **play** button on a draft, sent video or attached reply to watch it without leaving Jcode. Playback uses the phone's codecs, not the model. H.264 MP4 is the most portable option. A `[Video]` label without a play button means the chat didn't deliver the clip itself. Finish voice capture before playing a video.
 - On startup, tabs include live sessions reported by your linked computers. When Cloud opens, it restores non-archived chats active in the past 24 hours, including chats started on mobile. Background tabs load their conversations when selected. Older chats remain available in the sidebar.
 - Interact with an HTML preview directly in chat. Live previews can load online resources automatically. Short pages fit their content. Long pages scroll inside the card, leaving room for the conversation and keyboard. Drag from the header or past a page edge to scroll the chat. Tap **Open ↗** for a separate full-screen view. Links open in your browser. See [connected previews](docs/INLINE_HTML.md) for sharing, file selection and drafts.
@@ -66,6 +66,17 @@ Tap a mark to switch tabs, or swipe across the chat away from the left edge to m
 - **New phone tab:** Tap **+** at the top right of chat or the map. The new tab opens immediately to the right of the active tab in the same workspace, without opening a window on your computer. You can also pull left past the last tab in a phone row and release when the **+** fills in. A linked computer's row stops at its last tab.
 - **New session on the same laptop:** Long-press a tab or chat message from a supported live laptop session. Choose a new session in that repo or in the laptop's home directory, or fork the session. If the menu offers a Cloud alternative instead, it asks for confirmation before using Cloud.
 - **Settings:** Open the sessions drawer and tap the account row with the gear at the bottom.
+
+### When chat stops updating
+
+In a chat with saved messages, tap the connection status beside the editor for a recovery tip. Tap again to dismiss it, or wait six seconds. With the keyboard open, the tip replaces the label briefly so you can keep editing. Tapping the status never retries a request or sends a message.
+
+- **Phone offline · 17s** means the phone has reported no network path for 17 seconds. Check Wi-Fi or mobile data. A timeout alone doesn't trigger this label.
+- **Sync relay unreachable** means Jcode couldn't refresh synced messages. It retries the read. **Computer chat inactive** means the relay answered, but the chat is no longer live. Reopen it in Jcode on your computer. If the editor says **Sends to Cloud**, a new send continues there instead.
+- **Reconnecting to Cloud** means the Cloud session itself lost its connection. Wait for it to reconnect. If it stays **Cloud disconnected**, pull down to reconnect. A slow update alone doesn't mean the connection failed.
+- **Delivery pending** means Jcode is waiting for confirmation. A timed **Receipt** warning means the check failed, not that the message was rejected. Check the conversation before sending again.
+
+The time is how long Jcode has observed that problem, not the age of the last message. When the phone reconnects, a separate service problem can still be visible with its own elapsed time. Recovery doesn't resend messages. Review any unsent draft and attachments, then tap **Send** when ready.
 
 ### Taking back a follow-up
 

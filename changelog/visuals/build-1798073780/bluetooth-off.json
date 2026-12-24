@@ -1,0 +1,15 @@
+{
+  "before": "build-1798070236",
+  "after": "build-1798073780",
+  "published_at": "2026-12-24T01:12:23Z",
+  "entry": "If your headset is slow to start, tap Bluetooth mic: Auto in Settings to switch it Off. Try again with your phone or a wired mic.",
+  "title": "Dictation without the headset mic",
+  "caption": "Off keeps the Bluetooth mic out of dictation. Leave the headset connected and try the same phrase again. Tap again to restore Auto.",
+  "alt_before": "The space above New session has no control to change the microphone.",
+  "alt_after": "Bluetooth mic: Off is followed by a note that dictation uses the phone or a wired microphone.",
+  "fixture": "dictation-off",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1212, 780, 352],
+  "focus": [0, 16, 780, 102]
+}

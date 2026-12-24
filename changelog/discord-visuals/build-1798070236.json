@@ -1,0 +1,14 @@
+[
+  {
+    "text": "The dictation meter now responds as soon as the first audio arrives.",
+    "scenes": ["perf-first-level"]
+  },
+  {
+    "text": "Dictation can use your AirPods microphone when iOS selects it. Try a short phrase and check that the first word comes through.",
+    "text_only": "The selected Bluetooth input and the first spoken word require a paired iPhone and headset. Synthetic audio cannot establish either."
+  },
+  {
+    "text": "Jcode prepares for dictation as you swipe up. Try recording a second message while the first is still being processed.",
+    "text_only": "Matched tests confirm setup and handoff order, but cannot time iOS activation, deactivation or repeated microphone startup on a phone."
+  }
+]

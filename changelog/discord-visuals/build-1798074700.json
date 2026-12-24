@@ -1,0 +1,18 @@
+[
+  {
+    "text": "Tap a repo on Home and start typing right away. The chat opens while your computer or Cloud VM connects.",
+    "scenes": ["open-repo", "type-early", "cloud-folder", "perf-repo-view"]
+  },
+  {
+    "text": "Your draft stays in place when the chat connects. If you tapped Send too early, tap it again when it lights up.",
+    "scenes": ["type-early", "ready-to-send"]
+  },
+  {
+    "text": "If your computer cannot start the chat, you can keep editing the unsent draft.",
+    "scenes": ["keep-draft"]
+  },
+  {
+    "text": "New Cloud tabs wait less when a background connection stalls.",
+    "scenes": ["perf-cloud-channel"]
+  }
+]

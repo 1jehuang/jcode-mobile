@@ -115,9 +115,11 @@ fn new_tab_shows_repos_before_connecting_and_pages_only_on_request(cx: &mut Test
 #[gpui::test]
 fn tap_live_repo_in_new_tab_starts_instead_of_resuming(cx: &mut TestAppContext) {
     use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::{Reply::*, api};
+    // Compare the two composer layouts with the keyboard fully up.
+    let _settings = crate::system::settings_fixture(1., true, false);
     cx.executor().allow_parking();
     let (view, cx) = mount(cx);
-    let (base, server) = api("local_repo", "child", &[Done, Live, History]);
+    let (base, server) = api("local_repo", "child", &[Running, Done, Live, History]);
     let tab = view.update(cx, |app, cx| {
         let mut source = computer("parent", "laptop", "/projects/app", 10, true);
         source.context.get_or_insert_default().session_actions = true;
@@ -131,6 +133,30 @@ fn tap_live_repo_in_new_tab_starts_instead_of_resuming(cx: &mut TestAppContext) 
         app.active_tab
     });
     tap(cx, "recent-dir-0");
+    // The receipt is still running. No child ID, heartbeat or history has
+    // arrived, but the first frame must already be the target editor.
+    draw(cx);
+    assert!(cx.debug_bounds("version-label").is_none());
+    assert!(cx.debug_bounds("start-suggestions").is_none());
+    assert!(cx.debug_bounds("loading-screen").is_none());
+    assert!(cx.debug_bounds("pending-location").is_some());
+    assert!(cx.debug_bounds("location").is_none());
+    assert!(cx.debug_bounds("pill-model").is_none());
+    assert!(cx.debug_bounds("pill-runtime").is_none());
+    assert!(cx.debug_bounds("pill-machine").is_some());
+    assert!(cx.debug_bounds("connection-status").is_some());
+    cx.simulate_input(" and this");
+    draw(cx);
+    let input = cx.debug_bounds("composer-input").unwrap();
+    tap(cx, "send");
+    cx.dispatcher.run_until_parked();
+    view.read_with(cx, |app, cx| {
+        assert!(app.session.session_id.is_none() && app.session.working_dir.is_none());
+        assert_eq!(app.session.selected_repo.as_deref(), Some("/app"));
+        assert_eq!(app.composer.read(cx).text(), "keep this and this");
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
     while !view.read_with(cx, |app, _| app.has_local_history(tab)) {
         assert!(Instant::now() < deadline, "laptop session never attached");
@@ -138,15 +164,145 @@ fn tap_live_repo_in_new_tab_starts_instead_of_resuming(cx: &mut TestAppContext) 
         std::thread::yield_now();
     }
     server.join().unwrap();
+    draw(cx);
+    assert_eq!(cx.debug_bounds("composer-input"), Some(input));
+    assert!(cx.debug_bounds("location").is_some());
+    assert!(cx.debug_bounds("pending-location").is_none());
+    assert!(cx.debug_bounds("version-label").is_none());
+    assert!(cx.debug_bounds("connection-status").is_none());
     view.update(cx, |app, cx| {
         app.offline = true;
         assert_eq!(app.active_tab, tab);
         assert_eq!(app.tab_order.len(), 2);
         assert_eq!(app.session.session_id.as_deref(), Some("child"));
-        assert_eq!(app.composer.read(cx).text(), "keep this");
+        assert_eq!(app.composer.read(cx).text(), "keep this and this");
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
         assert!(app.is_local_chat() && app.connection.is_none() && app.auto_send.is_none());
     });
     cx.executor().forbid_parking();
+}
+
+#[gpui::test]
+fn failed_repo_start_keeps_parked_typing_without_retargeting(cx: &mut TestAppContext) {
+    use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::{Reply::*, api};
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    let (base, server) = api("local_repo", "unused", &[Running, Failed]);
+    let (original, draft) = view.update(cx, |app, cx| {
+        let original = app.active_tab;
+        app.composer.update(cx, |i, cx| i.set_text("other tab", cx));
+        let mut source = computer("parent", "laptop", "/projects/app", 10, true);
+        source.context.get_or_insert_default().session_actions = true;
+        app.synced.sessions = vec![source];
+        app.new_tab(cx);
+        let account = app.account.as_mut().unwrap();
+        account.api_base = base;
+        account.api_key = "action-test".into();
+        app.offline = false;
+        (original, app.active_tab)
+    });
+    tap(cx, "recent-dir-0");
+    draw(cx);
+    cx.simulate_input("unsent");
+    cx.dispatcher.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "unsent");
+        // Focus an offline fixture tab without opening an unrelated connection.
+        app.offline = true;
+        app.focus_tab(original, cx);
+        app.offline = false;
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
+    cx.dispatcher.run_until_parked();
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, original);
+        assert_eq!(app.composer.read(cx).text(), "other tab");
+        app.focus_tab(draft, cx);
+        assert!(matches!(app.session.phase, jcode_mobile_core::ConnectionPhase::Failed { .. }));
+        assert_eq!(app.composer.read(cx).text(), "unsent");
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pending-location").is_some());
+    assert!(cx.debug_bounds("err").is_some());
+    assert!(cx.debug_bounds("start-suggestions").is_none());
+    assert!(cx.debug_bounds("loading-screen").is_none());
+    tap(cx, "composer-input");
+    cx.simulate_input(" draft");
+    tap(cx, "send");
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        assert!(app.is_local_chat() && app.session.session_id.is_none());
+        assert!(app.connection.is_none() && app.auto_send.is_none());
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        assert_eq!(app.composer.read(cx).text(), "unsent draft");
+    });
+}
+
+#[gpui::test]
+fn cloud_repo_tap_leaves_home_before_attach_and_empty_history(cx: &mut TestAppContext) {
+    use jcode_mobile_core::{ApiEvent, ConnectionOutput, ConnectionPhase};
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(size(px(320.), px(568.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        app.session.session_list = vec![cloud("project", "/code/studio", 5), cloud("other", "/code/other", 2)];
+        app.new_tab(cx);
+    });
+    tap(cx, "recent-dir-0");
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.session.working_dir.as_deref(), Some("/code/studio"));
+        assert!(app.session.session_id.is_none());
+        app.session.phase = ConnectionPhase::Connecting;
+        app.pump(app.active_tab, rx, cx);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("start-suggestions").is_none());
+    assert!(cx.debug_bounds("version-label").is_none());
+    assert!(cx.debug_bounds("loading-screen").is_none());
+    assert!(cx.debug_bounds("connection-status").is_some());
+    assert!(cx.debug_bounds("location").is_some());
+    cx.simulate_input("before attach");
+    draw(cx);
+    let input = cx.debug_bounds("composer-input").unwrap();
+    let send = cx.debug_bounds("send").unwrap().center();
+    touch_at(cx, 31, TouchPhase::Started, send);
+    tx.unbounded_send(ConnectionOutput::Event(ApiEvent::Attached {
+        session: cloud("new", "/code/studio", 6),
+    })).unwrap();
+    tx.unbounded_send(ConnectionOutput::Phase(ConnectionPhase::Connected)).unwrap();
+    tx.unbounded_send(ConnectionOutput::Event(ApiEvent::History {
+        session_id: "new".into(), messages: vec![], images: vec![],
+    })).unwrap();
+    cx.dispatcher.run_until_parked();
+    draw(cx);
+    // Lifting on a button that was disabled at touch-down is not a send.
+    touch_at(cx, 31, TouchPhase::Ended, send);
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.debug_share_probe.submitted_count, 0, "press predates readiness");
+        assert_eq!(app.composer.read(cx).text(), "before attach");
+    });
+    assert_eq!(cx.debug_bounds("composer-input"), Some(input));
+    assert!(cx.debug_bounds("connection-status").is_none());
+    assert!(cx.debug_bounds("start-suggestions").is_none());
+    assert!(cx.debug_bounds("version-label").is_none());
+    cx.simulate_input(" and after");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.session.session_id.as_deref(), Some("new"));
+        assert_eq!(app.composer.read(cx).text(), "before attach and after");
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+    // A fresh press on the now-enabled control still works exactly once.
+    let send = cx.debug_bounds("send").unwrap().center();
+    touch_at(cx, 32, TouchPhase::Started, send);
+    touch_at(cx, 32, TouchPhase::Ended, send);
+    view.read_with(cx, |app, cx| {
+        assert!(app.composer.read(cx).text().is_empty());
+        assert_eq!(app.debug_share_probe.submitted_count, 1);
+    });
 }
 
 #[test]
@@ -271,6 +427,9 @@ fn scroll_to_last_synced_folder_on_narrow_phone_with_large_text(cx: &mut TestApp
 
 #[gpui::test]
 fn cloud_rows_and_picker_stay_on_their_own_workspace(cx: &mut TestAppContext) {
+    // The preceding Start tap opens the keyboard. Settle its dismissal
+    // before touching the other tab's placement-guarded picker row.
+    let _settings = crate::system::settings_fixture(1., true, false);
     let (view, cx) = mount(cx);
     let original = view.update(cx, |app, cx| {
         let original = app.active_tab;

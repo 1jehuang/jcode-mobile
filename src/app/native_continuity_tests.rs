@@ -120,6 +120,26 @@ fn assert_paused(app: &MobileApp, status: Status) {
     assert!(app.connection.is_none() && app.auto_send.is_none());
 }
 
+#[gpui::test]
+fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, 1]);
+        assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
+        assert!(app.session.defer_voice_draft("earlier audio".into(), vec![clip.clone()]));
+        assert!(!app.session.stage_recalled_prompt("not another withdrawal".into(), vec![]));
+        receive(app, tab, ready(), cx);
+        assert_eq!(app.session.recalled_attachment_count(), 2);
+        assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip.clone()])));
+        assert_eq!(app.session.take_recalled_prompt(), Some(("earlier audio".into(), vec![clip])));
+        assert!(!app.session.owns_recall());
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert!(app.attach.pending.is_empty());
+        app.offline = true;
+    });
+}
+
 fn idle_computer() -> SyncedSession {
     let mut live = row();
     live.live = true;
@@ -348,8 +368,13 @@ fn idle_tool_check_is_scoped_short_lived_and_never_projects_an_old_reply(cx: &mu
         app.finish_native_read(tab, Err("connection lost".into()), cx);
         assert_paused(app, Status::Unavailable);
         assert_eq!(app.composer.read(cx).text(), DRAFT);
+        let first = app.hosted_failed_since(tab).expect("failed idle read");
+        relay(app, tab, live.clone(), "newer computer reply");
+        assert_eq!(app.hosted_failed_since(tab), Some(first), "same route is still down");
+        assert_paused(app, Status::Unavailable);
         live.host = Some("other computer".into());
         relay(app, tab, live.clone(), "newer computer reply");
+        assert!(app.hosted_failed_since(tab).is_none(), "do not blame a new host");
         assert_paused(app, Status::Checking);
         receive(app, tab, ready(), cx);
         app.auth_generation += 1;
@@ -391,34 +416,15 @@ fn idle_tool_check_does_not_strand_a_new_empty_computer_session(cx: &mut gpui::T
         app.apply_local_poll(tab, Ok(SyncedTranscript { session: live.clone(), messages: vec![] }), None);
         assert!(app.local_chat_ready(&app.session), "no turn existed during the failed read");
         // Receipt polling can finish before another transcript ever arrives.
-        app.synced.chats.get_mut(&tab).unwrap().pending = Some(REV.into());
+        app.synced.chats.get_mut(&tab).unwrap().outbox.seed_receipt(REV.into(), vec![]);
         app.apply_local_command(tab, Some(Ok(command("message", "done"))));
+        assert!(app.hosted_failed_since(tab).is_none(), "the missing checkpoint predated this turn");
         assert_paused(app, Status::Checking);
         relay(app, tab, live, "not actually empty");
         assert_paused(app, Status::Checking);
         receive(app, tab, active(), cx);
         assert_paused(app, Status::Working);
         assert_eq!(app.composer.read(cx).text(), DRAFT);
-        app.offline = true;
-    });
-}
-
-#[gpui::test]
-fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = mount(cx);
-    view.update(cx, |app, cx| {
-        let tab = open(app, cx);
-        let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3, 1]);
-        assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
-        assert!(app.session.defer_voice_draft("earlier audio".into(), vec![clip.clone()]));
-        assert!(!app.session.stage_recalled_prompt("not another withdrawal".into(), vec![]));
-        receive(app, tab, ready(), cx);
-        assert_eq!(app.session.recalled_attachment_count(), 2);
-        assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip.clone()])));
-        assert_eq!(app.session.take_recalled_prompt(), Some(("earlier audio".into(), vec![clip])));
-        assert!(!app.session.owns_recall());
-        assert_eq!(app.composer.read(cx).text(), DRAFT);
-        assert!(app.attach.pending.is_empty());
         app.offline = true;
     });
 }
@@ -433,11 +439,8 @@ fn idle_rejection_drops_old_permission_and_keeps_the_photo_for_review(cx: &mut g
         receive(app, tab, ready(), cx);
         assert!(app.local_chat_ready(&app.session));
         let account = app.account.clone().unwrap();
-        let chat = app.synced.chats.get_mut(&tab).unwrap();
-        chat.submitting = true;
-        chat.submitted_voice = Some("photo draft".into());
-        chat.submitted_images = vec![photo.clone()];
-        app.complete_local_submission(tab, &account, app.auth_generation, "photo draft", Ok(command("message", "queued")), cx);
+        app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post("photo draft", vec![photo.clone()]);
+        app.complete_local_submission(tab, &account, app.auth_generation, Ok(command("message", "queued")), cx);
         let mut refusal = command("message", "failed");
         refusal.error = Some("Not sent. A tool may have run.".into());
         app.apply_local_command(tab, Some(Ok(refusal)));
@@ -819,6 +822,140 @@ fn tap_during_read_rechecks_revision_editor_voice_and_attachments(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn slow_hosted_read_keeps_the_editor_and_only_its_result_clears_the_wait(cx: &mut gpui::TestAppContext) {
+    use crate::app::connection_feedback::SLOW_AFTER;
+    use gpui::{px, size};
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(size(px(320.), px(568.)));
+    let (tx, rx) = futures::channel::oneshot::channel::<()>();
+    let scroll = view.update(cx, |app, cx| {
+        app.device = Some((320., 568.));
+        let tab = open(app, cx);
+        receive(app, tab, active(), cx);
+        let account = app.account.clone().unwrap();
+        let generation = app.auth_generation;
+        let poll = app.synced.chats[&tab].poll_generation;
+        let read = app.begin_native_read(tab, &account).unwrap();
+        let mut next = active();
+        next.history = None; // conditional hit, no page replacement
+        let request = cx.background_spawn(async move {
+            rx.await.unwrap();
+            read.reduce(next)
+        });
+        app.offline = true;
+        cx.spawn(async move |this, cx| {
+            let result = observe_read(request, &this, cx, tab, &account, generation, poll).await;
+            this.update(cx, |app, cx| {
+                app.offline = false;
+                app.finish_native_read(tab, result, cx);
+                app.offline = true;
+            }).unwrap();
+        }).detach();
+        app.transcript_scroll.clone()
+    });
+    draw(cx);
+    let editor = cx.debug_bounds("composer-input").unwrap();
+    let before = (scroll.bounds(), scroll.offset(), scroll.max_offset());
+    cx.dispatcher.run_until_parked();
+    cx.executor().advance_clock(SLOW_AFTER - Duration::from_millis(1));
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_none());
+    cx.executor().advance_clock(Duration::from_millis(1));
+    draw(cx);
+    let status = cx.debug_bounds("connection-status").unwrap();
+    assert!(!status.intersects(&editor));
+    assert!(cx.debug_bounds("retry-connection").is_none());
+    assert_eq!(cx.debug_bounds("composer-input"), Some(editor));
+    assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before);
+    tx.send(()).unwrap();
+    cx.dispatcher.run_until_parked();
+    draw(cx);
+    assert!(cx.debug_bounds("connection-status").is_none());
+    assert_eq!(cx.debug_bounds("composer-input"), Some(editor));
+    assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before);
+    view.read_with(cx, |app, cx| {
+        assert!(app.session.is_processing);
+        assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+    });
+}
+
+#[gpui::test]
+fn a_good_relay_poll_cannot_hide_a_failed_hosted_read(cx: &mut gpui::TestAppContext) {
+    use crate::app::connection_feedback::Kind;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, active(), cx);
+        let account = app.account.clone().unwrap();
+        let _read = app.begin_native_read(tab, &account).unwrap();
+        app.finish_native_read(tab, Err("hosted read failed".into()), cx);
+        relay(app, tab, row(), "stale laptop copy");
+        assert_eq!(app.link_notice(tab, &app.session).unwrap().kind, Kind::Hosted);
+        assert_eq!(app.delayed_activity(tab, &app.session), Some("Sync paused"));
+        assert!(app.session.is_processing);
+        assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        let mut same = active();
+        same.history = None;
+        receive(app, tab, same, cx);
+        assert_eq!(app.link_notice(tab, &app.session), None);
+        assert_eq!(app.delayed_activity(tab, &app.session), None);
+        assert!(app.session.is_processing);
+        assert!(app.synced.chats[&tab].native.posted.is_empty());
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn path_loss_revokes_preflight_but_not_a_posted_receipt(cx: &mut gpui::TestAppContext) {
+    use crate::notify::PushEvent::NetworkUnavailable;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, ready(), cx);
+        let account = app.account.clone().unwrap();
+        let copy = app.native_copy_check(&row()).unwrap();
+        app.on_push(NetworkUnavailable(false), cx);
+        assert!(copy.current(app), "duplicate path report is not a loss");
+        app.on_push(NetworkUnavailable(true), cx);
+        assert_paused(app, Status::Unavailable);
+        app.on_push(NetworkUnavailable(false), cx);
+        assert!(!copy.current(app), "a stale preflight cannot create a Cloud copy");
+        assert!(app.native_copy_check(&row()).unwrap().current(app));
+
+        let read = app.begin_native_read(tab, &account).unwrap();
+        app.send_draft(cx);
+        assert_paused(app, Status::Sending);
+        app.on_push(NetworkUnavailable(true), cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        app.finish_native_read(tab, read.reduce(ready()), cx);
+        assert!(app.native_text_ready());
+        assert!(!app.pending_computer_delivery(tab));
+
+        let owner = pending(app, tab, Delivery::Preparing);
+        app.on_push(NetworkUnavailable(true), cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        app.send_draft(cx);
+        assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));
+        assert!(app.synced.chats[&tab].native.posted.is_empty());
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+
+        let owner = pending(app, tab, Delivery::Posting(TURN.into()));
+        app.on_push(NetworkUnavailable(true), cx);
+        assert!(app.finish_native_send(&owner, TURN, SendOutcome::Uncertain, cx));
+        app.on_push(NetworkUnavailable(false), cx);
+        assert_paused(app, Status::Uncertain);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        receive(app, tab, active(), cx);
+        assert!(!app.pending_computer_delivery(tab));
+        assert!(app.composer.read(cx).text().is_empty());
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
 fn lost_response_is_not_resolved_by_text_failure_or_an_unrelated_revision(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
@@ -945,13 +1082,18 @@ fn cloud_copy_is_separate_and_stale_inventory_cannot_release_pending_work(cx: &m
 }
 
 #[gpui::test]
-fn computer_receipt_and_voice_review_hold_the_native_send_and_copy(cx: &mut gpui::TestAppContext) {
+fn computer_receipt_survives_close_and_invalidates_a_native_preflight(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         let tab = open(app, cx);
         receive(app, tab, ready(), cx);
         let owner = pending(app, tab, Delivery::Preparing);
-        app.synced.chats.get_mut(&tab).unwrap().pending = Some(REV.into());
+        app.synced
+            .chats
+            .get_mut(&tab)
+            .unwrap()
+            .outbox
+            .seed_receipt(REV.into(), vec![SessionImage::new("image/jpeg", vec![2])]);
         assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));
         assert_paused(app, Status::Waiting);
         app.offline = true;
@@ -966,19 +1108,63 @@ fn computer_receipt_and_voice_review_hold_the_native_send_and_copy(cx: &mut gpui
         for result in [
             Ok(wrong),
             Ok(command("transfer", "done")),
-            Err("lost receipt".into()),
+            Err(mobile_sync::ReadFailure::Unreachable),
             Ok(command("message", "running")),
         ] {
             app.apply_local_command(tab, Some(result));
             assert_paused(app, Status::Waiting);
-            assert_eq!(app.synced.chats[&tab].pending.as_deref(), Some(REV));
+            let queue = &app.synced.chats[&tab].outbox;
+            assert_eq!(queue.pending(), Some(REV));
+            assert_eq!(queue.receipt_images(), 1);
         }
         app.apply_local_command(tab, Some(Ok(command("message", "done"))));
         assert!(app.native_text_ready());
-        app.synced.chats.get_mut(&tab).unwrap().voice_review = Some(("prior voice".into(), vec![]));
-        assert_paused(app, Status::Waiting);
+        assert_eq!(app.synced.chats[&tab].outbox.receipt_images(), 0);
         assert_eq!(app.composer.read(cx).text(), "later draft");
         app.offline = true;
+    });
+}
+
+#[gpui::test]
+fn hosting_mid_queue_retains_followups_for_explicit_review(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let mut live = row();
+        live.live = true;
+        live.busy = true;
+        relay(app, tab, live, "desktop started");
+        let queue = &mut app.synced.chats.get_mut(&tab).unwrap().outbox;
+        queue.seed_post("same text", vec![]);
+        queue.seed_post("keep this follow-up", vec![]);
+        receive(app, tab, active(), cx);
+        assert_paused(app, Status::Waiting);
+        // Even if the catalog still says live, the queued follow-up must not
+        // escape onto the wire after joining an active gateway turn.
+        app.account.as_mut().unwrap().api_base = "http://127.0.0.1:1/v1".into();
+        let account = app.account.clone().unwrap();
+        app.complete_local_submission(tab, &account, app.auth_generation, Ok(command("message", "queued")), cx);
+        assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 1);
+        assert_eq!(app.synced.chats[&tab].outbox.pending(), Some(REV));
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        app.offline = true;
+        app.composer.update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-queued-0").is_some());
+    view.update(cx, |app, cx| {
+        let tab = app.active_tab;
+        app.apply_local_command(tab, Some(Ok(command("message", "done"))));
+        assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 0);
+        assert_paused(app, Status::Waiting);
+        cx.notify();
+    });
+    tap(cx, "review-computer-message");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "keep this follow-up");
+        assert!(!app.pending_computer_delivery(app.active_tab));
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
     });
 }
 

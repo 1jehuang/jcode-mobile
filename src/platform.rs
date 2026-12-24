@@ -109,6 +109,13 @@ impl PanInput {
         self.pressed.get().map(|(_, _, position)| position)
     }
 
+    /// Inspect a live finger without claiming the pan or suppressing momentum.
+    pub(crate) fn unclaimed_touch_from(&self, origin: Point<Pixels>) -> Option<Point<Pixels>> {
+        let (id @ Pointer::Finger(_), TouchPhase::Moved, at) = self.contact.get()? else { return None };
+        let (down, _, start) = self.pressed.get()?;
+        (id == down && start == origin && self.panning.get().is_none()).then_some(at - start)
+    }
+
     /// GPUI deliberately ignores the remaining finger after a pinch. Only a
     /// committed map pinch opts into continuing the drag, never a photo or a
     /// cancelled zoom. The surviving finger is not at the old midpoint.
@@ -463,9 +470,13 @@ mod tests {
             let mut received = None;
             input.dispatch(event, |event| {
                 received = Some(event.touch_event().unwrap().phase);
+                assert_eq!(input.unclaimed_touch_from(position).is_some(), phase == Moved);
+                assert!(input.unclaimed_touch_from(point(px(33.), px(80.))).is_none());
                 if claim { assert_eq!(input.free_pan(), Some((phase, position))); }
+                if claim { assert!(input.unclaimed_touch_from(position).is_none()); }
                 Default::default()
             });
+            assert!(input.unclaimed_touch_from(position).is_none());
             assert_eq!(input.free_pan(), None);
             received.unwrap()
         };

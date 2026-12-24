@@ -85,6 +85,8 @@ pub(super) struct Feel {
     pub(super) voice_pan_ended: bool,
     /// Pan origin until claimed, then the last actual finger position.
     voice_pan_at: Option<Point<Pixels>>,
+    /// An unclaimed, axis-locked composer pan. No mic setup until takeover.
+    voice_turn_since: Option<Instant>,
     rec: Rc<RefCell<Recorded>>,
     menu: Option<MsgMenu>,
     doom_scroll: Option<doom_scroll::Review>,
@@ -285,14 +287,36 @@ impl MobileApp {
             && self.feel.voice_gesture.pull <= 0.5
     }
 
-    fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
-        let delta = event.delta.pixel_delta(px(20.));
+    fn voice_pan_eligible(&self, event: &ScrollWheelEvent) -> bool {
         self.can_pull_to_talk()
             && !matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
             && !self.feel.voice_pan_ended
             && self.voice_pan_on_composer(event)
-            && delta.y < px(0.)
-            && delta.y.abs() >= delta.x.abs()
+    }
+
+    fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
+        let delta = event.delta.pixel_delta(px(20.));
+        delta.y < px(0.) && delta.y.abs() >= delta.x.abs() && self.voice_pan_eligible(event)
+    }
+
+    /// GPUI locks to the first pan axis. A little horizontal drift can zero
+    /// every later Y delta. Only recover a genuine, uncommitted composer pan
+    /// once the finger itself has travelled the full distance to START.
+    fn voice_turn_eligible(&self, event: &ScrollWheelEvent, cx: &Context<Self>) -> bool {
+        if self.feel.voice_turn_since.is_none() || event.touch_phase != TouchPhase::Moved
+            || event.delta.pixel_delta(px(20.)).y != px(0.)
+            || self.feel.voice_pan_at != Some(event.position)
+            || self.pan_origin != Some(event.position) || !self.swipe.finger_down()
+            || self.swipe.active || self.swipe.spent() || self.pull_opens_drawer(event.position)
+            || self.attach.camera || self.attach.menu
+        {
+            return false;
+        }
+        let Some(travel) = cx.try_global::<crate::platform::PanInput>()
+            .and_then(|input| input.unclaimed_touch_from(event.position)) else { return false };
+        travel.x.abs() < px(crate::swipe::LOCK)
+            && -f(travel.y) >= crate::voice_gesture::VoiceGesture::start_travel()
+            && self.voice_pan_eligible(event)
     }
 
     /// Capture only the deliberate overscroll, not ordinary scrolling or the
@@ -303,18 +327,27 @@ impl MobileApp {
             self.feel.voice_pan_at = Some(event.position);
             self.feel.voice_pan_ended = false;
             self.feel.voice_phased = true;
+            self.feel.voice_turn_since = (event.delta.pixel_delta(px(20.)).y == px(0.)
+                && !self.attach.camera && !self.attach.menu && self.voice_pan_eligible(event))
+                .then(Instant::now);
             // A new touch can supersede a canceled pan whose lift was lost.
             if self.feel.voice_retracted {
                 self.feel.voice_wheel_at = None;
             }
         }
         let tracking = self.feel.voice_wheel_at.is_some();
+        let mut turned_from = None;
         if !tracking && !self.voice_wheel_eligible(event) {
-            if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                self.feel.voice_pan_ended = true;
-                self.feel.voice_pan_at = None;
+            if !self.voice_turn_eligible(event, cx) {
+                if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    self.feel.voice_pan_ended = true;
+                    self.feel.voice_pan_at = None;
+                    self.feel.voice_turn_since = None;
+                }
+                return false;
             }
-            return false;
+            turned_from = self.feel.voice_turn_since.take();
+            self.cancel_panel_swipe(); // Clear any tiny neighbor peek before taking the pan.
         }
         let now = Instant::now();
         // A mic pull is not a fling. GPUI can fold the entire return delta
@@ -373,7 +406,9 @@ impl MobileApp {
                 || (self.feel.voice_gesture.state == crate::voice_gesture::State::Pulling
                     && self.scene_allows_voice()))
         {
-            self.voice.preparation = Some(crate::voice_capture::Preparation::for_pull(now));
+            self.voice.preparation = Some(crate::voice_capture::Preparation::for_pull(
+                turned_from.unwrap_or(now), self.dictation_mic(),
+            ));
         }
         let actions = self.feel.voice_gesture.feed_timed(dy, ended, dt);
         if actions.contains(&crate::voice_gesture::Action::Start)
@@ -567,6 +602,10 @@ impl MobileApp {
         let show = pull > 0.5 || refreshing;
         let progress = (pull / crate::gestures::PULL_TRIGGER).clamp(0., 1.);
         let finished = refreshing && self.session.phase == ConnectionPhase::Connected;
+        let diagnosis = (show && !dictate).then(|| self.link_notice(self.active_tab, &self.session))
+            .flatten().filter(|issue| self.phone_offline()
+                || refreshing && issue.kind != super::connection_feedback::Kind::Connecting)
+            .map(|issue| issue.compact_title(22));
         let voice_visible = self.feel.voice_gesture.active() || self.feel.voice_gesture.pull > 0.5;
         div()
             .relative()
@@ -604,23 +643,25 @@ impl MobileApp {
                                 .child(crate::ink_border::ink_spinner(22., t.text)),
                         )
                         .child(label(
-                            if dictate && armed {
+                            (if dictate && armed {
                                 "Release to dictate"
                             } else if dictate {
                                 "Scroll past latest to dictate"
+                            } else if let Some(status) = diagnosis.as_deref() {
+                                status
                             } else if finished {
                                 "Connected"
                             } else if refreshing
                                 && matches!(self.session.phase, ConnectionPhase::Failed { .. })
                             {
-                                "Couldn't reconnect"
+                                if self.is_local_chat() { "Computer sync failed" } else { "Cloud connection failed" }
                             } else if refreshing {
                                 "Reconnecting…"
                             } else if armed {
                                 "Release to reconnect"
                             } else {
                                 "Pull to reconnect"
-                            },
+                            }).to_owned(),
                             t.text_muted,
                             11.,
                         )),
@@ -672,7 +713,8 @@ impl MobileApp {
         } else if self.voice.auto_send && self.voice.busy {
             Phase::Transcribing
         } else if self.voice.auto_send && self.voice.recording.is_some() {
-            Phase::Recording
+            // A running native queue can precede the first actual input.
+            if self.voice.levels().is_empty() { Phase::AwaitingInput } else { Phase::Recording }
         } else if self.voice.has_error() {
             Phase::Error
         } else if self.voice.sending() && !self.feel.voice_gesture.held() {
@@ -686,6 +728,15 @@ impl MobileApp {
             0.
         };
         let elapsed = self.voice.began.map_or(0., |at| at.elapsed().as_secs_f32());
+        // On paper the accent and live inks are identical. Use the existing
+        // side slot so a quiet, running mic is distinguishable from setup.
+        let note = match phase {
+            Phase::DeviceDraft => Some(("Draft only", "Draft", t.warning, "voice-draft-only")),
+            Phase::Preparing | Phase::AwaitingInput if !self.voice.stop_requested => {
+                Some(("Starting…", "Wait…", t.text_secondary, "voice-starting"))
+            }
+            _ => None,
+        };
         let indicator = voice_visual::render_live(
             pull,
             phase,
@@ -740,13 +791,13 @@ impl MobileApp {
                         .h(px(height))
                         .flex()
                         .justify_center()
-                        .when(phase == Phase::DeviceDraft, |d| d.child(div().flex_1().min_w_0()))
+                        .when(note.is_some(), |d| d.child(div().flex_1().min_w_0()))
                         .child(indicator)
-                        .when(phase == Phase::DeviceDraft, |d| {
-                            let note = if crate::system::text_scale() > 1.15 { "Draft" } else { "Draft only" };
+                        .when_some(note, |d, (full, short, ink, selector)| {
+                            let text = if crate::system::text_scale() > 1.15 { short } else { full };
                             d.child(div().flex_1().min_w_0().flex().items_center()
-                                .child(label(note, t.warning, 10.5).ml(px(8.))
-                                    .debug_selector(|| "voice-draft-only".into())))
+                                .child(label(text, ink, 10.5).ml(px(8.))
+                                    .debug_selector(move || selector.into())))
                         }),
                 )
             })

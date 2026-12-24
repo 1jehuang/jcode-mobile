@@ -1,0 +1,15 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "published_at": "2026-12-24T01:32:30Z",
+  "entry": "Tap a repo on Home and start typing right away. The chat opens while your computer or Cloud VM connects.",
+  "title": "Write while Cloud connects",
+  "caption": "Choose metro-map in Cloud and start typing before the connection is ready.",
+  "alt_before": "Two connection notices sit above metro-map. The editor is empty.",
+  "alt_after": "The message field under metro-map contains “Mark the bike paths”. Cloud VM is below the field and Send is dim.",
+  "fixture": "atlas-cloud",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1522, 880, 342],
+  "focus": [0, 130, 880, 212]
+}

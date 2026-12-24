@@ -1,0 +1,15 @@
+{
+  "before": "build-1798070236",
+  "after": "build-1798073780",
+  "published_at": "2026-12-24T01:12:23Z",
+  "entry": "If your headset is slow to start, tap Bluetooth mic: Auto in Settings to switch it Off. Try again with your phone or a wired mic.",
+  "title": "Automatic input selection",
+  "caption": "Look above New session in Settings. Auto lets iOS choose the microphone, including a connected headset.",
+  "alt_before": "Settings has New session and Clear conversation, with no microphone setting.",
+  "alt_after": "A new Bluetooth mic: Auto button and a tip for headset users appear above New session.",
+  "fixture": "dictation-auto",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1212, 780, 352],
+  "focus": [0, 16, 780, 102]
+}

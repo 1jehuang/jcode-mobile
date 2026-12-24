@@ -106,7 +106,7 @@ impl SessionState {
             .position(|e| e.id == id && e.role == Role::User && e.is_queued)?;
         issues.remove(&id);
         let row = self.transcript.remove(index);
-        let images = self.images.remove(&id).unwrap_or_default();
+        let images = self.take_draft_media(id);
         Some((
             if generated_caption {
                 String::new()

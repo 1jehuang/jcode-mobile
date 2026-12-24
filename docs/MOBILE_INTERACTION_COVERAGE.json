@@ -1,6 +1,126 @@
 {
   "entries": [
     {
+      "owner": "src/app/connection_feedback.rs::impl:MobileApp::connection_panel",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:literal:connection-status": 1,
+        "id:literal:connection-status": 1,
+        "outline_button:literal:retry-connection": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_chat_poll_task_tests.rs::offline_open_reconnect_restarts_read_only_delivery_polls"
+          ],
+          "note": "Tap Try again after a delayed computer open. A gated HTTP fixture requires exactly one history GET and one receipt GET, with the draft intact and a fresh deadline. No Cloud attach or command POST is allowed."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::a_slow_open_replaces_the_spinner_once_even_with_reduce_motion",
+            "src/app/connection_feedback_tests.rs::small_keyboard_keeps_retry_and_editing_separate",
+            "src/app/connection_feedback_tests.rs::retry_is_not_an_option_for_an_ambiguous_create_or_pending_send",
+            "src/app/connection_feedback_tests.rs::a_replacement_open_gets_its_own_deadline_and_rejects_old_failures",
+            "src/app/connection_feedback_tests.rs::no_path_interrupts_an_open_immediately_but_recovery_is_not_an_attach"
+          ],
+          "note": "Check idle and timed-out opens, offline interruption, a new pump, empty or hidden history, and specific terminal errors. Large-type status and retry targets must fit above the composer."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/connection_feedback.rs::impl:MobileApp::render_connection_advice",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:connection-advice": 1,
+        "id:literal:connection-advice": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::cached_advice_is_read_only_and_scoped_to_the_visible_outage",
+            "src/app/connection_feedback_tests.rs::offline_reader_keeps_its_position_and_draft_until_an_explicit_send",
+            "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery"
+          ],
+          "note": "Tap the active status to show and dismiss passive guidance. Exercise expiry, cause changes, another tab, recovery and scrolling through the tip. Check identical viewport and editor bounds with a queued command, a failed receipt, a phone outage, a running command and a valid acknowledgment. The glass overlay itself has no handler."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/connection_feedback.rs::impl:Notice::render_pill",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1,
+        "on_mouse_down": 1
+      },
+      "controls": {
+        "debug_selector:literal:composer-connection-status": 1,
+        "debug_selector:literal:connection-advice": 1,
+        "debug_selector:literal:connection-status": 1,
+        "id:literal:connection-status": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::offline_reader_keeps_its_position_and_draft_until_an_explicit_send",
+            "src/app/connection_feedback_tests.rs::offline_with_photo_keeps_keyboard_draft_and_attachment_targets",
+            "src/app/connection_feedback_tests.rs::cached_advice_is_read_only_and_scoped_to_the_visible_outage",
+            "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery",
+            "src/app/synced_chat_poll_task_tests.rs::compact_computer_advice_keeps_the_send_destination_visible",
+            "src/app/git_info_tests.rs::connection_feedback_leaves_git_and_the_reader_in_place"
+          ],
+          "note": "Tap the glass status, disabled Send, Jump, Git and folder at 320 points. Check the reader, photo and editor bounds, focus and in-place hint while typing. Only a fresh Send after recovery submits the draft."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::a_quiet_turn_is_not_a_disconnect_and_interruption_is_not_a_failed_turn",
+            "src/app/connection_feedback_tests.rs::outage_age_is_elapsed_not_a_last_seen_date_or_a_countdown",
+            "src/app/connection_feedback_tests.rs::compact_diagnoses_keep_the_cause_and_never_blame_the_phone_for_a_read",
+            "src/app/connection_feedback_tests.rs::visible_outage_only_ticks_at_the_next_unit_and_stops_on_recovery",
+            "src/app/synced_chat_tests.rs::phone_overrides_but_never_restarts_a_parked_tabs_outage",
+            "src/app/synced_chat_tests.rs::drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline",
+            "src/app/synced_chat_tests.rs::drawn_delivery_ack_preserves_poll_outage_until_recovery",
+            "src/app/native_continuity_tests.rs::a_good_relay_poll_cannot_hide_a_failed_hosted_read",
+            "src/app/connection_feedback_tests.rs::cached_reader_stays_put_across_connect_slow_and_recovery",
+            "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery",
+            "src/app/panel_preview.rs::tests::parked_reconnect_keeps_the_destination_in_place_until_focus",
+            "src/app/synced_chat_poll_task_tests.rs::production_poll_tasks_acknowledge_before_gated_history",
+            "src/app/synced_chat_poll_task_tests.rs::production_poll_tasks_fence_late_auth_account_tab_and_poll_completions"
+          ],
+          "note": "Check interruptions, quiet work and a held computer history read despite an independent successful delivery receipt. Verify that a poll failure, path loss and recovery never move the cached transcript, Jump or draft. Cloud transport and heartbeat tests live in the core suite."
+        }
+      ]
+    },
+    {
+      "owner": "src/ios_ext.rs::imp::monitor_network::on_path",
+      "renderer": false,
+      "handler": true,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Check actual NWPathMonitor loss, handoff and foreground return on iOS, plus default-network changes on Android. Mock lifecycle callbacks and injected app events do not test phone radios or screen-reader delivery."
+        }
+      ]
+    },
+    {
       "owner": "src/app/queue_swipe.rs::impl:MobileApp::edit_rejected_prompt",
       "renderer": true,
       "handler": false,
@@ -61,6 +181,15 @@
             "src/app/voice.rs::tests::swipe_queued_voice_preserves_each_photo_through_success_failure_or_cancel"
           ],
           "note": "Target a single client ID on the real SDK with a loopback peer. Mocked voice completions check successful delivery, failure and cancellation of a different segment."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_chat_swipe_tests.rs::swipe_computer_duplicate_preserves_neighbors_and_attachment_only_draft",
+            "src/app/synced_chat_swipe_tests.rs::computer_receipt_and_in_flight_post_do_not_offer_take_back",
+            "src/app/synced_chat_swipe_tests.rs::computer_http_acceptance_promotes_dragged_post_before_lift"
+          ],
+          "note": "Seeded computer outbox. A waiting post can return to the composer, but not a receipt, a POST already in flight or a row promoted before lift."
         },
         {
           "kind": "platform_device_required",
@@ -518,6 +647,13 @@
       "coverage_scope": "partial",
       "coverage": [
         {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
+          ],
+          "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
+        },
+        {
           "kind": "state_model_mocked",
           "tests": [
             "src/app/attachment_tests.rs::assistant_image_only_row_has_a_visible_inline_preview",
@@ -531,11 +667,11 @@
           "note": "Arbitrary provider content and exhaustive physical-device rendering are not proven by these fixtures."
         },
         {
-          "kind": "hit_tested",
+          "kind": "state_model_mocked",
           "tests": [
-            "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
+            "src/app/voice.rs::tests::queued_phone_cards_move_from_speech_to_cloud_without_duplicates"
           ],
-          "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
+          "note": "Queued speech is not an ordinary delivered prompt. Both mock Cloud cards keep their own selector until delivery."
         },
         {
           "kind": "hit_tested",
@@ -1073,6 +1209,40 @@
       "renderer": true
     },
     {
+      "controls": {
+        "debug_selector:literal:dictation-timing": 1,
+        "outline_button:literal:dictation-mic": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Settings taps switch Bluetooth mic from Auto to Off and back without starting capture. The reading fits compact and enlarged layouts and clears on sign-out.",
+          "tests": [
+            "src/app/voice_settings.rs::tests::dictation_mic_taps_are_reversible_and_timings_are_account_local"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Synthetic timings keep input type, swipe travel, recorder readiness, first sample, meter and live words distinct. A fallback reading identifies file data.",
+          "tests": [
+            "src/app/voice_settings.rs::tests::startup_summary_uses_actual_input_and_same_clock_not_ready_time"
+          ]
+        },
+        {
+          "kind": "platform_device_required",
+          "note": "Compare repeated Auto and Off readings on one iPhone with the same paired headset. Synthetic input does not establish the chosen hardware or its startup latency.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {
+        "on_click": 1
+      },
+      "handler": false,
+      "owner": "src/app/voice_settings.rs::impl:MobileApp::render_dictation_settings",
+      "renderer": true
+    },
+    {
       "owner": "src/app/notification_demo.rs::alert_panel",
       "renderer": true,
       "handler": false,
@@ -1602,7 +1772,8 @@
           "note": "Jump-to-latest and both visible/empty error banners are tapped in offline rendered fixtures; local follow and draft state are asserted.",
           "tests": [
             "src/app/composer_coverage.rs::transcript_jump_control_restores_follow_without_discarding_draft",
-            "src/app/composer_coverage.rs::transcript_and_empty_error_banners_dismiss_safely_offline"
+            "src/app/composer_coverage.rs::transcript_and_empty_error_banners_dismiss_safely_offline",
+            "src/app/composer_coverage.rs::missing_cloud_account_opens_routes_without_retrying_or_changing_a_pin"
           ]
         },
         {
@@ -1698,10 +1869,8 @@
         "debug_selector:literal:video-frames-disclosure": 1,
         "debug_selector:literal:voice-status": 1,
         "id:literal:chat-composer": 1,
-        "id:literal:chat-metadata": 1,
         "id:literal:composer-input": 1,
         "outline_button:literal:local-delivery-checked": 1,
-        "outline_button:literal:review-computer-message": 1,
         "round_button:literal:attach-photo": 1,
         "round_button:literal:cancel-dictation": 1,
         "round_button:literal:send": 1,
@@ -1713,6 +1882,8 @@
           "note": "Rendered send and stop controls cover readiness, blank drafts, local send, queued interrupt and stop-request state. See render_composer_context for the metadata controls.",
           "tests": [
             "src/app/composer_coverage.rs::composer_send_disabled_for_disconnected_missing_session_and_blank_input",
+            "src/app/recent_dirs_tests.rs::cloud_repo_tap_leaves_home_before_attach_and_empty_history",
+            "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup",
             "src/app/composer_coverage.rs::composer_stop_requires_ready_session_and_does_not_fake_cancel_ack",
             "src/app/queue_swipe_tests.rs::held_stop_cannot_send_a_prompt_restored_before_lift",
@@ -1785,18 +1956,12 @@
             "src/app/voice_live_tests.rs::failed_speech_does_not_lend_photos_to_a_following_pull"
           ],
           "note": "Auto-send uses photos from the start of the gesture. Later edits stay separate. Removing an attachment revokes the original send. Microphone and transcription events are synthetic."
-        },
-        {
-          "kind": "state_model_mocked",
-          "tests": [
-            "src/app/synced_chat_photo_tests.rs::failed_voice_submission_restores_only_on_explicit_review"
-          ],
-          "note": "A failed computer voice send can be restored only on explicit review and cannot overwrite a typed draft."
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 6
+        "on_click": 5,
+        "on_mouse_down": 1
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_composer_for",
@@ -2013,11 +2178,14 @@
       "controls": {
         "debug_selector:dynamic:block": 1,
         "debug_selector:literal:google": 1,
+        "debug_selector:literal:sign-in-heading": 1,
+        "debug_selector:literal:sign-in-status": 1,
         "debug_selector:literal:use-other-email": 1,
         "id:dynamic:if": 1,
         "id:literal:google": 1,
         "id:literal:sign-in": 1,
         "id:literal:sign-in-form": 1,
+        "id:literal:sign-in-status": 1,
         "id:literal:use-other-email": 1,
         "outline_button:literal:submit-sign-in": 1
       },
@@ -2032,8 +2200,9 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Provider layout and browser cancellation/late-completion identity are fixture assertions. These do not prove provider button success.",
+          "note": "Measured sign-in heading, logo, fields and provider targets stay inside the viewport through path loss and recovery on compact and normal phones, including 1.6x text. Provider success is not simulated.",
           "tests": [
+            "src/app/connection_feedback_tests.rs::sign_in_status_fits_without_moving_the_form_or_clipping_the_heading",
             "src/app/scroll_tests.rs::phone_sign_in_offers_apple_and_google_before_email_code",
             "src/app/account_coverage.rs::browser_cancel_old_failure_and_old_success_cannot_replace_new_login"
           ]
@@ -2050,8 +2219,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Rendered submit is touched for seven email/code/busy fixture states and use-other-email is activated when available. Assertions prove offline early-return isolation and reset only, not validation readiness, real auth startup or provider success.",
+          "note": "Rendered submit is touched for email/code/busy fixtures and after path loss during sign-out at large text. Recovery keeps the input without starting a login. Real provider success needs a device.",
           "tests": [
+            "src/app/connection_feedback_tests.rs::offline_sign_in_keeps_the_active_field_and_guidance_above_the_keyboard",
+            "src/app/connection_feedback_tests.rs::phone_loss_survives_sign_out_without_erasing_new_login_input",
             "src/app/local_control_coverage.rs::sign_in_submit_touch_preserves_email_code_and_busy_at_offline_boundary"
           ]
         },
@@ -2302,7 +2473,7 @@
         "debug_selector:literal:composer-sends-to-cloud": 1,
         "id:dynamic:id": 1,
         "id:literal:chat-metadata": 1,
-        "pill:literal:location": 1,
+        "pill:dynamic:if": 1,
         "pill:literal:pill-account": 1,
         "pill:literal:pill-cost": 1,
         "pill:literal:pill-effort": 1,
@@ -2314,6 +2485,14 @@
       "owner": "src/app/composer_context.rs::impl:MobileApp::render_composer_context",
       "coverage_scope": "partial",
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "A repo tap focuses the editor with a display-only folder and machine until the computer is verified. Fork and Home do not announce a pending folder. Disabled Send does not queue the draft.",
+          "tests": [
+            "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
+            "src/app/session_shortcut_tests.rs::computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor"
+          ]
+        },
         {
           "kind": "hit_tested",
           "note": "Tap the estimate without losing focus or the draft. Replace live provider, model, authentication and price with no transcript changes. Hide amounts for unpriced or non-API routes.",
@@ -2330,6 +2509,7 @@
             "src/app/composer_context.rs::tests::computer_line_preserves_distinct_controls_and_preview_ownership",
             "src/app/composer_context.rs::tests::cloud_line_keeps_git_and_picker_controls_distinct_at_large_text",
             "src/app/composer_context.rs::tests::sends_to_cloud_is_inline_only_when_ready_and_survives_typing",
+            "src/app/synced_chat_poll_task_tests.rs::compact_computer_advice_keeps_the_send_destination_visible",
             "src/app/composer_coverage.rs::metadata_picker_actions_preserve_each_tabs_unsent_draft"
           ]
         },
@@ -2738,10 +2918,12 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Direct parsed-link dispatch covers signed-out no-op, active/parked reuse, fresh tab/prompt replacement and deferred local dispatch readiness. No URL channel or network is used.",
+          "note": "Direct parsed-link dispatch covers signed-out no-op, active/parked reuse and one-shot send readiness. An offline ask or a parked request interrupted before first attach is kept for review. No OS URL channel is used.",
           "tests": [
             "src/app/deep_link_glue.rs::tests::cold_signed_out_links_never_queue_prompts_or_create_tabs",
             "src/app/deep_link_glue.rs::tests::warm_links_reuse_active_and_parked_sessions_and_replace_pending_prompt",
+            "src/app/deep_link_glue.rs::tests::shared_draft_route_never_sends_on_connection_and_preserves_other_tab",
+            "src/app/account_coverage.rs::brief_path_loss_defers_a_parked_request_without_replacing_the_draft",
             "src/app/account_coverage.rs::deferred_prompt_dispatch_waits_for_ready_session_and_preserves_live_draft"
           ]
         },
@@ -2989,15 +3171,16 @@
     },
     {
       "controls": {
+        "debug_selector:dynamic:selector": 1,
         "debug_selector:literal:stop-dictation": 1,
-        "debug_selector:literal:voice-draft-only": 1,
         "id:literal:stop-dictation": 1
       },
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "The on-device draft notice fits beside the unchanged meter without moving the composer, including compact layouts at larger text sizes. This does not test recognition on an iPhone.",
+          "note": "The draft-only and startup labels fit beside the meter without moving the composer or stop target at larger text sizes. A silent first reading clears the wait label before any live words. No real microphone is opened.",
           "tests": [
+            "src/app/voice_live_tests.rs::startup_note_waits_for_input_not_words_and_keeps_stop_target_fixed",
             "src/app/voice_live_tests.rs::voice_limit_explains_review_beside_the_meter_without_moving_it"
           ]
         },
@@ -3024,8 +3207,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "GPUI touch input on the rendered composer dismisses the mic on a quick return, including a return only reported on lift. A fresh swipe can start and a normal quick lift still requests a send. No microphone or service is opened.",
+          "note": "GPUI finger pulls on the rendered composer recover a slight sideways drift at the full start threshold, not a committed camera or tab swipe, edge gesture or lift. A quick return dismisses the mic, a fresh swipe can start and a normal quick lift still requests a send. No microphone or service is opened.",
           "tests": [
+            "src/app/voice_motion_tests.rs::voice_turn_from_small_sideways_drift_uses_full_touch_distance",
+            "src/app/voice_motion_tests.rs::voice_turn_never_adopts_other_origins_or_committed_pans",
             "src/app/voice_motion_tests.rs::voice_native_quick_return_dismisses_before_lift_and_next_pan_can_record"
           ]
         },
@@ -3270,10 +3455,11 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Voice gesture ownership is seeded without real Recording objects. Native capture startup and interruptions require device checks.",
+          "note": "Seeded recordings exercise release, cancellation and ordered loopback computer POSTs, not real audio. Native capture startup and interruptions require device checks.",
           "tests": [
             "src/app/voice_controls_tests.rs::reverse_during_startup_then_pull_again_keeps_the_same_capture",
             "src/app/voice_controls_tests.rs::one_held_finger_sends_each_pulled_message_in_order",
+            "src/app/voice_controls_tests.rs::deep_release_posts_speech_once_behind_unconfirmed_computer_messages",
             "src/app/voice_controls_tests.rs::cancel_discards_every_queued_voice_message",
             "src/app/voice_controls_tests.rs::failed_queued_segment_keeps_its_live_preview_for_review",
             "src/app/voice_controls_tests.rs::voice_release_finishes_at_every_depth",
@@ -3373,7 +3559,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Cancel leaves the computer untouched. A valid Cloud path or explicit Home opens a blank tab. An empty fork message does nothing. A separate first message enqueues one transfer via loopback without clearing matching drafts.",
+          "note": "Cancel leaves the computer untouched. A valid Cloud path or explicit Home opens a blank tab. An empty fork message does nothing. Confirm while the phone is offline preserves the fork editor. An explicit second tap after recovery enqueues one transfer via loopback without clearing matching drafts.",
           "tests": [
             "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
             "src/app/overlay_coverage.rs::transcript_cloud_alternatives_require_confirmation_and_preserve_the_computer",
@@ -3640,10 +3826,12 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "New tabs show common repos before live chats, page folders on demand and preserve the editor. A rendered computer repo tap issues a single loopback start and binds the new child, not the source. Real laptop and physical device latency are not measured here.",
+          "note": "Start leaves the repo list immediately. Type before Cloud attach or a computer receipt, keep the draft through an empty history or rejection while parked, and bind only the verified child. These offline tests do not measure device latency.",
           "tests": [
             "src/app/recent_dirs_tests.rs::new_tab_shows_repos_before_connecting_and_pages_only_on_request",
             "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
+            "src/app/recent_dirs_tests.rs::cloud_repo_tap_leaves_home_before_attach_and_empty_history",
+            "src/app/recent_dirs_tests.rs::failed_repo_start_keeps_parked_typing_without_retargeting",
             "src/app/recent_dirs_tests.rs::refresh_during_touch_does_not_turn_resume_into_cloud_start",
             "src/app/navigation_coverage.rs::directory_recent_row_and_start_suggestions_hit_test",
             "src/app/navigation_coverage.rs::right_edge_new_session_has_no_directory_sheet_and_preserves_draft"
@@ -3906,6 +4094,26 @@
       "renderer": true
     },
     {
+      "controls": {"outline_button:literal:review-computer-message": 1},
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "A failed send cannot replace a newer photo. An uncertain send stays hidden until checked, then restores the original caption and photo for review without resending.",
+          "tests": [
+            "src/app/synced_chat_photo_tests.rs::closed_uncertain_local_photo_is_restored_on_reopen",
+            "src/app/synced_chat_photo_tests.rs::brief_phone_loss_holds_unsent_photos_without_replaying_accepted_posts",
+            "src/app/synced_chat_photo_tests.rs::unsuccessful_front_holds_followup_photos_for_ordered_manual_review",
+            "src/app/synced_chat_photo_tests.rs::photo_acknowledgement_preserves_new_attachments_and_parked_tabs"
+          ]
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {"on_click": 1},
+      "handler": false,
+      "owner": "src/app/synced_delivery.rs::impl:MobileApp::local_review_control",
+      "renderer": false
+    },
+    {
       "controls": {
         "debug_selector:literal:earlier-history": 1,
         "id:tuple:literal:earlier-history": 1
@@ -3913,7 +4121,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "After a failed loopback prefetch, no automatic retry occurs. Tapping the 44-point retry control preserves the first row position. Jump loads the waiting tail with the draft intact.",
+          "note": "Two 503 responses retain the same earlier-page clock and never disconnect the chat. The 44-point pager ignores taps while the phone is offline, retries only on request, then restores the first row anchor. Jump loads the waiting tail with the draft intact.",
           "tests": [
             "src/app/synced_history_tests.rs::earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail"
           ]
@@ -3921,6 +4129,7 @@
         {
           "kind": "state_model_mocked",
           "tests": [
+            "src/app/synced_history_tests.rs::a_page_failure_only_follows_its_cursor_even_at_large_text",
             "src/app/synced_history_tests.rs::earlier_history_starts_before_the_edge_and_keeps_the_visible_row",
             "src/app/synced_history_tests.rs::short_history_fills_automatically_without_releasing_follow"
           ],
@@ -3971,16 +4180,21 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "After scrolling, injected loading, error and idle states leave the measured computer rows in place. A missing notification target sets a drawer error and records a retry without opening a cloud tab.",
+          "note": "A refresh failure keeps the cached rows in place. Inventory, command list and transfer receipt failures clear only on the corresponding read for this login. A missing notification target never opens a guessed Cloud host.",
           "tests": [
+            "src/app/synced_account_isolation_tests.rs::catalog_and_receipt_timers_require_their_own_current_success",
+            "src/app/synced_account_isolation_tests.rs::a_transfer_receipt_problem_belongs_to_its_source_not_the_cloud_tab",
             "src/app/synced_sessions.rs::tests::refresh_and_error_leave_synced_row_bounds_unchanged",
             "src/app/synced_sessions.rs::tests::unsynced_notification_target_does_not_guess_a_cloud_host"
           ]
         },
         {
-          "kind": "gap",
-          "note": "The status strip is not tapped to retry a notification lookup or to verify that another tap is ignored while the lookup is in flight.",
-          "tests": []
+          "kind": "hit_tested",
+          "note": "At 320 points and 1.6x text, tapping while the lookup is busy or the phone is offline does nothing. Retry opens a known computer chat or a now-connected Cloud tab with an unsent reply. The lookup result is simulated.",
+          "tests": [
+            "src/app/synced_account_isolation_tests.rs::drawer_retry_is_inert_during_lookup_and_phone_loss_then_opens_only_a_draft",
+            "src/app/synced_account_isolation_tests.rs::drawer_retry_of_cloud_notification_only_recovers_the_reply_for_review"
+          ]
         }
       ],
       "coverage_scope": "partial",
@@ -4415,6 +4629,21 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::no_path_interrupts_an_open_immediately_but_recovery_is_not_an_attach",
+            "src/app/attachment_tests.rs::sleeping_send_only_replays_the_unchanged_draft_once",
+            "src/app/voice_live_tests.rs::going_offline_during_voice_keeps_caption_and_media_for_review",
+            "src/app/voice_live_tests.rs::brief_path_loss_keeps_released_voice_and_media_for_review",
+            "src/app/native_continuity_tests.rs::path_loss_revokes_preflight_but_not_a_posted_receipt",
+            "src/app/account_coverage.rs::brief_path_loss_defers_a_parked_request_without_replacing_the_draft",
+            "src/app/synced_sessions.rs::tests::unavailable_continuation_and_refresh_stay_silent",
+            "src/app/synced_sessions.rs::tests::resolved_cloud_notification_keeps_existing_tab_opening_behavior",
+            "src/push_glue.rs::tests::offline_notification_reply_is_saved_apart_from_an_existing_editor"
+          ],
+          "note": "Loss and return before the next callback invalidate unsubmitted voice, wake, hosted send, copy and external requests without dropping drafts, media or posted receipts. A route returning alone never proves attachment or dispatches pending input."
+        },
+        {
+          "kind": "state_model_mocked",
           "note": "Fake Token/Foreground/Open/Reply events exercise offline local state, active/parked routing, optimistic send/queue and deferred reply ownership without sockets or OS channels.",
           "tests": [
             "src/push_glue.rs::tests::offline_token_and_foreground_are_local_only_even_with_account",
@@ -4666,7 +4895,7 @@
           "kind": "state_model_mocked",
           "note": "Checks sample-driven ink pressure, waveform peaks, silence, invalid levels, phase-independent geometry and same-frame travel. Pulls from a scrolled composer do not resize the editor. No live microphone or device GPU measurement.",
           "tests": [
-            "src/voice_visual.rs::tests::preparing_never_claims_recording",
+            "src/voice_visual.rs::tests::wait_for_the_first_level_before_announcing_listening",
             "src/voice_visual.rs::tests::waveform_uses_only_recent_actual_samples_and_pads_silence",
             "src/voice_visual.rs::tests::waveform_sanitizes_nonfinite_and_out_of_range_levels",
             "src/voice_visual.rs::tests::waveform_ink_tracks_signal_and_keeps_silence_visible",
@@ -5302,9 +5531,10 @@
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/ink_border.rs::tests::collapsed_tab_marks_stay_filled_at_phone_widths"
+            "src/ink_border.rs::tests::collapsed_tab_marks_stay_filled_at_phone_widths",
+            "src/ink_border.rs::tests::tab_progress_fills_from_the_top_over_a_visible_track"
           ],
-          "note": "CPU masks stay filled and deterministic even for narrow tab strips, with pressure changes along full-size indicators. Does not assert native display compositing."
+          "note": "CPU masks check a top-down fill over a visible track, including fractional rows, narrow marks and a solid focus underline. Does not assert native display compositing."
         }
       ]
     },
@@ -5319,10 +5549,10 @@
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/ink_border/flow.rs::tests::pressure_travels_down_one_stroke_without_light_or_bleed",
+            "src/ink_border/flow.rs::tests::pressure_travels_up_without_moving_the_fill_line",
             "src/app/tab_motion.rs::tests::busy_tabs_stay_compact_and_focus_snaps_with_reduced_motion"
           ],
-          "note": "GPUI verifies the busy mark fits the tab and keeps its hit area. CPU masks check the traveling swell with unchanged pigment, no halo and a fixed rest frame."
+          "note": "GPUI verifies equal heights and stable hit areas. CPU frames check upward pressure with a stationary fill line, unchanged pigment, no halo and a fixed rest frame."
         }
       ]
     },
@@ -5355,7 +5585,7 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/ink_border/flow.rs::tests::only_live_strokes_tick_and_the_parent_stays_retained",
-            "src/ink_border/flow.rs::tests::pressure_travels_down_one_stroke_without_light_or_bleed"
+            "src/ink_border/flow.rs::tests::pressure_travels_up_without_moving_the_fill_line"
           ],
           "note": "GPUI checks active and hidden windows, Reduce Motion and static projections. Mask tests exercise both narrow and full width strokes."
         }
@@ -5478,6 +5708,14 @@
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup"
           ],
           "note": "Tap Send twice and check that only the follow-up has a queued card, identified by its own row ID. Native speech and remote delivery are not exercised."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/synced_chat_tests.rs::queued_phone_cards_distinguish_sends_before_first_history",
+            "src/app/voice.rs::tests::queued_phone_cards_move_from_speech_to_cloud_without_duplicates"
+          ],
+          "note": "Seeded text, partial speech, Cloud and computer sends render distinct, bounded cards. Native dictation and VoiceOver remain device checks."
         }
       ],
       "coverage_scope": "partial"
@@ -5532,6 +5770,64 @@
             "src/app/git_info_tests.rs::git_cards_fit_phone_widths_and_expand_without_touching_the_composer"
           ],
           "note": "Tap to expand the five-row fold and scroll to changed files, preserving the composer draft."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:macro:format:literal:computer-{kind}-{i}": 1,
+        "debug_selector:macro:format:literal:computer-sent-{i}": 1
+      },
+      "owner": "src/app/synced_delivery.rs::impl:MobileApp::pending_prompts",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_chat_tests.rs::queued_phone_cards_match_wrapped_echo_once_and_restore_failure",
+            "src/app/synced_chat_tests.rs::simulator_keyboard_keeps_pending_prompt_below_intent_and_above_editor"
+          ],
+          "note": "A wrapped echo leaves only the outstanding card. Tap review to restore rejected text. The narrow keyboard leaves room for a pending send and a tappable inline plan."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/synced_chat_tests.rs::queued_phone_cards_distinguish_sends_before_first_history",
+            "src/app/synced_chat_tests.rs::queued_phone_cards_survive_done_until_the_actual_echo"
+          ],
+          "note": "Long sends fit before the first page. Q positions stay in the gutter and disappear on echo. A done receipt leaves a sent preview until a new human echo, not an old copy or a system notice."
+        }
+      ],
+      "coverage_scope": "partial"
+    },
+    {
+      "renderer": false,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:macro:format:literal:voice-photos-{id}": 1,
+        "debug_selector:macro:format:literal:voice-queued-{id}": 1
+      },
+      "owner": "src/app/voice.rs::impl:MobileApp::pending_voice_prompts",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/voice.rs::tests::queued_phone_cards_move_from_speech_to_cloud_without_duplicates"
+          ],
+          "note": "Out-of-order voice transcripts retain Q1 and Q2 as they move into the Cloud queue without altering an unrelated draft. No microphone is opened."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/voice_live_tests.rs::pending_voice_photo_parks_with_its_own_tab_and_ignores_late_completion",
+            "src/app/synced_chat_photo_tests.rs::refused_voice_photo_stays_with_draft_instead_of_sending_text",
+            "src/app/voice_controls_tests.rs::deep_release_posts_speech_once_behind_unconfirmed_computer_messages"
+          ],
+          "note": "Only the owning pending message previews reserved photos. Changing tabs, a refused enqueue and a late completion cannot duplicate or silently drop them."
         }
       ],
       "coverage_scope": "partial"
@@ -5608,30 +5904,6 @@
             "src/app/composer_coverage.rs::queued_text_uses_the_delivered_bubble_without_a_status_row"
           ],
           "note": "Checks native single-line paint order, rounded contour steps, clipping and compact queued height without asserting exact platform-specific raster pixels."
-        }
-      ]
-    },
-    {
-      "renderer": false,
-      "handler": false,
-      "events": {},
-      "controls": {
-        "debug_selector:literal:computer-voice-pending": 1,
-        "debug_selector:macro:format:literal:voice-photos-{id}": 1,
-        "debug_selector:macro:format:literal:voice-queued-{id}": 1
-      },
-      "owner": "src/app/voice.rs::impl:MobileApp::pending_voice_prompts",
-      "coverage_scope": "partial",
-      "coverage": [
-        {
-          "kind": "state_model_mocked",
-          "tests": [
-            "src/app/voice_live_tests.rs::pending_voice_photo_parks_with_its_own_tab_and_ignores_late_completion",
-            "src/app/synced_chat_photo_tests.rs::refused_voice_photo_stays_with_draft_instead_of_sending_text",
-            "src/app/synced_chat_photo_http_tests.rs::voice_pull_sends_only_original_photo_to_ready_computer",
-            "src/app/synced_chat_photo_http_tests.rs::voice_pull_without_photo_uses_same_ready_computer_route"
-          ],
-          "note": "Only the owning pending message previews reserved photos. Changing tabs, a refused send and a late completion cannot duplicate or silently drop them."
         }
       ]
     },
@@ -5818,8 +6090,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 400,
-    "event_site_count": 217,
-    "owner_count": 217
+    "control_site_count": 414,
+    "event_site_count": 222,
+    "owner_count": 224
   }
 }

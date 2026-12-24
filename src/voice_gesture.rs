@@ -57,6 +57,10 @@ fn inverse(pull: f32) -> f32 {
 }
 
 impl VoiceGesture {
+    pub(crate) fn start_travel() -> f32 {
+        inverse(START)
+    }
+
     pub fn held(&self) -> bool {
         self.held
     }

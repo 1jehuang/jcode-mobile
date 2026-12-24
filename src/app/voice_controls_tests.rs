@@ -640,6 +640,100 @@ fn one_held_finger_sends_each_pulled_message_in_order(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn deep_release_posts_speech_once_behind_unconfirmed_computer_messages(cx: &mut TestAppContext) {
+    use crate::voice_stream::Recording;
+    use jcode_mobile_core::SessionImage;
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    // No microphone, desktop daemon or cloud: the real HTTP transport stops at
+    // this loopback queue. It never sends a desktop delivery acknowledgement.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for (i, text) in ["first", "follow-up", "spoken only"].into_iter().enumerate() {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "no POST for {text}");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut input = BufReader::new(&socket);
+            let mut lines = input.by_ref().lines().map(Result::unwrap);
+            assert_eq!(lines.next().unwrap(), "POST /v1/mobile/commands HTTP/1.1");
+            let mut size = None;
+            for line in lines.take_while(|line| !line.is_empty()) {
+                if let Some((key, value)) = line.split_once(':')
+                    && key.eq_ignore_ascii_case("content-length")
+                {
+                    size = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; size.unwrap()];
+            input.read_exact(&mut body).unwrap();
+            let mut expected = serde_json::json!({"kind":"message", "session_id":"voice-computer", "text":text});
+            if i == 2 {
+                expected["images"] = serde_json::json!([{"media_type":"image/jpeg", "data":"EQ=="}]);
+            }
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), expected);
+            let reply = serde_json::json!({"command":{
+                "command_id":format!("12345678-1234-1234-1234-{i:012}"), "kind":"message",
+                "session_id":"voice-computer", "status":"queued"
+            }}).to_string();
+            write!(socket, "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        }
+    });
+
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    let photo = SessionImage::new("image/jpeg", vec![17]);
+    let later = SessionImage::new("image/jpeg", vec![18]);
+    view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        let session = serde_json::from_value(serde_json::json!({
+            "session_id":"voice-computer", "source":"local", "live":true, "busy":false
+        })).unwrap();
+        app.open_local_chat(session, None, cx); // Open offline, without GET tasks.
+        app.offline = false;
+        for text in ["first", "follow-up"] {
+            app.composer.update(cx, |input, cx| input.set_text(text, cx));
+            app.send_draft(cx);
+            app.send_draft(cx); // A duplicate keyboard/touch event owns nothing.
+            assert_eq!(app.composer.read(cx).text(), "");
+            assert!(app.local_chat_ready(&app.session));
+        }
+        assert_eq!(app.debug_share_probe.submitted_count, 1, "only one POST in flight");
+        app.composer.update(cx, |input, cx| input.set_text("photo caption", cx));
+        app.attach.pending.push(photo.clone());
+        app.feel.voice_wheel_at = Some(Instant::now());
+        app.prepare_voice_draft(true, cx);
+        app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok(" spoken only ".into())));
+        app.paste_photo(later.clone(), cx);
+        assert_eq!(app.feel.voice_gesture.feed(-400., false), vec![VoiceAction::Start]);
+        assert!(app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
+        assert!(!app.feel_voice_wheel(&wheel(0., TouchPhase::Ended), cx));
+        assert!(app.voice.recording.is_none());
+    });
+    cx.run_until_parked();
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.debug_share_probe.submitted_count, 3);
+        assert!(!app.voice.sending() && !app.voice.has_error());
+        assert!(app.local_chat_ready(&app.session));
+        assert_eq!(app.composer.read(cx).text(), "photo caption");
+        assert_eq!(app.attach.pending, [later]);
+        assert!(app.connection.is_none() && app.session.transcript.is_empty());
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
 fn cancel_discards_every_queued_voice_message(cx: &mut TestAppContext) {
     use crate::voice_stream::Recording;
     use jcode_mobile_core::SessionImage;

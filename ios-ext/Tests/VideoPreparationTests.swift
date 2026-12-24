@@ -1,6 +1,7 @@
 // From ios-ext, without a camera or network:
 // swiftc -swift-version 6 Sources/JcodeBridge/{Media,VideoPreparation}.swift Tests/VideoPreparationTests.swift -o .build/video-prep-tests && .build/video-prep-tests
 import Foundation
+import Synchronization
 
 @main
 struct VideoPreparationTests {
@@ -22,6 +23,8 @@ struct VideoPreparationTests {
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
             testPreparation(small, large)
+            try! testProviderType(base)
+            try! testSourceKeys(base, large)
             try! testFileBounds(base, large)
             cleaned(try! testProvider(base, large))
             cleaned(cancelBeforeExport(large))
@@ -30,7 +33,7 @@ struct VideoPreparationTests {
             done.signal()
         }
         precondition(done.wait(timeout: .now() + 10) == .success)
-        print("PASS: video budgets, originals, local file bounds, provider revocation, export, timeout, cancellation and cleanup")
+        print("PASS: video budgets, originals, picker source keys, local file bounds, provider revocation, export, timeout, cancellation and cleanup")
     }
 
     static func budgets() {
@@ -98,8 +101,84 @@ struct VideoPreparationTests {
         }
         guard case let .file(data, type) = clip else { preconditionFailure("missing compressed clip") }
         precondition(data.count == mib / 2 && type == "video/mp4")
+        precondition(callbackLabel(clip, data) == "video/mp4")
         // An end-to-end provider URL must not be deleted or modified by preparation.
         original(work.read(small, budget: VideoBudget(mib), encode: noExport))
+    }
+
+    // A C callback can't capture local state. Copy the label and payload while both are valid.
+    static let delivered = Mutex<(Int32, Data, String)?>(nil)
+    static func callbackLabel(_ item: PickedMedia, _ expected: Data, status: Int32 = 0) -> String {
+        item.deliver(42) { request, code, bytes, count, label in
+            precondition(request == 42 && bytes != nil && label != nil)
+            VideoPreparationTests.delivered.withLock {
+                precondition($0 == nil)
+                $0 = (code, Data(bytes: bytes!, count: count), String(cString: label!))
+            }
+        }
+        return delivered.withLock { result in
+            defer { result = nil }
+            guard let (code, data, label) = result else { preconditionFailure("missing callback") }
+            precondition(code == status && data == expected)
+            return label
+        }
+    }
+
+    static func sourceKey(_ item: PickedMedia, _ data: Data, mime: String) -> String {
+        let label = callbackLabel(item, data)
+        let prefix = mime + ";jcode-source="
+        let key = label.dropFirst(prefix.count)
+        precondition(label.hasPrefix(prefix) && (1...16).contains(key.count))
+        precondition(key.allSatisfy { "0123456789abcdef".contains($0) })
+        return String(key)
+    }
+
+    static func testProviderType(_ base: URL) throws {
+        let bytes = Data([0, 0, 0, 24]) + Data("ftypisom".utf8)
+        let work = VideoPreparation()
+        for name in [UUID().uuidString, "opaque.tmp"] {
+            let url = base.appendingPathComponent(name)
+            try bytes.write(to: url)
+            precondition(videoMIME(url) == nil && videoMIME(url, providerExtension: "avi") == nil)
+            let mime = videoMIME(url, providerExtension: "mp4")
+            let source = work.stage(url, mime: mime, budget: VideoBudget(mib), includeSourceKey: true)
+            try FileManager.default.removeItem(at: url)
+            _ = sourceKey(work.prepare(source, encode: noExport), bytes, mime: "video/mp4")
+            precondition(videoMIME(url, providerExtension: "MOV") == "video/quicktime")
+            precondition(videoMIME(url, providerExtension: "webm") == "video/webm")
+        }
+        precondition(videoMIME(base.appendingPathComponent("actual.mov"), providerExtension: "mp4") == "video/quicktime")
+    }
+
+    static func testSourceKeys(_ base: URL, _ large: URL) throws {
+        var original = try Data(contentsOf: large) // Four staging chunks and a one-byte tail.
+        let other = base.appendingPathComponent("other.mov")
+        try original.write(to: other)
+        let work = VideoPreparation()
+        let ready = work.stage(other, budget: VideoBudget(original.count), includeSourceKey: true)
+        let key = sourceKey(work.prepare(ready, encode: noExport), original, mime: "video/quicktime")
+
+        func exported(_ url: URL, budget: Int, mock: UInt8) -> String {
+            let picker = VideoPreparation()
+            let source = picker.stage(url, budget: VideoBudget(budget), includeSourceKey: true)
+            let clip = picker.prepare(source) { _, limit in
+                precondition(limit == budget)
+                return Data([mock])
+            }
+            return sourceKey(clip, Data([mock]), mime: "video/mp4")
+        }
+        precondition(exported(large, budget: mib, mock: 1) == key)
+        precondition(exported(large, budget: mib, mock: 2) == key)
+        precondition(exported(other, budget: mib / 2, mock: 3) == key)
+        for index in [0, mib / 2, mib] {
+            original[index] ^= 1
+            try original.write(to: other)
+            precondition(exported(other, budget: mib, mock: 1) != key)
+            original[index] ^= 1
+        }
+        let data = Data([1])
+        precondition(callbackLabel(.file(data, "image/jpeg"), data) == "image/jpeg")
+        precondition(callbackLabel(.document(data, "file.txt"), data, status: 8) == "file.txt")
     }
 
     static func testFileBounds(_ base: URL, _ large: URL) throws {
@@ -128,9 +207,9 @@ struct VideoPreparationTests {
         // grant before starting the mock exporter, as a provider is free to do.
         let provider = base.appendingPathComponent("provider-temp")
         try FileManager.default.copyItem(at: large, to: provider)
-        let source = work.stage(provider, mime: "video/quicktime", budget: VideoBudget(mib))
+        let source = work.stage(provider, mime: "video/quicktime", budget: VideoBudget(mib), includeSourceKey: true)
         try FileManager.default.removeItem(at: provider)
-        guard case .staged(let scratch, _) = source else { preconditionFailure("missing staged file") }
+        guard case .staged(let scratch, _, _) = source else { preconditionFailure("missing staged file") }
         let directory = scratch.url.deletingLastPathComponent()
         let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
         precondition(attributes[.posixPermissions] as? Int == 0o700)
@@ -141,14 +220,14 @@ struct VideoPreparationTests {
             precondition(FileManager.default.contentsEqual(atPath: file.path, andPath: large.path))
             return Data([1])
         }
-        guard case .file(Data([1]), "video/mp4") = clip else { preconditionFailure("provider export failed") }
+        _ = sourceKey(clip, Data([1]), mime: "video/mp4")
         return directory
     }
 
     static func cancelBeforeExport(_ large: URL) -> URL {
         let work = VideoPreparation()
-        let source = work.stage(large, budget: VideoBudget(mib))
-        guard case .staged(let scratch, _) = source else { preconditionFailure("missing staged file") }
+        let source = work.stage(large, budget: VideoBudget(mib), includeSourceKey: true)
+        guard case .staged(let scratch, _, _) = source else { preconditionFailure("missing staged file") }
         work.cancel()
         invalid(work.prepare(source, encode: noExport))
         return scratch.url.deletingLastPathComponent()
@@ -160,8 +239,8 @@ struct VideoPreparationTests {
         // Leave this scope holding just a URL, not the scratch owner. Only the
         // late task can keep the input and its partial output alive now.
         func start() -> URL {
-            let source = work.stage(large, budget: budget)
-            guard case .staged(let scratch, _) = source else { preconditionFailure("missing staged file") }
+            let source = work.stage(large, budget: budget, includeSourceKey: true)
+            guard case .staged(let scratch, _, _) = source else { preconditionFailure("missing staged file") }
             let item = work.prepare(source, timeout: cancel ? .seconds(3) : .milliseconds(100)) { file, _ in
                 if cancel { work.cancel() }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)

@@ -14,6 +14,7 @@ import ObjectiveC.runtime
 #endif
 
 /// status 0: one attachment (bytes, len, media type).
+/// Photos and Files movies include a private ;jcode-source=<hex> suffix for Rust.
 /// status 1: finished, every item was processed.
 /// status 2: the user cancelled.
 /// status 3: unavailable (no camera, permission denied, nothing readable).
@@ -78,13 +79,17 @@ func readBounded(_ file: FileHandle, limit: Int, cancelled: () -> Bool = { false
     return data
 }
 
-func videoMIME(_ url: URL) -> String? {
-    switch url.pathExtension.lowercased() {
+private func movieType(_ fileExtension: String) -> String? {
+    switch fileExtension.lowercased() {
     case "mp4", "m4v": return "video/mp4"
     case "mov": return "video/quicktime"
     case "webm": return "video/webm"
     default: return nil
     }
+}
+
+func videoMIME(_ url: URL, providerExtension: String? = nil) -> String? {
+    movieType(url.pathExtension) ?? providerExtension.flatMap(movieType)
 }
 
 #if canImport(UIKit)
@@ -103,7 +108,7 @@ private func readDocument(_ url: URL, video: VideoPreparation, budget: VideoBudg
     // A provider's coordinated URL may differ from the name the user picked.
     if let mime = videoMIME(url) {
         let source: VideoPreparation.Source = coordinated(.ready(.invalidVideo)) {
-            video.stage($0, mime: mime, budget: budget)
+            video.stage($0, mime: mime, budget: budget, includeSourceKey: true)
         }
         // Neither the read coordination nor the security scope spans export.
         return video.prepare(source)
@@ -401,9 +406,18 @@ private final class MediaSession: NSObject, UIImagePickerControllerDelegate, UIN
         // use the still representation when both image and movie are present.
         if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier),
            !provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
-            progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [video, budget] url, _ in
+            // The temporary URL can be a UUID or end in .tmp. Only fall back
+            // to the type we actually requested, never a different offer or
+            // the generic public.movie type.
+            let type = provider.registeredTypeIdentifiers.lazy.compactMap { UTType($0) }.first {
+                $0.conforms(to: .movie) && $0.preferredFilenameExtension.flatMap(movieType) != nil
+            }
+            let identifier = type?.identifier ?? UTType.movie.identifier
+            let ext = type?.preferredFilenameExtension
+            progress = provider.loadFileRepresentation(forTypeIdentifier: identifier) { [video, budget] url, _ in
                 // The provider may delete its file as soon as this block returns.
-                let source = video.stage(url, budget: budget, selectionsLeft: results.count)
+                let mime = url.flatMap { videoMIME($0, providerExtension: ext) }
+                let source = video.stage(url, mime: mime, budget: budget, selectionsLeft: results.count, includeSourceKey: true)
                 DispatchQueue.global(qos: .userInitiated).async { next(video.prepare(source)) }
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {

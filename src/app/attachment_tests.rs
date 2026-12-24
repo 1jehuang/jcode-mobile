@@ -12,6 +12,12 @@ fn video() -> SessionImage {
     SessionImage::new("video/mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec())
 }
 
+fn picked_video(source: u64, encoding: u8) -> SessionImage {
+    let mut bytes = video().bytes.to_vec();
+    if encoding != 0 { bytes.push(encoding); }
+    SessionImage::from_picker(format!("video/mp4;jcode-source={source:x}"), bytes)
+}
+
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[gpui::test]
 fn video_taps_reach_playback_without_sending_or_disturbing_voice(cx: &mut TestAppContext) {
@@ -91,7 +97,7 @@ fn sleeping_send_only_replays_the_unchanged_draft_once(cx: &mut TestAppContext) 
         app.attach.pending = vec![video()];
         cx.notify();
     });
-    for change in ["edit", "remove", "switch", "unchanged"] {
+    for change in ["edit", "remove", "switch", "path lost", "unchanged"] {
         tap(cx, "send");
         view.update(cx, |app, cx| {
             assert_eq!(app.session.phase, ConnectionPhase::Connecting);
@@ -101,6 +107,12 @@ fn sleeping_send_only_replays_the_unchanged_draft_once(cx: &mut TestAppContext) 
             match change {
                 "edit" => app.composer.update(cx, |t, cx| t.set_text("edited", cx)),
                 "remove" => app.attach.pending.clear(),
+                "path lost" => {
+                    use crate::notify::PushEvent;
+                    app.on_push(PushEvent::NetworkUnavailable(true), cx);
+                    app.on_push(PushEvent::NetworkUnavailable(false), cx);
+                    assert_eq!(app.attach.pending, [video()]);
+                }
                 "switch" => {
                     let id = app.active_tab;
                     app.new_tab(cx);
@@ -146,7 +158,7 @@ fn video_picker_keeps_valid_items_and_sends_without_image_decoding(cx: &mut Test
             cx,
         );
         assert!(app.attach.pending.is_empty());
-        app.on_media(request, Event::Attachment(video()), cx);
+        app.on_media(request, Event::Attachment(picked_video(0x48176208ace2f53b, 0)), cx);
         app.on_media(request, media::picker_status(1), cx);
         assert_eq!(app.attach.pending, vec![video()]);
         assert!(app.attach.target.is_none());
@@ -164,6 +176,30 @@ fn video_picker_keeps_valid_items_and_sends_without_image_decoding(cx: &mut Test
         assert_eq!(app.session.images_for(prompt.id), &[video()]);
         assert!(app.attach.pending.is_empty());
         assert!(!app.attach.thumbs.0.borrow().contains_key(&id));
+    });
+}
+
+#[gpui::test]
+fn native_video_reencoding_cannot_duplicate_a_pick_or_reinsert_a_removed_tile(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let batch = app.begin_pick(Source::Library).unwrap();
+        let original = picked_video(1, 1);
+        app.on_media(batch.request, Event::Attachment(original.clone()), cx);
+        app.remove_attachment(batch.tab, original.id, cx);
+        app.on_media(batch.request, Event::Attachment(picked_video(1, 2)), cx);
+        let sibling = picked_video(2, 3);
+        app.on_media(batch.request, Event::Attachment(sibling.clone()), cx);
+        app.on_media(batch.request, Event::Done, cx);
+        assert_eq!(app.attach.pending, [sibling.clone()]);
+
+        // A new selection can re-add the removed source, not the retained one.
+        let next = app.begin_pick(Source::Files).unwrap();
+        app.on_media(next.request, Event::Attachment(picked_video(2, 4)), cx);
+        app.on_media(next.request, Event::Attachment(picked_video(3, 3)), cx);
+        app.on_media(next.request, Event::Attachment(picked_video(1, 5)), cx);
+        app.on_media(next.request, Event::Done, cx);
+        assert_eq!(app.attach.pending, [sibling, picked_video(1, 5)]);
     });
 }
 
@@ -294,7 +330,7 @@ fn video_voice_hold_keeps_a_refused_caption_apart_from_a_new_clip(cx: &mut TestA
     view.update(cx, |app, cx| {
         app.session.session_id = Some("voice-review".into());
         app.session.phase = ConnectionPhase::Disconnected;
-        app.attach.pending.push(video());
+        app.attach.pending.push(picked_video(1, 0));
         app.prepare_voice_draft(true, cx);
         app.voice.recording = Some(crate::voice_stream::Recording::test_delayed(
             std::time::Duration::ZERO, Ok("inspect this".into()),
@@ -302,6 +338,7 @@ fn video_voice_hold_keeps_a_refused_caption_apart_from_a_new_clip(cx: &mut TestA
         app.finish_overscroll_voice(cx);
         let pick = app.begin_pick(Source::Library).unwrap();
         app.on_media(pick.request, Event::Attachment(video()), cx);
+        app.on_media(pick.request, Event::Attachment(picked_video(1, 2)), cx);
         assert!(app.unreserved_attachments().is_empty(), "a queued clip cannot be picked twice");
         app.on_media(pick.request, Event::Attachment(later.clone()), cx);
         app.on_media(pick.request, Event::Done, cx);

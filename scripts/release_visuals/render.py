@@ -61,8 +61,19 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Expected the matched same-chat timeline')
     if fixture in phone.PUBLIC_REVIEW and (draft or scene.get('video') != phone.PUBLIC_REVIEW[fixture]):
         raise ValueError('Expected an empty draft and the matched market review timeline')
-    empty = (fixture == 'six-tabs' or fixture in phone.PUBLIC_SYNC or fixture in phone.PUBLIC_REVIEW
-             or fixture in phone.PUBLIC_CONTINUITY)
+    if fixture in phone.PUBLIC_ACTIVITY and (draft or 'video' in scene):
+        raise ValueError('Studio activity requires a still comparison with an empty draft')
+    if fixture in phone.MIC and (draft or 'video' in scene):
+        raise ValueError('Microphone previews require stills with an empty draft')
+    if fixture in phone.RELAY:
+        if draft or ('video' in scene and (scene['video'] != 'observe' or fixture.endswith('-advice'))):
+            raise ValueError('Use an empty draft and reserve observe for relay recovery')
+    if fixture in phone.REPO_OPEN:
+        if draft or ('video' in scene and (scene['video'] != 'tap-repo' or not fixture.endswith('-open'))):
+            raise ValueError('Use an empty draft and reserve tap-repo for opening a repo')
+    empty = (fixture == 'six-tabs' or fixture in phone.PUBLIC_MIC
+             or fixture in phone.PUBLIC_SYNC or fixture in phone.PUBLIC_REVIEW
+             or fixture in phone.PUBLIC_CONTINUITY or fixture in phone.PUBLIC_RELAY or fixture in phone.PUBLIC_REPO_OPEN)
     if not internal and empty != (not draft.strip()):
         raise ValueError('Use an empty draft for tabs and synced sessions, a nonempty draft for composer fixtures')
     x, y, w, h = scene['crop']
@@ -124,11 +135,12 @@ def release_plan(number):
 
 
 def _preview(scene, side):
-    # Original continuity comparisons predate the native reader on the left.
-    # Active follow-ups need the receipted Linux test transport on both sides.
+    # The first same-chat comparison predates the Linux test transport on
+    # one side. Later comparisons use the same debug runner on both.
     version = scene[side]
-    action = scene['fixture']
-    if action in phone.FOLLOWUP_ACTIONS or (action in phone.CONTINUITY_ACTIONS and side == 'after'):
+    action = phone.PUBLIC_CONTINUITY.get(scene['fixture'], scene['fixture'])
+    if action in phone.CONTINUITY and (
+            side == 'after' or action in phone.MATCHED_CHATS or action in phone.FOLLOWUPS):
         return previews.CONTINUITY_PREFIX + version, previews.CONTINUITY_FIXTURE
     return version, previews.APP
 
