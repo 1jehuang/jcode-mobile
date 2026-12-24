@@ -2260,7 +2260,19 @@ impl SessionState {
         let attachment_only = self.attachment_only.contains(&entry);
         let row = self.take_pending_interrupt(entry)?;
         let text = if attachment_only { String::new() } else { row.text };
-        Some((text, self.images.remove(&entry).unwrap_or_default()))
+        Some((text, self.take_draft_media(entry)))
+    }
+
+    fn take_draft_media(&mut self, entry: u64) -> Vec<SessionImage> {
+        let mut media = self.images.remove(&entry).unwrap_or_default();
+        // A retry can render a different JPEG. Detach even an unset ID:
+        // a stopped worker may still finish decoding the previous attempt.
+        for item in &mut media {
+            if let Some(sheet) = &mut item.direct_sheet {
+                *sheet = Default::default();
+            }
+        }
+        media
     }
 
     fn resolve_pending_interrupt(&mut self, client_id: Option<&str>) -> Option<u64> {
@@ -3919,6 +3931,31 @@ mod tests {
         assert_eq!(s.images_for(s.transcript[0].id), [clip(1)]);
         s.apply_history(session(), vec![hm("user", "same")], vec![]);
         assert!(s.images.is_empty());
+    }
+
+    #[test]
+    fn history_video_echo_retry_uses_only_the_new_attempts_sheet() {
+        let session = || "session_exec-live".to_owned();
+        let mut s = SessionState { phase: ConnectionPhase::Connected, session_id: Some(session()), ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        let first = SessionImage::from_picker("video/webm;jcode-source=12".into(), clip(1).bytes.to_vec());
+        s.apply_intent(LocalIntent::UserSentMessage("watch".into()));
+        s.attach_images_to_last_prompt(vec![first.clone()]);
+        s.reject_direct_prompt(crate::connection::UPLOAD_STOPPED);
+        ev(&mut s, E::TurnDone { session_id: session(), pending_soft_interrupts: None });
+        let (text, retry) = s.take_rejected_prompt(s.transcript[0].id).unwrap();
+        assert_eq!(retry[0].picker_source, Some(0x12));
+        assert!(std::sync::Arc::ptr_eq(&first.bytes, &retry[0].bytes));
+        s.apply_intent(LocalIntent::UserSentMessage(text));
+        s.attach_images_to_last_prompt(retry.clone());
+        let stale = first.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        let current = retry[0].direct_preview(vec![0xff, 0xd8, 0xff, 2, 0xff, 0xd9]);
+        ev(&mut s, E::MessageAccepted { session_id: session() });
+        s.apply_history(session(), vec![hm("user", "watch"), hm("user", "watch")],
+            vec![rendered(0, &stale), rendered(1, &current)]);
+        assert_eq!(s.transcript.len(), 2);
+        assert_eq!(s.images_for(s.transcript[0].id), [stale]);
+        assert_eq!(s.images_for(s.transcript[1].id), [first]);
     }
 
     #[test]
