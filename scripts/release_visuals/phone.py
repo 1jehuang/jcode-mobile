@@ -19,7 +19,8 @@ PUBLIC_REVIEW = {'market-swipe': 'swipe-ready', 'market-fresh': 'swipe-live',
 PUBLIC_CONTINUITY = {'library-reply': 'same-chat-finish', 'library-send': 'same-chat-send',
                      'library-uncertain': 'same-chat-uncertain', 'library-copy': 'same-chat-copy',
                      'library-live': 'same-chat-live', 'library-interleave': 'same-chat-interleave',
-                     'library-missed': 'same-chat-missed', 'library-echo': 'same-chat-echo'}
+                     'library-missed': 'same-chat-missed', 'library-echo': 'same-chat-echo',
+                     'library-loop': 'md-mermaid-loop', 'library-wire': 'md-mermaid-wire'}
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
            **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844))}

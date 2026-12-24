@@ -47,18 +47,38 @@ class ContinuityTests(unittest.TestCase):
                     samples = gestures.timeline(timeline, name, scene['crop']).samples
                     self.assertEqual([p for p in samples if p], [(710, 1524)] * 3 if timeline == 'send-text' else [])
 
-    def test_large_loop_is_the_same_text_on_both_transports(self):
-        scene = self.scene | dict(fixture='md-mermaid-loop')
-        for side in ('before', 'after'):
-            self.assertEqual(render._preview(scene, side),
-                             (previews.CONTINUITY_PREFIX + scene[side], previews.CONTINUITY_FIXTURE))
-        chat = fixture.Chat(scene['fixture'])
-        rows = chat.page(False)['messages']
-        self.assertEqual([row['role'] for row in rows], ['user', 'assistant'])
-        answer = rows[-1]['text']
-        self.assertEqual(answer.count('-->'), 17)
-        self.assertIn('N --> A\n```', answer)
-        self.assertEqual(answer, chat.snapshot(None)['history']['messages'][-1]['content'])
+    def test_flowcharts_use_matching_read_only_transcripts_and_one_wire_tap(self):
+        self.assertCountEqual(phone.MATCHED_CHATS, (fixture.LOOP, fixture.WIRE))
+        for name, kind, expected in (
+                ('md-mermaid-loop', fixture.Chat, 'A[Take order]'),
+                ('library-loop', fixture.LibraryChat, 'A[Scan book]'),
+                ('md-mermaid-wire', fixture.Chat, 'F(Send)'),
+                ('library-wire', fixture.LibraryChat, 'F(Lend)')):
+            with self.subTest(name=name), patch.object(fixture, '_private'):
+                scene = self.scene | dict(fixture=name)
+                for side in ('before', 'after'):
+                    self.assertEqual(render._preview(scene, side),
+                                     (previews.CONTINUITY_PREFIX + scene[side], previews.CONTINUITY_FIXTURE))
+                chat = kind(phone.PUBLIC_CONTINUITY.get(name, name))
+                rows = chat.page(False)['messages']
+                self.assertEqual([row['role'] for row in rows], ['user', 'assistant'])
+                answer = rows[-1]['text']
+                self.assertIn(expected, answer)
+                self.assertEqual(answer, chat.snapshot(None)['history']['messages'][-1]['content'])
+                touch = Mock()
+                chat.interact(touch)
+                if chat.action == fixture.LOOP:
+                    self.assertEqual(answer.count('-->'), 17)
+                    self.assertIn('N --> A\n```', answer)
+                    touch.assert_not_called()
+                else:
+                    self.assertIn('D[Save]; E(Edit)', answer)
+                    self.assertIn('E ==> D; A --> F', answer)
+                    touch.assert_called_once_with('mousemove', 491, 459, 'click', 1, 'sleep', '0.35')
+                with patch.object(Path, 'is_file', return_value=True):
+                    chat.check()
+                with patch.object(Path, 'is_file', return_value=False), self.assertRaisesRegex(RuntimeError, 'native'):
+                    chat.check()
 
     def test_public_library_uses_only_public_sources_and_its_exact_timeline(self):
         for name, action in phone.PUBLIC_CONTINUITY.items():
@@ -76,7 +96,7 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(env['JCODE_TEST_SESSION'], '1')
                 self.assertFalse({'DISPLAY', 'JCODE_CONTINUITY_TOKEN', 'JCODE_MOBILE_SEND'} & env.keys())
                 before = ((previews.CONTINUITY_PREFIX + 'build-1', previews.CONTINUITY_FIXTURE)
-                          if action in fixture.FOLLOWUPS else ('build-1', previews.APP))
+                          if action in (*fixture.FOLLOWUPS, *phone.MATCHED_CHATS) else ('build-1', previews.APP))
                 self.assertEqual(render._preview(scene, 'before'), before)
                 self.assertEqual(render._preview(scene, 'after'),
                                  (previews.CONTINUITY_PREFIX + 'build-2', previews.CONTINUITY_FIXTURE))

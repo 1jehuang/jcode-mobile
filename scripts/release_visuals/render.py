@@ -127,9 +127,9 @@ def _preview(scene, side):
     # The first same-chat comparison predates the Linux test transport on
     # one side. Later comparisons use the same debug runner on both.
     version = scene[side]
-    action = scene['fixture']
-    if action in phone.CONTINUITY_ACTIONS and (
-            side == 'after' or action in phone.MATCHED_CHATS or action in phone.FOLLOWUP_ACTIONS):
+    action = phone.PUBLIC_CONTINUITY.get(scene['fixture'], scene['fixture'])
+    if action in phone.CONTINUITY and (
+            side == 'after' or action in phone.MATCHED_CHATS or action in phone.FOLLOWUPS):
         return previews.CONTINUITY_PREFIX + version, previews.CONTINUITY_FIXTURE
     return version, previews.APP
 

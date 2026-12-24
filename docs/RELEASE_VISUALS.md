@@ -482,6 +482,21 @@ without build IDs, copy or audience-specific metadata:
 {"fixture":"library-echo","appearance":"light","draft":"","crop":[0,976,780,656]}
 ```
 
+### Larger Mermaid flowcharts
+
+Use the receipted same-chat runner on **both** sides, an empty draft and no
+`video`. Both transports serve the same two messages within each comparison.
+Prepare the public Book club examples separately from the private ones.
+
+| Internal | Public | Review target |
+| --- | --- | --- |
+| `md-mermaid-loop` | `library-loop` | A delivery round or a book return. Compare the source block with the 14-node diagram, including the line back to the first step. |
+| `md-mermaid-wire` | `library-wire` | One tap at `(491, 459)` in native pixels on Edit → Save. Keep the highlighted line and the selection caption in view. Check for File → Send or Book → Lend on the older app. |
+
+Never time a source fallback against a successful diagram. For the separate
+[uncached layout benchmark](../scripts/bench-mermaid/README.md), use only the
+two **build** medians from a fresh run on each audience’s verified source pair.
+
 ### Phone dimensions and crops
 
 Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
