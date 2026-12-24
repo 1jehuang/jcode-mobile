@@ -1,4 +1,4 @@
-"""Tap one local repo and keep the real start request pending through the input."""
+"""Tap one repo and hold the real start request on private loopback during input."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -13,7 +13,7 @@ RECEIPT = '12345678-1234-1234-1234-123456789abc'
 class RepoOpen:
     def __init__(self, action, clip):
         audience, _, self.scene = action.partition('-')
-        if self.scene not in ('open', 'typing', 'ready', 'failed') or (clip and self.scene != 'open'):
+        if self.scene not in ('open', 'typing', 'ready', 'failed', 'cloud') or (clip and self.scene != 'open'):
             raise ValueError('Unknown repo opening scene')
         if audience == 'repo':
             name, host, self.draft = 'lake-map', 'Laptop', 'Add a boat launch'
@@ -24,6 +24,8 @@ class RepoOpen:
         else:
             raise ValueError('Unknown repo opening audience')
         self.clip = clip
+        self.cloud = self.scene == 'cloud'
+        self.picking = threading.Event()
         # A single live receiver and its older chats make one Common repos row.
         self.sessions = [dict(session_id=f'{name}-{i}', source='local', host=host, cwd='/projects/' + name,
                               title=name.replace('-', ' ').capitalize(), message_count=len(rows),
@@ -45,13 +47,22 @@ class RepoOpen:
         self.queued = False
         self.succeeded = False
 
+    def cloud_catalog(self):
+        # Outrank the computer row with a cached Cloud folder. No live workspace.
+        folder = 'trail-guide' if self.source['host'] == 'Laptop' else 'metro-map'
+        return dict(ev='sessions', sessions=[
+            dict(session_id=f'cloud-{folder}-{i}', working_dir='/projects/' + folder,
+                 status='idle', transcript_bytes=512, updated_at_ms=1700000000000 - i)
+            for i in range(8)])
+
     def interact(self, touch):
         touch('mousemove', 830, 140, 'click', 1, 'sleep', '0.9')
         if self.clip:
             return  # The recorded tap-repo timeline presses the row itself.
+        self.picking.set()
         touch('mousemove', 440, 554, 'click', 1)
         if not self.started.wait(4):
-            raise RuntimeError('The repo tap did not request a local session')
+            raise RuntimeError('The repo tap did not request the expected destination')
         if self.scene != 'open':
             # No editor tap, prefilled draft or Send. Type during the same
             # pending POST even when the older app has no focused editor.
@@ -66,13 +77,17 @@ class RepoOpen:
         complete = self.clip or self.scene in ('ready', 'failed')
         if (self.invalid or not self.started.is_set() or self.queued != complete
                 or self.finished.is_set() != complete):
-            raise RuntimeError('Expected one local repo start in the requested state, without a send')
+            raise RuntimeError('Expected a pending Cloud probe or one computer start, without a send')
 
 
 def start(action, profile, *, clip):
     if __file__ != '/fixtures/repo_open.py' or not Path('/preview').is_file():
         raise RuntimeError('Repo starts require the private phone sandbox')
     repo = RepoOpen(action, clip)
+    if repo.cloud:
+        cache = Path('/tmp/home/.cache/jcode-mobile/session-list.json')
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(repo.cloud_catalog()))
     command = dict(repo.request, command_id=RECEIPT)
 
     class Handler(BaseHTTPRequestHandler):
@@ -122,13 +137,21 @@ def start(action, profile, *, clip):
             except ValueError:
                 body = None
             if self.path == '/cloud/host/connect' and isinstance(body, dict) and body.keys() == {'public_key'}:
+                if repo.cloud:
+                    if repo.picking.is_set():
+                        repo.started.set()
+                        if not repo.release.wait(12):
+                            repo.invalid = True
+                            return
+                    self.send_error(404)
+                    return
                 # New tab also probes Cloud. Never connect it or show a retry
                 # error while the local repo row is waiting for the tap.
                 repo.started.wait(6)
                 self.send_error(404)
                 return
             with repo.lock:
-                if (self.path != '/mobile/commands' or body != repo.request
+                if (repo.cloud or self.path != '/mobile/commands' or body != repo.request
                         or not repo.ready.is_set() or repo.started.is_set()):
                     repo.invalid = True
                     self.send_error(400)

@@ -61,7 +61,7 @@ class RepoOpenTests(unittest.TestCase):
             self.assertEqual(plan.samples, gestures.rest(16) + gestures.hold(3, 440, 554) + gestures.rest(89))
             self.assertTrue(19 < plan.poster < 19 + 2 * gestures.FPS)
             drafts.add(clip.draft)
-            for scene in ('open', 'typing', 'ready', 'failed'):
+            for scene in ('open', 'typing', 'ready', 'failed', 'cloud'):
                 repo = repo_open.RepoOpen(prefix + '-' + scene, False)
                 self.assertEqual(repo.sessions, clip.sessions)
                 self.assertEqual(repo.draft, clip.draft)
@@ -81,10 +81,15 @@ class RepoOpenTests(unittest.TestCase):
         profile = {}
         with (patch.object(repo_open, '__file__', '/fixtures/repo_open.py'),
               patch.object(Path, 'is_file', return_value=True),
+              patch.object(Path, 'mkdir'), patch.object(Path, 'write_text') as cache,
               patch.object(repo_open, 'ThreadingHTTPServer') as server,
               patch.object(repo_open.threading, 'Thread')):
             server.return_value.server_port = 1234
             repo = repo_open.start(action, profile.update, clip=clip)
+        if action.endswith('-cloud'):
+            cache.assert_called_once_with(json.dumps(repo.cloud_catalog()))
+        else:
+            cache.assert_not_called()
         bind, handler = server.call_args.args
         self.assertEqual(bind, ('127.0.0.1', 0))
         self.assertEqual(profile['api_base'], 'http://127.0.0.1:1234')
@@ -104,6 +109,31 @@ class RepoOpenTests(unittest.TestCase):
         request('/mobile/sessions/' + repo.source['session_id'] + '?after_seq=-1&tail=1')
         self.assertTrue(repo.ready.is_set())
         return repo, request
+
+    def test_cloud_requires_a_pending_probe_after_selection_and_no_computer_start(self):
+        for action, folder in [('repo-cloud', 'trail-guide'), ('atlas-cloud', 'metro-map')]:
+            repo, request = self.server(action)
+            rows = repo.cloud_catalog()['sessions']
+            self.assertGreater(len(rows), len(repo.sessions))
+            self.assertEqual({row['working_dir'] for row in rows}, {'/projects/' + folder})
+            probe = ('/cloud/host/connect', {'public_key': 'probe'})
+            request(*probe).send_error.assert_called_once_with(404)
+            with self.assertRaises(RuntimeError):
+                repo.check()  # Automatic discovery on a blank tab is not the selection.
+            repo.picking.set()
+
+            def pending(timeout):
+                repo.check()
+                self.assertFalse(repo.release.is_set())
+                return False  # Waiting too long must invalidate the scene.
+
+            with patch.object(repo.release, 'wait', side_effect=pending):
+                request(*probe).reply.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                repo.check()
+            repo, request = self.server(action)
+            request('/mobile/commands', repo.request).send_error.assert_called_once_with(400)
+            self.assertTrue(repo.invalid)
 
     def test_success_requires_the_result_session_read_and_failure_never_binds(self):
         with self.assertRaisesRegex(RuntimeError, 'sandbox'):

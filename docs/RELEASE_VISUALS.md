@@ -543,9 +543,10 @@ two **build** medians from a fresh run on each audience’s verified source pair
 ### Starting in a repository
 
 Use `repo-` (internal, lake map) or `atlas-` (public, city atlas) with an
-empty `draft`. Both versions start from the same synthetic computer and one
-**Common repos** row on a 440×956-point phone. The private loopback server
-expects exactly one start, no message. These fixtures use the stock app.
+empty `draft`. Both versions start from the same synthetic computer on a
+440×956-point phone. Tap the first **Common repos** row in the stock app.
+The private loopback server expects one computer start (or a pending Cloud
+probe for `cloud`), never a message.
 
 | Suffix | What to compare |
 | --- | --- |
@@ -553,6 +554,7 @@ expects exactly one start, no message. These fixtures use the stock app.
 | `typing` | Type the same keys during the hold, without tapping the editor. |
 | `ready` | Acknowledge the start and serve an empty history. Check the unsent text and Send arrow. A receipt or metadata alone does not qualify. |
 | `failed` | Reject the same start. Look for feedback, an editable draft and a disabled Send arrow. |
+| `cloud` | Put a cached Cloud folder above the computer row. Hold the connection probe after the tap and type without touching the editor. No Cloud machine is provisioned. |
 
 Use `[0,1620,880,244]` as a starting crop for stills, expanding upward for
 the failure message. Only `open` accepts `tap-repo`. The clip uses a fixed
