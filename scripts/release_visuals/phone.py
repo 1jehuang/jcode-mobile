@@ -68,7 +68,8 @@ INTERNAL_DEVICES = dict.fromkeys((
 ), (390, 844))
 INTERNAL_LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
 INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *INTERNAL_LARGE_TEXT), (320, 568)))
-LARGE_TEXT = (*INTERNAL_LARGE_TEXT, 'studio-activity-large', 'library-paused-large')
+LARGE_TEXT = (*INTERNAL_LARGE_TEXT, 'studio-activity-large', 'library-paused-large',
+              'voice-starting-large', 'dictation-starting-large')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 INTERNAL_DEVICES.update(dict.fromkeys(REPOS, (440, 956)))
 INTERNAL_REPO_OPEN = ('repo-open', 'repo-typing', 'repo-ready', 'repo-failed')
@@ -81,6 +82,12 @@ PUBLIC_RELAY = ('garden-outage', 'garden-advice')
 RELAY = (*INTERNAL_RELAY, *PUBLIC_RELAY)
 INTERNAL_DEVICES.update(dict.fromkeys(INTERNAL_RELAY, (375, 667)))
 DEVICES.update(dict.fromkeys(PUBLIC_RELAY, (375, 667)))
+INTERNAL_MIC = ('voice-starting', 'voice-starting-large', 'voice-auto', 'voice-off')
+PUBLIC_MIC = ('dictation-starting', 'dictation-starting-large', 'dictation-auto', 'dictation-off')
+MIC = (*INTERNAL_MIC, *PUBLIC_MIC)
+MIC_SETTINGS = tuple(name for name in MIC if name.endswith(('-auto', '-off')))
+INTERNAL_DEVICES.update(dict.fromkeys(INTERNAL_MIC, (390, 844)))
+DEVICES.update(dict.fromkeys(PUBLIC_MIC, (390, 844)))
 SIZES = DEVICES | INTERNAL_DEVICES
 
 
@@ -139,7 +146,7 @@ def sandbox(scene, binary, fixture):
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('repo_open.py')), '/fixtures/repo_open.py'])
         env.update(JCODE_MOBILE_TEXT_SCALE='0.8', JCODE_MOBILE_KEYBOARD='1' if 'video' in scene else '0',
                    JCODE_MOBILE_REDUCE_TRANSPARENCY='1', JCODE_MOBILE_DIAGNOSTICS_OFF='1')
-    elif action in INTERNAL_DEVICES or action == 'connected-draft':
+    elif action in INTERNAL_DEVICES or action in PUBLIC_MIC or action == 'connected-draft':
         env['JCODE_MOBILE_KEYBOARD'] = '1' if action in (
             'attachment-keyboard', 'execution-keyboard', 'route-keyboard', 'md-mermaid-keyboard') else '0'
     elif action in PUBLIC_REVIEW:
@@ -158,6 +165,8 @@ def sandbox(scene, binary, fixture):
         env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
     elif action in ('git-clean', 'edit-menu'):
         env['JCODE_MOBILE_DEMO'] = 'git-clean' if action == 'git-clean' else 'todos'
+    if action in MIC_SETTINGS:
+        env['JCODE_MOBILE_DEMO'] = 'todos'  # Offline phone mode, no profile.
     command = ['/usr/bin/python3', '-I', '/phone.py', action]
     if 'video' in scene:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('gestures.py')), '/fixtures/gestures.py'])
@@ -219,6 +228,67 @@ def _xdotool(*args):
     return subprocess.check_output(['xdotool', *map(str, args)], text=True, timeout=12).strip()
 
 
+def _start_mic(action):
+    if action in MIC_SETTINGS:
+        return  # Use the stock offline demo, not an account or a voice connection.
+    if __file__ != '/phone.py' or not Path('/preview').is_file():
+        raise RuntimeError('Synthetic audio requires the phone capture namespace')
+    import atexit
+    import socket
+    # With no PCM, cat writes zero bytes. Sleep keeps stdout open instead of EOF.
+    pcm = b''
+    if action == 'voice-signal':
+        import runpy
+        pcm = runpy.run_path('/internal.py')['voice_pcm']()
+    source = Path('/tmp/audio')
+    source.mkdir()
+    (source / 'sample').write_bytes(pcm)
+    reader = source / 'parec'
+    reader.write_text('#!/bin/sh\ncat /tmp/audio/sample && exec sleep 15\n')
+    reader.chmod(0o700)
+    os.environ['PATH'] = f"{source}:{os.environ['PATH']}"
+    # Hold setup pending on private loopback. No handshake or transcription.
+    listener = socket.create_server(('127.0.0.1', 0))
+    atexit.register(listener.close)
+    _profile(dict(api_base=f'https://127.0.0.1:{listener.getsockname()[1]}',
+                  api_key='offline-sample', name='Offline preview'))
+
+
+def _interact_mic(action, touch):
+    if action not in MIC_SETTINGS:
+        # Keep the pull held. Never release to send.
+        touch('mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 372, 1495,
+              'sleep', '0.08', 'mousemove', 372, 1280)
+        return
+    # Open the drawer from its left edge and tap the signed-out footer.
+    touch('mousemove', 24, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 125, 670,
+          'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1)
+    _wait_mic_row(1568, (140, 220))
+    touch('mousemove', 200, 1568, 'click', 1)
+    # Both edges of Opening tab must be in place before capturing or tapping.
+    _wait_mic_row(1074, (32, 35), (745, 748))
+    if action.endswith('-off'):
+        # Inside Auto, but in the gap above New session on the previous layout.
+        touch('mousemove', 390, 1252, 'click', 1)
+
+
+def _wait_mic_row(y, *columns):
+    if __file__ != '/phone.py' or not Path('/preview').is_file():
+        raise RuntimeError('Settings require the phone capture namespace')
+    from PIL import ImageGrab
+    # Navigation can take longer on a busy software renderer. Check only
+    # shared controls in the private display, never the mic label itself.
+    deadline = time.monotonic() + 5
+    time.sleep(.5)
+    while time.monotonic() < deadline:
+        row = ImageGrab.grab(bbox=(0, y, 780, y + 10), xdisplay=os.environ['DISPLAY']).convert('L')
+        ranges = (row.crop((left, 0, right, 10)).getextrema() for left, right in columns)
+        if all(high - low > 36 for low, high in ranges):
+            return
+        time.sleep(.1)
+    raise RuntimeError('The Settings screen did not settle')
+
+
 def _wait_stage(fixture, stage):
     deadline = time.monotonic() + 8
     while f'"{stage}"' not in Path('/tmp/stages').read_text():
@@ -263,7 +333,10 @@ def _inside(action, video=None, *coordinates):
     w, h = (v * 2 for v in SIZES[action])
     start_display(w, h)
     ready = internal = None
-    if action in RELAY:
+    mic = action in MIC or action == 'voice-signal'
+    if mic:
+        _start_mic(action)
+    elif action in RELAY:
         sys.path.insert(0, '/fixtures')
         import relay
         link = relay.start(action, _profile, recover=video == 'observe')
@@ -361,7 +434,9 @@ def _inside(action, video=None, *coordinates):
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
         return
-    if internal is not None:
+    if mic:
+        _interact_mic(action, _xdotool)
+    elif internal is not None:
         internal['interact'](action, _xdotool)
         if action == 'refresh-photo':
             _wait_stage(fixture, 'photo_refresh')

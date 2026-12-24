@@ -59,7 +59,14 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    file or user account is needed. `voice` holds the pull below the recording
    threshold. `voice-signal` feeds fixed PCM to the real Linux meter in the
    private namespace while the loopback connection stays pending. It never
-   releases to send or tests transcription. Never invent UI for unavailable gestures.
+   releases to send or tests transcription. `voice-starting` and
+   `voice-starting-large` hold the same pull with an open pipe and **no bytes**.
+   Silent samples would already count as input. `voice-auto` and `voice-off`
+   open signed-out Settings. Before using Off, check that the same tap lands
+   in empty space on the baseline and leaves its Auto frame unchanged. The
+   corresponding public fixtures use the `dictation-` prefix. None can show
+   actual headset selection or the iOS-only Last dictation timing. Never
+   invent UI for unavailable gestures.
 4. Render both sides twice and replay them. Use a fresh private directory:
 
    ```sh
