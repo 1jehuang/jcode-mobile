@@ -48,7 +48,8 @@ function forge() {
   channel.port1.onmessage = () => report('forgedReply',true);
   channel.port1.postMessage(fake);
   parent.postMessage(fake,'*');
-  parent.postMessage([innerWidth,999999,innerHeight],'*');
+  parent.postMessage([innerWidth,999999,innerHeight,false],'*');
+  parent.postMessage([innerWidth,111,innerHeight,'canceled'],'*');
   setTimeout(()=>result('timer',jcode.sendPrompt('delayed')),0);
 }
 let taps = 0;
@@ -174,7 +175,10 @@ def exercise(web):
                                              WebKit.UserScriptInjectionTime.START, None, None))
     view.connect('decide-policy', policy)
     view.connect('notify::title', lambda v, p: titles.add(v.get_title()))
-    window = Gtk.Window(decorated=False, default_width=400, default_height=540, child=view)
+    slot = Gtk.Fixed()
+    view.set_size_request(400, 540)
+    slot.put(view, 0, 0)
+    window = Gtk.Window(decorated=False, default_width=400, default_height=540, child=slot)
     window.present()
     view.load_html(document, None)
 
@@ -222,6 +226,55 @@ def exercise(web):
         ('sendPrompt', 'review draft'), ('openURL', base + '#@team'), ('openURL', http + '/blank'),
         ('openURL', base + '/popup'),
     ], native
+    if web:
+        # Follow each published size like a native card. A fixed-size browser
+        # alone won't expose a relative-height page repeatedly shrinking itself.
+        sizes = []
+
+        def fit(view, _):
+            title = view.get_title() or ''
+            if title.startswith('jc-size:400:'):
+                height = int(title.split(':')[-1])
+                sizes.append(height)
+                view.set_size_request(400, max(64, min(540, height)))
+
+        def load_card(page):
+            view.set_size_request(400, 540)
+            wait_for(lambda: view.get_height() == 540)
+            sizes.clear()
+            view.load_html(subprocess.check_output(command, input=page, encoding='utf-8'), None)
+
+        view.connect('notify::title', fit)
+        for style, footer, initial in [
+            ('80vh', 0, 432),
+            ('calc(1200px - 100vh)', 0, 660),
+            ('100vh;transition:height .2s linear', 40, 580),
+            ('100vh;transition:height .35s linear', 8, 548),
+            ('100vh;transition:height .25s linear .1s', 40, 580),
+            ('100vh;transition:height 1s linear', 40, 580),
+        ]:
+            # Wait through multiple reporting intervals, then shrink and grow
+            # the content. In the last case the first edit cancels a transition.
+            page = f'''<style>body{{margin:0}}</style><main style="height:{style}"></main>
+              <footer style="height:{footer}px"></footer><script>
+              addEventListener('resize', () => setTimeout(() => {{
+                const main = document.querySelector('main');
+                main.style.cssText = 'height:150px';
+                setTimeout(() => main.style.height = '300px', 300);
+              }}, 600), {{once:true}});
+              </script>'''
+            load_card(page)
+            wait_for(lambda: view.get_height() == 300 + footer)
+            assert sizes == [initial, 150 + footer, 300 + footer], sizes
+
+        # Rotate before the iframe has acknowledged its new height. The first
+        # measurement at the new width is a reflow, not a resize echo.
+        load_card('''<style>body{margin:0}main{height:100vh;transition:height .5s linear}
+          @media(max-width:350px){main{height:150px;transition:none}}</style>
+          <main></main><footer style="height:40px"></footer>''')
+        wait_for(lambda: view.get_title() == 'jc-size:400:580')
+        view.set_size_request(320, 540)
+        wait_for(lambda: view.get_title() == 'jc-size:320:190')
     window.destroy()
     server.disconnect()
     print(f'WebKit {web=}: network, activation, links, replies and bounded sizing passed')

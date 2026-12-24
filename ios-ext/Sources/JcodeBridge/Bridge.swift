@@ -73,7 +73,7 @@ public func jcode_live_enabled() -> Int32 {
 
 /// Donates "New jcode session" and "Ask jcode" as Siri/Shortcuts actions.
 /// These are NSUserActivity shortcuts: they appear in the Shortcuts app
-/// ("Apps > jcode rs") and Siri Suggestions, and run by continuing the
+/// ("Apps > Jcode Mobile") and Siri Suggestions, and run by continuing the
 /// activity, which the app receives as its `url` (jcode://new, jcode://ask).
 /// App Intents would be nicer but need Xcode's metadata processor
 /// (docs/IOS_EXTENSIONS.md).

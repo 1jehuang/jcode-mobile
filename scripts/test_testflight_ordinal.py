@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -127,6 +128,35 @@ class BundleOrdinalTests(unittest.TestCase):
                        capture_output=True, check=True)
         with zipfile.ZipFile(self.root / 'target/ios/JcodeMobile.ipa') as archive:
             return plistlib.loads(archive.read('Payload/JcodeMobile.app/Info.plist'))
+
+    def test_store_and_device_names_match_without_changing_app_identity(self):
+        # Run the real extension packaging too, with inert Swift build outputs.
+        scripts = Path(__file__).resolve().parent
+        name = json.loads((scripts.parent / 'appstore/metadata.json').read_text())['name']
+        self.assertEqual(name, 'Jcode Mobile')
+        shutil.copy(scripts / 'ios-ext.sh', self.root / 'scripts')
+        (self.root / 'swift').write_text('#!/bin/sh\necho built\n')
+        (self.root / 'swift').chmod(0o700)
+        binaries = self.root / 'ios-ext/.build/arm64-apple-ios/release'
+        binaries.mkdir(parents=True)
+        for binary in ('libJcodeBridge.dylib', 'JcodeLive', 'JcodeShare'):
+            (binaries / binary).touch()
+        for suffix in ('live', 'share'):
+            (self.root / f'.appstoreconnect/signing/{suffix}.mobileprovision').touch()
+
+        info = self.bundle('--testflight', TESTFLIGHT_ORDINAL='88')
+        self.assertEqual(info['CFBundleDisplayName'], name)
+        self.assertEqual(info['CFBundleName'], name)
+        self.assertEqual(info['CFBundleIdentifier'], 'sh.jcode.mobile.rust')
+        self.assertEqual(info['CFBundleExecutable'], 'jcode-mobile')
+        self.assertEqual(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'], ['jcode'])
+        with zipfile.ZipFile(self.root / 'target/ios/JcodeMobile.ipa') as archive:
+            for ext, suffix in [('JcodeShare', 'share'), ('JcodeLive', 'live')]:
+                plist = f'Payload/JcodeMobile.app/PlugIns/{ext}.appex/Info.plist'
+                child = plistlib.loads(archive.read(plist))
+                self.assertEqual(child['CFBundleDisplayName'], name)
+                self.assertEqual(child['CFBundleIdentifier'], f'sh.jcode.mobile.rust.{suffix}')
+                self.assertEqual(child['CFBundleExecutable'], ext)
 
     def test_direct_lookup_and_host_override_both_stamp_before_signing(self):
         for env, expected in [({'TESTFLIGHT_ORDINAL': '999999999'}, '999999999'), ({}, '87')]:

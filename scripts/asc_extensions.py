@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from asc import call
 
 SIGN = os.path.expanduser("~/.appstoreconnect/signing")
-EXT = {"live": "jcode rs Live Activity", "share": "jcode rs Share"}
+EXT = {"live": "Jcode Mobile Live Activity", "share": "Jcode Mobile Share"}
 APP = "sh.jcode.mobile.rust"
 
 
