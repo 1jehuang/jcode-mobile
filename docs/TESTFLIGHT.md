@@ -6,12 +6,14 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1798074700, start typing from Home, December 24, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 01:28:10 UTC App Store Connect showed one `COMPLETE` upload with no errors or warnings. iOS 1.0 build `402e91e0-b0e1-428d-a40c-173e36d9b398` was `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. At 01:28:15 UTC the next ordinal was `121`.
 - Signed Mobile `dab256f7e5c40362321b054ed8743ef4e6839398` on #119 `f557fdfc`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `120`. Managed build `20261224-011200305-15`, stamp `20261224-0108+dab256f7`. IPA SHA-256 `ad6c8ccdb24c696824ee48abd75e37d081b10a468d09d6423fa1ecd4de0a73c4`.
 - A repo tap opens the selected chat and focuses its editor. The folder label is not a session ID or permission to send. The draft survives connection, rejection and tab changes. A press begun on disabled Send does not submit on lift. Blank tabs, resumes and forks keep their own behavior.
 - Locked hosted suites: 1,440 passed on the signed source and 1,600 on development, 25 ignored each. Checked 526 Mobile and 2,868 sibling inputs before and after signing, four arm64 signatures, three profiles, 41 SHA-256 seals, the app and symbol UUID, version stamp and repo labels. No physical iPhone test.
 - **Computer replay.** In the [paced GPUI test](MOBILE_LATENCY_REPORT.md#paced-gpui-replay-not-iphone-timings), the selected folder and editor appeared together on 0/5 touch-up frames on #119 and 5/5 on #120. Median tap to that view: 1,442.32 to 11.92 ms. History ready: 1,442 to 1,438 ms, six requests in each trial. Hosted runs `20261223-170313899-3877061` and `20261223-170835207-3914871`. This measures the UI, not keyboard animation or faster provisioning.
 - **Cloud replay.** With an authenticated SSH connection and the spare's first hello stalled, the median time to open a channel and complete a ping was 1,999.040 to 254.406 ms. Five loopback trials per build, one authentication and one ping each. Only the wait to join a pending refill is capped at 250 ms. The overall deadline is unchanged. Hosted runs `20261223-170313939-3877083` and `20261223-170835211-3914879`. Not a cold Cloud launch or device timing.
+- **Comparison review.** Replayed all seven scenes in `eb1adb8` and verified the managed host had the exact approved bundle: one 108-frame tap, four editor states and two measured charts. The [hosted benchmark helper](../scripts/bench-repo-open/README.md) in `56453b1` reproduces both tests from archived sources.
+- At 01:30:06 UTC the watcher posted internal Discord message `1585469589779775538`. Verified the copy, no mentions or join link, six byte-identical PNGs and one MP4. Discord replaced only a same-size metadata block with `skip`. All 108 encoded packets, timestamps and decoded frames matched.
 
 ## Build 1798073780, time to first dictation audio, December 24, 2026 (UTC)
 
