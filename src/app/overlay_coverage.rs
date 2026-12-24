@@ -79,7 +79,7 @@ fn open_menu(view: &Entity<MobileApp>, cx: &mut VisualTestContext, id: u64) {
     view.update(cx, |app, cx| {
         app.feel.menu = Some(MsgMenu {
             tab: app.active_tab,
-            entry: id,
+            entry: Some(id),
             at: point(px(160.), px(240.)),
             closing: false,
         });
@@ -338,21 +338,63 @@ fn hold_answer(view: &Entity<MobileApp>, cx: &mut VisualTestContext) -> Point<Pi
             .borrow()
             .hits
             .iter()
-            .find(|(target, _)| *target == Target::Message(3))
+            .find(|(target, _)| *target == Target::Transcript(Some(3)))
             .expect("message hit")
             .1
             .center()
     });
+    hold(cx, at);
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.feel.menu.as_ref().unwrap().entry, Some(3))
+    });
+    at
+}
+
+fn hold(cx: &mut VisualTestContext, at: Point<Pixels>) {
     touch(cx, TouchPhase::Started, at);
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(501));
     cx.run_until_parked();
     draw(cx);
     touch(cx, TouchPhase::Ended, at);
-    view.read_with(cx, |app, _| {
-        assert_eq!(app.feel.menu.as_ref().map(|m| m.entry), Some(3))
+}
+
+#[gpui::test]
+fn blank_chat_hold_opens_session_actions_without_selecting_a_message(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |app, _| app.account = Some(fixture_account()));
+    let at = view.read_with(cx, |app, _| {
+        let rec = app.feel.rec.borrow();
+        let area = rec.transcript.unwrap();
+        let at = point(area.center().x, area.bottom() - px(24.));
+        assert!(!rec.hits.iter().any(|(_, b)| b.contains(&at)));
+        at
     });
-    at
+    hold(cx, at);
+    assert!(cx.debug_bounds("msg-select").is_none());
+    for key in ["msg-new-repo", "msg-new-home", "msg-fork", "msg-doom-scroll", "msg-map"] {
+        let b = cx.debug_bounds(key).unwrap_or_else(|| panic!("missing {key}"));
+        assert!(b.size.height >= px(44.) && b.top() >= px(0.) && b.bottom() <= px(844.));
+    }
+    tap(cx, "msg-map");
+    view.update(cx, |app, cx| {
+        assert!(app.map.open());
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.map = Default::default();
+        app.new_tab(cx);
+    });
+    draw(cx);
+    let blank = view.read_with(cx, |app, _| {
+        assert!(app.session.transcript.is_empty());
+        app.feel.rec.borrow().transcript.unwrap().center()
+    });
+    hold(cx, blank);
+    assert!(cx.debug_bounds("msg-select").is_none());
+    tap(cx, "msg-close");
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.tab_order, [0]);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+    });
 }
 
 #[gpui::test]

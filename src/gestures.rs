@@ -26,7 +26,8 @@ pub const SHEET_GRAB: f32 = 64.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Target {
-    Message(u64),
+    /// A message, or the chat background when no message was hit.
+    Transcript(Option<u64>),
     Tab(u64),
 }
 
@@ -246,8 +247,10 @@ impl Gestures {
     }
 
     fn hit(&self, p: Point<Pixels>) -> Option<Target> {
-        // Later recorded = painted on top.
+        // Painted rows (including the pinned prompt) and tabs win over the
+        // viewport. Gaps and the empty area below a short chat have no text.
         self.hits.iter().rev().find(|(_, b)| b.contains(&p)).map(|(t, _)| *t)
+            .or_else(|| self.transcript.filter(|b| b.contains(&p)).map(|_| Target::Transcript(None)))
     }
 
     fn candidate(&self, p: Point<Pixels>) -> Option<Kind> {
@@ -674,7 +677,7 @@ mod tests {
         g.last_t = now;
         g.sheet = Some(Bounds::new(point(px(0.), px(300.)), size(px(390.), px(500.))));
         g.transcript = Some(Bounds::new(point(px(0.), px(100.)), size(px(390.), px(600.))));
-        g.hits.push((Target::Message(7), Bounds::new(point(px(80.), px(100.)), size(px(200.), px(200.)))));
+        g.hits.push((Target::Transcript(Some(7)), Bounds::new(point(px(80.), px(100.)), size(px(200.), px(200.)))));
         g.tick_at(scene, now);
         g
     }
@@ -802,6 +805,30 @@ mod tests {
     }
 
     #[test]
+    fn blank_hold_is_a_viewport_fallback_only() {
+        let start = Instant::now();
+        let scene = Scene { menus: true, at_top: true, ..Default::default() };
+        let mut g = configured(scene, start);
+        let blank = point(px(160.), px(460.));
+        let menu = Action::Menu(Target::Transcript(None), blank);
+        assert_eq!(g.right_click(blank), Some(menu));
+        assert_eq!(g.up(), (None, true));
+        g.down_at(blank, false, start);
+        assert_eq!(g.tick_at(scene, start + std::time::Duration::from_millis(450)).0, [menu]);
+        assert_eq!(g.up(), (None, true));
+        for y in [90., 701.] {
+            assert_eq!(g.long_press(point(blank.x, px(y))), None);
+        }
+        g.down(blank, false);
+        g.moved(point(blank.x, blank.y + px(20.)));
+        assert!(g.dragging());
+        assert_eq!(g.long_press(blank), None);
+        g.set_scene(Scene::default());
+        assert_eq!(g.long_press(blank), None);
+        assert_eq!(g.right_click(blank), None);
+    }
+
+    #[test]
     fn fake_clock_long_press_threshold_cancel_and_scene_change() {
         let start = Instant::now();
         let scene = Scene { menus: true, ..Default::default() };
@@ -819,7 +846,7 @@ mod tests {
             let current = g.scene;
             let actions = g.tick_at(current, start + std::time::Duration::from_millis(450)).0;
             if mode == 0 {
-                assert_eq!(actions, vec![Action::Menu(Target::Message(7), p)]);
+                assert_eq!(actions, vec![Action::Menu(Target::Transcript(Some(7)), p)]);
                 assert_eq!(g.up_at(start), (None, true));
             } else { assert!(actions.is_empty()); }
             assert!(g.tick_at(current, start + std::time::Duration::from_secs(2)).0.is_empty());
@@ -957,7 +984,7 @@ mod tests {
         let mut g = g();
         let scene = Scene { menus: true, ..Default::default() };
         g.tick(scene);
-        g.hits.push((Target::Message(7), Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))));
+        g.hits.push((Target::Transcript(Some(7)), Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))));
         g.down(point(px(10.), px(10.)), false);
         if let Drag::Pending { t0, .. } = &mut g.drag {
             *t0 = Instant::now() - std::time::Duration::from_secs(1);
@@ -1103,8 +1130,8 @@ mod tests {
     fn right_click_opens_menu_on_hit() {
         let mut g = g();
         g.tick(Scene { menus: true, ..Default::default() });
-        g.hits.push((Target::Message(7), Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))));
-        assert!(matches!(g.right_click(point(px(10.), px(10.))), Some(Action::Menu(Target::Message(7), _))));
+        g.hits.push((Target::Transcript(Some(7)), Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))));
+        assert!(matches!(g.right_click(point(px(10.), px(10.))), Some(Action::Menu(Target::Transcript(Some(7)), _))));
         assert_eq!(g.right_click(point(px(200.), px(200.))), None);
     }
 

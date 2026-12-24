@@ -69,7 +69,7 @@ struct Recorded {
 
 struct MsgMenu {
     tab: u64,
-    entry: u64,
+    entry: Option<u64>,
     at: Point<Pixels>,
     closing: bool,
 }
@@ -458,6 +458,7 @@ impl MobileApp {
             menus: chat
                 && !drawer
                 && !map
+                && self.attach.viewer.is_none()
                 && !self.git_info.open
                 && !self.model_picker
                 && !self.dir_picker
@@ -493,14 +494,14 @@ impl MobileApp {
             .iter()
             .filter(|(t, b)| match t {
                 // Messages scrolled under the header are not pressable.
-                Target::Message(_) => {
+                Target::Transcript(_) => {
                     clip.is_some_and(|c| c.contains(&b.center()) || c.intersects(b))
                 }
                 Target::Tab(_) => true,
             })
             .map(|(t, b)| {
                 let b = match (t, clip) {
-                    (Target::Message(_), Some(c)) => b.intersect(&c),
+                    (Target::Transcript(_), Some(c)) => b.intersect(&c),
                     _ => *b,
                 };
                 (*t, b)
@@ -515,17 +516,17 @@ impl MobileApp {
     }
 
     /// Wrap one transcript entry so long press / right click finds it.
-    pub(super) fn feel_hit(&self, target: Target, el: AnyElement) -> AnyElement {
+    pub(super) fn feel_hit(&self, entry: u64, el: AnyElement) -> AnyElement {
         let rec = self.feel.rec.clone();
         let pressed =
-            matches!(&self.feel.menu, Some(m) if Target::Message(m.entry) == target && !m.closing);
+            matches!(&self.feel.menu, Some(m) if m.entry == Some(entry) && !m.closing);
         div()
             .relative()
             .child(el)
             .when(pressed, |d| d.opacity(0.75))
             .child(
                 canvas(
-                    move |b, _, _| rec.borrow_mut().hits.push((target, b)),
+                    move |b, _, _| rec.borrow_mut().hits.push((Target::Transcript(Some(entry)), b)),
                     |_, _, _, _| {},
                 )
                 .absolute()
@@ -816,7 +817,8 @@ impl MobileApp {
             Action::DismissSheet => self.model_picker = false,
             Action::Refresh => self.reconnect(cx),
             Action::Dictate => self.start_overscroll_voice(cx),
-            Action::Menu(Target::Message(entry), at) => {
+            Action::Menu(Target::Transcript(entry), at) => {
+                self.feel.transcript_tap = None;
                 self.feel.menu = Some(MsgMenu {
                     tab: self.active_tab,
                     entry,
@@ -1444,7 +1446,8 @@ impl MobileApp {
         const ROW_HEIGHT: f32 = 44.;
         const INSET: f32 = 5.;
         let actions = self.review_actions();
-        let rows = 6. + if can_close { 1. } else { 0. } + if actions.is_some() { 2. } else { 0. };
+        let rows = 5. + if entry.is_some() { 1. } else { 0. }
+            + if can_close { 1. } else { 0. } + if actions.is_some() { 2. } else { 0. };
         let mh = (rows * ROW_HEIGHT + 2. * INSET).min((f(screen.size.height) - 20.).max(1.));
         let sx = f(m.at.x - screen.origin.x);
         let sy = f(m.at.y - screen.origin.y);
@@ -1521,7 +1524,7 @@ impl MobileApp {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .child(
+                    .when_some(entry, |list, entry| list.child(
                         row("msg-select", if compact { "Select and copy" } else { "Select and copy passage" }, "↔", true, false).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 if !owns_menu(this) { return; }
@@ -1550,7 +1553,7 @@ impl MobileApp {
                                 this.close_menu(cx);
                             }),
                         ),
-                    )
+                    ))
                     .child(shortcut_row("msg-new-repo", SessionShortcut::Repo, "+", cx))
                     .child(shortcut_row("msg-new-home", SessionShortcut::Home, "⌂", cx))
                     .child(shortcut_row("msg-fork", SessionShortcut::Fork, "⑂", cx))

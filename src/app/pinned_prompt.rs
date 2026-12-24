@@ -440,7 +440,7 @@ pub(super) fn transcript(
                 if earlier {
                     pin.into_any_element()
                 } else {
-                    app.feel_hit(crate::gestures::Target::Message(id), pin.into_any_element())
+                    app.feel_hit(id, pin.into_any_element())
                 }
             };
             let measured = pin.layout_as_root(

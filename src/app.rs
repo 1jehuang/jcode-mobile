@@ -2944,7 +2944,7 @@ impl MobileApp {
                 rows.push(
                     transcript_layout::measured_row(
                         row.relative().mt(layout.key.top_margin())
-                            .child(self.feel_hit(crate::gestures::Target::Message(e.id), el))
+                            .child(self.feel_hit(e.id, el))
                             .into_any_element(),
                         layout.key,
                         self.transcript_heights.clone(),
@@ -3214,7 +3214,7 @@ impl MobileApp {
                 .children(self.render_review_notice(t, &glass, window, cx))
                 .into_any_element()
         };
-        // An explicitly selected blank tab has no message to hold for Exit.
+        // Keep double-tap Exit available on a blank review tab too.
         let body = if empty && self.doom_scrolling() {
             div().id("review-blank").flex_1().min_h_0().flex().flex_col()
                 .on_click(cx.listener(Self::transcript_click)).child(body).into_any_element()
