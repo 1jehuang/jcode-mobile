@@ -24,6 +24,7 @@ mod a11y;
 mod android_debug_probe;
 mod attachments;
 mod inline_html;
+pub(crate) mod private_firefox;
 mod deep_link_glue;
 #[path = "push_glue.rs"]
 mod push_glue;
@@ -4291,6 +4292,10 @@ impl MobileApp {
                         })))
                         .child(ink_divider(t.border))
                         .child(default_dir)
+                        .when(private_firefox::available(), |panel| panel.child(
+                            outline_button("private-firefox", "Private Firefox", true, t)
+                                .on_click(cx.listener(|this, _, _, cx| this.private_firefox(None, cx))),
+                        ))
                         .child(self.render_opening_tab(t, cx))
                         .child(ink_divider(t.border))
                         .child(outline_button("new", "New session", true, t).on_click(cx.listener(

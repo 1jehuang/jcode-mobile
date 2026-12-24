@@ -73,7 +73,9 @@ cat > "$APP/Info.plist" <<PLIST
   </dict>
   <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Record sound for videos you attach, or record a voice message and transcribe it into your draft using your Jcode account.</string>
-  <key>NSCameraUsageDescription</key><string>Show a live preview when you tap + and let you take photos or videos to attach to a message.</string>
+  <key>NSCameraUsageDescription</key><string>Take photos or videos for a message, or scan your computer’s Private Firefox pairing code in Settings.</string>
+  <key>NSFaceIDUsageDescription</key><string>Verify it’s you before pairing, controlling your private Firefox browser, or requesting a saved card shortcut.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Connect directly to the Private Firefox computer you pair in Settings.</string>
   <key>DTPlatformName</key><string>iphoneos</string>
   <key>DTPlatformVersion</key><string>27.1</string>
   <key>DTPlatformBuild</key><string>24A94232</string>

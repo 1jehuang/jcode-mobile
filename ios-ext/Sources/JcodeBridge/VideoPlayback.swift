@@ -72,7 +72,7 @@ extension VideoResource: AVAssetResourceLoaderDelegate {
 public func jcode_play_video(_ bytes: UnsafePointer<UInt8>?, _ count: Int, _ mime: UnsafePointer<CChar>?) -> Int32 {
     let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         .filter { $0.activationState == .foregroundActive }.flatMap { $0.windows }
-    guard VideoPreview.current == nil, let window = windows.first(where: { $0.isKeyWindow }),
+    guard VideoPreview.current == nil, let window = windows.first(where: { $0.isKeyWindow && $0.windowLevel == .normal }),
           let root = window.rootViewController, root.viewIfLoaded?.window === window,
           root.presentedViewController == nil, !root.isBeingPresented, !root.isBeingDismissed,
           let resource = VideoResource(bytes, count, mime) else { return 0 }

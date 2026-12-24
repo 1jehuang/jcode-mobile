@@ -1960,6 +1960,7 @@
         "outline_button:literal:delete-account": 1,
         "outline_button:literal:gesture-guide": 1,
         "outline_button:literal:new": 1,
+        "outline_button:literal:private-firefox": 1,
         "outline_button:literal:sign-out": 1
       },
       "coverage": [
@@ -1971,6 +1972,16 @@
             "src/app/status_coverage.rs::local_settings_clear_cannot_erase_a_computer_transcript",
             "src/app/simulator_keyboard_tests.rs::simulator_keyboard_settings_narrow_save_preserves_draft"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "tests": ["src/app/private_firefox.rs::tests::private_firefox_settings_tap_is_local_and_guards_recording"],
+          "note": "Expose the iOS control in a synthetic Settings window and hit-test at 390 and 320 points including larger text and reduced motion. The offline boundary and recording guard preserve the draft and prevent a native launch."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "On a paired iPhone verify camera permission and QR scan, Secure Enclave enrollment, TLS pinning, every biometric gate, shielding on interruptions and separate manual submission with a dummy vault."
         },
         {
           "kind": "platform_device_required",
@@ -1992,7 +2003,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 6
+        "on_click": 7
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_settings",
@@ -4269,6 +4280,16 @@
             "src/app/synced_render_tests.rs::wide_table_gestures_and_link_taps_stay_in_their_own_transcript"
           ],
           "note": "GPUI recognizes a touch on a web label but not on whitespace. The test platform observes the requested URL without opening a browser."
+        },
+        {
+          "kind": "hit_tested",
+          "tests": ["src/app/private_firefox.rs::tests::private_firefox_chat_tap_never_dispatches_to_the_os"],
+          "note": "Raw taps on synthetic synced replies reach the local offline notice only for an exact Private Firefox review host. No action at render, OS URL, pairing link or fill directive."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": ["src/app/private_firefox.rs::tests::agent_review_cannot_choose_transport_enroll_or_authorize"],
+          "note": "The strict review grammar rejects malformed authorities, commands, IPs and query strings. Native site review and device authentication require an iPhone."
         },
         {
           "kind": "state_model_mocked",

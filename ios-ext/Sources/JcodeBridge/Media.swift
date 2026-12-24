@@ -126,6 +126,7 @@ private func readDocument(_ url: URL, video: VideoPreparation, budget: VideoBudg
 private func topController() -> UIViewController? {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.flatMap { $0.windows }.first
+    guard window?.windowLevel == .normal else { return nil }
     var top = window?.rootViewController
     while let next = top?.presentedViewController { top = next }
     return top

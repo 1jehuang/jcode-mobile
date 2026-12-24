@@ -651,7 +651,7 @@ fn inline(parsed: &ParsedInline, t: &Theme, fade: StreamFade, index: usize) -> g
             div()
                 .id(("markdown-link", index))
                 .child(text)
-                .on_click(move |event, _, cx| {
+                .on_click(move |event, window, cx| {
                     let Ok(end) = layout.index_for_position(event.position()) else {
                         return;
                     };
@@ -670,7 +670,11 @@ fn inline(parsed: &ParsedInline, t: &Theme, fade: StreamFade, index: usize) -> g
                         .find(|(r, _)| r.contains(&start) && r.contains(&end))
                     {
                         cx.stop_propagation();
-                        cx.open_url(url);
+                        if let Some(host) = crate::app::private_firefox::review_host(url) {
+                            crate::app::private_firefox::review_tap(host, window, cx);
+                        } else {
+                            cx.open_url(url);
+                        }
                     }
                 }),
         )

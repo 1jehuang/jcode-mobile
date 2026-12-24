@@ -220,7 +220,8 @@ public func jcodeInlineSurfaces(_ bytes: UnsafePointer<UInt8>?, _ length: Int,
 @MainActor private func previewWindow() -> UIWindow? {
     UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         .filter { $0.activationState == .foregroundActive }.flatMap { $0.windows }
-        .first(where: { $0.isKeyWindow })
+        // Never remount an untrusted chat preview in the private browser window.
+        .first(where: { $0.isKeyWindow && $0.windowLevel == .normal })
 }
 
 @MainActor

@@ -1,0 +1,328 @@
+import Foundation
+
+/// Only an absent suggestion can open the trusted settings flow. Never turn a
+/// decoding or validation failure into permission to pair another computer.
+enum PrivateFirefoxEntry: Equatable, Sendable {
+    case settings, request(String)
+
+    init?(_ name: UnsafePointer<CChar>?) {
+        guard let name, name.pointee != 0 else { self = .settings; return }
+        let count = strnlen(name, 121)
+        guard count <= 120,
+              let host = String(bytes: UnsafeRawBufferPointer(start: name, count: count), encoding: .ascii),
+              privateFirefoxHost(host) else { return nil }
+        self = .request(host)
+    }
+}
+
+/// Navigation is a launch choice at sequence zero, never a later keystroke in
+/// a form. The suggested host can only come from this authenticated entry.
+enum PrivateFirefoxLaunch {
+    case idle, authenticated(PrivateFirefoxEntry), started
+
+    mutating func take(openSuggestion: Bool) -> PrivateFirefoxCommand? {
+        guard case .authenticated(let entry) = self else { return nil }
+        if openSuggestion {
+            guard case .request(let host) = entry else { return nil }
+            self = .started
+            return .navigate(host)
+        }
+        self = .started
+        return .frame
+    }
+}
+
+struct PrivateFirefoxPixel: Equatable {
+    static let size = CGSize(width: 800, height: 1040)
+    let x, y: Int
+
+    // The gesture is measured in image coordinates, not the scroll view. Never
+    // clamp taps in a letterbox margin onto a control at the edge of the page.
+    init?(_ point: CGPoint, in size: CGSize) {
+        guard size.width.isFinite, size.height.isFinite,
+              point.x >= 0, point.y >= 0, point.x < size.width, point.y < size.height else { return nil }
+        x = Int(min(799, point.x * Self.size.width / size.width))
+        y = Int(min(1039, point.y * Self.size.height / size.height))
+    }
+
+    static func scrollSteps(_ drag: CGPoint) -> Int? {
+        guard drag.y.isFinite, abs(drag.y) >= 16, abs(drag.y) > abs(drag.x) else { return nil }
+        let steps = Int(min(8, max(1, (abs(drag.y) / 44).rounded())))
+        return drag.y < 0 ? steps : -steps
+    }
+}
+
+extension PrivateFirefoxReply {
+    enum CardAction: Equatable { case fill(String), assign }
+
+    // Never infer the internal manager from missing HTTPS metadata or pixels.
+    // Display and authorization must agree on exactly one verified target.
+    var cardAction: CardAction? {
+        switch (card, host, assignCard) {
+        case (true, let host?, false) where privateFirefoxHost(host): return .fill(host)
+        case (false, nil, true): return .assign
+        default: return nil
+        }
+    }
+}
+
+/// At most one deliberate action can wait for a read. A changed frame, a
+/// timeout, an interruption or an already issued action invalidates the touch.
+struct PrivateFirefoxFrameGate {
+    enum Decision { case send, wait, reject }
+    private var visibleSince: TimeInterval?
+    private var refreshedAt: TimeInterval = 0
+    private(set) var focus: UInt = 0
+    private(set) var frame: PrivateFirefoxReply?
+    private(set) var pending: PrivateFirefoxCommand?
+    private(set) var cardPinned = false
+
+    mutating func invalidate() {
+        visibleSince = nil
+        pending = nil
+    }
+
+    mutating func loseFocus() {
+        focus &+= 1
+        invalidate()
+        // Face ID can temporarily suspend interaction. The in-flight card
+        // command owns its frame until its reply or full teardown.
+        if !cardPinned { frame = nil }
+    }
+
+    /// A response to a request started *before* interruption cannot unshield
+    /// the browser, even if it arrives after the window becomes key again.
+    mutating func verifyFocus(_ requestFocus: UInt, active: Bool) -> Bool {
+        guard active, requestFocus == focus else {
+            frame = nil
+            cardPinned = false
+            invalidate()
+            return false
+        }
+        return true
+    }
+
+    private func fresh(_ now: TimeInterval) -> Bool {
+        visibleSince != nil && (0...1.5).contains(now - refreshedAt)
+    }
+
+    mutating func display(_ next: PrivateFirefoxReply, at now: TimeInterval) -> PrivateFirefoxCommand? {
+        cardPinned = false
+        let same = next.status == .ready && next.host == frame?.host && next.vault == frame?.vault &&
+                   next.card == frame?.card && next.assignCard == frame?.assignCard && next.jpeg == frame?.jpeg
+        frame = next
+        if !same || !fresh(now) {
+            invalidate()
+            // Allow a display pass before accepting a touch on new pixels.
+            visibleSince = now + 1.0 / 30
+        } else if let pending {
+            invalidate()
+            return pending
+        }
+        refreshedAt = now
+        return nil
+    }
+
+    private func acceptsTouch(_ began: TimeInterval, at now: TimeInterval) -> Bool {
+        guard let visibleSince, began >= visibleSince, began <= now else { return false }
+        return fresh(now) && pending == nil && !cardPinned
+    }
+
+    mutating func accept(_ input: PrivateFirefoxCommand, began: TimeInterval,
+                         polling: Bool, at now: TimeInterval) -> Decision {
+        guard acceptsTouch(began, at: now), let frame else { return .reject }
+        switch input {
+        case .frame, .close, .card, .navigate: return .reject
+        case .vault where !frame.vault: return .reject
+        default: break
+        }
+        if polling { pending = input; return .wait }
+        invalidate()
+        return .send
+    }
+
+    // The one explicit card action goes straight to device biometrics.
+    // Never queue or rebase it. Even identical pixels have a new wire sequence.
+    mutating func pinCard(began: TimeInterval, polling: Bool, at now: TimeInterval) -> PrivateFirefoxCommand? {
+        guard !polling, began > refreshedAt, acceptsTouch(began, at: now),
+              frame?.cardAction != nil else { return nil }
+        cardPinned = true
+        invalidate()
+        return .card
+    }
+}
+
+/// The local keyboard accepts one printable ASCII keystroke at a time. In
+/// particular neither pasted strings nor Return become input to the browser.
+struct PrivateFirefoxDraft {
+    private var value = ""
+    var count: Int { value.utf8.count }
+
+    mutating func append(_ key: String) -> Bool {
+        guard key.utf8.count == 1, let byte = key.utf8.first,
+              (32...126).contains(byte), count < 128 else { return false }
+        value.append(key)
+        return true
+    }
+
+    mutating func delete() { _ = value.popLast() }
+    mutating func clear() { value = "" }
+    mutating func take() -> String? {
+        defer { clear() }
+        return value.isEmpty ? nil : value
+    }
+}
+
+#if canImport(UIKit)
+import UIKit
+
+final class PrivateFirefoxViewport: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    var send: ((PrivateFirefoxCommand, TimeInterval) -> Void)?
+    private let picture = UIImageView(frame: CGRect(origin: .zero, size: PrivateFirefoxPixel.size))
+    private lazy var swipe = UIPanGestureRecognizer(target: self, action: #selector(drag(_:)))
+    private var viewport = CGSize.zero
+    private var anchor: PrivateFirefoxPixel?
+    private var began: TimeInterval = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        backgroundColor = .black
+        scrollsToTop = false
+        contentInsetAdjustmentBehavior = .never
+        bouncesZoom = false
+        bounces = false
+        picture.isUserInteractionEnabled = true
+        picture.accessibilityIgnoresInvertColors = true
+        addSubview(picture)
+        contentSize = picture.bounds.size
+        let tap = UITapGestureRecognizer(target: self, action: #selector(click(_:)))
+        tap.delegate = self
+        swipe.maximumNumberOfTouches = 1
+        swipe.delegate = self
+        picture.addGestureRecognizer(tap)
+        picture.addGestureRecognizer(swipe)
+        panGestureRecognizer.require(toFail: swipe)
+        tap.require(toFail: swipe)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var image: UIImage? {
+        get { picture.image }
+        set { picture.image = newValue }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size != viewport, bounds.width > 0, bounds.height > 0 else { return }
+        // A keyboard resize or rotation invalidates the original touch location.
+        anchor = nil
+        let magnified = zoomScale > minimumZoomScale + 0.001
+        let oldScale = zoomScale
+        viewport = bounds.size
+        let fit = min(bounds.width / picture.bounds.width, bounds.height / picture.bounds.height)
+        maximumZoomScale = max(1, fit * 5)
+        minimumZoomScale = fit
+        zoomScale = magnified ? max(fit, min(maximumZoomScale, oldScale)) : fit
+        centerImage()
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerImage() }
+
+    private func centerImage() {
+        picture.center = CGPoint(x: max(bounds.width, picture.frame.width) / 2,
+                                 y: max(bounds.height, picture.frame.height) / 2)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // At fit, vertical swipes scroll Firefox. Once magnified, one-finger
+        // pans inspect the local image and the arrow buttons still scroll Firefox.
+        guard !isDecelerating, !isZooming, !isDragging,
+              gestureRecognizer !== swipe || zoomScale <= minimumZoomScale + 0.001 else { return false }
+        began = touch.timestamp
+        anchor = PrivateFirefoxPixel(touch.location(in: picture), in: picture.bounds.size)
+        return anchor != nil
+    }
+
+    @objc private func click(_ gesture: UITapGestureRecognizer) {
+        guard anchor != nil, !isZooming, !isDecelerating,
+              let p = PrivateFirefoxPixel(gesture.location(in: picture), in: picture.bounds.size) else { return }
+        send?(.tap(x: p.x, y: p.y), began)
+    }
+
+    @objc private func drag(_ gesture: UIPanGestureRecognizer) {
+        guard gesture.state == .ended, let anchor, !isZooming,
+              let steps = PrivateFirefoxPixel.scrollSteps(gesture.translation(in: self)) else { return }
+        send?(.scroll(x: anchor.x, y: anchor.y, steps: steps), began)
+    }
+
+    func scroll(_ steps: Int, began: TimeInterval) {
+        let point = picture.convert(CGPoint(x: bounds.midX, y: bounds.midY), from: self)
+        guard let p = PrivateFirefoxPixel(point, in: picture.bounds.size) else { return }
+        send?(.scroll(x: p.x, y: p.y, steps: steps), began)
+    }
+}
+
+/// Not a chat text field or a paste target. The keyboard sees a secure input
+/// with no surrounding document. Only the explicit Insert button takes text.
+final class PrivateFirefoxKeyboard: UIControl, UIKeyInput {
+    private let label = UILabel()
+    private var draft = PrivateFirefoxDraft()
+    var changed: ((Bool) -> Void)?
+    var rejected: (() -> Void)?
+    var isSecureTextEntry = true
+    var keyboardType: UIKeyboardType = .asciiCapable
+    var returnKeyType: UIReturnKeyType = .done
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    @available(iOS 17.0, *) var inlinePredictionType: UITextInlinePredictionType { get { .no } set {} }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .tertiarySystemFill
+        layer.cornerRadius = 10
+        isAccessibilityElement = true
+        accessibilityLabel = "Private keyboard"
+        accessibilityHint = "Type up to 128 printable ASCII characters. Tap Insert to type in Firefox."
+        accessibilityTraits = .button
+        label.font = .monospacedSystemFont(ofSize: 14, weight: .medium)
+        label.textAlignment = .center
+        label.adjustsFontSizeToFitWidth = true
+        addSubview(label)
+        inputAssistantItem.leadingBarButtonGroups = []
+        inputAssistantItem.trailingBarButtonGroups = []
+        addAction(UIAction { [weak self] _ in self?.becomeFirstResponder() }, for: .primaryActionTriggered)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func layoutSubviews() { super.layoutSubviews(); label.frame = bounds }
+    override var canBecomeFirstResponder: Bool { window?.isKeyWindow == true && !isHidden }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
+    override func paste(_ sender: Any?) {}
+    var hasText: Bool { draft.count > 0 }
+
+    func insertText(_ text: String) {
+        guard isFirstResponder else { return }
+        if text == "\n" || text == "\r" { resignFirstResponder(); return }
+        if draft.append(text) { refresh() }
+        else { rejected?() }
+    }
+
+    func deleteBackward() { draft.delete(); refresh() }
+    func take() -> String? { defer { refresh() }; return draft.take() }
+    func clear() { resignFirstResponder(); draft.clear(); refresh() }
+
+    private func refresh() {
+        label.text = hasText ? "•••  \(draft.count)/128" : "ASCII  0/128"
+        accessibilityValue = "\(draft.count) characters"
+        changed?(hasText)
+    }
+}
+#endif

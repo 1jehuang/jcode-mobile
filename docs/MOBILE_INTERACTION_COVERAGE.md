@@ -2,6 +2,13 @@
 
 ## What this records
 
+Private Firefox has offline Settings and Markdown hit tests. These cover the
+recording guard, preserved draft, narrow layout and in-app-only review link.
+No GPUI fixture can enroll a phone or access a browser. Pairing, system
+biometrics, a real pinned network connection, camera cleanup and protected
+foreground transitions need separate physical-device acceptance with synthetic
+data. See [Private Firefox](PRIVATE_FIREFOX.md).
+
 Native Mermaid diagrams have GPUI checks for streaming, literal fallback,
 shared layout, independent selection, path and label taps, clipboard contents,
 focused zoom, pinch, pan and fit. Raw synced-chat contacts exercise scroll and

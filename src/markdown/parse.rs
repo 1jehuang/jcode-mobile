@@ -206,6 +206,11 @@ impl Document {
 // Links are inert until tapped. Local paths, app actions, custom schemes and
 // credentials must not be handed to the platform by untrusted chat text.
 fn web_url(dest: &str) -> Option<SharedString> {
+    // This one in-app action never reaches the OS. It carries only a DNS
+    // suggestion and is inert until tapped. No enrollment or approval links.
+    if crate::app::private_firefox::review_host(dest).is_some() {
+        return Some(SharedString::from(dest.to_owned()));
+    }
     if dest.len() > 8192 || dest.chars().any(char::is_control) {
         return None;
     }
