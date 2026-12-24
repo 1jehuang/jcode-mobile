@@ -80,6 +80,8 @@ impl Live {
 struct PcmStream {
     sender: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
     pending: Vec<u8>,
+    // Bytes already delivered from the first 50 ms window, never padding.
+    sent_prefix: usize,
     #[cfg(any(target_os = "ios", test))]
     first_pcm: Option<Instant>,
     #[cfg(any(target_os = "ios", test))]
@@ -98,16 +100,26 @@ impl PcmStream {
             let _ = receipt.audio.set(setup.finish(at));
         }
     }
+    /// Let both recognizers start on the first live input packet. Keep the
+    /// next frame aligned to the original 50 ms boundary (normally 5 + 45).
+    #[cfg(any(target_os = "ios", test))]
+    fn send_intro(&mut self) -> Result<(), String> {
+        debug_assert_eq!(self.sent_prefix, 0);
+        self.sent_prefix = self.pending.len();
+        self.send_pending()
+    }
     fn push(&mut self, mut pcm: &[u8]) -> Result<(), String> {
         if self.sender.is_none() {
             return Ok(());
         }
         while !pcm.is_empty() {
-            let count = (1600 - self.pending.len()).min(pcm.len());
+            let target = 1600 - self.sent_prefix;
+            let count = (target - self.pending.len()).min(pcm.len());
             self.pending.extend_from_slice(&pcm[..count]);
             pcm = &pcm[count..];
-            if self.pending.len() == 1600 {
+            if self.pending.len() == target {
                 self.send_pending()?;
+                self.sent_prefix = 0;
             }
         }
         Ok(())
@@ -534,7 +546,7 @@ impl Recording {
         }
     }
 
-    /// Stream mono 16 kHz signed PCM16 in 50ms chunks through a bounded channel.
+    /// Stream mono 16 kHz signed PCM16 in chunks of up to 50 ms through a bounded channel.
     /// Call off the UI thread, just like `start`. Overflow stops capture with an
     /// error rather than silently dropping speech. Drop cancels without flushing.
     pub fn start_stream(pcm: tokio::sync::mpsc::Sender<Vec<i16>>) -> Result<Self, String> {

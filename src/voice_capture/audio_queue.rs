@@ -14,8 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Two one-shot 5 ms buffers replace the first 10 ms of PCM16. Pairing them
-// keeps 50 ms network frames aligned without doubling the ongoing callback rate.
+// Two one-shot 5 ms buffers replace the first 10 ms of PCM16. The first can
+// reach recognition immediately without doubling the ongoing callback rate.
 const BUFFER_BYTES: usize = 320;
 const INTRO_BYTES: usize = BUFFER_BYTES / 2;
 const BUFFER_COUNT: usize = 8;
@@ -415,6 +415,11 @@ impl Queue {
             match inbox.recv_timeout(remaining.min(Duration::from_secs(1))) {
                 Ok(Some(packet)) => {
                     packet.append(&mut audio, &mut meter, live, stream, started, sent)?;
+                    if packet.first_at.is_some() {
+                        // Only while live. An already stopped recording drains
+                        // at full speed and gains nothing from an extra frame.
+                        stream.send_intro()?;
+                    }
                     if live.requested.swap(false, Ordering::AcqRel) {
                         live.publish(super::pcm_wav(&audio).ok());
                     }
@@ -471,7 +476,7 @@ impl Packet {
                 "voice.ios.queue_to_callback",
                 at.saturating_duration_since(started),
             );
-            // An early level never delays or fragments the 50 ms stream frames.
+            // A real level is independent of transport readiness.
             live.level(super::pcm_level(bytes));
             // Use callback arrival, not worker scheduling or meter delivery.
             stream.captured(at);

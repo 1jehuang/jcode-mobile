@@ -305,7 +305,8 @@ fn callback_streams_before_stop_and_keeps_every_sample_from_flush_and_stop() {
                 assert!(started.elapsed() < Duration::from_secs(2));
                 std::thread::yield_now();
             };
-            assert_eq!(first, samples[..800]);
+            assert_eq!(first, samples[..117]);
+            assert_eq!(rx.blocking_recv().unwrap(), samples[117..800]);
             control.send(Request::Stop); // gesture turn
             control.send(Request::Stop); // later synchronous join
         });
@@ -321,6 +322,48 @@ fn callback_streams_before_stop_and_keeps_every_sample_from_flush_and_stop() {
     stream.finish().unwrap();
     assert_eq!(rx.try_recv().unwrap(), samples[800..]);
     assert!(rx.is_closed());
+}
+
+#[test]
+fn first_live_callback_reaches_recognition_before_any_more_audio_or_stop() {
+    for first in [1, 80, 160] {
+        let (queue, control, inbox) = start();
+        let live = Live::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let mut stream = PcmStream::new(Some(tx));
+        let samples: Vec<i16> = (0..1613).map(|i| i - 800).collect();
+        let bytes: Vec<_> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let wav = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                deliver_buffer(&control, &[], INTRO_BYTES);
+                deliver(&control, &bytes[..first * 2]);
+                // The second callback is withheld until the first frame is read.
+                let start = Instant::now();
+                let intro = loop {
+                    if let Ok(intro) = rx.try_recv() {
+                        break intro;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(2));
+                    std::thread::yield_now();
+                };
+                assert_eq!(intro, samples[..first]);
+                for chunk in bytes[first * 2..].chunks(262) {
+                    deliver(&control, chunk);
+                }
+                control.send(Request::Stop);
+            });
+            queue.record(&inbox, &AtomicBool::new(false), &live, &mut stream, None, || {})
+                .unwrap()
+        });
+        assert_eq!(&wav[44..], bytes);
+        assert_eq!(live.state.lock().unwrap().levels.len(), 3); // intro and two full windows
+        assert_eq!(rx.try_recv().unwrap(), samples[first..800]);
+        assert_eq!(rx.try_recv().unwrap(), samples[800..1600]);
+        assert!(rx.try_recv().is_err());
+        stream.finish().unwrap();
+        assert_eq!(rx.try_recv().unwrap(), samples[1600..]);
+        assert!(rx.is_closed() && rx.try_recv().is_err());
+    }
 }
 
 #[test]
@@ -606,14 +649,14 @@ fn paced_first_input_model() {
     for _ in 0..50 {
         let live = Live::default();
         assert!(live.snapshot().is_none()); // request first worker-retained PCM
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
         let (queue, control, inbox) = start();
         let sizes = SCRIPT.with_borrow(|s| s.allocations.clone());
         let started = queue.started.unwrap();
         let times = std::thread::scope(|scope| {
             let producer = scope.spawn(|| {
                 let mut offset = 0;
-                let mut times = [Duration::ZERO; 3];
+                let mut times = [Duration::ZERO; 4];
                 for size in sizes {
                     let end = offset + size;
                     let due = Duration::from_nanos(end as u64 * 1_000_000_000 / 32_000);
@@ -623,9 +666,12 @@ fn paced_first_input_model() {
                     }
                     deliver_buffer(&control, &pcm[offset..end], size);
                     if offset == 0 {
+                        let intro = rx.blocking_recv().unwrap();
+                        times[1] = started.elapsed();
+                        assert_eq!(intro, samples[..end / 2]);
                         loop {
                             if let Some(first) = live.snapshot() {
-                                times[1] = started.elapsed();
+                                times[2] = started.elapsed();
                                 assert_eq!(&first[44..], &pcm[..end]);
                                 break;
                             }
@@ -639,9 +685,9 @@ fn paced_first_input_model() {
                     }
                 }
                 let frame = rx.blocking_recv().unwrap();
-                times[2] = started.elapsed();
+                times[3] = started.elapsed();
                 control.send(Request::Stop);
-                assert_eq!(frame, samples);
+                assert_eq!(frame, samples[INTRO_BYTES / 2..]);
                 times
             });
             let wav = queue
@@ -659,7 +705,7 @@ fn paced_first_input_model() {
         });
         trials.push(times);
     }
-    for (i, label) in ["callback entry", "worker snapshot", "50 ms frame"]
+    for (i, label) in ["callback entry", "first stream PCM", "worker snapshot", "50 ms delivered"]
         .iter()
         .enumerate()
     {

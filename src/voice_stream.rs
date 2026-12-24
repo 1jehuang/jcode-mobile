@@ -38,7 +38,8 @@ impl Events {
 // with the next handshake, so neither operation creates a hole in captured PCM.
 const SEGMENT_SAMPLES: usize = 55 * 16_000;
 const SEGMENT_WALL_TIME: std::time::Duration = std::time::Duration::from_secs(55);
-const BUFFERED_FRAMES: usize = 400; // Twenty seconds of 50 ms frames during setup.
+// Twenty seconds of 50 ms audio, even when iOS splits the first frame in two.
+const BUFFERED_FRAMES: usize = 400 + cfg!(target_os = "ios") as usize;
 const CANCELLED: &str = "Microphone recording was cancelled";
 const VOICE_LIMIT: &str =
     "Cloud voice limit reached. Try again in a minute, or after 00:00 UTC for the daily limit.";
