@@ -1,0 +1,13 @@
+{
+  "before": "build-1798070236",
+  "after": "build-1798073780",
+  "title": "Try the phone or a wired mic",
+  "caption": "Turn the Bluetooth mic off for dictation without disconnecting your headset. Tap again to restore Auto.",
+  "alt_before": "Settings still shows New session and Clear conversation after a tap in the gap above them.",
+  "alt_after": "Bluetooth mic: Off appears above New session. The hint explains that dictation uses the phone or a wired mic.",
+  "fixture": "voice-off",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 1212, 780, 352],
+  "focus": [0, 16, 780, 102]
+}

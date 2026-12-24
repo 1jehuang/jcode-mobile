@@ -4,6 +4,14 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798073780, time to first dictation audio, December 24, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `f557fdfc8ebde7458c8753c19bb56d71d6a74882` on #118 `485dbe09`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `119`. Managed build `20261224-005657813-15`, stamp `20261224-0055+f557fdfc`. IPA SHA-256 `34b0548cddb48ccca771612dea80500f9d50c7a584bd01ffcb785eaedbc1884f`.
+- The composer shows **Starting…** or **Wait…** until the first meter reading, including silence. A slight sideways drift no longer consumes a deliberate upward pull. In Settings, Bluetooth mic defaults to Auto. Off excludes the hands-free input for dictation. [Last dictation](voice-dictation.md#check-a-slow-start) separates swipe travel, mic setup, first audio, meter and live words. Only the last reading stays in memory.
+- **Timing boundary.** The 5 ms in #118 started with a ready recorder. In a replay of #118, delaying activation or input creation by 1,995 ms gave 2,000 ms from START and still 5 ms from ready. The new worker identified the two delays separately, distinguished WAV fallback and delivered all 8,000 samples while the input query was blocked. Hosted runs `20261223-162913946-3577725` and `20261223-165541943-3810037`. Simulated iOS calls, not phone or headset timings. No startup speedup inferred.
+- The locked workspace passed 1,430 tests on the signed source and 1,598 on development, with 24 and 25 ignored respectively. Checked 526 Mobile and 2,868 sibling inputs, the arm64 symbol UUID, four signatures, three profiles, 41 resource seals, bridge exports and startup markers. Checked Auto and Off in both themes at 320 points with 1.8× text on Linux GPUI. No connected iPhone.
+
 ## Build 1798070236, dictation startup and AirPods, December 24, 2026 (UTC)
 
 - **Internal only.** At 00:08:10 UTC App Store Connect showed one `COMPLETE` upload with no errors or warnings. iOS 1.0 build `207f1d1f-4e6c-4615-b4ab-3a6042b61442` was `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. Automatic notification enabled. The next ordinal advanced to `119`.

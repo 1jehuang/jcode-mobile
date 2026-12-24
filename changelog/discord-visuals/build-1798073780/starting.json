@@ -1,0 +1,12 @@
+{
+  "before": "build-1798070236",
+  "after": "build-1798073780",
+  "title": "While the mic starts",
+  "caption": "Hold the swipe until “Starting…” disappears. Even a silent first reading clears the label.",
+  "alt_before": "A microphone sits between two dotted lines. Nothing indicates whether audio has arrived.",
+  "alt_after": "The same microphone and dots have a “Starting…” label on the right.",
+  "fixture": "voice-starting",
+  "appearance": "light",
+  "draft": "",
+  "crop": [162, 1488, 528, 128]
+}
