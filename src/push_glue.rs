@@ -227,6 +227,7 @@ impl MobileApp {
                     return;
                 }
                 self.phone_offline_since = unavailable.then(std::time::SystemTime::now);
+                jcode_mobile_core::connection::set_phone_offline(unavailable);
                 self.phone_path_epoch = self.phone_path_epoch.wrapping_add(1);
                 if unavailable {
                     // A wake in progress still has its original text and

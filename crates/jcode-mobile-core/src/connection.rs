@@ -56,6 +56,8 @@ pub struct Config {
     pub endpoint: Endpoint,
     pub max_reconnect_attempts: Option<u32>,
     pub base_backoff: Duration,
+    /// Device network path. While set, retries wait instead of counting.
+    pub phone_offline: Arc<AtomicBool>,
     pub working_dir: Option<String>,
     /// Defaults saved before on-demand support belong only to the old machine.
     pub directory_workspace: Option<Workspace>,
@@ -111,6 +113,7 @@ impl Config {
             endpoint,
             max_reconnect_attempts: None,
             base_backoff: Duration::from_secs(1),
+            phone_offline: device_path(),
             working_dir: None,
             directory_workspace: None,
             workspace: Workspace::Discover,
@@ -157,6 +160,21 @@ enum Command {
     /// pending reconnect immediately instead of after its backoff.
     Wake,
     Stop,
+}
+
+fn device_path() -> Arc<AtomicBool> {
+    static PATH: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+    PATH.get_or_init(Default::default).clone()
+}
+
+/// Safety net in case a path-restored event is missed. The event itself
+/// (`Connection::wake`) normally ends the wait immediately.
+const OFFLINE_RECHECK: Duration = Duration::from_secs(30);
+
+/// Report the device's network path. While it is unavailable, reconnecting
+/// links wait for it instead of exhausting their retry attempts.
+pub fn set_phone_offline(offline: bool) {
+    device_path().store(offline, Ordering::Relaxed);
 }
 
 /// How long a foreground liveness probe may take before the link is presumed
@@ -842,6 +860,21 @@ fn run(
                 e
             }
         };
+        // With no network path every dial fails instantly. Don't spend the
+        // retry budget on an outage the phone already knows about. Wait for
+        // the path to return, which wakes this link, instead of failing.
+        if config.phone_offline.load(Ordering::Relaxed) {
+            phase(ConnectionPhase::Reconnecting { attempt: attempt.max(1) });
+            crate::timing::event("session retry", "waiting for network path");
+            let mut stopped = false;
+            while config.phone_offline.load(Ordering::Relaxed) {
+                if !inbox.lock().unwrap().sleep(OFFLINE_RECHECK) { stopped = true; break; }
+                if std::mem::take(&mut inbox.lock().unwrap().woken) { break; }
+            }
+            if stopped { break; }
+            attempt = 0;
+            continue;
+        }
         attempt += 1;
         if let Some(max) = config.max_reconnect_attempts
             && attempt > max
@@ -1949,6 +1982,39 @@ mod tests {
             let _ = socket.shutdown(std::net::Shutdown::Both);
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn offline_phone_waits_for_the_path_instead_of_exhausting_retries() {
+        let dials = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = dials.clone();
+        let mut config = Config::custom(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(jcode_sdk::Error::new(jcode_sdk::ErrorKind::Transport, "offline"))
+        }));
+        config.max_reconnect_attempts = Some(1);
+        config.base_backoff = Duration::from_millis(1);
+        let offline = Arc::new(AtomicBool::new(true));
+        config.phone_offline = offline.clone();
+        let (conn, rx) = Connection::start_with_channel(config, None);
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Ok(ConnectionOutput::Phase(ConnectionPhase::Failed { reason })) = rx.recv_timeout(left) {
+                panic!("failed while offline: {reason}");
+            }
+        }
+        assert_eq!(dials.load(Ordering::SeqCst), 1, "no dials while the path is down");
+        offline.store(false, Ordering::Relaxed);
+        conn.wake();
+        let failed = loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                ConnectionOutput::Phase(ConnectionPhase::Failed { .. }) => break true,
+                _ => {}
+            }
+        };
+        assert!(failed);
+        assert!(dials.load(Ordering::SeqCst) >= 2, "redials once the path returns");
+        conn.stop();
     }
 
     #[test]
