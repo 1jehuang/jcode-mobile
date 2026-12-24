@@ -6,7 +6,7 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1798070236, dictation startup and AirPods, December 24, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 00:08:10 UTC App Store Connect showed one `COMPLETE` upload with no errors or warnings. iOS 1.0 build `207f1d1f-4e6c-4615-b4ab-3a6042b61442` was `VALID`, unexpired and `IN_BETA_TESTING`. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`. Automatic notification enabled. The next ordinal advanced to `119`.
 - Signed Mobile `485dbe090ac432037e390563ff91a26b89707db7` on #117 `e3550e55`. Jcode iOS dependency `82d8f134e5690393aa18b19a3889d1a6fd695277`. JcodeTestFlightOrdinal `118`. Managed build `20261223-235753682-15`, stamp `20261223-2356+485dbe09`. IPA SHA-256 `05758cd74f7dd9b939a35550abbc0fb3bf8195a5008f2d73785bafedc11eed78`.
 - Seven voice files only. Offers the hands-free microphone without forcing a route. An authorized upward pull can prepare inactive session preferences, but only crossing START can prompt, activate or open input. The next eligible pull dispatches directly and can claim the microphone after synchronous disposal and deactivation, before processing the previous buffered tail. No mic is held open between recordings.
 - The locked workspace passed 1,421 tests, 24 ignored. The separate paced PCM test passed 50 trials. Verified 524 Mobile and 2,868 sibling source files before and after signing, four arm64 signatures, three distribution profiles, 41 resource seals, voice bridge exports and input route markers. The synthetic integration run preserved all 207,675 samples across 101 captures with 100 forced handoffs, one commit each and no overlap.
