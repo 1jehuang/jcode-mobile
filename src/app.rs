@@ -2286,6 +2286,7 @@ impl MobileApp {
         const RIGHT: f32 = 2.;
         const ADD: f32 = 44.;
         const BAR_CENTER: f32 = 21.; // Centre above the focus underline.
+        const BAR_HEIGHT: f32 = 24.;
         let viewport = (self.content_width() - LEFT - RIGHT - ADD).max(40.);
         let live = tab == self.active_tab;
         let number = self.tab_workspace(tab).number();
@@ -2322,7 +2323,7 @@ impl MobileApp {
                 s.focus * (s.width.clamp(8., 14.) + 16. * (1. - s.focus))
             }).sum::<f32>().min(22.);
             strip = strip.child(
-                tab_mark(width, 2., t.text_strong)
+                tab_mark(width, 2., t.text_strong, 1.)
                     .debug_selector(move || if overview { "map-tab-focus" } else { "tab-focus" }.into())
                     .absolute()
                     .left(px((x - width / 2.).clamp(0., viewport - width)))
@@ -2363,18 +2364,19 @@ impl MobileApp {
                 }
             });
             let width = tab_metrics::mark_width(&slot);
-            let height = metrics.height();
-            let opacity = 0.56 + 0.44 * slot.focus;
+            let progress = metrics.progress();
+            // The track is already faint. Keep it legible in unfocused tabs.
+            let opacity = 0.82 + 0.18 * slot.focus;
             let center = slot.center - left;
             let mark = if busy {
                 let animate = live && (overview || !self.map.visible());
-                div().flex_none().w(px(width)).h(px(height)).child(
+                div().flex_none().w(px(width)).h(px(BAR_HEIGHT)).child(
                     div().size_full()
                         .debug_selector(move || if overview { format!("map-tab-flow-{id}") } else { format!("tab-flow-{id}") })
-                        .child(crate::ink_border::inkflow(id, metrics.ink(t), animate)),
+                        .child(crate::ink_border::inkflow(id, metrics.ink(t), progress, animate)),
                 )
             } else {
-                tab_mark(width, height, metrics.ink(t))
+                tab_mark(width, BAR_HEIGHT, metrics.ink(t), progress)
             };
             strip = strip.child(
                 div()
@@ -2393,7 +2395,7 @@ impl MobileApp {
                     .child(
                         mark.opacity(opacity)
                             .debug_selector(move || if overview { format!("map-tab-mark-{id}") } else { format!("tab-mark-{id}") })
-                            .absolute().left(px(center - width / 2.)).top(px(BAR_CENTER - height / 2.)),
+                            .absolute().left(px(center - width / 2.)).top(px(BAR_CENTER - BAR_HEIGHT / 2.)),
                     )
                     .when(live && !overview, |d| d.child(self.feel_tab_hit(id)))
                     // The root recognizer owns hold-to-scrub; quick taps switch.

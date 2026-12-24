@@ -1,5 +1,5 @@
-//! The session mark describes the conversation. Pen pressure indicates work
-//! without changing the mark's length, pigment or focus underline.
+//! Todo completion sets the session mark's fill and pigment. History size
+//! stays in the accessibility label, not the geometry of the strip.
 use crate::{tabs::Slot, theme::Theme};
 use gpui::Hsla;
 use jcode_mobile_core::{SessionState, mobile_sync::SyncedSession, todos};
@@ -53,10 +53,8 @@ impl Metrics {
         self.total > 0 && self.done == self.total
     }
 
-    pub(super) fn height(&self) -> f32 {
-        // A fixed scale keeps an unrelated tab opening or closing from
-        // resizing every mark. Leave clearance for the underline.
-        (8. + 1.5 * (1. + self.bytes as f32 / 1024.).log2()).min(26.)
+    pub(super) fn progress(&self) -> f32 {
+        self.done as f32 / self.total.max(1) as f32
     }
 
     pub(super) fn ink(&self, t: &Theme) -> Hsla {
@@ -137,18 +135,15 @@ mod tests {
     }
 
     #[test]
-    fn heights_are_bounded_and_distinguish_history_across_orders_of_magnitude() {
-        let heights = [0, 1024, 16 << 10, 256 << 10, 4 << 20, u64::MAX].map(|bytes| {
-            Metrics {
-                bytes,
-                ..Default::default()
-            }
-            .height()
-        });
-        assert_eq!(heights[0], 8.);
-        assert!(heights[..5].windows(2).all(|w| w[1] > w[0]));
-        assert_eq!(heights[5], 26.);
-        assert_eq!(heights[4], heights[5]);
+    fn progress_tracks_todos_not_history_size() {
+        for bytes in [0, 1024, 4 << 20, u64::MAX] {
+            let progress = |done, total| Metrics { bytes, done, total }.progress();
+            assert_eq!(progress(0, 0), 0.);
+            assert_eq!(progress(0, 4), 0.);
+            assert_eq!(progress(1, 4), 0.25);
+            assert_eq!(progress(2, 4), 0.5);
+            assert_eq!(progress(4, 4), 1.);
+        }
     }
 
     #[test]
@@ -197,6 +192,7 @@ mod tests {
             }
         );
         let mut label = String::from("Work");
+        assert_eq!(metrics.progress(), 0.8);
         metrics.describe(&mut label);
         assert_eq!(
             label,
@@ -227,11 +223,13 @@ mod tests {
         );
         let replay = Metrics::read(&session, None);
         assert_eq!((replay.done, replay.total), (1, 1));
+        assert_eq!(replay.progress(), 1.);
         assert!(replay.bytes > 0);
         session.todo_state = Some(todos::snapshot(&session).into_owned());
         assert_eq!(Metrics::read(&session, None), replay);
         session.todo_state = Some(Default::default());
         let cleared = Metrics::read(&session, None);
         assert_eq!((cleared.done, cleared.total), (0, 0));
+        assert_eq!(cleared.progress(), 0.);
     }
 }
