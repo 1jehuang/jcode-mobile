@@ -4,12 +4,20 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798141988, rebuild of 121 with no app changes, December 24, 2026 (UTC)
+
+- **Internal only.** App Store Connect showed the build as `VALID` and `IN_BETA_TESTING` internally at 20:08 UTC. External state `READY_FOR_BETA_SUBMISSION`, waiting for the managed queue. JcodeTestFlightOrdinal `122`.
+- **Signed Mobile** `67a666b0678a2442923a31d3c2b1bcf65d9cc509`. **Jcode** `8d45fe231c9c7e5aaad5d30773f63ce139ed5b33`. **IPA SHA-256** `115413bfac79cb2f3e0dd9f6a5a9654bc29a57f532fc2d4ea2a616c07754d240`. Source SHA-256 `ef75c49397f311d495ada868f5875c0cbd8f4b5ac05ca30ab642d59c63a18074`, identical to 121.
+- Text-only notes because nothing visible changed. The full suite was not rerun. It passed on `4088e59`, which has the same app inputs. No physical iPhone test.
+
 ## Build 1798139701, videos up to 16 MiB to a computer, December 24, 2026 (UTC)
 
-- **External release.** App Store Connect showed build `20930348-9e0c-4a94-8ada-2a9968613c40` as `VALID`, unexpired and `IN_BETA_TESTING` internally and externally. The managed queue reported it live in Public Beta. JcodeTestFlightOrdinal `121`.
-- **Signed Mobile** `4088e596a956d6bb490fd648bcf9ff58a9251fb8`. **Jcode** `8d45fe231c9c7e5aaad5d30773f63ce139ed5b33`. **IPA SHA-256** `61392cee2fc740e475efceb9c64e6f3a9a66651c694bb9f1d95c493e8e7800f9`. Source SHA-256 `ef75c49397f311d495ada868f5875c0cbd8f4b5ac05ca30ab642d59c63a18074`.
+- **Internal only.** At 19:25:06 UTC the managed watcher announced build `20930348-9e0c-4a94-8ada-2a9968613c40` as internal, which requires internal `IN_BETA_TESTING` and external `READY_FOR_BETA_SUBMISSION`. The managed queue did not add a tester group or submit for review until 19:27:16 UTC, so there were no external groups yet.
+- Signed Mobile `4088e596a956d6bb490fd648bcf9ff58a9251fb8`. Jcode `8d45fe231c9c7e5aaad5d30773f63ce139ed5b33`. JcodeTestFlightOrdinal `121`. IPA SHA-256 `61392cee2fc740e475efceb9c64e6f3a9a66651c694bb9f1d95c493e8e7800f9`. Source SHA-256 `ef75c49397f311d495ada868f5875c0cbd8f4b5ac05ca30ab642d59c63a18074`.
 - Clips upload to private R2 through relay commit `5aa7ba9`, Worker version `7ff20867-7d0b-431f-b53a-8671434d99b9` (rollback `3c7dcd1e-5238-4f88-a637-8621585b267d`). A live 12 MiB upload and download matched byte for byte. The computer needs Jcode `8d45fe231` or later. Older ones keep the 1 MiB total.
-- Discord message `1585740116373143645`, text only. **Visual comparisons are pending.** No physical iPhone or complete phone-to-desktop video test.
+- **Daemon replay.** Against the deployed Worker bytes on loopback, the staged `8d45fe231` daemon received a 10,164,193-byte clip intact in the session journal, finished the command and the relay copy was gone. The previous `09a7631c6` daemon got `computer_update_required` for that clip and still accepted a small inline one. No physical iPhone or complete phone-to-desktop video test.
+- Discord message `1585740116373143645`, posted as text only.
+- **External release.** At 19:53:01 UTC on December 24, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `20930348-9e0c-4a94-8ada-2a9968613c40`, mobile source `4088e596a956d6bb490fd648bcf9ff58a9251fb8`.
 
 ## Build 1798074700, start typing from Home, December 24, 2026 (UTC)
 
