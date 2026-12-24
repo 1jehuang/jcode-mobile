@@ -601,6 +601,12 @@ pub(super) struct Heights(
 );
 
 impl Heights {
+    /// An asynchronous size change can invalidate a non-shareable row even
+    /// when its tool input and the transcript width are unchanged.
+    pub(super) fn invalidate(&self, tab: u64, entry: u64) {
+        self.0.borrow_mut().remove(&(tab, entry));
+    }
+
     pub fn get(&self, key: Key) -> Option<Pixels> {
         self.0
             .borrow()

@@ -18,17 +18,23 @@ pub(super) fn header() -> Pixels {
     (crate::system::fs(20.) + px(18.)).max(px(44.))
 }
 
-// Reserve a little chat above/below even a very long document. Count the
-// title, both borders and the measured pin/jump clearance *inside* the cap.
-// Don't base the cap on the visible fraction of a card as it scrolls away.
-fn limit(viewport: f32, clear: f32, header: f32) -> f32 {
-    let room = (viewport * 0.87).min(clear - 12.);
-    (room - header - 2.).floor().clamp(1., 820.)
+// Only the viewport (including keyboard changes) sets the layout budget.
+// The pin and Jump depend on the scroll offset. Let them crop the native
+// surface in place(), never resize it and change the offset that shows Jump.
+fn limit(viewport: f32) -> f32 {
+    (viewport * 0.87 - f32::from(header()) - 2.)
+        .floor()
+        .clamp(1., 820.)
+}
+
+fn fit(height: f32, cap: f32) -> Pixels {
+    px(height.max(64.).min(cap))
 }
 
 #[derive(Clone, Copy, PartialEq)]
 struct Position {
     tab: u64,
+    entry: u64,
     key: u64,
     frame: Bounds<Pixels>,
     clip: Bounds<Pixels>,
@@ -45,7 +51,7 @@ struct Scene {
     pending: Vec<(Position, Entity<Preview>)>,
     visible: Vec<Visible>,
     // Only retain numeric hints, never a WebView or document for hidden rows.
-    sizes: VecDeque<(u64, f32, f32)>,
+    sizes: VecDeque<(u64, f32)>,
     cap: Option<f32>,
 }
 
@@ -67,20 +73,19 @@ impl Host {
 
     pub(super) fn height(&self, key: u64, viewport: f32) -> Pixels {
         let scene = self.0.borrow();
-        let cap = scene
-            .cap
-            .unwrap_or_else(|| limit(viewport, viewport, header().into()));
+        let cap = scene.cap.unwrap_or_else(|| limit(viewport));
         let natural = scene
             .sizes
             .iter()
-            .find(|(id, _, _)| *id == key)
-            .map(|(_, _, h)| *h);
-        px(natural.unwrap_or(cap).max(64.).min(cap))
+            .find(|(id, _)| *id == key)
+            .map(|(_, h)| *h);
+        fit(natural.unwrap_or(cap), cap)
     }
 
     pub(super) fn place(
         &self,
         tab: u64,
+        entry: u64,
         key: u64,
         state: Entity<Preview>,
         frame: Bounds<Pixels>,
@@ -100,6 +105,7 @@ impl Host {
             scene.pending.push((
                 Position {
                     tab,
+                    entry,
                     key,
                     frame,
                     clip,
@@ -147,18 +153,12 @@ fn rect(b: Bounds<Pixels>) -> [f32; 4] {
 
 impl Scene {
     fn commit(&mut self, owner: WeakEntity<MobileApp>, window: &mut Window, cx: &mut App) {
-        if let Some((_, scroll, glass)) = self
+        if let Some((_, scroll, _)) = self
             .viewport
             .take()
             .filter(|(_, scroll, _)| !scroll.bounds().is_empty())
         {
-            let bounds = scroll.bounds();
-            let clear = glass.interactive_bounds(bounds);
-            let cap = limit(
-                bounds.size.height.into(),
-                clear.size.height.into(),
-                header().into(),
-            );
+            let cap = limit(scroll.bounds().size.height.into());
             if self.cap.replace(cap) != Some(cap) && !self.pending.is_empty() {
                 window.request_animation_frame();
             }
@@ -224,7 +224,11 @@ impl MobileApp {
             return;
         };
         let Position {
-            tab, key, frame, ..
+            tab,
+            entry,
+            key,
+            frame,
+            clip,
         } = visible.position;
         // A tab may have switched before the next frame retires the old view.
         if tab != self.active_tab {
@@ -240,23 +244,34 @@ impl MobileApp {
                 // A viewport-sized document (for example a 100vh canvas)
                 // echoes the keyboard-constrained maximum during resize. That
                 // value is not its intrinsic height when the keyboard leaves.
-                if scene.cap.is_some_and(|cap| {
-                    (height - cap).abs() < 1. && (f32::from(frame.size.height) - cap).abs() < 1.
-                }) {
+                let Some(cap) = scene.cap else { return };
+                if (height - cap).abs() < 1. && (f32::from(frame.size.height) - cap).abs() < 1. {
                     return;
                 }
-                let hint = (key, width, height);
-                if scene.sizes.contains(&hint) {
-                    return;
-                }
-                scene.sizes.retain(|(k, _, _)| *k != key);
-                scene.sizes.push_front(hint);
+                // Several measurements can arrive between paints. Apply only the
+                // difference from the last accepted size, not the same frame twice.
+                let previous = scene
+                    .sizes
+                    .iter()
+                    .position(|(k, _)| *k == key)
+                    .and_then(|index| scene.sizes.remove(index))
+                    .map_or(frame.size.height, |(_, h)| fit(h, cap));
+                scene.sizes.push_front((key, height));
                 scene.sizes.truncate(128);
-                if scene
-                    .cap
-                    .is_some_and(|cap| height.max(64.).min(cap) == f32::from(frame.size.height))
-                {
+                let next = fit(height, cap);
+                if previous == next {
                     return;
+                }
+                // The change can exceed overscan. Never cull the resized row
+                // using its old height and replace the live view with a spacer.
+                self.transcript_heights.invalidate(tab, entry);
+                // When scrolling back into a loading card from below, the text
+                // after it is already on screen. Keep that edge still. Leave a
+                // visible top edge alone and let following own the tail.
+                if !self.follow && frame.top() < clip.top() && !self.stream_motion.prepending() {
+                    let mut offset = self.transcript_scroll.offset();
+                    offset.y += previous - next;
+                    self.transcript_scroll.set_offset(offset);
                 }
             }
             Event::Unavailable => {
