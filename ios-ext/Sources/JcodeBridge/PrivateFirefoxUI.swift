@@ -205,7 +205,17 @@ private final class PrivateFirefoxUI: UIViewController {
             show(screen)
             return
         }
-        let address = client.pairedAddress
+        let address: String?
+        switch client.pairing {
+        case .absent: address = nil
+        case .paired(let paired): address = paired
+        case .unavailable:
+            let screen = PrivateFirefoxReview("Pairing unavailable", symbol: "lock.shield")
+            screen.note("Unlock this device and try again. No pairing has been changed.")
+            screen.button("Check Again") { [weak self] _ in self?.review() }
+            show(screen)
+            return
+        }
         let unpaired = entry == .settings ? "Pair a computer" : "No paired computer"
         let screen = PrivateFirefoxReview(address == nil ? unpaired : "Your private browser", symbol: "lock.shield")
         if let notice { screen.note(notice, emphasized: true); self.notice = nil }
@@ -238,12 +248,12 @@ private final class PrivateFirefoxUI: UIViewController {
     }
 
     private func removePairing() {
-        guard active, entry == .settings, let address = client.pairedAddress else { return }
+        guard active, entry == .settings, case .paired(let address) = client.pairing else { return }
         let screen = PrivateFirefoxReview("Remove pairing?", symbol: "trash")
         screen.address("Paired computer", address)
         screen.note("This removes the key from this phone. You’ll need a new code to pair again.")
         screen.button("Remove Pairing", destructive: true) { [weak self] _ in
-            guard let self, self.active, self.entry == .settings else { return }
+            guard let self, self.active, self.entry == .settings, self.client.pairing == .paired(address) else { return }
             do { try self.client.forget(); self.reset("Pairing removed.") }
             catch { self.reset("Could not remove the pairing.") }
         }
@@ -252,7 +262,7 @@ private final class PrivateFirefoxUI: UIViewController {
     }
 
     private func scan() {
-        guard active, entry == .settings, client.pairedAddress == nil, scanner == nil else { return }
+        guard active, entry == .settings, client.pairing == .absent, scanner == nil else { return }
         let screen = PrivateFirefoxReview("Scan the pairing code", symbol: "qrcode.viewfinder")
         screen.note("Point the camera at the code on your own computer. You’ll check its address before pairing.")
         let camera = PrivateFirefoxScanner()

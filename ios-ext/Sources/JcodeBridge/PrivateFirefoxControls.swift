@@ -6,7 +6,7 @@ enum PrivateFirefoxEntry: Equatable, Sendable {
     case settings, request(String)
 
     init?(_ name: UnsafePointer<CChar>?) {
-        guard let name, name.pointee != 0 else { self = .settings; return }
+        guard let name else { self = .settings; return }
         let count = strnlen(name, 121)
         guard count <= 120,
               let host = String(bytes: UnsafeRawBufferPointer(start: name, count: count), encoding: .ascii),

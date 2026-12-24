@@ -57,12 +57,19 @@ final class PrivateFirefoxConnection {
 enum PrivateFirefoxIdentity {
     static let wrapped = Data([123])
     static var record: (PrivateFirefoxEndpoint, Data)?
-    static var address: String? { record?.0.address }
+    static var locked = false
+    static var pairing: PrivateFirefoxPairing {
+        if locked { return .unavailable }
+        return record.map { .paired($0.0.address) } ?? .absent
+    }
     static var signed: [Data] = []
     static var hold = false, invalidated = false
     static var prompt: (@Sendable (Result<Void, PrivateFirefoxError>) -> Void)?
     static func forget() throws { record = nil }
-    static func save(_ endpoint: PrivateFirefoxEndpoint, key: Data) throws { record = (endpoint, key) }
+    static func save(_ endpoint: PrivateFirefoxEndpoint, key: Data) throws {
+        guard pairing == .absent else { throw PrivateFirefoxError.unavailable }
+        record = (endpoint, key)
+    }
     static func load() throws -> (PrivateFirefoxEndpoint, Data) {
         guard let record else { throw PrivateFirefoxError.invalidPairing }
         return record
@@ -231,19 +238,26 @@ struct PrivateFirefoxWireTests {
     static func lifecycle() async throws {
         let client = PrivateFirefoxClient()
         await fails(.invalidPairing) { try await client.pair(qr: "invalid") }
-        precondition(client.pairedAddress == nil)
+        precondition(client.pairing == .absent)
+        Identity.locked = true
+        precondition(client.pairing == .unavailable)
+        await fails(.unavailable) { try await client.pair(qr: Sample.qr()) }
+        Identity.locked = false
+        precondition(Stream.writes.isEmpty && Identity.signed.isEmpty)
         Stream.replies = [Sample.session]
         await fails(.authentication) { try await PrivateFirefoxClient().pair(qr: Sample.qr()) }
         precondition(Identity.signed.isEmpty)
         Stream.replies = [Sample.pair, bytes("N")]
         await fails(.authentication) { try await PrivateFirefoxClient().pair(qr: Sample.qr()) }
-        precondition(client.pairedAddress == nil)
+        precondition(client.pairing == .absent)
         Stream.writes = []
         Identity.signed = []
         Stream.replies = [Sample.pair, Sample.ack, Sample.session, Sample.ack, Sample.frame(), Sample.card,
                           Sample.frame(2, status: 3), Sample.frame(3, status: 2), Sample.frame(4, status: 3)]
         try await client.pair(qr: Sample.qr())
-        precondition(client.pairedAddress == Sample.address)
+        precondition(client.pairing == .paired(Sample.address))
+        await fails(.unavailable) { try await PrivateFirefoxClient().pair(qr: Sample.qr()) }
+        precondition(Stream.writes.count == 1 && Identity.signed.count == 1)
         try await client.connect()
         _ = try await client.send(.frame)
         let sent = try await client.send(.card), denied = try await client.send(.card), vault = try await client.send(.vault)
@@ -309,14 +323,26 @@ struct PrivateFirefoxWireTests {
         precondition(Stream.writes.count == writes)
         Identity.hold = false
 
+        try client.forget()
         let pairing = PrivateFirefoxClient()
         Stream.replies = [Sample.pair, nil]
-        let pair = Task { try await pairing.pair(qr: Sample.qr()) }
+        let concurrent = Task { try await pairing.pair(qr: Sample.qr()) }
+        await until { Stream.waiting != nil }
+        let previous = Data([10])
+        try Identity.save(Sample.invitation.endpoint, key: previous)
+        Stream.waiting?(.success(Sample.ack))
+        await fails(.unavailable) { try await concurrent.value }
+        precondition(Identity.record?.1 == previous)
+        try pairing.forget()
+        Stream.waiting = nil
+        let canceled = PrivateFirefoxClient()
+        Stream.replies = [Sample.pair, nil]
+        let pair = Task { try await canceled.pair(qr: Sample.qr()) }
         await until { Stream.waiting != nil }
         Stream.waiting?(.success(Sample.ack)) // Already queued, but not yet consumed.
-        try pairing.forget()
+        try canceled.forget()
         await fails(.disconnected) { try await pair.value }
-        precondition(pairing.pairedAddress == nil)
+        precondition(canceled.pairing == .absent)
 
         Stream.waiting = nil
         Stream.replies = [nil]
@@ -326,7 +352,7 @@ struct PrivateFirefoxWireTests {
         await fails(.disconnected) { try await pending.value }
         Stream.waiting?(.success(Sample.pair))
         await Task.yield()
-        precondition(Identity.address == nil && Stream.replies.isEmpty)
+        precondition(Identity.pairing == .absent && Stream.replies.isEmpty)
     }
 
     static func main() async throws {

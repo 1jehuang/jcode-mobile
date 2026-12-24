@@ -1,5 +1,10 @@
 import Foundation
 
+// A locked or unreadable record is not permission to enroll another computer.
+enum PrivateFirefoxPairing: Equatable {
+    case absent, paired(String), unavailable
+}
+
 // One operation spans all callbacks for one user action. Completion, deadline
 // and close race only on the main actor. Late callbacks can never resume a
 // continuation twice or satisfy a subsequent read on the same stream.
@@ -71,7 +76,7 @@ final class PrivateFirefoxClient {
     private var operation: PrivateFirefoxOperation?
     private var closed = false
 
-    var pairedAddress: String? { PrivateFirefoxIdentity.address }
+    var pairing: PrivateFirefoxPairing { PrivateFirefoxIdentity.pairing }
 
     func forget() throws {
         close()
@@ -88,6 +93,7 @@ final class PrivateFirefoxClient {
     }
 
     func pair(qr: String) async throws {
+        guard pairing == .absent else { throw PrivateFirefoxError.unavailable }
         guard let pairing = PrivateFirefoxInvitation(qr) else { throw PrivateFirefoxError.invalidPairing }
         try await open(pairing)
     }

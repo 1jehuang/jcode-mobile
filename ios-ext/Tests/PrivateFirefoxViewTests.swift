@@ -34,7 +34,7 @@ struct PrivateFirefoxViewTests {
 
     static func entry() {
         func decode(_ name: String) -> PrivateFirefoxEntry? { name.withCString { PrivateFirefoxEntry($0) } }
-        precondition(PrivateFirefoxEntry(nil) == .settings && decode("") == .settings)
+        precondition(PrivateFirefoxEntry(nil) == .settings && decode("") == nil)
         precondition(decode("demo.test") == .request("demo.test"))
         let long = String(repeating: "a", count: 60) + "." + String(repeating: "b", count: 54) + ".test"
         precondition(long.utf8.count == 120 && decode(long) == .request(long))

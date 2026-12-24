@@ -27,7 +27,11 @@ enum PrivateFirefoxIdentity {
         return (address, attributes[kSecValueData] as? Data)
     }
 
-    static var address: String? { try? lookup(includeKey: false).address }
+    static var pairing: PrivateFirefoxPairing {
+        do { return .paired(try lookup(includeKey: false).address) }
+        catch PrivateFirefoxError.invalidPairing { return .absent }
+        catch { return .unavailable }
+    }
 
     static func load() throws -> (PrivateFirefoxEndpoint, Data) {
         let item = try lookup(includeKey: true)
@@ -46,9 +50,9 @@ enum PrivateFirefoxIdentity {
             kSecValueData: endpoint.pin + key
         ]
         let record = query.merging(values) { _, new in new }
-        var status = SecItemAdd(record as CFDictionary, nil)
-        if status == errSecDuplicateItem { status = SecItemUpdate(query as CFDictionary, values as CFDictionary) }
-        guard status == errSecSuccess else { throw PrivateFirefoxError.unavailable }
+        // Another writer may have paired while the biometric sheet was up.
+        // Replacement always requires an explicit removal in Settings.
+        guard SecItemAdd(record as CFDictionary, nil) == errSecSuccess else { throw PrivateFirefoxError.unavailable }
     }
 
     static func forget() throws {
