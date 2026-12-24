@@ -458,7 +458,7 @@ impl MobileApp {
         (self.auth_generation, self.active_tab, epoch)
     }
 
-    fn may_retry_read(&self, problem: Notice) -> bool {
+    pub(super) fn may_retry_read(&self, problem: Notice) -> bool {
         // A receipt or even an empty successful read can arrive between
         // layout and touch-up. Don't reconnect a now-healthy session.
         let current = match (&self.session.phase, problem.kind) {

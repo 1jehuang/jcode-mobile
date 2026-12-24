@@ -217,16 +217,21 @@ fn offline_open_reconnect_restarts_read_only_delivery_polls(cx: &mut gpui::TestA
         tab
     });
     draw(cx);
-    assert!(cx.debug_bounds("loading-screen").is_some());
+    assert!(cx.debug_bounds("loading-screen").is_none());
+    let queued = cx.debug_bounds("computer-queued-0").expect("a retained send must stay visible");
+    assert!(cx.debug_bounds("retry-connection").is_none());
     cx.dispatcher.run_until_parked();
     cx.executor().advance_clock(SLOW_AFTER);
     draw(cx);
     assert!(cx.debug_bounds("loading-screen").is_none());
+    let retry = cx.debug_bounds("retry-connection").unwrap();
+    assert!(cx.debug_bounds("computer-queued-0").unwrap().bottom() <= retry.top());
+    assert!(retry.bottom() <= cx.debug_bounds("chat-composer").unwrap().top());
     tap(cx, "retry-connection");
     pump_until(cx, |_| fixture.started.load(Ordering::SeqCst) == 3);
     view.read_with(cx, |app, _| assert_eq!(app.synced.chats[&tab].poll_generation, 1));
     draw(cx);
-    assert!(cx.debug_bounds("loading-screen").is_some(), "read retry gets a fresh deadline");
+    assert_eq!(cx.debug_bounds("computer-queued-0"), Some(queued), "retry does not hide the receipt");
     assert!(cx.debug_bounds("retry-connection").is_none());
     fixture.status.send(()).unwrap();
     fixture.history.send(()).unwrap();

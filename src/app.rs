@@ -3001,6 +3001,13 @@ impl MobileApp {
         let compact = space != OpenSpace::Full;
         let composer_only = space == OpenSpace::ComposerOnly && chat_error.is_none();
         let feedback = match problem {
+            // A retained outbox card is real content, even before the first
+            // history arrives. Keep it visible alongside a safe read retry.
+            Some(p) if has_queue && self.is_local_chat() && self.may_retry_read(p) => {
+                rows.push(div().w_full().h(px(48.)).flex_none().flex()
+                    .child(self.connection_panel(p, true, t, cx)).into_any_element());
+                Some(Placement::Panel(p))
+            }
             Some(p) if !empty || composer_only => Some(Placement::Docked(p)),
             Some(p) if chat_error.is_none()
                 && (opening || (self.session.session_id.is_some() && recent.is_none()) || self.keyboard_up) => Some(Placement::Panel(p)),
@@ -3015,7 +3022,7 @@ impl MobileApp {
         };
         let body = if composer_only && feedback.is_some() {
             div().flex_1().min_h_0().into_any_element()
-        } else if let Some(Placement::Panel(problem)) = feedback {
+        } else if empty && let Some(Placement::Panel(problem)) = feedback {
             self.connection_panel(problem, compact, t, cx)
         } else if opening {
             loading_screen("Opening session…", t, self.started, compact).into_any_element()
