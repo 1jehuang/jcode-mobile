@@ -84,7 +84,9 @@ impl SessionState {
     ) {
         let (history, live) = self.transcript.split_at(self.history_len.min(self.transcript.len()));
         let mut prior = std::mem::take(&mut self.prompt_echoes);
-        self.prompt_echoes.seen = end;
+        // A delayed, shorter snapshot can also arrive between turns. Only
+        // clearing the transcript should make an old ordinal eligible again.
+        self.prompt_echoes.seen = end.max(prior.seen);
         // A completed assistant reply removes its prompt from the live tail.
         // Its sheet is still eligible for this one snapshot, never a later
         // replacement. No media is cached outside the visible transcript.
@@ -94,7 +96,6 @@ impl SessionState {
             settled
         } else { &[] };
         if settled.is_empty() && !live.iter().any(|row| row.role == Role::User) { return; }
-        self.prompt_echoes.seen = end.max(prior.seen);
         let uploading = self.local_turn.outgoing.filter(|_| self.uploading_media());
         let prompts: Vec<_> = history.iter().filter(|e| e.is_prompt()).collect();
         let base = self.hidden_user_prompts.unwrap_or_default();
@@ -148,7 +149,19 @@ impl SessionState {
                 }
             }
             let Some((ordinal, target)) = matched else {
-                if !completed && let Some(ids) = group { self.prompt_echoes.groups.insert(row.id, ids); }
+                if !completed {
+                    // Acceptance can race a second, older refresh that hides
+                    // the very slot seen during upload. Keep its original
+                    // lower bound until that part of history is visible again.
+                    if base + prompts.len() < prior.seen {
+                        for entry in rows {
+                            if let Some(floor) = prior.raced.get(&entry.id) {
+                                self.prompt_echoes.raced.insert(entry.id, *floor);
+                            }
+                        }
+                    }
+                    if let Some(ids) = group { self.prompt_echoes.groups.insert(row.id, ids); }
+                }
                 continue;
             };
             cursor = base + ordinal + 1;

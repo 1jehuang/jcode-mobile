@@ -3842,6 +3842,31 @@ mod tests {
     }
 
     #[test]
+    fn history_video_echo_idle_stale_snapshot_does_not_reopen_an_identical_sheet() {
+        let session = || "session_exec-live".to_owned();
+        let mut s = SessionState { phase: ConnectionPhase::Connected, ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        let movie = clip(1);
+        let sheet = movie.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        let rows = || vec![hm("user", "first"), hm("user", "same")];
+        s.apply_history(session(), rows(), vec![rendered(1, &sheet)]);
+        s.apply_history(session(), vec![hm("user", "first")], vec![]);
+        s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        s.attach_images_to_last_prompt(vec![movie.clone()]);
+        ev(&mut s, E::MessageAccepted { session_id: session() });
+        s.apply_history(session(), rows(), vec![rendered(1, &sheet)]);
+        assert_eq!(s.transcript.len(), 3);
+        assert_eq!(s.images_for(s.transcript[1].id), [sheet.clone()]);
+        assert_eq!(s.images_for(s.transcript[2].id), [movie.clone()]);
+        let mut current = rows();
+        current.push(hm("user", "same"));
+        s.apply_history(session(), current, vec![rendered(1, &sheet), rendered(2, &sheet)]);
+        assert_eq!(s.transcript.len(), 3);
+        assert_eq!(s.images_for(s.transcript[1].id), [sheet]);
+        assert_eq!(s.images_for(s.transcript[2].id), [movie]);
+    }
+
+    #[test]
     fn history_video_echo_reuses_only_verified_same_session_prompt_ordinals() {
         let mut s = SessionState::default();
         s.apply_history(sid(), vec![hm("user", "same"), hm("user", "same")],
@@ -3931,6 +3956,25 @@ mod tests {
         assert_eq!(s.images_for(s.transcript[0].id), [clip(1)]);
         s.apply_history(session(), vec![hm("user", "same")], vec![]);
         assert!(s.images.is_empty());
+    }
+
+    #[test]
+    fn history_video_echo_shorter_history_before_acceptance_keeps_the_raced_slot() {
+        let session = || "session_exec-live".to_owned();
+        let mut s = SessionState { phase: ConnectionPhase::Connected, session_id: Some(session()), ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        let movie = clip(1);
+        s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        s.attach_images_to_last_prompt(vec![movie.clone()]);
+        let sheet = movie.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        s.apply_history(session(), vec![hm("user", "same")], vec![rendered(0, &sheet)]);
+        s.apply_history(session(), vec![], vec![]);
+        ev(&mut s, E::MessageAccepted { session_id: session() });
+        s.apply_history(session(), vec![hm("user", "same"), hm("user", "same")],
+            vec![rendered(0, &sheet), rendered(1, &sheet)]);
+        assert_eq!(s.transcript.len(), 2);
+        assert_eq!(s.images_for(s.transcript[0].id), [movie]);
+        assert_eq!(s.images_for(s.transcript[1].id), [sheet]);
     }
 
     #[test]
