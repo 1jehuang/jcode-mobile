@@ -216,7 +216,8 @@ impl RenderOnce for Card {
                             |_, _, _| (),
                             move |bounds, _, window, cx| {
                                 if inline {
-                                    self.host.place(self.tab, id, paint, bounds, window);
+                                    self.host
+                                        .place(self.tab, self.entry, id, paint, bounds, window);
                                     return;
                                 }
                                 // Never pass a live document to the passive snapshot API,

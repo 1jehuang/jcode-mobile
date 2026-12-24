@@ -106,6 +106,12 @@ class BundleOrdinalTests(unittest.TestCase):
         (root / 'scripts').mkdir()
         shutil.copy(Path(__file__).with_name('ios-bundle.sh'), root / 'scripts')
         (root / 'scripts/testflight_ordinal.py').write_text('open("lookup", "w").close()\nprint(87)\n')
+        (root / 'scripts/testflight_source.py').write_text(
+            'import os, sys\nprint("a" * 40, ("c" if len(sys.argv) > 1 and os.getenv("DRIFT") else "b") * 64)\n')
+        (root / 'scripts/ios-ext.sh').write_text('#!/bin/sh\nexit 0\n')
+        (root / 'scripts/ios-ext.sh').chmod(0o700)
+        (root / 'compiler').write_text('#!/bin/sh\necho "$@" > compiler.args\n')
+        (root / 'compiler').chmod(0o700)
         for name in ['ios-res/Assets.car', 'ios-res/AppIcon60x60@2x.png', 'ios-res/PrivacyInfo.xcprivacy',
                      'target/aarch64-apple-ios/release/jcode-mobile', 'target/aarch64-apple-ios-sim/release/jcode-mobile',
                      '.appstoreconnect/signing/appstore.mobileprovision']:
@@ -113,8 +119,8 @@ class BundleOrdinalTests(unittest.TestCase):
             (root / name).touch()
         (root / 'rcodesign').write_text('#!/bin/sh\ncp target/ios/Payload/JcodeMobile.app/Info.plist signed.plist\n')
         (root / 'rcodesign').chmod(0o700)
-        self.env = dict(HOME=str(root), PATH=f'{root}:{os.environ["PATH"]}', CARGO='true',
-                        NO_IOS_EXT='1', BUILD_NUMBER='1797770610')
+        self.env = dict(HOME=str(root), PATH=f'{root}:{os.environ["PATH"]}', CARGO='compiler',
+                        BUILD_NUMBER='1797770610')
 
     def bundle(self, *args, **env):
         subprocess.run(['bash', 'scripts/ios-bundle.sh', *args], cwd=self.root, env={**self.env, **env},
@@ -126,15 +132,28 @@ class BundleOrdinalTests(unittest.TestCase):
         for env, expected in [({'TESTFLIGHT_ORDINAL': '999999999'}, '999999999'), ({}, '87')]:
             info = self.bundle('--testflight', **env)
             self.assertEqual(info['JcodeTestFlightOrdinal'], expected)
+            self.assertEqual(info['JcodeSourceRevision'], 'a' * 40)
+            self.assertEqual(info['JcodeSourceSHA256'], 'b' * 64)
+            self.assertIn('--locked', (self.root / 'compiler.args').read_text().split())
             self.assertEqual(info['CFBundleVersion'], '1797770610')
             self.assertEqual(info, plistlib.loads((self.root / 'signed.plist').read_bytes()))
             self.assertEqual((self.root / 'lookup').exists(), not env)
 
     def test_unsigned_and_simulator_runs_do_not_lookup_or_stamp(self):
         for env in [{}, {'SIM': '1'}, {'TESTFLIGHT_ORDINAL': '88'}]:
-            self.assertNotIn('JcodeTestFlightOrdinal', self.bundle(**env))
+            info = self.bundle(**env)
+            self.assertNotIn('JcodeTestFlightOrdinal', info)
+            self.assertNotIn('JcodeSourceRevision', info)
+            self.assertNotIn('JcodeSourceSHA256', info)
+            self.assertNotIn('--locked', (self.root / 'compiler.args').read_text().split())
         self.assertFalse((self.root / 'lookup').exists())
         self.assertFalse((self.root / 'signed.plist').exists())
+
+    def test_unpinned_build_or_mid_compile_change_cannot_reach_signing(self):
+        for flag in ('SIM', 'GPUI_LOCAL', 'NO_IOS_EXT', 'DRIFT'):
+            with self.subTest(flag=flag), self.assertRaises(subprocess.CalledProcessError):
+                self.bundle('--testflight', TESTFLIGHT_ORDINAL='88', **{flag: '1'})
+            self.assertFalse((self.root / 'signed.plist').exists())
 
     def test_bad_override_cannot_reach_packaging_or_trigger_lookup(self):
         for value in ('', '0', '01', '-1', '1.0', ' 1', '1\n', '１', '2</string>', '1000000000'):

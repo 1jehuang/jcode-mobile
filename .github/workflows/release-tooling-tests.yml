@@ -14,6 +14,10 @@ on:
       - 'scripts/asc.py'
       - 'scripts/asc_public_beta.py'
       - 'scripts/asc_upload.py'
+      - 'scripts/ios-bundle.sh'
+      - 'scripts/testflight_source.py'
+      - 'scripts/testflight_ordinal.py'
+      - 'scripts/test_testflight_ordinal.py'
       - 'scripts/testflight_watch.py'
       - 'scripts/testflight_external.py'
       - 'scripts/install-release-announcer.sh'
@@ -37,6 +41,10 @@ on:
       - 'scripts/asc.py'
       - 'scripts/asc_public_beta.py'
       - 'scripts/asc_upload.py'
+      - 'scripts/ios-bundle.sh'
+      - 'scripts/testflight_source.py'
+      - 'scripts/testflight_ordinal.py'
+      - 'scripts/test_testflight_ordinal.py'
       - 'scripts/testflight_watch.py'
       - 'scripts/testflight_external.py'
       - 'scripts/install-release-announcer.sh'
@@ -77,6 +85,8 @@ jobs:
         run: python3 scripts/cloud-runtime-readiness-test.py
       - name: Test release formatting and delivery safety offline
         run: python3 -m unittest discover -s scripts -p 'test_*release.py' -v
+      - name: Check signed TestFlight source and ordinal routing
+        run: python3 -m unittest discover -s scripts -p 'test_testflight_ordinal.py' -v
       - name: Check release installer syntax
         run: bash -n scripts/install-release-announcer.sh
       - name: Test TestFlight notes and distribution integration offline

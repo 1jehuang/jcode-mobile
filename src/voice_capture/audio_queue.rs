@@ -2,7 +2,7 @@
 //! queue. Its callback copies one small buffer, never waits for a receiver, and
 //! never touches the network, WAV, meter, recorder or session.
 
-use super::{Live, PcmStream};
+use super::{Live, Mic, PcmStream};
 use std::{
     ffi::c_void,
     ptr,
@@ -14,8 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Two one-shot 5 ms buffers replace the first 10 ms of PCM16. Pairing them
-// keeps 50 ms network frames aligned without doubling the ongoing callback rate.
+// Two one-shot 5 ms buffers replace the first 10 ms of PCM16. The first can
+// reach recognition immediately without doubling the ongoing callback rate.
 const BUFFER_BYTES: usize = 320;
 const INTRO_BYTES: usize = BUFFER_BYTES / 2;
 const BUFFER_COUNT: usize = 8;
@@ -248,6 +248,13 @@ unsafe extern "C" fn input(
     }
 }
 
+/// Native launch bookkeeping. Do not query the route or lower worker priority
+/// until both the meter and the stream have their first live samples.
+pub(super) struct Launch<'a> {
+    pub sent: Instant,
+    pub after_input: &'a dyn Fn(),
+}
+
 pub(super) struct Queue {
     raw: QueueRef,
     control: Arc<Control>,
@@ -259,6 +266,7 @@ impl Queue {
     /// after recording has begun, or turn a callback failure into a fallback.
     pub(super) fn start(
         control: &Arc<Control>,
+        mic: Mic,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<Self>, String> {
         let _span = crate::perf::span("voice.ios.queue_start");
@@ -310,16 +318,27 @@ impl Queue {
             return queue.unsupported();
         }
         queue.started = Some(started);
-        // IsRunning can lag a successful AudioQueueStart. Actual input is also
-        // proof of native readiness. Neither path waits for a full relay frame.
+        // Give local input 24 preferred I/O cycles *after* a successful
+        // start, not during a blocking OS call. A headset can take longer
+        // to establish its route. Neither limit applies to a running queue.
+        let deadline = match mic {
+            Mic::PhoneOrWired => Instant::now() + Duration::from_millis(120),
+            Mic::Automatic => started + Duration::from_secs(1),
+        };
         while !control.received.load(Ordering::Acquire) && !queue.running() {
             if cancelled() {
                 return Err("Recording interrupted during setup".into());
             }
-            if started.elapsed() >= Duration::from_secs(1) {
+            // Input can arrive *inside* the property query, even if it
+            // returns a stale IsRunning flag right at the deadline.
+            if control.received.load(Ordering::Acquire) {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return queue.unsupported();
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(remaining.min(Duration::from_millis(2)));
         }
         Ok(Some(queue))
     }
@@ -388,9 +407,10 @@ impl Queue {
         cancel: &AtomicBool,
         live: &Live,
         stream: &mut PcmStream,
-        sent: Option<Instant>,
+        launch: Option<Launch<'_>>,
         release_mic: impl FnOnce(),
     ) -> Result<Vec<u8>, String> {
+        let sent = launch.as_ref().map(|l| l.sent);
         let started = self.started.ok_or("Microphone input was not started")?;
         let mut audio = Vec::new();
         let mut meter = super::PcmMeter::default();
@@ -403,6 +423,14 @@ impl Queue {
             match inbox.recv_timeout(remaining.min(Duration::from_secs(1))) {
                 Ok(Some(packet)) => {
                     packet.append(&mut audio, &mut meter, live, stream, started, sent)?;
+                    if packet.first_at.is_some() {
+                        // Only while live. An already stopped recording drains
+                        // at full speed and gains nothing from an extra frame.
+                        stream.send_intro()?;
+                        if let Some(launch) = &launch {
+                            (launch.after_input)();
+                        }
+                    }
                     if live.requested.swap(false, Ordering::AcqRel) {
                         live.publish(super::pcm_wav(&audio).ok());
                     }
@@ -459,7 +487,7 @@ impl Packet {
                 "voice.ios.queue_to_callback",
                 at.saturating_duration_since(started),
             );
-            // An early level never delays or fragments the 50 ms stream frames.
+            // A real level is independent of transport readiness.
             live.level(super::pcm_level(bytes));
             // Use callback arrival, not worker scheduling or meter delivery.
             stream.captured(at);

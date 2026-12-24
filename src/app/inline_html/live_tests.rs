@@ -338,6 +338,124 @@ fn clipped_pans_release_follow_and_hidden_cards_cannot_scroll_the_next_chat(
 }
 
 #[gpui::test]
+fn scrolling_past_jump_threshold_only_clips_a_live_preview(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (_native, view, cx) = page(cx);
+    let id = latest()[0]["id"].as_u64().unwrap();
+    view.update(cx, |app, cx| {
+        let mut prompt = entry(0, "unused");
+        prompt.role = Role::User;
+        prompt.tool_calls.clear();
+        prompt.text = "Compare the options\nand show me the result".into();
+        app.session.transcript.insert(0, prompt);
+        cx.notify();
+    });
+    settle(cx);
+    measure(cx, id, 2000.);
+    let initial = body(cx);
+    let max = view.read_with(cx, |app, _| app.transcript_scroll.max_offset().y);
+    assert!(cx.debug_bounds("pinned-prompt-0-1").is_some());
+    assert!(cx.debug_bounds("jump").is_none());
+    TEST_BATCHES.take();
+    native::event(id, 3, 0., 58.);
+    for _ in 0..6 {
+        settle(cx);
+        let current = body(cx);
+        assert_eq!(
+            current.size, initial.size,
+            "showing Jump must not resize the page"
+        );
+        assert_eq!(current.top(), initial.top() + px(58.));
+        let jump = cx.debug_bounds("jump").expect("Jump stays visible");
+        let card = &latest()[0];
+        assert_eq!(card["id"], id);
+        assert!(card["source"].is_null());
+        let bottom = card["clip"][1].as_f64().unwrap() + card["clip"][3].as_f64().unwrap();
+        assert!(bottom <= f32::from(jump.top()) as f64 + 1.);
+        view.read_with(cx, |app, _| {
+            assert!(!app.follow);
+            assert_eq!(app.transcript_scroll.max_offset().y, max);
+            assert_eq!(app.transcript_scroll.offset().y, px(58.) - max);
+        });
+    }
+    assert_eq!(TEST_BATCHES.take().len(), 1, "no idle web view updates");
+}
+
+#[gpui::test]
+fn late_measurements_above_the_reader_keep_the_next_message_in_place(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (_native, view, cx) = page(cx);
+    cx.simulate_resize(size(px(390.), px(1194.)));
+    view.update(cx, |app, cx| {
+        app.device = Some((390., 1194.));
+        cx.notify();
+    });
+    settle(cx);
+    let id = latest()[0]["id"].as_u64().unwrap();
+    let preview = body(cx);
+    view.update(cx, |app, cx| {
+        let mut later = entry(3, "unused");
+        later.tool_calls.clear();
+        later.text = "Later messages\n\n".repeat(100);
+        app.session.transcript.push(later);
+        app.follow = false;
+        // Reading back into an older card with just its bottom edge on screen.
+        let scroll = &app.transcript_scroll;
+        let mut offset = scroll.offset();
+        offset.y += scroll.bounds().top() + px(40.) - preview.bottom();
+        scroll.set_offset(offset);
+        cx.notify();
+    });
+    settle(cx);
+    let next = cx.debug_bounds("entry-3").unwrap();
+    let bottom = body(cx).bottom();
+    assert_eq!(latest()[0]["id"], id);
+    for height in [116., 196., 72., 2400., 110.] {
+        // Several reports can land before paint. Growing back to the cap can
+        // exceed the transcript's overscan. Keep the same live mount either way.
+        let width = f32::from(preview.size.width).round();
+        native::event(id, 1, width, 242.);
+        native::event(id, 1, width, 242.);
+        measure(cx, id, height);
+        assert_eq!(
+            cx.debug_bounds("entry-3"),
+            Some(next),
+            "text below a loading card moved"
+        );
+        assert_eq!(body(cx).bottom(), bottom);
+        assert_eq!(body(cx).size.height, px(height).min(preview.size.height));
+        assert_eq!(latest()[0]["id"], id);
+        view.read_with(cx, |app, _| assert!(!app.follow));
+    }
+}
+
+#[gpui::test]
+fn sizing_a_preview_below_the_reader_preserves_the_drag_and_visible_top(cx: &mut TestAppContext) {
+    let (_native, view, cx) = page(cx);
+    let id = latest()[0]["id"].as_u64().unwrap();
+    let top = body(cx).top();
+    let initial = view.read_with(cx, |app, _| app.transcript_scroll.offset().y);
+    native::event(id, 3, 0., 90.);
+    settle(cx);
+    view.update(cx, |app, cx| {
+        let mut later = entry(3, "unused");
+        later.tool_calls.clear();
+        later.text = "More text arriving\n\n".repeat(24);
+        app.session.transcript.push(later);
+        cx.notify();
+    });
+    for height in [92., 222., 600.] {
+        measure(cx, id, height);
+        assert_eq!(body(cx).top(), top + px(90.));
+        assert_eq!(latest()[0]["id"], id);
+        view.read_with(cx, |app, _| {
+            assert!(!app.follow);
+            assert_eq!(app.transcript_scroll.offset().y, initial + px(90.));
+        });
+    }
+}
+
+#[gpui::test]
 fn viewport_sized_document_recovers_after_keyboard_resizes_without_remount(
     cx: &mut TestAppContext,
 ) {

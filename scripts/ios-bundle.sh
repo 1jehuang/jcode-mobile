@@ -6,11 +6,21 @@ cd "$(dirname "$0")/.."
 
 # A managed build passes just the number. Direct signing can read ASC here.
 ORDINAL_PLIST=
+LOCKED=()
 if [ "${1:-}" = "--testflight" ]; then
+  if [[ -n ${SIM:-}${GPUI_LOCAL:-}${NO_IOS_EXT:-} ]]; then
+    echo 'TestFlight requires the locked device build and all extensions.' >&2
+    exit 1
+  fi
+  LOCKED=(--locked)
+  SOURCE=$(python3 scripts/testflight_source.py)
+  echo "TestFlight source: $SOURCE"
   TESTFLIGHT_ORDINAL="${TESTFLIGHT_ORDINAL-$(python3 scripts/testflight_ordinal.py)}"
   [[ $TESTFLIGHT_ORDINAL =~ ^[1-9][0-9]{0,8}$ ]] || { echo 'Invalid TESTFLIGHT_ORDINAL' >&2; exit 1; }
   ORDINAL_PLIST="
-  <key>JcodeTestFlightOrdinal</key><string>$TESTFLIGHT_ORDINAL</string>"
+  <key>JcodeTestFlightOrdinal</key><string>$TESTFLIGHT_ORDINAL</string>
+  <key>JcodeSourceRevision</key><string>${SOURCE% *}</string>
+  <key>JcodeSourceSHA256</key><string>${SOURCE#* }</string>"
 fi
 
 # SIM=1 builds for the iOS Simulator (aarch64-apple-ios-sim). On macOS it uses
@@ -34,7 +44,7 @@ if [ -n "${GPUI_LOCAL:-}" ]; then
   # gpui-thinking-orbs pulls gpui through [patch.crates-io]; point it at the same checkout.
   PATCH+=(--config "patch.crates-io.gpui.path='$G/gpui'")
 fi
-${CARGO:-cargo} build --target "$TARGET" --release ${PATCH[@]+"${PATCH[@]}"}
+${CARGO:-cargo} build --target "$TARGET" --release ${LOCKED[@]+"${LOCKED[@]}"} ${PATCH[@]+"${PATCH[@]}"}
 
 OUT=target/ios
 APP="$OUT/Payload/JcodeMobile.app"
@@ -120,6 +130,8 @@ PLIST
 
 SIGN="$HOME/.appstoreconnect/signing"
 if [ "${1:-}" = "--testflight" ]; then
+  CHECK=$(python3 scripts/testflight_source.py "$APP/jcode-mobile")
+  [[ $CHECK == "$SOURCE" ]] || { echo 'TestFlight inputs changed during the build. Rebuild.' >&2; exit 1; }
   # Keep the unstripped binary for crash symbolication (scripts/crash_fetch.py).
   mkdir -p "$HOME/.appstoreconnect/builds/$BUILD_NUMBER"
   cp "target/$TARGET/release/jcode-mobile" "$HOME/.appstoreconnect/builds/$BUILD_NUMBER/jcode-mobile"

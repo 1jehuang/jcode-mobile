@@ -199,6 +199,7 @@ struct InlineHTMLTests {
 
         let down = CGPoint(x: 1, y: 10), up = CGPoint(x: 2, y: -10)
         for direction in [down, up] {
+            precondition(HTMLSurfaceItem.pansChat(direction, offset: 0, overflow: 0))
             precondition(HTMLSurfaceItem.pansChat(direction, offset: 0, overflow: -20))
             precondition(HTMLSurfaceItem.pansChat(direction, offset: 0, overflow: 0.25))
             precondition(!HTMLSurfaceItem.pansChat(direction, offset: 30, overflow: 60))
@@ -207,7 +208,7 @@ struct InlineHTMLTests {
         precondition(!HTMLSurfaceItem.pansChat(up, offset: 0, overflow: 60))
         precondition(HTMLSurfaceItem.pansChat(up, offset: 59.75, overflow: 60))
         precondition(!HTMLSurfaceItem.pansChat(down, offset: 60, overflow: 60))
-        for sliderOrTap in [CGPoint.zero, CGPoint(x: 15, y: 4), CGPoint(x: -10, y: -5)] {
+        for sliderOrTap in [CGPoint.zero, CGPoint(x: 15, y: 4), CGPoint(x: -10, y: -5), CGPoint(x: 4, y: -4)] {
             precondition(!HTMLSurfaceItem.pansChat(sliderOrTap, offset: 0, overflow: 0))
         }
     }

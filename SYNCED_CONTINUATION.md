@@ -4,7 +4,7 @@
 
 Open the computer conversation from the drawer or a notification. Mobile opens or focuses its original tab, without SSH, a Cloud workspace wakeup or a change to the session ID. A notification reply can fill an empty draft. It never submits it or replaces existing text.
 
-- **Live computer:** ordinary messages and attachments still use the computer's relay. Each command belongs to its original computer conversation. A command receipt and the desktop's model response are different events.
+- **Live computer:** ordinary messages and attachments use the computer's relay. The next queued message sends as soon as the relay accepts the previous one. You do not need to wait for the computer to pick it up or finish its reply.
 - **Working on serverless…:** mobile is following an active hosted turn. It can show the latest verified history even after the computer disconnects. Keep typing, but wait to send.
 - **Serverless · same chat · text only:** tap Send to continue the original conversation on serverless. Remove attachments first. A voice pull can leave a draft for review, not start a hosted turn. Mobile does not offer a stop, model switch or machine switch for this transport.
 - **Checking, waiting, unavailable or unconfirmed:** the editor remains usable. A stale view, unresolved delivery or unsupported provider does not grant permission to send. Reconnecting does not submit a draft.
@@ -35,7 +35,7 @@ A returning heartbeat is not enough to replace hosted history. Mobile waits for 
 4. An exact accepted receipt can clear only the unchanged submitted draft. A lost response keeps it. Only that turn's active ID or committed revision on a later authenticated read confirms it. Matching text, elapsed time, a newer revision or a failed turn ID never proves success. An exact failed ID is displayed as a failure, not a retry grant. Unknown outcomes and unsettled sends block both Send and copy.
 5. Pending receipts and unresolved editor contents are retained in memory for the same login across tab closure. Older callbacks cannot clear newer edits or another tab. A manual computer-delivery acknowledgement cannot dismiss a hosted receipt.
 
-Computer command delivery remains independent of gateway reads. `POST /v1/mobile/commands` with `kind: message` still targets the computer. The outbox preserves its order, bounded queue, separate receipt polling and manual review. A transition into hosted work does not turn queued computer messages into serverless requests. Only an exact matching command can settle an outstanding receipt. The explicit hosted copy uses `kind: transfer` with `explicit_copy: true` only after a separate fresh gateway and relay check. Active, unknown and unresolved states cannot use that action.
+Computer commands stay on `POST /v1/mobile/commands` with `kind: message`. While a verified batch is outstanding, the same live computer becoming busy or picking up the first message does not stop the queue. The original check still expires. A changed owner, path loss or uncertain submission keeps unsent messages for review. Only the matching command can settle a receipt. Receipt reads never repeat a POST or move a message to a hosted turn. The explicit hosted copy uses `kind: transfer` with `explicit_copy: true` only after a separate fresh gateway and relay check. Active, unknown and unresolved states cannot use that action.
 
 ## Validation
 

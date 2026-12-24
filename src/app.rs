@@ -962,6 +962,10 @@ impl MobileApp {
         self.register_push(cx);
         self.ensure_account_profile(cx);
         self.begin_startup_local(cx);
+        #[cfg(target_os = "ios")]
+        if !self.offline {
+            cx.background_spawn(async { crate::voice_capture::warm_session() }).detach();
+        }
         self.screen = Screen::Chat;
         cx.notify();
     }

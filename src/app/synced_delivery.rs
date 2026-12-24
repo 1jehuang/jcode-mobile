@@ -80,6 +80,9 @@ enum Review {
 pub(super) struct Outbox {
     posts: VecDeque<Message>,
     receipts: VecDeque<(String, Message)>,
+    // A live serverless computer can start working before the first POST
+    // returns. Keep the original admission for this burst, not for later taps.
+    pub(super) live_batch: Option<native::LiveBatch>,
     review: VecDeque<Message>,
     // Exactly one editor can be put aside to break the full-queue deadlock.
     // It is not a command and never participates in receipt processing.
@@ -171,6 +174,7 @@ impl Outbox {
     /// Tab close or path loss revokes queued work, not the ownership
     /// of a POST already on the wire or of a receipt still to be read.
     pub(super) fn hold_unsent(&mut self) {
+        self.live_batch = None;
         if self.posts.len() > 1 {
             self.review.extend(self.posts.drain(1..));
         }
@@ -452,7 +456,12 @@ impl MobileApp {
         }
         // Baseline before the first POST, even if history arrived between
         // frames. A repeated instruction is still a distinct pending send.
-        chat.outbox.observe_history(&self.session);
+        if !chat.native.projected() {
+            chat.outbox.observe_history(&self.session);
+        }
+        if chat.outbox.outstanding() == 0 {
+            chat.outbox.live_batch = chat.native.live_batch(&chat.session, self.auth_generation);
+        }
         let start = chat.outbox.posts.is_empty();
         chat.outbox.posts.push_back(message);
         let source = Self::computer_review_id(&chat.session);
@@ -514,11 +523,11 @@ impl MobileApp {
         if self.auth_generation != generation || !same_account(self.account.as_ref(), account) {
             return;
         }
-        // A queued message belongs to this computer. If we joined its
-        // serverless turn while the prior POST was in flight, keep the
-        // remaining messages for review instead of changing their route.
-        let unavailable = self.offline || self.phone_offline();
-        let hosted = self.tab_session(tab).is_some_and(|s| self.native_status_for(s).is_some());
+        // Check the owner before popping the in-flight POST. Seeing its own
+        // delivery in a relay poll is not a switch to native delivery.
+        let current = !self.offline && !self.phone_offline()
+            && self.local_chat_current(tab, account, generation)
+            && self.tab_session(tab).is_some_and(|s| self.native_status_for(s).is_none());
         let Some(chat) = self.synced.chats.get_mut(&tab) else {
             return;
         };
@@ -573,19 +582,17 @@ impl MobileApp {
                 });
             }
         }
-        let next = !chat.outbox.posts.is_empty();
-        if next
-            && (!accepted
-                || unavailable
-                || hosted
-                || !chat.session.can_message()
-                || !self.tab_order.contains(&tab))
-        {
+        let can_continue = accepted && current && chat.session.can_message()
+            && !chat.uncertain && chat.receipt_outage.is_none();
+        if !can_continue && !chat.outbox.posts.is_empty() {
             chat.outbox.review.append(&mut chat.outbox.posts);
             chat.delivery_error
                 .get_or_insert_with(|| "Connection changed. Review unsent messages.".into());
         }
         let send_next = !chat.outbox.posts.is_empty();
+        if !can_continue || chat.outbox.outstanding() == 0 {
+            chat.outbox.live_batch = None;
+        }
         if let Some(error) = chat.delivery_error.clone() {
             if let Some(state) = self.local_session_mut(tab) {
                 state.error_banner = Some(error);
@@ -627,6 +634,9 @@ impl MobileApp {
             return None;
         }
         let (_, message) = chat.outbox.receipts.pop_front()?;
+        if outcome.is_err() || chat.outbox.outstanding() == 0 {
+            chat.outbox.live_batch = None;
+        }
         // Either terminal result can race a previously healthy idle check.
         // Ask for current history, never re-post this message.
         chat.native.invalidate_idle();

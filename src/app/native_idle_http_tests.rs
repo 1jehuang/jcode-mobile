@@ -10,7 +10,7 @@ const CHILD: &str = "JCODE_IDLE_REVIEW_CHILD";
 #[gpui::test]
 fn live_idle_unknown_outcome_never_posts(cx: &mut gpui::TestAppContext) {
     if env::var(CHILD).as_deref() != Ok("1") {
-        return serve_fixture();
+        return serve_fixture("live_idle_unknown_outcome_never_posts", &[]);
     }
     let account = continuity::install_test_loopback().unwrap();
     assert!(account.api_key == TOKEN && continuity::eligible(&account));
@@ -63,8 +63,171 @@ fn live_idle_unknown_outcome_never_posts(cx: &mut gpui::TestAppContext) {
     cx.executor().forbid_parking();
 }
 
+fn send_first(
+    app: &mut MobileApp,
+    account: &Account,
+    empty: bool,
+    cx: &mut Context<MobileApp>,
+) -> (u64, SyncedSession) {
+    app.account = Some(account.clone());
+    let mut live = idle_computer();
+    if empty { live.message_count = Some(0); }
+    app.open_local_chat(live.clone(), Some("first".into()), cx);
+    let tab = app.active_tab;
+    app.offline = false;
+    if empty {
+        app.apply_local_poll(tab, Ok(SyncedTranscript { session: live.clone(), messages: vec![] }), None);
+    } else {
+        relay(app, tab, live.clone(), "prior");
+        receive(app, tab, ready(), cx);
+    }
+    app.send_draft(cx);
+    assert!(app.composer.read(cx).text().is_empty());
+    assert_eq!(app.debug_share_probe.submitted_count, 1);
+    (tab, live)
+}
+
+#[gpui::test]
+fn live_computer_sends_q2_after_acceptance(cx: &mut gpui::TestAppContext) {
+    let cases = ["pending", "busy", "active", "pickup", "later", "empty"];
+    if env::var(CHILD).as_deref() != Ok("1") {
+        return serve_fixture("live_computer_sends_q2_after_acceptance", &[REV, TURN].repeat(cases.len()));
+    }
+    let account = continuity::install_test_loopback().unwrap();
+    for case in cases {
+        let (view, cx) = mount(cx);
+        let tab = view.update(cx, |app, cx| {
+            let (tab, mut live) = send_first(app, &account, case == "empty", cx);
+            if case == "later" {
+                // Q1 can reach the busy computer before the second tap.
+                live.pending_delivery = Some(true);
+                live.busy = true;
+                relay(app, tab, live.clone(), "prior");
+                receive(app, tab, active(), cx);
+            }
+            let photo = SessionImage::new("image/jpeg", vec![2]);
+            if case == "empty" {
+                assert!(app.send_local_voice("second", &[photo], cx), "{case}: refused Q2");
+            } else {
+                app.attach.pending.push(photo);
+                app.composer.update(cx, |t, cx| t.set_text("second", cx));
+                app.send_draft(cx);
+                assert!(app.composer.read(cx).text().is_empty() && app.attach.pending.is_empty());
+            }
+            assert_eq!(app.debug_share_probe.submitted_count, 1, "Q2 waits for HTTP acceptance");
+            assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 2);
+            // The next read can win the race with the first POST response.
+            // Activity on the original computer is not a change of route.
+            if !matches!(case, "empty" | "later") {
+                live.pending_delivery = Some(true);
+                live.busy = case != "pending";
+                relay(app, tab, live.clone(), "prior");
+                if matches!(case, "active" | "pickup") { receive(app, tab, active(), cx); }
+                if case == "pickup" {
+                    live.pending_delivery = Some(false);
+                    relay(app, tab, live, "prior");
+                }
+            }
+            app.composer.update(cx, |t, cx| t.set_text("not sent", cx));
+            tab
+        });
+        cx.run_until_parked();
+        view.update(cx, |app, cx| {
+            assert_eq!(app.debug_share_probe.submitted_count, 2, "{case}: {:?}", app.session.error_banner);
+            assert!(app.synced.chats[&tab].native.posted.is_empty());
+            assert_eq!(app.synced.chats[&tab].outbox.receipt_images(), 1);
+            for id in [REV, TURN] {
+                assert_eq!(app.synced.chats[&tab].outbox.pending(), Some(id));
+                let mut receipt = command("message", "done");
+                receipt.command_id = id.into();
+                app.apply_local_command(tab, Some(Ok(receipt.clone())));
+                app.apply_local_command(tab, Some(Ok(receipt))); // late duplicate
+            }
+            assert!(!app.pending_computer_delivery(tab));
+            assert!(app.synced.chats[&tab].outbox.live_batch.is_none());
+            assert_eq!(app.composer.read(cx).text(), "not sent");
+            assert_eq!(app.debug_share_probe.submitted_count, 2);
+            app.offline = true;
+        });
+    }
+}
+
+#[gpui::test]
+fn live_computer_holds_q2_on_handoff_or_uncertainty(cx: &mut gpui::TestAppContext) {
+    let cases = ["host", "runtime", "presence", "missing", "expired", "hosted", "tool", "uncertain"];
+    if env::var(CHILD).as_deref() != Ok("1") {
+        let replies = cases.map(|case| if case == "uncertain" { "invalid" } else { REV });
+        return serve_fixture("live_computer_holds_q2_on_handoff_or_uncertainty", &replies);
+    }
+    let account = continuity::install_test_loopback().unwrap();
+    for case in cases {
+        let (view, cx) = mount(cx);
+        let photo = SessionImage::new("image/jpeg", vec![2]);
+        let tab = view.update(cx, |app, cx| {
+            let (tab, mut live) = send_first(app, &account, false, cx);
+            assert!(app.send_local_voice("second", std::slice::from_ref(&photo), cx));
+            assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 2);
+            live.pending_delivery = Some(true);
+            match case {
+                "host" => live.host = Some("other".into()),
+                "runtime" => live.runtime = None,
+                "presence" => live.live = false,
+                "missing" => live.pending_delivery = None,
+                "expired" => {
+                    let chat = app.synced.chats.get_mut(&tab).unwrap();
+                    chat.outbox.live_batch.as_mut().unwrap().checked_at -= FRESH_MS;
+                }
+                _ => {}
+            }
+            relay(app, tab, live, "prior");
+            if case == "hosted" {
+                receive(app, tab, active(), cx); // no busy computer to own this turn
+            } else if case == "tool" {
+                receive(app, tab, blocked("unknown_outcome"), cx);
+            } else if matches!(case, "host" | "runtime" | "presence" | "missing") {
+                // Even a fresh verification of the original owner cannot revive Q2.
+                relay(app, tab, idle_computer(), "prior");
+                receive(app, tab, ready(), cx);
+            }
+            tab
+        });
+        cx.run_until_parked();
+        view.update(cx, |app, cx| {
+            assert_eq!(app.debug_share_probe.submitted_count, 1, "{case}");
+            assert!(app.synced.chats[&tab].native.posted.is_empty());
+            assert_eq!(app.synced.chats[&tab].uncertain, case == "uncertain");
+            if case == "uncertain" {
+                app.acknowledge_local_delivery(cx);
+            } else {
+                assert_eq!(app.synced.chats[&tab].outbox.pending(), Some(REV));
+                app.apply_local_command(tab, Some(Ok(command("message", "done"))));
+            }
+            assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 0);
+            app.offline = true;
+            cx.notify();
+        });
+        draw(cx);
+        if case == "uncertain" {
+            tap(cx, "review-computer-message");
+            view.update(cx, |app, cx| {
+                assert_eq!(app.composer.read(cx).text(), "first");
+                app.composer.update(cx, |t, cx| t.set_text("", cx));
+                cx.notify();
+            });
+            draw(cx);
+        }
+        tap(cx, "review-computer-message");
+        view.read_with(cx, |app, cx| {
+            assert_eq!(app.composer.read(cx).text(), "second", "{case}");
+            assert_eq!(app.attach.pending, [photo]);
+            assert!(!app.pending_computer_delivery(tab));
+            assert_eq!(app.debug_share_probe.submitted_count, 1);
+        });
+    }
+}
+
 // The hook pins ports in a OnceLock. Confine it and all environment changes to one child.
-fn serve_fixture() {
+fn serve_fixture(test: &str, replies: &[&str]) {
     struct Fixture(std::process::Child);
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -77,7 +240,7 @@ fn serve_fixture() {
     let port = listener.local_addr().unwrap().port().to_string();
     let module = module_path!().split_once("::").unwrap().1;
     let mut child = Fixture(std::process::Command::new(env::current_exe().unwrap())
-        .arg("--exact").arg(format!("{module}::live_idle_unknown_outcome_never_posts"))
+        .arg("--exact").arg(format!("{module}::{test}"))
         .arg("--nocapture").env_clear().env("HOME", "/nonexistent")
         .env("LD_LIBRARY_PATH", env::var_os("LD_LIBRARY_PATH").unwrap_or_default())
         .env(CHILD, "1").env("JCODE_TEST_SESSION", "1").env("JCODE_CONTINUITY_TOKEN", TOKEN)
@@ -85,6 +248,7 @@ fn serve_fixture() {
         .spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut checked = false;
+    let mut posts = 0;
     while child.0.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "idle loopback child stalled");
         let (mut socket, _) = match listener.accept() {
@@ -102,7 +266,20 @@ fn serve_fixture() {
         let request = lines[0].strip_suffix(" HTTP/1.1").unwrap();
         let header = |name: &str| lines.iter().filter_map(|s| s.split_once(':'))
             .find_map(|(k, v)| k.eq_ignore_ascii_case(name).then(|| v.trim()));
-        let body = if request.starts_with(&format!("GET /v1/mobile/sessions/{SID}?")) {
+        let body = if request == "POST /v1/mobile/commands" {
+            assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
+            let size = header("content-length").unwrap().parse().unwrap();
+            let prompt: serde_json::Value = serde_json::from_reader(input.take(size)).unwrap();
+            let id = replies[posts];
+            if id == TURN {
+                assert_eq!(prompt, json!({"kind":"message","session_id":SID,"text":"second",
+                    "images":[{"media_type":"image/jpeg","data":"Ag=="}]}));
+            } else {
+                assert_eq!(prompt, json!({"kind":"message","session_id":SID,"text":"first"}));
+            }
+            posts += 1;
+            json!({"command":{"command_id":id,"kind":"message","session_id":SID,"status":"queued"}})
+        } else if request.starts_with(&format!("GET /v1/mobile/sessions/{SID}?")) {
             assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
             json!({"session":{"session_id":SID,"source":"local","runtime":"serverless","host":"desk",
                 "live":true,"busy":false,"pending_delivery":false,"message_count":2}, "more":false,
@@ -124,7 +301,10 @@ fn serve_fixture() {
         } else {
             panic!("unexpected request in paused chat: {request}");
         }.to_string();
-        write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let status = if request == "POST /v1/mobile/commands" { "202 Accepted" } else { "200 OK" };
+        write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     }
-    assert!(child.0.wait().unwrap().success() && checked, "missing verified idle continuity check");
+    assert!(child.0.wait().unwrap().success());
+    assert_eq!(posts, replies.len());
+    assert_eq!(checked, replies.is_empty());
 }

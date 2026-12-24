@@ -30,6 +30,24 @@ access, writes notes to Apple or submits a build for review.
 
 ## Upload an iOS build
 
+**Start with current Mobile `main`, not the last IPA's release branch.**
+Refresh `origin/main` and check for unpushed work on the authoritative local
+`main`. Integrate any newer changes before freezing the build. For a managed
+build, export that commit with `git archive` and the matching `../jcode` path
+dependencies into a new isolated directory. Do not sign from the managed
+machine's default checkout or copy another build's application outputs.
+
+Run `python3 scripts/testflight_source.py` in the source checkout (Python 3.11+).
+It prints the Mobile revision and SHA-256 of the build inputs, including
+Swift, assets, `Cargo.lock` and local Jcode crates. It checks local refs, not
+the network. `scripts/ios-bundle.sh --testflight` builds with `--locked`,
+checks the compiled version stamp and rechecks the inputs before signing
+`JcodeSourceRevision` and `JcodeSourceSHA256` into the app plist. Upload with
+the current checkout's `asc_upload.py`, **not** a frozen archive's uploader.
+It checks the same inputs before staging or uploading. The notes and reviewed
+recipes can follow the signed commit without forcing another build. If app
+inputs changed, rebuild and review the new IPA even if the ordinal is still free.
+
 **Uploads now target external testers by default.** Starting with #112,
 the [external review queue](#automatic-public-beta-distribution) covers every
 eligible Jcode iOS upload, including uploads made outside these scripts.

@@ -346,6 +346,77 @@ fn direct_loopback_video_after_text_waits_for_acceptance_not_just_the_sdk_write(
 }
 
 #[test]
+fn direct_loopback_lost_headers_release_held_inputs_once_on_live_progress() {
+    for valid in [false, true] {
+        let (wire, pending) = mpsc::channel();
+        let (port, server) = fixture(move |s| {
+            s.resume();
+            let post = s.expect("/v1/mobile/turn");
+            let tid = post.headers["x-jcode-turn-id"].clone();
+            let path = format!("/v1/sessions/{SID}/turns/{tid}");
+            drop(post); // Not even the SSE headers arrived.
+            wire.send(s.expect(&format!("{path}/result"))).unwrap();
+            // A later ordered request must pass both held follow-ups.
+            s.rpc("rename_session").event(json!({
+                "ev":"session_renamed", "session_id":SID, "title":"ok", "display_title":"ok"
+            }));
+            if !valid {
+                return;
+            }
+            let mut ids = vec![];
+            for n in [2, 3] {
+                let post = s.expect(&format!("{path}/interleave"));
+                assert_eq!(post.body["images"], json!([jpeg(n)]));
+                ids.push(post.body["client_id"].clone());
+                post.respond(202, json!({"queued":true}));
+            }
+            s.expect(&format!("{path}/result")).respond(202, json!({"seq":2,"events":[
+                {"kind":"text","text":"working"},
+                {"kind":"interleaved","display_role":"user","client_ids":ids}
+            ]}));
+            s.expect(&format!("{path}/result"))
+                .ok(json!({"session_id":SID,"turn_id":tid,"response":"done"}));
+        });
+        let (conn, rx, mut state) = ready(port);
+        state.apply_intent(LocalIntent::UserSentMessage("begin".into()));
+        conn.send(|id| Request::Message { id, content: "begin".into() });
+        let lookup = pending.recv_timeout(WAIT).unwrap();
+        let rows = [2, 3].map(|n| queue(&conn, &mut state, n));
+        conn.send(|id| Request::RenameSession { id, title: Some("ok".into()) });
+        while state.session_title.as_deref() != Some("ok") {
+            let output = rx.recv_timeout(WAIT).unwrap();
+            assert!(!matches!(output, ConnectionOutput::Event(E::MessageAccepted { .. })));
+            state.apply(output);
+        }
+        let events = if valid { json!([{"kind":"text","text":"working"}]) } else { json!(false) };
+        lookup.respond(202, json!({"seq":1,"events":events}));
+        let mut accepted = false;
+        loop {
+            let output = rx.recv_timeout(WAIT).unwrap();
+            match &output {
+                ConnectionOutput::Event(E::MessageAccepted { .. }) => {
+                    assert!(valid && !accepted);
+                    accepted = true;
+                }
+                ConnectionOutput::Event(E::TextDelta { .. }) => assert!(accepted),
+                _ => {}
+            }
+            let done = matches!(output, ConnectionOutput::Event(E::TurnDone { .. }));
+            state.apply(output);
+            if done { break; }
+        }
+        assert_eq!(accepted, valid);
+        assert_eq!(state.error_banner.is_none(), valid);
+        for row in rows {
+            assert_eq!(state.transcript.iter().find(|e| e.id == row).unwrap().is_prompt(), valid);
+            assert_eq!(state.rejection(row).is_none(), valid);
+        }
+        conn.stop();
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn direct_loopback_upload_refusal_releases_each_held_follow_up_for_edit_not_retry() {
     use super::rejections::{REFRESH, plain};
     let (open, gate) = mpsc::channel();
