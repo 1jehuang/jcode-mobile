@@ -1,0 +1,16 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "published_at": "2026-12-24T01:32:30Z",
+  "entry": "Tap a repo on Home and start typing right away. The chat opens while your computer or Cloud VM connects.",
+  "title": "From Home to a new chat",
+  "caption": "Tap city-atlas once. Look for the folder name and cursor while the computer starts the chat.",
+  "alt_before": "An opening spinner appears above an empty message field. The folder name is missing.",
+  "alt_after": "The city-atlas folder and a cursor in the message field appear above the Studio label.",
+  "fixture": "atlas-open",
+  "appearance": "light",
+  "draft": "",
+  "video": "tap-repo",
+  "crop": [0, 444, 880, 796],
+  "focus": [0, 590, 880, 206]
+}

@@ -1,0 +1,14 @@
+{
+  "before": "build-1798073780",
+  "after": "build-1798074700",
+  "published_at": "2026-12-24T01:32:30Z",
+  "entry": "If your computer cannot start the chat, you can keep editing the unsent draft.",
+  "title": "Keep editing after a failed start",
+  "caption": "The computer cannot start the chat. The draft stays with the folder you chose.",
+  "alt_before": "An error and a sync warning appear above an empty message field.",
+  "alt_after": "The notice says “Not connected. Draft kept.” The city-atlas editor contains “Mark the bike paths” and the Send arrow is dim.",
+  "fixture": "atlas-failed",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 1554, 880, 310]
+}
