@@ -4,6 +4,13 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798139701, videos up to 16 MiB to a computer, December 24, 2026 (UTC)
+
+- **External release.** App Store Connect showed build `20930348-9e0c-4a94-8ada-2a9968613c40` as `VALID`, unexpired and `IN_BETA_TESTING` internally and externally. The managed queue reported it live in Public Beta. JcodeTestFlightOrdinal `121`.
+- **Signed Mobile** `4088e596a956d6bb490fd648bcf9ff58a9251fb8`. **Jcode** `8d45fe231c9c7e5aaad5d30773f63ce139ed5b33`. **IPA SHA-256** `61392cee2fc740e475efceb9c64e6f3a9a66651c694bb9f1d95c493e8e7800f9`. Source SHA-256 `ef75c49397f311d495ada868f5875c0cbd8f4b5ac05ca30ab642d59c63a18074`.
+- Clips upload to private R2 through relay commit `5aa7ba9`, Worker version `7ff20867-7d0b-431f-b53a-8671434d99b9` (rollback `3c7dcd1e-5238-4f88-a637-8621585b267d`). A live 12 MiB upload and download matched byte for byte. The computer needs Jcode `8d45fe231` or later. Older ones keep the 1 MiB total.
+- Discord message `1585740116373143645`, text only. **Visual comparisons are pending.** No physical iPhone or complete phone-to-desktop video test.
+
 ## Build 1798074700, start typing from Home, December 24, 2026 (UTC)
 
 - **Internal only.** At 01:28:10 UTC App Store Connect showed one `COMPLETE` upload with no errors or warnings. iOS 1.0 build `402e91e0-b0e1-428d-a40c-173e36d9b398` was `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. At 01:28:15 UTC the next ordinal was `121`.
