@@ -4,6 +4,8 @@ Look for the microphone and **Pull up to talk** in the empty message field. Tap 
 
 Start on the **input line** at any scroll position. Pull up while reading an older reply to record without jumping to the bottom. A swipe that starts in the transcript scrolls it instead. The same recording thresholds apply throughout the chat.
 
+A little sideways drift at the start of a finger pull is fine. Turn upward while still touching the screen. A gesture already claimed by the camera, drawer or a tab swipe won't start recording. Hold through **Starting…** (or **Wait…** at larger text sizes) until the first meter reading. For slow starts on iOS, [check the input and startup times](voice-dictation.md#check-a-slow-start).
+
 ## Example: replying to the latest message
 
 At the newest message, drag upward from the input line:

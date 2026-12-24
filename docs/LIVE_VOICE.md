@@ -16,7 +16,7 @@ Live text aggregates per-session revisions in capture order. Corrections replace
 
 An eligible upward pull on the input line prepares an iOS worker and interruption observers. If permission is already granted and the app's audio session is still at its idle default, the worker can set recording preferences during the pull. It skips this step if another recording is still using the session or START has already arrived. Only crossing START (32 visible points, 40 raw points from rest) can request permission, activate audio or record. A shallow pull doesn't use the microphone or either recognizer.
 
-START dispatches before copying the draft. A new iOS worker waits only for native setup or release, not for the previous segment's background finalizer. It rechecks the shared session's category, mode and options before activation, including after video playback. **AirPods and other Bluetooth hands-free microphones** are eligible alongside wired and built-in input. iOS chooses the input. The app doesn't poll for a headset or force a second route change. If iOS rejects the hands-free option, the worker tries the ordinary recording configuration once before activation.
+START dispatches before copying the draft. A new iOS worker waits only for native setup or release, not for the previous segment's background finalizer. It rechecks the shared session's category, mode and options before activation, including after video playback. With **Bluetooth mic: Auto** (the default), AirPods and other hands-free microphones are eligible alongside wired and built-in input. iOS chooses the input. If iOS rejects the hands-free option, the worker tries the ordinary recording configuration once before activation. **Off** omits the hands-free option on both preparation and start. The app doesn't poll for a headset or force a second route change.
 
 For streaming, iOS requests a 5 ms hardware I/O interval before activation. This is a preference, not a guarantee. Audio Queue starts with two 5 ms mono PCM16 buffers, then reuses 10 ms buffers. A bounded callback handoff replaces polling a growing WAV file. The worker posts the first level, then assembles 50 ms frames for the relay. A successful start and either a running queue or actual input are required before the ready signal. Unsupported setup can use AVAudioRecorder and the WAV tail reader instead, but never switch mid-recording. Overflow stops capture rather than dropping speech.
 
@@ -36,9 +36,15 @@ Review the text and any photos in the composer before tapping Send. Cancel disca
 
 ### Checking latency
 
+On iOS, check **Settings → Last dictation** first. See [the phone comparison](voice-dictation.md#check-a-slow-start). The recording threshold starts the clock, not the ready callback. The UI reports:
+
+- Native readiness and the first retained audio separately. A callback can arrive before `AudioQueueStart` returns. The longest mic step only counts time through that first audio, even in that case. A queue that neither runs nor delivers data can spend about a second in the fallback path.
+- The first nonempty meter history (including silence) and first live words adopted by the editor, if observed. These time UI updates, not pixels reaching the display. For the recorder fallback, the native meter may precede **First audio file data**, which times the first complete readable WAV sample.
+- A best-effort input class sampled after readiness, not a device name or ID. The read runs separately from capture and transcription. A late result after stop or handoff is discarded. An unknown input does not invalidate a timing. Only the input preference is saved to disk by this control.
+
 To check microphone startup separately from recognition, run `python3 scripts/mobile_latency_report.py --log <local-ios-log>` offline. The `mic_start` line is written after capture, not from the audio callback. It contains the source and four durations only. Keep raw logs private. Compare counts, p50 and p95 separately for `mic_queue_*` and `mic_wav_*`:
 
-- `swipe_to_start`: first eligible upward movement to crossing START, not time since touch-down.
+- `swipe_to_start`: first eligible pan movement to crossing START, not time since touch-down. For a recovered sideways drift this includes travel before the upward turn.
 - `start_to_request`: START to dispatch of the native request.
 - `start_to_pcm`: START to the first retained input, including any wait for the previous recorder. Direct input uses the arrival time of the first nonempty callback whose samples the worker retained. The WAV fallback measures the first complete readable sample instead.
 - `swipe_to_pcm`: total time from that first upward movement to the same sample. This does not measure the acoustic onset, the first 50 ms relay frame or the first recognized word. Pulls with no retained samples have no startup measurement.
