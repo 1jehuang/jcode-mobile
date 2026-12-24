@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -29,6 +30,15 @@ final class VideoInput {
 
     // Private nativeMedia label only. Never change the MIME of the video itself.
     String callbackMime() { return sourceKey == null ? mime : mime + ";jcode-source=" + sourceKey; }
+
+    // MediaStore can report video/mp4 for .mov. Only trust the QuickTime
+    // major brand in a complete file type box, never a compatible brand.
+    private static boolean quickTime(byte[] bytes) {
+        if (bytes.length < 16) return false;
+        int size = ByteBuffer.wrap(bytes).getInt();
+        return size >= 16 && size <= bytes.length
+                && "ftypqt  ".equals(new String(bytes, 4, 8, StandardCharsets.US_ASCII));
+    }
 
     interface Encoder {
         byte[] fit(File staged, int share, BooleanSupplier current) throws IOException;
@@ -59,7 +69,11 @@ final class VideoInput {
                 }
                 ByteArrayOutputStream original = new ByteArrayOutputStream();
                 int extra = copy(in, original, limit, current);
-                if (extra < 0) return new VideoInput(mime, original.toByteArray(), source);
+                if (extra < 0) {
+                    byte[] bytes = original.toByteArray();
+                    if (!camera && "video/mp4".equals(mime) && quickTime(bytes)) mime = "video/quicktime";
+                    return new VideoInput(mime, bytes, source);
+                }
                 if (share < VideoTranscode.MIN_BYTES || cache == null) return null;
                 staged = File.createTempFile("video-input-", ".tmp", cache);
                 try (FileOutputStream out = new FileOutputStream(staged)) {
