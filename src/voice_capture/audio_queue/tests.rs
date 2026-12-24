@@ -10,6 +10,8 @@ struct Script {
     calls: Vec<&'static str>,
     allocations: Vec<usize>,
     input_at_start: bool,
+    input_during_query: bool,
+    running_after: Option<Instant>,
     flush: Vec<u8>,
     stop: Vec<u8>,
     interrupt_at_stop: bool,
@@ -89,14 +91,18 @@ pub(super) unsafe fn AudioQueueStart(queue: QueueRef, _: *const c_void) -> i32 {
     status
 }
 pub(super) unsafe fn AudioQueueGetProperty(
-    _: QueueRef,
+    queue: QueueRef,
     id: u32,
     data: *mut c_void,
     size: *mut u32,
 ) -> i32 {
     assert_eq!(id.to_be_bytes(), *b"aqrn");
     assert_eq!(unsafe { *size }, 4);
-    unsafe { *data.cast::<u32>() = 1 };
+    if SCRIPT.with_borrow(|s| s.input_during_query) {
+        deliver_buffer(unsafe { &*queue.cast::<Control>() }, &[1, 2], INTRO_BYTES);
+    }
+    let running = SCRIPT.with_borrow(|s| s.running_after.is_none_or(|at| Instant::now() >= at));
+    unsafe { *data.cast::<u32>() = u32::from(running) };
     call("running")
 }
 pub(super) unsafe fn AudioQueueFlush(queue: QueueRef) -> i32 {
@@ -136,7 +142,7 @@ fn deliver_buffer(control: &Control, bytes: &[u8], capacity: usize) {
 fn start() -> (Queue, Arc<Control>, Receiver<Option<Packet>>) {
     reset("");
     let (control, inbox) = Control::channel();
-    let queue = Queue::start(&control, || false).unwrap().unwrap();
+    let queue = Queue::start(&control, Mic::default(), || false).unwrap().unwrap();
     check_end(&["start", "running"]);
     (queue, control, inbox)
 }
@@ -322,7 +328,7 @@ fn unsupported_setup_disposes_before_fallback_and_cancellation_never_starts() {
     for failure in ["create", "allocate", "enqueue", "start"] {
         reset(failure);
         let (control, _inbox) = Control::channel();
-        assert!(Queue::start(&control, || false).unwrap().is_none());
+        assert!(Queue::start(&control, Mic::default(), || false).unwrap().is_none());
         if failure != "create" {
             check_end(&[failure, "dispose"]);
         }
@@ -330,8 +336,68 @@ fn unsupported_setup_disposes_before_fallback_and_cancellation_never_starts() {
     }
     reset("");
     let (control, _inbox) = Control::channel();
-    assert!(Queue::start(&control, || true).is_err());
+    assert!(Queue::start(&control, Mic::default(), || true).is_err());
     check_end(&["enqueue", "dispose"]);
+}
+
+#[test]
+fn silent_local_queue_is_disposed_before_fallback_but_auto_allows_a_late_route() {
+    for mic in [Mic::PhoneOrWired, Mic::Automatic] {
+        reset("");
+        let (control, _inbox) = Control::channel();
+        let start = Instant::now();
+        SCRIPT.with_borrow_mut(|s| {
+            s.running_after = Some(start + match mic {
+                Mic::PhoneOrWired => Duration::from_secs(5), // no input
+                Mic::Automatic => Duration::from_millis(250),
+            });
+        });
+        let queue = Queue::start(&control, mic, || false).unwrap();
+        if mic == Mic::PhoneOrWired {
+            assert!(queue.is_none());
+            assert!(start.elapsed() >= Duration::from_millis(120));
+            check_end(&["running", "stop", "dispose"]);
+        } else {
+            assert!(queue.is_some());
+            check_end(&["running"]);
+        }
+    }
+}
+
+#[test]
+fn first_pcm_outweighs_a_stale_running_query_and_is_not_duplicated() {
+    reset("");
+    let (control, inbox) = Control::channel();
+    SCRIPT.with_borrow_mut(|s| {
+        s.running_after = Some(Instant::now() + Duration::from_secs(5));
+        s.input_during_query = true;
+    });
+    let queue = Queue::start(&control, Mic::default(), || false).unwrap().unwrap();
+    check_end(&["start", "running"]);
+    control.send(Request::Stop);
+    let wav = queue.record(
+        &inbox, &AtomicBool::new(false), &Live::default(),
+        &mut PcmStream::default(), None, || {},
+    ).unwrap();
+    assert_eq!(&wav[44..], &[1, 2]);
+}
+
+#[test]
+fn cancel_or_audio_during_failed_setup_cannot_start_a_second_source() {
+    for tail in [false, true] {
+        reset("");
+        let (control, _inbox) = Control::channel();
+        SCRIPT.with_borrow_mut(|s| {
+            s.running_after = Some(Instant::now() + Duration::from_secs(5));
+            if tail { s.stop = vec![1, 2]; }
+        });
+        let result = Queue::start(&control, Mic::default(), || {
+            !tail && SCRIPT.with_borrow(|s| s.calls.contains(&"running"))
+        });
+        assert!(result.is_err());
+        check_end(&["running", "stop", "dispose"]);
+        assert_eq!(control.received.load(Ordering::Acquire), tail);
+    }
 }
 
 #[test]
@@ -340,7 +406,7 @@ fn early_pcm_proves_running_but_cannot_override_a_failed_start_or_trigger_fallba
         reset(status);
         SCRIPT.with_borrow_mut(|s| s.input_at_start = true);
         let (control, inbox) = Control::channel();
-        let result = Queue::start(&control, || false);
+        let result = Queue::start(&control, Mic::default(), || false);
         if status == "start" {
             assert!(result.is_err());
             check_end(&["start", "dispose"]);

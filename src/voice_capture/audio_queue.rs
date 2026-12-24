@@ -2,7 +2,7 @@
 //! queue. Its callback copies one small buffer, never waits for a receiver, and
 //! never touches the network, WAV, meter, recorder or session.
 
-use super::{Live, PcmStream};
+use super::{Live, Mic, PcmStream};
 use std::{
     ffi::c_void,
     ptr,
@@ -259,6 +259,7 @@ impl Queue {
     /// after recording has begun, or turn a callback failure into a fallback.
     pub(super) fn start(
         control: &Arc<Control>,
+        mic: Mic,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<Self>, String> {
         let _span = crate::perf::span("voice.ios.queue_start");
@@ -310,16 +311,27 @@ impl Queue {
             return queue.unsupported();
         }
         queue.started = Some(started);
-        // IsRunning can lag a successful AudioQueueStart. Actual input is also
-        // proof of native readiness. Neither path waits for a full relay frame.
+        // Give local input 24 preferred I/O cycles *after* a successful
+        // start, not during a blocking OS call. A headset can take longer
+        // to establish its route. Neither limit applies to a running queue.
+        let deadline = match mic {
+            Mic::PhoneOrWired => Instant::now() + Duration::from_millis(120),
+            Mic::Automatic => started + Duration::from_secs(1),
+        };
         while !control.received.load(Ordering::Acquire) && !queue.running() {
             if cancelled() {
                 return Err("Recording interrupted during setup".into());
             }
-            if started.elapsed() >= Duration::from_secs(1) {
+            // Input can arrive *inside* the property query, even if it
+            // returns a stale IsRunning flag right at the deadline.
+            if control.received.load(Ordering::Acquire) {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return queue.unsupported();
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(remaining.min(Duration::from_millis(2)));
         }
         Ok(Some(queue))
     }

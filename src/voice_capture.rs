@@ -1467,7 +1467,7 @@ mod imp {
                 }
                 let _span = crate::perf::span("voice.ios.record");
                 if streaming {
-                    if let Some(queue) = Queue::start(control, &cancelled)? {
+                    if let Some(queue) = Queue::start(control, mic, &cancelled)? {
                         return Ok((self, Source::Queue(queue), times));
                     }
                     if cancelled() {
