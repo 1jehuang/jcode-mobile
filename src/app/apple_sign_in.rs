@@ -104,7 +104,7 @@ impl MobileApp {
     }
 
     fn apple_sign_in(&mut self, cx: &mut Context<Self>) {
-        if self.offline || self.phone_offline() {
+        if self.offline || self.phone_offline() || self.pending_account.is_some() {
             return;
         }
         if self.signing_in {

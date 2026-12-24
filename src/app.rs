@@ -84,6 +84,7 @@ mod pinned_prompt_tests;
 mod performance_tests;
 #[cfg(test)]
 mod preview_geometry_coverage;
+mod privacy;
 mod provider_accounts;
 mod queue_swipe;
 mod recent_dirs;
@@ -164,6 +165,8 @@ pub struct MobileApp {
     /// Fixed device size for the desktop preview; None on a real phone.
     pub device: Option<(f32, f32)>,
     store: AccountStore,
+    ai_sharing: Option<PrefsStore>,
+    pending_account: Option<privacy::PendingAccount>,
     account: Option<Account>,
     account_profile_requested: bool,
     connection: Option<Connection>,
@@ -458,6 +461,8 @@ impl MobileApp {
             safe,
             device: None,
             store,
+            ai_sharing: privacy::permission_store(offline),
+            pending_account: None,
             account: None,
             account_profile_requested: false,
             connection: None,
@@ -704,6 +709,10 @@ impl MobileApp {
     fn invalidate_auth(&mut self) {
         self.auth_generation = self.auth_generation.wrapping_add(1);
         self.signing_in = false;
+        if self.pending_account.take().is_some() {
+            self.delete_step = 0;
+            self.delete_error = None;
+        }
         if let Some(cancel) = self.browser_login.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             crate::web_auth::close();
@@ -754,7 +763,7 @@ impl MobileApp {
 
     /// Email step mails a code; code step exchanges it for an account key.
     fn sign_in_step(&mut self, cx: &mut Context<Self>) {
-        if self.offline || self.phone_offline() {
+        if self.offline || self.phone_offline() || self.pending_account.is_some() {
             return;
         }
         if self.signing_in {
@@ -837,7 +846,7 @@ impl MobileApp {
             cx.notify();
             return;
         }
-        if self.offline || self.phone_offline() || self.signing_in {
+        if self.offline || self.phone_offline() || self.signing_in || self.pending_account.is_some() {
             return;
         }
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -897,7 +906,10 @@ impl MobileApp {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let done = this
                     .update(cx, |this, cx| {
-                        if this.account.is_some() || this.signing_in {
+                        if this.account.is_some()
+                            || this.pending_account.is_some()
+                            || this.signing_in
+                        {
                             return true;
                         }
                         if let Some(account) = this.store.load() {
@@ -947,6 +959,23 @@ impl MobileApp {
             c.stop();
         }
         self.session = SessionState::default();
+        // A successful login is not permission to share content. Until the user
+        // chooses, notification replies and deep links see a signed-out app.
+        if self
+            .ai_sharing
+            .as_ref()
+            .is_some_and(|store| !store.allows_ai_sharing(&account))
+        {
+            self.account = None;
+            self.pending_account = Some(privacy::PendingAccount::new(account));
+            self.screen = Screen::SignIn;
+            cx.notify();
+            return;
+        }
+        self.activate_account(account, cx);
+    }
+
+    fn activate_account(&mut self, account: Account, cx: &mut Context<Self>) {
         if !self.offline
             && let Some(jcode_mobile_core::jcode_sdk::ApiEvent::Sessions { sessions }) =
                 jcode_mobile_core::transcript_cache::load_session_list()
@@ -1785,7 +1814,7 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) {
         if generation != self.auth_generation
-            || !account_profile::same_account(self.account.as_ref(), expected)
+            || !account_profile::same_account(self.account_for_cleanup(), expected)
             || self.delete_step != 2
         {
             return;
@@ -1803,7 +1832,7 @@ impl MobileApp {
         if self.offline {
             return;
         }
-        let Some(account) = self.account.clone() else {
+        let Some(account) = self.account_for_cleanup().cloned() else {
             return;
         };
         match self.delete_step {
@@ -1823,7 +1852,7 @@ impl MobileApp {
                     this.update(cx, |this, cx| {
                         if result.is_err()
                             && generation == this.auth_generation
-                            && account_profile::same_account(this.account.as_ref(), &expected)
+                            && account_profile::same_account(this.account_for_cleanup(), &expected)
                             && this.delete_step == 2
                         {
                             haptics::play(Haptic::Error);
@@ -1841,8 +1870,14 @@ impl MobileApp {
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.queue_swipe = None;
+        if let Some(store) = &self.ai_sharing {
+            store.clear_ai_sharing();
+        }
         #[cfg(target_os = "android")]
         crate::notify::keep_alive(false);
+        // An upgraded installation may have registered its token on an older
+        // build. Forget it before dropping a login that declined sharing.
+        self.unregister_push(cx);
         self.invalidate_auth();
         self.discard_account_workspace(cx);
         self.sign_in_error = None;
@@ -1853,7 +1888,6 @@ impl MobileApp {
         if !self.offline {
             ios_system::forget_index();
         }
-        self.unregister_push(cx);
         if !self.offline {
             self.store.clear();
             PrefsStore::default_location().clear_tabs();
@@ -2055,6 +2089,9 @@ impl MobileApp {
     }
 
     fn render_sign_in(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.pending_account.is_some() {
+            return self.render_ai_permission(t, cx);
+        }
         let code_step = self.login_token.is_some();
         let height = self.usable_height(window);
         let compact = height + self.kb_lift < 580. || crate::system::text_scale() > 1.25;
@@ -2266,6 +2303,9 @@ impl MobileApp {
                     }),
             )
             .child(div().flex_1().flex_grow(2.).min_h_0())
+            .when(self.shows_privacy_policy() && !code_step && !self.keyboard_up, |d| {
+                d.child(privacy::policy_button(t))
+            })
             .into_any_element()
     }
 
@@ -4495,33 +4535,20 @@ impl MobileApp {
                         )))
                         .child(machine)
                         .children(apple_link)
+                        .when(self.shows_privacy_policy(), |d| {
+                            d.child(privacy::policy_button(t))
+                                .child(label(privacy::WITHDRAW, t.text_secondary, 12.)
+                                    .id("sharing-withdrawal")
+                                    .whitespace_normal()
+                                    .role(gpui::Role::Label).aria_label(privacy::WITHDRAW))
+                        })
                         .child(
                             outline_button("sign-out", "Sign out", true, t)
                                 .text_color(t.error)
+                                .a11y_text_button()
                                 .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
                         )
-                        .child(
-                            outline_button(
-                                "delete-account",
-                                match self.delete_step {
-                                    0 => "Delete account",
-                                    1 => "Tap again to permanently delete",
-                                    _ => "Deleting account…",
-                                },
-                                self.account.is_some() && self.delete_step < 2,
-                                t,
-                            )
-                            .text_color(t.error)
-                            .on_click(cx.listener(|this, _, _, cx| this.delete_account_tap(cx))),
-                        )
-                        .when(self.delete_step == 1, |d| {
-                            d.child(label(
-                                "Cancels your subscription and erases your jcode.sh account. This cannot be undone.",
-                                t.text_muted,
-                                11.,
-                            ))
-                        })
-                        .when_some(self.delete_error.clone(), |d, e| d.child(label(e, t.error, 11.))),
+                        .child(self.render_account_deletion(t, cx)),
                 ),
             )
             .into_any_element()

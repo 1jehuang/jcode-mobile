@@ -381,19 +381,17 @@ impl MobileApp {
             return;
         }
         crate::ios_ext::sync_live(&agents::AgentsState::default());
-        if let Some(account) = self.account.clone() {
-            cx.background_spawn(async move {
-                for t in live {
-                    let _ = agents::unregister_live_token(&account, &t);
-                }
-            })
-            .detach();
-        }
-        let (Some(account), Some(token)) = (self.account.clone(), self.push_token.clone()) else {
+        let Some(account) = self.account_for_cleanup().cloned() else {
             return;
         };
+        let device = self.push_token.clone();
         cx.background_spawn(async move {
-            let _ = cloud::unregister_push(&account, &token);
+            if let Some(token) = device {
+                let _ = cloud::unregister_push(&account, &token);
+            }
+            for t in live {
+                let _ = agents::unregister_live_token(&account, &t);
+            }
         })
         .detach();
     }

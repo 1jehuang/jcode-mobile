@@ -147,6 +147,7 @@ class BundleOrdinalTests(unittest.TestCase):
         info = self.bundle('--testflight', TESTFLIGHT_ORDINAL='88')
         self.assertEqual(info['CFBundleDisplayName'], name)
         self.assertEqual(info['CFBundleName'], name)
+        self.assertIn('Nari', info['NSMicrophoneUsageDescription'])
         self.assertEqual(info['CFBundleIdentifier'], 'sh.jcode.mobile.rust')
         self.assertEqual(info['CFBundleExecutable'], 'jcode-mobile')
         self.assertEqual(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'], ['jcode'])

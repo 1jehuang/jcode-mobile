@@ -112,6 +112,26 @@ impl PrefsStore {
         self.tabs().clear();
     }
 
+    // Keep the disclosure version and login separate from device-wide preferences.
+    fn ai_sharing(&self) -> Self {
+        Self::new(self.path.with_file_name("ai-sharing-v1.json"))
+    }
+
+    pub fn allows_ai_sharing(&self, account: &Account) -> bool {
+        std::fs::read(self.ai_sharing().path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<u64>(&bytes).ok())
+            == Some(account_id(account))
+    }
+
+    pub fn allow_ai_sharing(&self, account: &Account) -> std::io::Result<()> {
+        self.ai_sharing().save_json(&account_id(account))
+    }
+
+    pub fn clear_ai_sharing(&self) {
+        self.ai_sharing().clear();
+    }
+
     fn save_json(&self, prefs: &impl Serialize) -> std::io::Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -162,6 +182,35 @@ mod tests {
             assert_eq!(store.load(), prefs);
         }
         assert!(!std::fs::read_to_string(&store.path).unwrap().contains("bluetooth"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ai_sharing_requires_the_same_login_and_an_intact_choice() {
+        let (s, dir) = store();
+        let account = Account {
+            api_key: "synthetic-login-key".into(),
+            api_base: "https://one.invalid".into(),
+            email: Some("demo@example.invalid".into()),
+            given_name: None,
+            name: None,
+        };
+        assert!(!s.allows_ai_sharing(&account));
+        s.allow_ai_sharing(&account).unwrap();
+        let reopened = PrefsStore::new(s.path.clone());
+        assert!(reopened.allows_ai_sharing(&account));
+        let saved = std::fs::read_to_string(s.ai_sharing().path).unwrap();
+        assert!(saved.parse::<u64>().is_ok());
+        let mut other = account.clone();
+        other.api_key = "new-login".into();
+        assert!(!s.allows_ai_sharing(&other));
+        other = account.clone();
+        other.api_base = "https://two.invalid".into();
+        assert!(!s.allows_ai_sharing(&other));
+        s.clear_ai_sharing();
+        assert!(!reopened.allows_ai_sharing(&account));
+        std::fs::write(s.ai_sharing().path, "true").unwrap();
+        assert!(!s.allows_ai_sharing(&account));
         let _ = std::fs::remove_dir_all(dir);
     }
 

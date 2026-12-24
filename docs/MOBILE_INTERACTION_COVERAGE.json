@@ -1,6 +1,85 @@
 {
   "entries": [
     {
+      "owner": "src/app/privacy.rs::policy_button",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click": 1},
+      "controls": {"outline_button:literal:privacy-policy": 1},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": ["src/app/privacy.rs::tests::privacy_links_and_ai_permission_guard_the_actual_login"],
+          "note": "Tap the policy before login, at the sharing question and in Settings. Check the requested URL and that the tap does not accept sharing. GPUI does not open a real browser."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/privacy.rs::impl:MobileApp::render_ai_permission",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click": 5},
+      "controls": {
+        "id:dynamic:id": 1,
+        "id:dynamic:if": 1,
+        "id:literal:sharing-title": 1,
+        "id:literal:sharing-identity": 1,
+        "outline_button:literal:sharing-back": 1,
+        "outline_button:literal:sign-out": 1,
+        "outline_button:literal:allow-ai-sharing": 1,
+        "outline_button:literal:decline-ai-sharing": 1,
+        "outline_button:literal:sharing-account": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/privacy.rs::tests::privacy_links_and_ai_permission_guard_the_actual_login",
+            "src/app/privacy.rs::tests::account_controls_work_without_ai_on_a_small_phone",
+            "src/app/privacy.rs::tests::decline_and_stale_permission_never_activate_another_login"
+          ],
+          "note": "Synthetic email, browser and saved logins. Verify allow, restore, decline, stale decisions, logout, blocked external prompts and account options at 320 points with 1.8x text."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Check VoiceOver, Keychain after an upgrade, real notification token removal and the Safari handoff on an iPhone."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/privacy.rs::impl:MobileApp::render_account_deletion",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click": 1},
+      "controls": {
+        "outline_button:literal:delete-account": 1,
+        "id:literal:delete-warning": 1,
+        "id:literal:delete-error": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/privacy.rs::tests::account_controls_work_without_ai_on_a_small_phone",
+            "src/app/account_coverage.rs::settings_new_clear_delete_guard_and_signout_controls_are_hit_tested"
+          ],
+          "note": "The offline delete guard is reachable both before and after permission. Back disarms the pending confirmation."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/privacy.rs::tests::account_controls_work_without_ai_on_a_small_phone",
+            "src/app/account_coverage.rs::deletion_results_are_mocked_and_cannot_log_out_a_new_auth_session"
+          ],
+          "note": "Injected failure and success cannot affect a replacement login. No actual account, subscription or service is changed."
+        }
+      ]
+    },
+    {
       "owner": "src/app/connection_feedback.rs::impl:MobileApp::connection_panel",
       "renderer": true,
       "handler": false,
@@ -2121,8 +2200,8 @@
         "debug_selector:literal:back": 1,
         "id:literal:back": 1,
         "id:literal:settings": 1,
+        "id:literal:sharing-withdrawal": 1,
         "outline_button:literal:clear": 1,
-        "outline_button:literal:delete-account": 1,
         "outline_button:literal:gesture-guide": 1,
         "outline_button:literal:new": 1,
         "outline_button:literal:sign-out": 1
@@ -2157,7 +2236,7 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 6
+        "on_click": 5
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_settings",
@@ -6069,8 +6148,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 414,
-    "event_site_count": 222,
-    "owner_count": 224
+    "control_site_count": 427,
+    "event_site_count": 228,
+    "owner_count": 227
   }
 }
