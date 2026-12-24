@@ -322,6 +322,15 @@ impl MobileApp {
                 Source::Tab(id, state) => Some((id, state)),
                 _ => id.and_then(|id| open.get(id).copied()),
             };
+            // A newly bound computer can still report zero messages. Only
+            // the open tab's unsent work qualified it for this list, but its
+            // verified computer still owns the location and search terms.
+            let source = match source {
+                Source::Tab(tab, _) => self.computer_session(tab)
+                    .filter(|s| Some(s.session_id.as_str()) == id)
+                    .map_or(source, Source::Computer),
+                _ => source,
+            };
             let hosted = tab.is_some_and(|(tab, _)| self.shows_native_context(tab));
             let branch = source.branch(tab).filter(|_| !hosted);
             if !source.matches(query) && !branch.is_some_and(|b| b.to_lowercase().contains(query)) {
@@ -773,6 +782,33 @@ mod tests {
             assert_eq!(details.repo, "No folder");
             assert_eq!(details.runtime, None);
             assert_eq!(rows[0].branch, None);
+            app.session.selected_repo = Some("/studio".into());
+            let rows = app.drawer_rows("studio", cx);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].details(app, super::now_ms()).repo, "/studio");
+        });
+    }
+
+    #[gpui::test]
+    fn empty_computer_chat_with_unsent_work_keeps_its_destination(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            let child = serde_json::from_value(json!({
+                "session_id":"new-child", "source":"local", "host":"Laptop", "live":true,
+                "cwd":"/work/studio", "message_count":0
+            })).unwrap();
+            app.open_local_chat(child, None, cx);
+            let tab = app.active_tab;
+            assert!(app.drawer_rows("", cx).is_empty());
+            app.composer.update(cx, |i, cx| i.set_text("keep typing", cx));
+            app.new_tab(cx);
+            let rows = app.drawer_rows("laptop", cx);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].tab.unwrap().0, tab);
+            let details = rows[0].details(app, super::now_ms());
+            assert_eq!(details.machine, Machine::Named("Laptop"));
+            assert_eq!(details.repo, "/studio");
+            assert_eq!(details.runtime, None);
         });
     }
 

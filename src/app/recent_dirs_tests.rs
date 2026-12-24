@@ -148,11 +148,13 @@ fn tap_live_repo_in_new_tab_starts_instead_of_resuming(cx: &mut TestAppContext) 
     cx.simulate_input(" and this");
     draw(cx);
     let input = cx.debug_bounds("composer-input").unwrap();
+    tap(cx, "send");
     cx.dispatcher.run_until_parked();
     view.read_with(cx, |app, cx| {
         assert!(app.session.session_id.is_none() && app.session.working_dir.is_none());
         assert_eq!(app.session.selected_repo.as_deref(), Some("/app"));
         assert_eq!(app.composer.read(cx).text(), "keep this and this");
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
     });
     cx.executor().advance_clock(std::time::Duration::from_millis(150));
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
@@ -174,9 +176,67 @@ fn tap_live_repo_in_new_tab_starts_instead_of_resuming(cx: &mut TestAppContext) 
         assert_eq!(app.tab_order.len(), 2);
         assert_eq!(app.session.session_id.as_deref(), Some("child"));
         assert_eq!(app.composer.read(cx).text(), "keep this and this");
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
         assert!(app.is_local_chat() && app.connection.is_none() && app.auto_send.is_none());
     });
     cx.executor().forbid_parking();
+}
+
+#[gpui::test]
+fn failed_repo_start_keeps_parked_typing_without_retargeting(cx: &mut TestAppContext) {
+    use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::{Reply::*, api};
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    let (base, server) = api("local_repo", "unused", &[Running, Failed]);
+    let (original, draft) = view.update(cx, |app, cx| {
+        let original = app.active_tab;
+        app.composer.update(cx, |i, cx| i.set_text("other tab", cx));
+        let mut source = computer("parent", "laptop", "/projects/app", 10, true);
+        source.context.get_or_insert_default().session_actions = true;
+        app.synced.sessions = vec![source];
+        app.new_tab(cx);
+        let account = app.account.as_mut().unwrap();
+        account.api_base = base;
+        account.api_key = "action-test".into();
+        app.offline = false;
+        (original, app.active_tab)
+    });
+    tap(cx, "recent-dir-0");
+    draw(cx);
+    cx.simulate_input("unsent");
+    cx.dispatcher.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.composer.read(cx).text(), "unsent");
+        // Focus an offline fixture tab without opening an unrelated connection.
+        app.offline = true;
+        app.focus_tab(original, cx);
+        app.offline = false;
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
+    cx.dispatcher.run_until_parked();
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        assert_eq!(app.active_tab, original);
+        assert_eq!(app.composer.read(cx).text(), "other tab");
+        app.focus_tab(draft, cx);
+        assert!(matches!(app.session.phase, jcode_mobile_core::ConnectionPhase::Failed { .. }));
+        assert_eq!(app.composer.read(cx).text(), "unsent");
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pending-location").is_some());
+    assert!(cx.debug_bounds("err").is_some());
+    assert!(cx.debug_bounds("start-suggestions").is_none());
+    assert!(cx.debug_bounds("loading-screen").is_none());
+    tap(cx, "composer-input");
+    cx.simulate_input(" draft");
+    tap(cx, "send");
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        assert!(app.is_local_chat() && app.session.session_id.is_none());
+        assert!(app.connection.is_none() && app.auto_send.is_none());
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        assert_eq!(app.composer.read(cx).text(), "unsent draft");
+    });
 }
 
 #[gpui::test]

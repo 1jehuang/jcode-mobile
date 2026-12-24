@@ -521,7 +521,9 @@ impl MobileApp {
             .flex()
             .items_center()
             .gap(px(gap))
-            .child(
+            // Home and Fork do not know a checkout yet. Don't announce
+            // a blank "Selected folder" or reserve a row for it.
+            .when(!pending || !facts.repo.is_empty(), |d| d.child(
                 pill(
                     if pending { "pending-location" } else { "location" },
                     if pending { "Selected folder" } else { "Repository or directory" },
@@ -535,7 +537,7 @@ impl MobileApp {
                 .justify_start()
                 .when(git.is_some(), |d| d.w(px(repo_width)).flex_none())
                 .when(git.is_none(), |d| d.flex_1()),
-            )
+            ))
             .children(git)
             .children(badge.map(|(_, pill)| pill));
         let metadata = div()

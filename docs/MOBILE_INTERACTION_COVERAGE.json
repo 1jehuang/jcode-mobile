@@ -1835,7 +1835,6 @@
         "debug_selector:literal:video-frames-disclosure": 1,
         "debug_selector:literal:voice-status": 1,
         "id:literal:chat-composer": 1,
-        "id:literal:chat-metadata": 1,
         "id:literal:composer-input": 1,
         "outline_button:literal:local-delivery-checked": 1,
         "round_button:literal:attach-photo": 1,
@@ -1925,7 +1924,8 @@
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 5
+        "on_click": 5,
+        "on_mouse_down": 1
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_composer_for",
@@ -2426,7 +2426,7 @@
         "debug_selector:literal:composer-sends-to-cloud": 1,
         "id:dynamic:id": 1,
         "id:literal:chat-metadata": 1,
-        "pill:literal:location": 1,
+        "pill:dynamic:if": 1,
         "pill:literal:pill-account": 1,
         "pill:literal:pill-cost": 1,
         "pill:literal:pill-effort": 1,
@@ -2438,6 +2438,14 @@
       "owner": "src/app/composer_context.rs::impl:MobileApp::render_composer_context",
       "coverage_scope": "partial",
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "A repo tap focuses the editor with a display-only folder and machine until the computer is verified. Fork and Home do not announce a pending folder. Disabled Send does not queue the draft.",
+          "tests": [
+            "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
+            "src/app/session_shortcut_tests.rs::computer_shortcuts_hit_the_live_source_and_open_a_distinct_neighbor"
+          ]
+        },
         {
           "kind": "hit_tested",
           "note": "Tap the estimate without losing focus or the draft. Replace live provider, model, authentication and price with no transcript changes. Hide amounts for unpriced or non-API routes.",
@@ -3768,10 +3776,12 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "New tabs show common repos before live chats, page folders on demand and preserve the editor. A rendered computer repo tap issues a single loopback start and binds the new child, not the source. Real laptop and physical device latency are not measured here.",
+          "note": "Start leaves the repo list immediately. Type before Cloud attach or a computer receipt, keep the draft through an empty history or rejection while parked, and bind only the verified child. These offline tests do not measure device latency.",
           "tests": [
             "src/app/recent_dirs_tests.rs::new_tab_shows_repos_before_connecting_and_pages_only_on_request",
             "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
+            "src/app/recent_dirs_tests.rs::cloud_repo_tap_leaves_home_before_attach_and_empty_history",
+            "src/app/recent_dirs_tests.rs::failed_repo_start_keeps_parked_typing_without_retargeting",
             "src/app/recent_dirs_tests.rs::refresh_during_touch_does_not_turn_resume_into_cloud_start",
             "src/app/navigation_coverage.rs::directory_recent_row_and_start_suggestions_hit_test",
             "src/app/navigation_coverage.rs::right_edge_new_session_has_no_directory_sheet_and_preserves_draft"

@@ -4051,6 +4051,8 @@ impl MobileApp {
                             "Delivery pending"
                         } else if session.computer_draft.is_some() && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
                             "Starting session… You can keep typing."
+                        } else if session.computer_draft.is_some() && session.selected_repo.is_some() {
+                            "Not connected. Draft kept."
                         } else if local && session.phase == ConnectionPhase::Connected {
                             "Waiting to send. Your draft stays here."
                         } else if local && matches!(session.phase, ConnectionPhase::Provisioning { .. }) {
@@ -4181,6 +4183,14 @@ impl MobileApp {
                                 "Queue follow-up"
                             } else {
                                 "Send message"
+                            })
+                            // A tap before the new repo has an ID cannot send.
+                            // Keep the keyboard in place so typing can continue.
+                            .when(focused && session.selected_repo.is_some() && session.session_id.is_none(), |d| {
+                                d.on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
                             })
                             .when(!self.phone_offline() && ready && (has_text || sleeping), |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
