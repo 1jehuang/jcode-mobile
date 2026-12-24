@@ -441,7 +441,8 @@ impl MobileApp {
         }
         // Refuse both voice and typed drafts before taking ownership, not
         // after a text-only fallback or an avoidable failed submission.
-        if let Err(error) = mobile_sync::validate_message_images(&message.images) {
+        let large_videos = self.large_videos(tab);
+        if let Err(error) = mobile_sync::validate_message_images(&message.images, large_videos) {
             self.session.error_banner = Some(error);
             cx.notify();
             return false;

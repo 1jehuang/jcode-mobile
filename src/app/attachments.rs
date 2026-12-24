@@ -30,12 +30,12 @@ use inline_photo::Frame;
 /// Photos, videos and files share the four attachment slots.
 pub(super) const MAX_ATTACHMENTS: usize = 4;
 
-pub(super) fn validate_draft_media(items: &[SessionImage], local: bool) -> Result<(), String> {
+pub(super) fn validate_draft_media(items: &[SessionImage], local: bool, large_videos: bool) -> Result<(), String> {
     if items.len() > MAX_ATTACHMENTS {
         return Err("Up to 4 attachments per message".into());
     }
     if local {
-        jcode_mobile_core::mobile_sync::validate_message_images(items)
+        jcode_mobile_core::mobile_sync::validate_message_images(items, large_videos)
     } else {
         jcode_mobile_core::session::validate_file_budget(items).map_err(String::from)
     }
@@ -275,8 +275,8 @@ impl MobileApp {
             }
             Event::Rejected(message) => {
                 let Some(pick) = pick else { return };
-                let message = if pick.local && message == jcode_mobile_core::session::VIDEO_TOO_LARGE {
-                    "Computer sync shares 1 MiB per message. Trim the video or remove an attachment."
+                let message = if pick.local && !self.large_videos(pick.tab) && message == jcode_mobile_core::session::VIDEO_TOO_LARGE {
+                    "Update Jcode on this computer to send videos over 1 MiB."
                 } else { message };
                 self.attachment_error(pick.tab, message);
             }
@@ -363,7 +363,7 @@ impl MobileApp {
             self.attachment_error(tab, "Already attached to this message.");
         } else {
             next.insert(if item.is_reply { 0 } else { next.len() }, item.clone());
-            if let Err(error) = validate_draft_media(&next, local) {
+            if let Err(error) = validate_draft_media(&next, local, self.large_videos(tab)) {
                 self.attachment_error(tab, &error);
             } else {
                 let pending = if tab == self.active_tab {
@@ -462,7 +462,7 @@ impl MobileApp {
         }
         let local = self.is_local_chat();
         let capture = if video {
-            let max_bytes = VideoBudget::for_draft(local, &self.attach.pending).bytes();
+            let max_bytes = VideoBudget::for_draft(local && !self.large_videos(self.active_tab), &self.attach.pending).bytes();
             media::camera_movie(request, media::Movie::Start { max_bytes })
         } else {
             media::camera_snapshot(request, local).then_some(())
@@ -552,10 +552,16 @@ impl MobileApp {
         cx.notify();
     }
 
+    /// Read the computer's current capability. An older or reconnecting one
+    /// keeps the shared budget its relay can still deliver.
+    pub(super) fn large_videos(&self, tab: u64) -> bool {
+        self.computer_session(tab).is_some_and(|row| row.supports_large_videos())
+    }
+
     fn pick_room(&self, pick: Pick) -> Option<(usize, VideoBudget)> {
         if self.attach.target?.request != pick.request { return None; }
         let pending = self.draft_media(pick.tab)?;
-        Some((MAX_ATTACHMENTS.saturating_sub(pending.len()), VideoBudget::for_draft(pick.local, &pending)))
+        Some((MAX_ATTACHMENTS.saturating_sub(pending.len()), VideoBudget::for_draft(pick.local && !self.large_videos(pick.tab), &pending)))
     }
 
     fn present_picker(&mut self, pick: Pick) {

@@ -4072,7 +4072,7 @@ mod tests {
         let items = [full, small];
         assert_eq!(prepare_attachments(&mut text, &items), Err(FILE_TOO_LARGE));
         assert_eq!(text, "Compare");
-        assert!(crate::mobile_sync::validate_message_images(&items).is_err());
+        assert!(crate::mobile_sync::validate_message_images(&items, false).is_err());
         prepare_attachments(&mut text, &items[..1]).unwrap();
         assert!(text.len() < 100_000);
         let mut restored = Vec::new();

@@ -351,3 +351,67 @@ fn benchmark_mobile_sync_http_pool() {
         );
     }
 }
+
+#[test]
+fn large_video_is_uploaded_raw_then_referenced_and_a_failed_upload_sends_nothing() {
+    const ID: &str = "12345678-1234-1234-1234-123456789abc";
+    let mut bytes = b"\0\0\0\x18ftypmp42".to_vec();
+    bytes.resize(3 * 1024 * 1024, 7);
+    let clip = crate::SessionImage::new("video/mp4", bytes.clone());
+    let photo = crate::SessionImage::new("image/jpeg", vec![1, 2, 3]);
+    let row = |refs: bool| -> SyncedSession {
+        serde_json::from_value(serde_json::json!({
+            "session_id":"local-chat", "source":"local", "live":true, "context":{"attachment_refs":refs}
+        })).unwrap()
+    };
+    for upload_ok in [true, false] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = Account {
+            given_name: None, name: None, email: None, api_key: "fixture-account".into(),
+            api_base: format!("http://{}/v1", listener.local_addr().unwrap()),
+        };
+        let task = std::thread::spawn(move || {
+            let mut replies = vec![if upload_ok {
+                (201, format!(r#"{{"attachment_id":"{ID}"}}"#))
+            } else {
+                (503, r#"{"error":{"code":"attachments_disabled","message":"not enabled"}}"#.into())
+            }];
+            if upload_ok {
+                replies.push((202, format!(r#"{{"command":{{"command_id":"{ID}","kind":"message","session_id":"local-chat","status":"queued"}}}}"#)));
+            }
+            replies.into_iter().map(|(status, reply)| {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+                let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).unwrap();
+                let mut body = vec![0; length.trim().parse().unwrap()];
+                socket.read_exact(&mut body).unwrap();
+                write!(socket, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+                (head, body)
+            }).collect::<Vec<_>>()
+        });
+        // An older computer refuses before any request is made.
+        assert!(matches!(submit_message(&account, &row(false), "look", std::slice::from_ref(&clip)),
+            Err(SubmissionError::Rejected(m)) if m.contains("1 MiB")));
+        let result = submit_message(&account, &row(true), "look", &[photo.clone(), clip.clone()]);
+        let requests = task.join().unwrap();
+        let (head, body) = &requests[0];
+        assert!(head.starts_with("post /v1/mobile/commands/attachments "));
+        assert!(head.contains("content-type: video/mp4") && head.contains("bearer fixture-account"));
+        assert!(*body == bytes);
+        if upload_ok {
+            assert_eq!(result.unwrap().command_id, ID);
+            let body: serde_json::Value = serde_json::from_slice(&requests[1].1).unwrap();
+            assert_eq!(body["images"], serde_json::json!([
+                {"media_type":"image/jpeg","data":"AQID"}, {"media_type":"video/mp4","attachment_id":ID}
+            ]));
+        } else {
+            assert!(matches!(result, Err(SubmissionError::Rejected(m)) if m == "not enabled"));
+        }
+    }
+}

@@ -184,6 +184,9 @@ pub struct LiveContext {
     /// The live receiver can start idle sessions beside this conversation.
     #[serde(default)]
     pub session_actions: bool,
+    /// The live receiver downloads uploaded videos, so they skip the 1 MiB row budget.
+    #[serde(default)]
+    pub attachment_refs: bool,
     pub runtime: Option<String>,
     pub execution_machine: Option<String>,
     /// Live, display-only serverless activity. Never infer usage from the host.
@@ -665,6 +668,10 @@ impl SyncedSession {
         self.can_message() && self.context.as_ref().is_some_and(|c| c.session_actions)
     }
 
+    pub fn supports_large_videos(&self) -> bool {
+        self.can_message() && self.context.as_ref().is_some_and(|c| c.attachment_refs)
+    }
+
     pub fn can_message(&self) -> bool {
         self.source == "local" && self.live
     }
@@ -1008,11 +1015,15 @@ pub fn message(account: &Account, session: &SyncedSession, text: &str) -> Result
     message_with_images(account, session, text, &[])
 }
 
-/// Total decoded attachment bytes that fit in one synced command.
+/// Total decoded attachment bytes that fit inline in one synced command.
+/// The relay stores a command in one database row, which caps its size.
 pub const MAX_ATTACHMENT_BYTES: usize = 1024 * 1024;
 
 /// Keep base64 command data below the synced store's per-row budget.
-pub fn validate_message_images(images: &[crate::SessionImage]) -> Result<(), String> {
+///
+/// With `large_videos`, each video is uploaded on its own under the usual
+/// per-clip limit, and only the other attachments share the row.
+pub fn validate_message_images(images: &[crate::SessionImage], large_videos: bool) -> Result<(), String> {
     if images.len() > 4 {
         return Err("Attach up to four items per message".into());
     }
@@ -1020,6 +1031,9 @@ pub fn validate_message_images(images: &[crate::SessionImage]) -> Result<(), Str
     let mut total = 0usize;
     for image in images {
         image.validate_attachment()?;
+        if large_videos && image.is_video() {
+            continue;
+        }
         total = total.saturating_add(image.bytes.len());
         if total > MAX_ATTACHMENT_BYTES {
             return Err("Computer sync allows 1 MiB of attachments per message.".into());
@@ -1054,7 +1068,8 @@ pub fn submit_message(
     images: &[crate::SessionImage],
 ) -> Result<Command, SubmissionError> {
     use SubmissionError::{Rejected, Uncertain};
-    validate_message_images(images).map_err(Rejected)?;
+    let large_videos = session.supports_large_videos();
+    validate_message_images(images, large_videos).map_err(Rejected)?;
     if !session.can_message() {
         return Err(Rejected("This session is not live on your computer".into()));
     }
@@ -1075,13 +1090,17 @@ pub fn submit_message(
         body["supports_inline_html"] = true.into();
     }
     if !media.is_empty() {
-        body["images"] = media
-            .into_iter()
-            .map(|(media_type, data)| {
+        let mut items = Vec::with_capacity(media.len());
+        for (media_type, data) in media {
+            // A failed upload precedes the command, so nothing was sent.
+            items.push(if large_videos && media_type.starts_with("video/") {
+                let id = upload_video(account, &media_type, &data).map_err(Rejected)?;
+                serde_json::json!({"media_type":media_type,"attachment_id":id})
+            } else {
                 serde_json::json!({"media_type":media_type,"data":data})
-            })
-            .collect::<Vec<_>>()
-            .into();
+            });
+        }
+        body["images"] = items.into();
     }
     let mut timing = RequestTiming {
         operation: "message",
@@ -1104,6 +1123,39 @@ pub fn submit_message(
         }
     })?;
     Ok(command)
+}
+
+/// Store one clip with the relay and return the id a command can refer to.
+fn upload_video(account: &Account, media_type: &str, data: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    const FAILED: &str = "Could not upload the video. Your message was not sent.";
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
+    let mut timing = RequestTiming {
+        operation: "upload_video",
+        started: Instant::now(),
+        outcome: "transport_error",
+    };
+    let auth = crate::execution::bearer(&account.api_key).map_err(|_| "Invalid account credential")?;
+    let mut response = agent()
+        .post(format!("{}/mobile/commands/attachments", account.api_base.trim_end_matches('/')))
+        .config()
+        // 16 MiB takes over two minutes on a 1 Mbit/s uplink.
+        .timeout_global(Some(std::time::Duration::from_secs(300)))
+        .build()
+        .header("Authorization", auth)
+        .header("Content-Type", media_type)
+        .send(&bytes[..])
+        .map_err(|_| FAILED)?;
+    let status = response.status().as_u16();
+    let value: serde_json::Value = response.body_mut().read_json().map_err(|_| FAILED)?;
+    if status != 201 {
+        timing.outcome = "http_error";
+        return Err(value["error"]["message"].as_str().unwrap_or(FAILED).into());
+    }
+    let id = value["attachment_id"].as_str().ok_or(FAILED)?;
+    validate_command_id(id).map_err(|_| FAILED)?;
+    timing.outcome = "success";
+    Ok(id.to_owned())
 }
 
 fn validate_command_id(id: &str) -> Result<(), String> {
@@ -1349,20 +1401,20 @@ mod tests {
     #[test]
     fn synced_photo_budget_accepts_four_camera_photos_and_rejects_oversized_data() {
         let image = crate::SessionImage::new("image/jpeg", vec![1; 240 * 1024]);
-        assert!(validate_message_images(&vec![image.clone(); 4]).is_ok());
-        assert!(validate_message_images(&vec![image; 5]).is_err());
+        assert!(validate_message_images(&vec![image.clone(); 4], false).is_ok());
+        assert!(validate_message_images(&vec![image; 5], false).is_err());
         assert!(
             validate_message_images(&[crate::SessionImage::new(
                 "image/jpeg",
                 vec![1; 1024 * 1024 + 1]
-            )])
+            )], false)
             .is_err()
         );
         assert!(
-            validate_message_images(&[crate::SessionImage::new("image/jpeg", vec![])]).is_err()
+            validate_message_images(&[crate::SessionImage::new("image/jpeg", vec![])], false).is_err()
         );
         assert!(
-            validate_message_images(&[crate::SessionImage::new("application/pdf", vec![1])])
+            validate_message_images(&[crate::SessionImage::new("application/pdf", vec![1])], false)
                 .is_err()
         );
     }
@@ -1371,16 +1423,16 @@ mod tests {
         use crate::SessionImage;
         let video = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
         let photo = SessionImage::new("image/jpeg", vec![1; 1024 * 1024 - 4]);
-        assert!(validate_message_images(&[photo.clone(), video.clone()]).is_ok());
+        assert!(validate_message_images(&[photo.clone(), video.clone()], false).is_ok());
         assert!(
-            validate_message_images(&[photo, video.clone(), video.clone()])
+            validate_message_images(&[photo, video.clone(), video.clone()], false)
                 .unwrap_err()
                 .contains("1 MiB")
         );
-        assert!(validate_message_images(&vec![video.clone(); 4]).is_ok());
-        assert!(validate_message_images(&vec![video; 5]).is_err());
+        assert!(validate_message_images(&vec![video.clone(); 4], false).is_ok());
+        assert!(validate_message_images(&vec![video; 5], false).is_err());
         assert!(
-            validate_message_images(&[SessionImage::new("video/mp4", b"not video".to_vec())])
+            validate_message_images(&[SessionImage::new("video/mp4", b"not video".to_vec())], false)
                 .is_err()
         );
     }

@@ -232,6 +232,11 @@ impl MobileApp {
         Some(&chat.session)
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn test_clear_computer_context(&mut self, tab: u64) {
+        self.synced.chats.get_mut(&tab).unwrap().session.context = None;
+    }
+
     pub(in crate::app) fn computer_context_poll_ms(&self, tab: u64) -> Option<u64> {
         self.synced.chats.get(&tab)?.context_poll_ms
     }

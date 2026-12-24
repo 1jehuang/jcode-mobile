@@ -681,7 +681,7 @@ impl MobileApp {
         // Photos from several cancelled pulls still return in capture order.
         let separate = visible.len() > prompt.images.len()
             && (visible.iter().any(SessionImage::is_video)
-                || attachments::validate_draft_media(&visible, self.is_local_chat()).is_err());
+                || attachments::validate_draft_media(&visible, self.is_local_chat(), self.large_videos(self.active_tab)).is_err());
         if !self.attaching_media() && !separate { return false; }
         if !self.session.defer_voice_draft(text.to_owned(), prompt.images.clone()) { return false; }
         self.attach.pending.retain(|image| !prompt.contains(image.id));

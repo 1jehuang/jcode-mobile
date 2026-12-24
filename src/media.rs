@@ -26,19 +26,19 @@ pub enum Source {
     Files = 2,
 }
 
-/// A computer command shares one decoded byte allowance across the draft.
-/// Cloud limits each clip separately. A picker takes a snapshot of its owner's
+/// An older computer shares one decoded byte allowance across the draft.
+/// Cloud and current computers limit each clip separately. A picker takes a snapshot of its owner's
 /// allowance, never the budget of whichever tab is active when it returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VideoBudget {
-    Cloud,
+    PerClip,
     Computer(usize),
 }
 
 impl VideoBudget {
-    pub(crate) fn for_draft(local: bool, pending: &[SessionImage]) -> Self {
-        if !local {
-            return Self::Cloud;
+    pub(crate) fn for_draft(shared: bool, pending: &[SessionImage]) -> Self {
+        if !shared {
+            return Self::PerClip;
         }
         Self::Computer(pending.iter().fold(
             jcode_mobile_core::mobile_sync::MAX_ATTACHMENT_BYTES,
@@ -48,7 +48,7 @@ impl VideoBudget {
 
     pub(crate) fn bytes(self) -> usize {
         match self {
-            Self::Cloud => jcode_mobile_core::session::MAX_VIDEO_BYTES,
+            Self::PerClip => jcode_mobile_core::session::MAX_VIDEO_BYTES,
             Self::Computer(room) => room,
         }
     }
@@ -178,7 +178,7 @@ pub(crate) fn camera_preview(request: u64) -> bool {
     #[cfg(target_os = "ios")]
     return imp::camera_preview(request);
     #[cfg(not(target_os = "ios"))]
-    imp::camera_open(request, VideoBudget::Cloud)
+    imp::camera_open(request, VideoBudget::PerClip)
 }
 
 /// Promote this preview, and only this preview, to a single photo request.
@@ -703,7 +703,7 @@ mod tests {
         assert_eq!(VideoBudget::for_draft(true, &pending).bytes(), 0);
         assert_eq!(VideoBudget::for_draft(false, &pending).bytes(), MAX_VIDEO_BYTES);
         assert_eq!(VideoBudget::for_draft(true, &[]).bytes(), MAX_ATTACHMENT_BYTES);
-        assert!(!pick(1, Source::Library, 0, VideoBudget::Cloud));
+        assert!(!pick(1, Source::Library, 0, VideoBudget::PerClip));
     }
 
     #[test]

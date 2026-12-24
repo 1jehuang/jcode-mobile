@@ -61,8 +61,11 @@ This does not upload files into a workspace or grant access to a local path.
 
 Draft attachments stay with their tab. Computer-synced chats send the prepared
 clip's MIME type and base64 bytes to the existing live computer session.
-Computer sync enforces **1 MiB decoded total** across all four slots. Video
-requires a compatible sync service, computer daemon and model.
+A current computer accepts **16 MiB per video**, uploaded to private relay
+storage and referenced from the command. Photos and files stay inline and share
+**1 MiB decoded total**. A computer that does not report `attachment_refs`
+keeps that 1 MiB total for videos too. Video requires a compatible sync
+service, computer daemon and model.
 `JCODE_MOBILE_ATTACH=/path/to/clip.mp4` supplies a desktop preview picker result.
 
 Device acceptance still required: allow/deny camera and microphone, tap and

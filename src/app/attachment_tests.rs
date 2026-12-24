@@ -302,7 +302,7 @@ fn video_voice_hold_does_not_consume_the_next_drafts_slots(cx: &mut TestAppConte
             app.finish_overscroll_voice(cx);
             assert!(app.voice.sending() && app.unreserved_attachments().is_empty());
             let pick = app.begin_pick(Source::Files).expect("the editable tray is empty");
-            assert_eq!(app.pick_room(pick), Some((4, VideoBudget::Cloud)));
+            assert_eq!(app.pick_room(pick), Some((4, VideoBudget::PerClip)));
             app.on_media(pick.request, Event::Attachment(later.clone()), cx);
             app.on_media(pick.request, Event::Done, cx);
             assert_eq!(app.unreserved_attachments(), [later.clone()]);
@@ -422,6 +422,38 @@ fn video_limit_uses_the_picker_route_even_after_a_tab_switch(cx: &mut TestAppCon
         app.on_media(request, media::picker_status(4), cx);
         assert!(app.test_toast().unwrap().contains("16 MiB"));
         app.on_media(request, Event::Done, cx);
+    });
+}
+
+#[gpui::test]
+fn updated_computer_takes_cloud_sized_videos_and_losing_support_restores_the_shared_limit(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(serde_json::from_value(serde_json::json!({
+            "session_id": "large", "source": "local", "live": true, "busy": false,
+            "context": {"attachment_refs": true}
+        })).unwrap(), None, cx);
+        let tab = app.active_tab;
+        let pick = app.begin_pick(Source::Library).unwrap();
+        assert_eq!(app.pick_room(pick), Some((4, VideoBudget::PerClip)));
+        let clip = |last: u8| {
+            let mut bytes = video().bytes.to_vec();
+            bytes.resize(jcode_mobile_core::session::MAX_VIDEO_BYTES, last);
+            SessionImage::new("video/mp4", bytes)
+        };
+        for last in [1, 2] {
+            app.on_media(pick.request, Event::Attachment(clip(last)), cx);
+        }
+        assert_eq!(app.pick_room(pick), Some((2, VideoBudget::PerClip)));
+        assert_eq!(app.attach.pending.len(), 2);
+        app.on_media(pick.request, media::picker_status(4), cx);
+        assert!(app.test_toast().unwrap().contains("16 MiB"));
+        // The same computer restarted on an older version.
+        app.test_clear_computer_context(tab);
+        assert_eq!(app.pick_room(pick), Some((2, VideoBudget::Computer(0))));
+        app.on_media(pick.request, media::picker_status(4), cx);
+        assert!(app.test_toast().unwrap().contains("Update Jcode"));
+        app.on_media(pick.request, Event::Done, cx);
     });
 }
 
@@ -1027,7 +1059,7 @@ fn parked_pick_uses_original_sync_budget_while_paste_uses_foreground_tab(cx: &mu
         app.focus_tab(local, cx);
         app.paste_photo(video(), cx);
         assert_eq!(app.attach.pending, [almost_full, photo()]);
-        assert!(jcode_mobile_core::mobile_sync::validate_message_images(&app.attach.pending).is_ok());
+        assert!(jcode_mobile_core::mobile_sync::validate_message_images(&app.attach.pending, false).is_ok());
     });
 }
 
