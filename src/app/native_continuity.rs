@@ -262,6 +262,10 @@ impl NativeChat {
             self.snapshot = None;
             self.verified = None;
             self.failed_at = None;
+            // The old idle probe no longer describes this route. Its timer
+            // must not mark the new computer unavailable before we check it.
+            // Active hosted chats and pending receipts stay protected above.
+            self.failed_since = None;
             self.refreshing = false;
         }
     }

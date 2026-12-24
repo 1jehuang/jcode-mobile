@@ -368,8 +368,13 @@ fn idle_tool_check_is_scoped_short_lived_and_never_projects_an_old_reply(cx: &mu
         app.finish_native_read(tab, Err("connection lost".into()), cx);
         assert_paused(app, Status::Unavailable);
         assert_eq!(app.composer.read(cx).text(), DRAFT);
+        let first = app.hosted_failed_since(tab).expect("failed idle read");
+        relay(app, tab, live.clone(), "newer computer reply");
+        assert_eq!(app.hosted_failed_since(tab), Some(first), "same route is still down");
+        assert_paused(app, Status::Unavailable);
         live.host = Some("other computer".into());
         relay(app, tab, live.clone(), "newer computer reply");
+        assert!(app.hosted_failed_since(tab).is_none(), "do not blame a new host");
         assert_paused(app, Status::Checking);
         receive(app, tab, ready(), cx);
         app.auth_generation += 1;
@@ -413,6 +418,7 @@ fn idle_tool_check_does_not_strand_a_new_empty_computer_session(cx: &mut gpui::T
         // Receipt polling can finish before another transcript ever arrives.
         app.synced.chats.get_mut(&tab).unwrap().outbox.seed_receipt(REV.into(), vec![]);
         app.apply_local_command(tab, Some(Ok(command("message", "done"))));
+        assert!(app.hosted_failed_since(tab).is_none(), "the missing checkpoint predated this turn");
         assert_paused(app, Status::Checking);
         relay(app, tab, live, "not actually empty");
         assert_paused(app, Status::Checking);
