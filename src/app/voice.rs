@@ -1117,6 +1117,14 @@ mod tests {
                 app.voice.auto_send = false;
                 app.voice_segment_done(1, Ok("Second dictation".into()), None, cx);
             });
+            // These seeded segments skip the real pull. Let the first frame
+            // set the mic's processing target, then settle it before locating
+            // the caption so a slow frame can't move it out from under touch.
+            draw(cx);
+            view.update(cx, |app, _| {
+                app.feel.voice_gesture.snap_to_target();
+                assert_eq!(app.feel.voice_gesture.pull, crate::voice_visual::PROCESSING_REST);
+            });
             swipe(cx, "queue-body-2");
             view.update(cx, |app, cx| {
                 assert!(app.session.has_recalled_prompt() && app.unreserved_attachments().is_empty());
@@ -1134,6 +1142,8 @@ mod tests {
             draw(cx);
             if outcome != "success" {
                 view.update(cx, |app, cx| {
+                    // The mic is now retreating. Settle it before tapping.
+                    app.feel.voice_gesture.snap_to_target();
                     assert!(app.session.pending_interrupts.is_empty());
                     assert_eq!(app.attach.pending, photos[..1]);
                     assert_eq!(app.composer.read(cx).text(), if outcome == "failure" { "partial 0" } else { "" });
