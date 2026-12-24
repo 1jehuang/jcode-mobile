@@ -248,6 +248,13 @@ unsafe extern "C" fn input(
     }
 }
 
+/// Native launch bookkeeping. Do not query the route or lower worker priority
+/// until both the meter and the stream have their first live samples.
+pub(super) struct Launch<'a> {
+    pub sent: Instant,
+    pub after_input: &'a dyn Fn(),
+}
+
 pub(super) struct Queue {
     raw: QueueRef,
     control: Arc<Control>,
@@ -400,9 +407,10 @@ impl Queue {
         cancel: &AtomicBool,
         live: &Live,
         stream: &mut PcmStream,
-        sent: Option<Instant>,
+        launch: Option<Launch<'_>>,
         release_mic: impl FnOnce(),
     ) -> Result<Vec<u8>, String> {
+        let sent = launch.as_ref().map(|l| l.sent);
         let started = self.started.ok_or("Microphone input was not started")?;
         let mut audio = Vec::new();
         let mut meter = super::PcmMeter::default();
@@ -419,6 +427,9 @@ impl Queue {
                         // Only while live. An already stopped recording drains
                         // at full speed and gains nothing from an extra frame.
                         stream.send_intro()?;
+                        if let Some(launch) = &launch {
+                            (launch.after_input)();
+                        }
                     }
                     if live.requested.swap(false, Ordering::AcqRel) {
                         live.publish(super::pcm_wav(&audio).ok());

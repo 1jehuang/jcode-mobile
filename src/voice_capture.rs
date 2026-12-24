@@ -902,8 +902,11 @@ mod android_acceptance {
 }
 
 #[cfg(target_os = "ios")]
+pub(crate) use imp::warm_session;
+
+#[cfg(target_os = "ios")]
 mod imp {
-    use super::audio_queue::{Control, Queue, Request};
+    use super::audio_queue::{Control, Launch, Queue, Request};
     use super::record_session::{self, Profile, Session, Setup};
     use super::startup::{self, Input};
     use objc2::{
@@ -1054,11 +1057,8 @@ mod imp {
                     if ready_tx.send(Ok(())).is_err() {
                         return Ok(Vec::new());
                     }
-                    if streaming || crate::perf::start().is_some() {
-                        let ready_after = ready.duration_since(sent);
-                        crate::perf::record("voice.ios.request_to_record", ready_after);
-                        probe_input(control.clone(), worker_live.startup.clone(), ready_after);
-                    }
+                    let ready_after = ready.duration_since(sent);
+                    crate::perf::record("voice.ios.request_to_record", ready_after);
                     if streaming {
                         let SessionTimes { permitted, configured, activated } = session_times;
                         let setup = startup::Setup {
@@ -1067,14 +1067,20 @@ mod imp {
                         };
                         stream.startup = Some((setup, worker_live.startup.clone()));
                     }
-                    if boosted {
-                        // SAFETY: restore normal scheduling for ongoing recording.
-                        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0) };
-                    }
+                    let after_input = || {
+                        if boosted {
+                            // SAFETY: restore normal scheduling on this worker.
+                            unsafe { pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0) };
+                        }
+                        if streaming || crate::perf::start().is_some() {
+                            probe_input(control.clone(), worker_live.startup.clone(), ready_after);
+                        }
+                    };
                     let path = match source {
                         Source::Queue(queue) => {
                             let bytes = queue.record(
-                                &commands, &cancel, &worker_live, &mut stream, Some(sent),
+                                &commands, &cancel, &worker_live, &mut stream,
+                                Some(Launch { sent, after_input: &after_input }),
                                 || {
                                     capture.stop();
                                     drop(reservation.take());
@@ -1089,6 +1095,8 @@ mod imp {
                         }
                         Source::Recorder(path) => path,
                     };
+                    // AVAudioRecorder has no live packet callback.
+                    after_input();
                     // The fallback and non-streaming API still use AVAudioRecorder.
                     let mut tail = super::WavPcmTail::default();
                     let started = std::time::Instant::now();
@@ -1195,10 +1203,8 @@ mod imp {
             if !MIC.is_recording(&control) { return; }
             // SAFETY: obtain and release the shared session and route entirely
             // on this thread. No native objects cross the thread boundary.
-            let input = objc2::rc::autoreleasepool(|_| unsafe {
-                let Ok(cls) = class(c"AVAudioSession") else { return Input::Unknown };
-                let session: Retained<AnyObject> = msg_send![cls, sharedInstance];
-                Capture::input(&session)
+            let input = objc2::rc::autoreleasepool(|_| {
+                shared_session().map_or(Input::Unknown, |session| Capture::input(&session))
             });
             if MIC.is_recording(&control) {
                 let _ = receipt.input.set(input);
@@ -1209,6 +1215,21 @@ mod imp {
                 }, ready_after);
             }
         });
+    }
+
+    /// Resolve the system singleton off the first gesture. Never configure the
+    /// session, inspect permission, install observers, or open input at login.
+    pub(crate) fn warm_session() {
+        objc2::rc::autoreleasepool(|_| {
+            let _ = shared_session();
+        });
+    }
+
+    fn shared_session() -> Result<Retained<AnyObject>, String> {
+        let cls = class(c"AVAudioSession")?;
+        // SAFETY: AVAudioSession.sharedInstance returns the process singleton.
+        // Each caller keeps its reference entirely on its own thread.
+        Ok(unsafe { msg_send![cls, sharedInstance] })
     }
 
     // Notification callbacks only signal the worker. They never access native recorder objects.
@@ -1350,8 +1371,7 @@ mod imp {
         // SAFETY: called only on the recording worker inside an autorelease pool.
         unsafe fn prepare() -> Result<Self, String> {
             unsafe {
-                let session_cls = class(c"AVAudioSession")?;
-                let session: Retained<AnyObject> = msg_send![session_cls, sharedInstance];
+                let session = shared_session()?;
                 // Avoid the OS terminating the app when its usage description is missing.
                 let bundle: *mut AnyObject = msg_send![class(c"NSBundle")?, mainBundle];
                 let usage: *mut AnyObject = msg_send![bundle, objectForInfoDictionaryKey: &*NSString::from_str("NSMicrophoneUsageDescription")];

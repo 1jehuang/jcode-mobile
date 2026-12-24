@@ -255,7 +255,10 @@ fn first_input_can_arrive_during_flush_or_synchronous_stop() {
                 &AtomicBool::new(false),
                 &live,
                 &mut stream,
-                Some(Instant::now()),
+                Some(Launch {
+                    sent: Instant::now(),
+                    after_input: &|| panic!("no live route after stop"),
+                }),
                 || {},
             )
             .unwrap();
@@ -364,6 +367,33 @@ fn first_live_callback_reaches_recognition_before_any_more_audio_or_stop() {
         assert_eq!(rx.try_recv().unwrap(), samples[1600..]);
         assert!(rx.is_closed() && rx.try_recv().is_err());
     }
+}
+
+#[test]
+fn live_setup_finishes_only_after_first_packet_is_visible_to_both_consumers() {
+    let (queue, control, inbox) = start();
+    let live = Live::default();
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let mut stream = PcmStream::new(Some(tx));
+    let input = RefCell::new(rx);
+    let after_input = || {
+        assert_eq!(live.state.lock().unwrap().levels.len(), 1);
+        assert_eq!(input.borrow_mut().try_recv().unwrap(), [1; 80]);
+        control.send(Request::Stop);
+    };
+    deliver_buffer(&control, &[1, 0].repeat(80), INTRO_BYTES);
+    deliver_buffer(&control, &[2, 0].repeat(80), INTRO_BYTES);
+    let wav = queue.record(
+        &inbox,
+        &AtomicBool::new(false),
+        &live,
+        &mut stream,
+        Some(Launch { sent: Instant::now(), after_input: &after_input }),
+        || {},
+    ).unwrap();
+    assert_eq!(wav.len(), 44 + 320);
+    stream.finish().unwrap();
+    assert_eq!(input.borrow_mut().try_recv().unwrap(), [2; 80]);
 }
 
 #[test]
