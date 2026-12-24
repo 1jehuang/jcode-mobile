@@ -750,7 +750,9 @@ def interact(action, touch):
                 # Both banners share this hit point. No model row or Send tap.
                 touch('sleep', '0.35', 'mousemove', 340, 524, 'click', 1)
     elif action in ('execution-keyboard', 'route-keyboard'):
-        touch('mousemove', 260, 992, 'click', 1)
+        # Regular phones put the composer above the home bar. Older recipes used 320x568.
+        small = os.environ.get('JCODE_MOBILE_SIZE', '320x568') == '320x568'
+        touch('mousemove', 260, 992 if small else 1524, 'click', 1)
     elif action == 'execution-parked':
         # Hold at the split. The right half previews the other tab's activity.
         touch('mousemove', 670, 880, 'mousedown', 1, 'sleep', '0.15',

@@ -99,6 +99,9 @@ class InternalTests(unittest.TestCase):
     def test_execution_review_recipes_need_real_build_pins_and_private_fixtures(self):
         templates = json.loads((previews.ROOT / 'docs/examples/execution-environments.json').read_bytes())
         self.assertEqual(tuple(item['fixture'] for item in templates), internal.EXECUTION)
+        old, new = self.scene['after'], f'build-{phone.LAST_CROPPED_BUILD + 1}'
+        self.scene['after'] = new
+        self.pins[new] = self.pins[old]
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
             folder = Path(tmp) / self.scene['after']
             folder.mkdir()
@@ -114,12 +117,13 @@ class InternalTests(unittest.TestCase):
                 self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '1' if action == 'execution-keyboard' else '0')
                 self.assertEqual(env.get('JCODE_MOBILE_TEXT_SCALE'), '1.8' if action == 'execution-large' else None)
                 touch = Mock()
-                internal.interact(action, touch)
+                with patch.dict(phone.os.environ, JCODE_MOBILE_SIZE=env['JCODE_MOBILE_SIZE']):
+                    internal.interact(action, touch)
                 if action == 'execution-parked':
                     self.assertIn('mousedown', touch.call_args.args)
                     self.assertNotIn('mouseup', touch.call_args.args)
                 elif action == 'execution-keyboard':
-                    touch.assert_called_once_with('mousemove', 260, 992, 'click', 1)
+                    touch.assert_called_once_with('mousemove', 260, 1524, 'click', 1)
                 else:
                     touch.assert_not_called()
             self.assertEqual(len(render.recipes(paths, self.pins, internal=True)), len(templates))

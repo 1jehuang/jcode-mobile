@@ -90,6 +90,21 @@ MIC_SETTINGS = tuple(name for name in MIC if name.endswith(('-auto', '-off')))
 INTERNAL_DEVICES.update(dict.fromkeys(INTERNAL_MIC, (390, 844)))
 DEVICES.update(dict.fromkeys(PUBLIC_MIC, (390, 844)))
 SIZES = DEVICES | INTERNAL_DEVICES
+REGULAR = (390, 844)
+# Published recipes through this build keep their original screens, so --check
+# still reproduces them. Every later comparison shows a whole, regular phone.
+LAST_CROPPED_BUILD = 1798139701
+
+
+def whole_phone(scene):
+    build = re.fullmatch('build-([0-9]+)', scene.get('after', ''))
+    return bool(build) and int(build[1]) > LAST_CROPPED_BUILD
+
+
+def size(scene):
+    w, h = SIZES[scene['fixture']]
+    return (max(w, REGULAR[0]), max(h, REGULAR[1])) if whole_phone(scene) else (w, h)
+
 
 
 def private_phone(binary, size, *, appearance, scale=2, draft='', motion=True):
@@ -120,7 +135,7 @@ def sandbox(scene, binary, fixture):
     action = scene['fixture']
     if action in PRIVACY and (scene['draft'] or 'video' in scene):
         raise ValueError('Privacy previews require stills with an empty draft')
-    args, env = private_phone(binary, SIZES[action], appearance=scene['appearance'],
+    args, env = private_phone(binary, size(scene), appearance=scene['appearance'],
                               draft=scene['draft'], motion='video' in scene)
     if action in INTERNAL_DEVICES:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('internal.py')), '/internal.py'])
@@ -200,7 +215,7 @@ def capture(scene, binary, fixture=None, *, frames=None):
     if frames is not None:
         return
     with Image.open(io.BytesIO(output), formats=['PNG']) as frame:
-        if frame.size != tuple(v * 2 for v in SIZES[scene['fixture']]):
+        if frame.size != tuple(v * 2 for v in size(scene)):
             raise ValueError('Unexpected native phone dimensions')
         return frame.convert('RGB')
 
@@ -392,7 +407,8 @@ def _inside(action, video=None, *coordinates):
     # Receipt-derived expectation only. Neither the app nor the loopback
     # service gets a build switch or a side-dependent input.
     source = os.environ.pop('JCODE_VISUAL_CHECK_SOURCE', None)
-    w, h = (v * 2 for v in SIZES[action])
+    # The host chose the size with the recipe. The app reads the same variable.
+    w, h = (int(v) * 2 for v in os.environ['JCODE_MOBILE_SIZE'].split('x'))
     start_display(w, h)
     ready = internal = None
     mic = action in MIC or action == 'voice-signal'

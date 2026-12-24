@@ -259,7 +259,11 @@ class Chat:
             # read. Both sides wait for its transcript, not a version switch.
             if self.action in ACTIVE_SEND and self.action != IDLE and not self.active_history.wait(6):
                 raise RuntimeError('Missing active history before Send')
-            editor, dismiss = (1008, 440) if self.action == 'same-chat-paused-large' else (1524, 800)
+            editor, dismiss = 1524, 800
+            if self.action == 'same-chat-paused-large':
+                # Regular phones add a home bar below the editor. Older recipes used 320x568.
+                small = os.environ.get('JCODE_MOBILE_SIZE', '320x568') == '320x568'
+                editor, dismiss = (1008, 440) if small else (1492, 800)
             touch('mousemove', 240, editor, 'click', 1, 'sleep', '0.25', 'type', self.draft)
             touch('sleep', '0.35', 'mousemove', 400, dismiss, 'click', 1, 'sleep', '0.35')
             self.draft_ready = True

@@ -231,7 +231,7 @@ def render(path, output, capture, pins, *, check=False):
     count = len(plan.samples)
     size = tuple(scene['crop'][2:])
     dest = output / scene['after'] / path.stem
-    native = tuple(v * 2 for v in phone.SIZES[scene['fixture']])
+    native = tuple(v * 2 for v in phone.size(scene))
     source = dict(renderer=common.RENDERERS['mobile'], scene_sha256=hashlib.sha256(raw).hexdigest(),
                   crop=scene['crop'], size=list(native))
     if 'focus' in scene:

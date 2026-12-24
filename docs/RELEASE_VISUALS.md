@@ -51,7 +51,7 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    picture. Keep internal plans and source pins out of public exports.
 
 3. For each **UI** scene use `changelog/discord-visuals/build-<number>/<slug>.json`
-   with a named internal fixture, empty draft, matched crop, caption and both
+   with a named internal fixture, empty draft, the whole phone as the `crop`, caption and both
    alt texts. Omit `published_at`. `internal.py` supplies synthetic inputs,
    never UI pixels. For the photo-refresh fixture the disposable simulator
    serves the same tool first with the photo, then without its bytes after a
@@ -122,7 +122,7 @@ generates a night-sky PNG on private tmpfs and picks it with Add → Photos.
 | --- | --- |
 | `media-draft` | Let the photo decode. Check its black edges against the dark composer. |
 | `media-loading` | Pick the larger PNG and check the draft tile once Remove appears, before thumbnail decoding finishes. |
-| `media-submitted` | Type the same caption, pick the large PNG and tap Send. Check the prompt tile above the text. Crop out the elapsed time for a still. |
+| `media-submitted` | Type the same caption, pick the large PNG and tap Send. Check the prompt tile above the text. Keep the elapsed time out of `focus` and use `send-photo` if it changes between captures. |
 | `media-login` | Send the small PNG and caption. Compare the banner after the same sanitized SDK login error. |
 | `media-models` | Tap that banner once. Review the model sheet or its absence, without selecting a model or resending. |
 
@@ -522,7 +522,7 @@ For the separate public Book club comparison, an example input fragment
 without build IDs, copy or audience-specific metadata:
 
 ```json
-{"fixture":"library-echo","appearance":"light","draft":"","crop":[0,976,780,656]}
+{"fixture":"library-echo","appearance":"light","draft":"","crop":[0,0,780,1688],"focus":[0,976,780,656]}
 ```
 
 ### Larger Mermaid flowcharts
@@ -556,7 +556,7 @@ probe for `cloud`), never a message.
 | `failed` | Reject the same start. Look for feedback, an editable draft and a disabled Send arrow. |
 | `cloud` | Put a cached Cloud folder above the computer row. Hold the connection probe after the tap and type without touching the editor. No Cloud machine is provisioned. |
 
-Use `[0,1620,880,244]` as a starting crop for stills, expanding upward for
+Use `[0,1620,880,244]` as a starting `focus` for stills, expanding upward for
 the failure message. Only `open` accepts `tap-repo`. The clip uses a fixed
 keyboard layout from the start, **not** a measurement of keyboard animation.
 `[0,444,880,796]` keeps both the tap and the editor above those keys. Measure
@@ -564,12 +564,21 @@ tap to visible destination separately with the [paced replay](MOBILE_LATENCY_REP
 
 ### Phone dimensions and crops
 
+**Show the whole app on a regular phone, in the state being announced.** For
+every build after `1798139701`, `crop` must be the full screen:
+`[0, 0, 780, 1688]`, or `[0, 0, 880, 1912]` for the 440×956-point repo
+fixtures. `render.py` and `discord_visuals.py --validate` reject strips and
+smaller screens. This covers public and internal stills and clips. Set `focus`
+around the change so only it is outlined. Fixtures listed elsewhere at 320×568
+or 375×667 points now open at 390×844. Older published recipes keep their
+original crops and screens, so `--check` still reproduces them.
+
 Unless noted, fixtures run at 390×844 points. New interactions belong in a reviewed,
 named fixture, not arbitrary shell commands or side-dependent scene options.
 `crop` is `[x, y, width, height]` in native **pixels**. Optional `focus` uses the
 same format relative to that crop and only limits the change outlines. Do not
-redraw, recolor, mask or independently align the two screens. A temporary
-full-frame crop, outside the website checkout, can help choose the final crop.
+redraw, recolor, mask or independently align the two screens. Pick
+`focus` from an unmodified full-frame capture.
 The tool makes two fresh captures per side, rejects unstable crops, mismatched
 receipts, identical binaries and missing visual differences. A still scene emits
 `before.webp`, `after.webp` and `comparison.json`. A video adds `comparison.mp4`.

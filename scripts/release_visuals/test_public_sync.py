@@ -39,14 +39,15 @@ class PublicSyncTests(unittest.TestCase):
         examples = json.loads((previews.ROOT / 'docs/examples/public-composer.json').read_bytes())
         self.assertCountEqual([s['fixture'] for s in examples], [*public_sync.STUDIO, 'library-paused',
                                                                  'library-paused-large'])
-        pins = {'build-1': dict(revision='1' * 40, staged=False), 'build-2': dict(revision='2' * 40)}
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'build-2'
+        new = f'build-{phone.LAST_CROPPED_BUILD + 1}'
+        pins = {'build-1': dict(revision='1' * 40, staged=False), new: dict(revision='2' * 40)}
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / new
         folder.mkdir()
         paths = []
         for template in examples:
             self.assertFalse({'before', 'after', 'published_at', 'entry', 'video'} & template.keys())
             path = folder / (template['fixture'] + '.json')
-            scene = template | dict(before='build-1', after='build-2', published_at='2026-12-21T00:00:00Z')
+            scene = template | dict(before='build-1', after=new, published_at='2026-12-21T00:00:00Z')
             path.write_text(json.dumps(scene))
             paths.append(path)
         for path, scene in render.recipes(paths, pins):
@@ -54,7 +55,7 @@ class PublicSyncTests(unittest.TestCase):
             with self.subTest(action=action), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
                 args, env = phone.sandbox(scene, '/app', None)
                 large = action.endswith('-large')
-                self.assertEqual(env['JCODE_MOBILE_SIZE'], '320x568' if large else '390x844')
+                self.assertEqual(env['JCODE_MOBILE_SIZE'], '390x844')
                 self.assertEqual(env.get('JCODE_MOBILE_TEXT_SCALE'), '1.8' if large else None)
                 self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '0')
                 self.assertNotIn('/internal.py', args)

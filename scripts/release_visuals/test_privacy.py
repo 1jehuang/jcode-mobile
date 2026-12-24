@@ -2,6 +2,7 @@
 import io
 import json
 from pathlib import Path
+import os
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -43,7 +44,7 @@ class PrivacyTests(unittest.TestCase):
                   patch.object(phone, 'launch') as launch, patch.object(phone.time, 'sleep'),
                   patch.object(phone, '_profile', self.fail), patch.object(phone, '_start_privacy_home') as home,
                   patch.object(phone, '_xdotool') as touch, patch.object(phone, '_wait_mic_row'),
-                  patch.dict(phone.os.environ, DISPLAY=':private'), patch('PIL.ImageGrab.grab') as grab):
+                  patch.dict(phone.os.environ, DISPLAY=':private', JCODE_MOBILE_SIZE='390x844'), patch('PIL.ImageGrab.grab') as grab):
                 launch.return_value.poll.return_value = None
                 grab.return_value.convert.return_value.getextrema.return_value = (0, 255)
                 phone._inside(action)

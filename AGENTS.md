@@ -24,7 +24,8 @@ without waiting to be asked:
 4. Write short, public-safe notes about **user-visible changes only**. For
    **every** item that can be shown, [review and bundle a comparison](docs/RELEASE_VISUALS.md#internal-testflight-announcements)
    against the prior signed build. Include each distinct state, not just one
-   hero screenshot. For performance changes, measure both versions under
+   hero screenshot. Show the **whole app on a regular-size phone** in that
+   state, never a cropped strip. Outline the change with `focus`. For performance changes, measure both versions under
    matched conditions and [add a performance graphic](docs/RELEASE_VISUALS.md#performance)
    even if the UI looks identical. Let the recipe generate the multiple and
    **Performance** section. If there is no comparable evidence, give a specific

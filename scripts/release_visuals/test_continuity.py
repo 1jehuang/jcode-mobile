@@ -207,6 +207,9 @@ class ContinuityTests(unittest.TestCase):
         self.assertCountEqual(actions, fixture.FOLLOWUPS)
         self.assertEqual(actions, [name for note in notes for name in note['scenes']])
         self.assertFalse(any(previews.common.PRIVATE.search(note['text']) for note in notes))
+        old, new = self.scene['after'], f'build-{phone.LAST_CROPPED_BUILD + 1}'
+        self.scene['after'] = new
+        self.pins[new] = self.pins[old]
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / self.scene['after']
         folder.mkdir()
         paths = []

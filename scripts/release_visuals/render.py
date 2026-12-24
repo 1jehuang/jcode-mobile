@@ -79,7 +79,10 @@ def validate(scene, pins, *, internal=False):
     if not internal and empty != (not draft.strip()):
         raise ValueError('Use an empty draft for tabs and synced sessions, a nonempty draft for composer fixtures')
     x, y, w, h = scene['crop']
-    width, height = devices[fixture]
+    width, height = phone.size(scene)
+    if phone.whole_phone(scene) and [x, y, w, h] != [0, 0, width * 2, height * 2]:
+        raise ValueError(f'Show the whole phone: use crop [0, 0, {width * 2}, {height * 2}] '
+                         'and point at the change with focus')
     if x + w > width * 2 or y + h > height * 2:
         raise ValueError('Crop extends beyond native phone pixels')
     if 'video' in scene:

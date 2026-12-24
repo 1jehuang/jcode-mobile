@@ -1,6 +1,7 @@
 """A real cached transcript, a lost relay read and optionally its successful retry."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -45,7 +46,9 @@ class Relay:
     def interact(self, touch):
         # Type and leave the draft unfocused, never Send. Hold the first
         # conditional read until the exact same setup has finished on both apps.
-        touch('mousemove', 200, 1238, 'click', 1, 'sleep', '0.25', 'type', self.draft)
+        # Regular phones add a home bar below both controls. Older recipes used 375x667.
+        small = os.environ.get('JCODE_MOBILE_SIZE', '375x667') == '375x667'
+        touch('mousemove', 200, 1238 if small else 1524, 'click', 1, 'sleep', '0.25', 'type', self.draft)
         touch('sleep', '0.3', 'mousemove', 380, 925, 'click', 1, 'sleep', '0.3')
         if not self.poll.wait(5):
             raise RuntimeError('No conditional poll for the cached chat')
@@ -59,7 +62,7 @@ class Relay:
                 # Let the older app's short folder toast expire. The newer
                 # six-second advice is still open at the same instant.
                 time.sleep(.4)
-                touch('mousemove', 695, 1166, 'click', 1, 'sleep', '0.8')
+                touch('mousemove', *((695, 1166) if small else (725, 1452)), 'click', 1, 'sleep', '0.8')
             else:
                 time.sleep(1.3)
 
