@@ -1045,6 +1045,11 @@ impl MobileApp {
         let workspace = fork_from.as_deref().or(resume.as_deref())
             .map(Workspace::for_session).unwrap_or(workspace);
         self.session.requested_workspace = workspace;
+        // Do this before resolving the saved default: + still shows the home
+        // suggestions, but picking a folder commits this editor to a chat.
+        if !startup && resume.is_none() && fork_from.is_none() && working_dir.is_some() {
+            self.session.selected_repo = session_facts::repo(working_dir.as_deref());
+        }
         // Reserve the requested identity before asynchronous discovery or a
         // second navigation can open a duplicate of the in-flight resume.
         if self.session.session_id.is_none() && resume.is_some() {
@@ -2971,7 +2976,11 @@ impl MobileApp {
                 rows.push(account_router_card(&self.session, t).into_any_element());
             }
         }
-        let empty = !has_earlier
+        // An explicitly chosen repo already has an editor and a destination.
+        // Render its normal transcript (and docked connection status) even
+        // before the first attachment, including a confirmed empty history.
+        let empty = self.session.selected_repo.is_none()
+            && !has_earlier
             && !has_queue
             && entries.is_empty()
             && self.session.notices.is_empty()
@@ -3960,15 +3969,10 @@ impl MobileApp {
                 cx.notify();
             });
         }
-        let badge = problem.filter(|_| (self.keyboard_up || (show_repository && !choosing)) && session.computer_draft.is_none());
-        let (repository, metadata) = if let Some(host) = &session.computer_draft {
-            // The computer has not returned a route yet. No Cloud defaults
-            // or clickable folder/model controls belong to this editor.
-            let machine = label(host.clone(), t.text_muted, 10.5).truncate();
-            (div(), div().id("chat-metadata").child(machine))
-        } else {
-            self.render_composer_context(session, computer, preview_tab, cloud_failover, hosted_view, badge, show_repository, t, window, cx)
-        };
+        let badge = problem.filter(|_| self.keyboard_up || (show_repository && !choosing));
+        let (repository, metadata) = self.render_composer_context(
+            session, computer, preview_tab, cloud_failover, hosted_view, badge, show_repository, t, window, cx,
+        );
         let repository = if choosing {
             div().flex_none().w_full().flex().items_center().gap(px(attachments::ACTION_GAP))
                 .child(div().flex_1().min_w_0().child(repository))

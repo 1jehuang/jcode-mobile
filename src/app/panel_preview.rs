@@ -28,7 +28,8 @@ impl MobileApp {
         let glass = glass::Glass::default();
         let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
         let queue = self.pending_prompts(id, t, cx);
-        let empty = queue.is_none() && earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
+        let empty = session.selected_repo.is_none() && queue.is_none() && earlier.is_none()
+            && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
         let feedback = if !empty && (!parked.lazy_startup || self.phone_offline()) {
             self.link_notice(id, session).map(connection_feedback::Placement::Docked)
         } else {

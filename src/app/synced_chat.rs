@@ -332,7 +332,9 @@ impl MobileApp {
             return Err("Session already has a pending delivery".into());
         }
         let state = self.local_session_mut(tab).ok_or("Session closed")?;
+        let selected_repo = state.selected_repo.take();
         *state = Self::opening_computer_session(&session);
+        state.selected_repo = selected_repo;
         self.synced.remember_runtime(&session);
         let mut chat = LocalChat::new(session, crate::app::sidebar::now_ms());
         chat.tile = discovered_tile.or(chat.tile);

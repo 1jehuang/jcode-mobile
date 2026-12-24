@@ -844,6 +844,10 @@ pub struct SessionState {
     /// An explicit Home launch must bypass both the saved directory and recent
     /// session restore, even when the first connection needs a retry.
     pub requested_home: bool,
+    /// An explicit repo choice leaves the start screen even with zero messages.
+    /// The short label is display-only until attach. It is never a checkout
+    /// path, a session identity or permission to send to the source computer.
+    pub selected_repo: Option<String>,
     /// Unbound computer editor. This host is for display and layout only,
     /// never a session ID or authority to attach, send or fall back to Cloud.
     pub computer_draft: Option<String>,
@@ -942,6 +946,7 @@ impl Default for SessionState {
             tool_images: HashMap::new(),
             requested_workspace: crate::Workspace::Discover,
             requested_home: false,
+            selected_repo: None,
             computer_draft: None,
             connection_epoch: 0,
             session_id: None,

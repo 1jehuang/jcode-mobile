@@ -84,7 +84,19 @@ impl CostLabel {
 }
 
 impl<'a> Labels<'a> {
-    fn for_session(session: &SessionState, computer: Option<&'a SyncedSession>) -> Self {
+    fn for_session(session: &'a SessionState, computer: Option<&'a SyncedSession>) -> Self {
+        if let Some(host) = session.computer_draft.as_deref() {
+            // Only the choice itself is known. The host hasn't reported an
+            // executor, model, branch or actual working directory yet.
+            return Self {
+                runtime: None,
+                machine: Machine::Named(host),
+                repo: session.selected_repo.clone().unwrap_or_default(),
+                model: String::new(),
+                provider: String::new(),
+                method: "",
+            };
+        }
         if let Some(row) = computer {
             let live = row.context.as_ref().filter(|_| row.can_message());
             let place = Location::computer(row);
@@ -280,7 +292,8 @@ impl MobileApp {
         }
         let activity = environments.filter(|rows| !rows.is_empty());
         let ink = Ink::new(t, facts.runtime);
-        let cloud = computer.is_none();
+        let pending = session.computer_draft.is_some();
+        let cloud = computer.is_none() && !pending;
         // JetBrains Mono advances by 0.6em. Use the chat column, not the
         // whole iPad, and exclude the editor's 12pt insets on either side.
         let em = f32::from(crate::system::fs(FONT_SIZE));
@@ -310,7 +323,7 @@ impl MobileApp {
             };
         // The last-used model is optional on a saved chat. At accessibility
         // sizes prefer the destination to several ellipses.
-        let show_route = !hosted && !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
+        let show_route = !pending && !hosted && !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
         let show_machine = activity.is_none() && (!failover || room >= 8.);
         // At the largest sizes keep one useful model target rather than
         // squeezing the model and method into two separate ellipses.
@@ -367,7 +380,7 @@ impl MobileApp {
         };
         // Usage is opportunistic. Never squeeze the destination, the model
         // picker or a dollar amount to fit a percentage.
-        let usage = if hosted { None } else {
+        let usage = if hosted || pending { None } else {
             let spare = remaining - machine_width - route_width - gap;
             self.render_composer_usage(session, preview_tab, spare, t, window, cx)
         };
@@ -388,7 +401,7 @@ impl MobileApp {
         let repo_width = (text_width(&facts.repo) + 18.)
             .max(64.)
             .min((repo_room * 0.4).floor());
-        let git = if preview || hosted {
+        let git = if preview || hosted || pending {
             None
         } else {
             self.render_git_summary(repo_room - repo_width - gap, t, cx)
@@ -425,7 +438,7 @@ impl MobileApp {
                 "pill-runtime" => ink.runtime,
                 "pill-machine" if facts.machine == Machine::Empty => t.text_secondary,
                 "pill-machine" => ink.machine,
-                "location" => ink.repo,
+                "location" | "pending-location" => ink.repo,
                 "pill-model" => ink.model,
                 "pill-cost" => t.text_strong,
                 _ => t.text_secondary,
@@ -472,7 +485,8 @@ impl MobileApp {
                             }),
                     )
                 })
-                .when(!preview, |d| {
+                .when(!preview && pending, |d| d.role(gpui::Role::Label).aria_label(detail.clone()))
+                .when(!preview && !pending, |d| {
                     // A tap always reveals full counts. When there's no space
                     // for a usage label, speak them on this target instead.
                     let full = match &usage_detail {
@@ -509,8 +523,8 @@ impl MobileApp {
             .gap(px(gap))
             .child(
                 pill(
-                    "location",
-                    "Repository or directory",
+                    if pending { "pending-location" } else { "location" },
+                    if pending { "Selected folder" } else { "Repository or directory" },
                     &facts.repo,
                     &facts.repo,
                     0.,
@@ -547,7 +561,9 @@ impl MobileApp {
             .when(show_machine, |d| {
                 d.child(pill(
                     "pill-machine",
-                    if saved {
+                    if pending {
+                        "Target computer"
+                    } else if saved {
                         "Source computer"
                     } else {
                         "Execution machine"
@@ -678,7 +694,8 @@ mod tests {
     #[test]
     fn footer_keeps_auth_method_without_an_address_or_abbreviating_the_destination() {
         let computer = row();
-        let facts = Labels::for_session(&SessionState::default(), Some(&computer));
+        let session = SessionState::default();
+        let facts = Labels::for_session(&session, Some(&computer));
         let full = Line::fit(&facts, false, true, None, 90);
         assert_eq!(full.method, "OAuth");
         assert_eq!(full.machine, "buildbox");

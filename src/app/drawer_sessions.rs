@@ -89,7 +89,8 @@ impl<'a> Source<'a> {
                 s.save_label.as_deref().is_some_and(contains)
                     || s.working_dir.as_deref().is_some_and(contains)
             }
-            Self::Tab(_, s) => s.computer_draft.as_deref().or(s.working_dir.as_deref()).is_some_and(contains),
+            Self::Tab(_, s) => s.computer_draft.as_deref().or(s.working_dir.as_deref()).is_some_and(contains)
+                || (s.computer_draft.is_some() && s.selected_repo.as_deref().is_some_and(contains)),
         }
     }
 
@@ -133,7 +134,7 @@ impl<'a> Source<'a> {
             ),
             Self::Tab(_, s) => {
                 let location = match s.computer_draft.as_deref() {
-                    Some(host) => Location { repo: None, machine: Machine::Named(host), runtime: None },
+                    Some(host) => Location { repo: s.selected_repo.clone(), machine: Machine::Named(host), runtime: None },
                     None => Location::cloud(
                         s.cloud_workspace(),
                         s.repo_root.as_deref().or(s.working_dir.as_deref()),

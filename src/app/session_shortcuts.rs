@@ -403,6 +403,11 @@ impl MobileApp {
         }
         let draft = self.active_tab;
         let machine = clean(source.host.as_deref()).unwrap_or("Computer").to_owned();
+        if action == SessionShortcut::Repo {
+            // Show what was tapped, without giving this tab the source's
+            // working directory, Git state, model, ID or sending authority.
+            self.session.selected_repo = crate::app::session_facts::repo(source.cwd.as_deref());
+        }
         self.session.computer_draft = Some(machine.clone());
         self.session.session_title = Some(format!("Starting on {machine}…"));
         self.session.phase = ConnectionPhase::Provisioning {
