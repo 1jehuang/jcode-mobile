@@ -1,5 +1,7 @@
-//! iOS dictation uses the system's input choice. Offer the hands-free mic at
-//! activation, not a second, forced route change after capture has started.
+//! Choose the eligible inputs before activation. Never trigger a second,
+//! forced route change after capture has started.
+
+use super::Mic;
 
 // AVAudioSessionCategoryOptionAllowBluetoothHFP (formerly AllowBluetooth).
 // A2DP is playback-only. High-quality Bluetooth recording adds input latency.
@@ -13,10 +15,14 @@ pub(super) enum Profile {
     Other,
 }
 
-const DICTATION: Profile = Profile::Record {
-    default_mode: true,
-    options: ALLOW_BLUETOOTH_HFP,
-};
+impl Mic {
+    fn options(self) -> usize {
+        match self {
+            Mic::Automatic => ALLOW_BLUETOOTH_HFP,
+            Mic::PhoneOrWired => 0,
+        }
+    }
+}
 
 /// Deliberately has no permission prompt, activation, recorder or queue API.
 pub(super) trait Session {
@@ -54,6 +60,7 @@ pub(super) fn await_start<T>(
 pub(super) fn configure(
     session: &impl Session,
     setup: Setup,
+    mic: Mic,
     cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
     let check = || {
@@ -75,10 +82,16 @@ pub(super) fn configure(
     }
     // Read back the *shared* profile at every START, including after playback,
     // camera use, an interruption, or a previous fallback without Bluetooth.
-    if current != DICTATION {
+    let options = mic.options();
+    if current
+        != (Profile::Record {
+            default_mode: true,
+            options,
+        })
+    {
         check()?;
-        if let Err(error) = session.set_record(ALLOW_BLUETOOTH_HFP) {
-            if setup == Setup::WarmPull {
+        if let Err(error) = session.set_record(options) {
+            if setup == Setup::WarmPull || options == 0 {
                 return Err(error);
             }
             // If iOS rejects the option, preserve ordinary wired/phone input.
@@ -103,6 +116,19 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::sync::mpsc;
+
+    const DICTATION: Profile = Profile::Record {
+        default_mode: true,
+        options: ALLOW_BLUETOOTH_HFP,
+    };
+
+    fn configure(
+        session: &Audio,
+        setup: Setup,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        super::configure(session, setup, Mic::Automatic, cancelled)
+    }
 
     #[derive(Debug, PartialEq)]
     enum Write {
@@ -173,6 +199,28 @@ mod tests {
         configure(&session, Setup::WarmPull, || false).unwrap();
         configure(&session, Setup::Stream, || false).unwrap();
         assert!(session.writes.take().is_empty());
+    }
+
+    #[test]
+    fn phone_or_wired_skips_hfp_even_during_preflight_and_after_an_automatic_start() {
+        let session = Audio::new(Profile::SoloAmbient);
+        let local = |setup| super::configure(&session, setup, Mic::PhoneOrWired, || false);
+        local(Setup::WarmPull).unwrap();
+        assert_eq!(session.writes.take(), [Record(0), Io(0.005)]);
+        local(Setup::Stream).unwrap();
+        assert!(session.writes.take().is_empty());
+        configure(&session, Setup::Stream, || false).unwrap();
+        assert_eq!(session.writes.take(), [Record(ALLOW_BLUETOOTH_HFP)]);
+        // A shallow gesture may not touch a previous profile. The committed
+        // gesture must still clear the previous Bluetooth option before use.
+        local(Setup::WarmPull).unwrap();
+        assert!(session.writes.take().is_empty());
+        local(Setup::Stream).unwrap();
+        assert_eq!(session.writes.take(), [Record(0)]);
+        session.profile.set(Profile::Other);
+        session.failures.set(1);
+        assert!(local(Setup::Stream).is_err());
+        assert_eq!(session.writes.take(), [Record(0)]);
     }
 
     #[test]

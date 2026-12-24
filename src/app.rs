@@ -4463,6 +4463,11 @@ impl MobileApp {
                         .child(ink_divider(t.border))
                         .child(default_dir)
                         .child(self.render_opening_tab(t, cx))
+                        .when(
+                            cfg!(target_os = "ios")
+                                || (cfg!(target_os = "linux") && self.offline && self.device.is_some()),
+                            |d| d.child(self.render_dictation_settings(t, cx)),
+                        )
                         .child(ink_divider(t.border))
                         .child(outline_button("new", "New session", true, t).on_click(cx.listener(
                             |this, _, _, cx| {

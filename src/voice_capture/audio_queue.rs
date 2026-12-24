@@ -459,9 +459,10 @@ impl Packet {
                 "voice.ios.queue_to_callback",
                 at.saturating_duration_since(started),
             );
-            stream.captured(at);
             // An early level never delays or fragments the 50 ms stream frames.
             live.level(super::pcm_level(bytes));
+            // Use callback arrival, not worker scheduling or meter delivery.
+            stream.captured(at);
         }
         meter.push(bytes, live);
         Ok(())

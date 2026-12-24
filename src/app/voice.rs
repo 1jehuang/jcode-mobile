@@ -4,6 +4,9 @@ use crate::voice_stream::{Completion, MicGate, Recording};
 use jcode_mobile_core::SessionImage;
 use std::collections::VecDeque;
 
+#[path = "voice_settings.rs"]
+mod settings;
+
 // Only iOS can enqueue START synchronously and arbitrate exclusive capture
 // on its own worker. Other backends need a background caller and a MicGate.
 const NATIVE_MIC_HANDOFF: bool = cfg!(target_os = "ios");
@@ -88,6 +91,8 @@ impl LiveDictation {
 #[derive(Default)]
 pub(super) struct VoiceState {
     pub(super) preparation: Option<crate::voice_capture::Preparation>,
+    #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+    pub(super) last_mic: Option<settings::LastMic>,
     pub recording: Option<Recording>,
     pub busy: bool,
     pub starting: bool,
@@ -282,6 +287,10 @@ impl MobileApp {
             self.voice.live.shown = Some(text);
             if !self.voice.live.heard_words && !self.voice.live.transcript.trim().is_empty() {
                 self.voice.live.heard_words = true;
+                #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+                if let Some(last) = &mut self.voice.last_mic {
+                    last.words.get_or_insert_with(std::time::Instant::now);
+                }
                 if let Some(started) = self.voice.began {
                     crate::perf::record("voice.start_to_words", started.elapsed());
                 }
@@ -331,6 +340,10 @@ impl MobileApp {
         }
         // An unavailable meter snapshot is not a sudden drop to silence.
         if !levels.is_empty() && levels != self.voice.live.levels {
+            #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+            if let Some(last) = &mut self.voice.last_mic {
+                last.meter.get_or_insert_with(std::time::Instant::now);
+            }
             self.voice.live.levels = levels;
             cx.notify();
         }
@@ -820,6 +833,10 @@ impl MobileApp {
                 if let Some(start) = self.voice.began {
                     crate::perf::record("voice.start_to_ui", start.elapsed());
                 }
+                #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+                {
+                    self.voice.last_mic = recording.startup().map(settings::LastMic::new);
+                }
                 self.voice.cancel = Some(recording.cancel_handle());
                 self.voice.recording = Some(recording);
                 if self.voice.stop_requested {
@@ -869,6 +886,14 @@ impl MobileApp {
         }
     }
 
+    pub(super) fn dictation_mic(&self) -> crate::voice_capture::Mic {
+        if self.prefs.disable_bluetooth_mic {
+            crate::voice_capture::Mic::PhoneOrWired
+        } else {
+            crate::voice_capture::Mic::Automatic
+        }
+    }
+
     fn begin_voice(&mut self, auto_send: bool, cx: &mut Context<Self>) {
         // Bound how much media a stream of failed pulls can retain outside
         // the tray. A full recovery queue never blocks picking or typing.
@@ -893,7 +918,9 @@ impl MobileApp {
         let generation = self.voice.generation;
         let tab = self.active_tab;
         let gate = self.voice.mic_gate.clone();
-        let preparation = self.voice.preparation.take().unwrap_or_default();
+        let preparation = self.voice.preparation.take().unwrap_or_else(|| {
+            crate::voice_capture::Preparation::unprepared(self.dictation_mic())
+        });
         // Cancellation must reach the worker even while waiting for the
         // previous segment or a first-use permission prompt.
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

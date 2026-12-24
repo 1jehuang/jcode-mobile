@@ -852,6 +852,52 @@ fn voice_limit_during_next_start_does_not_adopt_user_edits(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn startup_note_waits_for_input_not_words_and_keeps_stop_target_fixed(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);
+    for (width, scale) in [(320., 1.), (320., 1.15), (320., 1.6), (390., 1.)] {
+        let _style = crate::system::settings_fixture(scale, scale > 1., width < 390.);
+        cx.simulate_resize(gpui::size(px(width), px(844.)));
+        view.update(cx, |app, cx| {
+            seed(app, "Draft", cx);
+            app.prepare_voice_draft(true, cx);
+            app.feel.voice_gesture.reset();
+            app.feel.voice_gesture.feed(-40., false);
+            // Seed a held gesture without arming the desktop wheel-idle timer.
+            app.feel.voice_wheel_at = None;
+            app.voice.starting = true;
+            app.voice.busy = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let meter = cx.debug_bounds("voice-live-waveform").unwrap();
+        let stop = cx.debug_bounds("stop-dictation").unwrap();
+        let input = cx.debug_bounds("composer-input").unwrap();
+        let note = cx.debug_bounds("voice-starting").unwrap();
+        assert!(note.left() >= meter.right() && note.right() <= px(width), "{width}: {note:?}");
+        assert!(note.top() >= meter.top() && note.bottom() <= meter.bottom(), "{scale}: {note:?} vs {meter:?}");
+        for first_input in [false, true] {
+            view.update(cx, |app, cx| {
+                app.voice.starting = false;
+                app.voice.busy = false;
+                if first_input {
+                    app.voice.live.levels.push(0.); // Silence is real input too.
+                } else {
+                    app.voice.recording = Some(Recording::test_delayed(Duration::ZERO, Ok(String::new())));
+                }
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("voice-starting").is_none(), first_input);
+            assert_eq!(cx.debug_bounds("voice-live-waveform"), Some(meter));
+            assert_eq!(cx.debug_bounds("stop-dictation"), Some(stop));
+            assert_eq!(cx.debug_bounds("composer-input"), Some(input));
+        }
+        view.update(cx, |app, cx| app.cancel_voice(cx));
+    }
+}
+
+#[gpui::test]
 fn voice_limit_explains_review_beside_the_meter_without_moving_it(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(super::super::lifecycle_coverage::fixture_app);

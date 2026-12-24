@@ -6,6 +6,8 @@ mod audio_queue;
 mod mic_slot;
 #[cfg(any(target_os = "ios", test))]
 mod record_session;
+#[cfg(any(target_os = "ios", test))]
+pub(crate) mod startup;
 
 use std::sync::{
     Mutex,
@@ -19,6 +21,8 @@ struct Live {
     state: Mutex<LiveState>,
     #[cfg(any(target_os = "ios", test))]
     first_level: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>>,
+    #[cfg(any(target_os = "ios", test))]
+    startup: startup::Receipt,
 }
 #[derive(Default)]
 struct LiveState {
@@ -78,6 +82,8 @@ struct PcmStream {
     pending: Vec<u8>,
     #[cfg(any(target_os = "ios", test))]
     first_pcm: Option<Instant>,
+    #[cfg(any(target_os = "ios", test))]
+    startup: Option<(startup::Setup, startup::Receipt)>,
 }
 impl PcmStream {
     fn new(sender: Option<tokio::sync::mpsc::Sender<Vec<i16>>>) -> Self {
@@ -88,6 +94,9 @@ impl PcmStream {
     #[cfg(any(target_os = "ios", test))]
     fn captured(&mut self, at: Instant) {
         self.first_pcm.get_or_insert(at);
+        if let Some((setup, receipt)) = self.startup.take() {
+            let _ = receipt.audio.set(setup.finish(at));
+        }
     }
     fn push(&mut self, mut pcm: &[u8]) -> Result<(), String> {
         if self.sender.is_none() {
@@ -338,6 +347,13 @@ impl PullTiming {
     }
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) enum Mic {
+    #[default]
+    Automatic,
+    PhoneOrWired,
+}
+
 /// An upward composer pan can prepare the iOS worker and interruption observers.
 /// Dropping it closes the start channel without permission or microphone access.
 /// Other platforms keep their original lazy start.
@@ -345,15 +361,26 @@ impl PullTiming {
 pub(crate) struct Preparation {
     pull: Option<PullTiming>,
     #[cfg(target_os = "ios")]
+    mic: Mic,
+    #[cfg(target_os = "ios")]
     pending: Option<imp::Pending>,
 }
 
 impl Preparation {
-    pub(crate) fn for_pull(at: Instant) -> Self {
+    pub(crate) fn unprepared(_mic: Mic) -> Self {
+        Self {
+            #[cfg(target_os = "ios")]
+            mic: _mic,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn for_pull(at: Instant, mic: Mic) -> Self {
         Self {
             pull: Some(PullTiming { swipe: at, start: at }),
             #[cfg(target_os = "ios")]
-            pending: imp::prepare(true).ok(),
+            pending: imp::prepare(true, mic).ok(),
+            ..Self::unprepared(mic)
         }
     }
 
@@ -376,7 +403,7 @@ impl Preparation {
         }
         #[cfg(target_os = "ios")]
         {
-            let (worker, ready) = imp::request(self.pending, Some(pcm), cancel, self.pull)?;
+            let (worker, ready) = imp::request(self, Some(pcm), cancel)?;
             // Wrap the worker before yielding. Even an unpolled, abandoned
             // startup must send Cancel if the worker just reported success.
             let recording = Recording { worker: Some(worker) };
@@ -407,14 +434,27 @@ mod readiness_tests {
         let ms = Duration::from_millis;
         let up = Instant::now();
         for travel in [0, 50] {
-            let mut prep = Preparation::for_pull(up);
+            let mut prep = Preparation::for_pull(up, Mic::Automatic);
             prep.reached_start(up + ms(travel));
             let pull = prep.pull.unwrap();
             let request = pull.start + ms(3);
             let mut stream = PcmStream::default();
+            let reading = startup::Receipt::default();
+            stream.startup = Some((startup::Setup {
+                pull: Some(pull), direct: true, sent: request, worker: request,
+                reserved: request, permitted: request, configured: request,
+                activated: request, ready: request + ms(3),
+            }, reading.clone()));
             assert!(stream.first_pcm.is_none());
+            assert!(reading.audio.get().is_none());
             stream.captured(request + ms(8));
             stream.captured(request + ms(65));
+            let report = reading.audio.get().unwrap();
+            assert_eq!(report.ready, ms(6));
+            assert_eq!(report.audio, ms(11));
+            assert_eq!(report.travel, Some(ms(travel)));
+            assert_eq!(report.longest, ("Waiting for samples", ms(5)));
+            assert!(reading.input.get().is_none());
             let pcm = stream.first_pcm.unwrap();
             assert_eq!(pcm.duration_since(pull.swipe), ms(travel + 11));
             assert_eq!(pcm.duration_since(pull.start), ms(11));
@@ -463,6 +503,11 @@ pub struct Recording {
 }
 
 impl Recording {
+    #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+    pub(crate) fn startup(&self) -> Option<startup::Receipt> {
+        self.worker.as_ref().map(|worker| worker.live.startup.clone())
+    }
+
     #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
     pub(crate) fn watch_first_level(&self, changed: &std::sync::Arc<tokio::sync::Notify>) {
         if let Some(worker) = &self.worker {
@@ -848,6 +893,7 @@ mod android_acceptance {
 mod imp {
     use super::audio_queue::{Control, Queue, Request};
     use super::record_session::{self, Profile, Session, Setup};
+    use super::startup::{self, Input};
     use objc2::{
         msg_send,
         rc::{Allocated, Retained},
@@ -864,7 +910,7 @@ mod imp {
             mpsc,
         },
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     #[link(name = "AVFoundation", kind = "framework")]
@@ -925,7 +971,7 @@ mod imp {
         worker: Worker,
     }
 
-    pub(super) fn prepare(for_pull: bool) -> Result<Pending, String> {
+    pub(super) fn prepare(for_pull: bool, mic: super::Mic) -> Result<Pending, String> {
         let (start, requested) = mpsc::sync_channel::<Start>(1);
         let (ready_tx, ready_rx) = futures::channel::oneshot::channel();
         let live = Arc::new(super::Live::default());
@@ -951,7 +997,7 @@ mod imp {
                             MIC.warm_if_idle(|| {
                                 // Until START only interruption or dropping the
                                 // preparation can cancel this speculative work.
-                                let _ = record_session::configure(capture, Setup::WarmPull, || {
+                                let _ = record_session::configure(capture, Setup::WarmPull, mic, || {
                                     ready_tx.is_canceled() || control.has_request()
                                 });
                             });
@@ -960,6 +1006,7 @@ mod imp {
                     let Some(Start { pcm, cancel, sent, pull }) = start else {
                         return Ok(Vec::new()); // abandoned pull
                     };
+                    let worker = Instant::now();
                     // A quick reversal detaches the previous worker. Keep the
                     // wait here, never on the UI or behind a relay handshake.
                     let reservation = {
@@ -972,13 +1019,14 @@ mod imp {
                         Ok(guard) => Some(guard),
                         Err(error) => { let _ = ready_tx.send(Err(error)); return Ok(Vec::new()); }
                     };
+                    let reserved = Instant::now();
                     let streaming = pcm.is_some();
                     let mut stream = super::PcmStream::new(pcm);
                     let cancelled = || {
                         ready_tx.is_canceled() || control.stopping(&cancel).unwrap_or(true)
                     };
-                    let (mut capture, source) = match prepared.and_then(|c| unsafe {
-                        c.start(&control, &cancelled, streaming)
+                    let (mut capture, source, session_times) = match prepared.and_then(|c| unsafe {
+                        c.start(&control, &cancelled, streaming, mic)
                     }) {
                         Ok(capture) => capture,
                         Err(error) => {
@@ -990,13 +1038,22 @@ mod imp {
                         let _ = ready_tx.send(Err("Recording interrupted during setup".into()));
                         return Ok(Vec::new());
                     }
-                    let ready_after = sent.elapsed();
+                    let ready = Instant::now();
                     if ready_tx.send(Ok(())).is_err() {
                         return Ok(Vec::new());
                     }
-                    if crate::perf::start().is_some() {
+                    if streaming || crate::perf::start().is_some() {
+                        let ready_after = ready.duration_since(sent);
                         crate::perf::record("voice.ios.request_to_record", ready_after);
-                        crate::perf::record(capture.ready_label(), ready_after);
+                        probe_input(control.clone(), worker_live.startup.clone(), ready_after);
+                    }
+                    if streaming {
+                        let SessionTimes { permitted, configured, activated } = session_times;
+                        let setup = startup::Setup {
+                            pull, direct: matches!(source, Source::Queue(_)),
+                            sent, worker, reserved, permitted, configured, activated, ready,
+                        };
+                        stream.startup = Some((setup, worker_live.startup.clone()));
                     }
                     if boosted {
                         // SAFETY: restore normal scheduling for ongoing recording.
@@ -1096,25 +1153,50 @@ mod imp {
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
     ) -> Result<Worker, String> {
         // Standalone callers use the synchronous, worker-only API.
-        let (worker, ready) = request(None, pcm, Arc::new(AtomicBool::new(false)), None)?;
+        let (worker, ready) = request(super::Preparation::default(), pcm, Arc::new(AtomicBool::new(false)))?;
         futures::executor::block_on(super::after_native_start(ready, worker))
     }
 
     pub(super) fn request(
-        pending: Option<Pending>,
+        preparation: super::Preparation,
         pcm: Option<tokio::sync::mpsc::Sender<Vec<i16>>>,
         cancel: Arc<AtomicBool>,
-        pull: Option<super::PullTiming>,
     ) -> Result<(Worker, super::NativeReady), String> {
-        let Pending { start, ready, worker } = match pending {
+        let Pending { start, ready, worker } = match preparation.pending {
             Some(pending) => pending,
-            None => prepare(false)?,
+            None => prepare(false, preparation.mic)?,
         };
         // If prewarming failed, ready carries the worker's actual error.
         let _ = start.try_send(Start {
-            pcm, cancel, sent: std::time::Instant::now(), pull,
+            pcm, cancel, sent: std::time::Instant::now(), pull: preparation.pull,
         });
         Ok((worker, ready))
+    }
+
+    /// A route lookup can block. Don't let it stall the UI, the sole consumer
+    /// of the bounded PCM queue, relay setup or a fast stop. At most one lookup
+    /// may be outstanding. If it crosses a handoff, leave the input unknown.
+    fn probe_input(control: Arc<Control>, receipt: startup::Receipt, ready_after: Duration) {
+        let _ = thread::Builder::new().name("voice-input".into()).spawn(move || {
+            static LOOKUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let Ok(_guard) = LOOKUP.try_lock() else { return };
+            if !MIC.is_recording(&control) { return; }
+            // SAFETY: obtain and release the shared session and route entirely
+            // on this thread. No native objects cross the thread boundary.
+            let input = objc2::rc::autoreleasepool(|_| unsafe {
+                let Ok(cls) = class(c"AVAudioSession") else { return Input::Unknown };
+                let session: Retained<AnyObject> = msg_send![cls, sharedInstance];
+                Capture::input(&session)
+            });
+            if MIC.is_recording(&control) {
+                let _ = receipt.input.set(input);
+                crate::perf::record(match input {
+                    Input::Bluetooth => "voice.ios.ready_hfp",
+                    Input::BuiltIn => "voice.ios.ready_builtin",
+                    _ => "voice.ios.ready_other",
+                }, ready_after);
+            }
+        });
     }
 
     // Notification callbacks only signal the worker. They never access native recorder objects.
@@ -1168,6 +1250,11 @@ mod imp {
     enum Source {
         Queue(Queue),
         Recorder(TempPath),
+    }
+    struct SessionTimes {
+        permitted: Instant,
+        configured: Instant,
+        activated: Instant,
     }
     struct Capture {
         recorder: Option<Retained<AnyObject>>,
@@ -1228,23 +1315,23 @@ mod imp {
         }
     }
     impl Capture {
-        // Query the actual input only after readiness and only in opt-in
-        // profiling. Never fetch a device name/UID or put a port in a log.
-        fn ready_label(&self) -> &'static str {
+        // Only classify the current input. Never fetch a device name or UID.
+        fn input(session: &AnyObject) -> Input {
             unsafe {
-                let route: Retained<AnyObject> = msg_send![&*self.session, currentRoute];
+                let route: Retained<AnyObject> = msg_send![session, currentRoute];
                 let inputs: Retained<AnyObject> = msg_send![&*route, inputs];
                 let first: Option<Retained<AnyObject>> = msg_send![&*inputs, firstObject];
                 if let Some(input) = first {
                     let kind: Retained<NSString> = msg_send![&*input, portType];
                     if &*kind == AVAudioSessionPortBluetoothHFP {
-                        return "voice.ios.ready_hfp";
+                        return Input::Bluetooth;
                     }
                     if &*kind == AVAudioSessionPortBuiltInMic {
-                        return "voice.ios.ready_builtin";
+                        return Input::BuiltIn;
                     }
+                    return Input::Other;
                 }
-                "voice.ios.ready_other"
+                Input::Unknown
             }
         }
 
@@ -1326,7 +1413,8 @@ mod imp {
             control: &Arc<Control>,
             cancelled: impl Fn() -> bool,
             streaming: bool,
-        ) -> Result<(Self, Source), String> {
+            mic: super::Mic,
+        ) -> Result<(Self, Source, SessionTimes), String> {
             unsafe {
                 if cancelled() {
                     return Err("Recording interrupted during setup".into());
@@ -1357,11 +1445,13 @@ mod imp {
                         return Err("Recording canceled while waiting for microphone permission".into());
                     }
                 }
+                let permitted = Instant::now();
                 {
                     let _span = crate::perf::span("voice.ios.configure");
                     let setup = if streaming { Setup::Stream } else { Setup::File };
-                    record_session::configure(&self, setup, &cancelled)?;
+                    record_session::configure(&self, setup, mic, &cancelled)?;
                 }
+                let configured = Instant::now();
                 let mut error: *mut AnyObject = std::ptr::null_mut();
                 let ok: Bool = {
                     let _span = crate::perf::span("voice.ios.activate");
@@ -1371,13 +1461,14 @@ mod imp {
                     return Err(native_error("Cannot activate microphone session", error));
                 }
                 self.active = true;
+                let times = SessionTimes { permitted, configured, activated: Instant::now() };
                 if cancelled() {
                     return Err("Recording interrupted during setup".into());
                 }
                 let _span = crate::perf::span("voice.ios.record");
                 if streaming {
                     if let Some(queue) = Queue::start(control, &cancelled)? {
-                        return Ok((self, Source::Queue(queue)));
+                        return Ok((self, Source::Queue(queue), times));
                     }
                     if cancelled() {
                         return Err("Recording interrupted during setup".into());
@@ -1395,7 +1486,7 @@ mod imp {
                 if !ok.as_bool() || !recording.as_bool() {
                     return Err("iOS could not start microphone recording".into());
                 }
-                Ok((self, Source::Recorder(path)))
+                Ok((self, Source::Recorder(path), times))
             }
         }
         fn stop(&mut self) {

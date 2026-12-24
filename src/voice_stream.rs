@@ -409,6 +409,10 @@ impl Recording {
             .map(|c| c.levels())
             .unwrap_or_default()
     }
+    #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+    pub(crate) fn startup(&self) -> Option<crate::voice_capture::startup::Receipt> {
+        self.capture.as_ref()?.startup()
+    }
     pub fn cancel_handle(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
     }

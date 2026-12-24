@@ -17,6 +17,9 @@ pub struct Prefs {
     /// Off by default: a newer laptop focus can hand off to this phone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mobile_tab_only: bool,
+    /// iOS dictation only. Existing installs keep automatic headset selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_bluetooth_mic: bool,
 }
 
 impl Prefs {
@@ -119,6 +122,24 @@ mod tests {
     fn missing_file_is_default() {
         let (s, dir) = store();
         assert_eq!(s.load(), Prefs::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dictation_keeps_automatic_input_until_explicitly_changed() {
+        let (store, dir) = store();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&store.path, r#"{"mobile_tab_only":true}"#).unwrap();
+        let mut prefs = store.load();
+        assert!(!prefs.disable_bluetooth_mic);
+        prefs.disable_bluetooth_mic = true;
+        store.save(&prefs).unwrap();
+        assert_eq!(store.load(), prefs);
+        prefs.disable_bluetooth_mic = false;
+        store.save(&prefs).unwrap();
+        assert_eq!(store.load(), prefs);
+        assert!(prefs.mobile_tab_only);
+        assert!(!std::fs::read_to_string(&store.path).unwrap().contains("bluetooth"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

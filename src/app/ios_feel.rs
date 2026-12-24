@@ -373,7 +373,9 @@ impl MobileApp {
                 || (self.feel.voice_gesture.state == crate::voice_gesture::State::Pulling
                     && self.scene_allows_voice()))
         {
-            self.voice.preparation = Some(crate::voice_capture::Preparation::for_pull(now));
+            self.voice.preparation = Some(crate::voice_capture::Preparation::for_pull(
+                now, self.dictation_mic(),
+            ));
         }
         let actions = self.feel.voice_gesture.feed_timed(dy, ended, dt);
         if actions.contains(&crate::voice_gesture::Action::Start)
@@ -678,7 +680,8 @@ impl MobileApp {
         } else if self.voice.auto_send && self.voice.busy {
             Phase::Transcribing
         } else if self.voice.auto_send && self.voice.recording.is_some() {
-            Phase::Recording
+            // A running native queue can precede the first actual input.
+            if self.voice.levels().is_empty() { Phase::AwaitingInput } else { Phase::Recording }
         } else if self.voice.has_error() {
             Phase::Error
         } else if self.voice.sending() && !self.feel.voice_gesture.held() {
@@ -692,6 +695,15 @@ impl MobileApp {
             0.
         };
         let elapsed = self.voice.began.map_or(0., |at| at.elapsed().as_secs_f32());
+        // On paper the accent and live inks are identical. Use the existing
+        // side slot so a quiet, running mic is distinguishable from setup.
+        let note = match phase {
+            Phase::DeviceDraft => Some(("Draft only", "Draft", t.warning, "voice-draft-only")),
+            Phase::Preparing | Phase::AwaitingInput if !self.voice.stop_requested => {
+                Some(("Starting…", "Wait…", t.text_secondary, "voice-starting"))
+            }
+            _ => None,
+        };
         let indicator = voice_visual::render_live(
             pull,
             phase,
@@ -746,13 +758,13 @@ impl MobileApp {
                         .h(px(height))
                         .flex()
                         .justify_center()
-                        .when(phase == Phase::DeviceDraft, |d| d.child(div().flex_1().min_w_0()))
+                        .when(note.is_some(), |d| d.child(div().flex_1().min_w_0()))
                         .child(indicator)
-                        .when(phase == Phase::DeviceDraft, |d| {
-                            let note = if crate::system::text_scale() > 1.15 { "Draft" } else { "Draft only" };
+                        .when_some(note, |d, (full, short, ink, selector)| {
+                            let text = if crate::system::text_scale() > 1.15 { short } else { full };
                             d.child(div().flex_1().min_w_0().flex().items_center()
-                                .child(label(note, t.warning, 10.5).ml(px(8.))
-                                    .debug_selector(|| "voice-draft-only".into())))
+                                .child(label(text, ink, 10.5).ml(px(8.))
+                                    .debug_selector(move || selector.into())))
                         }),
                 )
             })

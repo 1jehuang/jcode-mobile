@@ -47,6 +47,10 @@ impl MobileApp {
         self.git_info = Default::default();
         self.cloud_machine = Default::default();
         self.cancel_voice(cx);
+        #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
+        {
+            self.voice.last_mic = None;
+        }
         self.clear_attachments();
         if let Some(connection) = self.connection.take() {
             connection.stop();
