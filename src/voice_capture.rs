@@ -463,7 +463,7 @@ pub struct Recording {
 }
 
 impl Recording {
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
     pub(crate) fn watch_first_level(&self, changed: &std::sync::Arc<tokio::sync::Notify>) {
         if let Some(worker) = &self.worker {
             let _ = worker.live.first_level.set(changed.clone());
