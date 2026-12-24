@@ -29,6 +29,7 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844)),
            'library-paused-large': (320, 568)}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
+PRIVACY = ('privacy-sign-in', 'privacy-permission', 'privacy-settings')
 # Both sources need the native runner, even for a follow-up left in the editor.
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
@@ -43,7 +44,7 @@ CONTINUITY = {**dict.fromkeys(MATCHED_CHATS),
 CONTINUITY_ACTIONS = CONTINUITY.keys() | PUBLIC_CONTINUITY.keys()
 FOLLOWUP_ACTIONS = {name for name in CONTINUITY_ACTIONS if PUBLIC_CONTINUITY.get(name, name) in FOLLOWUPS}
 INTERNAL_DEVICES = dict.fromkeys((
-    'version-label', 'session-map-offset', 'voice-signal', *MEDIA, *CONTINUITY,
+    'version-label', 'session-map-offset', 'voice-signal', *MEDIA, *CONTINUITY, *PRIVACY,
     'sandbox-working', 'sandbox-sidebar', 'pull-refresh',
     'sandbox-availability', 'environment-sidebar',
     'draft-video', 'chat-video',
@@ -117,6 +118,8 @@ def private_phone(binary, size, *, appearance, scale=2, draft='', motion=True):
 
 def sandbox(scene, binary, fixture):
     action = scene['fixture']
+    if action in PRIVACY and (scene['draft'] or 'video' in scene):
+        raise ValueError('Privacy previews require stills with an empty draft')
     args, env = private_phone(binary, SIZES[action], appearance=scene['appearance'],
                               draft=scene['draft'], motion='video' in scene)
     if action in INTERNAL_DEVICES:
@@ -165,7 +168,11 @@ def sandbox(scene, binary, fixture):
         env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
     elif action in ('git-clean', 'edit-menu'):
         env['JCODE_MOBILE_DEMO'] = 'git-clean' if action == 'git-clean' else 'todos'
-    if action in MIC_SETTINGS:
+    if action in PRIVACY:
+        env['JCODE_MOBILE_DIAGNOSTICS_OFF'] = '1'
+    if action == 'privacy-permission':
+        env['JCODE_MOBILE_PREVIEW_AI_PERMISSION'] = '1'
+    if action in MIC_SETTINGS or action == 'privacy-settings':
         env['JCODE_MOBILE_DEMO'] = 'todos'  # Offline phone mode, no profile.
     command = ['/usr/bin/python3', '-I', '/phone.py', action]
     if 'video' in scene:
@@ -228,6 +235,57 @@ def _xdotool(*args):
     return subprocess.check_output(['xdotool', *map(str, args)], text=True, timeout=12).strip()
 
 
+def _start_privacy_home():
+    """The old app restores Home. The gated app need not fetch anything."""
+    if __file__ != '/phone.py' or not Path('/preview').is_file():
+        raise RuntimeError('Restored login requires the phone capture namespace')
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    # A saved answer avoids the empty chat's development build label. No
+    # prompt, provider, deep link, or action to allow sharing on either side.
+    home = dict(session_id='home', title='Home', source='local', host='Laptop', live=True, message_count=1,
+                context=dict(repo='Home', session_actions=True),
+                layout=dict(output=1, workspace=1, column=1, row=1, active=True, focused=True))
+    replies = {'/auth/verify': dict(name='Offline preview'), '/mobile/commands': dict(commands=[]),
+               '/mobile/sessions': dict(sessions=[home]),
+               '/mobile/sessions/home': dict(session=home, more=False,
+                                             messages=[dict(seq=0, role='assistant', text='The lake map is ready.')])}
+    reads = set()
+    invalid = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send_error(self, *args):
+            invalid.set()  # Includes unsupported methods, in particular any POST.
+            super().send_error(*args)
+
+        def do_GET(self):
+            path = self.path.partition('?')[0]
+            if path not in replies:
+                self.send_error(404)
+                return
+            data = json.dumps(replies[path]).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            reads.add(path)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    _profile(dict(api_base=f'http://127.0.0.1:{server.server_port}', api_key='offline-sample', name='Offline preview'))
+
+    def check():
+        if invalid.is_set() or (reads and '/mobile/sessions/home' not in reads):
+            raise RuntimeError('Expected a gated login or read-only Home history')
+
+    return check
+
+
 def _start_mic(action):
     if action in MIC_SETTINGS:
         return  # Use the stock offline demo, not an account or a voice connection.
@@ -260,6 +318,13 @@ def _interact_mic(action, touch):
         touch('mousemove', 372, 1522, 'mousedown', 1, 'sleep', '0.08', 'mousemove', 372, 1495,
               'sleep', '0.08', 'mousemove', 372, 1280)
         return
+    _open_settings(touch)
+    if action.endswith('-off'):
+        # Inside Auto, but in the gap above New session on the previous layout.
+        touch('mousemove', 390, 1252, 'click', 1)
+
+
+def _open_settings(touch):
     # Open the drawer from its left edge and tap the signed-out footer.
     touch('mousemove', 24, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 125, 670,
           'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1)
@@ -267,9 +332,6 @@ def _interact_mic(action, touch):
     touch('mousemove', 200, 1568, 'click', 1)
     # Both edges of Opening tab must be in place before capturing or tapping.
     _wait_mic_row(1074, (32, 35), (745, 748))
-    if action.endswith('-off'):
-        # Inside Auto, but in the gap above New session on the previous layout.
-        touch('mousemove', 390, 1252, 'click', 1)
 
 
 def _wait_mic_row(y, *columns):
@@ -334,7 +396,10 @@ def _inside(action, video=None, *coordinates):
     start_display(w, h)
     ready = internal = None
     mic = action in MIC or action == 'voice-signal'
-    if mic:
+    if action in PRIVACY:
+        if action == 'privacy-permission':
+            check_privacy = _start_privacy_home()
+    elif mic:
         _start_mic(action)
     elif action in RELAY:
         sys.path.insert(0, '/fixtures')
@@ -434,7 +499,11 @@ def _inside(action, video=None, *coordinates):
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
         return
-    if mic:
+    if action == 'privacy-settings':
+        _open_settings(_xdotool)
+        # Scroll to the bottom on both layouts. Do not press any account button.
+        _xdotool('mousemove', 390, 650, 'click', '--repeat', 12, '--delay', 55, 5)
+    elif mic:
         _interact_mic(action, _xdotool)
     elif internal is not None:
         internal['interact'](action, _xdotool)
@@ -454,6 +523,8 @@ def _inside(action, video=None, *coordinates):
     settle = 0.7 if action in ('doom-backlog', 'doom-send', 'doom-working') else 1.2
     time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+    if action == 'privacy-permission':
+        check_privacy()
     if action in REPO_OPEN:
         repo.check()
     if action in RELAY:

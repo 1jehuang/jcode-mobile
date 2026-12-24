@@ -65,6 +65,8 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('Studio activity requires a still comparison with an empty draft')
     if fixture in phone.MIC and (draft or 'video' in scene):
         raise ValueError('Microphone previews require stills with an empty draft')
+    if fixture in phone.PRIVACY and 'video' in scene:
+        raise ValueError('Privacy previews require stills with an empty draft')
     if fixture in phone.RELAY:
         if draft or ('video' in scene and (scene['video'] != 'observe' or fixture.endswith('-advice'))):
             raise ValueError('Use an empty draft and reserve observe for relay recovery')
