@@ -218,7 +218,10 @@ pub(super) struct NativeChat {
     // Losing credentials after a probe cannot create a local-only route.
     probed: bool,
     refreshing: bool,
+    // Throttle a negative idle check from its latest attempt, but time a
+    // transport outage from its first failure across subsequent retries.
     failed_at: Option<u64>,
+    failed_since: Option<SystemTime>,
     delivery: Option<Delivery>,
     // An edit revokes permission to send or clear, not the pending receipt.
     submitted: Option<String>,
@@ -283,6 +286,7 @@ impl NativeChat {
             self.submitted = None;
         }
         if closed {
+            self.failed_since = None;
             // Drop the grant and history validator with the tab. A retained
             // delivery can only resolve against a new full authenticated read.
             self.snapshot = None;
@@ -411,6 +415,18 @@ impl Read {
 }
 
 impl MobileApp {
+    // A brief path loss can start and end before the preflight returns.
+    // Revoke the tap, not the editor or a receipt for an actual POST. Keep
+    // the slot occupied until its owner returns so an old result cannot
+    // borrow a new tap on an unchanged draft.
+    pub(in crate::app) fn revoke_native_preflights(&mut self) {
+        for chat in self.synced.chats.values_mut() {
+            if matches!(chat.native.delivery, Some(Delivery::Waiting(_) | Delivery::Preparing)) {
+                chat.native.submitted = None;
+            }
+        }
+    }
+
     pub(in crate::app) fn native_draft_changed(&mut self, cx: &Context<Self>) {
         if let Some(chat) = self.synced.chats.get_mut(&self.active_tab)
             && chat
@@ -428,6 +444,7 @@ impl MobileApp {
     pub(super) fn retain_native_draft(&mut self, tab: u64, cx: &Context<Self>) {
         let Some(chat) = self.synced.chats.get_mut(&tab).filter(|c| {
             c.native.pending() || c.native.tool_review() || c.native.failed_at.is_some()
+                || c.native.failed_since.is_some()
                 || (c.session.live && c.native.refreshing)
         }) else {
             return;
@@ -504,6 +521,13 @@ impl MobileApp {
         self.native_deadline(tab, now).is_none()
     }
 
+    // A relay heartbeat proves presence, not that we read the hosted
+    // conversation. Keep the warning until its own refresh succeeds.
+    pub(in crate::app) fn hosted_failed_since(&self, tab: u64) -> Option<SystemTime> {
+        let chat = self.synced.chats.get(&tab)?;
+        chat.native.failed_since.filter(|_| chat.session.native_serverless() && self.needs_native_check(tab, chat))
+    }
+
     pub(in crate::app) fn native_status_for(&self, state: &SessionState) -> Option<Status> {
         let id = state.session_id.as_ref()?;
         let (&tab, chat) = self
@@ -547,11 +571,12 @@ impl MobileApp {
         {
             return Some(Status::Waiting);
         }
-        if self.offline
+        if self.offline || self.phone_offline()
             || !self.account.as_ref().is_some_and(continuity::eligible)
             || !chat.session.native_serverless()
             || chat.session.pending_delivery.is_none()
             || native.failed_at.is_some()
+            || native.failed_since.is_some()
             || self.tab_session(tab).and_then(|s| s.session_id.as_ref()) != Some(id)
             || !self.tab_order.contains(&tab)
             || state.phase == ConnectionPhase::Disconnected
@@ -596,7 +621,7 @@ impl MobileApp {
     }
 
     pub(super) fn begin_native_read(&mut self, tab: u64, account: &Account) -> Option<Read> {
-        if self.offline
+        if self.offline || self.phone_offline()
             || !continuity::eligible(account)
             || !self.local_chat_current(tab, account, self.auth_generation)
             || !self.needs_native_check(tab, self.synced.chats.get(&tab)?)
@@ -630,6 +655,19 @@ impl MobileApp {
         if !std::mem::take(&mut native.refreshing) {
             return;
         }
+        // End this read's timer even on an error or conditional hit. A
+        // rejected response is not necessarily a loss of device connectivity.
+        let state = if tab == self.active_tab {
+            &mut self.session
+        } else if let Some(p) = self.parked.iter_mut().find(|p| p.id == tab) {
+            &mut p.session
+        } else {
+            return;
+        };
+        if state.link_health == LinkHealth::Slow {
+            state.link_health = LinkHealth::Healthy;
+            cx.notify();
+        }
         let waiting = if matches!(native.delivery, Some(Delivery::Waiting(_))) {
             native.delivery.take().zip(native.submitted.take())
         } else {
@@ -641,12 +679,16 @@ impl MobileApp {
         let Ok(Update { snapshot, history }) = result else {
             native.verified = None;
             native.failed_at = Some(now_ms());
+            native.failed_since.get_or_insert_with(SystemTime::now);
             cx.notify();
             return;
         };
         if snapshot.session_id != chat.session.session_id || !chat.session.native_serverless() {
             native.verified = None;
             return;
+        }
+        if native.failed_since.take().is_some() {
+            cx.notify();
         }
         if let Some(hint) = self.synced.hosted.get_mut(&snapshot.session_id) {
             hint.started = true;
@@ -701,13 +743,6 @@ impl MobileApp {
         };
         native.failed_at = None;
         native.verified = Some(verification);
-        let state = if tab == self.active_tab {
-            &mut self.session
-        } else if let Some(p) = self.parked.iter_mut().find(|p| p.id == tab) {
-            &mut p.session
-        } else {
-            return;
-        };
         if let Some(mut history) = history {
             history.session_title = state.session_title.take();
             history.working_dir = state.working_dir.take();
@@ -947,6 +982,7 @@ impl MobileApp {
 pub(in crate::app::synced_sessions) struct CopyCheck {
     owner: Owner,
     origin: u64,
+    phone_path_epoch: u64,
     expected: Snapshot,
 }
 
@@ -970,6 +1006,7 @@ impl CopyCheck {
 
     pub(in crate::app::synced_sessions) fn current(&self, app: &MobileApp) -> bool {
         self.origin == app.active_tab
+            && self.phone_path_epoch == app.phone_path_epoch
             && self.owner.current(app)
             && app
                 .tab_session(self.owner.tab)
@@ -998,6 +1035,7 @@ impl MobileApp {
         }
         Some(CopyCheck {
             origin: self.active_tab,
+            phone_path_epoch: self.phone_path_epoch,
             owner: Owner {
                 tab,
                 id: source.session_id.clone(),

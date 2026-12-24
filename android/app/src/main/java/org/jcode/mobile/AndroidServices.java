@@ -11,6 +11,8 @@ import android.database.MatrixCursor;
 import android.database.ContentObserver;
 import android.graphics.*;
 import android.media.*;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.*;
 import android.provider.*;
@@ -58,6 +60,7 @@ public final class AndroidServices {
     private AudioRecord recorder;
     private final AtomicReference<AttachmentVideo> video = new AtomicReference<>();
     private volatile boolean foreground;
+    private final NetworkPath networkPath = new NetworkPath();
     private boolean observingSettings;
     private final ContentObserver animationSettings = new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override public void onChange(boolean selfChange) {
@@ -85,6 +88,7 @@ public final class AndroidServices {
     private native void nativeInit();
     private native void nativeMedia(long request, int status, byte[] data, String mimeOrName);
     private native void nativeResume(String url);
+    private static native void nativeNetworkUnavailable(boolean unavailable);
     private native void nativeSettingsChanged();
     private native void nativeReply(String session, String text);
 
@@ -104,6 +108,7 @@ public final class AndroidServices {
         surfaces.setPaused(false);
         TurnKeepAliveService.checkLease(activity);
         observeSettings();
+        networkPath.start(activity);
         // Handle SEND before RemoteInput or data deep links. Rejected payloads
         // must never fall through into an attacker-supplied auto-send URL.
         if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())) {
@@ -121,11 +126,13 @@ public final class AndroidServices {
     }
     public void onPause() {
         foreground = false;
+        networkPath.stop();
         previews.setPaused(true);
         surfaces.setPaused(true);
         closeVideo(); stopObservingSettings(); audioStop();
     }
     public void onDestroy() { foreground = false; TurnKeepAliveService.cancel(activity);
+        networkPath.stop();
         closeVideo();
         surfaces.closeAll();
         previews.closeAll();
@@ -158,6 +165,64 @@ public final class AndroidServices {
         activity.getContentResolver().unregisterContentObserver(animationSettings);
         observingSettings = false;
     }
+
+    // Lifecycle and callbacks share the main looper. The registered callback
+    // holds only this static helper and the application service, not an Activity.
+    private static final class NetworkPath {
+        private static final long HANDOFF_GRACE_MS = 100;
+        private final Handler main = new Handler(Looper.getMainLooper());
+        private ConnectivityManager manager;
+        private ConnectivityManager.NetworkCallback callback;
+        private Network current;
+        private final Runnable lost = () -> {
+            if (current == null) return;
+            // A replacement may already be active even if its onAvailable
+            // isn't queued yet. Recheck outside the network callback.
+            try { current = manager.getActiveNetwork(); }
+            catch (RuntimeException unavailable) { return; } // Unknown is not offline.
+            if (current == null) nativeNetworkUnavailable(true);
+        };
+
+        void start(Context context) {
+            if (callback != null) return; // onNewIntent can also call onResume.
+            try {
+                manager = context.getApplicationContext().getSystemService(ConnectivityManager.class);
+                if (manager == null) { nativeNetworkUnavailable(false); return; }
+                ConnectivityManager.NetworkCallback next = new ConnectivityManager.NetworkCallback() {
+                    @Override public void onAvailable(Network network) {
+                        if (callback != this) return;
+                        main.removeCallbacks(lost);
+                        if (current == null) nativeNetworkUnavailable(false);
+                        current = network;
+                    }
+                    @Override public void onLost(Network network) {
+                        // Android can still return the lost network for several
+                        // milliseconds. Let the snapshot settle or a handoff cancel it.
+                        if (callback == this && network.equals(current)) main.postDelayed(lost, HANDOFF_GRACE_MS);
+                    }
+                };
+                manager.registerDefaultNetworkCallback(next, main);
+                callback = next;
+                // No initial callback is guaranteed when starting offline.
+                current = manager.getActiveNetwork();
+                nativeNetworkUnavailable(current == null);
+            } catch (RuntimeException unavailable) {
+                stop();
+                nativeNetworkUnavailable(false); // Unknown is not offline.
+            }
+        }
+
+        void stop() {
+            if (callback == null) return;
+            ConnectivityManager.NetworkCallback old = callback;
+            callback = null;
+            current = null;
+            main.removeCallbacks(lost);
+            try { manager.unregisterNetworkCallback(old); }
+            catch (RuntimeException ignored) { /* Late callbacks are fenced by identity. */ }
+        }
+    }
+
     public boolean shareText(String text) {
         return ui(() -> {
             Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);

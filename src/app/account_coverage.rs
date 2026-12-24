@@ -374,6 +374,45 @@ fn deferred_prompt_dispatch_waits_for_ready_session_and_preserves_live_draft(
 }
 
 #[gpui::test]
+fn brief_path_loss_defers_a_parked_request_without_replacing_the_draft(cx: &mut TestAppContext) {
+    use crate::notify::PushEvent::NetworkUnavailable;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.account = Some(account());
+        app.on_deep_link(crate::ios_ext::DeepLink::NewSession { prompt: Some("review me".into()) }, cx);
+        let tab = app.active_tab;
+        app.composer.update(cx, |input, cx| {
+            input.set_text("still typing", cx);
+            input.select_all_text(cx);
+        });
+        app.new_tab(cx);
+        app.on_push(NetworkUnavailable(true), cx);
+        app.flush_pending_send(cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        assert!(app.session.transcript.is_empty());
+        app.focus_tab(tab, cx);
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("just-assigned".into());
+        for _ in 0..2 {
+            app.flush_pending_send(cx);
+            app.restore_recalled_prompt(cx);
+        }
+        assert!(app.auto_send.is_none() && app.session.transcript.is_empty());
+        assert_eq!(app.composer.read(cx).selected_text(), "still typing");
+        assert_eq!(app.session.take_recalled_prompt(), Some(("review me".into(), Vec::new())));
+        assert!(!app.session.has_recalled_prompt());
+        // A fresh, explicit request on the new path still works exactly once.
+        app.on_deep_link(crate::ios_ext::DeepLink::NewSession { prompt: Some("new request".into()) }, cx);
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("new-session".into());
+        app.flush_pending_send(cx);
+        app.flush_pending_send(cx);
+        assert_eq!(app.session.transcript.len(), 1);
+        assert_eq!(app.session.transcript[0].text, "new request");
+    });
+}
+
+#[gpui::test]
 fn deletion_results_are_mocked_and_cannot_log_out_a_new_auth_session(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

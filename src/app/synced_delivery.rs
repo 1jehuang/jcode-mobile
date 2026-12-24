@@ -168,9 +168,9 @@ impl Outbox {
         self.outstanding() > 0 || !self.review.is_empty() || self.saved.is_some()
     }
 
-    /// A close ends the authority to dispatch queued work, not the ownership
+    /// Tab close or path loss revokes queued work, not the ownership
     /// of a POST already on the wire or of a receipt still to be read.
-    pub(super) fn close(&mut self) {
+    pub(super) fn hold_unsent(&mut self) {
         if self.posts.len() > 1 {
             self.review.extend(self.posts.drain(1..));
         }
@@ -199,6 +199,15 @@ impl Outbox {
 }
 
 impl MobileApp {
+    // The first POST may already be on the wire. Leave it and all receipt
+    // reads alone, but require review of unsent work even if the path
+    // returns before that POST finishes, including in parked tabs.
+    pub(in crate::app) fn hold_queued_computer_messages(&mut self) {
+        for chat in self.synced.chats.values_mut() {
+            chat.outbox.hold_unsent();
+        }
+    }
+
     pub(in crate::app) fn take_queued_post(&mut self, id: u64) -> Option<(String, Vec<SessionImage>)> {
         let chat = self.synced.chats.get_mut(&self.active_tab)?;
         if self.session.session_id.as_ref() != Some(&chat.session.session_id) { return None; }
@@ -382,7 +391,7 @@ impl MobileApp {
             self.send_native_draft(cx);
             return;
         }
-        if self.offline || self.attaching_media() || !self.local_chat_ready(&self.session) {
+        if self.offline || self.phone_offline() || self.attaching_media() || !self.local_chat_ready(&self.session) {
             return;
         }
         let text = self.composer.read(cx).text().trim().to_owned();
@@ -414,7 +423,7 @@ impl MobileApp {
 
     fn enqueue_local_message(&mut self, message: Message, cx: &mut Context<Self>) -> bool {
         let tab = self.active_tab;
-        if self.offline
+        if self.offline || self.phone_offline()
             || self.account.is_none()
             || self.native_status_for(&self.session).is_some()
             || !self.local_chat_ready(&self.session)
@@ -508,6 +517,7 @@ impl MobileApp {
         // A queued message belongs to this computer. If we joined its
         // serverless turn while the prior POST was in flight, keep the
         // remaining messages for review instead of changing their route.
+        let unavailable = self.offline || self.phone_offline();
         let hosted = self.tab_session(tab).is_some_and(|s| self.native_status_for(s).is_some());
         let Some(chat) = self.synced.chats.get_mut(&tab) else {
             return;
@@ -566,7 +576,7 @@ impl MobileApp {
         let next = !chat.outbox.posts.is_empty();
         if next
             && (!accepted
-                || self.offline
+                || unavailable
                 || hosted
                 || !chat.session.can_message()
                 || !self.tab_order.contains(&tab))
@@ -590,52 +600,49 @@ impl MobileApp {
     pub(super) fn apply_local_command(
         &mut self,
         tab: u64,
-        command: Option<Result<Command, String>>,
+        command: Option<Result<Command, ReadFailure>>,
     ) -> Option<String> {
         let chat = self.synced.chats.get_mut(&tab)?;
-        let mut error = chat.delivery_error.clone();
-        if let Some(command) = command {
-            match command {
-                Ok(command) if chat.outbox.pending() != Some(command.command_id.as_str()) => {
-                    error = Some("Computer returned a different message command".into());
-                }
-                Ok(command) => match command.message_complete(&chat.session.session_id) {
-                    Ok(true) => {
-                        // The receipt can beat the next nonempty transcript.
-                        chat.native.invalidate_idle();
-                        if let Some(hint) = self.synced.hosted.get_mut(&chat.session.session_id) {
-                            hint.started = true;
-                        }
-                        if let Some((_, message)) = chat.outbox.receipts.pop_front() {
-                            chat.outbox.confirmed(message);
-                        }
-                        chat.history_wake.notify_one();
-                    }
-                    Ok(false) => {}
-                    Err(e) => {
-                        if command.kind == "message"
-                            && command.session_id.as_ref() == Some(&chat.session.session_id)
-                            && command.status == "failed"
-                        {
-                            let (_, message) = chat.outbox.receipts.pop_front().unwrap();
-                            // A refusal can race a previously healthy idle check.
-                            // Ask for current state, never re-post this message.
-                            chat.native.invalidate_idle();
-                            chat.history_wake.notify_one();
-                            chat.outbox.review.push_back(message);
-                            chat.delivery_error = Some(e.clone());
-                        }
-                        error = Some(e);
-                    }
-                },
-                Err(e) => error = Some(e),
+        let Some(result) = command else { return chat.delivery_error.clone() };
+        let expected = chat.outbox.pending()?;
+        // A failed GET or malformed receipt cannot acknowledge, reject, or
+        // authorize a second POST. A later POST cannot clear this clock.
+        let command = match result {
+            Ok(command) if command.command_id == expected => command,
+            Ok(_) => return None, // Late reply for a different message.
+            Err(failure) => {
+                ReadOutage::record(&mut chat.receipt_outage, failure);
+                return None;
             }
+        };
+        let outcome = command.message_complete(&chat.session.session_id);
+        if outcome.is_err() && !(command.kind == "message" && command.status == "failed"
+            && command.session_id.as_ref() == Some(&chat.session.session_id))
+        {
+            ReadOutage::record(&mut chat.receipt_outage, ReadFailure::Invalid);
+            return None;
         }
-        if let Some(error) = &error {
+        chat.receipt_outage = None;
+        if matches!(outcome, Ok(false)) {
+            return None;
+        }
+        let (_, message) = chat.outbox.receipts.pop_front()?;
+        // Either terminal result can race a previously healthy idle check.
+        // Ask for current history, never re-post this message.
+        chat.native.invalidate_idle();
+        chat.history_wake.notify_one();
+        if let Err(error) = outcome {
+            chat.outbox.review.push_back(message);
+            chat.delivery_error = Some(error.clone());
             if let Some(state) = self.local_session_mut(tab) {
                 state.error_banner = Some(error.clone());
             }
+            return Some(error);
         }
-        error
+        if let Some(hint) = self.synced.hosted.get_mut(&chat.session.session_id) {
+            hint.started = true;
+        }
+        chat.outbox.confirmed(message);
+        None
     }
 }
