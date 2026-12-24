@@ -5,7 +5,8 @@ use crate::{Account, cloud_direct::account_id, startup_sessions::TabHistory};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Prefs {
     /// Cloud directory new sessions start in when none is chosen explicitly.
     /// `None` keeps the server default (the cloud machine's home).
@@ -17,9 +18,25 @@ pub struct Prefs {
     /// Off by default: a newer laptop focus can hand off to this phone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mobile_tab_only: bool,
-    /// iOS dictation only. Existing installs keep automatic headset selection.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Avoid negotiating a hands-free route on every recording unless requested.
+    /// Older builds wrote true for Off, but omitted the key entirely for Auto.
+    #[serde(skip_serializing_if = "is_true")]
     pub disable_bluetooth_mic: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            default_dir: None,
+            default_dir_execution: false,
+            mobile_tab_only: false,
+            disable_bluetooth_mic: true,
+        }
+    }
 }
 
 impl Prefs {
@@ -126,19 +143,24 @@ mod tests {
     }
 
     #[test]
-    fn dictation_keeps_automatic_input_until_explicitly_changed() {
+    fn dictation_skips_headset_setup_unless_auto_is_saved() {
         let (store, dir) = store();
+        assert!(store.load().disable_bluetooth_mic);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&store.path, r#"{"mobile_tab_only":true}"#).unwrap();
-        let mut prefs = store.load();
-        assert!(!prefs.disable_bluetooth_mic);
-        prefs.disable_bluetooth_mic = true;
-        store.save(&prefs).unwrap();
-        assert_eq!(store.load(), prefs);
-        prefs.disable_bluetooth_mic = false;
-        store.save(&prefs).unwrap();
-        assert_eq!(store.load(), prefs);
-        assert!(prefs.mobile_tab_only);
+        for old in [
+            r#"{"mobile_tab_only":true}"#,
+            r#"{"mobile_tab_only":true,"disable_bluetooth_mic":true}"#,
+        ] {
+            std::fs::write(&store.path, old).unwrap();
+            let mut prefs = store.load();
+            assert!(prefs.disable_bluetooth_mic && prefs.mobile_tab_only);
+            prefs.disable_bluetooth_mic = false;
+            store.save(&prefs).unwrap();
+            assert_eq!(store.load(), prefs, "Auto must survive relaunch");
+            prefs.disable_bluetooth_mic = true;
+            store.save(&prefs).unwrap();
+            assert_eq!(store.load(), prefs);
+        }
         assert!(!std::fs::read_to_string(&store.path).unwrap().contains("bluetooth"));
         let _ = std::fs::remove_dir_all(dir);
     }

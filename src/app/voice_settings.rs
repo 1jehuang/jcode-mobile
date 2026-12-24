@@ -179,7 +179,8 @@ mod tests {
                 app.device = Some((width, 844.));
                 app.screen = Screen::Settings;
                 app.voice.last_mic = Some(reading(Input::Other, true));
-                assert_eq!(app.dictation_mic(), Mic::Automatic);
+                assert_eq!(app.dictation_mic(), Mic::PhoneOrWired);
+                assert_eq!(app.dictation_mic(), Mic::default());
                 cx.notify();
             });
             settle_settings_fixture(&view, cx);
@@ -192,7 +193,7 @@ mod tests {
             }
             tap(cx, "dictation-mic");
             view.read_with(cx, |app, _| {
-                assert_eq!(app.dictation_mic(), Mic::PhoneOrWired);
+                assert_eq!(app.dictation_mic(), Mic::Automatic);
                 assert!(
                     app.voice
                         .last_mic
@@ -206,7 +207,7 @@ mod tests {
             });
             tap(cx, "dictation-mic");
             view.update(cx, |app, cx| {
-                assert_eq!(app.dictation_mic(), Mic::Automatic);
+                assert_eq!(app.dictation_mic(), Mic::PhoneOrWired);
                 app.sign_out(cx);
                 assert!(app.voice.last_mic.is_none());
             });

@@ -349,8 +349,8 @@ impl PullTiming {
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) enum Mic {
-    #[default]
     Automatic,
+    #[default]
     PhoneOrWired,
 }
 
