@@ -18,6 +18,7 @@ tester access. Check App Store Connect for current availability and expiration.
 - Review `APPROVED`, automatic notification enabled. Verified one internal group, one external group, enabled join link and all four en-US What to Test lines without internal measurements. The managed queue reported the build live. No manual submission.
 - At 01:35:11 UTC the watcher updated `1585469589779775538` in place. Confirmed the join link, exact notes, no mentions and all five UI comparisons: four byte-identical PNGs and the MP4 with all 108 packet hashes, timestamps and decoded frames intact. Both internal charts were removed.
 - [Fresh public measurements](MOBILE_LATENCY_REPORT.md#public-beta-119-and-120) used public Linux sibling `6f3dd2be37` for both builds. All nine path crate trees matched the signed inputs. Hosted repo runs `20261223-173246848-4122968` and `20261223-173351374-4128880`, Cloud runs `20261223-173334284-4127386` and `20261223-173423571-4131475`.
+- Public review: built fresh Linux GPUI previews (`20261223-173339868-4127750`, `20261223-173433202-4132326`). Replayed the city-atlas tap, four editor states and two charts in `6c0ff14` and `da429c9`. Local website handoff `85e9cba` on `7ee86f8` passed regeneration, 66 Python and 15 JS tests, and Chrome checks at 320 to 1440 px including video playback, offline and no-script fallbacks. No website deployment.
 
 ## Build 1798073780, time to first dictation audio, December 24, 2026 (UTC)
 
