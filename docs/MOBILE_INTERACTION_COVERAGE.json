@@ -1,6 +1,29 @@
 {
   "entries": [
     {
+      "owner": "src/app/privacy.rs::impl:MobileApp::render_reports_choice",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click": 1},
+      "controls": {
+        "id:literal:diagnostics-disclosure": 1,
+        "outline_button:literal:diagnostics-choice": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": ["src/app/privacy.rs::tests::privacy_links_and_ai_permission_guard_the_actual_login"],
+          "note": "Settings taps enable and revoke optional diagnostics independently of chat. The login and storage are synthetic. No reports are sent."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Verify opt-in and opt-out with the signed iOS app and an authorized account, including a restart and real Keychain access."
+        }
+      ]
+    },
+    {
       "owner": "src/app/privacy.rs::policy_button",
       "renderer": true,
       "handler": false,
@@ -6148,8 +6171,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 427,
-    "event_site_count": 228,
-    "owner_count": 227
+    "control_site_count": 429,
+    "event_site_count": 229,
+    "owner_count": 228
   }
 }

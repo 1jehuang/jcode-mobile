@@ -43,6 +43,7 @@ HEAD='<?xml version="1.0" encoding="UTF-8"?>
 FW="$APP/Frameworks/JcodeBridge.framework"
 mkdir -p "$FW"
 cp "$BIN/libJcodeBridge.dylib" "$FW/JcodeBridge"
+cp ios-res/JcodeBridge.xcprivacy "$FW/PrivacyInfo.xcprivacy"
 { echo "$HEAD"; plist_common "$APP_ID.bridge" JcodeBridge JcodeBridge FMWK
   echo '  <key>MinimumOSVersion</key><string>15.0</string>'; echo '</dict></plist>'; } > "$FW/Info.plist"
 

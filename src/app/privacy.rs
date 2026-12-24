@@ -45,6 +45,80 @@ impl MobileApp {
         cfg!(target_os = "ios") || (cfg!(target_os = "linux") && self.device.is_some())
     }
 
+    pub(super) fn select_reports(&mut self, scope: Option<u64>) {
+        self.report_scope = scope;
+        if !self.offline {
+            jcode_mobile_core::diagnostics::select_ios_reports(scope);
+        }
+    }
+
+    pub(super) fn stop_reports(&mut self) -> bool {
+        if self.report_scope.is_none() {
+            return true;
+        }
+        self.select_reports(None);
+        if let (Some(store), Some(account)) = (&self.ai_sharing, &self.account)
+            && store.set_reports(account, false).is_err()
+        {
+            self.toast("Diagnostics stopped, but the setting could not be saved.");
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn render_reports_choice(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        const DETAILS: &str = "Help Jcode fix issues by sharing crash reports, app and connection events, timings, device model, and software versions. This is optional and linked to your account.";
+        let generation = self.auth_generation;
+        let current = self.report_scope;
+        let title = if current.is_some() {
+            "Diagnostics: On"
+        } else {
+            "Diagnostics: Off"
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .flex_none()
+            .child(
+                label(DETAILS, t.text_secondary, 12.)
+                    .whitespace_normal()
+                    .id("diagnostics-disclosure")
+                    .role(gpui::Role::Label)
+                    .aria_label(DETAILS),
+            )
+            .child(
+                outline_button("diagnostics-choice", title, true, t)
+                    .text_size(self.provider_font(14., title, 0.))
+                    .a11y_text_button()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if generation != this.auth_generation || current != this.report_scope {
+                            return;
+                        }
+                        if current.is_some() {
+                            this.stop_reports();
+                        } else if this
+                            .apple_link
+                            .as_ref()
+                            .is_some_and(|p| p.read(cx).verifying())
+                        {
+                            this.toast("Finish linking your account first.");
+                        } else if let (Some(store), Some(account)) =
+                            (&this.ai_sharing, &this.account)
+                        {
+                            match store.set_reports(account, true) {
+                                Ok(scope) => this.select_reports(scope),
+                                Err(_) => this.toast("Could not save the diagnostics setting."),
+                            }
+                        } else if this.offline {
+                            // A desktop offline demo has neither a login nor an uploader.
+                            this.select_reports(Some(1));
+                        }
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn decide_ai_sharing(&mut self, generation: u64, allow: bool, cx: &mut Context<Self>) {
         if generation != self.auth_generation || self.pending_account.is_none() {
             return;
@@ -280,14 +354,65 @@ mod tests {
         });
         tap(cx, "privacy-policy");
         assert_eq!(cx.cx.opened_url().as_deref(), Some(POLICY));
+        view.read_with(cx, |app, _| assert!(app.report_scope.is_none()));
+        tap(cx, "diagnostics-choice");
+        view.read_with(cx, |app, _| {
+            assert!(app.report_scope.is_some());
+            assert_eq!(
+                app.report_scope,
+                app.ai_sharing.as_ref().unwrap().report_scope(&account())
+            );
+        });
+        tap(cx, "diagnostics-choice");
+        view.read_with(cx, |app, _| {
+            assert!(app.report_scope.is_none());
+            assert!(
+                app.account.is_some()
+                    && app
+                        .ai_sharing
+                        .as_ref()
+                        .unwrap()
+                        .allows_ai_sharing(&account())
+            );
+        });
+        tap(cx, "diagnostics-choice");
         tap(cx, "sign-out");
         view.read_with(cx, |app, _| {
             assert!(app.account.is_none());
+            assert!(app.report_scope.is_none());
             assert!(
                 !app.ai_sharing
                     .as_ref()
                     .unwrap()
                     .allows_ai_sharing(&account())
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn diagnostics_stop_even_when_the_settings_file_cannot_be_replaced(cx: &mut TestAppContext) {
+        let (store, dir) = isolated_store();
+        store.allow_ai_sharing(&account()).unwrap();
+        store.set_reports(&account(), true).unwrap();
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.ai_sharing = Some(store);
+            app.adopt_account(account(), cx);
+            assert!(app.report_scope.is_some());
+            app.screen = Screen::Settings;
+            cx.notify();
+        });
+        std::fs::create_dir(dir.join("ai-sharing-v1.tmp")).unwrap();
+        tap(cx, "diagnostics-choice");
+        view.read_with(cx, |app, _| {
+            assert!(app.report_scope.is_none() && app.account.is_some());
+            assert!(
+                app.ai_sharing
+                    .as_ref()
+                    .unwrap()
+                    .report_scope(&account())
+                    .is_none()
             );
         });
         let _ = std::fs::remove_dir_all(dir);

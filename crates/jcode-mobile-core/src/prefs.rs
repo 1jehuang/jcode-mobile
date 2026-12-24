@@ -63,6 +63,13 @@ pub struct PrefsStore {
     path: PathBuf,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Sharing {
+    login: u64,
+    // A local queue key, not a device identifier. Every opt-in starts fresh.
+    reports: Option<u64>,
+}
+
 impl PrefsStore {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
@@ -117,15 +124,42 @@ impl PrefsStore {
         Self::new(self.path.with_file_name("ai-sharing-v1.json"))
     }
 
-    pub fn allows_ai_sharing(&self, account: &Account) -> bool {
+    fn sharing(&self, account: &Account) -> Option<Sharing> {
         std::fs::read(self.ai_sharing().path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<u64>(&bytes).ok())
-            == Some(account_id(account))
+            .and_then(|bytes| serde_json::from_slice::<Sharing>(&bytes).ok())
+            .filter(|settings| settings.login == account_id(account))
+    }
+
+    pub fn allows_ai_sharing(&self, account: &Account) -> bool {
+        self.sharing(account).is_some()
     }
 
     pub fn allow_ai_sharing(&self, account: &Account) -> std::io::Result<()> {
-        self.ai_sharing().save_json(&account_id(account))
+        self.ai_sharing().save_json(&Sharing {
+            login: account_id(account),
+            reports: None,
+        })
+    }
+
+    pub fn report_scope(&self, account: &Account) -> Option<u64> {
+        self.sharing(account)?.reports.filter(|id| *id != 0)
+    }
+
+    pub fn set_reports(&self, account: &Account, enabled: bool) -> std::io::Result<Option<u64>> {
+        let mut sharing = self.sharing(account).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Sign in again")
+        })?;
+        sharing.reports = enabled.then(|| uuid::Uuid::new_v4().as_u64_pair().0);
+        if let Err(error) = self.ai_sharing().save_json(&sharing) {
+            if !enabled {
+                // Revocation must also work when there is no space for a new
+                // settings file. A missing receipt prompts again after restart.
+                self.clear_ai_sharing();
+            }
+            return Err(error);
+        }
+        Ok(sharing.reports)
     }
 
     pub fn clear_ai_sharing(&self) {
@@ -196,19 +230,39 @@ mod tests {
             name: None,
         };
         assert!(!s.allows_ai_sharing(&account));
+        assert!(s.set_reports(&account, true).is_err());
         s.allow_ai_sharing(&account).unwrap();
         let reopened = PrefsStore::new(s.path.clone());
         assert!(reopened.allows_ai_sharing(&account));
+        assert_eq!(reopened.report_scope(&account), None);
         let saved = std::fs::read_to_string(s.ai_sharing().path).unwrap();
-        assert!(saved.parse::<u64>().is_ok());
+        assert!(!saved.contains(&account.api_key));
+        assert!(!saved.contains(account.email.as_deref().unwrap()));
+        let first = s.set_reports(&account, true).unwrap().unwrap();
+        assert_eq!(reopened.report_scope(&account), Some(first));
+        assert!(s.set_reports(&account, false).unwrap().is_none());
+        assert!(reopened.allows_ai_sharing(&account));
+        assert!(reopened.report_scope(&account).is_none());
+        assert_ne!(s.set_reports(&account, true).unwrap().unwrap(), first);
         let mut other = account.clone();
         other.api_key = "new-login".into();
         assert!(!s.allows_ai_sharing(&other));
+        assert_eq!(s.report_scope(&other), None);
         other = account.clone();
         other.api_base = "https://two.invalid".into();
         assert!(!s.allows_ai_sharing(&other));
         s.clear_ai_sharing();
         assert!(!reopened.allows_ai_sharing(&account));
+        assert_eq!(reopened.report_scope(&account), None);
+        std::fs::write(s.ai_sharing().path, account_id(&account).to_string()).unwrap();
+        assert!(!s.allows_ai_sharing(&account));
+        assert!(s.report_scope(&account).is_none());
+        s.allow_ai_sharing(&account).unwrap();
+        assert!(s.report_scope(&account).is_none());
+        s.set_reports(&account, true).unwrap();
+        std::fs::create_dir(s.ai_sharing().path.with_extension("tmp")).unwrap();
+        assert!(s.set_reports(&account, false).is_err());
+        assert!(reopened.report_scope(&account).is_none());
         std::fs::write(s.ai_sharing().path, "true").unwrap();
         assert!(!s.allows_ai_sharing(&account));
         let _ = std::fs::remove_dir_all(dir);

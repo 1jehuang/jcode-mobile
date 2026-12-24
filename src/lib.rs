@@ -267,7 +267,8 @@ fn run_with_application(make_application: impl FnOnce() -> (gpui::Application, p
         // Don't let an offline demo panic replace a report uploaded on a later launch.
         let crash_path = jcode_mobile_core::crash::default_path();
         jcode_mobile_core::crash::install_hook(crash_path.clone());
-        if !android_debug_demo_enabled() {
+        // On iOS the active login starts these only after a separate opt-in.
+        if !cfg!(target_os = "ios") && !android_debug_demo_enabled() {
             jcode_mobile_core::diagnostics::start();
             std::thread::spawn(move || {
                 let account = jcode_mobile_core::cloud::AccountStore::default_location().load();

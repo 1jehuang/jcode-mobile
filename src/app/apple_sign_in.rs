@@ -142,9 +142,14 @@ impl MobileApp {
         }
         let offline = self.offline;
         let auth_generation = self.auth_generation;
+        let owner = self
+            .ai_sharing
+            .as_ref()
+            .map(|_| (cx.entity().downgrade(), auth_generation));
         let panel = self.apple_link.get_or_insert_with(|| {
             let panel = cx.new(|cx| {
                 let mut panel = AppleLinkPanel::new(account, cx);
+                panel.sharing_owner = owner;
                 panel.offline |= offline;
                 panel
             });
@@ -160,6 +165,16 @@ impl MobileApp {
                     if !this.offline {
                         let _ = this.store.save(a);
                     }
+                    if ev.merged
+                        && let Some(store) = &this.ai_sharing
+                    {
+                        // A link can move the same API key into a different
+                        // account. Do not restore the previous workspace/grants.
+                        let linked = a.clone();
+                        store.clear_ai_sharing();
+                        store.clear_tabs();
+                        this.adopt_account(linked, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -174,6 +189,7 @@ pub struct LinkedEvent {
     api_key: String,
     api_base: String,
     email: Option<String>,
+    merged: bool,
 }
 
 enum Step {
@@ -195,6 +211,7 @@ enum LinkRequest {
 
 pub struct AppleLinkPanel {
     account: Account,
+    sharing_owner: Option<(gpui::WeakEntity<MobileApp>, u64)>,
     email: Entity<TextInput>,
     code: Entity<TextInput>,
     step: Step,
@@ -209,6 +226,10 @@ pub struct AppleLinkPanel {
 impl EventEmitter<LinkedEvent> for AppleLinkPanel {}
 
 impl AppleLinkPanel {
+    pub(super) fn verifying(&self) -> bool {
+        matches!(self.pending, Some((_, true)))
+    }
+
     pub(super) fn focused_input(
         &self,
         window: &Window,
@@ -249,6 +270,7 @@ impl AppleLinkPanel {
         }
         Self {
             account,
+            sharing_owner: None,
             email,
             code,
             step: Step::Closed,
@@ -276,9 +298,27 @@ impl AppleLinkPanel {
             },
             _ => return,
         };
+        let verifying = matches!(&request, LinkRequest::Verify { .. });
+        // Verification can succeed even when its response is lost. Revoke
+        // before dispatch, not only after a successful callback.
+        if verifying && let Some((owner, login)) = &self.sharing_owner {
+            let ready = owner.update(cx, |app, cx| {
+                if app.auth_generation != *login
+                    || !super::account_profile::same_account(app.account.as_ref(), &account)
+                {
+                    return false;
+                }
+                let ready = app.stop_reports();
+                cx.notify();
+                ready
+            });
+            if !matches!(ready, Ok(true)) {
+                return;
+            }
+        }
         self.generation += 1;
         let generation = self.generation;
-        self.pending = Some((generation, matches!(&request, LinkRequest::Verify { .. })));
+        self.pending = Some((generation, verifying));
         self.busy = true;
         haptics::play(Haptic::Light);
         self.error = None;
@@ -366,6 +406,7 @@ impl AppleLinkPanel {
                     api_key: self.account.api_key.clone(),
                     api_base: self.account.api_base.clone(),
                     email: linked.email,
+                    merged: linked.merged,
                 });
             }
             Err(e) => {
@@ -595,6 +636,67 @@ mod haptic_tests {
     }
 
     #[gpui::test]
+    fn same_key_merge_stops_diagnostics_before_verify_and_asks_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, cx) = super::super::account_coverage::mount(cx);
+        let dir = std::env::temp_dir().join(format!(
+            "jm-merge-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let store = jcode_mobile_core::PrefsStore::new(dir.join("prefs.json"));
+        store.allow_ai_sharing(&account()).unwrap();
+        store.set_reports(&account(), true).unwrap();
+        let panel = app.update(cx, |app, cx| {
+            app.ai_sharing = Some(store);
+            app.adopt_account(account(), cx);
+            assert!(app.report_scope.is_some());
+            assert!(app.render_apple_link(cx).is_some());
+            app.apple_link.clone().unwrap()
+        });
+        panel.update(cx, |p, cx| {
+            p.step = Step::Code {
+                link_token: "fixture".into(),
+            };
+            p.code.update(cx, |t, cx| t.set_text("123456", cx));
+            p.submit(cx);
+            assert!(p.verifying());
+        });
+        app.read_with(cx, |app, _| {
+            assert!(app.report_scope.is_none());
+            assert!(
+                app.ai_sharing
+                    .as_ref()
+                    .unwrap()
+                    .report_scope(&account())
+                    .is_none()
+            );
+        });
+        panel.update(cx, |p, cx| {
+            p.complete(
+                p.generation,
+                Ok(LinkResult::Linked(apple::Linked {
+                    email: Some("linked@example.test".into()),
+                    merged: true,
+                })),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.account.is_none() && app.pending_account.is_some());
+            assert!(
+                !app.ai_sharing
+                    .as_ref()
+                    .unwrap()
+                    .allows_ai_sharing(&account())
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn offline_link_events_cannot_update_a_different_account(cx: &mut gpui::TestAppContext) {
         cx.update(super::super::init);
         let (app, cx) = cx.add_window_view(|window, cx| {
@@ -623,6 +725,7 @@ mod haptic_tests {
                 api_key: account().api_key,
                 api_base: account().api_base,
                 email: Some("wrong@example.test".into()),
+                merged: true,
             })
         });
         cx.run_until_parked();
@@ -640,6 +743,7 @@ mod haptic_tests {
                 api_key: "other-account".into(),
                 api_base: account().api_base,
                 email: Some("right@example.test".into()),
+                merged: false,
             })
         });
         cx.run_until_parked();
@@ -655,6 +759,7 @@ mod haptic_tests {
                 api_key: "other-account".into(),
                 api_base: account().api_base,
                 email: Some("late-same-key@example.test".into()),
+                merged: true,
             })
         });
         cx.run_until_parked();

@@ -135,6 +135,8 @@ class BundleOrdinalTests(unittest.TestCase):
         name = json.loads((scripts.parent / 'appstore/metadata.json').read_text())['name']
         self.assertEqual(name, 'Jcode Mobile')
         shutil.copy(scripts / 'ios-ext.sh', self.root / 'scripts')
+        for manifest in ('PrivacyInfo.xcprivacy', 'JcodeBridge.xcprivacy'):
+            shutil.copy(scripts.parent / 'ios-res' / manifest, self.root / 'ios-res')
         (self.root / 'swift').write_text('#!/bin/sh\necho built\n')
         (self.root / 'swift').chmod(0o700)
         binaries = self.root / 'ios-ext/.build/arm64-apple-ios/release'
@@ -152,6 +154,26 @@ class BundleOrdinalTests(unittest.TestCase):
         self.assertEqual(info['CFBundleExecutable'], 'jcode-mobile')
         self.assertEqual(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'], ['jcode'])
         with zipfile.ZipFile(self.root / 'target/ios/JcodeMobile.ipa') as archive:
+            app = 'Payload/JcodeMobile.app/'
+            privacy = plistlib.loads(archive.read(app + 'PrivacyInfo.xcprivacy'))
+            self.assertFalse(privacy['NSPrivacyTracking'])
+            fields = privacy['NSPrivacyCollectedDataTypes']
+            self.assertEqual({x['NSPrivacyCollectedDataType'] for x in fields}, {
+                'NSPrivacyCollectedDataType' + kind for kind in (
+                    'EmailAddress', 'UserID', 'DeviceID', 'PhotosorVideos', 'AudioData',
+                    'OtherUserContent', 'CrashData', 'PerformanceData', 'OtherDiagnosticData',
+                    'ProductInteraction')})
+            for item in fields:
+                self.assertTrue(item['NSPrivacyCollectedDataTypeLinked'])
+                self.assertFalse(item['NSPrivacyCollectedDataTypeTracking'])
+                self.assertEqual(item['NSPrivacyCollectedDataTypePurposes'],
+                                 ['NSPrivacyCollectedDataTypePurposeAppFunctionality'])
+            bridge = plistlib.loads(archive.read(app + 'Frameworks/JcodeBridge.framework/PrivacyInfo.xcprivacy'))
+            self.assertEqual({api['NSPrivacyAccessedAPIType']: set(api['NSPrivacyAccessedAPITypeReasons'])
+                              for api in bridge['NSPrivacyAccessedAPITypes']}, {
+                'NSPrivacyAccessedAPICategoryFileTimestamp': {'C617.1', '3B52.1'},
+                'NSPrivacyAccessedAPICategorySystemBootTime': {'35F9.1'},
+            })
             for ext, suffix in [('JcodeShare', 'share'), ('JcodeLive', 'live')]:
                 plist = f'Payload/JcodeMobile.app/PlugIns/{ext}.appex/Info.plist'
                 child = plistlib.loads(archive.read(plist))

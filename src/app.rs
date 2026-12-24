@@ -166,6 +166,7 @@ pub struct MobileApp {
     pub device: Option<(f32, f32)>,
     store: AccountStore,
     ai_sharing: Option<PrefsStore>,
+    report_scope: Option<u64>,
     pending_account: Option<privacy::PendingAccount>,
     account: Option<Account>,
     account_profile_requested: bool,
@@ -462,6 +463,7 @@ impl MobileApp {
             device: None,
             store,
             ai_sharing: privacy::permission_store(offline),
+            report_scope: None,
             pending_account: None,
             account: None,
             account_profile_requested: false,
@@ -938,6 +940,7 @@ impl MobileApp {
     /// Apply a completed authentication result, with effects guarded at their boundary.
     fn adopt_account(&mut self, account: Account, cx: &mut Context<Self>) {
         self.invalidate_auth();
+        self.select_reports(None);
         if self.account.is_some() {
             // A completed login can replace an account without going through
             // sign-out. Never clear the newly persisted credentials here.
@@ -976,6 +979,7 @@ impl MobileApp {
     }
 
     fn activate_account(&mut self, account: Account, cx: &mut Context<Self>) {
+        self.select_reports(self.ai_sharing.as_ref().and_then(|s| s.report_scope(&account)));
         if !self.offline
             && let Some(jcode_mobile_core::jcode_sdk::ApiEvent::Sessions { sessions }) =
                 jcode_mobile_core::transcript_cache::load_session_list()
@@ -1870,6 +1874,7 @@ impl MobileApp {
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.queue_swipe = None;
+        self.select_reports(None);
         if let Some(store) = &self.ai_sharing {
             store.clear_ai_sharing();
         }
@@ -4536,7 +4541,10 @@ impl MobileApp {
                         .child(machine)
                         .children(apple_link)
                         .when(self.shows_privacy_policy(), |d| {
-                            d.child(privacy::policy_button(t))
+                            d.when(self.ai_sharing.is_some() || self.offline, |d| {
+                                d.child(self.render_reports_choice(t, cx))
+                            })
+                                .child(privacy::policy_button(t))
                                 .child(label(privacy::WITHDRAW, t.text_secondary, 12.)
                                     .id("sharing-withdrawal")
                                     .whitespace_normal()

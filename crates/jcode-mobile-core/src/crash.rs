@@ -1,5 +1,6 @@
-//! Crash capture: a panic hook writes a report (message, location, backtrace,
-//! build number, OS) to the app data dir, and the next launch uploads it to
+//! Crash capture: a panic hook writes a report (location, backtrace, build,
+//! OS, and outside iOS the panic message) to the app data dir. On iOS both
+//! capture and upload require an opted-in login. The next launch posts to
 //! `POST /v1/mobile/crash` and deletes it. The hook runs before unwinding, so
 //! it also works with `panic = "abort"` release profiles.
 
@@ -114,13 +115,31 @@ pub fn install_hook(path: PathBuf) {
     let os = os_description();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // Do not capture or upload an unscoped panic on iOS. In particular a
+        // later opt-in must not send a report from a previous login or build.
+        let scoped;
+        let destination = if cfg!(target_os = "ios") {
+            let Some(file) = crate::diagnostics::ios_crash_path(&path) else {
+                previous(info);
+                return;
+            };
+            scoped = file;
+            &scoped
+        } else {
+            &path
+        };
         let loc = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
         // Raw addresses first: stripped release binaries symbolize to <unknown>,
         // so scripts/crash_fetch.py needs these plus the image base.
         let mut bt = raw_frames();
         bt.push_str(&std::backtrace::Backtrace::force_capture().to_string());
-        let report = format_report(&payload_message(info), loc.as_deref(), &bt, &build, &os);
-        let _ = write_report(&path, &report);
+        let message = if cfg!(target_os = "ios") {
+            "redacted".into()
+        } else {
+            payload_message(info)
+        };
+        let report = format_report(&message, loc.as_deref(), &bt, &build, &os);
+        let _ = write_report(destination, &report);
         previous(info);
     }));
 }
@@ -172,6 +191,12 @@ pub fn upload_pending(path: &Path, account: Option<&Account>) -> Result<bool, St
     let mut req = agent.post(&format!("{base}/mobile/crash"));
     if let Some(a) = account {
         req = req.header("Authorization", &format!("Bearer {}", a.api_key));
+    }
+    // Disk reads and HTTP setup may have raced a withdrawal or account switch.
+    if cfg!(target_os = "ios")
+        && (account.is_none() || crate::diagnostics::ios_crash_path(&default_path()).as_deref() != Some(path))
+    {
+        return Ok(false);
     }
     let status = req
         .send_json(serde_json::json!({ "report": report, "build": build, "os": os, "app_version": version }))
