@@ -23,6 +23,7 @@ struct VideoPreparationTests {
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
             testPreparation(small, large)
+            try! testProviderType(base)
             try! testSourceKeys(base, large)
             try! testFileBounds(base, large)
             cleaned(try! testProvider(base, large))
@@ -130,6 +131,23 @@ struct VideoPreparationTests {
         precondition(label.hasPrefix(prefix) && (1...16).contains(key.count))
         precondition(key.allSatisfy { "0123456789abcdef".contains($0) })
         return String(key)
+    }
+
+    static func testProviderType(_ base: URL) throws {
+        let bytes = Data([0, 0, 0, 24]) + Data("ftypisom".utf8)
+        let work = VideoPreparation()
+        for name in [UUID().uuidString, "opaque.tmp"] {
+            let url = base.appendingPathComponent(name)
+            try bytes.write(to: url)
+            precondition(videoMIME(url) == nil && videoMIME(url, providerExtension: "avi") == nil)
+            let mime = videoMIME(url, providerExtension: "mp4")
+            let source = work.stage(url, mime: mime, budget: VideoBudget(mib), includeSourceKey: true)
+            try FileManager.default.removeItem(at: url)
+            _ = sourceKey(work.prepare(source, encode: noExport), bytes, mime: "video/mp4")
+            precondition(videoMIME(url, providerExtension: "MOV") == "video/quicktime")
+            precondition(videoMIME(url, providerExtension: "webm") == "video/webm")
+        }
+        precondition(videoMIME(base.appendingPathComponent("actual.mov"), providerExtension: "mp4") == "video/quicktime")
     }
 
     static func testSourceKeys(_ base: URL, _ large: URL) throws {
