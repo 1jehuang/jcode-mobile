@@ -1,10 +1,12 @@
 //! Adapt the SDK's NDJSON duplex stream to the gateway's request/response and
 //! SSE endpoints. Only ApiRequest crosses HTTP, never the local frame envelope.
 use super::*;
+use crate::connection::SLOW_AFTER as HTTP_SILENCE;
+use crate::session::LinkHealth;
 use jcode_sdk::api::{API_VERSION_MAJOR, ClientFrame, ErrorCode, ServerFrame};
 use jcode_sdk::{ApiEvent, ApiRequest, RuntimeCommand, Transport};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 mod serving;
@@ -29,6 +31,21 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
+    pub(crate) fn turn_health(&self) -> LinkHealth {
+        self.turn_health_at(Instant::now())
+    }
+
+    pub(super) fn turn_health_at(&self, now: Instant) -> LinkHealth {
+        let Some(link) = self.link.upgrade() else { return LinkHealth::Healthy };
+        let state = link.state.lock().unwrap();
+        let Some(turn) = state.as_ref().and_then(|s| s.active.as_ref()) else { return LinkHealth::Healthy };
+        match turn.slow_at_ms.load(Ordering::Relaxed) {
+            0 => LinkHealth::Interrupted,
+            ms if now >= turn.started + Duration::from_millis(ms) => LinkHealth::Slow,
+            _ => LinkHealth::Healthy,
+        }
+    }
+
     pub(crate) fn take_route(&self, sid: &str) -> Option<crate::ConnectionOutput> {
         let link = self.link.upgrade()?;
         let mut state = link.state.lock().unwrap();
@@ -91,6 +108,10 @@ struct Turn {
     session: String,
     id: String,
     cancelled: AtomicBool,
+    // One worker publishes this advisory deadline without a lock per SSE line.
+    // Milliseconds since start, or zero after a loss until a valid response.
+    started: Instant,
+    slow_at_ms: AtomicU64,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -106,7 +127,18 @@ impl Turn {
         if !valid_session(session) || !valid_id(&id) {
             return Err(fatal(INVALID));
         }
-        Ok(Arc::new(Self { session: session.into(), id, cancelled: AtomicBool::new(false) }))
+        Ok(Arc::new(Self {
+            session: session.into(), id, cancelled: AtomicBool::new(false),
+            started: Instant::now(), slow_at_ms: AtomicU64::new(HTTP_SILENCE.as_millis() as u64),
+        }))
+    }
+
+    fn received(&self, silence: Duration) {
+        self.slow_at_ms.store((self.started.elapsed() + silence).as_millis() as u64, Ordering::Relaxed);
+    }
+
+    fn interrupted(&self) {
+        self.slow_at_ms.store(0, Ordering::Relaxed);
     }
 
     fn path(&self, action: &'static str) -> String {

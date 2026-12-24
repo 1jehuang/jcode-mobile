@@ -259,6 +259,8 @@ impl MobileApp {
         preview_tab: Option<u64>,
         failover: bool,
         hosted: bool,
+        problem: Option<connection_feedback::Notice>,
+        show_repository: bool,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -284,7 +286,13 @@ impl MobileApp {
         let em = f32::from(crate::system::fs(FONT_SIZE));
         let cell = em * 0.6;
         let gap = cell.clamp(4., 6.);
-        let available = (self.content_width() - 24.).max(0.);
+        let total = (self.content_width() - 24.).max(0.);
+        // The keyboard can leave room for only the editor, a photo and
+        // metadata. In that case use the space vacated by the model controls
+        // rather than pushing the attachment or input under the keyboard.
+        let mut badge = problem.map(|p| p.render_pill(self, total - 118., preview, t, cx));
+        let lower_badge = if !show_repository || (!preview && self.attach.menu) { badge.take() } else { None };
+        let available = total - lower_badge.as_ref().map_or(0., |(w, _)| w + gap);
         let cost = api_cost(session, computer).filter(|_| !hosted).map(|c| CostLabel::new(c, em, available));
         let cost_room = cost.as_ref().map_or(0., |c| c.width + gap);
         // A reported device takes the machine slot, not a second row. Leave
@@ -370,10 +378,13 @@ impl MobileApp {
         // even for long paths, and give the folder the whole row without Git.
         // The metadata row below the input still gets the full width.
         let repo_room = if !preview && self.attach.menu {
-            (available - attachments::ACTIONS_WIDTH - attachments::ACTION_GAP).max(0.)
+            (total - attachments::ACTIONS_WIDTH - attachments::ACTION_GAP).max(0.)
         } else {
-            available
+            total
         };
+        // Preserve both the folder and Git buttons even at 1.6x text. A
+        // warning shares this row rather than covering a pinned prompt.
+        let repo_room = repo_room - badge.as_ref().map_or(0., |(width, _)| width + gap);
         let repo_width = (text_width(&facts.repo) + 18.)
             .max(64.)
             .min((repo_room * 0.4).floor());
@@ -451,7 +462,13 @@ impl MobileApp {
                                 d.font_weight(gpui::FontWeight::BOLD)
                             })
                             .when(destination, |d| {
-                                d.debug_selector(|| selector("composer-sends-to-cloud"))
+                                // A photo and the keyboard can put the outage
+                                // clock on this same line. Fit the full route
+                                // rather than clipping either label at the edge.
+                                let cells = SENDS_TO_CLOUD.len() as f32 * 0.6;
+                                let size = em.min((available - 4.) / cells);
+                                d.text_size(px(size.max(10.)))
+                                    .debug_selector(|| selector("composer-sends-to-cloud"))
                             }),
                     )
                 })
@@ -505,7 +522,8 @@ impl MobileApp {
                 .when(git.is_some(), |d| d.w(px(repo_width)).flex_none())
                 .when(git.is_none(), |d| d.flex_1()),
             )
-            .children(git);
+            .children(git)
+            .children(badge.map(|(_, pill)| pill));
         let metadata = div()
             .id("chat-metadata")
             .debug_selector(|| selector("chat-metadata"))
@@ -579,7 +597,8 @@ impl MobileApp {
                 d.child(pill("pill-cost", "", &c.detail, &c.text, 0., None)
                     .flex_none().w(px(c.width))
                     .when(!show_route, |p| p.ml_auto()))
-            });
+            })
+            .children(lower_badge.map(|(_, pill)| pill));
         (repository, metadata)
     }
 }

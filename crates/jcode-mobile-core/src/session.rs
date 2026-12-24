@@ -6,7 +6,7 @@ use jcode_sdk::{ApiEvent, HistoryMessage, TurnStopReason, transcript};
 pub use jcode_sdk::transcript::user_prompt_text;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 mod citations;
 pub use citations::assistant_display_text;
@@ -168,9 +168,22 @@ pub enum ConnectionPhase {
     Failed { reason: String },
 }
 
+/// A live link can stop delivering updates while the turn is still running.
+/// This is display-only evidence, never a receipt or permission to resend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkHealth {
+    #[default]
+    Healthy,
+    Slow,
+    Interrupted,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionOutput {
     Phase(ConnectionPhase),
+    LinkHealth(LinkHealth),
+    /// The initial read failed, not the attachment or the user's turn.
+    HistoryUnavailable,
     Event(ApiEvent),
     /// Direct Cloud display metadata. Not an SDK command or transcript entry.
     ExecutionEnvironments { session_id: String, environments: Vec<crate::ExecutionEnvironment> },
@@ -808,6 +821,13 @@ struct PendingRecall {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionState {
     pub phase: ConnectionPhase,
+    pub link_health: LinkHealth,
+    /// First observed loss on this attachment. Retained across backoff,
+    /// progress and manual retry. The default dormant tab has no loss time.
+    pub link_lost_at: Option<SystemTime>,
+    /// Independent reads and deliberate idling are not a lost connection.
+    pub history_failed_at: Option<SystemTime>,
+    pub paused_at: Option<SystemTime>,
     pub transcript: Vec<TranscriptEntry>,
     /// Whole Cloud record, even when only a tail is loaded on the phone.
     pub stored_transcript_bytes: u64,
@@ -911,6 +931,10 @@ impl Default for SessionState {
     fn default() -> Self {
         Self {
             phase: ConnectionPhase::Disconnected,
+            link_health: LinkHealth::Healthy,
+            link_lost_at: None,
+            history_failed_at: None,
+            paused_at: None,
             transcript: vec![],
             stored_transcript_bytes: 0,
             hidden_user_prompts: Some(0),
@@ -1147,6 +1171,14 @@ impl SessionState {
         true
     }
 
+    /// A link or notification prompt interrupted before dispatch has no
+    /// receipt. Keep it apart from the editor, scoped to its destination.
+    pub fn save_unsent_prompt(&mut self, session_id: String, text: String) {
+        if !text.trim().is_empty() {
+            self.recalled_prompts.entry(session_id).or_default().push_back((text, Vec::new()));
+        }
+    }
+
     pub fn recalled_attachment_count(&self) -> usize {
         self.recalled_prompts.values().flatten().map(|(_, items)| items.len()).sum()
     }
@@ -1324,6 +1356,23 @@ impl SessionState {
 
     pub fn apply(&mut self, output: ConnectionOutput) {
         match output {
+            ConnectionOutput::LinkHealth(health) => {
+                if self.phase == ConnectionPhase::Connected {
+                    if health == LinkHealth::Interrupted {
+                        self.link_lost_at.get_or_insert_with(SystemTime::now);
+                    } else {
+                        self.link_lost_at = None;
+                    }
+                    self.link_health = health;
+                }
+                return;
+            }
+            ConnectionOutput::HistoryUnavailable => {
+                if self.phase == ConnectionPhase::Connected {
+                    self.history_failed_at.get_or_insert_with(SystemTime::now);
+                }
+                return;
+            }
             ConnectionOutput::InterruptQueueChanged => return,
             ConnectionOutput::ServingRoute { session_id, route } => {
                 if self.phase == ConnectionPhase::Connected && !session_id.is_empty()
@@ -1361,7 +1410,27 @@ impl SessionState {
     }
 
     fn apply_phase(&mut self, phase: ConnectionPhase) {
+        // Use wall time to include time suspended on a phone. These clocks
+        // never authorize reconnects, delivery, or other network operations.
+        if phase != ConnectionPhase::Sleeping {
+            self.paused_at = None;
+        }
+        match &phase {
+            ConnectionPhase::Reconnecting { .. } | ConnectionPhase::Disconnected => {
+                self.link_lost_at.get_or_insert_with(SystemTime::now);
+            }
+            ConnectionPhase::Sleeping => {
+                self.paused_at.get_or_insert_with(SystemTime::now);
+                self.link_lost_at = None;
+            }
+            ConnectionPhase::Connected => self.link_lost_at = None,
+            // Neither a new attempt nor giving up proves recovery. A fatal
+            // error on first attachment is not by itself evidence of a loss.
+            _ => {}
+        }
         if phase != ConnectionPhase::Connected {
+            self.link_health = LinkHealth::Healthy;
+            self.history_failed_at = None;
             self.serving_route = None;
             self.local_turn.sandbox = None;
             self.local_turn.uploading = None;
@@ -1634,7 +1703,10 @@ impl SessionState {
                     }
                 }
             }
-            History { session_id, messages, images } => self.apply_history(session_id, messages, images),
+            History { session_id, messages, images } => {
+                self.history_failed_at = None;
+                self.apply_history(session_id, messages, images);
+            }
             SidePaneImages { session_id, images }
                 if self.session_id.as_ref().is_none_or(|id| id == &session_id) => {
                 self.session_id.get_or_insert(session_id);

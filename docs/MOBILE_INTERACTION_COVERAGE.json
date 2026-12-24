@@ -1,6 +1,126 @@
 {
   "entries": [
     {
+      "owner": "src/app/connection_feedback.rs::impl:MobileApp::connection_panel",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
+      "controls": {
+        "debug_selector:literal:connection-status": 1,
+        "id:literal:connection-status": 1,
+        "outline_button:literal:retry-connection": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/synced_chat_poll_task_tests.rs::offline_open_reconnect_restarts_read_only_delivery_polls"
+          ],
+          "note": "Tap Try again after a delayed computer open. A gated HTTP fixture requires exactly one history GET and one receipt GET, with the draft intact and a fresh deadline. No Cloud attach or command POST is allowed."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::a_slow_open_replaces_the_spinner_once_even_with_reduce_motion",
+            "src/app/connection_feedback_tests.rs::small_keyboard_keeps_retry_and_editing_separate",
+            "src/app/connection_feedback_tests.rs::retry_is_not_an_option_for_an_ambiguous_create_or_pending_send",
+            "src/app/connection_feedback_tests.rs::a_replacement_open_gets_its_own_deadline_and_rejects_old_failures",
+            "src/app/connection_feedback_tests.rs::no_path_interrupts_an_open_immediately_but_recovery_is_not_an_attach"
+          ],
+          "note": "Check idle and timed-out opens, offline interruption, a new pump, empty or hidden history, and specific terminal errors. Large-type status and retry targets must fit above the composer."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/connection_feedback.rs::impl:MobileApp::render_connection_advice",
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {
+        "debug_selector:literal:connection-advice": 1,
+        "id:literal:connection-advice": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::cached_advice_is_read_only_and_scoped_to_the_visible_outage",
+            "src/app/connection_feedback_tests.rs::offline_reader_keeps_its_position_and_draft_until_an_explicit_send",
+            "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery"
+          ],
+          "note": "Tap the active status to show and dismiss passive guidance. Exercise expiry, cause changes, another tab, recovery and scrolling through the tip. Check identical viewport and editor bounds with a queued command, a failed receipt, a phone outage, a running command and a valid acknowledgment. The glass overlay itself has no handler."
+        }
+      ]
+    },
+    {
+      "owner": "src/app/connection_feedback.rs::impl:Notice::render_pill",
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1,
+        "on_mouse_down": 1
+      },
+      "controls": {
+        "debug_selector:literal:composer-connection-status": 1,
+        "debug_selector:literal:connection-advice": 1,
+        "debug_selector:literal:connection-status": 1,
+        "id:literal:connection-status": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::offline_reader_keeps_its_position_and_draft_until_an_explicit_send",
+            "src/app/connection_feedback_tests.rs::offline_with_photo_keeps_keyboard_draft_and_attachment_targets",
+            "src/app/connection_feedback_tests.rs::cached_advice_is_read_only_and_scoped_to_the_visible_outage",
+            "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery",
+            "src/app/synced_chat_poll_task_tests.rs::compact_computer_advice_keeps_the_send_destination_visible",
+            "src/app/git_info_tests.rs::connection_feedback_leaves_git_and_the_reader_in_place"
+          ],
+          "note": "Tap the glass status, disabled Send, Jump, Git and folder at 320 points. Check the reader, photo and editor bounds, focus and in-place hint while typing. Only a fresh Send after recovery submits the draft."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::a_quiet_turn_is_not_a_disconnect_and_interruption_is_not_a_failed_turn",
+            "src/app/connection_feedback_tests.rs::outage_age_is_elapsed_not_a_last_seen_date_or_a_countdown",
+            "src/app/connection_feedback_tests.rs::compact_diagnoses_keep_the_cause_and_never_blame_the_phone_for_a_read",
+            "src/app/connection_feedback_tests.rs::visible_outage_only_ticks_at_the_next_unit_and_stops_on_recovery",
+            "src/app/synced_chat_tests.rs::phone_overrides_but_never_restarts_a_parked_tabs_outage",
+            "src/app/synced_chat_tests.rs::drawn_delivery_ack_clears_warning_without_claiming_the_computer_is_offline",
+            "src/app/synced_chat_tests.rs::drawn_delivery_ack_preserves_poll_outage_until_recovery",
+            "src/app/native_continuity_tests.rs::a_good_relay_poll_cannot_hide_a_failed_hosted_read",
+            "src/app/connection_feedback_tests.rs::cached_reader_stays_put_across_connect_slow_and_recovery",
+            "src/app/synced_chat_poll_task_tests.rs::cached_computer_reader_stays_put_across_poll_loss_and_recovery",
+            "src/app/panel_preview.rs::tests::parked_reconnect_keeps_the_destination_in_place_until_focus",
+            "src/app/synced_chat_poll_task_tests.rs::production_poll_tasks_acknowledge_before_gated_history",
+            "src/app/synced_chat_poll_task_tests.rs::production_poll_tasks_fence_late_auth_account_tab_and_poll_completions"
+          ],
+          "note": "Check interruptions, quiet work and a held computer history read despite an independent successful delivery receipt. Verify that a poll failure, path loss and recovery never move the cached transcript, Jump or draft. Cloud transport and heartbeat tests live in the core suite."
+        }
+      ]
+    },
+    {
+      "owner": "src/ios_ext.rs::imp::monitor_network::on_path",
+      "renderer": false,
+      "handler": true,
+      "events": {},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Check actual NWPathMonitor loss, handoff and foreground return on iOS, plus default-network changes on Android. Mock lifecycle callbacks and injected app events do not test phone radios or screen-reader delivery."
+        }
+      ]
+    },
+    {
       "owner": "src/app/queue_swipe.rs::impl:MobileApp::edit_rejected_prompt",
       "renderer": true,
       "handler": false,
@@ -2011,11 +2131,14 @@
       "controls": {
         "debug_selector:dynamic:block": 1,
         "debug_selector:literal:google": 1,
+        "debug_selector:literal:sign-in-heading": 1,
+        "debug_selector:literal:sign-in-status": 1,
         "debug_selector:literal:use-other-email": 1,
         "id:dynamic:if": 1,
         "id:literal:google": 1,
         "id:literal:sign-in": 1,
         "id:literal:sign-in-form": 1,
+        "id:literal:sign-in-status": 1,
         "id:literal:use-other-email": 1,
         "outline_button:literal:submit-sign-in": 1
       },
@@ -2030,8 +2153,9 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Provider layout and browser cancellation/late-completion identity are fixture assertions. These do not prove provider button success.",
+          "note": "Measured sign-in heading, logo, fields and provider targets stay inside the viewport through path loss and recovery on compact and normal phones, including 1.6x text. Provider success is not simulated.",
           "tests": [
+            "src/app/connection_feedback_tests.rs::sign_in_status_fits_without_moving_the_form_or_clipping_the_heading",
             "src/app/scroll_tests.rs::phone_sign_in_offers_apple_and_google_before_email_code",
             "src/app/account_coverage.rs::browser_cancel_old_failure_and_old_success_cannot_replace_new_login"
           ]
@@ -2048,8 +2172,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "Rendered submit is touched for seven email/code/busy fixture states and use-other-email is activated when available. Assertions prove offline early-return isolation and reset only, not validation readiness, real auth startup or provider success.",
+          "note": "Rendered submit is touched for email/code/busy fixtures and after path loss during sign-out at large text. Recovery keeps the input without starting a login. Real provider success needs a device.",
           "tests": [
+            "src/app/connection_feedback_tests.rs::offline_sign_in_keeps_the_active_field_and_guidance_above_the_keyboard",
+            "src/app/connection_feedback_tests.rs::phone_loss_survives_sign_out_without_erasing_new_login_input",
             "src/app/local_control_coverage.rs::sign_in_submit_touch_preserves_email_code_and_busy_at_offline_boundary"
           ]
         },
@@ -2328,6 +2454,7 @@
             "src/app/composer_context.rs::tests::computer_line_preserves_distinct_controls_and_preview_ownership",
             "src/app/composer_context.rs::tests::cloud_line_keeps_git_and_picker_controls_distinct_at_large_text",
             "src/app/composer_context.rs::tests::sends_to_cloud_is_inline_only_when_ready_and_survives_typing",
+            "src/app/synced_chat_poll_task_tests.rs::compact_computer_advice_keeps_the_send_destination_visible",
             "src/app/composer_coverage.rs::metadata_picker_actions_preserve_each_tabs_unsent_draft"
           ]
         },
@@ -2736,10 +2863,12 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "Direct parsed-link dispatch covers signed-out no-op, active/parked reuse, fresh tab/prompt replacement and deferred local dispatch readiness. No URL channel or network is used.",
+          "note": "Direct parsed-link dispatch covers signed-out no-op, active/parked reuse and one-shot send readiness. An offline ask or a parked request interrupted before first attach is kept for review. No OS URL channel is used.",
           "tests": [
             "src/app/deep_link_glue.rs::tests::cold_signed_out_links_never_queue_prompts_or_create_tabs",
             "src/app/deep_link_glue.rs::tests::warm_links_reuse_active_and_parked_sessions_and_replace_pending_prompt",
+            "src/app/deep_link_glue.rs::tests::shared_draft_route_never_sends_on_connection_and_preserves_other_tab",
+            "src/app/account_coverage.rs::brief_path_loss_defers_a_parked_request_without_replacing_the_draft",
             "src/app/account_coverage.rs::deferred_prompt_dispatch_waits_for_ready_session_and_preserves_live_draft"
           ]
         },
@@ -3372,7 +3501,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Cancel leaves the computer untouched. A valid Cloud path or explicit Home opens a blank tab. An empty fork message does nothing. A separate first message enqueues one transfer via loopback without clearing matching drafts.",
+          "note": "Cancel leaves the computer untouched. A valid Cloud path or explicit Home opens a blank tab. An empty fork message does nothing. Confirm while the phone is offline preserves the fork editor. An explicit second tap after recovery enqueues one transfer via loopback without clearing matching drafts.",
           "tests": [
             "src/app/overlay_coverage.rs::shortcuts_never_substitute_a_different_machine_or_missing_directory",
             "src/app/overlay_coverage.rs::transcript_cloud_alternatives_require_confirmation_and_preserve_the_computer",
@@ -3912,6 +4041,7 @@
           "note": "A failed send cannot replace a newer photo. An uncertain send stays hidden until checked, then restores the original caption and photo for review without resending.",
           "tests": [
             "src/app/synced_chat_photo_tests.rs::closed_uncertain_local_photo_is_restored_on_reopen",
+            "src/app/synced_chat_photo_tests.rs::brief_phone_loss_holds_unsent_photos_without_replaying_accepted_posts",
             "src/app/synced_chat_photo_tests.rs::unsuccessful_front_holds_followup_photos_for_ordered_manual_review",
             "src/app/synced_chat_photo_tests.rs::photo_acknowledgement_preserves_new_attachments_and_parked_tabs"
           ]
@@ -3931,7 +4061,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "After a failed loopback prefetch, no automatic retry occurs. Tapping the 44-point retry control preserves the first row position. Jump loads the waiting tail with the draft intact.",
+          "note": "Two 503 responses retain the same earlier-page clock and never disconnect the chat. The 44-point pager ignores taps while the phone is offline, retries only on request, then restores the first row anchor. Jump loads the waiting tail with the draft intact.",
           "tests": [
             "src/app/synced_history_tests.rs::earlier_history_prefetch_retries_preserves_position_and_jumps_to_new_tail"
           ]
@@ -3939,6 +4069,7 @@
         {
           "kind": "state_model_mocked",
           "tests": [
+            "src/app/synced_history_tests.rs::a_page_failure_only_follows_its_cursor_even_at_large_text",
             "src/app/synced_history_tests.rs::earlier_history_starts_before_the_edge_and_keeps_the_visible_row",
             "src/app/synced_history_tests.rs::short_history_fills_automatically_without_releasing_follow"
           ],
@@ -3989,16 +4120,21 @@
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "After scrolling, injected loading, error and idle states leave the measured computer rows in place. A missing notification target sets a drawer error and records a retry without opening a cloud tab.",
+          "note": "A refresh failure keeps the cached rows in place. Inventory, command list and transfer receipt failures clear only on the corresponding read for this login. A missing notification target never opens a guessed Cloud host.",
           "tests": [
+            "src/app/synced_account_isolation_tests.rs::catalog_and_receipt_timers_require_their_own_current_success",
+            "src/app/synced_account_isolation_tests.rs::a_transfer_receipt_problem_belongs_to_its_source_not_the_cloud_tab",
             "src/app/synced_sessions.rs::tests::refresh_and_error_leave_synced_row_bounds_unchanged",
             "src/app/synced_sessions.rs::tests::unsynced_notification_target_does_not_guess_a_cloud_host"
           ]
         },
         {
-          "kind": "gap",
-          "note": "The status strip is not tapped to retry a notification lookup or to verify that another tap is ignored while the lookup is in flight.",
-          "tests": []
+          "kind": "hit_tested",
+          "note": "At 320 points and 1.6x text, tapping while the lookup is busy or the phone is offline does nothing. Retry opens a known computer chat or a now-connected Cloud tab with an unsent reply. The lookup result is simulated.",
+          "tests": [
+            "src/app/synced_account_isolation_tests.rs::drawer_retry_is_inert_during_lookup_and_phone_loss_then_opens_only_a_draft",
+            "src/app/synced_account_isolation_tests.rs::drawer_retry_of_cloud_notification_only_recovers_the_reply_for_review"
+          ]
         }
       ],
       "coverage_scope": "partial",
@@ -4421,6 +4557,21 @@
     {
       "controls": {},
       "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/connection_feedback_tests.rs::no_path_interrupts_an_open_immediately_but_recovery_is_not_an_attach",
+            "src/app/attachment_tests.rs::sleeping_send_only_replays_the_unchanged_draft_once",
+            "src/app/voice_live_tests.rs::going_offline_during_voice_keeps_caption_and_media_for_review",
+            "src/app/voice_live_tests.rs::brief_path_loss_keeps_released_voice_and_media_for_review",
+            "src/app/native_continuity_tests.rs::path_loss_revokes_preflight_but_not_a_posted_receipt",
+            "src/app/account_coverage.rs::brief_path_loss_defers_a_parked_request_without_replacing_the_draft",
+            "src/app/synced_sessions.rs::tests::unavailable_continuation_and_refresh_stay_silent",
+            "src/app/synced_sessions.rs::tests::resolved_cloud_notification_keeps_existing_tab_opening_behavior",
+            "src/push_glue.rs::tests::offline_notification_reply_is_saved_apart_from_an_existing_editor"
+          ],
+          "note": "Loss and return before the next callback invalidate unsubmitted voice, wake, hosted send, copy and external requests without dropping drafts, media or posted receipts. A route returning alone never proves attachment or dispatches pending input."
+        },
         {
           "kind": "state_model_mocked",
           "note": "Fake Token/Foreground/Open/Reply events exercise offline local state, active/parked routing, optimistic send/queue and deferred reply ownership without sockets or OS channels.",
@@ -5868,8 +6019,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 401,
-    "event_site_count": 217,
-    "owner_count": 219
+    "control_site_count": 413,
+    "event_site_count": 220,
+    "owner_count": 223
   }
 }

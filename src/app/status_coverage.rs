@@ -14,7 +14,7 @@ fn every_connection_phase_has_explicit_status_and_bounded_phone_presentation(
         for (phase, expected) in [
             (
                 ConnectionPhase::Disconnected,
-                Some("Disconnected".to_string()),
+                Some("Cloud disconnected".to_string()),
             ),
             (
                 ConnectionPhase::Connecting,
@@ -34,7 +34,7 @@ fn every_connection_phase_has_explicit_status_and_bounded_phone_presentation(
             ),
             (
                 ConnectionPhase::Reconnecting { attempt: 123 },
-                Some("Reconnecting (123)…".into()),
+                Some("Reconnecting to Cloud (123)".into()),
             ),
             (ConnectionPhase::Connected, None),
             (

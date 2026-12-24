@@ -316,6 +316,57 @@ fn full_computer_review_queue_can_keep_a_newer_video_without_resending(cx: &mut 
 }
 
 #[gpui::test]
+fn brief_phone_loss_holds_unsent_photos_without_replaying_accepted_posts(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{mount, tap};
+    use crate::notify::PushEvent::NetworkUnavailable;
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let cloud = app.active_tab;
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        app.apply_local_poll(tab, snapshot(true, false, "Existing"), None);
+        let queue = &mut app.synced.chats.get_mut(&tab).unwrap().outbox;
+        queue.seed_receipt(command("queued").command_id, vec![photo(1)]);
+        queue.seed_post("on the wire", vec![photo(2)]);
+        app.offline = false;
+        app.attach.pending.push(photo(3));
+        app.send_draft(cx);
+        assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 3);
+        app.offline = true;
+        app.focus_tab(cloud, cx);
+        app.apply_local_command(tab, Some(Err(ReadFailure::Timeout)));
+        let since = app.receipt_outage(tab).unwrap().since;
+        app.on_push(NetworkUnavailable(true), cx);
+        app.on_push(NetworkUnavailable(false), cx);
+        assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 2);
+        app.focus_tab(tab, cx);
+        let owner = app.account.clone().unwrap();
+        let mut second = command("queued");
+        second.command_id = "12345678-1234-1234-1234-123456789abd".into();
+        app.offline = false;
+        app.complete_local_submission(tab, &owner, app.auth_generation, Ok(second.clone()), cx);
+        app.offline = true;
+        second.status = "done".into();
+        app.apply_local_command(tab, Some(Ok(second.clone())));
+        assert_eq!(app.receipt_outage(tab).unwrap().since, since, "only the front receipt can clear its clock");
+        assert_eq!(app.synced.chats[&tab].outbox.receipt_images(), 2);
+        assert!(!app.local_chat_ready(&app.session));
+        app.apply_local_command(tab, Some(Ok(command("done"))));
+        assert!(app.receipt_outage(tab).is_none());
+        assert_eq!(app.synced.chats[&tab].outbox.receipt_images(), 1);
+        app.apply_local_command(tab, Some(Ok(second)));
+        assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 0);
+        cx.notify();
+    });
+    tap(cx, "review-computer-message");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.attach.pending, [photo(3)]);
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        assert!(!app.synced.chats[&app.active_tab].outbox.retained());
+    });
+}
+
+#[gpui::test]
 fn unsuccessful_front_holds_followup_photos_for_ordered_manual_review(cx: &mut gpui::TestAppContext) {
     use crate::app::navigation_coverage::{mount, tap};
     use mobile_sync::SubmissionError;

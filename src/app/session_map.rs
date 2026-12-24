@@ -879,15 +879,18 @@ impl MobileApp {
                 Some((_, tile)) => format!("phone tab in {}", tile.workspace_title()),
                 None => format!("strip {}", self.map.row(id) + 1),
             };
-            let state = match &session.phase {
-                ConnectionPhase::Connected if self.computer_session(id).is_some_and(|row| !row.can_message()) => "Synced",
-                ConnectionPhase::Connected if session.is_processing => "Working",
-                ConnectionPhase::Connected => "Idle",
-                ConnectionPhase::Failed { .. } => "Failed",
-                ConnectionPhase::Disconnected => "Offline",
-                ConnectionPhase::Sleeping => "Paused",
-                _ => "Connecting",
-            };
+            let state = self.link_notice(id, session)
+                .filter(|issue| issue.since.is_some() || issue.kind == super::connection_feedback::Kind::Slow)
+                .map(|issue| issue.spoken_title())
+                .unwrap_or_else(|| match &session.phase {
+                    ConnectionPhase::Connected if self.computer_session(id).is_some_and(|row| !row.can_message()) => "Synced",
+                    ConnectionPhase::Connected if session.is_processing => "Working",
+                    ConnectionPhase::Connected => "Idle",
+                    ConnectionPhase::Failed { .. } => "Failed",
+                    ConnectionPhase::Disconnected => "Not connected",
+                    ConnectionPhase::Sleeping => "Paused",
+                    _ => "Connecting",
+                }.to_owned());
             let selected = id == cursor;
             let radius = (5. * p).min(f32::from(bounds.size.width) / 5.);
             let ring = ring_color(t);

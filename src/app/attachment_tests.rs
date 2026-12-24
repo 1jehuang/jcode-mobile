@@ -91,7 +91,7 @@ fn sleeping_send_only_replays_the_unchanged_draft_once(cx: &mut TestAppContext) 
         app.attach.pending = vec![video()];
         cx.notify();
     });
-    for change in ["edit", "remove", "switch", "unchanged"] {
+    for change in ["edit", "remove", "switch", "path lost", "unchanged"] {
         tap(cx, "send");
         view.update(cx, |app, cx| {
             assert_eq!(app.session.phase, ConnectionPhase::Connecting);
@@ -101,6 +101,12 @@ fn sleeping_send_only_replays_the_unchanged_draft_once(cx: &mut TestAppContext) 
             match change {
                 "edit" => app.composer.update(cx, |t, cx| t.set_text("edited", cx)),
                 "remove" => app.attach.pending.clear(),
+                "path lost" => {
+                    use crate::notify::PushEvent;
+                    app.on_push(PushEvent::NetworkUnavailable(true), cx);
+                    app.on_push(PushEvent::NetworkUnavailable(false), cx);
+                    assert_eq!(app.attach.pending, [video()]);
+                }
                 "switch" => {
                     let id = app.active_tab;
                     app.new_tab(cx);

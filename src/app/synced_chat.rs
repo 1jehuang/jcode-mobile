@@ -2,6 +2,7 @@
 use super::{MobileApp, same_account};
 #[path = "synced_delivery.rs"]
 mod delivery;
+use crate::app::connection_feedback::ReadOutage;
 #[path = "synced_history.rs"]
 mod history;
 #[path = "native_continuity.rs"]
@@ -12,10 +13,10 @@ use jcode_mobile_core::mobile_sync::SyncedTranscript;
 use crate::app::niri_layout::Tile;
 use gpui::{AppContext, Context};
 use jcode_mobile_core::{
-    mobile_sync::{self, Command, SyncedSession},
-    session::{ConnectionPhase, SessionState},
+    mobile_sync::{self, Command, ReadFailure, SyncedSession},
+    session::{ConnectionPhase, LinkHealth, SessionState},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const DELIVERY_UNCERTAIN: &str = "Delivery is uncertain. Check the computer before sending again. This message will not be retried automatically.";
 
@@ -24,10 +25,10 @@ const DELIVERY_UNCERTAIN: &str = "Delivery is uncertain. Check the computer befo
 mod tests;
 
 enum LocalPoll {
-    Transcript(Result<Tail, String>),
+    Transcript(Result<Tail, ReadFailure>),
     Command {
         expected: String,
-        result: Result<Command, String>,
+        result: Result<Command, ReadFailure>,
     },
 }
 
@@ -64,6 +65,37 @@ impl From<SyncedSession> for ComputerStart {
     }
 }
 
+// Relay history and the follow-up hosted read can each stall. Race only
+// the existing GET against a timer, never a probe or a second request. The
+// command loop remains independent so receipts can arrive while we wait.
+async fn observe_read<T: Unpin + 'static>(
+    request: gpui::Task<T>,
+    this: &gpui::WeakEntity<MobileApp>,
+    cx: &mut gpui::AsyncApp,
+    tab: u64,
+    account: &jcode_mobile_core::Account,
+    generation: u64,
+    poll_generation: u64,
+) -> T {
+    use futures::future::{Either, select};
+    let delay = cx.background_executor().timer(crate::app::connection_feedback::SLOW_AFTER);
+    match select(request, delay).await {
+        Either::Left((result, _)) => result,
+        Either::Right((_, pending)) => {
+            let _ = this.update(cx, |app, cx| {
+                if app.active_tab == tab && app.local_chat_current(tab, account, generation)
+                    && app.synced.chats[&tab].poll_generation == poll_generation
+                    && app.session.phase == ConnectionPhase::Connected
+                {
+                    app.session.link_health = LinkHealth::Slow;
+                    cx.notify();
+                }
+            });
+            pending.await
+        }
+    }
+}
+
 async fn fetch_local_poll(
     account: jcode_mobile_core::Account,
     id: String,
@@ -76,14 +108,14 @@ async fn fetch_local_poll(
         if command_poll {
             let expected = pending.expect("command polls require a pending command");
             LocalPoll::Command {
-                result: mobile_sync::command(&account, &expected),
+                result: mobile_sync::read_command(&account, &expected),
                 expected,
             }
         } else if metadata_only {
             // Parked chats and verified hosted histories only need presence.
-            LocalPoll::Transcript(mobile_sync::lookup(&account, &id).map(Tail::metadata))
+            LocalPoll::Transcript(mobile_sync::read_lookup(&account, &id).map(Tail::metadata))
         } else {
-            LocalPoll::Transcript(mobile_sync::transcript_window(
+            LocalPoll::Transcript(mobile_sync::read_transcript_window(
                 &account, &id, None, revision.as_deref(),
             ).map(Tail::from))
         }
@@ -107,6 +139,11 @@ async fn fetch_local_poll(
 
 pub(super) struct LocalChat {
     session: SyncedSession,
+    // The relay can be reachable while the computer is no longer accepting
+    // messages. Neither is evidence about a hosted gateway or the phone.
+    relay_outage: Option<ReadOutage>,
+    receipt_outage: Option<ReadOutage>,
+    inactive_since: Option<SystemTime>,
     // Transcript polls can carry a newer account report than the catalog.
     // A swipe-only history read never renews the displayed route or limits.
     context_poll_ms: Option<u64>,
@@ -133,6 +170,9 @@ impl LocalChat {
                 || crate::app::session_facts::live_legacy_sandbox(&session))
                 .then(|| observed_ms.saturating_add(super::LIVE_FOR_MS)),
             session,
+            relay_outage: None,
+            receipt_outage: None,
+            inactive_since: None,
             context_poll_ms: None,
             outbox: delivery::Outbox::default(),
             receipt_wake: Default::default(),
@@ -168,6 +208,25 @@ impl LocalChat {
 }
 
 impl MobileApp {
+    pub(in crate::app) fn relay_outage(&self, tab: u64) -> Option<ReadOutage> {
+        self.synced.chats.get(&tab)?.relay_outage
+    }
+
+    pub(in crate::app) fn receipt_outage(&self, tab: u64) -> Option<ReadOutage> {
+        let chat = self.synced.chats.get(&tab)?;
+        if chat.outbox.pending().is_some() { return chat.receipt_outage; }
+        let transfer = self.synced.polling.as_ref()?;
+        self.synced.transfer_outage.filter(|_| self.synced.commands.iter().any(|c| {
+            c.command_id == *transfer && c.kind == "transfer"
+                && c.session_id.as_ref() == Some(&chat.session.session_id)
+                && matches!(c.status.as_str(), "queued" | "running")
+        }))
+    }
+
+    pub(in crate::app) fn computer_inactive_since(&self, tab: u64) -> Option<SystemTime> {
+        self.synced.chats.get(&tab)?.inactive_since
+    }
+
     pub(in crate::app) fn computer_session(&self, tab: u64) -> Option<&SyncedSession> {
         let chat = self.synced.chats.get(&tab)?;
         Some(&chat.session)
@@ -333,7 +392,7 @@ impl MobileApp {
             // A retained send does not retain the displayed transcript. Never
             // validate a newly created, empty tab with the discarded page.
             chat.history = History::default();
-            chat.outbox.close();
+            chat.outbox.hold_unsent();
             chat.native.end_poll(true);
             if chat.outbox.retained() || chat.uncertain || chat.native.protected() {
                 return;
@@ -346,6 +405,12 @@ impl MobileApp {
         self.synced.chats.values().any(|chat| {
             session.session_id.as_ref() == Some(&chat.session.session_id) && chat.uncertain
         })
+    }
+
+    /// An ordinary send in flight or waiting for a command receipt. An
+    /// ambiguous POST, a transfer and a hosted send have separate controls.
+    pub(in crate::app) fn awaiting_message_receipt(&self, tab: u64) -> bool {
+        self.synced.chats.get(&tab).is_some_and(|chat| chat.outbox.outstanding() > 0)
     }
 
     pub(in crate::app) fn pending_computer_delivery(&self, tab: u64) -> bool {
@@ -368,8 +433,7 @@ impl MobileApp {
             if chat.delivery_error.as_deref().is_some_and(|e| e.starts_with("Message delivery uncertain: ")) {
                 chat.delivery_error = None;
             }
-            // A newer poll may have replaced the uncertainty warning with a
-            // connectivity error. Checking delivery does not resolve that error.
+            // Acknowledging an uncertain delivery cannot clear a read outage.
             if self.session.error_banner.as_deref().is_some_and(|error| {
                 error == DELIVERY_UNCERTAIN || error.starts_with("Message delivery uncertain: ")
             }) {
@@ -474,6 +538,7 @@ impl MobileApp {
             .find(|chat| session.session_id.as_ref() == Some(&chat.session.session_id))
             .is_some_and(|chat| {
                 !chat.uncertain
+                    && chat.receipt_outage.is_none()
                     && chat.outbox.has_room()
                     && !self.local_transfer_in_flight(&chat.session.session_id)
                     && (chat.session.can_message()
@@ -609,6 +674,10 @@ impl MobileApp {
         }
     }
 
+    pub(in crate::app) fn local_poll_generation(&self) -> Option<u64> {
+        self.synced.chats.get(&self.active_tab).map(|chat| chat.poll_generation)
+    }
+
     pub(in crate::app) fn reconnect_local_chat(&mut self, cx: &mut Context<Self>) {
         if self.offline || self.account.is_none() || !self.synced.chats.contains_key(&self.active_tab) {
             return;
@@ -647,6 +716,7 @@ impl MobileApp {
         chat.native.end_poll(false);
         chat.history.loading_before = None;
         if self.active_tab == tab {
+            self.session.link_health = LinkHealth::Healthy;
             chat.history.begin_open(initial.as_ref().map_or_else(Instant::now, |(at, _)| *at));
         }
         // Isolate wakeups by poll generation. A retired task must not consume
@@ -685,7 +755,7 @@ impl MobileApp {
                             Some((
                                 chat.session.session_id.clone(),
                                 chat.outbox.pending().map(str::to_owned),
-                                this.offline,
+                                this.offline || this.phone_offline(),
                                 parked || (chat.native.projected() && !chat.session.live),
                                 chat.history.revision.clone(),
                             ))
@@ -698,16 +768,14 @@ impl MobileApp {
                     let mut delay = Duration::from_secs(2);
                     if !offline && !std::mem::take(&mut seeded) && (!command_poll || pending.is_some()) {
                         let request_account = account.clone();
-                        let result = cx
-                            .background_spawn(fetch_local_poll(
-                                request_account,
-                                id,
-                                pending,
-                                command_poll,
-                                metadata_only,
-                                revision,
-                            ))
-                            .await;
+                        let request = cx.background_spawn(fetch_local_poll(
+                            request_account, id, pending, command_poll, metadata_only, revision,
+                        ));
+                        let result = if command_poll {
+                            request.await
+                        } else {
+                            observe_read(request, &this, cx, tab, &account, generation, poll_generation).await
+                        };
                         let next = this
                             .update(cx, |this, cx| {
                                 if !this.local_chat_current(tab, &account, generation)
@@ -753,7 +821,8 @@ impl MobileApp {
                         let Some(read) = next else { break };
                         if let Some(read) = read {
                             let owner = account.clone();
-                            let update = cx.background_spawn(async move { read.fetch(&owner) }).await;
+                            let request = cx.background_spawn(async move { read.fetch(&owner) });
+                            let update = observe_read(request, &this, cx, tab, &account, generation, poll_generation).await;
                             if !this.update(cx, |this, cx| {
                                 if !this.local_chat_current(tab, &account, generation)
                                     || this.synced.chats[&tab].poll_generation != poll_generation
@@ -789,7 +858,7 @@ impl MobileApp {
         transcript: Result<SyncedTranscript, String>,
         command: Option<Result<Command, String>>,
     ) {
-        let error = self.apply_local_command(tab, command);
+        let error = self.apply_local_command(tab, command.map(|c| c.map_err(|_| ReadFailure::Unreachable)));
         let tail = transcript.map(|transcript| Tail::from(mobile_sync::TranscriptWindow {
             session: transcript.session,
             messages: Some(transcript.messages),
@@ -798,6 +867,6 @@ impl MobileApp {
             prior_prompt: None,
             prompt_count: None,
         }));
-        self.apply_local_tail(tab, tail, error);
+        self.apply_local_tail(tab, tail.map_err(|_| mobile_sync::ReadFailure::Unreachable), error);
     }
 }

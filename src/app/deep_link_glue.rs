@@ -140,6 +140,14 @@ mod tests {
             // Legacy user-invoked new/ask links retain their existing contract.
             app.on_deep_link(ios_ext::parse("jcode://new?text=explicit+request").unwrap(), cx);
             assert_eq!(app.auto_send.as_deref(), Some("explicit request"));
+            app.on_push(crate::notify::PushEvent::NetworkUnavailable(true), cx);
+            app.on_deep_link(ios_ext::parse("jcode://ask?text=review+first").unwrap(), cx);
+            app.on_push(crate::notify::PushEvent::NetworkUnavailable(false), cx);
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.session_id = Some("later".into());
+            app.flush_pending_send(cx);
+            assert!(app.session.transcript.is_empty() && app.auto_send.is_none());
+            assert_eq!(app.composer.read(cx).text(), "review first");
         });
     }
 
@@ -230,9 +238,13 @@ impl MobileApp {
                     return;
                 }
                 self.new_cloud_tab(super::Workspace::Discover, cx);
-                // A plain new-session link must not inherit a previous prompt.
-                // pump sends it once the new session connects.
-                self.auto_send = prompt;
+                // A prompt opened without a phone path is a draft, not a
+                // request to send in the background when the path returns.
+                if self.phone_offline() {
+                    self.composer.update(cx, |input, cx| input.set_text(prompt.unwrap_or_default(), cx));
+                } else {
+                    self.queue_external_prompt(prompt);
+                }
             }
         }
     }

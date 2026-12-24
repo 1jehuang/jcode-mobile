@@ -13,17 +13,29 @@ impl MobileApp {
         // The preview has its own history, but must never mark a parked
         // transport connected just to hide a transient opening indicator.
         let loaded = self.has_local_history(id) || !session.transcript.is_empty();
-        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded;
-        let mut status = Self::connection_status_text_for(session)
-            .filter(|_| !(parked.lazy_startup && loaded))
-            .map(|text| orb_row(text, t.text_muted));
+        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded && !self.phone_offline();
+        let mut status = if let Some(issue) = self.link_notice(id, session)
+            && issue.kind != connection_feedback::Kind::Connecting
+            && (!parked.lazy_startup || self.phone_offline())
+        {
+            Some(label(issue.title(), issue.color(t), 12.).text_center())
+        } else {
+            self.connection_status_text_for(id, session)
+                .filter(|_| !(parked.lazy_startup && loaded))
+                .map(|text| orb_row(text, t.text_muted))
+        };
         let earlier = self.earlier_preview_label(id);
         let glass = glass::Glass::default();
         let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
         let queue = self.pending_prompts(id, t, cx);
         let empty = queue.is_none() && earlier.is_none() && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
+        let feedback = if !empty && (!parked.lazy_startup || self.phone_offline()) {
+            self.link_notice(id, session).map(connection_feedback::Placement::Docked)
+        } else {
+            None
+        };
         let body = if empty && opening {
-            loading_screen("Opening session…", t, self.started).into_any_element()
+            loading_screen("Opening session…", t, self.started, self.open_space(window) != connection_feedback::OpenSpace::Full).into_any_element()
         } else if empty {
             let recent = if local { None } else { self.render_recent_dirs_for(session, t, cx) };
             self.empty_panel(recent, t)
@@ -36,7 +48,8 @@ impl MobileApp {
             { rows.uncoalesced = self.disable_transcript_coalescing; }
             // Keep the inert neighbor's scroll geometry identical to the active
             // panel, including the pager's touch target and one column gap.
-            if let Some(label) = earlier {
+            let top = px(if earlier.is_some() { 70. } else { 12. });
+            if let Some((label, font)) = earlier {
                 let prior = self.earlier_prompt_preview(id, t);
                 rows.push(
                     div()
@@ -47,13 +60,12 @@ impl MobileApp {
                         .items_center()
                         .justify_center()
                         .text_color(t.text_muted)
-                        .text_size(crate::system::fs(13.))
+                        .text_size(font)
                         .when(prior.is_none(), |d| d.child(label))
                         .children(prior)
                         .into_any_element(),
                 );
             }
-            let top = px(if earlier.is_some() { 70. } else { 12. });
             let mut geometry = Vec::with_capacity(session.transcript.len());
             for (entry, prompt_n) in transcript_layout::numbered_entries(session) {
                 let key = super::transcript_layout::key(
@@ -124,7 +136,7 @@ impl MobileApp {
         };
         Some(div().id(("panel-preview", id)).debug_selector(move || format!("panel-preview-{id}"))
             .relative().size_full().flex().flex_col()
-            .when_some(status.filter(|_| !empty), |d, status| {
+            .when_some(status.filter(|_| !empty && feedback.is_none()), |d, status| {
                 d.child(div().px(px(14.)).py(px(6.)).ink_bottom(t.text_muted).child(status))
             })
             // Match the destination even on a lazy tab whose summary arrived
@@ -134,7 +146,7 @@ impl MobileApp {
                 todos.pinned, t.background,
             ))
             .child(div().id("preview-composer").debug_selector(|| "preview-composer".into())
-                .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, Some(parked.id), t, window, cx)))
+                .flex_none().child(self.render_composer_for(session, &parked.preview_composer, &parked.attachments, Some(parked.id), feedback, t, window, cx)))
             // Paint an opaque hit-test layer last. The matching visuals are not
             // live controls until navigation commits, and never take IME focus.
             .child(div().absolute().inset_0().occlude()
@@ -428,6 +440,38 @@ Third output line".into(),
         near(preview.top(), before.top(), "parked prompt");
         assert!(cx.debug_bounds("pinned-prompt-0-1").is_none());
         view.read_with(cx, |app, _| assert_eq!(app.parked[0].scroll.offset().y, px(-180.)));
+    }
+
+    #[gpui::test]
+    fn parked_reconnect_keeps_the_destination_in_place_until_focus(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1.6, true, true);
+        let (view, cx) = mount(cx);
+        prepare_destination(&view, cx);
+        let scroll = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+        let before = (scroll.bounds(), scroll.offset(), scroll.max_offset());
+        park_and_preview(&view, cx);
+        view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.parked[0].session.apply(ConnectionOutput::Phase(
+                ConnectionPhase::Reconnecting { attempt: 1 },
+            ));
+            cx.notify();
+        });
+        draw(cx);
+        let preview = preview_scroll();
+        assert_eq!(preview.bounds().size, before.0.size);
+        assert_eq!(preview.offset(), before.1);
+        assert_eq!(preview.max_offset(), before.2);
+        assert!(cx.debug_bounds("connection-status").is_none(), "neighbor is inert");
+        view.update(cx, |app, cx| {
+            app.swipe = Default::default();
+            app.focus_tab(0, cx);
+            assert_eq!(app.composer.read(cx).text(), DRAFT);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("connection-status").is_some());
+        assert!(cx.debug_bounds("retry-connection").is_none());
+        assert_eq!((scroll.bounds(), scroll.offset(), scroll.max_offset()), before);
     }
 
     #[gpui::test]

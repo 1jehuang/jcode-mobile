@@ -5,6 +5,10 @@ use jcode_sdk::api::TurnStopReason;
 use std::collections::{HashMap, HashSet};
 
 const UNCERTAIN: &str = "Cloud turn outcome unknown. Check the transcript before resending.";
+// Allow for the gateway's 15s comment heartbeat plus delivery jitter. The
+// model can be quiet indefinitely without implying the network is slow.
+const SSE_SILENCE: Duration = Duration::from_secs(25);
+const RESULT_INTERVAL: Duration = Duration::from_secs(1);
 // The gateway bounds unstructured error detail to 600 bytes plus its envelope.
 const REJECTION_LIMIT: u64 = 1024;
 
@@ -130,7 +134,10 @@ impl Link {
             let result = match message {
                 Some(request) => stream.submit(request).and_then(|result| match result {
                     Some(finish) => Ok(finish),
-                    None => stream.recover(),
+                    None => {
+                        turn.interrupted();
+                        stream.recover()
+                    }
                 }),
                 None => stream.recover(),
             };
@@ -199,6 +206,7 @@ impl Stream<'_> {
         {
             return Ok(None);
         }
+        self.turn.received(SSE_SILENCE);
         self.push(ApiEvent::MessageAccepted { session_id: self.turn.session.clone() })?;
         let mut reader = BufReader::new(response.into_body().into_reader());
         let mut line = Vec::new();
@@ -210,6 +218,8 @@ impl Stream<'_> {
             {
                 return Ok(None);
             }
+            // Comment heartbeats count even when there is no SDK event to show.
+            self.turn.received(SSE_SILENCE);
             let Some(data) = line.strip_prefix(b"data:") else { continue };
             match serde_json::from_slice::<Frame>(data) {
                 Ok(Frame::Progress(p)) => self.progress(p, false)?,
@@ -249,7 +259,9 @@ impl Stream<'_> {
             match response {
                 Ok(r) if r.status() == 200 => return self.complete(read(r, 200, LIMIT)?, true),
                 Ok(r) if r.status() == 202 => {
-                    self.progress(read(r, 202, LIMIT)?, true)?;
+                    let progress = read(r, 202, LIMIT)?;
+                    self.turn.received(RESULT_INTERVAL + HTTP_SILENCE);
+                    self.progress(progress, true)?;
                     failures = 0;
                 }
                 Ok(r) if r.status() == 404 && self.turn.cancelled.load(Ordering::Acquire) => {
@@ -258,6 +270,7 @@ impl Stream<'_> {
                 Ok(r) if r.status() == 404 => return Err(fatal(UNCERTAIN)),
                 Ok(r) if r.status().is_redirection() => return Err(fatal(INVALID)),
                 _ => {
+                    self.turn.interrupted();
                     failures += 1;
                     if failures >= 3 {
                         // Let Connection reauthenticate and reattach to this
@@ -266,7 +279,7 @@ impl Stream<'_> {
                     }
                 }
             }
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(RESULT_INTERVAL);
         }
     }
 
@@ -416,6 +429,7 @@ impl Stream<'_> {
         {
             return Err(fatal(INVALID));
         }
+        if lookup { self.turn.received(HTTP_SILENCE); }
         self.current(|s| {
             s.observe(reply.receipt);
             if let Some(rows) = reply.execution_environments { s.update_environments(rows); }

@@ -247,6 +247,9 @@ pub(crate) fn live_retry_at() -> Option<Instant> {
 }
 
 #[cfg(target_os = "ios")]
+pub(crate) use imp::monitor_network;
+
+#[cfg(target_os = "ios")]
 mod imp {
     use super::{AgentsState, LiveTokenKind, emit_token};
     use std::ffi::{CStr, CString, c_char, c_void};
@@ -256,11 +259,14 @@ mod imp {
     type End = unsafe extern "C" fn();
     type TokenCb = extern "C" fn(i32, *const c_char);
     type SetCb = unsafe extern "C" fn(Option<TokenCb>);
+    type NetworkCb = extern "C" fn(i32);
+    type SetNetworkCb = unsafe extern "C" fn(Option<NetworkCb>);
 
     struct Bridge {
         sync: Sync,
         end: End,
         set_cb: Option<SetCb>,
+        set_network_cb: Option<SetNetworkCb>,
         donate: Option<End>,
     }
 
@@ -292,6 +298,8 @@ mod imp {
                 sync: std::mem::transmute::<*mut c_void, Sync>(s),
                 end: std::mem::transmute::<*mut c_void, End>(e),
                 set_cb: opt(c"jcode_live_set_token_callback").map(|p| std::mem::transmute::<*mut c_void, SetCb>(p)),
+                set_network_cb: opt(c"jcode_set_network_path_callback")
+                    .map(|p| std::mem::transmute::<*mut c_void, SetNetworkCb>(p)),
                 donate: opt(c"jcode_donate_shortcuts").map(|p| std::mem::transmute::<*mut c_void, End>(p)),
             })
         })
@@ -310,6 +318,17 @@ mod imp {
     pub(super) fn install_token_callback() {
         if let Some(set) = bridge().and_then(|b| b.set_cb) {
             unsafe { set(Some(on_token)) };
+        }
+    }
+
+    /// Called by the main-thread lifecycle handlers. Older bridges simply
+    /// leave the app's own connection timers in charge.
+    pub(crate) fn monitor_network(active: bool) {
+        extern "C" fn on_path(unavailable: i32) {
+            crate::notify::network_unavailable(unavailable == 1);
+        }
+        if let Some(set) = bridge().and_then(|b| b.set_network_cb) {
+            unsafe { set(active.then_some(on_path as NetworkCb)) };
         }
     }
 
