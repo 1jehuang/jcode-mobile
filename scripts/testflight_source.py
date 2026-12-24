@@ -1,6 +1,7 @@
 """Bind an iOS release to its actual inputs, not just its next Apple ordinal."""
 from datetime import datetime, timezone
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -26,6 +27,31 @@ def clean(root, paths):
         raise ValueError(f'Uncommitted TestFlight inputs in {root.name}. Commit them before signing or uploading.')
 
 
+def check_ref(root, ref, paths):
+    if git(root, 'rev-list', '-1', f'HEAD..{ref}') and git(root, 'diff', '--name-only', ref, 'HEAD', '--', *paths):
+        raise ValueError(f'Stale TestFlight checkout in {root.name}. Integrate {ref} first.')
+
+
+def check_origin(root, ref, paths):
+    # A remote-tracking ref can be weeks out of date. Never fetch into the
+    # operator's checkout or assume an unseen commit is irrelevant.
+    if 'origin' not in git(root, 'remote').splitlines():
+        return
+    try:
+        reply = subprocess.check_output(
+            ['git', '-C', root, 'ls-remote', '--exit-code', 'origin', ref],
+            timeout=30, text=True, stderr=subprocess.PIPE, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
+        # A local mirror may also advertise refs/remotes/origin/HEAD.
+        tips = re.findall(r'^([0-9a-f]{40})\t' + re.escape(ref) + '$', reply, re.MULTILINE)
+        if len(tips) != 1:
+            raise ValueError(f'Unexpected origin reply for {root.name} {ref}.')
+        tip = tips[0]
+        git(root, 'rev-parse', '--verify', '--quiet', tip + '^{commit}')
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        raise ValueError(f'Cannot confirm {root.name} {ref}. Run git fetch origin and check the release inputs.') from None
+    check_ref(root, tip, paths)
+
+
 def source(root, *, upload=False):
     # git archive substitutes the same epoch and hash read by the Rust stamp.
     if (root / '.git').exists():
@@ -34,8 +60,9 @@ def source(root, *, upload=False):
         if not refs:
             raise ValueError('Fetch main before checking TestFlight sources.')
         for ref in refs:
-            if git(root, 'rev-list', '-1', f'HEAD..{ref}') and git(root, 'diff', '--name-only', ref, 'HEAD', '--', *MOBILE):
-                raise ValueError(f'Stale TestFlight checkout. Integrate {ref} first.')
+            check_ref(root, ref, MOBILE)
+        if upload and git(root, 'branch', '--show-current') != 'main':
+            raise ValueError('Upload from the main worktree so pending edits are visible.')
     elif not upload:
         match = re.search(r'let archive = "(\d+\+[0-9a-f]{40})";', (root / STAMP).read_text())
         if not match:
@@ -52,6 +79,12 @@ def source(root, *, upload=False):
         name = package['name']
         if 'source' not in package and name != 'jcode-mobile' and not (root / 'crates' / name).is_dir():
             paths.append(f'crates/{name}')
+
+    if upload:
+        if not (sibling / '.git').exists():
+            raise ValueError('Upload with the current Jcode checkout, not archived path dependencies.')
+        check_origin(root, 'refs/heads/main', MOBILE)
+        check_origin(sibling, 'HEAD', paths)
 
     digest = hashlib.sha256()
     for base, inputs in ((root, MOBILE), (sibling, sorted(paths))):

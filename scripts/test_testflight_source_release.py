@@ -102,6 +102,42 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'origin/main'):
             tf.source(self.root)
 
+    def test_upload_must_see_uncommitted_work_on_the_main_worktree(self):
+        other = self.root.parent / 'release'
+        tf.git(self.root, 'worktree', 'add', '-q', '-b', 'release', str(other))
+        (self.root / 'src/unshipped.rs').touch()
+        self.assertEqual(tf.source(other)[1], self.info['JcodeSourceSHA256'])
+        with patch.object(tf, 'ROOT', other), self.assertRaisesRegex(ValueError, 'main worktree'):
+            tf.verify_upload(self.info)
+
+    def test_upload_not_fooled_by_an_outdated_remote_tracking_ref(self):
+        for repo, name in [(self.root, 'src/lib.rs'), (self.sibling, 'crates/jcode-voice/src/lib.rs')]:
+            with self.subTest(repo=repo.name):
+                origin = repo.with_name(repo.name + '-origin')
+                tf.git(repo, 'clone', '-q', str(repo), str(origin))
+                tf.git(origin, 'config', 'user.name', 'Fixture')
+                tf.git(origin, 'config', 'user.email', 'fixture@example.invalid')
+                tf.git(origin, 'config', 'commit.gpgsign', 'false')
+                tf.git(repo, 'remote', 'add', 'origin', str(origin))
+                tf.git(repo, 'fetch', '-q', 'origin')
+                tf.verify_upload(self.info)
+                (origin / name).write_text('new upstream code')
+                self.commit(origin)
+                # Signing is offline. Only upload needs live upstream evidence.
+                self.assertEqual(tf.source(self.root)[1], self.info['JcodeSourceSHA256'])
+                with self.assertRaisesRegex(ValueError, 'fetch'):
+                    tf.verify_upload(self.info)
+                tf.git(repo, 'fetch', '-q', 'origin')
+                with self.assertRaisesRegex(ValueError, 'Stale TestFlight checkout'):
+                    tf.verify_upload(self.info)
+                tf.git(repo, 'remote', 'remove', 'origin')
+
+    def test_unreachable_origin_blocks_upload_not_signing(self):
+        tf.git(self.root, 'remote', 'add', 'origin', str(self.root.parent / 'missing'))
+        tf.source(self.root)
+        with self.assertRaisesRegex(ValueError, 'origin'):
+            tf.verify_upload(self.info)
+
 
 if __name__ == '__main__':
     unittest.main()
