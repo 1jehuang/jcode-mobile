@@ -88,11 +88,21 @@ request can verify the key without sending a release.
 
 ## Build without uploading
 
-On the VM:
+The VM's default checkout and the last signed release branch are **not**
+the source of truth. Start with the [current Mobile main worktree](RELEASE_NOTES.md#upload-an-ios-build),
+including unpushed commits. Record the revision and digest from
+`python3 scripts/testflight_source.py` there. Export that commit and the
+matching Jcode commit to new sibling directories `mobile/` and `jcode/`.
+Use `git archive`, not a copy of a working tree or a reused `target/`.
+
+On the VM, under the shared release lock, check that the reserved build
+number and Apple ordinal are still free. Run from the fresh `mobile/` export
+with `EXPECTED_SOURCE` set to the recorded revision and digest, separated
+by one space:
 
 ```sh
-cd /home/jeremy/jcode-mobile
-scripts/cloud-ios-build.sh
+test "$(python3 scripts/testflight_source.py)" = "${EXPECTED_SOURCE:?}" &&
+  scripts/cloud-ios-build.sh --testflight
 ```
 
 The output is `target/ios/JcodeMobile.ipa`. The build includes Swift bridge,
@@ -104,11 +114,10 @@ the 8 GB VM. Unstripped symbolication binaries are archived under
 The script uses a fresh timestamp build number unless `BUILD_NUMBER` is set.
 
 This builds a candidate only. **It never uploads to TestFlight.** Do not upload a
-cloud proof build when a local release has already been uploaded. For a future
-separately authorized release, the existing `scripts/asc_upload.py` implements
-the App Store Connect upload path and can run on the host with Python
-`cryptography` and the specifically provisioned API key. Confirm the exact
-candidate and build number before invoking it.
+cloud proof build when a local release has already been uploaded. For an
+authorized release, verify the exact IPA, build number and source digest.
+Run `scripts/asc_upload.py` from the authoritative Mobile `main` worktree
+with the current Jcode checkout beside it, never from the frozen export.
 
 ## Observed proof, 2026-11-06
 

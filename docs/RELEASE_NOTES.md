@@ -43,8 +43,12 @@ Swift, assets, `Cargo.lock` and local Jcode crates. It checks local refs, not
 the network. `scripts/ios-bundle.sh --testflight` builds with `--locked`,
 checks the compiled version stamp and rechecks the inputs before signing
 `JcodeSourceRevision` and `JcodeSourceSHA256` into the app plist. Upload with
-the current checkout's `asc_upload.py`, **not** a frozen archive's uploader.
-It checks the same inputs before staging or uploading. The notes and reviewed
+`asc_upload.py` from the authoritative `main` worktree, **not** a release
+worktree or a frozen archive. Keep the current Jcode checkout beside it.
+Before staging, upload also queries the configured origins for Mobile `main`
+and Jcode's default branch. If a tip is unknown, run `git fetch origin` in
+that repository and review incoming changes. The check never changes local
+branches or discards unpushed commits. The notes and reviewed
 recipes can follow the signed commit without forcing another build. If app
 inputs changed, rebuild and review the new IPA even if the ordinal is still free.
 
