@@ -151,10 +151,22 @@ struct Verification {
 }
 
 impl Verification {
-    fn matches(&self, row: &SyncedSession) -> bool {
+    fn same_computer(&self, row: &SyncedSession) -> bool {
         self.host == row.host && self.live == row.live && self.busy == row.busy
-            && self.pending == row.pending_delivery
     }
+
+    fn matches(&self, row: &SyncedSession) -> bool {
+        self.same_computer(row) && self.pending == row.pending_delivery
+    }
+}
+
+// Only ordinary messages admitted on a live computer may continue this
+// queue. The tab owns the session ID. A relay heartbeat cannot extend the
+// original idle check or authorize a native send, transfer or retry.
+pub(super) struct LiveBatch {
+    host: String,
+    login: u64,
+    checked_at: u64,
 }
 
 // A grant can expire or be dropped before we learn that a tool result was
@@ -231,6 +243,24 @@ pub(super) struct NativeChat {
 }
 
 impl NativeChat {
+    pub(super) fn live_batch(&self, row: &SyncedSession, login: u64) -> Option<LiveBatch> {
+        if !row.native_serverless() || !row.can_message() || row.busy || row.pending_delivery != Some(false) {
+            return None;
+        }
+        // Called only after admission. The first message of an empty chat
+        // uses its fresh empty relay window instead of a hosted checkpoint.
+        let checked_at = match &self.verified {
+            Some(v) if v.generation == login && v.matches(row) => v.at,
+            None if row.message_count == Some(0) => self.relay_at?,
+            _ => return None,
+        };
+        Some(LiveBatch {
+            host: row.host.clone().filter(|h| !h.is_empty())?,
+            login,
+            checked_at,
+        })
+    }
+
     pub(super) fn projected(&self) -> bool {
         self.projected
     }
@@ -532,6 +562,29 @@ impl MobileApp {
         chat.native.failed_since.filter(|_| chat.session.native_serverless() && self.needs_native_check(tab, chat))
     }
 
+    fn same_live_batch(&self, chat: &LocalChat, state: &SessionState) -> bool {
+        let Some(batch) = &chat.outbox.live_batch else { return false };
+        let row = &chat.session;
+        let native = &chat.native;
+        let now = now_ms();
+        if batch.login != self.auth_generation || row.host.as_ref() != Some(&batch.host)
+            || !row.can_message() || !row.native_serverless() || row.pending_delivery.is_none()
+            || !self.account.as_ref().is_some_and(continuity::eligible)
+            || !fresh(batch.checked_at, now) || !native.relay_at.is_some_and(|at| fresh(at, now))
+            || state.phase != ConnectionPhase::Connected || self.phone_offline() || self.offline
+            || chat.uncertain || chat.receipt_outage.is_some() || chat.delivery_error.is_some()
+            || native.tool_review() || native.failed_at.is_some() || native.failed_since.is_some()
+            || self.local_transfer_in_flight(&row.session_id)
+        {
+            return false;
+        }
+        // The pending bit can clear on pickup. Keep all other verification
+        // checks on an active projection, including a still-busy live owner.
+        !native.protected() || (native.active() && row.busy && state.is_processing
+            && native.verified.as_ref().is_some_and(|v| v.same_computer(row) && fresh(v.at, now)
+                && self.synced_request_current(&v.account, v.generation)))
+    }
+
     pub(in crate::app) fn native_status_for(&self, state: &SessionState) -> Option<Status> {
         let id = state.session_id.as_ref()?;
         let (&tab, chat) = self
@@ -563,6 +616,11 @@ impl MobileApp {
         }
         if native.tool_review() && !native.active() && chat.session.native_serverless() {
             return Some(Status::UnknownOutcome);
+        }
+        // The relay deliberately accepts several messages before desktop
+        // pickup. Our own Q1 can set pending_delivery or busy while Q2 waits.
+        if self.same_live_batch(chat, state) {
+            return None;
         }
         if self.pending_computer_delivery(tab)
             || chat.session.pending_delivery == Some(true)
@@ -698,6 +756,9 @@ impl MobileApp {
             hint.started = true;
         }
         let unknown = snapshot.reason.as_deref() == Some("unknown_outcome");
+        if unknown {
+            chat.outbox.hold_unsent();
+        }
         if !native.review.observe(&snapshot) {
             native.verified = None;
             return;

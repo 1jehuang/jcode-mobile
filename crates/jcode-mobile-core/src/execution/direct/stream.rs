@@ -110,6 +110,8 @@ enum Finish {
 struct Stream<'a> {
     link: &'a Arc<Link>,
     turn: &'a Arc<Turn>,
+    // Only our own POST can release this link's held follow-ups, never an attach.
+    awaiting_acceptance: bool,
     display: Display,
 }
 
@@ -130,7 +132,9 @@ impl Link {
     pub(super) fn run_turn(self: &Arc<Self>, turn: Arc<Turn>, message: Option<ApiRequest>) {
         let link = self.clone();
         std::thread::spawn(move || {
-            let mut stream = Stream { link: &link, turn: &turn, display: Display::default() };
+            let mut stream = Stream {
+                link: &link, turn: &turn, awaiting_acceptance: message.is_some(), display: Display::default(),
+            };
             let result = match message {
                 Some(request) => stream.submit(request).and_then(|result| match result {
                     Some(finish) => Ok(finish),
@@ -159,6 +163,13 @@ impl Stream<'_> {
 
     fn push(&self, event: ApiEvent) -> Result<()> {
         self.current(|s| s.frames.send(ServerFrame::event(event)).map_err(|_| disconnected()))
+    }
+
+    fn accept_submission(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.awaiting_acceptance) {
+            self.push(ApiEvent::MessageAccepted { session_id: self.turn.session.clone() })?;
+        }
+        Ok(())
     }
 
     fn submit(&mut self, request: ApiRequest) -> Result<Option<Finish>> {
@@ -207,7 +218,7 @@ impl Stream<'_> {
             return Ok(None);
         }
         self.turn.received(SSE_SILENCE);
-        self.push(ApiEvent::MessageAccepted { session_id: self.turn.session.clone() })?;
+        self.accept_submission()?;
         let mut reader = BufReader::new(response.into_body().into_reader());
         let mut line = Vec::new();
         loop {
@@ -261,6 +272,9 @@ impl Stream<'_> {
                 Ok(r) if r.status() == 202 => {
                     let progress = read(r, 202, LIMIT)?;
                     self.turn.received(RESULT_INTERVAL + HTTP_SILENCE);
+                    // A decoded 202 for this exact turn proves a live inbox even
+                    // if we lost the SSE headers. A final result alone does not.
+                    self.accept_submission()?;
                     self.progress(progress, true)?;
                     failures = 0;
                 }
