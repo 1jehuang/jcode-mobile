@@ -387,6 +387,9 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
         super.init(frame: .zero)
         clipsToBounds = true
         autoresizesSubviews = false
+        // While the rules compile this is an empty view over the transcript.
+        // Let GPUI own the whole contact, even if WebKit arrives mid-swipe.
+        isUserInteractionEnabled = false
         chatPan.addTarget(self, action: #selector(pan(_:)))
         chatPan.delegate = self
         chatPan.maximumNumberOfTouches = 1
@@ -492,6 +495,7 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
             web.scrollView.bounces = false
             web.scrollView.delaysContentTouches = false
             self.addSubview(web)
+            self.isUserInteractionEnabled = true
             // Pick exactly one owner for a vertical drag. WebKit keeps ordinary
             // scrolling and controls, including horizontal range inputs.
             web.scrollView.panGestureRecognizer.require(toFail: self.chatPan)
