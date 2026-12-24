@@ -15,6 +15,8 @@ tester access. Check App Store Connect for current availability and expiration.
 - At 01:10:07 UTC the watcher posted internal Discord message `1585464558884229272`. Verified all four notes and four byte-identical PNGs, no mentions or join link.
 - **External release.** At 01:12:23 UTC on December 24, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `4911910b-69f7-4e8b-99d0-d3664002a539`, mobile source `f557fdfc8ebde7458c8753c19bb56d71d6a74882`.
 - Review `APPROVED`. Confirmed automatic notification, the enabled group link and all four en-US What to Test lines. Distribution used the managed queue with no manual submission.
+- At 01:15:14 UTC the watcher updated `1585464558884229272` in place. Verified the public join link, exact notes, no mentions and the same four byte-identical PNGs. The managed service also reported this build live.
+- Public review: independently built the Linux GPUI previews from the two public pins. All nine sibling path crates at `6f3dd2be37` matched the signed inputs. Replayed all four comparisons in `d80404b`. Local website handoff `7ee86f8` includes the clarified #118 chart (`fd9a0f9`). Regeneration, 66 tests and Chrome checks at 320 to 1440 px passed, including offline and no-script fallbacks. No website deployment.
 
 ## Build 1798070236, dictation startup and AirPods, December 24, 2026 (UTC)
 

@@ -58,6 +58,13 @@ pull on the message field, not in the transcript.
 Only the most recent reading is shown. To report the issue, the input type,
 step and times are enough. Don't share audio, transcripts or raw device logs.
 
+| What you see | What it tells you |
+| --- | --- |
+| **Swipe to start** is long, **First audio** is short | Most of the wait happened before the recording request. The swipe timer begins with the first eligible movement, not touch-down. |
+| **First audio** is late and **iOS activation** or **Starting input** dominates | The wait is in audio setup, before transcription. If it consistently shrinks when the input changes from Bluetooth to built-in, the route is a likely contributor. |
+| **Recorder fallback** takes about a second | The preferred input path did not start normally. The fallback times the first readable file sample, so the meter can appear earlier. |
+| **First audio** and **meter** are early, **live words** are late | Input reached the app. Check when you began speaking and when recognition produced text, rather than assuming the mic opened late. |
+
 ### Capture behavior
 
 The first level wakes the composer directly. If audio arrived before the
