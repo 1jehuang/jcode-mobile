@@ -26,6 +26,23 @@ Linux preview streams `parec` output through a PulseAudio-compatible server.
 Audio, waveform history, provider credentials and raw provider responses are not
 logged by the dictation implementation.
 
+## First input and repeat recordings on iOS
+
+The first level wakes the composer directly. If audio arrived before the
+composer subscribed, the initial poll reads the stored level. Subsequent
+levels use the normal meter timer. This changes when the app can update the
+waveform, not the time iOS needs to activate a Bluetooth microphone, the
+display refresh rate, or the 50 ms audio frames sent to the relay.
+
+On release, the recording worker flushes, stops and disposes of the input
+queue, then deactivates the audio session. A new recording can take the mic
+while the old worker processes its private, already copied samples. Those
+samples must still pass validation before the first message can be sent.
+The app does not keep an idle microphone open to make the next pull faster.
+If the first recording is still **starting** when you lift, wait for it to
+finish starting before making another pull. A separate swipe during that
+interval is not saved for later.
+
 ## TLS certificate trust
 
 The shared voice transport uses an explicit Rustls connector with the bundled
