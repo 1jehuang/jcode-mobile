@@ -5461,9 +5461,10 @@
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/ink_border.rs::tests::collapsed_tab_marks_stay_filled_at_phone_widths"
+            "src/ink_border.rs::tests::collapsed_tab_marks_stay_filled_at_phone_widths",
+            "src/ink_border.rs::tests::tab_progress_fills_from_the_top_over_a_visible_track"
           ],
-          "note": "CPU masks stay filled and deterministic even for narrow tab strips, with pressure changes along full-size indicators. Does not assert native display compositing."
+          "note": "CPU masks check a top-down fill over a visible track, including fractional rows, narrow marks and a solid focus underline. Does not assert native display compositing."
         }
       ]
     },
@@ -5478,10 +5479,10 @@
         {
           "kind": "state_model_mocked",
           "tests": [
-            "src/ink_border/flow.rs::tests::pressure_travels_down_one_stroke_without_light_or_bleed",
+            "src/ink_border/flow.rs::tests::pressure_travels_up_without_moving_the_fill_line",
             "src/app/tab_motion.rs::tests::busy_tabs_stay_compact_and_focus_snaps_with_reduced_motion"
           ],
-          "note": "GPUI verifies the busy mark fits the tab and keeps its hit area. CPU masks check the traveling swell with unchanged pigment, no halo and a fixed rest frame."
+          "note": "GPUI verifies equal heights and stable hit areas. CPU frames check upward pressure with a stationary fill line, unchanged pigment, no halo and a fixed rest frame."
         }
       ]
     },
@@ -5514,7 +5515,7 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/ink_border/flow.rs::tests::only_live_strokes_tick_and_the_parent_stays_retained",
-            "src/ink_border/flow.rs::tests::pressure_travels_down_one_stroke_without_light_or_bleed"
+            "src/ink_border/flow.rs::tests::pressure_travels_up_without_moving_the_fill_line"
           ],
           "note": "GPUI checks active and hidden windows, Reduce Motion and static projections. Mask tests exercise both narrow and full width strokes."
         }

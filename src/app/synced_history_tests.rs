@@ -120,7 +120,7 @@ fn numbered_window(seq: u64, count: Option<usize>) -> TranscriptWindow {
 }
 
 #[gpui::test]
-fn tab_size_refreshes_without_loading_or_replacing_a_transcript(cx: &mut TestAppContext) {
+fn history_size_refresh_does_not_resize_the_tab_or_replace_its_transcript(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let mut row = live();
     row.transcript_bytes = Some(1024);
@@ -129,15 +129,16 @@ fn tab_size_refreshes_without_loading_or_replacing_a_transcript(cx: &mut TestApp
         cx.notify();
     });
     draw(cx);
-    let small = cx.debug_bounds("tab-mark-1").unwrap();
+    let initial = cx.debug_bounds("tab-mark-1").unwrap();
     view.update(cx, |app, cx| {
         row.transcript_bytes = Some(256 * 1024);
         app.refresh_laptop_tiles(&[row.clone()]);
+        assert_eq!(app.computer_session(1).unwrap().transcript_bytes, row.transcript_bytes);
         assert!(app.parked[0].lazy_startup && app.parked[0].session.transcript.is_empty());
         cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("tab-mark-1").unwrap().size.height > small.size.height);
+    assert_eq!(cx.debug_bounds("tab-mark-1"), Some(initial));
     view.update(cx, |app, cx| {
         app.focus_tab(1, cx);
         let mut window = numbered_window(480, Some(42));
@@ -150,11 +151,12 @@ fn tab_size_refreshes_without_loading_or_replacing_a_transcript(cx: &mut TestApp
             hit.session.transcript_bytes = Some(4 * 1024 * 1024);
             assert_eq!(app.apply_local_tail(1, Ok(hit.into()), None), expected_redraw);
         }
+        assert_eq!(app.computer_session(1).unwrap().transcript_bytes, Some(4 * 1024 * 1024));
         assert_eq!(app.session.transcript.as_ptr(), buffer);
         cx.notify();
     });
     draw(cx);
-    assert_eq!(cx.debug_bounds("tab-mark-1").unwrap().size.height, px(26.));
+    assert_eq!(cx.debug_bounds("tab-mark-1").unwrap().size.height, initial.size.height);
 }
 
 #[gpui::test]

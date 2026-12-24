@@ -27,8 +27,8 @@ enum Stroke {
     Frame { radius: u32, focused: bool },
     Horizontal,
     Vertical,
-    TabMark,
-    Flow { animated: bool },
+    TabMark { progress: f32 },
+    Flow { progress: f32, animated: bool },
     Voice(u8),
 }
 
@@ -58,13 +58,15 @@ fn image(w: u32, h: u32, stroke: Stroke, ink: Hsla, window: &mut Window) -> Arc<
                 STROKE_INSET * scale,
                 if focused { scale } else { 0. },
             ),
-            Stroke::TabMark | Stroke::Flow { .. } => tab_mask(w as usize, h as usize, scale),
+            Stroke::TabMark { progress } | Stroke::Flow { progress, .. } => {
+                tab_mask(w as usize, h as usize, scale, progress)
+            }
             Stroke::Voice(slot) => crate::ink::voice_stroke(w as usize, h as usize, slot),
             Stroke::Horizontal | Stroke::Vertical => {
                 crate::ink::rule(w as usize, h as usize, stroke == Stroke::Vertical)
             }
         };
-        let image = Arc::new(if let Stroke::Flow { animated } = stroke {
+        let image = Arc::new(if let Stroke::Flow { animated, .. } = stroke {
             flow::stamps(w, h, color, &alpha, animated)
         } else {
             let mut buf = image::RgbaImage::new(w, h);
@@ -173,7 +175,7 @@ fn vertical(ink: Hsla) -> impl IntoElement + Styled {
 }
 
 /// The vertical tabs and horizontal focus stroke use the same round pen.
-fn tab_mask(w: usize, h: usize, scale: f32) -> Vec<f32> {
+fn tab_mask(w: usize, h: usize, scale: f32, progress: f32) -> Vec<f32> {
     let radius = w.min(h) as f32 / 2.;
     let offset = |i: usize, len: usize| (radius - (i.min(len - 1 - i) as f32 + 0.5)).max(0.);
     let mut mask = vec![0.; w * h];
@@ -183,13 +185,25 @@ fn tab_mask(w: usize, h: usize, scale: f32) -> Vec<f32> {
             *alpha = (radius + 0.5 - offset(x, w).hypot(dy)).clamp(0., 1.);
         }
     }
-    crate::ink::pen(&mask, w, h, 0.35 * scale)
+    // Shade the finished pen stroke, not two separately capped segments.
+    // Only the boundary row can be partially filled. Flow stretches rows
+    // horizontally, so the fill line stays put while the pressure travels.
+    const TRACK: f32 = 0.44;
+    let mut ink = crate::ink::pen(&mask, w, h, 0.35 * scale);
+    let filled = progress * h as f32;
+    for (y, row) in ink.chunks_exact_mut(w).enumerate() {
+        let coverage = (filled - y as f32).clamp(0., 1.);
+        for alpha in row {
+            *alpha *= TRACK + (1. - TRACK) * coverage;
+        }
+    }
+    ink
 }
 
-pub fn tab_mark(width: f32, height: f32, ink: Hsla) -> gpui::Div {
+pub fn tab_mark(width: f32, height: f32, ink: Hsla, progress: f32) -> gpui::Div {
     div().flex_none().w(px(width)).h(px(height)).child(
         canvas(|_, _, _| {}, move |bounds, _, window, _| {
-            paint(bounds, Stroke::TabMark, ink, window)
+            paint(bounds, Stroke::TabMark { progress }, ink, window)
         }).size_full(),
     )
 }
@@ -799,8 +813,8 @@ mod tests {
         for (width, height) in [(1, 10), (3, 14), (4, 18), (5, 20), (6, 24), (8, 2), (14, 2)] {
             for scale in [1, 2] {
                 let (w, h) = (width * scale, height * scale);
-                let mask = tab_mask(w, h, scale as f32);
-                assert_eq!(mask, tab_mask(w, h, scale as f32));
+                let mask = tab_mask(w, h, scale as f32, 1.);
+                assert_eq!(mask, tab_mask(w, h, scale as f32, 1.));
                 assert!(mask.chunks_exact(w).all(|row| row[w / 2] > 0.45));
                 assert!(mask.chunks_exact(w).nth(h / 2).unwrap().iter().all(|&a| a > 0.45));
                 if width == 6 {
@@ -809,6 +823,28 @@ mod tests {
                     assert!((w..h - w).any(|y| center(y) != center(y - 1)));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tab_progress_fills_from_the_top_over_a_visible_track() {
+        for (w, h, scale) in [(1, 24, 1.), (6, 48, 2.), (12, 48, 2.)] {
+            let mask = |progress| tab_mask(w, h, scale, progress);
+            let empty = mask(0.);
+            let full = mask(1.);
+            for y in 0..h {
+                let center = y * w + w / 2;
+                assert!(empty[center] > 0. && empty[center] < full[center] / 2.);
+            }
+            for quarters in 1..=3 {
+                let partial = mask(quarters as f32 / 4.);
+                let split = quarters * h / 4 * w;
+                assert_eq!(partial[..split], full[..split]);
+                assert_eq!(partial[split..], empty[split..]);
+            }
+            let fractional = mask(0.5 + 0.5 / h as f32);
+            let edge = h / 2 * w + w / 2;
+            assert!(empty[edge] < fractional[edge] && fractional[edge] < full[edge]);
         }
     }
 
