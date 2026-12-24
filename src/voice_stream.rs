@@ -278,7 +278,7 @@ pub struct Completion {
 
 impl Recording {
     /// On iOS, enqueue native START in the caller's turn. The returned future
-    /// waits only for the recorder, not for a network thread or handshake.
+    /// waits for the recorder handoff, not for a relay handshake.
     /// The other platforms still require a background caller.
     pub fn start(
         account: Account,
@@ -303,19 +303,21 @@ impl Recording {
         // or capture failure the cancel flag is raised before this guard drops.
         let commit_guard = tx.clone();
         let native = preparation.start_stream(tx, cancel.clone())?;
-        let (connect, listening) = std::sync::mpsc::channel();
         let events = Arc::new(Mutex::new(Events::default()));
-        let thread_cancel = cancel.clone();
         let thread_events = events.clone();
         let final_events = events.clone();
-        let worker = std::thread::Builder::new()
-            .name("mobile-nari".into())
-            .spawn(move || {
-                // Do not open a relay during permission/activation. Dropping
-                // the startup future closes this channel without a handshake.
-                if listening.recv().is_err() || thread_cancel.load(Ordering::Acquire) {
-                    return Err(CANCELLED.into());
-                }
+        let recording = Self {
+            capture: None,
+            #[cfg(test)]
+            test_stop_requested: Default::default(),
+            commit_guard: Some(commit_guard),
+            events,
+            cancel,
+            worker: None,
+        };
+        let pending = recording.start_relay(
+            native,
+            move |thread_cancel| {
                 let result = (|| {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -382,25 +384,60 @@ impl Recording {
                 // can observe a closed pipe and report a secondary error.
                 drop(rx);
                 result
-            })
-            .map_err(|_| {
-                cancel.store(true, Ordering::Release);
-                "Unable to start voice networking.".to_string()
-            })?;
-        // The event receiver needs the same bounded state as the network worker.
-        // The worker owns a separate clone, so UI polling cannot block networking.
-        let mut recording = Self {
-            capture: None,
-            #[cfg(test)]
-            test_stop_requested: Default::default(),
-            commit_guard: Some(commit_guard),
-            events,
-            cancel,
-            worker: Some(worker),
-        };
+            },
+        )?;
         Ok(async move {
-            recording.capture = Some(listening_capture(native, &recording.cancel, connect).await?);
+            let (mut recording, capture) = pending.await?;
+            recording.capture = Some(capture);
             Ok(recording)
+        })
+    }
+
+    /// Drive native readiness on the relay worker. A delayed GPUI poll must
+    /// not hold up the handshake or leave the bounded PCM queue undrained.
+    fn start_relay<T: Send + 'static>(
+        mut self,
+        native: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+        run: impl FnOnce(Arc<AtomicBool>) -> Result<String, String> + Send + 'static,
+    ) -> Result<impl std::future::Future<Output = Result<(Self, T), String>>, String> {
+        let (mut handoff, ready) = tokio::sync::oneshot::channel();
+        let cancel = self.cancel.clone();
+        let worker = std::thread::Builder::new()
+            .name("mobile-nari".into())
+            .spawn(move || {
+                // Abandoning startup must drop the native future even if a
+                // permission prompt never answers. No network runtime yet.
+                let result = futures::executor::block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = handoff.closed() => Err(CANCELLED.into()),
+                        result = native => result,
+                    }
+                });
+                let result = match result {
+                    Ok(_) if cancel.load(Ordering::Acquire) => Err(CANCELLED.into()),
+                    result => result,
+                };
+                // Queue the capture or native error before connecting. Recheck
+                // cancellation because waking the caller can itself cancel.
+                let listening = result.is_ok();
+                if handoff.send(result).is_err() || !listening || cancel.load(Ordering::Acquire) {
+                    return Err(CANCELLED.into());
+                }
+                run(cancel)
+            })
+            .map_err(|_| "Unable to start voice networking.")?;
+        self.worker = Some(worker);
+        // The caller owns the recording even before its first poll. Its Drop
+        // cancels before releasing the EOF guard, including on spawn failure.
+        Ok(async move {
+            let capture = ready
+                .await
+                .map_err(|_| "Unable to start voice networking.")??;
+            if self.cancel.load(Ordering::Acquire) {
+                return Err(CANCELLED.into());
+            }
+            Ok((self, capture))
         })
     }
 
@@ -503,19 +540,6 @@ impl Recording {
             .join()
             .map_err(|_| "Voice networking stopped unexpectedly.".to_string())?
     }
-}
-
-async fn listening_capture<T>(
-    native: impl std::future::Future<Output = Result<T, String>>,
-    cancel: &AtomicBool,
-    connect: std::sync::mpsc::Sender<()>,
-) -> Result<T, String> {
-    let capture = native.await?;
-    if cancel.load(Ordering::Acquire) {
-        return Err(CANCELLED.into());
-    }
-    connect.send(()).map_err(|_| "Unable to start voice networking.")?;
-    Ok(capture)
 }
 
 /// Blocking backends wait off the UI thread until the previous capture releases
@@ -637,6 +661,7 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{self, RecvTimeoutError};
 
     fn synthetic_pcm(samples: usize) -> tokio::sync::mpsc::Receiver<Vec<i16>> {
         let (tx, rx) = tokio::sync::mpsc::channel(2);
@@ -1054,40 +1079,166 @@ mod tests {
         )
     }
 
+    const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    fn relay_probe(
+        connect: mpsc::Sender<()>,
+    ) -> impl FnOnce(Arc<AtomicBool>) -> Result<String, String> {
+        move |_| {
+            connect.send(()).unwrap();
+            Ok(String::new())
+        }
+    }
+
     #[test]
-    fn native_ready_wakes_the_ui_without_a_network_roundtrip() {
-        let (connect, relay) = std::sync::mpsc::channel();
+    fn native_ready_starts_relay_without_a_ui_poll_or_network_roundtrip() {
+        let (recording, mut audio) = fake();
+        let (poll, polled) = mpsc::channel();
+        let (connect, relay) = mpsc::channel();
         let (signal, ready) = futures::channel::oneshot::channel();
-        let cancel = AtomicBool::new(false);
-        let native = async move { ready.await.unwrap() };
-        let mut start = Box::pin(listening_capture(native, &cancel, connect));
-        assert!(start.as_mut().now_or_never().is_none());
-        assert_eq!(relay.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        let native = async move {
+            poll.send(std::thread::current().id()).unwrap();
+            ready.await.unwrap()
+        };
+        let start = recording
+            .start_relay(native, move |cancel| {
+                assert_eq!(
+                    audio.try_recv(),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+                );
+                connect.send(std::thread::current().id()).unwrap();
+                assert!(audio.blocking_recv().is_none());
+                assert!(!cancel.load(Ordering::Acquire));
+                Ok("final".into())
+            })
+            .unwrap();
+        let worker = polled.recv_timeout(START_TIMEOUT).unwrap();
+        assert_ne!(worker, std::thread::current().id());
+        assert_eq!(relay.try_recv(), Err(mpsc::TryRecvError::Empty));
         signal.send(Ok(42)).unwrap();
-        // No relay consumer has run. Native success alone releases the caller.
-        assert_eq!(start.now_or_never(), Some(Ok(42)));
-        assert_eq!(relay.try_recv(), Ok(()));
-        assert_eq!(relay.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        // Simulate a stalled UI: no poll at all until the relay is underway.
+        assert_eq!(relay.recv_timeout(START_TIMEOUT), Ok(worker));
+        let (recording, capture) = start.now_or_never().unwrap().unwrap();
+        assert_eq!(capture, 42);
+        assert_eq!(recording.stop(None).result, Ok("final".into()));
     }
 
     #[test]
     fn failure_or_cancel_during_activation_does_not_contact_the_relay() {
-        for denied in [true, false] {
-            let cancel = AtomicBool::new(false);
-            let (connect, relay) = std::sync::mpsc::channel();
+        for (result, cancelled, expected) in [
+            (Err("denied".into()), false, "denied"),
+            (Err("activation failed".into()), true, "activation failed"),
+            (Ok(()), true, CANCELLED),
+        ] {
+            let (recording, _) = fake();
+            let cancel = recording.cancel_handle();
+            let (connect, relay) = mpsc::channel();
             let (signal, ready) = futures::channel::oneshot::channel();
             let native = async move { ready.await.unwrap() };
-            let mut start = Box::pin(listening_capture(native, &cancel, connect));
-            assert!(start.as_mut().now_or_never().is_none());
-            if denied {
-                signal.send(Err("denied".into())).unwrap();
-            } else {
-                signal.send(Ok(42)).unwrap();
-                cancel.store(true, Ordering::Release);
+            let start = recording.start_relay(native, relay_probe(connect)).unwrap();
+            cancel.store(cancelled, Ordering::Release);
+            signal.send(result).unwrap();
+            assert_eq!(
+                relay.recv_timeout(START_TIMEOUT),
+                Err(RecvTimeoutError::Disconnected)
+            );
+            assert!(matches!(start.now_or_never(), Some(Err(error)) if error == expected));
+        }
+    }
+
+    #[test]
+    fn abandoned_start_drops_capture_during_permission_or_racing_success() {
+        for racing_success in [false, true] {
+            let (recording, mut audio) = fake();
+            let cancel = recording.cancel_handle();
+            let (poll, polled) = mpsc::channel();
+            let (finish, release) = mpsc::channel();
+            let (connect, relay) = mpsc::channel();
+            let capture = Arc::new(());
+            let held = capture.clone();
+            let native = async move {
+                poll.send(()).unwrap();
+                if racing_success {
+                    // Force the UI to drop while the successful poll is in flight.
+                    release.recv_timeout(START_TIMEOUT).unwrap();
+                } else {
+                    std::future::pending::<()>().await; // permission never answered
+                }
+                Ok(held)
+            };
+            let start = recording.start_relay(native, relay_probe(connect)).unwrap();
+            polled.recv_timeout(START_TIMEOUT).unwrap();
+            drop(start);
+            if racing_success {
+                finish.send(()).unwrap();
             }
-            let expected = if denied { "denied" } else { CANCELLED };
-            assert_eq!(start.now_or_never(), Some(Err(expected.into())));
-            assert_eq!(relay.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+            assert!(cancel.load(Ordering::Acquire));
+            assert_eq!(
+                audio.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+            );
+            assert_eq!(
+                relay.recv_timeout(START_TIMEOUT),
+                Err(RecvTimeoutError::Disconnected)
+            );
+            assert_eq!(Arc::strong_count(&capture), 1);
+        }
+    }
+
+    #[test]
+    fn cancellation_in_the_handoff_wake_prevents_connect() {
+        struct CancelOnWake(Arc<AtomicBool>);
+        impl std::task::Wake for CancelOnWake {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        let (recording, _) = fake();
+        let waker = Arc::new(CancelOnWake(recording.cancel_handle())).into();
+        let (connect, relay) = mpsc::channel();
+        let (signal, ready) = futures::channel::oneshot::channel();
+        let native = async move { ready.await.unwrap() };
+        let mut start = Box::pin(recording.start_relay(native, relay_probe(connect)).unwrap());
+        assert!(
+            start
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+                .is_pending()
+        );
+        signal.send(Ok(())).unwrap();
+        assert_eq!(
+            relay.recv_timeout(START_TIMEOUT),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(matches!(start.now_or_never(), Some(Err(error)) if error == CANCELLED));
+    }
+
+    #[test]
+    fn abandoning_a_handed_off_capture_cancels_before_eof() {
+        for drop_unpolled in [true, false] {
+            let (recording, mut audio) = fake();
+            let (connect, relay) = mpsc::channel();
+            let (finished, eof) = mpsc::channel();
+            let capture = Arc::new(());
+            let native = std::future::ready(Ok(capture.clone()));
+            let start = recording
+                .start_relay(native, move |cancel| {
+                    connect.send(()).unwrap();
+                    assert!(audio.blocking_recv().is_none());
+                    finished.send(cancel.load(Ordering::Acquire)).unwrap();
+                    Err(CANCELLED.into())
+                })
+                .unwrap();
+            relay.recv_timeout(START_TIMEOUT).unwrap();
+            assert_eq!(Arc::strong_count(&capture), 2);
+            if drop_unpolled {
+                drop(start);
+            } else {
+                drop(start.now_or_never().unwrap().unwrap());
+            }
+            assert_eq!(Arc::strong_count(&capture), 1);
+            assert_eq!(eof.recv_timeout(START_TIMEOUT), Ok(true));
         }
     }
 
