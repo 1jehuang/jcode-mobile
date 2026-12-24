@@ -254,7 +254,39 @@ window. This does not measure keyboard animation, screen presentation or a
 faster computer. Separate hit tests exercise typing, tab switches, failed
 starts and a Send press spanning attachment.
 
-**Original editor and history benchmark.**
+#### Public Beta 119 and 120
+
+The old editor existed quickly but was not focused and did not show the
+chosen folder. The new view uses the local selection immediately. It still
+waits for a confirmed session before enabling Send. In the public replay the
+folder and editor were visible together at touch-up in **0/5** trials on #119
+and **5/5** on #120. Each trial used six requests.
+
+| Hosted simulation, median of five per build | #119 | #120 |
+| --- | ---: | ---: |
+| Computer: touch-up handler returned, regardless of focus | 12.25 ms | 11.89 ms |
+| Computer: selected folder and editor visible together | 1,442 ms | 11.89 ms |
+| Computer: child and history ready | 1,442 ms | 1,438 ms |
+| Warm SSH: stalled spare, channel open through first pong | 1,999.581 ms | 253.505 ms |
+| Warm SSH: ready spare, same endpoint | 1.635 ms | 1.446 ms |
+| Warm SSH: no spare, same endpoint | 3.555 ms | 3.689 ms |
+
+The visible destination took 11.85–17.44 ms on #120 even as history took
+1,436–1,731 ms. These five trials do not establish faster provisioning.
+The Cloud speedup applies only to joining a stalled background channel on
+an already authenticated connection. It does not measure a VM launch.
+
+To [replay both public versions](../scripts/bench-repo-open/README.md), use
+the Mobile root, a private `JCODE_SCRATCH_DIR` and the shared Linux sibling:
+
+```sh
+scripts/bench-repo-open/measure.sh f557fdfc8ebd dab256f7e5c4 6f3dd2be37d3
+```
+
+These measurements are independent of the pre-upload comparisons in the
+[TestFlight record](TESTFLIGHT.md#build-1798074700-start-typing-from-home-december-24-2026-utc).
+
+#### Earlier editor and history benchmark
 
 Run each sample in a fresh process. The first case taps the first Common
 repos item from a new tab. Later cases share the process's warm caches.
