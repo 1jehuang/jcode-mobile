@@ -26,6 +26,16 @@ struct PrivateFirefoxReply: Sendable {
     let vault: Bool
     let card: Bool
     let status: PrivateFirefoxStatus
+    let assignCard: Bool
+
+    init(jpeg: Data, host: String?, vault: Bool, card: Bool, status: PrivateFirefoxStatus, assignCard: Bool = false) {
+        self.jpeg = jpeg
+        self.host = host
+        self.vault = vault
+        self.card = card
+        self.status = status
+        self.assignCard = assignCard
+    }
 }
 
 // Validate bytes, not a URL parser's normalized interpretation of user input.
@@ -102,7 +112,7 @@ func privateFirefoxPairingAddress(_ qr: String) -> String? {
 
 // Only validated, purpose-bound challenges reach the biometric prompt.
 struct PrivateFirefoxChallenge: Sendable {
-    enum Purpose: Sendable { case pair(Data), session, card(String) }
+    enum Purpose: Sendable { case pair(Data), session, card(String), assignCard }
     let purpose: Purpose
     private let packet: Data
 
@@ -114,9 +124,9 @@ struct PrivateFirefoxChallenge: Sendable {
         packet = handshake
     }
 
-    fileprivate init(card: Data, host: String) {
-        purpose = .card(host)
-        packet = card
+    fileprivate init(shortcut: Data, purpose: Purpose) {
+        self.purpose = purpose
+        packet = shortcut
     }
 
     func proof(publicKey: Data, sign: (Data) throws -> Data) throws -> Data {
@@ -144,6 +154,7 @@ struct PrivateFirefoxWire {
     private var host: String?
     private var vault = false
     private var card = false
+    private var assignCard = false
 
     static func length(_ header: Data) throws -> Int {
         let count = Int(header.firstUInt32)
@@ -197,17 +208,26 @@ struct PrivateFirefoxWire {
             guard vault else { throw PrivateFirefoxError.unavailable }
             return try input(UInt8(ascii: "V"))
         case .card:
+            if assignCard { return try input(UInt8(ascii: "B")) }
             guard card, host != nil else { throw PrivateFirefoxError.unavailable }
             return try input(UInt8(ascii: "C"))
         }
     }
 
     func cardChallenge(_ packet: Data) throws -> PrivateFirefoxChallenge {
-        guard card, let host, packet.count == 37 + host.utf8.count, packet.first == UInt8(ascii: "C"),
-              packet.dropFirst(33).firstUInt32 == sequence, packet.dropFirst(37).elementsEqual(host.utf8) else {
+        // Assigning an unbound key on Firefox's internal Add-ons Manager is
+        // a different action. Neither prompt nor proof can authorize the other.
+        guard packet.count >= 37, packet.dropFirst(33).firstUInt32 == sequence else {
             throw PrivateFirefoxError.authentication
         }
-        return PrivateFirefoxChallenge(card: packet, host: host)
+        let target = packet.dropFirst(37)
+        if assignCard, packet.first == UInt8(ascii: "B"), target.elementsEqual("about:addons".utf8) {
+            return PrivateFirefoxChallenge(shortcut: packet, purpose: .assignCard)
+        }
+        guard card, let host, packet.first == UInt8(ascii: "C"), target.elementsEqual(host.utf8) else {
+            throw PrivateFirefoxError.authentication
+        }
+        return PrivateFirefoxChallenge(shortcut: packet, purpose: .card(host))
     }
 
     mutating func reply(_ packet: Data, to command: PrivateFirefoxCommand, authorized: Bool = false) throws -> PrivateFirefoxReply {
@@ -216,7 +236,7 @@ struct PrivateFirefoxWire {
               sequence < .max, packet.dropFirst().firstUInt32 == sequence + 1 else { throw invalid }
         let start = packet.startIndex
         let flags = packet[start + 6], size = Int(packet[start + 7])
-        guard let status = PrivateFirefoxStatus(rawValue: packet[start + 5]), flags <= 3,
+        guard let status = PrivateFirefoxStatus(rawValue: packet[start + 5]), flags <= 5,
               size <= 120, packet.count > 8 + size else { throw invalid }
         switch command {
         case .card: guard status != .ready, status != .sent || authorized else { throw invalid }
@@ -224,7 +244,8 @@ struct PrivateFirefoxWire {
         default: guard status != .sent else { throw invalid }
         }
         let name = size == 0 ? nil : String(decoding: packet.dropFirst(8).prefix(size), as: UTF8.self)
-        guard name.map(privateFirefoxHost) ?? (flags & 2 == 0) else { throw invalid }
+        guard name.map(privateFirefoxHost) ?? (flags & 2 == 0),
+              flags & 4 == 0 || name == nil else { throw invalid }
         let jpeg = Data(packet.dropFirst(8 + size))
         guard Self.validImage(jpeg) else { throw invalid }
         // Commit metadata only after validating the entire frame. Never retain old pixels.
@@ -232,7 +253,8 @@ struct PrivateFirefoxWire {
         host = name
         vault = flags & 1 != 0
         card = flags & 2 != 0
-        return PrivateFirefoxReply(jpeg: jpeg, host: host, vault: vault, card: card, status: status)
+        assignCard = flags & 4 != 0
+        return PrivateFirefoxReply(jpeg: jpeg, host: host, vault: vault, card: card, status: status, assignCard: assignCard)
     }
 
     private static func validImage(_ data: Data) -> Bool {

@@ -131,7 +131,7 @@ final class PrivateFirefoxClient {
             guard let connection, let key else { throw PrivateFirefoxError.disconnected }
             let packet = try await connection.exchange(wire.request(command), op)
             try op.check()
-            if case .card = command, packet.first == UInt8(ascii: "C") {
+            if case .card = command, packet.first == UInt8(ascii: "C") || packet.first == UInt8(ascii: "B") {
                 let challenge = try wire.cardChallenge(packet)
                 let proof = try await PrivateFirefoxIdentity.prove(challenge, key: key, op)
                 try op.check()
