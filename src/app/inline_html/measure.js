@@ -1,6 +1,6 @@
-// Sizing uses numeric messages, separate from the user-action port.
+// Sizing hints are separate from the user-action port.
 (() => {
-  let last, scheduled = false;
+  let last, transition, scheduled = false;
   function measure() {
     scheduled = false;
     const body = document.body, root = document.documentElement;
@@ -16,8 +16,22 @@
     // Acknowledge a change of iframe height even when the content is stable.
     const dimensions = [innerWidth, height, innerHeight];
     if (last && last.every((value, i) => value === dimensions[i])) return;
+    // A viewport resize can start a CSS height transition. Acknowledge it
+    // once, after it finishes or is canceled. Two identical frames aren't
+    // enough: the transition may be delayed or moving less than a pixel.
+    const canceled = transition?.playState === 'idle';
+    if (last && last[0] === innerWidth && last[2] !== innerHeight) {
+      if (transition?.playState === 'running') return;
+      transition = document.getAnimations?.().find(a => a.playState === 'running' &&
+        /^(min-|max-)?(height|block-size)$/.test(a.transitionProperty));
+      if (transition) {
+        transition.finished.then(request, request);
+        return;
+      }
+    }
+    transition = null;
     last = dimensions;
-    parent.postMessage(dimensions, '*');
+    parent.postMessage([...dimensions, canceled], '*');
   }
   function request() {
     if (scheduled) return;
