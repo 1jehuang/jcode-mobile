@@ -1209,6 +1209,40 @@
       "renderer": true
     },
     {
+      "controls": {
+        "debug_selector:literal:dictation-timing": 1,
+        "outline_button:literal:dictation-mic": 1
+      },
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Settings taps switch Bluetooth mic from Auto to Off and back without starting capture. The reading fits compact and enlarged layouts and clears on sign-out.",
+          "tests": [
+            "src/app/voice_settings.rs::tests::dictation_mic_taps_are_reversible_and_timings_are_account_local"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Synthetic timings keep input type, swipe travel, recorder readiness, first sample, meter and live words distinct. A fallback reading identifies file data.",
+          "tests": [
+            "src/app/voice_settings.rs::tests::startup_summary_uses_actual_input_and_same_clock_not_ready_time"
+          ]
+        },
+        {
+          "kind": "platform_device_required",
+          "note": "Compare repeated Auto and Off readings on one iPhone with the same paired headset. Synthetic input does not establish the chosen hardware or its startup latency.",
+          "tests": []
+        }
+      ],
+      "coverage_scope": "partial",
+      "events": {
+        "on_click": 1
+      },
+      "handler": false,
+      "owner": "src/app/voice_settings.rs::impl:MobileApp::render_dictation_settings",
+      "renderer": true
+    },
+    {
       "owner": "src/app/notification_demo.rs::alert_panel",
       "renderer": true,
       "handler": false,
@@ -3126,15 +3160,16 @@
     },
     {
       "controls": {
+        "debug_selector:dynamic:selector": 1,
         "debug_selector:literal:stop-dictation": 1,
-        "debug_selector:literal:voice-draft-only": 1,
         "id:literal:stop-dictation": 1
       },
       "coverage": [
         {
           "kind": "state_model_mocked",
-          "note": "The on-device draft notice fits beside the unchanged meter without moving the composer, including compact layouts at larger text sizes. This does not test recognition on an iPhone.",
+          "note": "The draft-only and startup labels fit beside the meter without moving the composer or stop target at larger text sizes. A silent first reading clears the wait label before any live words. No real microphone is opened.",
           "tests": [
+            "src/app/voice_live_tests.rs::startup_note_waits_for_input_not_words_and_keeps_stop_target_fixed",
             "src/app/voice_live_tests.rs::voice_limit_explains_review_beside_the_meter_without_moving_it"
           ]
         },
@@ -3161,8 +3196,10 @@
         },
         {
           "kind": "hit_tested",
-          "note": "GPUI touch input on the rendered composer dismisses the mic on a quick return, including a return only reported on lift. A fresh swipe can start and a normal quick lift still requests a send. No microphone or service is opened.",
+          "note": "GPUI finger pulls on the rendered composer recover a slight sideways drift at the full start threshold, not a committed camera or tab swipe, edge gesture or lift. A quick return dismisses the mic, a fresh swipe can start and a normal quick lift still requests a send. No microphone or service is opened.",
           "tests": [
+            "src/app/voice_motion_tests.rs::voice_turn_from_small_sideways_drift_uses_full_touch_distance",
+            "src/app/voice_motion_tests.rs::voice_turn_never_adopts_other_origins_or_committed_pans",
             "src/app/voice_motion_tests.rs::voice_native_quick_return_dismisses_before_lift_and_next_pan_can_record"
           ]
         },
@@ -4837,7 +4874,7 @@
           "kind": "state_model_mocked",
           "note": "Checks sample-driven ink pressure, waveform peaks, silence, invalid levels, phase-independent geometry and same-frame travel. Pulls from a scrolled composer do not resize the editor. No live microphone or device GPU measurement.",
           "tests": [
-            "src/voice_visual.rs::tests::preparing_never_claims_recording",
+            "src/voice_visual.rs::tests::wait_for_the_first_level_before_announcing_listening",
             "src/voice_visual.rs::tests::waveform_uses_only_recent_actual_samples_and_pads_silence",
             "src/voice_visual.rs::tests::waveform_sanitizes_nonfinite_and_out_of_range_levels",
             "src/voice_visual.rs::tests::waveform_ink_tracks_signal_and_keeps_silence_visible",
@@ -6032,8 +6069,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 413,
-    "event_site_count": 220,
-    "owner_count": 223
+    "control_site_count": 414,
+    "event_site_count": 222,
+    "owner_count": 224
   }
 }

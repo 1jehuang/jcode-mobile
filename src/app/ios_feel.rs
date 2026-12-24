@@ -85,6 +85,8 @@ pub(super) struct Feel {
     pub(super) voice_pan_ended: bool,
     /// Pan origin until claimed, then the last actual finger position.
     voice_pan_at: Option<Point<Pixels>>,
+    /// An unclaimed, axis-locked composer pan. No mic setup until takeover.
+    voice_turn_since: Option<Instant>,
     rec: Rc<RefCell<Recorded>>,
     menu: Option<MsgMenu>,
     doom_scroll: Option<doom_scroll::Review>,
@@ -285,14 +287,36 @@ impl MobileApp {
             && self.feel.voice_gesture.pull <= 0.5
     }
 
-    fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
-        let delta = event.delta.pixel_delta(px(20.));
+    fn voice_pan_eligible(&self, event: &ScrollWheelEvent) -> bool {
         self.can_pull_to_talk()
             && !matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
             && !self.feel.voice_pan_ended
             && self.voice_pan_on_composer(event)
-            && delta.y < px(0.)
-            && delta.y.abs() >= delta.x.abs()
+    }
+
+    fn voice_wheel_eligible(&self, event: &ScrollWheelEvent) -> bool {
+        let delta = event.delta.pixel_delta(px(20.));
+        delta.y < px(0.) && delta.y.abs() >= delta.x.abs() && self.voice_pan_eligible(event)
+    }
+
+    /// GPUI locks to the first pan axis. A little horizontal drift can zero
+    /// every later Y delta. Only recover a genuine, uncommitted composer pan
+    /// once the finger itself has travelled the full distance to START.
+    fn voice_turn_eligible(&self, event: &ScrollWheelEvent, cx: &Context<Self>) -> bool {
+        if self.feel.voice_turn_since.is_none() || event.touch_phase != TouchPhase::Moved
+            || event.delta.pixel_delta(px(20.)).y != px(0.)
+            || self.feel.voice_pan_at != Some(event.position)
+            || self.pan_origin != Some(event.position) || !self.swipe.finger_down()
+            || self.swipe.active || self.swipe.spent() || self.pull_opens_drawer(event.position)
+            || self.attach.camera || self.attach.menu
+        {
+            return false;
+        }
+        let Some(travel) = cx.try_global::<crate::platform::PanInput>()
+            .and_then(|input| input.unclaimed_touch_from(event.position)) else { return false };
+        travel.x.abs() < px(crate::swipe::LOCK)
+            && -f(travel.y) >= crate::voice_gesture::VoiceGesture::start_travel()
+            && self.voice_pan_eligible(event)
     }
 
     /// Capture only the deliberate overscroll, not ordinary scrolling or the
@@ -303,18 +327,27 @@ impl MobileApp {
             self.feel.voice_pan_at = Some(event.position);
             self.feel.voice_pan_ended = false;
             self.feel.voice_phased = true;
+            self.feel.voice_turn_since = (event.delta.pixel_delta(px(20.)).y == px(0.)
+                && !self.attach.camera && !self.attach.menu && self.voice_pan_eligible(event))
+                .then(Instant::now);
             // A new touch can supersede a canceled pan whose lift was lost.
             if self.feel.voice_retracted {
                 self.feel.voice_wheel_at = None;
             }
         }
         let tracking = self.feel.voice_wheel_at.is_some();
+        let mut turned_from = None;
         if !tracking && !self.voice_wheel_eligible(event) {
-            if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                self.feel.voice_pan_ended = true;
-                self.feel.voice_pan_at = None;
+            if !self.voice_turn_eligible(event, cx) {
+                if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    self.feel.voice_pan_ended = true;
+                    self.feel.voice_pan_at = None;
+                    self.feel.voice_turn_since = None;
+                }
+                return false;
             }
-            return false;
+            turned_from = self.feel.voice_turn_since.take();
+            self.cancel_panel_swipe(); // Clear any tiny neighbor peek before taking the pan.
         }
         let now = Instant::now();
         // A mic pull is not a fling. GPUI can fold the entire return delta
@@ -374,7 +407,7 @@ impl MobileApp {
                     && self.scene_allows_voice()))
         {
             self.voice.preparation = Some(crate::voice_capture::Preparation::for_pull(
-                now, self.dictation_mic(),
+                turned_from.unwrap_or(now), self.dictation_mic(),
             ));
         }
         let actions = self.feel.voice_gesture.feed_timed(dy, ended, dt);

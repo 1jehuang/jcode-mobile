@@ -403,3 +403,105 @@ fn deep_voice_pull_settles_with_mic_inside_processing_reveal(cx: &mut TestAppCon
         assert!(!app.step_voice_motion(1. / 60., false), "processing rest must not redraw forever");
     });
 }
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn voice_turn_from_small_sideways_drift_uses_full_touch_distance(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, touch_at};
+    use TouchPhase::*;
+    for dx in [7., -7.] {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            // Exercise a pending panel peek as well as drift towards the camera.
+            let first = app.active_tab;
+            app.new_tab(cx);
+            app.focus_tab(first, cx);
+            app.account.as_mut().unwrap().api_key.clear(); // fail before any mic or relay
+            app.offline = false;
+            cx.notify();
+        });
+        draw(cx);
+        let origin = cx.debug_bounds("composer-input").unwrap().center();
+        let at = |up: f32| origin + point(px(dx), px(-up));
+        touch_at(cx, 17, Started, origin);
+        // GPUI locks the whole gesture to X on the first move (>8pt slop).
+        for up in [6., 20., 39.] {
+            touch_at(cx, 17, Moved, at(up));
+            view.read_with(cx, |app, _| {
+                assert!(!app.voice.starting && app.voice.recording.is_none());
+                assert!(app.voice.preparation.is_none());
+                assert!(app.feel.voice_turn_since.is_some());
+            });
+        }
+        touch_at(cx, 17, Moved, at(40.));
+        view.read_with(cx, |app, _| {
+            assert!(app.voice.starting && app.voice.auto_send, "dx={dx}");
+            assert!(app.feel.voice_turn_since.is_none());
+            close(app.feel.voice_gesture.pull, crate::voice_gesture::START);
+            assert!(!app.swipe_engaged() && !app.attach.camera);
+        });
+        touch_at(cx, 17, Moved, at(90.));
+        touch_at(cx, 17, Ended, at(90.));
+        view.update(cx, |app, cx| {
+            assert!(app.voice.stop_requested && app.feel.voice_pan_ended);
+            assert!(app.feel.voice_wheel_at.is_none());
+            app.cancel_voice(cx);
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn voice_turn_never_adopts_other_origins_or_committed_pans(cx: &mut TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount, touch_at};
+    use TouchPhase::*;
+    for case in ["outside", "edge", "edge-input", "camera", "panel", "lift", "blocked", "turn-right"] {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.account.as_mut().unwrap().api_key.clear();
+            app.offline = case == "blocked";
+            cx.notify();
+        });
+        draw(cx);
+        let input = cx.debug_bounds("composer-input").unwrap().center();
+        let (origin, dx) = match case {
+            "outside" => (input + point(px(0.), px(38.)), 7.),
+            "edge" => (point(px(22.), px(320.)), 50.),
+            "edge-input" => (point(px(22.), input.y), 7.),
+            "camera" => (input, 50.),
+            "panel" => (input, -50.),
+            _ => (input, 7.),
+        };
+        touch_at(cx, 18, Started, origin);
+        touch_at(cx, 18, Moved, origin + point(px(dx), px(-6.)));
+        view.read_with(cx, |app, _| match case {
+            "camera" => assert!(app.attach.camera),
+            "panel" => assert!(app.swipe.active),
+            "edge" => assert!(app.drawer_pull.is_some()),
+            _ => {}
+        });
+        if case == "blocked" { view.update(cx, |app, _| app.offline = false); }
+        let up = origin + point(px(if case == "turn-right" { 50. } else { 7. }), px(-90.));
+        if case != "lift" {
+            touch_at(cx, 18, Moved, up);
+            view.read_with(cx, |app, _| {
+                assert!(!app.voice.starting && app.voice.preparation.is_none(), "{case}");
+                assert!(app.feel.voice_wheel_at.is_none());
+                if case == "turn-right" { assert!(app.attach.camera); }
+            });
+        }
+        touch_at(cx, 18, if case == "lift" { Ended } else { Cancelled }, up);
+        if case == "lift" {
+            // No raw contact accompanies the post-lift fling.
+            cx.simulate_event(ScrollWheelEvent {
+                position: origin, touch_phase: Moved,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+                ..Default::default()
+            });
+        }
+        view.read_with(cx, |app, _| {
+            assert!(!app.voice.starting && app.voice.preparation.is_none(), "{case}");
+            assert!(app.feel.voice_wheel_at.is_none() && app.voice.recording.is_none());
+        });
+    }
+}
