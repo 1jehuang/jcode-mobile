@@ -3,12 +3,12 @@
   "after": "build-1798070236",
   "published_at": "2026-12-24T00:12:31Z",
   "entry": "The dictation meter now responds as soon as the first audio arrives.",
-  "title": "Ready to first voice meter level",
+  "title": "Meter update, not mic startup",
   "performance": {
     "before": 16,
     "after": 5,
     "unit": "ms",
-    "method": "Simulated GPUI clock, first audio at 5 ms",
+    "method": "GPUI replay, audio 5 ms after mic ready",
     "statistic": "median",
     "runs": 20,
     "graphic": "bars"
