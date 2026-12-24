@@ -40,6 +40,7 @@ impl SessionImage {
             is_reply: false,
             file_name: Some(name),
             picker_source: None,
+            direct_sheet: None,
         }
     }
 

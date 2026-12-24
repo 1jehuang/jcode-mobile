@@ -289,6 +289,9 @@ pub struct SessionImage {
     file_name: Option<String>,
     // Local duplicate detection only. A history echo never carries this key.
     picker_source: Option<u64>,
+    // The Direct worker prepares the transport clone off the UI thread. Share
+    // only its JPEG content ID with the original, never a second media buffer.
+    direct_sheet: Option<std::sync::Arc<std::sync::OnceLock<u64>>>,
 }
 
 // A clip reconstructed from history must equal the same picked payload.
@@ -317,8 +320,22 @@ impl SessionImage {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hash);
-        Self { id: hash.finish(), media_type: media_type.into(), bytes: std::sync::Arc::new(bytes),
-            is_reply: false, file_name: None, picker_source: None }
+        let media_type = media_type.into();
+        let direct_sheet = media_type.starts_with("video/").then(Default::default);
+        Self { id: hash.finish(), media_type, bytes: bytes.into(), is_reply: false,
+            file_name: None, picker_source: None, direct_sheet }
+    }
+
+    pub(crate) fn direct_preview(&self, jpeg: Vec<u8>) -> Self {
+        let preview = Self::new("image/jpeg", jpeg);
+        if let Some(sheet) = &self.direct_sheet {
+            let _ = sheet.set(preview.id);
+        }
+        preview
+    }
+
+    fn sheet_id(&self) -> Option<u64> {
+        self.direct_sheet.as_ref()?.get().copied()
     }
 
     pub fn is_video(&self) -> bool {
@@ -1850,6 +1867,7 @@ impl SessionState {
                 self.local_turn.sandbox = None;
                 self.local_turn.uploading = None;
                 self.is_processing = true;
+                if let Some(id) = self.local_turn.outgoing { self.record_receipt(&[id]); }
             }
             SoftInterruptInjected { session_id, client_ids, display_role, .. } => {
                 if self.session_id.as_deref().is_some_and(|id| id != session_id)
@@ -1865,7 +1883,7 @@ impl SessionState {
                 let resolved: Vec<_> = client_ids.iter()
                     .filter_map(|id| self.resolve_pending_interrupt(Some(id))).collect();
                 if !resolved.is_empty() && resolved.len() == count {
-                    self.record_injection(resolved);
+                    self.record_receipt(&resolved);
                 }
             }
             // No request or session identity. Only the SDK waiter can confirm a recall.
@@ -2201,9 +2219,10 @@ impl SessionState {
                 }
             }
         }
-        self.transcript = transcript;
+        let previous = std::mem::replace(&mut self.transcript, transcript);
         let end = self.hidden_user_prompts.unwrap_or_default() + prompt_ordinal;
-        self.reconcile_prompt_echoes(end, previous_base.is_some() && self.hidden_user_prompts.is_some());
+        self.reconcile_prompt_echoes(end, previous_base.is_some() && self.hidden_user_prompts.is_some(),
+            &previous[live_from..], &local_images);
     }
 
     // A running tool can outlive arbitrarily many text/reasoning phases.
@@ -3883,23 +3902,47 @@ mod tests {
     }
 
     #[test]
+    fn history_video_echo_direct_sheet_waits_for_acceptance_and_never_follows_a_bare_caption() {
+        let session = || "session_exec-live".to_owned();
+        let mut s = SessionState { phase: ConnectionPhase::Connected, session_id: Some(session()), ..Default::default() };
+        ev(&mut s, E::HelloOk { version: 1, server: "direct".into(), capabilities: vec!["mobile.cloud.v1".into()] });
+        let video = clip(1);
+        s.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        s.attach_images_to_last_prompt(vec![video.clone()]);
+        let sheet = video.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        s.apply_history(session(), vec![hm("user", "same")], vec![rendered(0, &sheet)]);
+        assert!(s.uploading_media());
+        assert_eq!(s.images_for(s.transcript[0].id), [sheet]);
+        assert_eq!(s.images_for(s.transcript[1].id), [clip(1)]);
+        ev(&mut s, E::MessageAccepted { session_id: session() });
+        assert_eq!(s.transcript.len(), 1);
+        assert_eq!(s.images_for(s.transcript[0].id), [clip(1)]);
+        s.apply_history(session(), vec![hm("user", "same")], vec![]);
+        assert!(s.images.is_empty());
+    }
+
+    #[test]
     fn history_video_echo_direct_sheet_cannot_resolve_an_uncertain_follow_up() {
         let mut s = SessionState { session_id: Some(sid()), is_processing: true, ..Default::default() };
         ev(&mut s, E::HelloOk { version: 1, server: "direct".into(),
             capabilities: vec!["mobile.cloud.v1".into(), "soft_interrupt_ids".into()] });
         s.apply_intent(LocalIntent::UserQueuedInterrupt("same".into()));
         s.bind_queued_interrupt(41);
-        s.attach_images_to_last_prompt(vec![clip(1)]);
+        let original = clip(1);
+        let sheet = original.direct_preview(vec![0xff, 0xd8, 0xff, 1, 0xff, 0xd9]);
+        s.attach_images_to_last_prompt(vec![original]);
         let row = s.transcript[0].id;
         ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
-        s.apply_history(sid(), vec![hm("user", "same")], vec![rendered(0, &photo(1))]);
+        s.apply_history(sid(), vec![hm("user", "same"), hm("user", "same")],
+            vec![rendered(0, &photo(1)), rendered(1, &sheet)]);
         ev(&mut s, injected("s", &["ios-41"], None));
         assert!(s.interrupt_unconfirmed(row));
         assert_eq!(s.images_for(row), [clip(1)]);
         ev(&mut s, injected("s", &["ios-41"], Some("user")));
         assert!(!s.interrupt_unconfirmed(row));
-        assert_eq!(s.transcript.len(), 1);
+        assert_eq!(s.transcript.len(), 2);
         assert_eq!(s.images_for(s.transcript[0].id), [photo(1)]);
+        assert_eq!(s.images_for(s.transcript[1].id), [clip(1)]);
     }
 
     #[test]

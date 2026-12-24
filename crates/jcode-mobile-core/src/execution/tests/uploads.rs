@@ -59,6 +59,68 @@ fn queue(conn: &Connection, state: &mut SessionState, n: u8) -> u64 {
 }
 
 #[test]
+fn direct_loopback_history_restores_only_the_uploaded_sheet() {
+    let (port, server) = fixture(|s| {
+        s.resume();
+        // The first send is a standalone JPEG with the second send's sheet bytes.
+        for _ in 0..2 {
+            let mut post = s.expect("/v1/mobile/turn");
+            assert_eq!(post.body["images"], json!([jpeg(2)]));
+            post.stream();
+            post.end(
+                "200 OK",
+                json!({"session_id":SID,"response":"seen"}).to_string(),
+            );
+        }
+        let image = |ordinal: usize, n| {
+            json!({
+                "media_type":"image/jpeg", "data":jpeg(n).1, "source":{"kind":"user_input"},
+                "anchor":{"kind":"user_prompt", "ordinal":ordinal}
+            })
+        };
+        // Replacing the sheet must retire its original, not cache it by hash.
+        for tag in [2, 2, 4, 2] {
+            let snapshot = json!({"ev":"history", "session_id":SID, "messages":[
+                {"role":"assistant", "content":"initial"},
+                {"role":"user", "content":"same"}, {"role":"assistant", "content":"seen"},
+                {"role":"user", "content":"same"}, {"role":"assistant", "content":"seen"}
+            ], "images":[image(0, 2), image(1, tag)]});
+            s.rpc("get_history").event(snapshot);
+        }
+    });
+    let (conn, rx, mut state) = ready(port);
+    let photo = |n| SessionImage::new("image/jpeg", sample(&clip(n)).unwrap());
+    for item in [photo(2), clip(2)] {
+        state.apply_intent(LocalIntent::UserSentMessage("same".into()));
+        state.attach_images_to_last_prompt(vec![item.clone()]);
+        conn.send(|id| Request::MessageWithImages {
+            id,
+            content: "same".into(),
+            images: vec![item],
+        });
+        while state.is_processing {
+            state.apply(rx.recv_timeout(WAIT).unwrap());
+        }
+    }
+    for expected in [clip(2), clip(2), photo(4), photo(2)] {
+        conn.send(|id| Request::GetHistory { id });
+        loop {
+            let output = rx.recv_timeout(WAIT).unwrap();
+            let history = matches!(output, ConnectionOutput::Event(E::History { .. }));
+            state.apply(output);
+            if history {
+                break;
+            }
+        }
+        assert_eq!(state.transcript.len(), 5);
+        assert_eq!(state.images_for(state.transcript[1].id), [photo(2)]);
+        assert_eq!(state.images_for(state.transcript[3].id), [expected]);
+    }
+    conn.stop();
+    server.join().unwrap();
+}
+
+#[test]
 fn direct_loopback_stop_during_local_decode_never_starts_the_cancelled_upload() {
     use std::sync::OnceLock;
     static STARTED: OnceLock<mpsc::Sender<mpsc::Sender<()>>> = OnceLock::new();
