@@ -38,10 +38,18 @@ The Swift bridge in `Sources/JcodeBridge/Media.swift` normalizes orientation,
 scales the longest side to at most 1440 pixels and starts JPEG encoding at quality
 0.78, reducing quality or dimensions as needed to stay under 240 KiB per photo.
 Four photos fit within the computer-sync command payload budget.
-Videos are never converted to JPEG. Record a movie, choose an MP4 or MOV in Photos, or select a
-clip in Files, including WebM. Clips must be at most 16 MiB each. Rust copies
-the original bytes and sends the MIME type and standard base64 through the SDK
-`images` field. Tap the play button to preview a clip.
+Record a movie, choose an MP4 or MOV in Photos, or select a clip in Files,
+including WebM. The phone keeps a clip that fits and tries to compress a
+larger one locally. Photos can supply a temporary URL without an extension.
+In that case the bridge uses the supported movie type it requested. The
+picker's `;jcode-source=<hex>` tag identifies duplicate selections only.
+It is never part of the MIME type sent to the player or the server.
+
+Cloud allows **16 MiB per clip**. When the composer says **Cloud gets video
+frames only, no audio**, Direct Cloud receives a JPEG contact sheet instead
+of the movie. Tap play to watch the local clip. A history refresh can retain
+it in the open chat when the prompt and uploaded sheet match. After a cold
+start the sheet alone cannot restore the movie or its soundtrack.
 
 Files opens a single-selection document picker for any data type. The bridge
 reads the chosen URL under its temporary grant. Recognized photos and videos use
@@ -51,8 +59,8 @@ in the prompt as named JSON records with UTF-8 text or standard base64. Other
 clients can see those records. Mobile restores file tiles on history refresh.
 This does not upload files into a workspace or grant access to a local path.
 
-Draft attachments stay with their tab. Computer-synced chats send the same media
-through account-scoped mobile commands to the existing live computer session.
+Draft attachments stay with their tab. Computer-synced chats send the prepared
+clip's MIME type and base64 bytes to the existing live computer session.
 Computer sync enforces **1 MiB decoded total** across all four slots. Video
 requires a compatible sync service, computer daemon and model.
 `JCODE_MOBILE_ATTACH=/path/to/clip.mp4` supplies a desktop preview picker result.

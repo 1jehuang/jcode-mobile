@@ -32,7 +32,7 @@ pub(super) fn prepare(request: &mut Request, sheet: VideoSheet) -> Result<(), &'
                     && data.ends_with(&[0xff, 0xd9])
             })
             .ok_or(VIDEO_PREVIEW_FAILED)?;
-        *clip = SessionImage::new("image/jpeg", jpeg);
+        *clip = clip.direct_preview(jpeg);
     }
     Ok(())
 }

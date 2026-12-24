@@ -75,6 +75,17 @@ public final class MediaPickerContract {
 
     private static void providerVideo() throws Exception {
         int limit = 128 * 1024;
+        // DocumentsUI can advertise a QuickTime file as video/mp4. Only the
+        // major brand identifies it, not a compatible brand or the filename.
+        byte[] mov = {0, 0, 0, 20, 'f','t','y','p', 'q','t',' ',' ', 0, 0, 2, 0, 'q','t',' ',' '};
+        VideoInput quicktime = VideoInput.read(null, "video/mp4", limit, 1, false, () -> true,
+                new ByteArrayInputStream(mov));
+        check(quicktime.callbackMime().startsWith("video/quicktime;jcode-source=") && Arrays.equals(mov, quicktime.bytes));
+        check(VideoInput.read(null, "video/mp4", limit, 1, false, () -> true,
+                new ByteArrayInputStream(mov, 0, 16)).mime.equals("video/mp4"));
+        mov[8] = 'i'; mov[9] = 's'; mov[10] = 'o'; mov[11] = 'm';
+        check(VideoInput.read(null, "video/mp4", limit, 1, false, () -> true,
+                new ByteArrayInputStream(mov)).mime.equals("video/mp4"));
         byte[] bytes = new byte[limit];
         bytes[limit - 1] = 35;
         // A fitting original never needs a cache or an encoder, even in a batch.
