@@ -268,6 +268,8 @@ fn cloud_repo_tap_leaves_home_before_attach_and_empty_history(cx: &mut TestAppCo
     cx.simulate_input("before attach");
     draw(cx);
     let input = cx.debug_bounds("composer-input").unwrap();
+    let send = cx.debug_bounds("send").unwrap().center();
+    touch_at(cx, 31, TouchPhase::Started, send);
     tx.unbounded_send(ConnectionOutput::Event(ApiEvent::Attached {
         session: cloud("new", "/code/studio", 6),
     })).unwrap();
@@ -277,6 +279,12 @@ fn cloud_repo_tap_leaves_home_before_attach_and_empty_history(cx: &mut TestAppCo
     })).unwrap();
     cx.dispatcher.run_until_parked();
     draw(cx);
+    // Lifting on a button that was disabled at touch-down is not a send.
+    touch_at(cx, 31, TouchPhase::Ended, send);
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.debug_share_probe.submitted_count, 0, "press predates readiness");
+        assert_eq!(app.composer.read(cx).text(), "before attach");
+    });
     assert_eq!(cx.debug_bounds("composer-input"), Some(input));
     assert!(cx.debug_bounds("connection-status").is_none());
     assert!(cx.debug_bounds("start-suggestions").is_none());
@@ -286,6 +294,14 @@ fn cloud_repo_tap_leaves_home_before_attach_and_empty_history(cx: &mut TestAppCo
         assert_eq!(app.session.session_id.as_deref(), Some("new"));
         assert_eq!(app.composer.read(cx).text(), "before attach and after");
         assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
+    // A fresh press on the now-enabled control still works exactly once.
+    let send = cx.debug_bounds("send").unwrap().center();
+    touch_at(cx, 32, TouchPhase::Started, send);
+    touch_at(cx, 32, TouchPhase::Ended, send);
+    view.read_with(cx, |app, cx| {
+        assert!(app.composer.read(cx).text().is_empty());
+        assert_eq!(app.debug_share_probe.submitted_count, 1);
     });
 }
 

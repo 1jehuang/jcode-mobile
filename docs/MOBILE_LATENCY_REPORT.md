@@ -235,6 +235,27 @@ history read, not as a substitute for tap-to-history.
 
 ### Paced GPUI replay, not iPhone timings
 
+**Common repos, tap to visible destination.** The editor itself may already
+exist under an opening screen. To measure when the user can see which repo
+they are editing, run the following test on both revisions with the same
+`src/app/session_shortcut_benchmark.rs` test harness and pinned sibling:
+
+```sh
+justrust test --remote --locked -p jcode-mobile --lib benchmark_repo_destination -- --ignored --nocapture --test-threads=1
+```
+
+Five trials tap Start with a 330 ms pickup, 500 ms create, 400 ms publish
+and 180 ms per HTTP response. Report the median `visible_ms` separately
+from `ready_ms`. The replay checks the folder and editor together, with no
+loader or suggestions, at touch-up and again on the first verified window.
+This fixture supplies the child and empty history together. `first_frame`
+distinguishes showing the selected folder at touch-up from waiting for that
+window. This does not measure keyboard animation, screen presentation or a
+faster computer. Separate hit tests exercise typing, tab switches, failed
+starts and a Send press spanning attachment.
+
+**Original editor and history benchmark.**
+
 Run each sample in a fresh process. The first case taps the first Common
 repos item from a new tab. Later cases share the process's warm caches.
 The loopback service advances independently of polling and checks that the

@@ -1848,6 +1848,8 @@
           "note": "Rendered send and stop controls cover readiness, blank drafts, local send, queued interrupt and stop-request state. See render_composer_context for the metadata controls.",
           "tests": [
             "src/app/composer_coverage.rs::composer_send_disabled_for_disconnected_missing_session_and_blank_input",
+            "src/app/recent_dirs_tests.rs::cloud_repo_tap_leaves_home_before_attach_and_empty_history",
+            "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
             "src/app/composer_coverage.rs::composer_send_records_local_message_then_queues_processing_followup",
             "src/app/composer_coverage.rs::composer_stop_requires_ready_session_and_does_not_fake_cancel_ack",
             "src/app/queue_swipe_tests.rs::held_stop_cannot_send_a_prompt_restored_before_lift",

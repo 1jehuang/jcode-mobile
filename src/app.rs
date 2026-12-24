@@ -3898,6 +3898,14 @@ impl MobileApp {
         let cloud_failover = ready && local && self.local_chat_cloud_failover(session);
         let has_text = !composer.read(cx).text().trim().is_empty() || !pending.is_empty();
         let focused = !preview && composer.read(cx).is_focused(window);
+        let send_enabled = !self.phone_offline() && ready && (has_text || sleeping);
+        // GPUI can synthesize both mouse events on lift. If verification
+        // lands while a finger is on disabled Send, it isn't a new tap.
+        // This timestamp lives only for consecutive enabled editor frames.
+        let first_prompt = !preview && session.selected_repo.is_some() && session.transcript.is_empty();
+        let enabled_at = (first_prompt && send_enabled).then(|| {
+            *window.use_keyed_state(("repo-send", tab), cx, |_, _| std::time::Instant::now()).read(cx)
+        });
         // A six-line draft must not grow through the software keyboard on
         // compact phones. Keep the draft intact and let TextInput scroll its
         // caret within a viewport-sized number of visible lines instead.
@@ -4158,7 +4166,7 @@ impl MobileApp {
                                 "send",
                                 if sleeping && !has_text { "↻" } else { "↑" },
                                 t.text_strong,
-                                !self.phone_offline() && ready && (has_text || sleeping),
+                                send_enabled,
                                 t,
                             )
                             .a11y_button(if attaching {
@@ -4184,19 +4192,22 @@ impl MobileApp {
                             } else {
                                 "Send message"
                             })
-                            // A tap before the new repo has an ID cannot send.
-                            // Keep the keyboard in place so typing can continue.
-                            .when(focused && session.selected_repo.is_some() && session.session_id.is_none(), |d| {
-                                d.on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-                                    window.prevent_default();
-                                    cx.stop_propagation();
-                                })
-                            })
-                            .when(!self.phone_offline() && ready && (has_text || sleeping), |d| {
-                                d.on_click(cx.listener(|this, _, _, cx| {
+                            .when(focused && first_prompt, |d| {
+                                d.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                     let pressed = cx.try_global::<crate::platform::PanInput>()
                                         .and_then(crate::platform::PanInput::tap_started);
-                                    if pressed.zip(this.feel.recalled_at).is_none_or(|(down, restored)| down >= restored) {
+                                    if !send_enabled || pressed.zip(enabled_at).is_some_and(|(down, at)| down < at) {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    }
+                                })
+                            })
+                            .when(send_enabled, |d| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    let pressed = cx.try_global::<crate::platform::PanInput>()
+                                        .and_then(crate::platform::PanInput::tap_started);
+                                    let since = this.feel.recalled_at.max(enabled_at);
+                                    if pressed.zip(since).is_none_or(|(down, at)| down >= at) {
                                         this.send_draft(cx);
                                     }
                                 }))

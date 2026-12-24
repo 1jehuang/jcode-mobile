@@ -137,6 +137,16 @@ impl Scenario {
         let press = start.elapsed();
         touch(cx, TouchPhase::Ended, at);
         let editor = start.elapsed();
+        // A composer under "Opening session" is not a visible destination.
+        // The fixture returns identity and history in the same live window,
+        // so check both draws: touch-up and the confirmed child below.
+        let repo_visible = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("composer-input").is_some()
+                && cx.debug_bounds("start-suggestions").is_none()
+                && cx.debug_bounds("loading-screen").is_none()
+                && (cx.debug_bounds("pending-location").is_some() || cx.debug_bounds("location").is_some())
+        };
+        let destination = !self.fork && repo_visible(cx);
         view.read_with(cx, |app, _| {
             assert_eq!(app.session.computer_draft.as_deref(), Some("xps14"))
         });
@@ -157,6 +167,11 @@ impl Scenario {
         }
         draw(cx);
         let ready = start.elapsed();
+        if !self.fork {
+            assert!(repo_visible(cx));
+            let shown = if destination { editor } else { ready };
+            eprintln!("repo_destination first_frame={destination} visible_ms={:.2}", shown.as_secs_f64() * 1000.);
+        }
         view.update(cx, |app, _| {
             assert_eq!(app.session.session_id.as_deref(), Some("child"));
             assert!(app.local_chat_ready(&app.session));
@@ -177,6 +192,16 @@ impl Scenario {
             ready.as_millis()
         );
     }
+}
+
+#[gpui::test]
+#[ignore = "paced Common repos replay, not iPhone screen or keyboard latency"]
+fn benchmark_repo_destination(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for _ in 0..5 {
+        Scenario { fork: false, claim_ms: 330, publish_ms: 400 }.replay(cx);
+    }
+    cx.executor().forbid_parking();
 }
 
 #[gpui::test]
