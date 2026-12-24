@@ -60,37 +60,53 @@ fn queue(conn: &Connection, state: &mut SessionState, n: u8) -> u64 {
 
 #[test]
 fn direct_loopback_history_restores_only_the_uploaded_sheet() {
-    let (port, server) = fixture(|s| {
+    // A six-second VP9 test pattern (numbered seconds, 24 fps) and the JPEG
+    // Android VideoSheet produced for it. Replay the native boundary, not a
+    // platform codec, so the transport test also runs on a headless host.
+    const MOVIE: &[u8] = include_bytes!("../../../tests/fixtures/stages.webm");
+    const SHEET: &[u8] = include_bytes!("../../../tests/fixtures/stages-android.jpg");
+    let movie = SessionImage::from_picker(
+        "video/webm;jcode-source=6d70babe601c3a88".into(),
+        MOVIE.to_vec(),
+    );
+    let photo = SessionImage::new("image/jpeg", SHEET.to_vec());
+    let replacement = SessionImage::new("image/jpeg", sample(&clip(4)).unwrap());
+    let uploaded = photo.wire();
+    let changed = replacement.wire();
+    let (port, server) = fixture(move |s| {
         s.resume();
         // The first send is a standalone JPEG with the second send's sheet bytes.
         for _ in 0..2 {
             let mut post = s.expect("/v1/mobile/turn");
-            assert_eq!(post.body["images"], json!([jpeg(2)]));
+            assert_eq!(post.body["images"], json!([uploaded]));
             post.stream();
             post.end(
                 "200 OK",
                 json!({"session_id":SID,"response":"seen"}).to_string(),
             );
         }
-        let image = |ordinal: usize, n| {
+        let image = |ordinal: usize, data: &str| {
             json!({
-                "media_type":"image/jpeg", "data":jpeg(n).1, "source":{"kind":"user_input"},
+                "media_type":"image/jpeg", "data":data, "source":{"kind":"user_input"},
                 "anchor":{"kind":"user_prompt", "ordinal":ordinal}
             })
         };
         // Replacing the sheet must retire its original, not cache it by hash.
-        for tag in [2, 2, 4, 2] {
+        for data in [&uploaded.1, &uploaded.1, &changed.1, &uploaded.1] {
             let snapshot = json!({"ev":"history", "session_id":SID, "messages":[
                 {"role":"assistant", "content":"initial"},
                 {"role":"user", "content":"same"}, {"role":"assistant", "content":"seen"},
                 {"role":"user", "content":"same"}, {"role":"assistant", "content":"seen"}
-            ], "images":[image(0, 2), image(1, tag)]});
+            ], "images":[image(0, &uploaded.1), image(1, data)]});
             s.rpc("get_history").event(snapshot);
         }
     });
-    let (conn, rx, mut state) = ready(port);
-    let photo = |n| SessionImage::new("image/jpeg", sample(&clip(n)).unwrap());
-    for item in [photo(2), clip(2)] {
+    let (conn, rx, mut state) = with_decoder(port, |clip| {
+        assert_eq!(clip.media_type, "video/webm");
+        assert_eq!(clip.bytes.as_slice(), MOVIE);
+        Some(SHEET.to_vec())
+    });
+    for item in [photo.clone(), movie.clone()] {
         state.apply_intent(LocalIntent::UserSentMessage("same".into()));
         state.attach_images_to_last_prompt(vec![item.clone()]);
         conn.send(|id| Request::MessageWithImages {
@@ -102,7 +118,7 @@ fn direct_loopback_history_restores_only_the_uploaded_sheet() {
             state.apply(rx.recv_timeout(WAIT).unwrap());
         }
     }
-    for expected in [clip(2), clip(2), photo(4), photo(2)] {
+    for expected in [&movie, &movie, &replacement, &photo] {
         conn.send(|id| Request::GetHistory { id });
         loop {
             let output = rx.recv_timeout(WAIT).unwrap();
@@ -113,8 +129,15 @@ fn direct_loopback_history_restores_only_the_uploaded_sheet() {
             }
         }
         assert_eq!(state.transcript.len(), 5);
-        assert_eq!(state.images_for(state.transcript[1].id), [photo(2)]);
-        assert_eq!(state.images_for(state.transcript[3].id), [expected]);
+        assert_eq!(
+            state.images_for(state.transcript[1].id),
+            std::slice::from_ref(&photo)
+        );
+        let restored = state.images_for(state.transcript[3].id);
+        assert_eq!(restored, std::slice::from_ref(expected));
+        if expected.is_video() {
+            assert!(std::sync::Arc::ptr_eq(&restored[0].bytes, &movie.bytes));
+        }
     }
     conn.stop();
     server.join().unwrap();
