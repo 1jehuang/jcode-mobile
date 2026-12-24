@@ -100,6 +100,24 @@ class UploadReleaseTests(unittest.TestCase):
             upload.cli([self.ipa])
         self.assertEqual(self.events.mock_calls, [self.lookup, call.asc('GET', ordinal.FEED)])
 
+    def test_current_ordinal_cannot_hide_stale_mobile_source(self):
+        self.stamp('2')
+        info = upload.info_plist(self.ipa) | {'CFBundleIdentifier': 'sh.jcode.mobile.rust'}
+        with zipfile.ZipFile(self.ipa, 'w') as archive:
+            archive.writestr('Payload/App.app/Info.plist', plistlib.dumps(info))
+        with self.assertRaisesRegex(SystemExit, 'Missing TestFlight source revision'):
+            upload.cli([self.ipa, '--discord-notes-file', str(self.notes)])
+        self.assertEqual(self.events.mock_calls, [call.asc('GET', '/v1/apps?filter[bundleId]=sh.jcode.mobile.rust'),
+                                                  call.asc('GET', ordinal.FEED)])
+
+    def test_staging_cannot_swap_out_the_validated_ipa(self):
+        original = Path(self.ipa).read_bytes()
+        self.events.watch.prepare.side_effect = lambda *a, **kw: Path(self.ipa).write_bytes(b'new build')
+        self.assertEqual(upload.cli([self.ipa, '--no-discord']), 0)
+        self.assertEqual(self.events.asc.call_args_list[2].args[2]['data']['attributes']['fileSize'], len(original))
+        checksums = self.events.asc.call_args_list[3].args[2]['data']['attributes']['sourceFileChecksums']
+        self.assertEqual(checksums['file']['hash'], hashlib.md5(original).hexdigest())
+
     def test_stamped_ipa_for_another_app_is_rejected(self):
         self.stamp('2')
         self.app['id'] = 'other'

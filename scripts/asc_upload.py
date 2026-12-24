@@ -5,7 +5,7 @@ Linux via the documented Build Uploads API. No Transporter, no Mac.
 Usage: asc_upload.py path/to/App.ipa [--discord-visuals-file PATH | --discord-notes-file PATH | --no-discord]
 Finds the app by the .ipa's bundle id; version/build come from Info.plist.
 """
-import hashlib, os, plistlib, sys, time, urllib.request, zipfile, json
+import hashlib, io, os, plistlib, subprocess, sys, time, urllib.request, zipfile, json
 import asc
 
 
@@ -21,7 +21,7 @@ def must(status, data, what):
     return data
 
 
-def stage_discord(app_id, build, notes_file, visuals_file=None, *, ipa=None):
+def stage_discord(app_id, build, notes_file, visuals_file=None, *, blob):
     try:
         import testflight_release as tf
         import testflight_watch
@@ -33,9 +33,8 @@ def stage_discord(app_id, build, notes_file, visuals_file=None, *, ipa=None):
 
             with open(visuals_file, 'rb') as fh:
                 bundle = discord_media.read_bundle(fh)
-            with open(ipa, 'rb') as fh:
-                if not isinstance(bundle, dict) or bundle.get('ipa_sha256') != hashlib.file_digest(fh, 'sha256').hexdigest():
-                    raise ValueError('Visual bundle is for a different signed IPA')
+            if not isinstance(bundle, dict) or bundle.get('ipa_sha256') != hashlib.sha256(blob).hexdigest():
+                raise ValueError('Visual bundle is for a different signed IPA')
             testflight_watch.prepare(tf.state_root(None), build, bundle=bundle, execute=True)
             return
         notes = None
@@ -51,12 +50,18 @@ def stage_discord(app_id, build, notes_file, visuals_file=None, *, ipa=None):
 def main(ipa, *, discord_notes_file=None, discord_visuals_file=None, no_discord=False):
     if sum((no_discord, discord_notes_file is not None, discord_visuals_file is not None)) > 1:
         raise SystemExit("Choose only one Discord option")
-    info = info_plist(ipa)
+    # The build output path can be reused while a release is being reviewed.
+    # Validate, stage and send a single snapshot, never a replacement IPA.
+    with open(ipa, 'rb') as fh:
+        blob = fh.read()
+    info = info_plist(io.BytesIO(blob))
     bundle, version, build = info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"]
     apps = must(*asc.call("GET", f"/v1/apps?filter[bundleId]={bundle}"), "find app")["data"]
     if not apps:
         sys.exit(f"no App Store Connect app record for {bundle}; create it in the web UI first")
     app_id = apps[0]["id"]
+    if bundle == 'sh.jcode.mobile.rust' and 'JcodeTestFlightOrdinal' not in info:
+        raise SystemExit('Missing TestFlight ordinal. Rebuild with --testflight.')
     if "JcodeTestFlightOrdinal" in info:
         from testflight_ordinal import APP, next_ordinal, valid_ordinal
 
@@ -71,8 +76,15 @@ def main(ipa, *, discord_notes_file=None, discord_visuals_file=None, no_discord=
             raise SystemExit(f"Cannot verify TestFlight ordinal: {exc}") from None
         if stamp != str(expected):
             raise SystemExit(f"Stale TestFlight ordinal. Rebuild the IPA for #{expected}.")
+    if bundle == 'sh.jcode.mobile.rust':
+        from testflight_source import verify_upload
+
+        try:
+            verify_upload(info)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(f'Cannot verify TestFlight source: {exc}') from None
     if discord_notes_file is not None or discord_visuals_file is not None or no_discord:
-        stage_discord(app_id, build, discord_notes_file, discord_visuals_file, ipa=ipa)
+        stage_discord(app_id, build, discord_notes_file, discord_visuals_file, blob=blob)
     print(f"app {app_id} {bundle} {version} ({build})")
 
     upload = must(*asc.call("POST", "/v1/buildUploads", {"data": {
@@ -81,15 +93,13 @@ def main(ipa, *, discord_notes_file=None, discord_visuals_file=None, no_discord=
         "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
     }}), "create buildUpload")["data"]
 
-    size = os.path.getsize(ipa)
+    size = len(blob)
     f = must(*asc.call("POST", "/v1/buildUploadFiles", {"data": {
         "type": "buildUploadFiles",
         "attributes": {"assetType": "ASSET", "fileName": os.path.basename(ipa), "fileSize": size, "uti": "com.apple.ipa"},
         "relationships": {"buildUpload": {"data": {"type": "buildUploads", "id": upload["id"]}}},
     }}), "reserve file")["data"]
 
-    with open(ipa, "rb") as fh:
-        blob = fh.read()
     ops = f["attributes"].get("uploadOperations") or []
     for i, op in enumerate(ops):
         part = blob[op["offset"]: op["offset"] + op["length"]]
