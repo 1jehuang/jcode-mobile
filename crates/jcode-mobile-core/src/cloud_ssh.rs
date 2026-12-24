@@ -21,6 +21,9 @@ const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
 // A spare is speculative, not a user-visible cold startup. Do not let an
 // abandoned refill keep an evicted master alive for the cold-start allowance.
 const SPARE_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
+// Let a nearly ready hello finish, but don't queue a tab behind a stalled
+// background launch. The spare's own cleanup deadline is independent.
+const SPARE_HANDOFF_GRACE: Duration = Duration::from_millis(250);
 /// Tighter liveness probe budget for foreground revalidation. Real iOS
 /// `master_revalidated` p95/max is ~256ms, while dead sockets after iOS
 /// background suspension previously blocked for the full 2s spare budget.
@@ -103,7 +106,7 @@ pub struct CloudSsh(Arc<Master>);
 
 /// A single unattached, handshaken API channel per cached SSH master.
 /// Taking a spare transfers ownership, never shares a session between tabs.
-/// Refilling is best-effort and never delays a foreground connection.
+/// Refilling is best-effort. A foreground open can briefly join a refill.
 #[derive(Clone)]
 pub(crate) struct PreparedSsh(Arc<PreparedInner>);
 
@@ -177,7 +180,10 @@ impl PreparedSsh {
             }
             _ => {
                 let adopted = in_flight.and_then(|rx| {
-                    match rx.recv_timeout(timeout.saturating_sub(started.elapsed())) {
+                    // Dropping the receiver on timeout lets the worker keep a
+                    // late success as the next spare, never a second session.
+                    let grace = timeout.min(SPARE_HANDOFF_GRACE).saturating_sub(started.elapsed());
+                    match rx.recv_timeout(grace) {
                         Ok(Ok(client)) if !client.is_closed() && !self.0.ssh.is_closed() => {
                             Some(Ok(client))
                         }
@@ -1562,13 +1568,70 @@ mod tests {
     }
 
     #[test]
+    fn nearly_ready_refill_can_still_supply_the_foreground_client() {
+        let (server, target, key) = Server::start_with_options(
+            false,
+            Duration::ZERO,
+            None,
+            Duration::from_millis(50),
+            false,
+        );
+        let prepared = PreparedSsh::new(CloudSsh::connect(target, key).unwrap());
+        prepared.refill();
+        wait_until(|| server.counts.hellos.load(Ordering::Relaxed) == 1);
+        // Only that first process can complete startup. Reject later execs,
+        // including automatic replenishment after the handoff.
+        server.counts.launch_behavior.store(1, Ordering::Release);
+        let client = prepared.open_client().unwrap();
+        client.ping().unwrap();
+        assert_eq!(server.counts.hellos.load(Ordering::Relaxed), 1);
+        drop(client);
+        drop(prepared);
+        server.finish();
+    }
+
+    #[test]
+    fn late_refill_is_still_available_to_the_next_tab() {
+        let (server, target, key) = Server::start_with_options(
+            false,
+            Duration::ZERO,
+            None,
+            SPARE_HANDOFF_GRACE + Duration::from_millis(100),
+            false,
+        );
+        let prepared = PreparedSsh::new(CloudSsh::connect(target, key).unwrap());
+        prepared.refill();
+        wait_until(|| server.counts.hellos.load(Ordering::Relaxed) == 1);
+        let first = prepared.open_client().unwrap();
+        wait_until(|| prepared.0.state.lock().unwrap().spare.is_some());
+        prepared.0.state.lock().unwrap().filling = true; // Don't replenish in this check.
+        let second = prepared.open_client_timeout(Duration::ZERO).unwrap();
+        first.attach_session("first").unwrap();
+        second.attach_session("second").unwrap();
+        assert_eq!(first.get_history("first").unwrap()[0].content, "first");
+        assert_eq!(second.get_history("second").unwrap()[0].content, "second");
+        assert_eq!(server.counts.hellos.load(Ordering::Relaxed), 2);
+        assert_eq!(server.counts.authenticated.load(Ordering::Relaxed), 1);
+        drop(first);
+        drop(second);
+        drop(prepared);
+        server.finish();
+    }
+
+    #[test]
     fn blocked_refill_never_blocks_foreground_or_retains_evicted_cache() {
         let (server, target, key) = Server::start(true, Duration::ZERO);
         let prepared = PreparedSsh::new(CloudSsh::connect(target, key).unwrap());
         prepared.refill();
-        wait_until(|| server.counts.channels.load(Ordering::Relaxed) == 1);
-        let client = prepared.open_client().unwrap();
+        wait_until(|| server.counts.hellos.load(Ordering::Relaxed) == 1);
+        // The first hello never answers. Merely observing `filling` can
+        // mistake a replacement refill after its timeout for the original.
+        let client = prepared
+            .open_client_timeout(Duration::from_secs(1))
+            .expect("a stalled spare consumed the foreground startup budget");
         client.ping().unwrap();
+        assert_eq!(server.counts.authenticated.load(Ordering::Relaxed), 1);
+        assert_eq!(server.counts.hellos.load(Ordering::Relaxed), 2);
         assert!(prepared.0.state.lock().unwrap().filling);
         let owner = Arc::downgrade(&prepared.0);
         drop(prepared);
