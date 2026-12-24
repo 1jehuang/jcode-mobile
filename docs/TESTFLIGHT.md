@@ -12,6 +12,9 @@ tester access. Check App Store Connect for current availability and expiration.
 - **Timing boundary.** The 5 ms in #118 started with a ready recorder. In a replay of #118, delaying activation or input creation by 1,995 ms gave 2,000 ms from START and still 5 ms from ready. The new worker identified the two delays separately, distinguished WAV fallback and delivered all 8,000 samples while the input query was blocked. Hosted runs `20261223-162913946-3577725` and `20261223-165541943-3810037`. Simulated iOS calls, not phone or headset timings. No startup speedup inferred.
 - The locked workspace passed 1,430 tests on the signed source and 1,598 on development, with 24 and 25 ignored respectively. Checked 526 Mobile and 2,868 sibling inputs, the arm64 symbol UUID, four signatures, three profiles, 41 resource seals, bridge exports and startup markers. Checked Auto and Off in both themes at 320 points with 1.8× text on Linux GPUI. No connected iPhone.
 - Replayed and reviewed both waiting labels and both mic choices on matched Linux GPUI previews of #118 and #119. Confirmed the four approved PNGs and notes on the managed host. No simulated timing card for the iOS-only readout. The desktop pointer cannot demonstrate a finger changing direction after touch axis lock.
+- At 01:10:07 UTC the watcher posted internal Discord message `1585464558884229272`. Verified all four notes and four byte-identical PNGs, no mentions or join link.
+- **External release.** At 01:12:23 UTC on December 24, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `4911910b-69f7-4e8b-99d0-d3664002a539`, mobile source `f557fdfc8ebde7458c8753c19bb56d71d6a74882`.
+- Review `APPROVED`. Confirmed automatic notification, the enabled group link and all four en-US What to Test lines. Distribution used the managed queue with no manual submission.
 
 ## Build 1798070236, dictation startup and AirPods, December 24, 2026 (UTC)
 

@@ -1,0 +1,14 @@
+{
+  "before": "build-1798070236",
+  "after": "build-1798073780",
+  "published_at": "2026-12-24T01:12:23Z",
+  "entry": "Hold your swipe and wait for “Starting…” or “Wait…” to disappear before speaking. The label clears when the mic gets its first reading, even in a quiet room.",
+  "title": "Waiting for the first audio",
+  "caption": "The same upward swipe is held in both views. The new meter says “Starting…” while it waits for input.",
+  "alt_before": "The mic and its two dotted lines are green, even though no audio has arrived.",
+  "alt_after": "The mic and dotted lines are gray. “Starting…” appears beside them.",
+  "fixture": "dictation-starting",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [162, 1488, 528, 128]
+}

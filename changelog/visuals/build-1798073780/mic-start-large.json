@@ -1,0 +1,14 @@
+{
+  "before": "build-1798070236",
+  "after": "build-1798073780",
+  "published_at": "2026-12-24T01:12:23Z",
+  "entry": "Hold your swipe and wait for “Starting…” or “Wait…” to disappear before speaking. The label clears when the mic gets its first reading, even in a quiet room.",
+  "title": "When text is larger",
+  "caption": "The shorter “Wait…” label leaves room for the microphone and meter. You don’t have to wait for words to appear.",
+  "alt_before": "A black microphone between two dotted lines has no status text.",
+  "alt_after": "“Wait…” appears to the right of the dotted line. The microphone stays in the same place.",
+  "fixture": "dictation-starting-large",
+  "appearance": "light",
+  "draft": "",
+  "crop": [162, 1488, 528, 128]
+}
