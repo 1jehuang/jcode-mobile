@@ -3930,13 +3930,16 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Start leaves the repo list immediately. Type before Cloud attach or a computer receipt, keep the draft through an empty history or rejection while parked, and bind only the verified child. These offline tests do not measure device latency.",
+          "note": "Folders only start new chats. Check that unsupported folders disappear, an explicit chat still opens, and a held tap cannot switch destinations. Type before Cloud attach or a computer receipt, keep the draft through empty history or rejection while parked, and bind only the verified child. These offline tests do not measure device latency.",
           "tests": [
             "src/app/recent_dirs_tests.rs::new_tab_shows_repos_before_connecting_and_pages_only_on_request",
             "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
             "src/app/recent_dirs_tests.rs::cloud_repo_tap_leaves_home_before_attach_and_empty_history",
             "src/app/recent_dirs_tests.rs::failed_repo_start_keeps_parked_typing_without_retargeting",
-            "src/app/recent_dirs_tests.rs::refresh_during_touch_does_not_turn_resume_into_cloud_start",
+            "src/app/recent_dirs_tests.rs::fresh_tab_keeps_resume_only_chats_out_of_folders",
+            "src/app/recent_dirs_tests.rs::losing_start_support_during_a_tap_cannot_open_the_chat",
+            "src/app/recent_dirs_tests.rs::refresh_during_touch_does_not_turn_computer_start_into_cloud_start",
+            "src/app/recent_dirs_tests.rs::scroll_to_last_synced_folder_on_narrow_phone_with_large_text",
             "src/app/navigation_coverage.rs::directory_recent_row_and_start_suggestions_hit_test",
             "src/app/navigation_coverage.rs::right_edge_new_session_has_no_directory_sheet_and_preserves_draft"
           ]

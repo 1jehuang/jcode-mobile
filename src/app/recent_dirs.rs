@@ -1,5 +1,4 @@
-//! Empty-session quick nav. Start in a Cloud or supported live computer repo.
-//! Other computer folders can only resume a chat on the publishing machine.
+//! Folders always start a fresh chat. Only conversation rows open existing chats.
 
 use crate::ink_border::InkBorder;
 use crate::platform::PanInput;
@@ -57,19 +56,18 @@ impl Placement {
     }
 }
 
-/// A folder may have hundreds of chats. Only borrow its best resume target
-/// while laying out the list, never copy a transcript or a live context.
+/// A computer source supplies the repo for a new session, not a chat to open.
+/// Only Cloud directories leave it unset in the list of destinations.
 struct Directory<'a> {
     path: &'a str,
     uses: usize,
     latest: u64,
-    resume: Option<&'a SyncedSession>,
-    start: Option<&'a SyncedSession>,
+    computer: Option<&'a SyncedSession>,
 }
 
 impl<'a> Directory<'a> {
     fn new(path: &'a str) -> Self {
-        Self { path, uses: 0, latest: 0, resume: None, start: None }
+        Self { path, uses: 0, latest: 0, computer: None }
     }
 
     // A home folder is a useful destination but not a repo shortcut.
@@ -85,7 +83,7 @@ impl<'a> Directory<'a> {
     }
 
     fn location(&self) -> (String, Option<String>) {
-        if self.resume.is_none() && self.path != "/" {
+        if self.computer.is_none() && self.path != "/" {
             return crate::labels::cloud_location(Some(self.path));
         }
         // A linked computer has its own home, not the Cloud VM's `~`.
@@ -98,8 +96,10 @@ impl<'a> Directory<'a> {
     }
 
     fn placement(&self, app: &MobileApp, workspace: Workspace) -> Placement {
-        Placement::new(app, (std::mem::discriminant(&workspace), self.path,
-            self.resume.map(|s| (&s.host, &s.session_id))))
+        match self.computer {
+            Some(s) => Placement::new(app, ("start-repo", &s.session_id, &s.host, &s.cwd)),
+            None => Placement::new(app, ("cloud-dir", std::mem::discriminant(&workspace), self.path)),
+        }
     }
 }
 
@@ -113,13 +113,38 @@ fn activity(id: &str, updated: Option<i64>) -> u64 {
         .or_else(|| super::sidebar::created_ms(id)).unwrap_or(0)
 }
 
-fn resume_rank(s: &SyncedSession) -> (bool, u64) {
-    (s.can_message(), activity(&s.session_id, s.updated_at_ms))
+/// History determines frequency, not whether we can start a new chat. A live
+/// receiver may itself be empty. Check each candidate before choosing the
+/// newest so conflicting reports can't mask another usable source in the repo.
+fn computer_dirs<'a>(
+    computers: impl IntoIterator<Item = &'a SyncedSession>,
+    current: impl Fn(&SyncedSession) -> bool,
+) -> impl Iterator<Item = Directory<'a>> {
+    let mut seen = HashSet::new();
+    let mut dirs = HashMap::new();
+    for s in computers {
+        if !s.can_transfer() || s.session_id.trim().is_empty() { continue; }
+        let Some(host) = clean(s.host.as_deref()) else { continue };
+        let Some(path) = folder(s.cwd.as_deref()) else { continue };
+        let dir = dirs.entry((host, path)).or_insert_with(|| Directory::new(path));
+        let time = activity(&s.session_id, s.updated_at_ms);
+        // Open tabs can also appear in the inventory. Count each chat once.
+        if s.has_history() && seen.insert(&s.session_id) {
+            dir.record(time);
+        }
+        if s.supports_session_actions()
+            && dir.computer.is_none_or(|old| time > activity(&old.session_id, old.updated_at_ms))
+            && current(s)
+        {
+            dir.computer = Some(s);
+        }
+    }
+    dirs.into_values().filter(|d| d.uses > 0 && d.computer.is_some())
 }
 
 /// `cloud` is one workspace's catalog. Keep computer paths in a separate
 /// namespace even when the strings are identical to the current Cloud cwd.
-fn common_dirs<'a>(cloud: &'a [SessionInfo], computers: impl IntoIterator<Item = &'a SyncedSession>) -> Vec<Directory<'a>> {
+fn common_dirs<'a>(cloud: &'a [SessionInfo], computers: impl IntoIterator<Item = Directory<'a>>) -> Vec<Directory<'a>> {
     let mut seen = HashSet::new();
     let mut cloud_dirs = HashMap::new();
     for s in cloud.iter().filter(|s| !s.archived && s.parent_session_id.is_none()) {
@@ -129,49 +154,18 @@ fn common_dirs<'a>(cloud: &'a [SessionInfo], computers: impl IntoIterator<Item =
             .record(activity(&s.session_id, s.updated_at_ms.max(s.last_active_at_ms)));
     }
 
-    // Open tabs may also be listed in the inventory. Count each chat once,
-    // and don't let an empty placeholder hide a real conversation.
-    seen.clear();
-    let mut computer_dirs = HashMap::new();
-    for s in computers {
-        if !s.can_transfer() || !s.has_history() || s.session_id.trim().is_empty() { continue; }
-        let Some(path) = folder(s.cwd.as_deref()) else { continue };
-        if !seen.insert(&s.session_id) { continue; }
-        let key = (clean(s.host.as_deref()), path);
-        let dir = computer_dirs.entry(key).or_insert_with(|| Directory::new(path));
-        let rank = resume_rank(s);
-        dir.record(rank.1);
-        if dir.resume.is_none_or(|previous| rank > resume_rank(previous)) {
-            dir.resume = Some(s);
-        }
-        if s.supports_session_actions() && key.0.is_some()
-            && dir.start.is_none_or(|previous| rank > resume_rank(previous))
-        {
-            dir.start = Some(s);
-        }
-    }
-
-    let mut dirs: Vec<_> = cloud_dirs.into_values().chain(computer_dirs.into_values()).collect();
+    let mut dirs: Vec<_> = cloud_dirs.into_values().chain(computers).collect();
     dirs.sort_unstable_by_key(|d| (
-        Reverse((d.uses, d.latest)), d.path, d.resume.map(|s| clean(s.host.as_deref())),
+        Reverse((d.uses, d.latest)), d.path, d.computer.and_then(|s| clean(s.host.as_deref())),
     ));
     dirs
 }
 
-/// Move up to four project rows to the top. Reserve space for real starts,
-/// then fill gaps with explicitly labeled Resume choices. Keep both groups
-/// in use-count order and leave homes in the scrollable folder list.
+/// Move up to four projects to the top, leaving homes in the folder list.
 fn promote_repos(dirs: &mut [Directory<'_>]) -> usize {
-    let starts = dirs.iter().filter(|d| d.project() && (d.resume.is_none() || d.start.is_some()))
-        .take(COMMON_REPOS).count();
-    let mut resumes = COMMON_REPOS - starts;
     let mut top = 0;
     for i in 0..dirs.len() {
         if !dirs[i].project() { continue; }
-        if dirs[i].resume.is_some() && dirs[i].start.is_none() {
-            if resumes == 0 { continue; }
-            resumes -= 1;
-        }
         dirs[top..=i].rotate_right(1);
         top += 1;
         if top == COMMON_REPOS { break; }
@@ -182,20 +176,6 @@ fn promote_repos(dirs: &mut [Directory<'_>]) -> usize {
 impl MobileApp {
     fn open_computer_sessions(&self) -> impl Iterator<Item = &SyncedSession> {
         self.tab_order.iter().filter_map(|&tab| self.computer_session(tab))
-    }
-
-    /// Recheck ownership on tap. `open_local_chat` reuses an existing tab by
-    /// ID, so validate that tab first. A vanished target never falls back to
-    /// starting a Cloud session in a path from the computer.
-    fn resume_in_dir(&mut self, id: &str, host: Option<&str>, path: &str, cx: &mut Context<Self>) {
-        let target = self.open_computer_sessions()
-            .find(|s| s.session_id == id)
-            .or_else(|| self.synced.sessions.iter().find(|s| s.session_id == id && s.can_transfer() && s.has_history()))
-            .filter(|s| s.host.as_deref() == host && folder(s.cwd.as_deref()) == Some(path))
-            .cloned();
-        if let Some(target) = target {
-            self.open_local_chat(target, None, cx);
-        }
     }
 
     /// Ask once per connected session for the session list the dirs come from.
@@ -377,8 +357,8 @@ impl MobileApp {
             .unwrap_or_else(|| session.cloud_workspace());
         let current = folder(session.working_dir.as_deref());
         let computers = self.synced.sessions.iter().chain(self.open_computer_sessions());
-        let mut dirs = common_dirs(list, computers);
-        dirs.retain(|d| d.resume.is_some() || Some(d.path) != current);
+        let mut dirs = common_dirs(list, computer_dirs(computers, |s| self.computer_repo_current(s)));
+        dirs.retain(|d| d.computer.is_some() || Some(d.path) != current);
         let top = promote_repos(&mut dirs);
         let open_sessions: Vec<_> = std::iter::once(self.session.session_id.as_deref())
             .chain(self.parked.iter().map(|p| p.session.session_id.as_deref()))
@@ -419,31 +399,26 @@ impl MobileApp {
             col = col.child(header("Common repos", true).debug_selector(|| "common-repos".into()));
         }
         for (i, dir) in dirs.into_iter().take(limit).enumerate() {
-            let start = dir.start.filter(|s| self.computer_repo_current(s));
             let (name, parent) = dir.location();
-            let (machine, icon, action) = match dir.resume {
-                Some(s) => (clean(s.host.as_deref()).unwrap_or("Computer"), "icons/laptop.svg", if start.is_some() { "Start" } else { "Resume" }),
+            let (machine, icon) = match dir.computer {
+                Some(s) => (clean(s.host.as_deref()).unwrap_or("Computer"), "icons/laptop.svg"),
                 None => (match workspace {
                     Workspace::Execution => "Cloud · Serverless",
                     Workspace::Persistent => "Cloud VM",
                     Workspace::Discover => "Jcode Cloud",
-                }, "icons/cloud.svg", "Start"),
+                }, "icons/cloud.svg"),
             };
             let detail = match parent {
                 Some(parent) => format!("{machine} · {parent}"),
                 None => machine.to_owned(),
             };
             let path = dir.path.to_owned();
-            let resume = dir.resume.map(|s| (s.session_id.clone(), s.host.clone()));
-            let placement = match start {
-                Some(s) => Placement::new(self, ("start-repo", &s.session_id, &s.host, &s.cwd)),
-                None => dir.placement(self, workspace),
-            };
-            let start = start.cloned();
+            let placement = dir.placement(self, workspace);
+            let computer = dir.computer.cloned();
             let card = div()
                     .id(("recent-dir", placement.key))
                     .debug_selector(move || format!("recent-dir-{i}"))
-                    .a11y_button(format!("{action} chat in {path} on {machine}"))
+                    .a11y_button(format!("Start new chat in {path} on {machine}"))
                     .flex_none()
                     .min_h(px(52.))
                     .px(px(12.))
@@ -467,16 +442,13 @@ impl MobileApp {
                             .gap(px(3.))
                             .child(div().flex().items_center().gap(px(8.))
                                 .child(super::label(name, t.text, 13.5).flex_1().min_w_0().truncate())
-                                .child(super::label(action, t.text_secondary, 12.).flex_none()))
+                                .child(super::label("Start", t.text_secondary, 12.).flex_none()))
                             .child(super::label(detail, t.text_muted, 11.5).min_w_0().truncate()),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if !active || !placement.accepts(this, cx) || this.session.selected_repo.is_some() { return; }
-                        if let Some(source) = &start {
+                        if let Some(source) = &computer {
                             this.start_in_computer_repo(source, cx);
-                        } else if let Some((id, host)) = &resume {
-                            this.resume_in_dir(id, host.as_deref(), &path, cx);
-                            return;
                         } else {
                             this.start_in_dir(path.clone(), workspace, cx);
                         }

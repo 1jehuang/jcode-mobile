@@ -43,7 +43,7 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-Tap **+** to see **Common repos**. **Start** keeps your draft and opens a new session in that repo on the named computer or Cloud workspace. **Resume** opens an existing chat when a computer cannot start a new one. Scroll down for more folders. The directory picker below the editor only changes Cloud folders.
+Tap **+** to see **Common repos**. Choose a folder there or under **More folders** to start a new chat with your draft on the named computer or Cloud workspace. Computer folders appear only when the computer can start a new session there. To continue a conversation, select the chat itself from the active list or the sessions drawer. The directory picker below the editor only changes Cloud folders.
 
 Each group of bars is a workspace. Its number appears to the left of the group you’re in, matching the session map. Switch workspaces and the new group spreads out while the others pack together. The underline follows the current session. Switching tabs in the same group doesn’t move the number.
 
