@@ -1,5 +1,5 @@
-//! Swipes on a ring worn at the computer also move between chats here. Off by
-//! default: only this switch may keep a connection to the cloud machine open.
+//! The chat open here and the Jcode window focused on the computer stay the
+//! same, and swipes on a ring worn at the computer move both. Off by default: only this switch may keep a connection to the cloud machine open.
 use super::{MobileApp, Screen, a11y::A11yExt as _, label, outline_button};
 use crate::theme::Theme;
 use gpui::{AnyElement, Context, div, prelude::*, px};
@@ -12,6 +12,11 @@ use jcode_mobile_core::{
 pub(super) struct RingFollow {
     remote: Option<RingRemote>,
     status: Option<Update>,
+    /// The chat both sides last agreed on, so neither one answers the other
+    /// with the same or an older chat.
+    focus: Option<String>,
+    /// The computer sends its focused chat, so its ring steps would count twice.
+    synced: bool,
 }
 
 impl MobileApp {
@@ -54,7 +59,9 @@ impl MobileApp {
 
     fn ring_update(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
-            Update::Step(step) => self.ring_step(step, cx),
+            Update::Step(step) if !self.ring.synced => self.ring_step(step, cx),
+            Update::Step(_) => {}
+            Update::Tabs { focus, tabs } => self.follow_tabs(focus, &tabs, cx),
             status => {
                 self.ring.status = Some(status);
                 cx.notify();
@@ -62,15 +69,59 @@ impl MobileApp {
         }
     }
 
-    /// The same move as a finished swipe. A finger, a recording or an open
-    /// sheet on this phone always wins, and the ends never create a chat.
-    fn ring_step(&mut self, step: Step, cx: &mut Context<Self>) {
-        if self.screen != Screen::Chat
+    fn ring_yields(&self) -> bool {
+        self.screen != Screen::Chat
             || self.map.visible()
             || self.drawer_open
             || self.has_tab_interaction()
             || self.voice.recording.is_some()
-        {
+    }
+
+    /// The computer focused another chat, or its tabs changed.
+    fn follow_tabs(&mut self, focus: String, tabs: &[String], cx: &mut Context<Self>) {
+        self.ring.synced = true;
+        let here: Vec<&str> = self.tab_order.iter()
+            .filter(|&&id| self.laptop_tile(id).is_some())
+            .filter_map(|&id| Some(self.computer_session(id)?.session_id.as_str()))
+            .collect();
+        let same = here.len() == tabs.len() && here.iter().zip(tabs).all(|(id, tab)| id.ends_with(tab.as_str()));
+        if !same && self.synced.last_request.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(5)) {
+            self.refresh_synced_sessions(cx);
+        }
+        if self.ring.focus.as_ref() == Some(&focus) || self.prefs.mobile_tab_only {
+            return;
+        }
+        let target = self.tab_order.iter().copied()
+            .find(|&id| self.computer_session(id).is_some_and(|s| s.session_id == focus));
+        self.ring.focus = Some(focus);
+        // Never pull a half-written message out from under the person.
+        if self.ring_yields() || !self.composer.read(cx).text().is_empty() {
+            return;
+        }
+        if let Some(id) = target.filter(|&id| id != self.active_tab) {
+            self.swipe.finish_settle();
+            self.focus_tab(id, cx);
+        }
+    }
+
+    /// The person opened a tab here. Focus its window on the computer.
+    pub(super) fn share_focused_tab(&mut self) {
+        let Some(remote) = &self.ring.remote else {
+            return;
+        };
+        let Some(id) = self.computer_session(self.active_tab).map(|s| s.session_id.clone()) else {
+            return;
+        };
+        if self.ring.focus.as_ref() != Some(&id) {
+            remote.focus(&id);
+            self.ring.focus = Some(id);
+        }
+    }
+
+    /// The same move as a finished swipe. A finger, a recording or an open
+    /// sheet on this phone always wins, and the ends never create a chat.
+    fn ring_step(&mut self, step: Step, cx: &mut Context<Self>) {
+        if self.ring_yields() {
             return;
         }
         let (previous, next) = self.swipe_neighbors();
@@ -87,11 +138,11 @@ impl MobileApp {
 
     pub(super) fn render_ring_setting(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let on = self.prefs.follow_ring;
-        let title = if on { "Follow my ring: On" } else { "Follow my ring: Off" };
+        let title = if on { "Sync tabs with my computer: On" } else { "Sync tabs with my computer: Off" };
         let hint = match (on, &self.ring.status) {
-            (false, _) => "Swipe the ring paired with your computer to move between chats here too.",
-            (true, Some(Update::Connected)) => "Connected. Ring swipes move between chats here too.",
-            (true, Some(Update::NoRelay)) => "No ring relay found on your cloud machine. Set it up on your computer first.",
+            (false, _) => "Keep this phone and your Jcode windows on the same chat, including when you swipe a ring.",
+            (true, Some(Update::Connected)) => "Connected. This phone and your computer stay on the same chat.",
+            (true, Some(Update::NoRelay)) => "No tab relay found on your cloud machine. Set it up on your computer first.",
             (true, Some(Update::Unreachable)) => "Can't reach your cloud machine. Trying again.",
             (true, _) => "Connecting to your cloud machine…",
         };
@@ -153,6 +204,18 @@ mod tests {
             assert_eq!(app.active_tab, target);
             app.ring_update(Update::Step(back), cx);
             assert_eq!(app.active_tab, start);
+
+            // The computer's focused chat opens here once, and only once.
+            let focused = app.computer_session(target).unwrap().session_id.clone();
+            let heard = |focus: &str| Update::Tabs { focus: focus.into(), tabs: vec![] };
+            app.ring_update(heard(&focused), cx);
+            assert_eq!(app.active_tab, target);
+            app.focus_tab(start, cx);
+            app.ring_update(heard(&focused), cx);
+            assert_eq!(app.active_tab, start, "a tab order change must not move the phone");
+            app.ring_update(Update::Step(step), cx);
+            assert_eq!(app.active_tab, start, "the focused chat already covers ring steps");
+            app.ring.synced = false;
 
             // Running off either end stays put and never makes a chat.
             let tabs = app.tab_order.len();

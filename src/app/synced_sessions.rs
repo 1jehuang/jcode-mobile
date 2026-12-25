@@ -41,7 +41,7 @@ pub(super) struct State {
     pub(super) next_cloud: Option<jcode_mobile_core::connection::CloudPreparation>,
     pub(super) layout: super::niri_layout::State,
     pub(super) refresh_epoch: u64,
-    last_request: Option<std::time::Instant>,
+    pub(super) last_request: Option<std::time::Instant>,
     inventory_timer: bool,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
     // A missing hint on a later response must not silently turn Send into

@@ -1,7 +1,8 @@
 //! Follow an Even R1 ring worn at the computer. `ring_relay.py` on the laptop
 //! sends each swipe twice, over the local network and through a small hub on
 //! the account's cloud machine. The first copy wins and the second is ignored,
-//! so the faster route always decides and either one can fail.
+//! so the faster route always decides and either one can fail. The focused
+//! chat travels both ways on the same link (`tab_sync.py` on the laptop).
 //!
 //! Runs only while the person has "Follow my ring" on. Retries never wake a
 //! machine or ask the control plane, and the local network is touched only
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -33,9 +34,12 @@ pub enum Step {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Update {
     Step(Step),
+    /// The chat focused on the computer, and the last 8 characters of each of
+    /// its open chats in tab order.
+    Tabs { focus: String, tabs: Vec<String> },
     Connected,
     /// The machine answered, but has no relay installed.
     NoRelay,
@@ -46,18 +50,31 @@ pub enum Update {
 pub struct RingRemote {
     stop: Arc<AtomicBool>,
     wakes: Arc<AtomicU64>,
+    outbox: Outbox,
 }
+
+/// Reaches the live connection, if there is one.
+type Outbox = Arc<Mutex<Option<mpsc::Sender<Event>>>>;
 
 impl RingRemote {
     /// `asked` allows one lookup of the machine through the control plane.
     pub fn start(account: Account, asked: bool) -> (Self, UnboundedReceiver<Update>) {
         let (steps, rx) = unbounded_channel();
-        let ring = Self { stop: Arc::default(), wakes: Arc::default() };
-        let (stop, wakes) = (ring.stop.clone(), ring.wakes.clone());
+        let ring = Self { stop: Arc::default(), wakes: Arc::default(), outbox: Arc::default() };
+        let (stop, wakes, outbox) = (ring.stop.clone(), ring.wakes.clone(), ring.outbox.clone());
         let _ = std::thread::Builder::new()
             .name("jcode-ring".into())
-            .spawn(move || work(&account, asked, &steps, &stop, &wakes));
+            .spawn(move || work(&account, asked, &steps, &stop, &wakes, &outbox));
         (ring, rx)
+    }
+
+    /// Focus this chat's window on the computer. Dropped while disconnected.
+    pub fn focus(&self, session: &str) {
+        if let Ok(outbox) = self.outbox.lock()
+            && let Some(events) = &*outbox
+        {
+            let _ = events.send(Event::Focus(session.to_owned()));
+        }
     }
 
     /// The app returned to the foreground. Its sockets may look open but be dead.
@@ -78,7 +95,7 @@ enum End {
     Lost,
 }
 
-fn work(account: &Account, mut asked: bool, steps: &UnboundedSender<Update>, stop: &AtomicBool, wakes: &AtomicU64) {
+fn work(account: &Account, mut asked: bool, steps: &UnboundedSender<Update>, stop: &AtomicBool, wakes: &AtomicU64, outbox: &Outbox) {
     let mut delay = Duration::from_secs(2);
     while !stop.load(Ordering::Relaxed) && !steps.is_closed() {
         let seen = wakes.load(Ordering::Relaxed);
@@ -89,7 +106,7 @@ fn work(account: &Account, mut asked: bool, steps: &UnboundedSender<Update>, sto
             cloud::known_ssh(account)
         };
         let end = ssh.as_ref().and_then(|ssh| ssh.open_lines(HUB_COMMAND).ok())
-            .map_or(End::Lost, |lines| follow(lines, steps, stop, wakes));
+            .map_or(End::Lost, |lines| follow(lines, steps, stop, wakes, outbox));
         if stop.load(Ordering::Relaxed) {
             return;
         }
@@ -121,10 +138,11 @@ fn work(account: &Account, mut asked: bool, steps: &UnboundedSender<Update>, sto
 enum Event {
     Cloud(Vec<u8>),
     Local(Vec<u8>, SocketAddr),
+    Focus(String),
     Closed,
 }
 
-fn follow(lines: Lines, steps: &UnboundedSender<Update>, stop: &AtomicBool, wakes: &AtomicU64) -> End {
+fn follow(lines: Lines, steps: &UnboundedSender<Update>, stop: &AtomicBool, wakes: &AtomicU64, outbox: &Outbox) -> End {
     let Lines { incoming, outgoing } = lines;
     let mut buffered = Vec::new();
     let key = loop {
@@ -144,6 +162,9 @@ fn follow(lines: Lines, steps: &UnboundedSender<Update>, stop: &AtomicBool, wake
     let _ = steps.send(Update::Connected);
     let mut link = Link::new(&key);
     let (events, inbox) = mpsc::channel();
+    if let Ok(mut outbox) = outbox.lock() {
+        *outbox = Some(events.clone());
+    }
     let finished = Arc::new(AtomicBool::new(false));
     struct Finish(Arc<AtomicBool>);
     impl Drop for Finish {
@@ -217,13 +238,24 @@ fn follow(lines: Lines, steps: &UnboundedSender<Update>, stop: &AtomicBool, wake
         let (raw, from) = match inbox.recv_timeout(Duration::from_millis(500)) {
             Ok(Event::Cloud(raw)) => (raw, None),
             Ok(Event::Local(raw, from)) => (raw, Some(from)),
+            Ok(Event::Focus(session)) => {
+                let mut raw = link.focus(&session);
+                for (address, _) in link.peers.values() {
+                    let _ = udp.as_ref().map(|s| s.send_to(&raw, address));
+                }
+                raw.push(b'\n');
+                if !outgoing(raw) {
+                    return End::Lost;
+                }
+                continue;
+            }
             Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => return End::Lost,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
         };
         heard = Instant::now();
         match link.receive(&raw, from) {
-            Some(Heard::Step(step)) => {
-                if steps.send(Update::Step(step)).is_err() {
+            Some(Heard::Update(update)) => {
+                if steps.send(update).is_err() {
                     return End::Lost;
                 }
             }
@@ -256,7 +288,7 @@ fn now() -> f64 {
 
 #[derive(Debug, PartialEq)]
 enum Heard {
-    Step(Step),
+    Update(Update),
     Reply(Vec<u8>),
 }
 
@@ -268,6 +300,9 @@ struct Link {
     peers: HashMap<String, (SocketAddr, Instant)>,
     /// Move numbers and the quickest clock difference, per computer.
     seen: HashMap<String, (HashSet<u64>, f64)>,
+    /// The latest focus message, per computer. Older ones no longer matter.
+    newest: HashMap<String, u64>,
+    sent: u64,
 }
 
 impl Link {
@@ -277,6 +312,8 @@ impl Link {
             me: uuid::Uuid::new_v4().simple().to_string(),
             peers: HashMap::new(),
             seen: HashMap::new(),
+            newest: HashMap::new(),
+            sent: 0,
         }
     }
 
@@ -291,6 +328,11 @@ impl Link {
         let mut raw = self.tag(body.as_bytes()).into_bytes();
         raw.extend(body.as_bytes());
         raw
+    }
+
+    fn focus(&mut self, session: &str) -> Vec<u8> {
+        self.sent += 1;
+        self.pack(json!({"kind": "tabs", "n": self.sent, "focus": session}))
     }
 
     fn unpack(&self, raw: &[u8]) -> Option<Value> {
@@ -330,10 +372,21 @@ impl Link {
                     return None;
                 }
                 match message["action"].as_str()? {
-                    "FocusColumnLeft" => Some(Heard::Step(Step::Left)),
-                    "FocusColumnRight" => Some(Heard::Step(Step::Right)),
+                    "FocusColumnLeft" => Some(Heard::Update(Update::Step(Step::Left))),
+                    "FocusColumnRight" => Some(Heard::Update(Update::Step(Step::Right))),
                     _ => None,
                 }
+            }
+            "tabs" => {
+                let number = message["n"].as_u64()?;
+                let focus = message["focus"].as_str()?.to_owned();
+                let tabs = message["tabs"].as_array()?.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect();
+                let newest = self.newest.entry(peer).or_default();
+                if number <= *newest {
+                    return None;
+                }
+                *newest = number;
+                Some(Heard::Update(Update::Tabs { focus, tabs }))
             }
             _ => None,
         }
@@ -368,9 +421,9 @@ mod tests {
             let raw = sent(&link, n, age, action);
             link.receive(&raw, None)
         };
-        assert_eq!(hear(1, 0., "FocusColumnLeft"), Some(Heard::Step(Step::Left)));
+        assert_eq!(hear(1, 0., "FocusColumnLeft"), Some(Heard::Update(Update::Step(Step::Left))));
         assert_eq!(hear(1, 0.1, "FocusColumnLeft"), None);
-        assert_eq!(hear(2, 0.1, "FocusColumnRight"), Some(Heard::Step(Step::Right)));
+        assert_eq!(hear(2, 0.1, "FocusColumnRight"), Some(Heard::Update(Update::Step(Step::Right))));
         assert_eq!(hear(3, 5., "FocusColumnRight"), None);
         assert_eq!(hear(4, 60., "FocusColumnRight"), None);
         assert_eq!(hear(5, 0., "Quit"), None);
@@ -394,7 +447,7 @@ mod tests {
         let (send, incoming) = mpsc::channel();
         drop(send);
         let lines = Lines { incoming, outgoing: Box::new(|_| true) };
-        assert_eq!(follow(lines, &steps, &stop, &wakes), End::NoHub);
+        assert_eq!(follow(lines, &steps, &stop, &wakes, &Outbox::default()), End::NoHub);
 
         let (send, incoming) = mpsc::channel();
         let link = Link::new(KEY);
@@ -404,9 +457,22 @@ mod tests {
         send.send(raw[100..].to_vec()).unwrap();
         drop(send);
         let lines = Lines { incoming, outgoing: Box::new(|_| true) };
-        assert_eq!(follow(lines, &steps, &stop, &wakes), End::Lost);
+        assert_eq!(follow(lines, &steps, &stop, &wakes, &Outbox::default()), End::Lost);
         assert_eq!(rx.try_recv(), Ok(Update::Connected));
         assert_eq!(rx.try_recv(), Ok(Update::Step(Step::Right)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_the_newest_focused_chat_counts() {
+        let (mut phone, laptop) = (Link::new(KEY), Link::new(KEY));
+        let tabs = |n: u64, focus: &str| laptop.pack(json!({"kind": "tabs", "n": n, "focus": focus, "tabs": ["aaaaaaaa"]}));
+        let update = |focus: &str| Some(Heard::Update(Update::Tabs { focus: focus.into(), tabs: vec!["aaaaaaaa".into()] }));
+        assert_eq!(phone.receive(&tabs(2, "b"), None), update("b"));
+        assert_eq!(phone.receive(&tabs(2, "b"), None), None, "the slower route repeats it");
+        assert_eq!(phone.receive(&tabs(1, "a"), None), None);
+        assert_eq!(phone.receive(&tabs(3, "a"), None), update("a"));
+        let body = laptop.unpack(&phone.focus("c")).unwrap();
+        assert_eq!((body["kind"].as_str(), body["n"].as_u64(), body["focus"].as_str()), (Some("tabs"), Some(1), Some("c")));
     }
 }
