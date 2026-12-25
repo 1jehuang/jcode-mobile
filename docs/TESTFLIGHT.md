@@ -4,6 +4,13 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798231787, Sync tabs with my computer, December 25, 2026 (UTC)
+
+- **Internal only.** At 21:07:14 UTC App Store Connect showed build `46b7eba2-67bc-4f73-acc4-3c6707b04a5b` as `VALID`, unexpired and `IN_BETA_TESTING` internally. It was in the Public Beta group with external state `READY_FOR_BETA_SUBMISSION`. JcodeTestFlightOrdinal `124`. The Discord message was not checked.
+- **Signed Mobile** `c331004c04988a14c566e913fe3ae5901f937105`. **Jcode** `7a816b9ab95f3ebdf838e91b2b3f83a785d69bac`, local and not pushed when signed. **IPA SHA-256** `ef010fbbfc48fe4dc3ec971da9a39d705e7b620af0dabd8a2f02ed2ea2d08458`. Source SHA-256 `66ddf6d6c338c28b94b09a6478cb8f2e5ac316b1e53893018101a774a475cea7`.
+- All 1,652 tests (25 ignored) and clippy passed on the signed Mobile commit. Text-only notes. No physical iPhone test.
+- A stand-in phone received computer tab changes in 86 ms through Jcode Cloud. Not iPhone or Wi-Fi timing.
+
 ## Build 1798223533, Follow my ring, December 25, 2026 (UTC)
 
 - **External release.** At 18:42:24 UTC App Store Connect showed build `fd566d72-2ecd-44bd-9362-9228d78fbfe3` as `VALID`, unexpired, in Public Beta and `IN_BETA_TESTING` internally and externally. JcodeTestFlightOrdinal `123`. The Discord message was not checked.
