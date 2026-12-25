@@ -18,6 +18,9 @@ pub struct Prefs {
     /// Off by default: a newer laptop focus can hand off to this phone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mobile_tab_only: bool,
+    /// Off by default: ring swipes at the computer also move between chats here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_ring: bool,
     /// Avoid negotiating a hands-free route on every recording unless requested.
     /// Older builds wrote true for Off, but omitted the key entirely for Auto.
     #[serde(skip_serializing_if = "is_true")]
@@ -34,6 +37,7 @@ impl Default for Prefs {
             default_dir: None,
             default_dir_execution: false,
             mobile_tab_only: false,
+            follow_ring: false,
             disable_bluetooth_mic: true,
         }
     }

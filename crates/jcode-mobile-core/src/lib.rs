@@ -23,6 +23,7 @@ pub mod inline_html;
 pub mod mobile_sync;
 pub mod prefs;
 pub mod routes;
+pub mod ring_remote;
 mod serving;
 pub mod session;
 pub mod startup_sessions;

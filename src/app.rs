@@ -95,6 +95,7 @@ mod session_facts;
 mod composer_context;
 mod composer_environments;
 mod composer_usage;
+mod ring_follow;
 mod sidebar;
 mod startup_tabs;
 mod startup_cloud;
@@ -180,6 +181,7 @@ pub struct MobileApp {
     focus_code: bool,
     signing_in: bool,
     auth_generation: u64,
+    ring: ring_follow::RingFollow,
     blur_on_render: bool,
     sign_in_error: Option<String>,
     /// Account deletion: 0 idle, 1 armed (second tap confirms), 2 in flight.
@@ -475,6 +477,7 @@ impl MobileApp {
             focus_code: false,
             signing_in: false,
             auth_generation: 0,
+            ring: Default::default(),
             blur_on_render: false,
             // Dev hook: JCODE_MOBILE_ERROR=text shows a sign-in error banner.
             sign_in_error: std::env::var("JCODE_MOBILE_ERROR").ok(),
@@ -994,6 +997,7 @@ impl MobileApp {
         self.register_push(cx);
         self.ensure_account_profile(cx);
         self.begin_startup_local(cx);
+        self.sync_ring(false, cx);
         #[cfg(target_os = "ios")]
         if !self.offline {
             cx.background_spawn(async { crate::voice_capture::warm_session() }).detach();
@@ -1899,6 +1903,7 @@ impl MobileApp {
             jcode_mobile_core::transcript_cache::clear_session_list();
         }
         self.account = None;
+        self.sync_ring(false, cx);
         self.login_token = None;
         self.screen = Screen::SignIn;
         cx.notify();
@@ -4512,6 +4517,7 @@ impl MobileApp {
                         .child(ink_divider(t.border))
                         .child(default_dir)
                         .child(self.render_opening_tab(t, cx))
+                        .child(self.render_ring_setting(t, cx))
                         .when(
                             cfg!(target_os = "ios")
                                 || (cfg!(target_os = "linux") && self.offline && self.device.is_some()),

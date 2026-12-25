@@ -1345,6 +1345,19 @@
       "renderer": true
     },
     {
+      "owner": "src/app/ring_follow.rs::impl:MobileApp::render_ring_setting",
+      "renderer": true,
+      "handler": false,
+      "events": { "on_click": 1 },
+      "controls": { "outline_button:literal:follow-ring": 1 },
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/ring_follow.rs::tests::the_switch_is_off_until_tapped"
+      ], "note": "Tap the switch on and off in the offline Settings screen. Connection status copy and saving are not hit-tested." },
+      { "kind": "platform_device_required", "tests": [
+      ], "note": "Verify real ring swipes, the iOS local network prompt and both routes on one iPhone with a computer running the relay." }]
+    },
+    {
       "owner": "src/app/notification_demo.rs::alert_panel",
       "renderer": true,
       "handler": false,

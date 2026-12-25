@@ -368,6 +368,7 @@ enum Command {
         reply: mpsc::Sender<std::result::Result<Vec<u8>, String>>,
     },
     Open {
+        command: &'static str,
         deadline: Instant,
         reply: mpsc::Sender<Result<ApiChannel>>,
     },
@@ -378,6 +379,13 @@ struct ApiChannel {
     incoming: mpsc::Receiver<Vec<u8>>,
     startup_failed: Arc<AtomicBool>,
     outgoing: tokio::sync::mpsc::UnboundedSender<Outgoing>,
+}
+
+/// Raw bytes of one built-in remote command. `outgoing` returns false once closed.
+/// Dropping it closes only this channel, never the shared master.
+pub(crate) struct Lines {
+    pub incoming: mpsc::Receiver<Vec<u8>>,
+    pub outgoing: Box<dyn Fn(Vec<u8>) -> bool + Send>,
 }
 
 enum Outgoing {
@@ -595,7 +603,7 @@ impl CloudSsh {
                                     });
                                 });
                             }
-                            Some(Command::Open { deadline, reply }) => {
+                            Some(Command::Open { command, deadline, reply }) => {
                                 let session = session.clone();
                                 tokio::spawn(async move {
                                     let t_open = Instant::now();
@@ -617,7 +625,7 @@ impl CloudSsh {
                                             // No exec reply wait: the API hello is pipelined
                                             // behind it (saves one round trip). A refused exec
                                             // closes the channel, so hello still fails cleanly.
-                                            channel.exec(false, REMOTE_COMMAND).await
+                                            channel.exec(false, command).await
                                                 .map_err(|e| failed(format!("SSH API exec failed: {e}")))?;
                                             Ok(channel)
                                         },
@@ -719,6 +727,23 @@ impl CloudSsh {
             .map(|(client, _)| client)
     }
 
+    /// Run a fixed command from this crate and exchange raw bytes with it.
+    pub(crate) fn open_lines(&self, command: &'static str) -> Result<Lines> {
+        let (reply, result) = mpsc::channel();
+        self.0
+            .commands
+            .send(Command::Open { command, deadline: Instant::now() + OPEN_TIMEOUT, reply })
+            .map_err(|_| Error::new(ErrorKind::Disconnected, "SSH master closed"))?;
+        let ApiChannel { incoming, outgoing, .. } =
+            result.recv_timeout(OPEN_TIMEOUT).map_err(|_| startup_timeout())??;
+        let master = self.clone();
+        let outgoing = Box::new(move |bytes| {
+            let _keep_connected = &master;
+            outgoing.send(Outgoing::Data(bytes)).is_ok()
+        });
+        Ok(Lines { incoming, outgoing })
+    }
+
     fn open_prepared_client_timeout(&self, timeout: Duration) -> Result<PreparedApiClient> {
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             Error::new(
@@ -732,7 +757,7 @@ impl CloudSsh {
         let (reply, result) = mpsc::channel();
         self.0
             .commands
-            .send(Command::Open { deadline, reply })
+            .send(Command::Open { command: REMOTE_COMMAND, deadline, reply })
             .map_err(|_| Error::new(ErrorKind::Disconnected, "SSH master closed"))?;
         let channel = match result.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {

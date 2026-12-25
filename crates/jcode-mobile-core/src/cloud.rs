@@ -218,29 +218,8 @@ const INSPECTION_CONNECT: Duration = Duration::from_secs(10);
 /// master (no network round trip), then this device's direct key, and only
 /// then the control plane, with a short deadline instead of provisioning's.
 pub(crate) fn inspection_ssh(account: &Account) -> Result<crate::cloud_ssh::CloudSsh, String> {
-    let cached = {
-        let mut cache = warm_target().lock().unwrap();
-        cache
-            .as_mut()
-            .and_then(|entry| entry.for_account(account, Instant::now()))
-    };
-    if let Some(ssh) = cached.filter(|ssh| !ssh.is_closed()) {
-        return Ok(ssh.master().clone());
-    }
-    if let Some(state) = crate::cloud_direct::load_or_create(account)
-        && let (Some(target), Some(key)) = (state.target(), state.key())
-    {
-        match crate::cloud_ssh::CloudSsh::connect_timeout(
-            target,
-            key,
-            crate::cloud_direct::DIRECT_AUTH_TIMEOUT,
-        ) {
-            Ok(ssh) => return Ok(cache_master(account, ssh).master().clone()),
-            Err(error) if error.kind == jcode_sdk::ErrorKind::HostKeyMismatch => {
-                crate::cloud_direct::forget_target(account);
-            }
-            Err(_) => {}
-        }
+    if let Some(ssh) = known_ssh(account) {
+        return Ok(ssh);
     }
     let unreachable = || "Could not reach your cloud machine for inspection".to_string();
     let key = crate::cloud_ssh::CloudSshKey::generate(CLIENT_NAME)
@@ -260,6 +239,36 @@ pub(crate) fn inspection_ssh(account: &Account) -> Result<crate::cloud_ssh::Clou
         }
     };
     Ok(cache_master(account, ssh).master().clone())
+}
+
+/// The already authenticated master, or this device's saved direct route.
+/// Never contacts the control plane and never wakes a sleeping machine.
+pub(crate) fn known_ssh(account: &Account) -> Option<crate::cloud_ssh::CloudSsh> {
+    let cached = {
+        let mut cache = warm_target().lock().unwrap();
+        cache
+            .as_mut()
+            .and_then(|entry| entry.for_account(account, Instant::now()))
+    };
+    if let Some(ssh) = cached.filter(|ssh| !ssh.is_closed()) {
+        return Some(ssh.master().clone());
+    }
+    if let Some(state) = crate::cloud_direct::load_or_create(account)
+        && let (Some(target), Some(key)) = (state.target(), state.key())
+    {
+        match crate::cloud_ssh::CloudSsh::connect_timeout(
+            target,
+            key,
+            crate::cloud_direct::DIRECT_AUTH_TIMEOUT,
+        ) {
+            Ok(ssh) => return Some(cache_master(account, ssh).master().clone()),
+            Err(error) if error.kind == jcode_sdk::ErrorKind::HostKeyMismatch => {
+                crate::cloud_direct::forget_target(account);
+            }
+            Err(_) => {}
+        }
+    }
+    None
 }
 
 /// Drop a cached master that an inspection found dead, so a retry reconnects.

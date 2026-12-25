@@ -3686,6 +3686,7 @@ dependencies = [
  "jcode-sdk",
  "log",
  "rand 0.10.3",
+ "ring",
  "russh",
  "security-framework",
  "serde",

@@ -83,6 +83,7 @@ cat > "$APP/Info.plist" <<PLIST
   </dict>
   <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Record sound for videos you attach. When you dictate a message, Jcode sends your audio to Nari to transcribe it into your draft.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>When Follow my ring is on, receive ring swipes directly from your computer on the same network.</string>
   <key>NSCameraUsageDescription</key><string>Show a live preview when you tap + and let you take photos or videos to attach to a message.</string>
   <key>DTPlatformName</key><string>iphoneos</string>
   <key>DTPlatformVersion</key><string>27.1</string>

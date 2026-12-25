@@ -254,6 +254,7 @@ impl MobileApp {
                     return;
                 }
                 notify::clear_badge();
+                self.wake_ring();
                 jcode_mobile_core::timing::event("app foreground", &format!("tabs={}", 1 + self.parked.len()));
                 // Sockets often die silently while suspended. Probe every
                 // live tab now and cut any pending reconnect backoff short.

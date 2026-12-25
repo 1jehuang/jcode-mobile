@@ -1,0 +1,192 @@
+//! Swipes on a ring worn at the computer also move between chats here. Off by
+//! default: only this switch may keep a connection to the cloud machine open.
+use super::{MobileApp, Screen, a11y::A11yExt as _, label, outline_button};
+use crate::theme::Theme;
+use gpui::{AnyElement, Context, div, prelude::*, px};
+use jcode_mobile_core::{
+    PrefsStore,
+    ring_remote::{RingRemote, Step, Update},
+};
+
+#[derive(Default)]
+pub(super) struct RingFollow {
+    remote: Option<RingRemote>,
+    status: Option<Update>,
+}
+
+impl MobileApp {
+    /// Match the connection to the switch and the signed-in account.
+    /// `asked` is a tap on the switch, which may look the machine up.
+    pub(super) fn sync_ring(&mut self, asked: bool, cx: &mut Context<Self>) {
+        self.ring = RingFollow::default();
+        if !self.prefs.follow_ring || self.offline {
+            return;
+        }
+        let Some(account) = self.account.clone() else {
+            return;
+        };
+        let generation = self.auth_generation;
+        let (remote, mut updates) = RingRemote::start(account, asked);
+        self.ring.remote = Some(remote);
+        cx.spawn(async move |this, cx| {
+            // Replacing or dropping the remote closes this channel.
+            while let Some(update) = updates.recv().await {
+                let live = this.update(cx, |this, cx| {
+                    let live = this.account.is_some() && this.auth_generation == generation;
+                    if live {
+                        this.ring_update(update, cx);
+                    }
+                    live
+                });
+                if !matches!(live, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn wake_ring(&self) {
+        if let Some(remote) = &self.ring.remote {
+            remote.wake();
+        }
+    }
+
+    fn ring_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        match update {
+            Update::Step(step) => self.ring_step(step, cx),
+            status => {
+                self.ring.status = Some(status);
+                cx.notify();
+            }
+        }
+    }
+
+    /// The same move as a finished swipe. A finger, a recording or an open
+    /// sheet on this phone always wins, and the ends never create a chat.
+    fn ring_step(&mut self, step: Step, cx: &mut Context<Self>) {
+        if self.screen != Screen::Chat
+            || self.map.visible()
+            || self.drawer_open
+            || self.has_tab_interaction()
+            || self.voice.recording.is_some()
+        {
+            return;
+        }
+        let (previous, next) = self.swipe_neighbors();
+        let (direction, target) = match step {
+            Step::Left => (-1, previous),
+            Step::Right => (1, next),
+        };
+        if let Some(id) = target {
+            self.swipe.finish_settle();
+            self.record_review_page(direction, id);
+            self.focus_tab(id, cx);
+        }
+    }
+
+    pub(super) fn render_ring_setting(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.prefs.follow_ring;
+        let title = if on { "Follow my ring: On" } else { "Follow my ring: Off" };
+        let hint = match (on, &self.ring.status) {
+            (false, _) => "Swipe the ring paired with your computer to move between chats here too.",
+            (true, Some(Update::Connected)) => "Connected. Ring swipes move between chats here too.",
+            (true, Some(Update::NoRelay)) => "No ring relay found on your cloud machine. Set it up on your computer first.",
+            (true, Some(Update::Unreachable)) => "Can't reach your cloud machine. Trying again.",
+            (true, _) => "Connecting to your cloud machine…",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                outline_button("follow-ring", title, true, t)
+                    .text_size(crate::system::fs(14.).min(px(22.5)))
+                    .a11y_button(title)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.follow_ring = !this.prefs.follow_ring;
+                        if !this.offline && PrefsStore::default_location().save(&this.prefs).is_err() {
+                            this.prefs.follow_ring = !this.prefs.follow_ring;
+                            this.toast("Could not save the ring setting.");
+                        } else {
+                            crate::haptics::play(crate::haptics::Haptic::Selection);
+                            this.sync_ring(true, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(label(hint, t.text_secondary, 11.).whitespace_normal())
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::account_coverage::{mount, settle_settings_fixture, tap};
+    use crate::app::navigation_coverage;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn ring_steps_match_swipes_and_yield_to_the_phone(cx: &mut TestAppContext) {
+        let (view, cx) = navigation_coverage::mount(cx);
+        view.update(cx, |app, cx| {
+            let rows = [("first", 1), ("second", 2), ("third", 3)].map(|(id, column)| {
+                serde_json::from_value(serde_json::json!({
+                    "source": "local", "live": true, "session_id": id, "host": "alpha", "title": id,
+                    "layout": {"output": 1, "workspace": 1, "column": column, "row": 1,
+                        "focused": column == 1, "active": false}
+                }))
+                .unwrap()
+            });
+            let account = app.account.clone().unwrap();
+            let (generation, epoch) = (app.auth_generation, app.synced.refresh_epoch);
+            assert!(app.apply_synced_catalog(&account, generation, epoch, false, Ok(rows.into()), cx));
+            let first = app.tab_order.iter().copied()
+                .find(|&id| app.tab_session(id).unwrap().session_id.as_deref() == Some("first"))
+                .unwrap();
+            app.focus_tab(first, cx);
+            let start = app.active_tab;
+            let target = app.swipe_neighbors().1.expect("a chat to the right");
+            let (step, back) = (Step::Right, Step::Left);
+            app.ring_update(Update::Step(step), cx);
+            assert_eq!(app.active_tab, target);
+            app.ring_update(Update::Step(back), cx);
+            assert_eq!(app.active_tab, start);
+
+            // Running off either end stays put and never makes a chat.
+            let tabs = app.tab_order.len();
+            for _ in 0..tabs + 2 {
+                app.ring_update(Update::Step(Step::Left), cx);
+            }
+            assert_eq!(app.swipe_neighbors().0, None);
+            assert_eq!(app.tab_order.len(), tabs);
+
+            let current = app.active_tab;
+            app.screen = Screen::Settings;
+            app.ring_update(Update::Step(Step::Right), cx);
+            app.screen = Screen::Chat;
+            app.drawer_open = true;
+            app.ring_update(Update::Step(Step::Right), cx);
+            assert_eq!(app.active_tab, current);
+        });
+    }
+
+    #[gpui::test]
+    fn the_switch_is_off_until_tapped(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            assert!(!app.prefs.follow_ring);
+            app.screen = Screen::Settings;
+            cx.notify();
+        });
+        settle_settings_fixture(&view, cx);
+        tap(cx, "follow-ring");
+        view.read_with(cx, |app, _| {
+            assert!(app.prefs.follow_ring);
+            assert!(app.ring.remote.is_none(), "offline previews never connect");
+        });
+        tap(cx, "follow-ring");
+        view.read_with(cx, |app, _| assert!(!app.prefs.follow_ring));
+    }
+}

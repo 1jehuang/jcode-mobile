@@ -40,7 +40,7 @@ pub(super) struct State {
     // Dropped with the login, including direct account replacement.
     pub(super) next_cloud: Option<jcode_mobile_core::connection::CloudPreparation>,
     pub(super) layout: super::niri_layout::State,
-    refresh_epoch: u64,
+    pub(super) refresh_epoch: u64,
     last_request: Option<std::time::Instant>,
     inventory_timer: bool,
     chats: std::collections::HashMap<u64, chat::LocalChat>,
@@ -996,7 +996,7 @@ impl MobileApp {
         generation == self.auth_generation && same_account(self.account.as_ref(), account)
     }
 
-    fn apply_synced_catalog(
+    pub(super) fn apply_synced_catalog(
         &mut self,
         account: &Account,
         generation: u64,

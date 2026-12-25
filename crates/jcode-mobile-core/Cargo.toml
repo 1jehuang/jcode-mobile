@@ -25,6 +25,8 @@ jcode-compaction-core = { git = "https://github.com/1jehuang/jcode", rev = "747e
 # Match the SDK's pure-Rust SSH stack, with RSA disabled.
 russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }
 rand = "0.10"
+# Signs ring relay messages. Already linked by russh.
+ring = "0.17"
 tokio = { version = "1", features = ["rt", "sync", "time", "net", "io-util", "macros"] }
 log = "0.4"
 # Photo attachments travel as base64 in the harness API.
