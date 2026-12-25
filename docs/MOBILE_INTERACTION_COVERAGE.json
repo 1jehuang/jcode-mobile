@@ -1715,8 +1715,16 @@
       "coverage": [{ "kind": "gap", "tests": [], "note": "Scrollbar thumb geometry, visibility at scroll boundaries, and physical device rendering have no dedicated visual regression yet. Existing transcript scrolling tests do not independently assert this new indicator." }]
     },
     {
-      "controls": { "debug_selector:literal:banner-text": 1 },
+      "controls": { "debug_selector:literal:banner-text": 1, "debug_selector:literal:provider-block-title": 1 },
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Offline policy notices check warning tint, title and detail bounds, dismissal without routing or retry, and inert parked previews in populated and empty chats. Native VoiceOver and device pixels need separate verification.",
+          "tests": [
+            "src/app/composer_coverage.rs::provider_block_fits_and_dismisses_without_reconnecting_or_routing",
+            "src/app/panel_preview.rs::tests::provider_block_stays_visible_and_inert_in_the_parked_panel"
+          ]
+        },
         {
           "kind": "state_model_mocked",
           "note": "Dismissal routing is tested under empty/history error targets. Long-message text and banner bounds are checked across repeated frames at 320/390 points without interaction. These are geometry assertions, not independent painted-glyph verification.",

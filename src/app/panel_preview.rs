@@ -13,7 +13,8 @@ impl MobileApp {
         // The preview has its own history, but must never mark a parked
         // transport connected just to hide a transient opening indicator.
         let loaded = self.has_local_history(id) || !session.transcript.is_empty();
-        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded && !self.phone_offline();
+        let block = session.error_banner.as_deref().and_then(ProviderBlock::from_detail);
+        let opening = parked.lazy_startup && session.session_id.is_some() && !loaded && !self.phone_offline() && block.is_none();
         let mut status = if let Some(issue) = self.link_notice(id, session)
             && issue.kind != connection_feedback::Kind::Connecting
             && (!parked.lazy_startup || self.phone_offline())
@@ -26,9 +27,10 @@ impl MobileApp {
         };
         let earlier = self.earlier_preview_label(id);
         let glass = glass::Glass::default();
-        let rate_limit = session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
+        let rate_limit = block.is_none() && session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
         let queue = self.pending_prompts(id, t, cx);
         let empty = session.selected_repo.is_none() && queue.is_none() && earlier.is_none()
+            && (block.is_none() || self.room_for_home_notice(window))
             && session.transcript.is_empty() && session.notices.is_empty() && !session.is_reasoning && !rate_limit;
         let feedback = if !empty && (!parked.lazy_startup || self.phone_offline()) {
             self.link_notice(id, session).map(connection_feedback::Placement::Docked)
@@ -396,6 +398,46 @@ Third output line".into(),
         check(cx, "preview-pinned-todos", "preview-entry-1", &preview);
         assert_eq!(preview.offset(), handle.offset());
         assert_eq!(preview.max_offset(), handle.max_offset());
+    }
+
+    #[gpui::test]
+    fn provider_block_stays_visible_and_inert_in_the_parked_panel(cx: &mut TestAppContext) {
+        use jcode_mobile_core::jcode_sdk::{ApiEvent, TurnStopReason};
+
+        for with_history in [false, true] {
+            let (view, cx) = mount(cx);
+            view.update(cx, |app, cx| {
+                app.session.phase = ConnectionPhase::Connected;
+                app.session.session_id = Some("parked".into());
+                if with_history { app.session.transcript.push(history(1)); }
+                app.session.apply(ConnectionOutput::Event(ApiEvent::TurnStopped {
+                    session_id: "parked".into(), reason: TurnStopReason::ProviderGuardrail,
+                    provider_stop_reason: Some("refusal".into()), message: "quota in private detail".into(),
+                }));
+                cx.notify();
+            });
+            draw(cx);
+            let title = cx.debug_bounds("provider-block-title").unwrap();
+            let detail = cx.debug_bounds("banner-text").unwrap();
+            park_and_preview(&view, cx);
+            let preview = cx.debug_bounds("banner-text").expect("parked detail");
+            assert_eq!(cx.debug_bounds("provider-block-title").unwrap().size, title.size);
+            assert_eq!(preview.size, detail.size);
+            near(preview.top(), detail.top(), "parked block");
+            assert!(cx.debug_bounds("account-router").is_none());
+            assert!(cx.debug_bounds("err").is_none() && cx.debug_bounds("err-empty").is_none());
+            let point = point(preview.right() - px(10.), preview.center().y);
+            assert!(point.x > px(0.) && cx.debug_bounds("panel-preview-0").unwrap().contains(&point));
+            cx.simulate_click(point, Modifiers::default());
+            draw(cx);
+            view.read_with(cx, |app, cx| {
+                assert_eq!(app.active_tab, 1);
+                assert_eq!(app.composer.read(cx).text(), "Current draft");
+                assert!(app.session.error_banner.is_none());
+                let block = ProviderBlock::from_stop_reason("refusal").unwrap();
+                assert_eq!(app.parked[0].session.error_banner.as_deref(), Some(block.detail()));
+            });
+        }
     }
 
     #[gpui::test]

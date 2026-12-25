@@ -11,6 +11,7 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     AnyElement, App, Context, Entity, Hsla, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
+use jcode_core::provider_block::ProviderBlock;
 use jcode_mobile_core::{
     Account, AccountStore, Config, Connection, ConnectionOutput, ConnectionPhase, LocalIntent,
     Prefs, PrefsStore, Request, Role, SessionState, ToolStatus, TranscriptEntry, Workspace, cloud,
@@ -1192,6 +1193,7 @@ impl MobileApp {
     }
 
     fn dismiss_chat_error(&mut self, empty: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let blocked = self.session.error_banner.as_deref().and_then(ProviderBlock::from_detail).is_some();
         let review = self.can_review_cloud_account();
         self.session.apply_intent(LocalIntent::DismissError);
         if review {
@@ -1199,7 +1201,7 @@ impl MobileApp {
             // resend the prompt, or replace the current connection.
             window.blur(cx);
             self.model_picker = true;
-        } else if empty || matches!(self.session.phase, ConnectionPhase::Failed { .. }) {
+        } else if !blocked && (empty || matches!(self.session.phase, ConnectionPhase::Failed { .. })) {
             self.reconnect(cx);
         }
         cx.notify();
@@ -3016,18 +3018,21 @@ impl MobileApp {
         } else {
             self.session.error_banner.clone()
         };
+        let block = chat_error.as_deref().and_then(ProviderBlock::from_detail);
+        let spoken = block.map(|b| format!("{}. {} Dismiss.", ProviderBlock::TITLE, b.detail()));
         if let Some(err) = chat_error.as_deref() {
             rows.push(
                 banner(err, t.error, t)
                     .id("err")
                     .debug_selector(|| "err".into())
+                    .when_some(spoken.clone(), |d, label| d.a11y_button(label))
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.dismiss_chat_error(false, window, cx);
                     }))
                     .into_any_element(),
             );
-            if jcode_mobile_core::account_usage::is_rate_limit(err) {
+            if block.is_none() && jcode_mobile_core::account_usage::is_rate_limit(err) {
                 rows.push(account_router_card(&self.session, t).into_any_element());
             }
         }
@@ -3040,7 +3045,11 @@ impl MobileApp {
             && entries.is_empty()
             && self.session.notices.is_empty()
             && !self.session.is_reasoning
-            && !self.session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit);
+            && if block.is_some() {
+                self.room_for_home_notice(window)
+            } else {
+                !self.session.error_banner.as_deref().is_some_and(jcode_mobile_core::account_usage::is_rate_limit)
+            };
         if (empty && !self.is_local_chat()) || self.drawer_open
             || self.screen_width(window) >= ios_system::WIDE_MIN
         {
@@ -3102,6 +3111,7 @@ impl MobileApp {
                         banner(&e, t.error, t)
                             .id("err-empty")
                             .debug_selector(|| "err-empty".into())
+                            .when_some(spoken, |d, label| d.a11y_button(label))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.dismiss_chat_error(true, window, cx);
                             })),
@@ -3394,6 +3404,15 @@ impl MobileApp {
         } else {
             todo_completion::Placement::pinned(card)
         }
+    }
+
+    /// Leave room for the fixed home illustration, the scaled title and
+    /// explanation, and a multi-line draft. Otherwise the notice itself is
+    /// scrollable transcript content, even before any history has arrived.
+    fn room_for_home_notice(&self, window: &Window) -> bool {
+        // 160pt illustration and gutters, seven notice lines, six editor
+        // lines, then the repository and route rows.
+        self.chat_height(window) >= 160. + 15. * f32::from(crate::system::fs(20.))
     }
 
     /// Both focused and parked chats use the same home layout. The live
@@ -4717,8 +4736,17 @@ fn account_router_card(session: &SessionState, t: &Theme) -> gpui::Div {
 }
 
 fn banner(msg: &str, tint: Hsla, t: &Theme) -> gpui::Div {
+    // The reducer already replaced the wire message with an exact, safe detail.
+    // Never re-parse arbitrary provider errors on the render path.
+    let block = ProviderBlock::from_detail(msg);
+    let (symbol, tint) = if block.is_some() {
+        (ProviderBlock::SYMBOL, t.metric_colors().1)
+    } else {
+        ("✗", tint)
+    };
     div()
         .w_full()
+        .when(block.is_some(), |d| d.flex_none().min_h(px(44.)))
         .relative()
         .px(px(10.))
         .py(px(8.))
@@ -4726,16 +4754,21 @@ fn banner(msg: &str, tint: Hsla, t: &Theme) -> gpui::Div {
         .bg(with_alpha(tint, 0.06))
         .ink_border(6., with_alpha(tint, 0.3))
         .overflow_hidden()
-        .child(label("✗", tint, 12.).absolute().left(px(10.)).top(px(8.)))
+        .child(label(symbol, tint, 12.).absolute().left(px(10.)).top(px(8.)))
         // Use block layout, not a flex text item: native GPUI can otherwise
         // reserve wrapped height while painting an intrinsic-width single line.
         .child(
-            div().pl(px(20.)).child(
-                label(msg.to_string(), t.text, 12.)
+            div().pl(px(20.))
+                .when(block.is_some(), |d| d.child(
+                    label(ProviderBlock::TITLE, tint, 13.)
+                        .debug_selector(|| "provider-block-title".into())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .w_full().whitespace_normal().mb(px(3.)),
+                ))
+                .child(label(msg.to_string(), t.text, 12.)
                     .debug_selector(|| "banner-text".into())
                     .w_full()
-                    .whitespace_normal(),
-            ),
+                    .whitespace_normal()),
         )
 }
 

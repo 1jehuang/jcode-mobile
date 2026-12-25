@@ -476,6 +476,60 @@ fn transcript_and_empty_error_banners_dismiss_safely_offline(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn provider_block_fits_and_dismisses_without_reconnecting_or_routing(cx: &mut TestAppContext) {
+    use jcode_mobile_core::jcode_sdk::{ApiEvent, api::ErrorCode};
+
+    for (width, height, scale, light) in [(390., 844., 1., false), (320., 568., 1.6, true)] {
+        let _settings = crate::system::settings_fixture(scale, true, light);
+        let (view, cx) = mount(cx);
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        for with_history in [false, true] {
+            view.update(cx, |app, cx| {
+                app.device = Some((width, height));
+                app.session.phase = ConnectionPhase::Connected;
+                app.session.session_id = Some("provider-block".into());
+                app.session.routes = serde_json::from_value(serde_json::json!([
+                    {"model":"model","provider":"OpenAI","api_method":"serverless:openai","available":true,"detail":""}
+                ])).unwrap();
+                app.session.transcript = if with_history { vec![entry(7, "Preserved history")] } else { vec![] };
+                app.session.apply(ConnectionOutput::Event(ApiEvent::Error {
+                    code: ErrorCode::InvalidRequest,
+                    message: "invalid_request (cyber_policy): quota; selected serverless account is not in the uploaded vault".into(),
+                }));
+                app.composer.update(cx, |input, cx| input.set_text("Keep this draft", cx));
+                cx.notify();
+            });
+            draw(cx);
+            let target = if with_history || height == 568. { "err" } else { "err-empty" };
+            let card = cx.debug_bounds(target).unwrap();
+            let title = cx.debug_bounds("provider-block-title").unwrap();
+            let detail = cx.debug_bounds("banner-text").unwrap();
+            assert!(card.left() >= px(0.) && card.right() <= px(width));
+            assert!(card.size.height >= px(44.) && card.bottom() <= cx.debug_bounds("chat-composer").unwrap().top());
+            assert!(title.top() >= card.top() && title.bottom() <= detail.top());
+            assert!(detail.left() > card.left() && detail.right() < card.right() && detail.bottom() <= card.bottom());
+            assert!(cx.debug_bounds("account-router").is_none());
+            cx.update(|window, cx| {
+                let tint = with_alpha(Theme::get(cx).metric_colors().1, 0.06);
+                assert!(window.painted_quads().iter().any(|quad| {
+                    quad.bounds == card.scale(window.scale_factor()) && quad.background.as_solid() == Some(tint)
+                }), "warning tint missing for light={light}");
+            });
+            tap(cx, target);
+            draw(cx);
+            assert!(cx.debug_bounds("provider-block-title").is_none());
+            view.read_with(cx, |app, cx| {
+                assert!(app.session.error_banner.is_none() && !app.session.account_usage_wanted);
+                assert!(!app.model_picker && app.connection.is_none() && app.auto_send.is_none());
+                assert_eq!(app.session.phase, ConnectionPhase::Connected);
+                assert_eq!(app.session.transcript.len(), usize::from(with_history));
+                assert_eq!(app.composer.read(cx).text(), "Keep this draft");
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn missing_cloud_account_opens_routes_without_retrying_or_changing_a_pin(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     for with_history in [false, true] {

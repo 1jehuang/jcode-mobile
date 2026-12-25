@@ -1,6 +1,7 @@
 //! A turn has one and only one submission. A lost SSE response and an attach
 //! to an active session both continue via the same read-only result endpoint.
 use super::*;
+use jcode_core::provider_block::ProviderBlock;
 use jcode_sdk::api::TurnStopReason;
 use std::collections::{HashMap, HashSet};
 
@@ -520,6 +521,7 @@ impl Stream<'_> {
 // can bypass the read-only result lookup, never a prefix or a partial read.
 fn http_rejection(mut response: Response) -> Option<Error> {
     let status = match response.status().as_u16() {
+        400 => "400 Bad Request",
         409 => "409 Conflict",
         502 => "502 Bad Gateway",
         _ => return None,
@@ -543,6 +545,13 @@ fn gateway_rejection(status: &str, body: &str) -> Option<Error> {
         return None;
     }
     let detail = body.strip_prefix("turn execution or persistence failed: ")?;
+    if matches!(status, "400 Bad Request" | "502 Bad Gateway")
+        && let Some(block) = provider_rejection(status, detail)
+    {
+        // The provider may have already run. This is a display-only Internal
+        // error, never proof the local prompt is eligible for resubmission.
+        return Some(fatal(block.detail()));
+    }
     let message = match (status, detail) {
         ("409 Conflict", REFRESH) => LOGIN_REFRESH_FAILED,
         ("502 Bad Gateway", WORKER) => VIDEO_UNSUPPORTED,
@@ -556,6 +565,28 @@ fn gateway_rejection(status: &str, body: &str) -> Option<Error> {
         _ => return None,
     };
     Some(Error::new(ErrorKind::Harness(ErrorCode::InvalidRequest), message))
+}
+
+// The general display classifier also understands quoted transport wrappers.
+// Only a single top-level gateway reason can end a 502 without a result lookup.
+fn provider_rejection(status: &str, detail: &str) -> Option<ProviderBlock> {
+    if detail.trim() != detail || detail.chars().any(char::is_control) {
+        return None;
+    }
+    let screened = status == "400 Bad Request"
+        && detail.starts_with("The model provider rejected the input during content safety screening (HTTP ");
+    if !screened {
+        let (header, reason) = detail.split_once(": ")?;
+        let code = header.strip_prefix("invalid_request (")
+            .or_else(|| header.strip_prefix("invalid_request_error ("))
+            .and_then(|code| code.strip_suffix(')')).unwrap_or(header);
+        if code.is_empty() || !code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            || reason.is_empty() || reason.trim_start() != reason
+        {
+            return None;
+        }
+    }
+    ProviderBlock::from_error(detail)
 }
 
 fn turn_error(status: u16) -> Error {

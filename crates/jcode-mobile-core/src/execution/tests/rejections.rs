@@ -1,11 +1,14 @@
 use super::*;
 use crate::{LocalIntent, SessionImage, SessionState};
+use jcode_core::provider_block::ProviderBlock;
 use jcode_sdk::api::ErrorCode;
 
 // Wire fixtures from the gateway, deliberately independent of the mobile copy.
 const VIDEO: &str = "turn execution or persistence failed: The selected model or route (claude-sonnet-4-6) does not accept video. Choose GPT-6.3 Astra or a video-capable Gemini or OpenRouter model, or remove the attachment.";
 const WORKER: &str = "turn execution or persistence failed: Hosted video requires a compatible submitting worker. Upgrade your Jcode client and reconnect.";
 pub(super) const REFRESH: &str = "turn execution or persistence failed: Jcode could not refresh the selected serverless login. Check /login or choose another account with /model.";
+const POLICY: &str = "turn execution or persistence failed: invalid_request (cyber_policy): private-worker-error";
+const SCREENED: &str = "turn execution or persistence failed: The model provider rejected the input during content safety screening (HTTP 422). Review the message and included context against the provider's policy before sending again.";
 
 #[test]
 fn direct_loopback_rejections_survive_turn_done_on_the_same_connection() {
@@ -149,8 +152,101 @@ fn direct_loopback_rejections_plain_http_are_terminal_without_a_result_lookup() 
 }
 
 #[test]
+fn direct_loopback_provider_block_is_redacted_and_never_a_preflight_receipt() {
+    let cases = [
+        ("400 Bad Request", SCREENED),
+        ("400 Bad Request", POLICY),
+        ("502 Bad Gateway", POLICY),
+        ("502 Bad Gateway", "turn execution or persistence failed: content_policy_violation: private-worker-error"),
+    ];
+    let (port, server) = fixture(move |s| {
+        s.resume();
+        for stream in [false, true] {
+            for (status, body) in cases {
+                let mut post = s.expect("/v1/mobile/turn");
+                if stream {
+                    post.stream();
+                    post.end(status, body.into());
+                } else {
+                    plain(&mut post, status, body, body.len());
+                }
+            }
+        }
+    });
+    let (conn, rx) = Connection::start_with_channel(config(port), Some(SID.into()));
+    let mut state = SessionState::default();
+    while state.transcript.is_empty() || state.session_list.is_empty() || state.available_models.is_empty() {
+        state.apply(rx.recv_timeout(WAIT).unwrap());
+    }
+    for stream in [false, true] {
+        for (_, body) in cases {
+            let block = ProviderBlock::from_error(body.strip_prefix("turn execution or persistence failed: ").unwrap()).unwrap();
+            state.apply_intent(LocalIntent::UserSentMessage("check".into()));
+            let row = state.transcript.last().unwrap().id;
+            conn.send(|id| Request::Message { id, content: "check".into() });
+            let mut reduce = || {
+                let ConnectionOutput::Event(event) = rx.recv_timeout(WAIT).unwrap() else {
+                    panic!("unexpected output during provider rejection");
+                };
+                state.apply(ConnectionOutput::Event(event.clone()));
+                event
+            };
+            if stream { assert!(matches!(reduce(), E::MessageAccepted { .. })); }
+            assert_eq!(reduce(), E::Error { code: ErrorCode::Internal, message: block.detail().into() });
+            assert!(matches!(reduce(), E::TurnDone { session_id, .. } if session_id == SID));
+            assert_eq!(state.error_banner.as_deref(), Some(block.detail()));
+            assert!(state.alerts.iter().all(|a| !a.body.contains(PRIVATE)));
+            assert!(!state.is_processing && state.transcript.last().unwrap().is_prompt());
+            assert_eq!(state.take_rejected_prompt(row), None);
+        }
+    }
+    conn.stop();
+    server.join().unwrap();
+}
+
+#[test]
+fn direct_loopback_provider_block_ambiguous_502_still_reads_the_same_result() {
+    let cases = [
+        (POLICY.to_owned(), 1), // incomplete read
+        (format!("{POLICY}{}", "x".repeat(1024)), 0),
+        (format!("{POLICY}\n{PRIVATE}"), 0),
+        (POLICY.replace("invalid_request", "quoted invalid_request"), 0),
+        (POLICY.replace("invalid_request", "hosted turn not replayable: invalid_request"), 0),
+        (POLICY.replace("invalid_request", "turn failed (400 Bad Request): invalid_request"), 0),
+        (POLICY.replace(PRIVATE, "hosted turn not replayable: rejected"), 0),
+        (POLICY.replace(PRIVATE, ""), 0),
+    ];
+    let count = cases.len();
+    let (port, server) = fixture(move |s| {
+        s.login();
+        s.attach(None);
+        for (body, extra) in cases {
+            let mut post = s.expect("/v1/mobile/turn");
+            let tid = post.headers["x-jcode-turn-id"].clone();
+            plain(&mut post, "502 Bad Gateway", &body, body.len() + extra);
+            drop(post);
+            s.expect(&format!("/v1/sessions/{SID}/turns/{tid}/result"))
+                .ok(json!({"session_id":SID,"turn_id":tid,"response":"recovered"}));
+        }
+    });
+    let client = sdk(port);
+    let events = client.events(Some(SID));
+    client.attach_session(SID).unwrap();
+    for _ in 0..count {
+        client.send_message(SID, "go", vec![], None).unwrap();
+        assert!(matches!(next(&events), E::TextDelta { text, .. } if text == "recovered"));
+        assert!(matches!(next(&events), E::TextDone { .. }));
+        done(&events);
+    }
+    server.join().unwrap();
+}
+
+#[test]
 fn direct_loopback_rejections_do_not_promote_embedded_or_mismatched_errors() {
     let cases = [
+        ("409 Conflict", POLICY.to_owned()),
+        ("502 Bad Gateway", POLICY.replace("invalid_request", "hosted turn not replayable: invalid_request")),
+        ("502 Bad Gateway", format!("{POLICY}{}", "x".repeat(1024))),
         ("409 Conflict", VIDEO.to_owned()),
         ("409 Conflict", format!("{REFRESH} {PRIVATE}")),
         ("502 Bad Gateway", REFRESH.to_owned()),

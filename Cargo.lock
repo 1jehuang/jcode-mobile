@@ -3545,8 +3545,10 @@ dependencies = [
  "chrono",
  "jcode-env 0.1.0",
  "jcode-sys 0.1.0",
+ "jcode-tool-types",
  "libc",
  "rand 0.9.5",
+ "serde_json",
  "unicode-properties",
  "unicode-segmentation",
 ]
@@ -3682,6 +3684,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "dirs 6.0.0",
  "jcode-compaction-core",
+ "jcode-core 0.1.0",
  "jcode-harness-api",
  "jcode-sdk",
  "log",
@@ -3836,6 +3839,13 @@ dependencies = [
  "jcode-storage 0.1.0 (git+https://github.com/1jehuang/jcode?rev=747ec3517a7873088fe7b8a12ed363b31da54530)",
  "jcode-task-types",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jcode-tool-types"
+version = "0.1.0"
+dependencies = [
  "serde_json",
 ]
 

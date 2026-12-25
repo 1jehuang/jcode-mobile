@@ -2,6 +2,7 @@
 //! Driven by the harness API's `ApiEvent` (via jcode-sdk), so the app shares
 //! one protocol with every other jcode client.
 
+use jcode_core::provider_block::ProviderBlock;
 use jcode_sdk::{ApiEvent, HistoryMessage, TurnStopReason, transcript};
 pub use jcode_sdk::transcript::user_prompt_text;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -821,6 +822,9 @@ struct LocalTurn {
     generated_caption: bool,
     /// The wire reports TurnStopped before the terminal Error on failure.
     stopped: Option<AlertTurn>,
+    /// Only the matching Error inherits a typed stop. Keep the wire message
+    /// out of the banner and alert, even if that Error has no policy code.
+    stopped_block: Option<(String, ProviderBlock)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1500,10 +1504,11 @@ impl SessionState {
     }
 
     /// Rate limits show the account router so the user can see what is left.
-    fn want_usage_for(&mut self, message: &str) {
-        if crate::account_usage::is_rate_limit(message) {
+    fn show_error(&mut self, message: String) {
+        if crate::account_usage::is_rate_limit(&message) {
             self.account_usage_wanted = true;
         }
+        self.error_banner = Some(message);
     }
 
     /// The account the router picked for this session, for highlighting.
@@ -1901,7 +1906,7 @@ impl SessionState {
                 self.turn_over();
                 if pending_soft_interrupts.unwrap_or(0) == 0 { self.drain_pending_interrupts(); }
             }
-            TurnStopped { reason, message, .. } => {
+            TurnStopped { reason, message, provider_stop_reason, .. } => {
                 let stopped = if reason == TurnStopReason::Interrupted { None } else { self.alert_turn() };
                 self.turn_over();
                 self.local_turn.stopped = stopped;
@@ -1913,23 +1918,34 @@ impl SessionState {
                 match reason {
                     TurnStopReason::Interrupted => self.notice(NoticeKind::Info, "Interrupted"),
                     _ => {
-                        let message = if message.is_empty() { "The turn stopped".into() } else { message };
-                        self.want_usage_for(&message);
-                        self.error_banner = Some(message)
+                        // ProviderGuardrail alone also covers empty upstream responses.
+                        if let Some(block) = ProviderBlock::from_stop(provider_stop_reason.as_deref(), &message) {
+                            self.local_turn.stopped_block = Some((message, block));
+                            self.error_banner = Some(block.detail().into());
+                        } else {
+                            self.show_error(if message.is_empty() { "The turn stopped".into() } else { message });
+                        }
                     }
                 }
             }
             Error { code, message } => {
                 self.mark_unconfirmed_interrupts();
+                let repeated = self.local_turn.stopped_block.take()
+                    .filter(|(stopped, _)| stopped == &message).map(|(_, block)| block);
                 let turn = self.alert_turn().or_else(|| self.local_turn.stopped.take()
-                    .filter(|_| self.error_banner.as_deref() == Some(&message)));
+                    .filter(|_| repeated.is_some() || self.error_banner.as_deref() == Some(&message)));
                 if code == jcode_sdk::api::ErrorCode::InvalidRequest {
                     self.reject_direct_prompt(&message);
                 }
                 self.turn_over();
-                self.alert(format!("Error: {message}"), turn);
-                self.want_usage_for(&message);
-                self.error_banner = Some(message);
+                if let Some(block) = repeated.or_else(|| ProviderBlock::from_error(&message)) {
+                    self.alert(format!("{}: {}", ProviderBlock::TITLE, block.detail()), turn);
+                    // Don't resurrect a notice dismissed between TurnStopped and Error.
+                    if repeated.is_none() { self.error_banner = Some(block.detail().into()); }
+                } else {
+                    self.alert(format!("Error: {message}"), turn);
+                    self.show_error(message);
+                }
             }
             RuntimeCommandResult { command: jcode_sdk::RuntimeCommand::Info, data, session_id, .. }
                 if self.session_id.as_ref() == Some(&session_id) && self.live_direct_turn()
@@ -3066,6 +3082,80 @@ mod tests {
         assert_eq!(s.alerts[1].body, "Error: offline");
         ev(&mut s, error("other request"));
         assert_eq!(s.alerts[2].turn, None);
+    }
+
+    fn guardrail(reason: Option<&str>, message: &str) -> E {
+        E::TurnStopped {
+            session_id: sid(), reason: TurnStopReason::ProviderGuardrail,
+            provider_stop_reason: reason.map(str::to_owned), message: message.into(),
+        }
+    }
+
+    #[test]
+    fn provider_block_typed_stop_survives_matching_error_and_done_once() {
+        for reason in ["refusal", "content_filter"] {
+            let mut s = SessionState::default();
+            s.apply_intent(LocalIntent::UserSentMessage("check this".into()));
+            let message = "private provider detail mentioning quota and 429";
+            let block = ProviderBlock::from_stop_reason(reason).unwrap();
+            ev(&mut s, guardrail(Some(reason), message));
+            assert_eq!(s.error_banner.as_deref(), Some(block.detail()));
+            assert!(!s.is_processing && s.alerts.is_empty() && !s.account_usage_wanted);
+            let finished = s.turn_finished_at_ms;
+            ev(&mut s, E::Error { code: jcode_sdk::api::ErrorCode::Internal, message: message.into() });
+            ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+            assert_eq!(s.turn_finished_at_ms, finished);
+            assert_eq!(s.error_banner.as_deref(), Some(block.detail()));
+            assert!(!s.account_usage_wanted);
+            assert_eq!(s.alerts.len(), 1);
+            assert_eq!(s.alerts[0].turn.as_ref().unwrap().prompt, "check this");
+            assert!(s.alerts[0].body.contains(ProviderBlock::TITLE));
+            assert!(!s.alerts[0].body.contains("private"));
+            s.apply_intent(LocalIntent::DismissError);
+            assert!(s.error_banner.is_none());
+            ev(&mut s, E::Error { code: jcode_sdk::api::ErrorCode::Internal, message: message.into() });
+            assert_eq!(s.error_banner.as_deref(), Some(message));
+            assert!(s.account_usage_wanted && s.alerts[1].turn.is_none());
+        }
+    }
+
+    #[test]
+    fn provider_block_plain_error_is_sanitized_and_never_requests_usage() {
+        for message in [
+            "invalid_request (cyber_policy): private quota detail",
+            "Stream error: invalid_request_error (content_policy_violation): private detail",
+            r#"OpenAI API error 400 Bad Request: {"error":{"code":"cyber_policy","message":"private"}}"#,
+        ] {
+            let mut s = SessionState::default();
+            ev(&mut s, E::Error { code: jcode_sdk::api::ErrorCode::InvalidRequest, message: message.into() });
+            ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+            assert_eq!(s.error_banner.as_deref(), Some(ProviderBlock::from_error(message).unwrap().detail()));
+            assert!(!s.account_usage_wanted && !s.alerts[0].body.contains("private"));
+            s.apply_intent(LocalIntent::UserSentMessage("next".into()));
+            assert!(s.error_banner.is_none());
+        }
+    }
+
+    #[test]
+    fn provider_block_does_not_mask_empty_guardrails_or_unrelated_failures() {
+        let mut s = SessionState::default();
+        let empty = "The model ended its turn without any visible output (stop_reason: end_turn). The provider returned an empty response; this is usually a transient upstream failure rather than a content filter. Retrying the request may help.";
+        let receipt = "hosted turn not replayable: invalid_request (cyber_policy): rejected";
+        for (reason, message) in [(None, empty), (Some("end_turn"), empty), (Some("content_filter"), receipt)] {
+            ev(&mut s, guardrail(reason, message));
+            assert_eq!(s.error_banner.as_deref(), Some(message));
+            ev(&mut s, E::Error { code: jcode_sdk::api::ErrorCode::Internal, message: message.into() });
+            ev(&mut s, E::TurnDone { session_id: sid(), pending_soft_interrupts: None });
+            assert_eq!(s.error_banner.as_deref(), Some(message));
+        }
+        ev(&mut s, guardrail(Some("refusal"), "stopped"));
+        s.apply_intent(LocalIntent::DismissError);
+        ev(&mut s, E::Error { code: jcode_sdk::api::ErrorCode::Internal, message: "stopped".into() });
+        assert!(s.error_banner.is_none());
+        ev(&mut s, guardrail(Some("refusal"), "stopped"));
+        ev(&mut s, E::Error { code: jcode_sdk::api::ErrorCode::Internal, message: "rate limit".into() });
+        assert_eq!(s.error_banner.as_deref(), Some("rate limit"));
+        assert!(s.account_usage_wanted);
     }
 
     #[test]
