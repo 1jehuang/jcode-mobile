@@ -4,6 +4,13 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798223533, Follow my ring, December 25, 2026 (UTC)
+
+- **External release.** At 18:42:24 UTC App Store Connect showed build `fd566d72-2ecd-44bd-9362-9228d78fbfe3` as `VALID`, unexpired, in Public Beta and `IN_BETA_TESTING` internally and externally. JcodeTestFlightOrdinal `123`. The Discord message was not checked.
+- **Signed Mobile** `8424514caa9a8247e141d515a97dfd779cceca2f`. **Jcode** `8b9e4d31b80677ee962675c57391fddac68b8ab1`, local and not pushed when signed. **IPA SHA-256** `cf6ec898ff3dd23444b87486d18c1c78b50dceaf0837386a0317e776714d0193`. Source SHA-256 `c2c0478543ba75e8629fc28191926e3907ac2a5f5ca8514703925de0387e34ca`.
+- All 1,643 tests and clippy passed on the Mobile commit before the Jcode 1.12.0 version bump. Not rerun after it. Text-only notes. No physical iPhone test.
+- Ring moves through the app's Rust client on a laptop: 40/40 in order on both routes. Median 0.2 ms local plus cloud, 86.5 ms cloud only. Not iPhone or Wi-Fi timings.
+
 ## Build 1798141988, rebuild of 121 with no app changes, December 24, 2026 (UTC)
 
 - **External release.** App Store Connect showed the build as `VALID`, in Public Beta and `IN_BETA_TESTING` internally and externally at 20:12 UTC. JcodeTestFlightOrdinal `122`. Discord message `1585751445314076673`, text only.
