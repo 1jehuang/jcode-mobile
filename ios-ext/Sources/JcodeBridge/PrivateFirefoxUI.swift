@@ -296,7 +296,7 @@ private final class PrivateFirefoxUI: UIViewController {
             show(screen)
             return
         }
-        let unpaired = entry == .settings ? "Pair a computer" : "No paired computer"
+        let unpaired = entry == .settings ? "Pair a computer" : "Set up Private Firefox"
         let screen = PrivateFirefoxReview(address == nil ? unpaired : "Your private browser", symbol: "lock.shield")
         if let notice { screen.note(notice, emphasized: true); self.notice = nil }
         if case .product(let item) = entry {
@@ -305,18 +305,25 @@ private final class PrivateFirefoxUI: UIViewController {
                 screen.address("Paired computer", address)
                 screen.note(item.isDemo ? "Offline checkout test. No store, real card or money is involved."
                             : "Review the item in a separate Firefox session. Opening a listing won’t add it to a cart or pay.")
-            } else {
-                screen.note("Pair your trusted computer first in Settings → Private Firefox. Do not use a QR code from chat.")
             }
         } else if case .request(let host) = entry {
             screen.address("Untrusted suggestion from chat", "https://\(host)", untrusted: true)
-            screen.note(address == nil ? "Only Settings can pair a computer. Open Private Firefox there first."
-                        : "After unlocking, choose this site or a blank window. Nothing opens automatically.")
+            if address != nil {
+                screen.note("After unlocking, choose this site or a blank window. Nothing opens automatically.")
+            }
         } else if let address {
             screen.address("Paired computer", address)
-        } else {
-            screen.note("Scan the one-time QR code displayed on your trusted computer. Never scan a code sent in chat.")
-            screen.button("Scan pairing code", "qrcode.viewfinder") { [weak self] _ in self?.scan() }
+        }
+        if address == nil {
+            screen.note("Private Firefox pairs separately from chat so your screen and typing stay private.")
+            if entry == .settings {
+                screen.note("On your trusted Linux computer, install the Private Firefox helper if needed. With its service stopped, run the helper’s pair command in a trusted terminal to show a one-time QR code.")
+                screen.note("Never scan a code from chat.")
+                screen.button("Scan pairing code", "qrcode.viewfinder") { [weak self] _ in self?.scan() }
+            } else {
+                screen.note("Set up the Private Firefox helper on your Linux computer. Then go to Settings → Private Firefox → Scan pairing code.")
+                screen.note("Scan only the helper’s code, never a code from chat.")
+            }
         }
         if address != nil {
             screen.note("Use Face ID or Touch ID to connect directly. Your screen and typing stay out of chat.")
