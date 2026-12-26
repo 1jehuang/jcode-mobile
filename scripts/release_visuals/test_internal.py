@@ -1220,6 +1220,54 @@ class InternalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 render.validate(scene | change, self.pins, internal=True)
 
+    def test_queue_combined_done_then_one_history_echo(self):
+        action = 'queue-combined'
+        self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+        with self.assertRaises(RuntimeError):
+            internal.interact(action, self.fail)
+        self.enterContext(patch.object(internal, '__file__', '/internal.py'))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(internal.threading, 'Thread'))
+        for name in ('COMBINED_FIRST', 'COMBINED_HISTORY'):
+            self.enterContext(patch.object(internal, name, internal.threading.Event()))
+        server = self.enterContext(patch.object(internal, 'ThreadingHTTPServer'))
+        internal.start(action, Mock())
+        address, handler = server.call_args.args
+        self.assertEqual(address, ('127.0.0.1', 0))
+
+        def post(text, **extra):
+            body = json.dumps(dict(kind='message', session_id='trail-0', text=text) | extra).encode()
+            req = Mock(path='/mobile/commands', headers={'Content-Length': str(len(body))}, rfile=io.BytesIO(body))
+            handler.do_POST(req)
+            return req
+
+        def history():
+            req = Mock(path='/mobile/sessions/trail-0')
+            handler.do_GET(req)
+            return req.reply.call_args.args[0]
+
+        first, second = internal.QUEUE_INPUTS
+        post(second).send_error.assert_called_once_with(405)
+        post(first, session_id='trail-1').send_error.assert_called_once_with(405)
+        one = post(first).reply.call_args.args[0]['command']
+        self.assertTrue(internal.COMBINED_FIRST.is_set())
+        self.assertEqual(history()['messages'], internal.messages(action))
+        self.assertFalse(internal.COMBINED_HISTORY.is_set())
+        post(first).send_error.assert_called_once_with(405)
+        two = post(second, supports_inline_html=True).reply.call_args.args[0]['command']
+        self.assertNotEqual(one['command_id'], two['command_id'])
+        for receipt in (one, two):
+            self.assertEqual(receipt['status'], 'done')
+            self.assertEqual(receipt['session_id'], 'trail-0')
+        self.assertFalse(internal.COMBINED_HISTORY.is_set())
+        post(second).send_error.assert_called_once_with(405)
+        result = history()
+        self.assertTrue(internal.COMBINED_HISTORY.is_set())
+        self.assertEqual(result['messages'], internal.messages(action) + [
+            dict(seq=2, role='user', text=first + '\n\n' + second)])
+        self.assertEqual(result['session']['message_count'], 3)
+        self.assertEqual(history(), result)
+
     def test_queue_holds_only_the_first_fixed_input_without_echoing_a_message(self):
         action = 'queued-inputs'
         session, = internal.inventory(action)

@@ -62,7 +62,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'edits', 'citations', 'footer', 'chat-hold', 'session-map', 'drawer', 'voice', 'refresh-photo',
     'sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search', 'map-hold', 'map-target', 'map-draft',
     'read-reply', 'reply-edge', 'glass-reply', 'start-tab', 'map-typing', 'tab-signals', 'tab-phases', 'tab-focus',
-    'tab-plus', 'tab-plus-map', 'tab-activity', 'tab-activity-map', 'queued-inputs', 'queued-photo',
+    'tab-plus', 'tab-plus-map', 'tab-activity', 'tab-activity-map', 'queued-inputs', 'queued-photo', 'queue-combined',
     'doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'doom-tap-exit', 'doom-priority',
     'doom-backlog-menu', 'doom-backlog', 'doom-send',
     'doom-ready', 'doom-working', 'doom-live', 'doom-resume', 'doom-advance',

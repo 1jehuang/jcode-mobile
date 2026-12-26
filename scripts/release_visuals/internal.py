@@ -52,6 +52,8 @@ MEDIA = ('media-draft', 'media-loading', *MEDIA_SEND)
 MEDIA_TEXT = 'Describe this night sky'
 STARTING = threading.Event()  # Each preview runs in its own fresh namespace.
 RECEIPT = threading.Event()
+COMBINED_FIRST = threading.Event()
+COMBINED_HISTORY = threading.Event()
 PENDING_INPUT = threading.Event()
 REVIEW_LOADED = threading.Event()
 REVIEW_OPEN = threading.Event()
@@ -457,7 +459,7 @@ def inventory(action):
                             status='in_progress' if busy else 'completed')
                 session.update(busy=busy, todos=[todo], transcript_bytes=64 * 1024)
             session['message_count'] = len(_scroll_messages(action, session))
-    if action in QUEUED:
+    if action in (*QUEUED, 'queue-combined'):
         sessions[0]['busy'] = True
     if action in ROUTE:
         sessions[0]['context'].update(serving_context(action))
@@ -609,6 +611,9 @@ def start(action, profile):
     history = {'/mobile/sessions/' + s['session_id']: s for s in sessions}
     pending_review = set(history) if action in ('doom-priority', *REVIEW_TABS) else set()
 
+    accepted = []
+    queue_lock = threading.Lock()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -627,6 +632,22 @@ def start(action, profile):
                     # Never acknowledge or echo the input. Only the queue scenes type Q2.
                     PENDING_INPUT.set()
                     threading.Event().wait(15)
+            if (action == 'queue-combined' and self.path == '/mobile/commands' and 0 < size < 192):
+                request = json.loads(self.rfile.read(size))
+                with queue_lock:
+                    index = len(accepted)
+                    if index < len(QUEUE_INPUTS):
+                        expected = dict(kind='message', session_id='trail-0', text=QUEUE_INPUTS[index])
+                        if request in (expected, expected | {'supports_inline_html': True}):
+                            accepted.append(expected['text'])
+                            if index == 1:
+                                rows.append(dict(seq=len(rows), role='user', text='\n\n'.join(accepted)))
+                                sessions[0].update(message_count=len(rows), updated_at_ms=1735732800000)
+                            self.reply({'command': dict(kind='message', session_id='trail-0', status='done',
+                                                       command_id=f'12345678-1234-1234-1234-123456789ab{index}')})
+                            if index == 0:
+                                COMBINED_FIRST.set()
+                            return
             if (action == 'control-receipt' and self.path == '/mobile/commands'
                     and not RECEIPT.is_set() and 0 < size < 192):
                 # Only an isolated preview can reach this loopback fixture.
@@ -688,6 +709,9 @@ def start(action, profile):
                     answer = {'session': session}
                 else:
                     transcript = _scroll_messages(action, session) if action in DOOM else rows
+                    if action == 'queue-combined':
+                        with queue_lock:
+                            session, transcript = session.copy(), rows.copy()
                     answer = {'session': session, 'messages': transcript, 'more': False}
             else:
                 self.send_error(404)
@@ -696,6 +720,8 @@ def start(action, profile):
             if path in history and not lookup:
                 if action == 'doom-advance' and session['title'] == 'Trail guide' and session['busy']:
                     REVIEW_FINISHED.set()
+                if action == 'queue-combined' and len(transcript) == 3:
+                    COMBINED_HISTORY.set()
                 if pending_review:
                     pending_review.discard(path)
                     if not pending_review:
@@ -824,7 +850,7 @@ def interact(action, touch):
         # Hold at the split. The right half previews the other tab's activity.
         touch('mousemove', 670, 880, 'mousedown', 1, 'sleep', '0.15',
               'mousemove', 610, 880, 'sleep', '0.1', 'mousemove', 560, 880)
-    elif action in QUEUED:
+    elif action in (*QUEUED, 'queue-combined'):
         if __file__ != '/internal.py' or not Path('/preview').is_file():
             raise RuntimeError('Synthetic queue inputs require the phone capture namespace')
         from PIL import ImageGrab
@@ -834,9 +860,15 @@ def interact(action, touch):
                 _attach_photo(touch)
             touch('mousemove', 240, 1524, 'click', 1, 'sleep', '0.25', 'type', text)
             touch('sleep', '0.35', 'mousemove', 710, 1524, 'click', 1)
-            if text == QUEUE_INPUTS[0] and not PENDING_INPUT.wait(timeout=3):
+            if action == 'queue-combined':
+                delivered = COMBINED_FIRST if text == QUEUE_INPUTS[0] else COMBINED_HISTORY
+                if not delivered.wait(timeout=5):
+                    raise RuntimeError('Missing combined queue receipt or history')
+            elif text == QUEUE_INPUTS[0] and not PENDING_INPUT.wait(timeout=3):
                 raise RuntimeError('The first input did not reach the private queue')
         touch('sleep', '0.5', 'mousemove', 500, 800, 'click', 1, 'sleep', '0.5')
+        if action == 'queue-combined':
+            return
         # Only Q2 extends this far. Do not start a swipe on an empty or shifted row.
         tail = ImageGrab.grab(bbox=(460, 1356, 552, 1386), xdisplay=os.environ['DISPLAY'])
         low, high = tail.convert('L').getextrema()
