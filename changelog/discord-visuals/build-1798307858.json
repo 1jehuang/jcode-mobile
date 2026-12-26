@@ -1,0 +1,10 @@
+[
+  {
+    "text": "Serverless chats now show tool calls as they run, between the messages they belong to. A check or cross shows which calls succeeded or failed.",
+    "scenes": [
+      "tool-start",
+      "tool-running",
+      "tool-results"
+    ]
+  }
+]

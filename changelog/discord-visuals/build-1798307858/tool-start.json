@@ -1,0 +1,13 @@
+{
+  "before": "build-1798307199",
+  "after": "build-1798307858",
+  "fixture": "same-chat-tool-start",
+  "title": "Preparing a call",
+  "caption": "The read call appears with “preparing read…” before it starts.",
+  "alt_before": "Pine Cove chat shows Jcode checking the map date, with no tool visible.",
+  "alt_after": "A read call appears below the update about the map date while the reply is still in progress.",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [14, 730, 320, 142]
+}

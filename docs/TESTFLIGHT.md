@@ -4,6 +4,23 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798307858, Live serverless tool calls, December 26, 2026 (UTC)
+
+- **Internal only.** At 18:56:23 UTC App Store Connect showed iOS 1.0 build `9393433f-f952-4fae-af96-b5fca2d09e91` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. All three parts accepted, upload `COMPLETE`.
+- Signed Mobile `65ef05f57f5885539b5dde17d04b1287070cce71`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `136`. IPA SHA-256 `3644e32d1b1899550566c3b69efadd79a5e8c5487e7c6c18bcec2d648c5a6a3f`. Source SHA-256 `8f5ea72ab485ced5aff9e4f4413aec07de0747309283cad8a22b9392c8ec1cdd`.
+- Verified the frozen inputs, signed digest and four arm64 signatures. Hosted Mobile workspace: 1,711 passed, 26 ignored. Clippy passed with warnings. Tests cover call order, refresh, reconnect, failure and an interrupted read. No physical phone was used.
+- Reviewed and independently replayed three full-phone Linux GPUI comparisons against #135. A read appears while preparing, changes to running in place, and shows a check on success. A failed search shows a cross between updates while the reply continues. The staged notes and images matched the reviewed bundle, SHA-256 `89c355e03e2bb8b980e32d6cdbf765dfda6ec395c7a660792662f03348fa6c07`.
+- At 18:56:50 UTC the managed queue reported seven builds waiting for TestFlight review capacity with all six recent slots occupied.
+- At 19:00:11 UTC the watcher confirmed internal Discord message `1586458620927803395`. Verified the live note, all three captions and the three downloaded PNGs byte for byte against the reviewed bundle. No join link.
+
+## Build 1798307199, Start-only folders on new tabs, December 26, 2026 (UTC)
+
+- **Internal only.** At 18:38:53 UTC App Store Connect showed iOS 1.0 build `d679046d-3e1b-486d-8bcc-17d50344fb82` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. All three parts accepted, upload `COMPLETE`.
+- Signed Mobile `7096fb7e8bfcfdf001021e5ad8ac08322abfaf70`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `135`. IPA SHA-256 `3e746e3d7a16554cd45255cbe8fa54bfd31e9927032a8ee43a21acfcab2e4df3`. Source SHA-256 `00a1f1999ef5bdf1b2d78ff5636c622894c91486c15c689b1b5946409439a49d`.
+- Frozen workspace: 1,724 passed, 26 ignored. Clippy passed with warnings. GPUI tests cover new chats in computer and Cloud folders, saved chats in the drawer, pagination and changes in availability during a tap. No physical iPhone test.
+- Reviewed and independently replayed two full-phone Linux GPUI comparisons against #134. The list no longer shows View chats. Tapping its former location left the candidate screen pixel-identical instead of opening the drawer. Reviewed bundle SHA-256 `ad2c81470109d09d75faebe4afc0f1511ad8bfc2acb97976dedc7f8e067af1db`.
+- Verified the source digest and four signed arm64 binaries. At 18:40:09 UTC the watcher confirmed Discord message `1586453578699247791`. Verified the staged bundle, live copy and both PNGs byte for byte. No join link. The managed queue last reported waiting for TestFlight review capacity at 18:37:11 UTC.
+
 ## Build 1798306671, Steadier inline HTML scrolling, December 26, 2026 (UTC)
 
 - **Internal only.** At 18:20:54 UTC App Store Connect showed iOS 1.0 build `9c13dca5-d883-423e-8e6f-60b23ec9a714` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. All three parts accepted, upload `COMPLETE`.

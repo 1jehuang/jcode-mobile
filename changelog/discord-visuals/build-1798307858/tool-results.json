@@ -1,0 +1,13 @@
+{
+  "before": "build-1798307199",
+  "after": "build-1798307858",
+  "fixture": "same-chat-tool-results",
+  "title": "Results in context",
+  "caption": "A check marks the successful read and a cross marks the failed search. The reply continues.",
+  "alt_before": "One paragraph covers the map date, the search for a newer map and the next step, with no tool calls shown.",
+  "alt_after": "A check beside read and a cross beside web_search separate three updates. The Pine Cove reply is still in progress.",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [14, 663, 750, 448]
+}

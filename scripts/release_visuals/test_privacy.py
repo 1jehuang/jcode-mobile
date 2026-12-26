@@ -13,6 +13,20 @@ else:
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_live_tool_stills_never_inherit_a_host_account_draft_or_demo(self):
+        private = {'JCODE_MOBILE_USE_CLI_ACCOUNT': '1', 'JCODE_CONTINUITY_TOKEN': 'private',
+                   'JCODE_MOBILE_OPEN_URL': 'jcode://session/private', 'JCODE_MOBILE_SEND': 'private',
+                   'JCODE_MOBILE_DRAFT': 'private', 'JCODE_MOBILE_DEMO': 'todos'}
+        with patch.dict(os.environ, private), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
+            for fixture in phone.TOOL_CHATS:
+                with self.subTest(fixture=fixture):
+                    args, env = phone.sandbox(dict(fixture=fixture, draft='', appearance='dark'), '/app', None)
+                    self.assertEqual(env['JCODE_MOBILE_DRAFT'], '')
+                    self.assertEqual(private.keys() & env.keys(), {'JCODE_MOBILE_DRAFT'})
+                    self.assertEqual(env['JCODE_HOME'], '/tmp/home/.jcode')
+                    self.assertIn('--unshare-all', args)
+                    self.assertNotIn('--share-net', args)
+
     def test_only_internal_stills_with_fixed_inputs_on_both_stock_apps(self):
         pins = {'build-1': {'revision': '1'*40, 'staged': False}, 'build-2': {'revision': '2'*40}}
         for fixture in (*phone.PRIVACY, 'ring-glasses', *phone.SETTINGS_SECTIONS, *phone.CLEAR_MENU):
@@ -34,7 +48,12 @@ class PrivacyTests(unittest.TestCase):
                 self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '0')
                 self.assertEqual(env.get('JCODE_MOBILE_PREVIEW_AI_PERMISSION'),
                                  '1' if fixture == 'privacy-permission' else None)
-                self.assertEqual(env.get('JCODE_MOBILE_DEMO'), 'todos' if fixture in (*phone.OFFLINE_SETTINGS, *phone.CLEAR_MENU) else None)
+                demo = 'todos' if fixture in (*phone.OFFLINE_SETTINGS, *phone.CLEAR_MENU) else None
+                if fixture in phone.GITHUB:
+                    demo = f'todos-{fixture}'
+                    self.assertEqual(env['JCODE_MOBILE_DIAGNOSTICS_OFF'], '1')
+                    self.assertEqual(env['JCODE_MOBILE_SIZE'], '390x844')
+                self.assertEqual(env.get('JCODE_MOBILE_DEMO'), demo)
                 self.assertFalse({'DISPLAY', 'JCODE_MOBILE_SEND', 'JCODE_MOBILE_USE_CLI_ACCOUNT',
                                   'JCODE_MOBILE_OPEN_URL'} & env.keys())
 
