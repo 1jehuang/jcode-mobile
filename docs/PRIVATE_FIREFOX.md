@@ -30,14 +30,26 @@ paste payment details, passwords, a pairing code or a screenshot into chat.
    Extension sessions and sign-ins may persist in the isolated profile.
    No browser view, keystroke or fill result is returned to the agent.
 
-A chat can offer a review link, such as
-`[Review checkout.example](jcode-private://review/checkout.example)`.
-Treat the suggestion as untrusted even if the link label looks familiar.
-Only a validated hostname is passed to the native screen. Rendering a link
-does nothing. Tapping it cannot pair, choose an endpoint, sign in, fill or
-submit. You can decline. After authenticating, check the full address and
-choose the suggested HTTPS root or **Open Blank Window**. A merchant's
-checkout path or a sign-in token cannot be carried by a chat link.
+## Review a product from chat
+
+The optional `/private-checkout` skill finds products on public store pages.
+It does not use a commerce API or look inside your private session. Treat
+each suggestion as untrusted, regardless of the text on the link.
+
+1. Tap the review link. The native screen shows a store, public listing ID
+   and suggested quantity, or just a hostname. No link can pair a phone,
+   change your computer, import a checkout URL, fill a form or pay a store.
+2. Check the address and tap **Take Control**. After authentication, choose
+   **Open listing in Firefox**, **Open Blank Window** or **Decline**.
+   The updated computer constructs the URL from a US Home Depot, Amazon,
+   Walmart or Target ID. Home Depot opens an item search. Other stores can
+   be suggested by hostname only, e.g. `jcode-private://review/shop.example`.
+   **Older computer (no identity)** is for blank or hostname sessions only.
+3. Check the final address, seller, variant, quantity and existing cart in
+   Firefox. Add the item yourself. Use the site's checkout and your own
+   vault. Confirm shipping, total and payment method, then submit yourself.
+   The merchant and its payment provider handle the payment, not Jcode.
+   The agent receives no private screen, filled values or receipt.
 
 ## Use an extension
 
@@ -51,13 +63,13 @@ in the private window. Try a test account and dummy data first.
 that opens the vault menu without filling anything. If it conflicts, tap
 the extension icon in Firefox instead.
 
-**Quick Fill last card** requests a separate shortcut on an exact site enabled by the trusted
-administrator. A new biometric approval is required. The administrator must
-enable the matching option and you must bind the correct extension command.
-See **Shortcut Setup** on the paired Settings screen. Bitwarden's last-used
-card command is one example. Do not use this option for a vault that lacks
-a matching command. On the approved site, close popups and tap outside
-text fields to focus the page. If a shortcut is unavailable, use the extension manually.
+**Quick Fill** has independent last-used identity (Ctrl+Shift+8) and card
+(Ctrl+Shift+7) commands. Each requires its own enabled HTTPS hostname,
+extension binding and fresh biometric approval. See **Shortcut Setup** on
+the paired Settings screen. If a vault lacks a matching command, or a key
+conflicts, use its picker instead. On the approved site, close popups and
+tap outside text fields to focus the page. Approval to fill is not approval
+to place an order.
 
 Check the full site, the frame you are using and the card yourself. A tab
 hostname is not proof of a specific field or embedded frame. Sites can read
@@ -81,6 +93,14 @@ is interrupted, check with the site before repeating it.
   the browser profile. Lock or sign out of the vault separately.
 
 ## Acceptance checks
+
+For a test installation only, `--sandbox-checkout` on the Linux helper
+enables the `jcode-private://item/v1/sandbox/flat-stone-34-white/1` test link.
+It opens a **Simulation only** review for one fixed $64.31 USD test order,
+not a real product or card. A separate approval binds the exact test terms.
+Try canceling, then approving once, then revisiting to verify a status
+instead of a second order. No payment, network merchant or live vault is
+involved. The offline demo is disabled by default.
 
 Offline Rust tests cover GPUI Settings, recording refusal, preserved drafts,
 review-link taps and rejection of unsafe destinations. From `ios-ext` on
@@ -108,6 +128,9 @@ On a physical iPhone, with a dedicated test host and dummy data only:
 - Test a blank tab, an unapproved site, a certificate warning, a changed
   form during approval and an allowed test host. Check the correct shortcut
   row receives the assignment. Check a picker independently of Quick Fill.
+- Verify item review, decline, open blank and open listing separately.
+  Try identity-only, card-only and both. Verify that a changed screen or
+  another command's approval cannot authorize either fill.
 - Test large text, screen rotation, keyboard focus, local drafts and zoom.
   Switch apps, lock the phone, lose the network and let a held gesture time
   out. Check the private screen is shielded and no action repeats. Verify no
