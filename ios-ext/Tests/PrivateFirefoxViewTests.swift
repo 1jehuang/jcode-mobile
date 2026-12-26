@@ -12,9 +12,10 @@ struct PrivateFirefoxViewTests {
         frameLifecycle()
         cardPin()
         cardTargets()
+        identityTargets()
         focus()
         keyboard()
-        print("PASS: private entry, launch, touch mapping, scroll, frame races, one-tap card fill and setup, focus and keyboard")
+        print("PASS: private entry, launch, touch mapping, scroll, frame races, card and identity fill and setup, focus and keyboard")
     }
 
     static func launch() {
@@ -29,7 +30,7 @@ struct PrivateFirefoxViewTests {
         precondition(blank.take(openSuggestion: true) == nil)
         guard let command = opening.take(openSuggestion: true) else { preconditionFailure() }
         let packet = try? PrivateFirefoxWire().request(command)
-        precondition(packet == Data([UInt8(ascii: "N"), 0, 0, 0, 0]) + Data("demo.test".utf8))
+        precondition(packet == Data([UInt8(ascii: "H"), 0, 0, 0, 0]) + Data("demo.test".utf8))
         precondition(opening.take(openSuggestion: true) == nil && opening.take(openSuggestion: false) == nil)
     }
 
@@ -57,7 +58,7 @@ struct PrivateFirefoxViewTests {
             _ = gate.display(frame(), at: latency)
             precondition(!clock.mayPoll(at: latency + 0.01))
             precondition(!clock.mayPoll(at: latency + 0.24))
-            guard case .card? = gate.pinCard(began: latency + 0.08, polling: false, at: latency + 0.2) else {
+            guard case .card? = gate.pin(.card, began: latency + 0.08, polling: false, at: latency + 0.2) else {
                 preconditionFailure()
             }
             precondition(clock.mayPoll(at: latency + 0.25))
@@ -147,46 +148,46 @@ struct PrivateFirefoxViewTests {
 
     static func cardPin() {
         var gate = PrivateFirefoxFrameGate()
-        precondition(gate.pinCard(began: 8.1, polling: false, at: 8.2) == nil)
+        precondition(gate.pin(.card, began: 8.1, polling: false, at: 8.2) == nil)
         for invalid in [frame(host: nil), frame(host: "demo.test/path"), frame(card: false)] {
             _ = gate.display(invalid, at: 9)
-            precondition(gate.pinCard(began: 9.1, polling: false, at: 9.2) == nil)
+            precondition(gate.pin(.card, began: 9.1, polling: false, at: 9.2) == nil)
         }
-        precondition(gate.display(frame(), at: 10) == nil && !gate.cardPinned)
+        precondition(gate.display(frame(), at: 10) == nil && gate.pinned == nil)
         precondition(gate.accept(.card, began: 10.1, polling: false, at: 10.2) == .reject)
-        precondition(gate.pinCard(began: 10.1, polling: true, at: 10.2) == nil)
-        precondition(gate.pinCard(began: 10, polling: false, at: 10.2) == nil)
-        precondition(gate.pinCard(began: 10.3, polling: false, at: 10.2) == nil)
-        precondition(gate.pinCard(began: 10.1, polling: false, at: 11.6) == nil)
+        precondition(gate.pin(.card, began: 10.1, polling: true, at: 10.2) == nil)
+        precondition(gate.pin(.card, began: 10, polling: false, at: 10.2) == nil)
+        precondition(gate.pin(.card, began: 10.3, polling: false, at: 10.2) == nil)
+        precondition(gate.pin(.card, began: 10.1, polling: false, at: 11.6) == nil)
         var waiting = gate
         precondition(waiting.accept(.text("x"), began: 10.1, polling: true, at: 10.2) == .wait)
-        precondition(waiting.pinCard(began: 10.21, polling: false, at: 10.22) == nil)
+        precondition(waiting.pin(.card, began: 10.21, polling: false, at: 10.22) == nil)
         var discarded = gate
         discarded.invalidate() // Read completed while the button was still held.
-        precondition(discarded.pinCard(began: 10.1, polling: false, at: 10.2) == nil)
-        precondition(discarded.pending == nil && !discarded.cardPinned)
+        precondition(discarded.pin(.card, began: 10.1, polling: false, at: 10.2) == nil)
+        precondition(discarded.pending == nil && discarded.pinned == nil)
         // Equal pixels do not mean equal sequence numbers. A completed read
         // between touch-down and lift must invalidate Quick Fill, too.
         for replacement in [frame(), frame(2), frame(host: "other.test"), frame(card: false)] {
             var raced = gate
             precondition(raced.display(replacement, at: 10.25) == nil)
-            precondition(raced.pinCard(began: 10.1, polling: false, at: 10.3) == nil && !raced.cardPinned)
+            precondition(raced.pin(.card, began: 10.1, polling: false, at: 10.3) == nil && raced.pinned == nil)
         }
         // No second confirmation step, pending action or automatic submission.
-        guard case .card? = gate.pinCard(began: 10.4, polling: false, at: 10.5) else { preconditionFailure() }
-        precondition(gate.cardPinned && gate.frame?.host == "demo.test" && gate.pending == nil)
-        precondition(gate.pinCard(began: 10.6, polling: false, at: 10.7) == nil)
+        guard case .card? = gate.pin(.card, began: 10.4, polling: false, at: 10.5) else { preconditionFailure() }
+        precondition(gate.pinned == .card && gate.frame?.host == "demo.test" && gate.pending == nil)
+        precondition(gate.pin(.card, began: 10.6, polling: false, at: 10.7) == nil)
         precondition(gate.accept(.key(.enter), began: 10.6, polling: false, at: 10.7) == .reject)
         for status in [PrivateFirefoxStatus.sent, .stale, .unavailable] {
             var finished = gate
-            precondition(finished.display(frame(status: status), at: 11) == nil && !finished.cardPinned)
-            precondition(finished.pinCard(began: 10.9, polling: false, at: 11.2) == nil)
+            precondition(finished.display(frame(status: status), at: 11) == nil && finished.pinned == nil)
+            precondition(finished.pin(.card, began: 10.9, polling: false, at: 11.2) == nil)
         }
         let oldFocus = gate.focus
         gate.loseFocus() // The system biometric UI is not a background event.
-        precondition(gate.cardPinned && gate.frame?.jpeg == frame().jpeg)
-        precondition(!gate.verifyFocus(oldFocus, active: true) && !gate.cardPinned && gate.frame == nil)
-        precondition(gate.pinCard(began: 11.1, polling: false, at: 11.2) == nil)
+        precondition(gate.pinned == .card && gate.frame?.jpeg == frame().jpeg)
+        precondition(!gate.verifyFocus(oldFocus, active: true) && gate.pinned == nil && gate.frame == nil)
+        precondition(gate.pin(.card, began: 11.1, polling: false, at: 11.2) == nil)
     }
 
     static func focus() {
@@ -212,7 +213,7 @@ struct PrivateFirefoxViewTests {
                         frame(host: nil, assignCard: true), frame(card: false, assignCard: true)] {
             var gate = PrivateFirefoxFrameGate()
             precondition(invalid.cardAction == nil && gate.display(invalid, at: 1) == nil)
-            precondition(gate.pinCard(began: 1.1, polling: false, at: 1.2) == nil)
+            precondition(gate.pin(.card, began: 1.1, polling: false, at: 1.2) == nil)
         }
         // Identical host, pixels and ordinary flags, but an assignment-only
         // change must still cancel a pending input in either direction.
@@ -221,16 +222,16 @@ struct PrivateFirefoxViewTests {
             precondition(gate.display(before, at: 1) == nil)
             precondition(gate.accept(.key(.enter), began: 1.1, polling: true, at: 1.2) == .wait)
             precondition(gate.display(after, at: 1.3) == nil && gate.pending == nil)
-            precondition(gate.pinCard(began: 1.1, polling: false, at: 1.4) == nil)
+            precondition(gate.pin(.card, began: 1.1, polling: false, at: 1.4) == nil)
         }
         var gate = PrivateFirefoxFrameGate()
         precondition(gate.display(manager, at: 1) == nil)
         precondition(gate.accept(.vault, began: 1.1, polling: false, at: 1.2) == .reject)
-        precondition(gate.pinCard(began: 1.1, polling: true, at: 1.2) == nil)
-        guard case .card? = gate.pinCard(began: 1.3, polling: false, at: 1.4) else { preconditionFailure() }
+        precondition(gate.pin(.card, began: 1.1, polling: true, at: 1.2) == nil)
+        guard case .card? = gate.pin(.card, began: 1.3, polling: false, at: 1.4) else { preconditionFailure() }
         gate.loseFocus()
-        precondition(gate.cardPinned && gate.frame?.cardAction == .assign && gate.pending == nil)
-        precondition(gate.pinCard(began: 1.5, polling: false, at: 1.6) == nil)
+        precondition(gate.pinned == .card && gate.frame?.cardAction == .assign && gate.pending == nil)
+        precondition(gate.pin(.card, began: 1.5, polling: false, at: 1.6) == nil)
 
         #if !canImport(ImageIO)
         // Linux Wire accepts marker-only image fixtures. Exercise actual
@@ -240,10 +241,35 @@ struct PrivateFirefoxViewTests {
             let packet = Data([74, 0, 0, 0, 1, 0, flags, UInt8(host.utf8.count)]) + Data(host.utf8) + Data([255, 216, 255, 217])
             var wire = PrivateFirefoxWire(), gate = PrivateFirefoxFrameGate()
             guard let reply = try? wire.reply(packet, to: .frame), gate.display(reply, at: 2) == nil,
-                  let command = gate.pinCard(began: 2.1, polling: false, at: 2.2) else { preconditionFailure() }
+                  let command = gate.pin(.card, began: 2.1, polling: false, at: 2.2) else { preconditionFailure() }
             precondition((try? wire.request(command)) == Data([kind, 0, 0, 0, 1]))
         }
         #endif
+    }
+
+    static func identityTargets() {
+        let both = PrivateFirefoxReply(jpeg: frame().jpeg, host: "demo.test", vault: true, card: true,
+                                       status: .ready, identity: true)
+        let setup = PrivateFirefoxReply(jpeg: both.jpeg, host: nil, vault: false, card: false, status: .ready,
+                                        assignCard: true, assignIdentity: true)
+        precondition(both.identityAction == .fill("demo.test") && setup.identityAction == .assign)
+        for target in [both, setup] {
+            var gate = PrivateFirefoxFrameGate()
+            _ = gate.display(frame(), at: 1)
+            precondition(gate.pin(.identity, began: 1.1, polling: false, at: 1.2) == nil)
+            precondition(gate.changedTarget(target))
+            _ = gate.display(target, at: 2)
+            precondition(gate.accept(.identity, began: 2.1, polling: false, at: 2.2) == .reject)
+            precondition(gate.pin(.identity, began: 2.1, polling: true, at: 2.2) == nil)
+            _ = gate.display(target, at: 2.3)
+            precondition(gate.pin(.identity, began: 2.1, polling: false, at: 2.4) == nil)
+            precondition(gate.pin(.identity, began: 2.5, polling: false, at: 2.6) == .identity)
+            precondition(gate.pin(.card, began: 2.7, polling: false, at: 2.8) == nil)
+            let old = gate.focus
+            gate.loseFocus()
+            precondition(gate.pinned == .identity && !gate.verifyFocus(old, active: true))
+            precondition(gate.frame == nil && gate.pinned == nil)
+        }
     }
 
     static func keyboard() {

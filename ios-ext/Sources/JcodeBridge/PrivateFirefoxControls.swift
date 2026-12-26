@@ -53,16 +53,15 @@ struct PrivateFirefoxPixel: Equatable {
 }
 
 extension PrivateFirefoxReply {
-    enum CardAction: Equatable { case fill(String), assign }
+    enum ShortcutAction: Equatable { case fill(String), assign }
 
-    // Never infer the internal manager from missing HTTPS metadata or pixels.
-    // Display and authorization must agree on exactly one verified target.
-    var cardAction: CardAction? {
-        switch (card, host, assignCard) {
-        case (true, let host?, false) where privateFirefoxHost(host): return .fill(host)
-        case (false, nil, true) where !vault: return .assign
-        default: return nil
-        }
+    var cardAction: ShortcutAction? { action(enabled: card, setup: assignCard) }
+    var identityAction: ShortcutAction? { action(enabled: identity, setup: assignIdentity) }
+
+    private func action(enabled: Bool, setup: Bool) -> ShortcutAction? {
+        if let host, privateFirefoxHost(host), enabled, !assignCard, !assignIdentity { return .fill(host) }
+        if host == nil, setup, !vault, !card, !identity { return .assign }
+        return nil
     }
 }
 
@@ -104,7 +103,7 @@ struct PrivateFirefoxFrameGate {
     private(set) var focus: UInt = 0
     private(set) var frame: PrivateFirefoxReply?
     private(set) var pending: PrivateFirefoxCommand?
-    private(set) var cardPinned = false
+    private(set) var pinned: PrivateFirefoxCommand?
 
     mutating func invalidate() {
         visibleSince = nil
@@ -114,9 +113,9 @@ struct PrivateFirefoxFrameGate {
     mutating func loseFocus() {
         focus &+= 1
         invalidate()
-        // Face ID can temporarily suspend interaction. The in-flight card
+        // Face ID can temporarily suspend interaction. The in-flight shortcut
         // command owns its frame until its reply or full teardown.
-        if !cardPinned { frame = nil }
+        if pinned == nil { frame = nil }
     }
 
     /// A response to a request started *before* interruption cannot unshield
@@ -124,7 +123,7 @@ struct PrivateFirefoxFrameGate {
     mutating func verifyFocus(_ requestFocus: UInt, active: Bool) -> Bool {
         guard active, requestFocus == focus else {
             frame = nil
-            cardPinned = false
+            pinned = nil
             invalidate()
             return false
         }
@@ -137,11 +136,12 @@ struct PrivateFirefoxFrameGate {
 
     func changedTarget(_ next: PrivateFirefoxReply) -> Bool {
         next.status == .stale || next.host != frame?.host || next.card != frame?.card ||
-            next.assignCard != frame?.assignCard || next.vault != frame?.vault
+            next.assignCard != frame?.assignCard || next.vault != frame?.vault ||
+            next.identity != frame?.identity || next.assignIdentity != frame?.assignIdentity
     }
 
     mutating func display(_ next: PrivateFirefoxReply, at now: TimeInterval) -> PrivateFirefoxCommand? {
-        cardPinned = false
+        pinned = nil
         let same = next.status == .ready && !changedTarget(next) && next.jpeg == frame?.jpeg
         frame = next
         if !same || !fresh(now) {
@@ -158,14 +158,14 @@ struct PrivateFirefoxFrameGate {
 
     private func acceptsTouch(_ began: TimeInterval, at now: TimeInterval) -> Bool {
         guard let visibleSince, began >= visibleSince, began <= now else { return false }
-        return fresh(now) && pending == nil && !cardPinned
+        return fresh(now) && pending == nil && pinned == nil
     }
 
     mutating func accept(_ input: PrivateFirefoxCommand, began: TimeInterval,
                          polling: Bool, at now: TimeInterval) -> Decision {
         guard acceptsTouch(began, at: now), let frame else { return .reject }
         switch input {
-        case .frame, .close, .card, .navigate: return .reject
+        case .frame, .close, .card, .identity, .navigate: return .reject
         case .vault where !frame.vault: return .reject
         default: break
         }
@@ -174,14 +174,18 @@ struct PrivateFirefoxFrameGate {
         return .send
     }
 
-    // The one explicit card action goes straight to device biometrics.
+    // Each explicit shortcut action goes straight to device biometrics.
     // Never queue or rebase it. Even identical pixels have a new wire sequence.
-    mutating func pinCard(began: TimeInterval, polling: Bool, at now: TimeInterval) -> PrivateFirefoxCommand? {
+    mutating func pin(_ command: PrivateFirefoxCommand, began: TimeInterval, polling: Bool, at now: TimeInterval) -> PrivateFirefoxCommand? {
         guard !polling, began > refreshedAt, acceptsTouch(began, at: now),
-              frame?.cardAction != nil else { return nil }
-        cardPinned = true
+              let frame else { return nil }
+        switch command {
+        case .card where frame.cardAction != nil, .identity where frame.identityAction != nil: break
+        default: return nil
+        }
+        pinned = command
         invalidate()
-        return .card
+        return command
     }
 }
 

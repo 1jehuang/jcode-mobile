@@ -88,6 +88,8 @@ private final class PrivateFirefoxSignature: @unchecked Sendable {
         switch challenge.purpose {
         case .pair: context.localizedReason = "Pair this device with Private Firefox."
         case .session: context.localizedReason = "Connect to Private Firefox."
+        case .assignIdentity: context.localizedReason = "Set Ctrl+Shift+8 for your vault’s last-used identity in Firefox Add-ons Manager."
+        case .identity(let host): context.localizedReason = "Request your last-used identity on \(host). This can share personal details with the site before submission."
         case .assignCard: context.localizedReason = "Set Ctrl+Shift+7 for your vault’s last-used card in Firefox Add-ons Manager."
         case .card(let host): context.localizedReason = "Fill your last-used card on \(host). This does not submit payment."
         }
@@ -110,7 +112,7 @@ private final class PrivateFirefoxSignature: @unchecked Sendable {
                 throw PrivateFirefoxError.authentication
             }
             signer = try SigningKey(accessControl: access, authenticationContext: context)
-        case .session, .card, .assignCard:
+        case .session, .card, .assignCard, .identity, .assignIdentity:
             guard let key else { throw PrivateFirefoxError.authentication }
             signer = try SigningKey(dataRepresentation: key, authenticationContext: context)
         }

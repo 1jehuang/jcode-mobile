@@ -238,6 +238,11 @@ private final class PrivateFirefoxUI: UIViewController {
             screen.note("Vault and Quick Fill request shortcuts you configure on the computer. You still review and submit in Firefox.")
             screen.note("Sessions end after 2 minutes idle or 15 minutes total.")
             screen.button("Take Control", "hand.tap") { [weak self] _ in self?.start(.connect) }
+            screen.button("Older computer (no identity)", style: .plain()) { [weak self] _ in
+                guard let self, self.active, self.operation == nil else { return }
+                self.client = PrivateFirefoxClient(legacy: true)
+                self.start(.connect)
+            }
             if entry == .settings {
                 screen.button("Shortcut Setup", style: .plain()) { [weak self] _ in self?.setupHelp() }
                 screen.button("Remove Pairing", style: .plain(), destructive: true) { [weak self] _ in self?.removePairing() }
@@ -258,7 +263,7 @@ private final class PrivateFirefoxUI: UIViewController {
         screen.note("Optional: enable shortcuts on the computer. Vault sends Ctrl+Shift+U on a focused HTTPS page. Use it only if this opens your vault menu, not a fill or submit command.")
         screen.note("Quick Fill requires a site approved on the computer and a new biometric check. Close any popup and tap outside text fields to focus the page.")
         screen.note("In Firefox use Keys → URL, type about:addons, then press Enter. Choose the gear → Manage Extension Shortcuts.")
-        screen.note("Select only the field for filling the last-used card. Set card shortcut sends Ctrl+Shift+7. Verify the binding and any conflicts before use. If your vault lacks this command, use its picker instead.")
+        screen.note("Select your vault’s last-used card command for Ctrl+Shift+7 or last-used identity for Ctrl+Shift+8. Tap the matching setup button and verify each binding separately. If a command is missing or conflicts, use the vault picker instead.")
         screen.button("Back") { [weak self] _ in self?.review() }
         show(screen)
     }
@@ -376,7 +381,9 @@ private final class PrivateFirefoxUI: UIViewController {
             } catch {
                 guard let self, !Task.isCancelled, self.client === client else { return }
                 self.operation = nil
-                self.reset(Self.message(error, job))
+                if case .send = job, self.gate.frame == nil, self.page !== self.browser {
+                    self.reset("Firefox didn’t open. Check the connection and update the computer or choose Older computer.")
+                } else { self.reset(Self.message(error, job)) }
             }
         }
     }
@@ -408,7 +415,7 @@ private final class PrivateFirefoxUI: UIViewController {
         guard active, operation == nil, let first = launch.take(openSuggestion: openSuggestion) else { return }
         let browser = PrivateFirefoxView(frame: .zero)
         browser.send = { [weak self] in self?.submit($0, began: $1) ?? false }
-        browser.requestCard = { [weak self] in self?.authorizeCard(began: $0) }
+        browser.requestShortcut = { [weak self] in self?.authorize($0, began: $1) }
         self.browser = browser
         start(.send(first))
     }
@@ -423,21 +430,21 @@ private final class PrivateFirefoxUI: UIViewController {
     }
 
     @objc private func poll() {
-        guard withinLease(), active, let browser, operation == nil, !gate.cardPinned,
+        guard withinLease(), active, let browser, operation == nil, gate.pinned == nil,
               view.isHidden || (!browser.trackingInput && lease?.mayPoll(at: now) == true) else { return }
         start(.send(.frame))
     }
 
-    private func authorizeCard(began: TimeInterval) {
+    private func authorize(_ command: PrivateFirefoxCommand, began: TimeInterval) {
         guard active, !view.isHidden, let browser, page === browser, browser.isUserInteractionEnabled else { return }
-        guard let card = gate.pinCard(began: began, polling: operation != nil, at: ProcessInfo.processInfo.systemUptime) else {
+        guard let shortcut = gate.pin(command, began: began, polling: operation != nil, at: ProcessInfo.processInfo.systemUptime) else {
             browser.hint("Firefox refreshed. Check the screen and try again.")
             return
         }
         // Keep the exact preview and full host on screen. Done still closes
         // the session and cancels the client's time-limited biometric challenge.
-        browser.authorizingCard()
-        start(.send(card))
+        browser.authorizing(shortcut)
+        start(.send(shortcut))
     }
 
     private func submit(_ command: PrivateFirefoxCommand, began: TimeInterval) -> Bool {
@@ -459,8 +466,8 @@ private final class PrivateFirefoxUI: UIViewController {
     private func display(_ reply: PrivateFirefoxReply, after job: Job, requestedIn focus: UInt) {
         guard let browser else { return }
         // A pin can only be consumed by the very command the user approved.
-        if gate.cardPinned {
-            guard case .send(.card) = job else {
+        if let pinned = gate.pinned {
+            guard case .send(let command) = job, command == pinned else {
                 reset("The page changed during approval. Action canceled.")
                 return
             }
@@ -471,7 +478,9 @@ private final class PrivateFirefoxUI: UIViewController {
                 if browser.hasDraft { browser.hint("The page changed. Unsent text was cleared.") }
             } else { browser.hint("The page changed. Review it before trying again.") }
         case .unavailable: browser.hint("That action isn’t available on this page.")
-        case .sent: browser.hint("Shortcut requested. Check Firefox before continuing.")
+        case .sent:
+            let setup = gate.frame?.assignCard == true || gate.frame?.assignIdentity == true
+            browser.hint(setup ? "Keys sent. Verify the binding in Firefox." : "Shortcut sent. Check Firefox before submitting.")
         case .ready: break
         }
         guard gate.verifyFocus(focus, active: active) else {
@@ -482,7 +491,7 @@ private final class PrivateFirefoxUI: UIViewController {
         }
         // A read already in flight at touch-down must not move the button,
         // replace its site or authorize on a newer sequence, even if identical.
-        if case .send(.frame) = job, !view.isHidden, browser.trackingCard {
+        if case .send(.frame) = job, !view.isHidden, browser.trackingShortcut {
             gate.invalidate()
             return
         }

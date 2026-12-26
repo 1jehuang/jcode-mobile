@@ -161,12 +161,12 @@ struct PrivateFirefoxWireTests {
 
     static func frames() throws {
         var wire = Wire()
-        precondition(try! wire.request(.navigate(Sample.host)) == bytes("N") + Data([0, 0, 0, 0]) + bytes(Sample.host))
+        precondition(try! wire.request(.navigate(Sample.host)) == bytes("H") + Data([0, 0, 0, 0]) + bytes(Sample.host))
         rejects(try wire.request(.navigate("https://example.org")))
         let commands: [PrivateFirefoxCommand] = [.tap(x: 0, y: 0), .scroll(x: 799, y: 1039, steps: -8), .text(" !~"),
                                                   .key(.selectAll), .vault, .card]
         for command in commands { rejects(try wire.request(command)) }
-        rejects(try wire.cardChallenge(Sample.card))
+        rejects(try wire.shortcutChallenge(Sample.card, for: .card))
         let valid = Sample.frame()
         for length in 0..<(8 + Sample.host.utf8.count + 4) { rejects(try wire.reply(valid.prefix(length), to: .frame)) }
         for (index, byte) in [(7, UInt8.max), (8, 0xff), (8 + Sample.host.utf8.count, 0)] {
@@ -195,7 +195,7 @@ struct PrivateFirefoxWireTests {
         var replay = Sample.card
         replay[36] = 2
         for bad in [replay, Sample.card.dropLast(), Sample.card + Data([0]), Sample.card.dropLast() + bytes("G"), Sample.session] {
-            rejects(try wire.cardChallenge(bad))
+            rejects(try wire.shortcutChallenge(bad, for: .card))
         }
         rejects(try wire.reply(Sample.frame(2), to: .card, authorized: true))
         rejects(try wire.reply(Sample.frame(2), to: .vault))
@@ -204,7 +204,7 @@ struct PrivateFirefoxWireTests {
         precondition(stale.status == .stale && stale.host == nil && !stale.vault && !stale.card)
         rejects(try wire.request(.vault))
         rejects(try wire.request(.card))
-        rejects(try wire.cardChallenge(replay))
+        rejects(try wire.shortcutChallenge(replay, for: .card))
     }
 
     static func shortcutSetup() async throws {
@@ -218,15 +218,15 @@ struct PrivateFirefoxWireTests {
         let setup = try wire.reply(manager, to: .frame)
         precondition(setup.host == nil && setup.assignCard && !setup.card && !setup.vault)
         rejects(try wire.request(.vault))
-        let assignment = try wire.cardChallenge(Sample.assignment)
+        let assignment = try wire.shortcutChallenge(Sample.assignment, for: .card)
         guard case .assignCard = assignment.purpose else { preconditionFailure() }
         for wrong in [Sample.card, bytes("C") + Sample.assignment.dropFirst(), Sample.assignment.dropLast(),
                       Sample.assignment + bytes("/"), bytes("B") + Sample.card.dropFirst()] {
-            rejects(try wire.cardChallenge(wrong))
+            rejects(try wire.shortcutChallenge(wrong, for: .card))
         }
         var website = Wire()
         _ = try website.reply(Sample.frame(), to: .frame)
-        rejects(try website.cardChallenge(Sample.assignment))
+        rejects(try website.shortcutChallenge(Sample.assignment, for: .card))
         let client = PrivateFirefoxClient()
         Stream.replies = [Sample.session, Sample.ack, manager, Sample.assignment, Sample.frame(2, status: 3, flags: 0, name: "")]
         try await client.connect()
@@ -266,12 +266,92 @@ struct PrivateFirefoxWireTests {
         let sent = try await client.send(.card), denied = try await client.send(.card), vault = try await client.send(.vault)
         precondition(sent.status == .sent && denied.status == .unavailable && vault.status == .sent)
         precondition(Identity.signed == [Sample.domain + Sample.pair + Sample.extra, Sample.domain + Sample.session, Sample.domain + Sample.card])
-        precondition(Stream.writes == [bytes("P") + Sample.extra + Sample.signature, bytes("S") + Sample.signature, bytes("F"),
+        precondition(Stream.writes == [bytes("P") + Sample.extra + Sample.signature, bytes("S") + Sample.signature, bytes("Q"),
                                       Data([67, 0, 0, 0, 1]), bytes("C") + Sample.signature, Data([67, 0, 0, 0, 2]), Data([86, 0, 0, 0, 3])])
         Stream.replies = [Sample.card]
         await fails(.disconnected) { try await client.send(.frame) }
         precondition(Identity.signed.count == 3)
         await fails(.disconnected) { try await client.connect() }
+    }
+
+    static func identities() async throws {
+        let unsupported = PrivateFirefoxClient()
+        Stream.replies = [Sample.session, Sample.ack, Data()]
+        try await unsupported.connect()
+        let writes = Stream.writes.count
+        await fails(.disconnected) { try await unsupported.send(.frame) }
+        await fails(.disconnected) { try await unsupported.send(.frame) }
+        precondition(Stream.writes.dropFirst(writes) == [bytes("Q")])
+        var legacy = Wire(legacy: true)
+        precondition(try! legacy.request(.frame) == bytes("F"))
+        precondition(try! legacy.request(.navigate(Sample.host)) == bytes("N") + Data([0,0,0,0]) + bytes(Sample.host))
+        rejects(try legacy.reply(Sample.frame(flags: 8), to: .frame))
+        for flags in UInt8.min...UInt8.max {
+            for name in ["", Sample.host] {
+                var wire = Wire()
+                let frame = Sample.frame(flags: flags, name: name)
+                let valid = name.isEmpty ? [0,4,16,20].contains(flags) : [0,1,2,3,8,9,10,11].contains(flags)
+                precondition(((try? wire.reply(frame, to: .frame)) != nil) == valid)
+                if valid {
+                    precondition(try! wire.request(.frame) == bytes("F"))
+                    precondition(((try? wire.request(.identity)) != nil) == (flags & 24 != 0))
+                    precondition(((try? wire.request(.card)) != nil) == (flags & 6 != 0))
+                }
+            }
+        }
+        for setup in [false, true] {
+            let key = bytes(setup ? "A" : "D")
+            let card = setup ? Sample.assignment : Sample.card
+            let challenge = key + card.dropFirst()
+            let first = Sample.frame(flags: setup ? 20 : 11, name: setup ? "" : Sample.host)
+            var wire = Wire()
+            _ = try wire.reply(first, to: .frame)
+            let verified = try wire.shortcutChallenge(challenge, for: .identity)
+            switch verified.purpose {
+            case .assignIdentity: precondition(setup)
+            case .identity(let host): precondition(!setup && host == Sample.host)
+            default: preconditionFailure()
+            }
+            rejects(try wire.shortcutChallenge(challenge, for: .card))
+            rejects(try wire.shortcutChallenge(card, for: .identity))
+            rejects(try wire.shortcutChallenge(challenge.dropLast(), for: .identity))
+            rejects(try wire.reply(Sample.frame(2, status: 3), to: .identity))
+            _ = try wire.reply(Sample.frame(2, status: 1, flags: setup ? 20 : 11, name: setup ? "" : Sample.host), to: .identity)
+            rejects(try wire.shortcutChallenge(challenge, for: .identity))
+            let interrupted = PrivateFirefoxClient()
+            Stream.replies = [Sample.session, Sample.ack, first, challenge]
+            try await interrupted.connect()
+            _ = try await interrupted.send(.frame)
+            Identity.hold = true
+            let approval = Task { try await interrupted.send(.identity) }
+            await until { Identity.prompt != nil }
+            await fails(.busy) { try await interrupted.send(.card) }
+            let pendingWrites = Stream.writes.count
+            interrupted.close()
+            Identity.prompt?(.success(()))
+            await fails(.disconnected) { try await approval.value }
+            precondition(Identity.invalidated && pendingWrites == Stream.writes.count)
+            Identity.prompt = nil
+            Identity.hold = false
+            Identity.invalidated = false
+            for response in [card, challenge] {
+                let client = PrivateFirefoxClient()
+                Stream.replies = [Sample.session, Sample.ack, first, response]
+                try await client.connect()
+                _ = try await client.send(.frame)
+                let count = Identity.signed.count
+                if response == card {
+                    await fails(.authentication) { try await client.send(.identity) }
+                    precondition(Identity.signed.count == count)
+                } else {
+                    Stream.replies.append(Sample.frame(2, status: 3))
+                    let sent = try await client.send(.identity)
+                    precondition(sent.status == .sent && Identity.signed.last == Sample.domain + challenge)
+                    precondition(Stream.writes.suffix(2) == [key + Data([0,0,0,1]), key + Sample.signature])
+                    await fails(.unavailable) { try await client.send(.identity) }
+                }
+            }
+        }
     }
 
     static func refusedCards() async throws {
@@ -364,6 +444,7 @@ struct PrivateFirefoxWireTests {
         try frames()
         try await lifecycle()
         try await shortcutSetup()
+        try await identities()
         try await refusedCards()
         try await cancellation()
         print("Private Firefox wire and cancellation tests passed")

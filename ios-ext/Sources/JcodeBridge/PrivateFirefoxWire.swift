@@ -11,9 +11,9 @@ enum PrivateFirefoxKey: UInt8, Sendable {
     case backspace = 1, enter, tab, escape, back, address, selectAll
 }
 
-enum PrivateFirefoxCommand: Sendable {
+enum PrivateFirefoxCommand: Equatable, Sendable {
     case frame, tap(x: Int, y: Int), scroll(x: Int, y: Int, steps: Int)
-    case text(String), key(PrivateFirefoxKey), navigate(String), vault, card, close
+    case text(String), key(PrivateFirefoxKey), navigate(String), vault, card, identity, close
 }
 
 enum PrivateFirefoxStatus: UInt8, Sendable {
@@ -27,14 +27,19 @@ struct PrivateFirefoxReply: Sendable {
     let card: Bool
     let status: PrivateFirefoxStatus
     let assignCard: Bool
+    let identity: Bool
+    let assignIdentity: Bool
 
-    init(jpeg: Data, host: String?, vault: Bool, card: Bool, status: PrivateFirefoxStatus, assignCard: Bool = false) {
+    init(jpeg: Data, host: String?, vault: Bool, card: Bool, status: PrivateFirefoxStatus, assignCard: Bool = false,
+         identity: Bool = false, assignIdentity: Bool = false) {
         self.jpeg = jpeg
         self.host = host
         self.vault = vault
         self.card = card
         self.status = status
         self.assignCard = assignCard
+        self.identity = identity
+        self.assignIdentity = assignIdentity
     }
 }
 
@@ -112,7 +117,7 @@ func privateFirefoxPairingAddress(_ qr: String) -> String? {
 
 // Only validated, purpose-bound challenges reach the biometric prompt.
 struct PrivateFirefoxChallenge: Sendable {
-    enum Purpose: Sendable { case pair(Data), session, card(String), assignCard }
+    enum Purpose: Sendable { case pair(Data), session, card(String), assignCard, identity(String), assignIdentity }
     let purpose: Purpose
     private let packet: Data
 
@@ -155,6 +160,11 @@ struct PrivateFirefoxWire {
     private var vault = false
     private var card = false
     private var assignCard = false
+    private var identity = false
+    private var assignIdentity = false
+    private let legacy: Bool
+
+    init(legacy: Bool = false) { self.legacy = legacy }
 
     static func length(_ header: Data) throws -> Int {
         let count = Int(header.firstUInt32)
@@ -185,7 +195,7 @@ struct PrivateFirefoxWire {
             return packet
         }
         switch command {
-        case .frame: return Data([UInt8(ascii: "F")])
+        case .frame: return Data([sequence == 0 && !legacy ? UInt8(ascii: "Q") : UInt8(ascii: "F")])
         case .close: throw PrivateFirefoxError.disconnected
         case .tap(let x, let y): return try point(UInt8(ascii: "T"), x, y)
         case .scroll(let x, let y, let steps):
@@ -203,10 +213,14 @@ struct PrivateFirefoxWire {
             // A new Firefox process can start at this public host. Never
             // synthesize address-bar keystrokes in an existing form.
             guard sequence == 0, privateFirefoxHost(name) else { throw PrivateFirefoxError.unavailable }
-            return Data([UInt8(ascii: "N"), 0, 0, 0, 0]) + Data(name.utf8)
+            return Data([legacy ? UInt8(ascii: "N") : UInt8(ascii: "H"), 0, 0, 0, 0]) + Data(name.utf8)
         case .vault:
             guard vault else { throw PrivateFirefoxError.unavailable }
             return try input(UInt8(ascii: "V"))
+        case .identity:
+            if assignIdentity { return try input(UInt8(ascii: "A")) }
+            guard identity, host != nil else { throw PrivateFirefoxError.unavailable }
+            return try input(UInt8(ascii: "D"))
         case .card:
             if assignCard { return try input(UInt8(ascii: "B")) }
             guard card, host != nil else { throw PrivateFirefoxError.unavailable }
@@ -214,20 +228,18 @@ struct PrivateFirefoxWire {
         }
     }
 
-    func cardChallenge(_ packet: Data) throws -> PrivateFirefoxChallenge {
-        // Assigning an unbound key on Firefox's internal Add-ons Manager is
-        // a different action. Neither prompt nor proof can authorize the other.
-        guard packet.count >= 37, packet.dropFirst(33).firstUInt32 == sequence else {
+    func shortcutChallenge(_ packet: Data, for command: PrivateFirefoxCommand) throws -> PrivateFirefoxChallenge {
+        // Bind the challenge to the exact requested key, not merely an advertised key.
+        guard command == .card || command == .identity, packet.count >= 37,
+              let request = try? request(command), packet.first == request.first,
+              packet.dropFirst(33).firstUInt32 == sequence,
+              packet.dropFirst(37).elementsEqual((host ?? "about:addons").utf8) else {
             throw PrivateFirefoxError.authentication
         }
-        let target = packet.dropFirst(37)
-        if assignCard, packet.first == UInt8(ascii: "B"), target.elementsEqual("about:addons".utf8) {
-            return PrivateFirefoxChallenge(shortcut: packet, purpose: .assignCard)
-        }
-        guard card, let host, packet.first == UInt8(ascii: "C"), target.elementsEqual(host.utf8) else {
-            throw PrivateFirefoxError.authentication
-        }
-        return PrivateFirefoxChallenge(shortcut: packet, purpose: .card(host))
+        let purpose: PrivateFirefoxChallenge.Purpose
+        if let host { purpose = command == .card ? .card(host) : .identity(host) }
+        else { purpose = command == .card ? .assignCard : .assignIdentity }
+        return PrivateFirefoxChallenge(shortcut: packet, purpose: purpose)
     }
 
     mutating func reply(_ packet: Data, to command: PrivateFirefoxCommand, authorized: Bool = false) throws -> PrivateFirefoxReply {
@@ -236,18 +248,21 @@ struct PrivateFirefoxWire {
               sequence < .max, packet.dropFirst().firstUInt32 == sequence + 1 else { throw invalid }
         let start = packet.startIndex
         let flags = packet[start + 6], size = Int(packet[start + 7])
-        guard let status = PrivateFirefoxStatus(rawValue: packet[start + 5]), flags <= 4,
+        guard let status = PrivateFirefoxStatus(rawValue: packet[start + 5]), !legacy || flags <= 4,
               size <= 120, packet.count > 8 + size else { throw invalid }
         switch command {
-        case .card: guard status != .ready, status != .sent || authorized else { throw invalid }
+        case .card, .identity: guard status != .ready, status != .sent || authorized else { throw invalid }
         case .vault: guard status != .ready else { throw invalid }
         default: guard status != .sent else { throw invalid }
         }
         let name = size == 0 ? nil : String(decoding: packet.dropFirst(8).prefix(size), as: UTF8.self)
         // Page shortcuts require a verified HTTPS host. The manager can
         // only offer assignment, never a menu key that it could record.
-        guard name.map(privateFirefoxHost) ?? (flags & 3 == 0),
-              flags & 4 == 0 || name == nil else { throw invalid }
+        if let name {
+            guard privateFirefoxHost(name), flags & ~UInt8(1 | 2 | 8) == 0 else { throw invalid }
+        } else {
+            guard flags & ~UInt8(4 | 16) == 0 else { throw invalid }
+        }
         let jpeg = Data(packet.dropFirst(8 + size))
         guard Self.validImage(jpeg) else { throw invalid }
         // Commit metadata only after validating the entire frame. Never retain old pixels.
@@ -256,7 +271,10 @@ struct PrivateFirefoxWire {
         vault = flags & 1 != 0
         card = flags & 2 != 0
         assignCard = flags & 4 != 0
-        return PrivateFirefoxReply(jpeg: jpeg, host: host, vault: vault, card: card, status: status, assignCard: assignCard)
+        identity = flags & 8 != 0
+        assignIdentity = flags & 16 != 0
+        return PrivateFirefoxReply(jpeg: jpeg, host: host, vault: vault, card: card, status: status,
+                                   assignCard: assignCard, identity: identity, assignIdentity: assignIdentity)
     }
 
     private static func validImage(_ data: Data) -> Bool {

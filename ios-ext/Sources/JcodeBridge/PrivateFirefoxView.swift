@@ -116,24 +116,29 @@ final class PrivateFirefoxReview: UIScrollView {
 
 final class PrivateFirefoxView: UIStackView {
     var send: ((PrivateFirefoxCommand, TimeInterval) -> Bool)?
-    var requestCard: ((TimeInterval) -> Void)?
+    var requestShortcut: ((PrivateFirefoxCommand, TimeInterval) -> Void)?
     private let origin = UILabel()
-    private let cardPanel = UIStackView()
-    private let cardNote = UILabel()
+    private let shortcutPanel = UIStackView()
+    private let shortcutNote = UILabel()
     private let canvas = PrivateFirefoxViewport()
     private let status = UILabel()
     private let keyboard = PrivateFirefoxKeyboard()
     private let typing = UIStackView(), keys = UIStackView(), tools = UIStackView()
     private lazy var vault = tool("Vault", "key") { [weak self] in self?.issue(.vault, $0) }
-    private lazy var card = FirefoxButton("Quick Fill last card", "creditcard", style: .filled()) { [weak self] began in
-        guard let self, !self.cardPanel.isHidden, self.canvas.image != nil, self.canChangeFocus else { return }
-        self.requestCard?(began)
+    private lazy var card = shortcut(.card, "Quick Fill last card", "creditcard")
+    private lazy var identity = shortcut(.identity, "Quick Fill last identity", "person.text.rectangle")
+
+    private func shortcut(_ command: PrivateFirefoxCommand, _ title: String, _ image: String) -> FirefoxButton {
+        FirefoxButton(title, image, style: .filled()) { [weak self] began in
+            guard let self, !self.shortcutPanel.isHidden, self.canvas.image != nil, self.canChangeFocus else { return }
+            self.requestShortcut?(command, began)
+        }
     }
 
-    var trackingCard: Bool { card.isTracking }
+    var trackingShortcut: Bool { card.isTracking || identity.isTracking }
     var hasDraft: Bool { keyboard.hasText }
     var trackingInput: Bool {
-        trackingCard || canvas.isTracking || canvas.isZooming || [typing, keys, tools].contains { row in
+        trackingShortcut || canvas.isTracking || canvas.isZooming || [typing, keys, tools].contains { row in
             row.arrangedSubviews.contains { ($0 as? UIControl)?.isTracking == true }
         }
     }
@@ -158,7 +163,7 @@ final class PrivateFirefoxView: UIStackView {
         }
         canvas.layer.cornerRadius = 9
         canvas.send = { [weak self] in self?.issue($0, $1) }
-        configureCard()
+        configureShortcuts()
         configureTyping()
         configureKeys()
         for row in [typing, keys, tools] {
@@ -181,36 +186,41 @@ final class PrivateFirefoxView: UIStackView {
             self.keys.isHidden.toggle()
         })
         tools.addArrangedSubview(vault)
-        for child in [origin, cardPanel, canvas, status, typing, keys, tools] as [UIView] { addArrangedSubview(child) }
+        for child in [origin, shortcutPanel, canvas, status, typing, keys, tools] as [UIView] { addArrangedSubview(child) }
         hint()
     }
 
     required init(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    private func configureCard() {
+    private func configureShortcuts() {
         // Eligibility only enables or disables this slot. It never inserts a
         // new target over the page or shifts the other buttons on a refresh.
-        cardPanel.axis = .vertical
-        cardPanel.spacing = 3
-        card.configuration?.imagePadding = 7
-        card.configuration?.contentInsets = .init(top: 12, leading: 8, bottom: 12, trailing: 8)
-        card.configuration?.titleLineBreakMode = .byWordWrapping
-        card.configuration?.titleTextAttributesTransformer = .init { attributes in
-            var result = attributes
-            result.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
-                for: .systemFont(ofSize: 17, weight: .semibold), maximumPointSize: 23)
-            return result
+        shortcutPanel.axis = .vertical
+        shortcutPanel.spacing = 3
+        let buttons = UIStackView(arrangedSubviews: [card, identity])
+        buttons.spacing = 6
+        buttons.distribution = .fillEqually
+        for button in [card, identity] {
+            button.configuration?.imagePadding = 7
+            button.configuration?.contentInsets = .init(top: 12, leading: 8, bottom: 12, trailing: 8)
+            button.configuration?.titleLineBreakMode = .byWordWrapping
+            button.configuration?.titleTextAttributesTransformer = .init { attributes in
+                var result = attributes
+                result.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+                    for: .systemFont(ofSize: 17, weight: .semibold), maximumPointSize: 23)
+                return result
+            }
+            button.titleLabel?.numberOfLines = 0
+            button.isEnabled = false
         }
-        card.titleLabel?.numberOfLines = 0
-        card.isEnabled = false
-        cardNote.textColor = .secondaryLabel
-        cardNote.textAlignment = .center
-        cardNote.numberOfLines = 0
-        cardNote.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+        shortcutNote.textColor = .secondaryLabel
+        shortcutNote.textAlignment = .center
+        shortcutNote.numberOfLines = 0
+        shortcutNote.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
             for: .systemFont(ofSize: 13), maximumPointSize: 18)
-        cardNote.adjustsFontForContentSizeCategory = true
-        cardPanel.addArrangedSubview(card)
-        cardPanel.addArrangedSubview(cardNote)
+        shortcutNote.adjustsFontForContentSizeCategory = true
+        shortcutPanel.addArrangedSubview(buttons)
+        shortcutPanel.addArrangedSubview(shortcutNote)
     }
 
     private func tool(_ title: String, _ symbol: String, action: @escaping (TimeInterval) -> Void) -> UIButton {
@@ -274,7 +284,7 @@ final class PrivateFirefoxView: UIStackView {
     private func showTyping(_ visible: Bool) {
         // Keep the complete verified site visible above a compact keyboard.
         typing.isHidden = !visible
-        cardPanel.isHidden = visible
+        shortcutPanel.isHidden = visible
         tools.isHidden = visible
     }
 
@@ -284,37 +294,49 @@ final class PrivateFirefoxView: UIStackView {
         showTyping(false)
     }
 
-    func authorizingCard() {
+    func authorizing(_ command: PrivateFirefoxCommand) {
         isUserInteractionEnabled = false
         card.isEnabled = false
-        card.configuration?.showsActivityIndicator = true
+        identity.isEnabled = false
+        let button = command == .identity ? identity : card
+        button.configuration?.showsActivityIndicator = true
         hint("Authorizing. Done closes the session.")
     }
 
     func display(_ image: UIImage?, _ frame: PrivateFirefoxReply) {
         if let image { canvas.image = image }
-        let action = frame.cardAction
-        let setup = action == .assign
+        let setup = frame.cardAction == .assign || frame.identityAction == .assign
         let site = setup ? "Firefox · Add-ons Manager" : frame.host.map { "Tab: https://\($0)" }
         origin.text = site ?? "No verified HTTPS site"
         origin.textColor = site == nil ? .secondaryLabel : .label
         vault.isEnabled = frame.vault
-        let title = setup ? "Set card shortcut" : "Quick Fill last card"
-        if card.configuration?.title != title { card.configuration?.title = title }
-        if card.configuration?.showsActivityIndicator == true { card.configuration?.showsActivityIndicator = false }
-        switch action {
-        case .assign: cardNote.text = "Check the selected row is your vault’s last-used card command."
-        case .fill: cardNote.text = "Face ID or Touch ID requests the shortcut. Check Firefox before submitting."
-        case nil: cardNote.text = frame.host == nil ? "Use your extension in Firefox, or choose a shortcut field in Add-ons."
-                                                   : "Quick Fill needs an allowed site. Tap outside form fields to focus the page."
+        if setup {
+            shortcutNote.text = "Select the matching last-used command: card (Ctrl+Shift+7) or identity (Ctrl+Shift+8)."
+        } else if frame.cardAction != nil || frame.identityAction != nil {
+            shortcutNote.text = "Approve each shortcut with Face ID or Touch ID. Review before submitting."
+        } else {
+            shortcutNote.text = "Focus an approved page outside text fields, or use your vault’s picker."
         }
-        card.accessibilityLabel = site.map { "\(title) on \($0)" }
-        card.accessibilityHint = cardNote.text
-        card.isEnabled = action != nil
+        for (button, name, action) in [(card, "card", frame.cardAction), (identity, "identity", frame.identityAction)] {
+            let title = setup ? "Set \(name) shortcut" : "Quick Fill last \(name)"
+            if button.configuration?.title != title { button.configuration?.title = title }
+            if button.configuration?.showsActivityIndicator == true { button.configuration?.showsActivityIndicator = false }
+            button.accessibilityLabel = site.map { "\(title) on \($0)" }
+            button.accessibilityHint = shortcutNote.text
+            button.isEnabled = action != nil
+        }
     }
 
     func hint(_ message: String = "Tap to click · Swipe to scroll · Pinch to zoom") { status.text = message }
     func clearInput() { keyboard.clear(); showTyping(false); keys.isHidden = true }
-    func clear() { clearInput(); canvas.image = nil; origin.text = nil; card.accessibilityLabel = nil; card.isEnabled = false }
+    func clear() {
+        clearInput()
+        canvas.image = nil
+        origin.text = nil
+        for button in [card, identity] {
+            button.accessibilityLabel = nil
+            button.isEnabled = false
+        }
+    }
 }
 #endif
