@@ -925,6 +925,7 @@ class InternalTests(unittest.TestCase):
             self.assertEqual(off.call_args.args[-5:], ('mousemove', 390, 1252, 'click', 1))
 
     def test_github_previews_use_only_offline_settings(self):
+        self.enterContext(patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]))
         for action in phone.GITHUB:
             scene = dict(self.scene, fixture=action, crop=[0, 0, 780, 1688])
             render.validate(scene, self.pins, internal=True)
