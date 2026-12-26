@@ -2979,8 +2979,8 @@ impl MobileApp {
             .map(|notice| self.render_live_notice(notice, &self.expanded_notices, t, cx))
             .collect();
         if let Some(a) = self.activity() {
-            let ticking = at_bottom && self.delayed_activity(self.active_tab, &self.session).is_none();
-            let observed = Self::observe_activity(self.active_tab, &self.session, ticking, window, cx);
+            let (row, timed) = self.render_activity_row(self.active_tab, &self.session, a, t);
+            Self::schedule_activity(self.active_tab, at_bottom && timed, window, cx);
             self.activity_orb
                 .update(cx, |o, cx| o.set_state(orb_state(a), cx));
             // Live notices ("Interrupted") share the activity row's steady
@@ -2996,8 +2996,7 @@ impl MobileApp {
                         .gap(px(14.))
                         .children(notices)
                         .child(
-                            self.activity_row(self.active_tab, &self.session, a, Some(observed), t)
-                                .id("transcript-activity")
+                            row.id("transcript-activity")
                                 .debug_selector(|| "transcript-activity".into()),
                         ),
                     self.stream_motion.clone(),

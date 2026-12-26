@@ -1791,7 +1791,7 @@
         "debug_selector:literal:activity-elapsed": 1,
         "debug_selector:literal:activity-uploading": 1
       },
-      "owner": "src/app/activity_status.rs::impl:MobileApp::activity_row",
+      "owner": "src/app/activity_status.rs::impl:MobileApp::render_activity_row",
       "coverage_scope": "partial",
       "coverage": [
         {
@@ -1807,18 +1807,22 @@
           "kind": "state_model_mocked",
           "tests": [
             "src/app/activity_status.rs::tests::narrow_synced_row_keeps_time_and_one_line_across_phase_changes",
-            "src/app/activity_status.rs::tests::observation_resets_and_only_ticks_when_armed"
+            "src/app/activity_status.rs::tests::elapsed_label_only_ticks_when_armed",
+            "src/app/activity_status.rs::tests::joining_a_running_chat_uses_the_original_request_not_the_view_or_tool"
           ],
-          "note": "Rendered 320- and 390-point fixtures keep elapsed time visible at a stable row height when thinking changes to a long tool name. A test clock checks reset, scheduling and cancellation, not device frame timing."
+          "note": "Rendered 320- and 390-point fixtures keep elapsed time visible at a stable row height when thinking changes to a long tool name. A test clock checks scheduling and cancellation. An undated request keeps its status without a timer."
         },
         {
           "kind": "state_model_mocked",
           "tests": [
             "src/app/activity_status.rs::tests::provider_phases_and_usage_are_scoped_to_this_turn",
             "src/app/activity_status.rs::tests::synced_tools_and_progress_never_borrow_cloud_metrics",
-            "src/app/activity_status.rs::tests::only_fresh_matching_running_agents_supply_synced_turn_time"
+            "src/app/activity_status.rs::tests::only_fresh_matching_running_agents_supply_synced_turn_time",
+            "src/app/activity_status.rs::tests::cloud_reattach_displays_the_gateway_time_without_claiming_a_local_send",
+            "src/app/native_continuity_tests.rs::hosted_clock_survives_unchanged_reads_but_not_another_turn",
+            "src/app/synced_history_tests.rs::working_time_follows_the_newest_tail_and_never_restarts_a_finished_prompt"
           ],
-          "note": "Synthetic events scope Cloud phases and reported usage to one turn. Synced tool intent and progress use no Cloud metrics. A matching agent's start time takes priority over locally observed time. Both display a plain duration, omitted when neither clock is available."
+          "note": "Synthetic events scope Cloud phases, usage and timestamps to the active turn. Synced tools use no Cloud metrics. A fresh matching agent or a dated computer prompt supplies elapsed time across refresh and paging, never the age of the view."
         }
       ]
     },

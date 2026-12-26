@@ -53,7 +53,7 @@ fn with_windows(
             );
             requests.push(id.to_owned());
             let mut body = json!({
-                "session":{"session_id":id,"source":"local","live":true,"busy":true},
+                "session":{"session_id":id,"source":"local","host":"Laptop","live":true,"busy":true},
                 "messages":[{"seq":9,"role":"assistant","text":format!("answer from {id}")}],
                 "more":id == "far",
             });
@@ -87,7 +87,7 @@ fn with_windows(
         for id in ["previous", "next", "far"] {
             app.seed_startup_local(
                 &serde_json::from_value(json!({
-                    "session_id":id, "source":"local", "live":true
+                    "session_id":id, "source":"local", "host":"Laptop", "live":true
                 }))
                 .unwrap(),
                 cx,
@@ -173,6 +173,14 @@ fn swipe_shows_real_local_rows_before_lift_both_ways(cx: &mut TestAppContext) {
 fn busy_neighbor_has_a_clock_before_lift_without_starting_a_poll(cx: &mut TestAppContext) {
     let requests = with_windows(cx, |view, cx| {
         view.update(cx, |app, _| {
+            // The inert preview contains only assistant text. The matching
+            // running agent, not the first swipe frame, supplies its start.
+            let now = crate::app::sidebar::now_ms() / 1000;
+            app.synced.chats.get_mut(&2).unwrap().session.busy = true;
+            app.agents_status = Some(serde_json::from_value(json!({
+                "running":1, "waiting":0, "errored":0, "updatedAt":now,
+                "items":[{"id":"next", "title":"Test", "origin":"Laptop", "state":"running", "since":now - 135}]
+            })).unwrap());
             app.parked
                 .iter_mut()
                 .find(|p| p.id == 2)

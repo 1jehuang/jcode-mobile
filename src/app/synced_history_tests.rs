@@ -120,6 +120,62 @@ fn numbered_window(seq: u64, count: Option<usize>) -> TranscriptWindow {
 }
 
 #[gpui::test]
+fn working_time_follows_the_newest_tail_and_never_restarts_a_finished_prompt(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        let date = 1_735_689_600_000;
+        let timed = |seq, text: &str| {
+            let mut window = numbered_window(seq, None);
+            window.session.busy = true;
+            let prompt = &mut window.messages.as_mut().unwrap()[0];
+            prompt.created_at = Some(text.to_owned());
+            window
+        };
+        let time = |app: &MobileApp| app.synced_turn_started_at_ms(tab, None);
+        let first = timed(480, "2025-01-01T00:00:00Z");
+        app.apply_local_tail(tab, Ok(first.into()), None);
+        assert_eq!(time(app), Some(date));
+        let mut hit = numbered_window(480, None);
+        hit.session.busy = true;
+        hit.messages = None;
+        app.apply_local_tail(tab, Ok(hit.into()), None);
+        assert_eq!(time(app), Some(date));
+        // While reading the old page, a moved tail can refer to the prompt
+        // by hint only. Neither the new tool nor the scroll starts a timer.
+        app.follow = false;
+        let shifted = |text: &str| {
+            let mut shifted = tail(501, 509);
+            shifted.session.busy = true;
+            shifted.session.updated_at_ms = Some(10);
+            shifted.snapshot.as_mut().unwrap().pages.prior_prompt = Some(mobile_sync::PriorPrompt {
+                seq: 480, text: text.into(),
+            });
+            shifted
+        };
+        app.apply_local_tail(tab, Ok(shifted("Which route should we take?")), None);
+        assert!(app.local_tail_waiting());
+        assert_eq!(time(app), Some(date));
+        app.apply_local_tail(tab, Ok(shifted("A different prompt")), None);
+        assert_eq!(time(app), None);
+        app.apply_local_tail(tab, Ok(timed(550, "2025-01-01T00:01:00Z").into()), None);
+        assert_eq!(time(app), Some(date + 60_000));
+        app.follow = true;
+        app.resume_local_tail_if_following();
+        assert_eq!(time(app), Some(date + 60_000));
+        app.apply_local_tail(tab, Ok(Tail::metadata(live())), None);
+        assert_eq!(time(app), None);
+        let mut busy = live();
+        busy.busy = true;
+        app.apply_local_tail(tab, Ok(Tail::metadata(busy)), None);
+        assert_eq!(app.synced_turn_started_at_ms(tab, Some(1)), None);
+        app.apply_local_tail(tab, Ok(timed(560, "2025-01-01T00:02:00Z").into()), None);
+        assert_eq!(time(app), Some(date + 120_000));
+    });
+}
+
+#[gpui::test]
 fn history_size_refresh_does_not_resize_the_tab_or_replace_its_transcript(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let mut row = live();
@@ -1416,4 +1472,49 @@ fn abandoned_earlier_request_cannot_win_a_same_cursor_retry(cx: &mut TestAppCont
         assert!(app.earlier_preview_label(tab).is_some());
         assert!(app.earlier_preview_label(0).is_none());
     });
+}
+
+#[gpui::test]
+fn cold_busy_tail_reads_only_the_hinted_date_without_paging(cx: &mut TestAppContext) {
+    cx.executor().allow_parking(); // The real poll wakes GPUI from its HTTP thread.
+    let mut newest = page(200, 264);
+    newest["session"]["host"] = json!("desktop");
+    newest["session"]["busy"] = json!(true);
+    newest["prior_prompt"] = json!({"seq":123,"text":"Run the checks"});
+    let mut older = page(60, 124);
+    older["session"] = newest["session"].clone();
+    older["revision"] = json!("b".repeat(64));
+    older["messages"][63] = json!({"seq":123,"role":"user","text":"Run the checks",
+        "created_at":"2025-01-01T00:00:00.123Z"});
+    let (base, seen, server) = requests(vec![
+        (TAIL.into(), newest),
+        (format!("{TAIL}&before_seq=124"), older),
+    ]);
+    let (view, cx) = mount(cx);
+    let (tab, tasks) = view.update(cx, |app, cx| {
+        app.account.as_mut().unwrap().api_base = base;
+        app.open_local_chat(live(), None, cx);
+        app.offline = false;
+        let tab = app.active_tab;
+        (tab, app.local_chat_poll_tasks(tab, None, cx))
+    });
+    pump(cx, |cx| view.read_with(cx, |app, _| {
+        app.synced_turn_started_at_ms(tab, None) == Some(1_735_689_600_123)
+    }));
+    view.update(cx, |app, cx| {
+        let h = &app.synced.chats[&tab].history;
+        assert_eq!(h.pages.first_seq(), Some(200));
+        assert_eq!(h.pages.last_prompt, Some((123, Some(1_735_689_600_123))));
+        assert_eq!(h.revision, Some("a".repeat(64)));
+        assert!(h.loading_before.is_none() && h.waiting.is_none());
+        assert_eq!(app.session.transcript[0].id, 200);
+        assert!(app.session.is_processing && app.session.error_banner.is_none());
+        assert!(app.follow);
+        app.load_missing_prompt_clock(tab, cx);
+    });
+    cx.run_until_parked();
+    drop(tasks);
+    server.join().unwrap();
+    cx.executor().forbid_parking();
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
 }

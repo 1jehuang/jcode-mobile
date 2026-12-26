@@ -508,6 +508,12 @@ pub fn synced_user_prompt(message: &crate::mobile_sync::SyncedMessage) -> bool {
         && (!text.trim().is_empty() || !message.images.is_empty())
 }
 
+/// The original prompt date, never the time a tool result or sync arrived.
+pub fn synced_prompt_at_ms(row: &crate::mobile_sync::SyncedMessage) -> Option<u64> {
+    if !synced_user_prompt(row) { return None; }
+    crate::timing::timestamp_ms(row.created_at.as_deref()?).filter(|&ms| ms > 0)
+}
+
 fn decode_synced(messages: Vec<crate::mobile_sync::SyncedMessage>) -> Vec<DecodedMessage> {
     messages
         .into_iter()
@@ -596,10 +602,8 @@ impl SyncedPages {
             self.last_seq = rows.last().map(|row| row.seq);
         }
         if self.last_prompt.is_none() {
-            self.last_prompt = rows.iter().rev().find(|row| synced_user_prompt(row)).map(|row| {
-                let at = row.created_at.as_deref().and_then(crate::timing::timestamp_ms);
-                (row.seq, at.filter(|&ms| ms > 0))
-            });
+            self.last_prompt = rows.iter().rev().find(|row| synced_user_prompt(row))
+                .map(|row| (row.seq, synced_prompt_at_ms(row)));
         }
         let todo_finished_at_ms = crate::todos::completion_time(rows.iter().chain(
             self.pages.iter().flat_map(|page| page.iter().map(|(message, _)| message)),

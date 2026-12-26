@@ -14,6 +14,9 @@ use jcode_mobile_core::{
 };
 use std::time::Instant;
 
+#[path = "synced_clock.rs"]
+mod clock;
+
 // A tool-heavy 64-message window can be shorter than one phone screen.
 // Bound the work even for a long run of messages with no visible rows.
 const PREFETCH_PAGES: u8 = 3;
@@ -21,6 +24,11 @@ const PREFETCH_PAGES: u8 = 3;
 #[derive(Default)]
 pub(super) struct History {
     pages: SyncedPages,
+    // Presence can go busy before the new prompt has been uploaded. Don't
+    // restart a completed prompt's clock on an unchanged transcript.
+    idle_through: Option<u64>,
+    idle_at_ms: Option<u64>,
+    clock_lookup: Option<mobile_sync::PriorPrompt>,
     // A text-only lookback can skip a newer photo. Never infer its number
     // just from the number of turns before the first loaded row.
     prior_number: Option<usize>,
@@ -79,6 +87,26 @@ fn matches_hint(hint: &mobile_sync::PriorPrompt, id: u64, text: &str) -> bool {
 }
 
 impl History {
+    fn latest_pages(&self) -> &SyncedPages {
+        self.waiting.as_ref().map_or(&self.pages, |tail| &tail.pages)
+    }
+
+    // When the prompt just scrolled off the newest window, retain its date
+    // only if the wire hint still identifies the same prompt, not just a seq.
+    fn carry_prompt_date(&self, state: &SessionState, pages: &mut SyncedPages) {
+        if pages.last_prompt.is_some() { return; }
+        let Some(hint) = &pages.prior_prompt else { return };
+        let previous = self.latest_pages();
+        let Some((seq, Some(at))) = previous.last_prompt else { return };
+        if seq != hint.seq { return; }
+        let entries = self.waiting.as_ref().map_or(state.transcript.as_slice(), |tail| tail.entries());
+        if previous.prior_prompt.as_ref() == Some(hint)
+            || prompts(entries).any(|entry| matches_hint(hint, entry.id, &entry.text))
+        {
+            pages.last_prompt = Some((seq, Some(at)));
+        }
+    }
+
     pub(super) fn empty_window(&self) -> bool {
         self.validated.is_some() && self.waiting.is_none() && self.pages.last_seq().is_none()
             && self.pages.prior_prompt.is_none() && self.pages.prompt_count.unwrap_or(0) == 0
@@ -227,6 +255,7 @@ impl History {
 
     pub(super) fn begin_open(&mut self, started: Instant) {
         self.prefetched = 0;
+        self.clock_lookup = None;
         if self.validated.is_none() {
             self.opened = Some(started);
         }
@@ -335,6 +364,24 @@ impl MapRead {
 }
 
 impl MobileApp {
+    pub(in crate::app) fn synced_turn_started_at_ms(&self, tab: u64, agent_ms: Option<u64>) -> Option<u64> {
+        let chat = self.synced.chats.get(&tab)?;
+        // A laptop heartbeat can still describe an older turn after handoff.
+        if chat.native.projected() {
+            return chat.native.active_started_at_ms();
+        }
+        let h = &chat.history;
+        if !(chat.session.busy && chat.session.can_message()) && h.preview_busy_at.is_none() {
+            return None;
+        }
+        // Agent starts have second precision. Ignore a stale item from before
+        // our last live idle response, even if the account feed is still fresh.
+        agent_ms.filter(|ms| h.idle_at_ms.is_none_or(|end| ms / 1000 >= end / 1000)).or_else(|| {
+            let (seq, date) = h.latest_pages().last_prompt?;
+            date.filter(|_| h.idle_through.is_none_or(|end| seq > end))
+        })
+    }
+
     pub(in crate::app) fn review_busy_preview(&self, tab: u64) -> Option<(u64, Option<i64>)> {
         let history = &self.synced.chats.get(&tab)?.history;
         Some((history.preview_busy_at?, history.uploaded_at_ms))
@@ -864,7 +911,13 @@ impl MobileApp {
             }
         }
         let mut changed = false;
-        if let Some(snapshot) = tail.snapshot {
+        if let Some(mut snapshot) = tail.snapshot {
+            if chat.session.host == tail.session.host && chat.session.runtime == tail.session.runtime {
+                h.carry_prompt_date(state, &mut snapshot.pages);
+            }
+            if snapshot.pages.prior_prompt != h.clock_lookup {
+                h.clock_lookup = None;
+            }
             // The jump pill describes the newest reply, even while its rows
             // wait offscreen. Loading an older page must not roll this back.
             changed = state.turn_finished_at_ms != tail.reply_at_ms;
@@ -879,7 +932,7 @@ impl MobileApp {
                     || h.loading_before.is_some()
                     || h.pages.first_seq() != snapshot.pages.first_seq())
             {
-                changed |= h.waiting.is_none();
+                changed |= h.waiting.is_none() || h.latest_pages().last_prompt != snapshot.pages.last_prompt;
                 h.waiting = Some(snapshot);
             } else {
                 h.install(snapshot, state);
@@ -934,6 +987,11 @@ impl MobileApp {
         // Keep it for the gate without claiming an expired laptop is working.
         let busy = tail.session.busy && tail.session.can_message();
         if !tail.session.native_serverless() { tail.session.busy = busy; }
+        if !busy && tail.session.can_message() {
+            h.idle_through = h.latest_pages().last_seq();
+            h.idle_at_ms = Some(crate::app::sidebar::now_ms());
+            h.clock_lookup = None;
+        }
         if busy && !state.is_processing {
             state.turn_finished_at_ms = None;
         } else if state.is_processing && !busy && tail.session.can_message()

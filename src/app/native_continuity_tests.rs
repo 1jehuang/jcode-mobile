@@ -124,6 +124,32 @@ fn assert_paused(app: &MobileApp, status: Status) {
 }
 
 #[gpui::test]
+fn hosted_clock_survives_unchanged_reads_but_not_another_turn(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        let mut running = active();
+        let start = 1_735_689_600_750;
+        running.active_turn_started_at_ms = Some(start);
+        receive(app, tab, running, cx);
+        assert_eq!(app.synced_turn_started_at_ms(tab, Some(1)), Some(start));
+        relay(app, tab, row(), "delayed upload");
+        let mut hit = active();
+        hit.history = None;
+        receive(app, tab, hit, cx);
+        assert_eq!(app.synced_turn_started_at_ms(tab, None), Some(start));
+        let mut next = active();
+        next.active_turn_id = Some("77777777-a123-4123-8123-000000000003".into());
+        receive(app, tab, next, cx);
+        assert_eq!(app.synced_turn_started_at_ms(tab, Some(start)), None);
+        receive(app, tab, ready(), cx);
+        assert!(!app.session.is_processing);
+        assert_eq!(app.synced_turn_started_at_ms(tab, None), None);
+        app.offline = true;
+    });
+}
+
+#[gpui::test]
 fn hosted_refresh_keeps_a_recalled_video_separate_from_the_current_draft(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

@@ -103,10 +103,9 @@ impl MobileApp {
             }
             if let Some(activity) = self.panel_activity(session) {
                 parked.preview_activity_orb.update(cx, |orb, cx| orb.set_state(orb_state(activity), cx));
-                // A held swipe already redraws. Share the clock with the landing
-                // frame without arming a timer for an inactive tab or map card.
-                let observed = (!self.map.visible()).then(|| Self::observe_activity(id, session, false, window, cx));
-                rows.push(self.activity_row(id, session, activity, observed, t).into_any_element());
+                // Sample the same turn as the landing frame without arming a timer.
+                let (row, _) = self.render_activity_row(id, session, activity, t);
+                rows.push(row.into_any_element());
             }
             if let Some(queue) = queue { rows.push(queue); }
             if let Some(error) = &session.error_banner {

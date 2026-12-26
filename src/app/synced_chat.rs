@@ -795,6 +795,7 @@ impl MobileApp {
                                         if this.apply_local_tail(tab, transcript, None) {
                                             cx.notify();
                                         }
+                                        this.load_missing_prompt_clock(tab, cx);
                                         if !this.synced.chats[&tab].native.projected() {
                                             this.advance_native_voice(tab, cx);
                                         }

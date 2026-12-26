@@ -280,6 +280,16 @@ impl NativeChat {
         self.snapshot.as_ref().is_some_and(|s| s.state == State::Active)
     }
 
+    pub(super) fn active_started_at_ms(&self) -> Option<u64> {
+        let snapshot = self.snapshot.as_ref()?;
+        if snapshot.state == State::Active
+            && snapshot.active_turn_id.as_ref()? == self.projected_turn.as_ref()?
+        {
+            return snapshot.active_turn_started_at_ms;
+        }
+        None
+    }
+
     pub(super) fn keep_polling(&self) -> bool {
         self.pending() || self.active()
     }
@@ -439,6 +449,15 @@ impl Read {
         {
             return Err("Serverless chat changed".into());
         }
+        // A conditional read can omit display metadata. Never carry a date
+        // across a new active ID, an idle response, or an ownership change.
+        if snapshot.state == State::Active && snapshot.active_turn_id.is_some()
+            && snapshot.active_turn_started_at_ms.is_none()
+            && let Some(known) = &self.known
+            && known.state == State::Active && known.active_turn_id == snapshot.active_turn_id
+        {
+            snapshot.active_turn_started_at_ms = known.active_turn_started_at_ms;
+        }
         let history = match snapshot.history.take() {
             Some(event @ ApiEvent::History { .. }) => {
                 let mut state = SessionState::default();
@@ -520,6 +539,10 @@ impl MobileApp {
             self.composer.update(cx, |input, cx| input.restore_draft(draft, cx));
             self.attach.pending = media;
         }
+    }
+
+    pub(in crate::app) fn hosted_turn_projected(&self, tab: u64) -> bool {
+        self.synced.chats.get(&tab).is_some_and(|chat| chat.native.projected())
     }
 
     // A read may pause Send without replacing the computer's transcript,

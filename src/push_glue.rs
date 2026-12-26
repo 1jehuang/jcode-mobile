@@ -298,7 +298,8 @@ impl MobileApp {
                 Ok(state) => {
                     let _ = this.update(cx, |this, cx| {
                         this.complete_agents_status(&expected, generation, state);
-                        if this.doom_scrolling() {
+                        // A running session without a known start has no repaint timer.
+                        if this.doom_scrolling() || this.session.is_processing {
                             cx.notify();
                         }
                     });
