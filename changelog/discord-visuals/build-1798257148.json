@@ -1,0 +1,6 @@
+[
+  {
+    "text": "Inline HTML previews now use Jcode’s font, striped tables and hand-drawn bars in light and dark mode, even offline. Custom styles still take precedence.",
+    "text_only": "The Linux phone preview has no native WebView or inline HTML snapshot. A comparison of the two phone fixtures would omit the content that changed. The guest was checked separately in WebKit."
+  }
+]
