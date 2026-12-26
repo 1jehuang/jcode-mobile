@@ -1010,7 +1010,7 @@ class InternalTests(unittest.TestCase):
         now = 1_800_000_000
         with patch.object(internal.time, 'time', return_value=now):
             laptop = internal.inventory('new-tab-ranked')
-            for action in internal.RANKED:
+            for action in set(internal.RANKED) - set(internal.SAVED):
                 self.assertNotIn(action, phone.DEVICES)
                 self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
                 self.assertEqual(internal.inventory(action), laptop)
@@ -1021,6 +1021,22 @@ class InternalTests(unittest.TestCase):
         self.assertTrue(all(s['updated_at_ms'] <= now * 1000 - 28 * 86_400_000 for s in old))
         self.assertTrue(all(0 < now * 1000 - s['updated_at_ms'] < 3_600_000 for s in laptop))
         self.assertFalse(any(s['user_connected'] for s in cloud))
+
+    def test_saved_folder_opens_only_after_second_tap(self):
+        with patch.object(internal.time, 'time', return_value=1_800_000_000):
+            rows = internal.inventory('new-tab-saved')
+            self.assertEqual(rows, internal.inventory('new-tab-saved-chats'))
+        saved = [s for s in rows if s['cwd'] == '/projects/ridge-walk']
+        self.assertEqual(len({s['title'] for s in saved}), 5)
+        self.assertTrue(all(s['host'] == 'Laptop' and s['source'] == 'local' and not s['live']
+                            and s['message_count'] > 0 for s in saved))
+        self.assertTrue(any(s['live'] for s in rows))
+        opened, chats = Mock(), Mock()
+        internal.interact('new-tab-saved', opened)
+        internal.interact('new-tab-saved-chats', chats)
+        opened.assert_called_once_with('mousemove', 730, 140, 'click', 1)
+        self.assertEqual(chats.call_args_list[:-1], opened.call_args_list)
+        chats.assert_called_with('sleep', '0.75', 'mousemove', 650, 812, 'click', 1)
 
     def test_ranked_folders_scroll_before_inline_tap_then_show_extra_rows(self):
         touch = Mock()

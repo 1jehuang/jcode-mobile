@@ -27,7 +27,8 @@ DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'd
         *BACKLOG, *REVIEW_TABS)
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 SANDBOX = ('sandbox-working', 'sandbox-sidebar')
-RANKED = ('new-tab-ranked', 'new-tab-inline', 'new-tab-expanded')
+SAVED = ('new-tab-saved', 'new-tab-saved-chats')
+RANKED = (*SAVED, 'new-tab-ranked', 'new-tab-inline', 'new-tab-expanded')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_ACTIVITY = ('tab-activity', 'tab-activity-map')
 WORKING_TABS = (320, 376, 432)  # Centers in the expanded second workspace at 2x.
@@ -417,6 +418,14 @@ def inventory(action):
             now = int(time.time()) * 1000
             for i, row in enumerate(rows):
                 row['updated_at_ms'] = now - (i + 1) * 60_000
+            if action in SAVED:
+                # One week of decay ranks these behind Lake map and Ferry times.
+                titles = ('Plan the ridge walk', 'Mark water stops', 'Check trail closures',
+                          'Compare return routes', 'Add elevation labels')
+                week_ago = now - 8 * 86_400_000
+                rows.extend(dict(session_id=f'ridge-{i}', title=title, source='local', host='Laptop',
+                                 cwd='/projects/ridge-walk', message_count=4, live=False,
+                                 updated_at_ms=week_ago - i * 60_000) for i, title in enumerate(titles))
         if action == 'new-tab-places':
             rows.append(dict(session_id='studio-0', title='Packing list', source='local', host='Studio',
                              message_count=2, live=True, updated_at_ms=1699999999990,
@@ -602,6 +611,8 @@ def start(action, profile):
         cache = Path('/tmp/home/.cache/jcode-mobile/session-list.json')
         cache.parent.mkdir(parents=True, exist_ok=True)
         catalog = ranked_catalog() if action in RANKED else repo_catalog(long_list=action == 'more-folders')
+        if action in SAVED:
+            catalog['sessions'] = [s for s in catalog['sessions'] if s['working_dir'] == '/projects/ferry-times']
         if action == 'new-tab-places':
             # Keep the older app's active conversations visible below usage.
             catalog['sessions'] = [s for s in catalog['sessions'] if s['working_dir'] == '/projects/trail-guide']
@@ -1097,6 +1108,8 @@ def interact(action, touch):
         touch('mousemove', 380, 545, 'click', '--repeat', 9, '--delay', 30, 4)
     elif action in ('start-tab', *RANKED, 'new-tab-places', 'new-tab-home', *REPOS):
         touch('mousemove', 830 if action in REPOS else 730, 140, 'click', 1)
+        if action == 'new-tab-saved-chats':
+            touch('sleep', '0.75', 'mousemove', 650, 812, 'click', 1)
         if action in ('new-tab-inline', 'new-tab-expanded'):
             # The regular phone's scrollable area cannot fit seven rows plus Home.
             touch('sleep', '0.75', 'mousemove', 430, 1080, 'click', '--repeat', 2, '--delay', 30, 5)
