@@ -176,6 +176,101 @@ fn queued_phone_cards_survive_done_until_the_actual_echo(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn combined_computer_echo_retires_only_delivered_cards(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount};
+    for receipt_first in [true, false] {
+        let (view, cx) = mount(cx);
+        let tab = view.update(cx, |app, cx| {
+            app.open_local_chat(live(), None, cx);
+            let tab = app.active_tab;
+            let account = app.account.clone().unwrap();
+            app.apply_local_poll(tab, snapshot(true, true, "Checking"), None);
+            for (i, text) in ["North pier", "South pier"].into_iter().enumerate() {
+                let q = &mut app.synced.chats.get_mut(&tab).unwrap().outbox;
+                q.observe_history(&app.session);
+                q.seed_post(text, vec![]);
+                // A later POST can finish before the first receipt read.
+                let mut result = command(if !receipt_first && i == 0 { "queued" } else { "done" });
+                if i == 1 { result.command_id = "12345678-1234-1234-1234-123456789abd".into(); }
+                app.complete_local_submission(tab, &account, app.auth_generation, Ok(result), cx);
+            }
+            tab
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("queue-number-2").is_some());
+        view.update(cx, |app, cx| {
+            let mut history = snapshot(true, true, "Checking").unwrap();
+            history.messages.push(serde_json::from_value(serde_json::json!({
+                "seq": 9, "role": "user", "text": "North pier\n\nSouth pier"
+            })).unwrap());
+            // A later prompt must not prevent, or be cleared by, this echo.
+            history.messages.push(serde_json::from_value(serde_json::json!({
+                "seq": 10, "role": "user", "text": "Which ferry?"
+            })).unwrap());
+            app.apply_local_poll(tab, Ok(history), None);
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("entry-9").is_some());
+        assert!(cx.debug_bounds("queue-number-1").is_none());
+        view.update(cx, |app, cx| {
+            assert_eq!(app.synced.chats[&tab].outbox.outstanding(), usize::from(!receipt_first));
+            if !receipt_first { app.apply_local_command(tab, Some(Ok(command("done")))); }
+            assert_eq!(app.debug_share_probe.submitted_count, 0);
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("queue-number-1").is_none());
+    }
+}
+
+#[gpui::test]
+fn combined_echo_never_consumes_unsent_or_unrelated_input(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount};
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.open_local_chat(live(), None, cx);
+        let tab = app.active_tab;
+        let account = app.account.clone().unwrap();
+        app.apply_local_poll(tab, snapshot(true, true, "Checking"), None);
+        // One multiline send is different from two consecutive corrections.
+        for text in ["First\n\nSecond", "First", "Second", "Second"] {
+            app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post(text, vec![]);
+            app.complete_local_submission(tab, &account, app.auth_generation, Ok(command("done")), cx);
+        }
+        let q = &mut app.synced.chats.get_mut(&tab).unwrap().outbox;
+        q.seed_post("Third", vec![]);
+        q.seed_post("Not sent", vec![]);
+        tab
+    });
+    let mut history = snapshot(true, true, "Checking").unwrap();
+    for (seq, text, count) in [
+        (9, "First\n\nSecond", 5), // The single exact match wins.
+        (10, "First\n\nThird", 5), // Can't skip a send in the middle.
+        (11, "Second\n\nThird, with more text", 5),
+        (12, "Third\n\nNot sent", 5), // Q2 has not left this phone.
+        (13, "First\n\nSecond", 3),
+        (14, "Second\n\nThird", 1), // Includes the in-flight POST.
+    ] {
+        history.messages.push(serde_json::from_value(serde_json::json!({
+            "seq": seq, "role": "user", "text": text
+        })).unwrap());
+        view.update(cx, |app, cx| {
+            app.apply_local_poll(tab, Ok(history.clone()), None);
+            assert_eq!(app.synced.chats[&tab].outbox.outstanding(), 2);
+            cx.notify();
+        });
+        draw(cx);
+        let numbers = ["queue-number-1", "queue-number-2", "queue-number-3",
+                       "queue-number-4", "queue-number-5", "queue-number-6"];
+        for (i, selector) in numbers.into_iter().enumerate() {
+            assert_eq!(cx.debug_bounds(selector).is_some(), i < count, "seq {seq}: {selector}");
+        }
+        assert!(cx.debug_bounds("computer-queued-1").is_some());
+    }
+}
+
+#[gpui::test]
 fn queued_phone_cards_match_wrapped_echo_once_and_restore_failure(cx: &mut gpui::TestAppContext) {
     use crate::app::navigation_coverage::{draw, mount, tap};
     let (view, cx) = mount(cx);

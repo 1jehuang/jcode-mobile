@@ -25,6 +25,33 @@ fn video_echo(text: &str, clips: &[SessionImage]) -> Result<SyncedTranscript, St
 }
 
 #[gpui::test]
+fn combined_echo_requires_the_full_ordered_media_group(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, mount};
+    for (media, matched) in [
+        (vec![clip(1), clip(2)], true),
+        (vec![clip(2), clip(1)], false),
+        (vec![clip(1), clip(3)], false),
+    ] {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.open_local_chat(live(), None, cx);
+            let tab = app.active_tab;
+            let account = app.account.clone().unwrap();
+            for (i, text) in ["Check the pier", "Compare\n\nthe ferry"].into_iter().enumerate() {
+                app.synced.chats.get_mut(&tab).unwrap().outbox.seed_post(text, vec![clip(i as u8 + 1)]);
+                app.complete_local_submission(tab, &account, app.auth_generation, Ok(command("done")), cx);
+            }
+            let row = "[Video]\n\n[Video]\n\nCheck the pier\n\nCompare\n\nthe ferry";
+            app.apply_local_poll(tab, video_echo(row, &media), None);
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(cx.debug_bounds("computer-sent-0").is_none(), matched);
+        assert_eq!(cx.debug_bounds("computer-sent-1").is_none(), matched);
+    }
+}
+
+#[gpui::test]
 fn synced_chat_video_echo_hides_only_the_matching_clip(cx: &mut gpui::TestAppContext) {
     use crate::app::navigation_coverage::{draw, mount, tap};
     for first_done in [false, true] {

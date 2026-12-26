@@ -37,9 +37,18 @@ impl Message {
             self.text.as_str().into()
         }
     }
+
+    fn preview(&self) -> Option<SentPreview> {
+        Some(SentPreview {
+            id: self.id,
+            text: user_prompt_text(&self.display_text())?.trim().to_owned(),
+            media_ids: wire_ids(&self.images).collect(),
+        })
+    }
 }
 
 struct SentPreview {
+    id: u64,
     text: String,
     media_ids: Vec<MediaId>,
 }
@@ -132,8 +141,45 @@ impl Outbox {
                     message.echoed = true;
                     break;
                 }
+                if self.observe_combined(video.unwrap_or(&caption), images, thumbnails) {
+                    break;
+                }
             }
         }
+    }
+
+    /// Desktop joins adjacent user interrupts with a blank line. A single
+    /// multiline send takes precedence above. Otherwise match the entire row,
+    /// including all media, without splitting paragraphs inside a prompt.
+    fn observe_combined(&mut self, text: &str, images: &[SessionImage], thumbnails: bool) -> bool {
+        if !text.contains("\n\n") { return false; }
+        // A newer POST can be done while an older receipt is still pending.
+        // Only the front POST may have reached the computer. Preserve every
+        // receipt, even when its preview is no longer needed.
+        let pending: Vec<_> = self.receipts.iter().map(|(_, m)| m).chain(self.posts.front())
+            .filter(|m| !m.echoed).filter_map(Message::preview).collect();
+        let mut parts: Vec<_> = self.confirmed.iter().chain(&pending).collect();
+        parts.sort_unstable_by_key(|part| part.id);
+        for start in 0..parts.len() {
+            let mut rest = text;
+            for end in start..parts.len() {
+                let Some(tail) = rest.strip_prefix(&parts[end].text) else { break };
+                if tail.is_empty() {
+                    let group = &parts[start..=end];
+                    let ids = group.iter().flat_map(|part| part.media_ids.iter().copied());
+                    if start == end || !matches_media(images, ids, thumbnails) { break; }
+                    let matched: Vec<_> = group.iter().map(|part| part.id).collect();
+                    self.confirmed.retain(|part| !matched.contains(&part.id));
+                    for m in self.receipts.iter_mut().map(|(_, m)| m).chain(self.posts.front_mut()) {
+                        if matched.contains(&m.id) { m.echoed = true; }
+                    }
+                    return true;
+                }
+                let Some(next) = tail.strip_prefix("\n\n") else { break };
+                rest = next;
+            }
+        }
+        false
     }
 
     fn confirmed(&mut self, message: Message) {
@@ -142,16 +188,11 @@ impl Outbox {
         if message.images.is_empty() && message.text.trim() == "/model auto-account" {
             return;
         }
-        if !message.echoed {
+        if !message.echoed && let Some(preview) = message.preview() {
             if self.confirmed.len() == MAX_OUTSTANDING {
                 self.confirmed.pop_front();
             }
-            if let Some(text) = user_prompt_text(&message.display_text()) {
-                self.confirmed.push_back(SentPreview {
-                    text: text.trim().to_owned(),
-                    media_ids: wire_ids(&message.images).collect(),
-                });
-            }
+            self.confirmed.push_back(preview);
         }
     }
 
