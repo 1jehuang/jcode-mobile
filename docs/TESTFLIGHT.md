@@ -6,10 +6,12 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1798231787, Sync tabs with my computer, December 25, 2026 (UTC)
 
-- **Internal only.** At 21:07:14 UTC App Store Connect showed build `46b7eba2-67bc-4f73-acc4-3c6707b04a5b` as `VALID`, unexpired and `IN_BETA_TESTING` internally. It was in the Public Beta group with external state `READY_FOR_BETA_SUBMISSION`. JcodeTestFlightOrdinal `124`. The Discord message was not checked.
-- **Signed Mobile** `c331004c04988a14c566e913fe3ae5901f937105`. **Jcode** `7a816b9ab95f3ebdf838e91b2b3f83a785d69bac`, local and not pushed when signed. **IPA SHA-256** `ef010fbbfc48fe4dc3ec971da9a39d705e7b620af0dabd8a2f02ed2ea2d08458`. Source SHA-256 `66ddf6d6c338c28b94b09a6478cb8f2e5ac316b1e53893018101a774a475cea7`.
+- **Internal only.** At 21:05:23 UTC the managed watcher announced build `46b7eba2-67bc-4f73-acc4-3c6707b04a5b` with internal `IN_BETA_TESTING` and external `READY_FOR_BETA_SUBMISSION`. There were no external groups yet. The managed writer's next pass began at 21:07:01 UTC. App Store Connect showed the valid, unexpired build in the group at 21:07:14 UTC, before submission at 21:07:15 UTC.
+- Signed Mobile `c331004c04988a14c566e913fe3ae5901f937105`. Jcode `7a816b9ab95f3ebdf838e91b2b3f83a785d69bac`, local and not pushed when signed. JcodeTestFlightOrdinal `124`. IPA SHA-256 `ef010fbbfc48fe4dc3ec971da9a39d705e7b620af0dabd8a2f02ed2ea2d08458`. Source SHA-256 `66ddf6d6c338c28b94b09a6478cb8f2e5ac316b1e53893018101a774a475cea7`.
 - All 1,652 tests (25 ignored) and clippy passed on the signed Mobile commit. Text-only notes. No physical iPhone test.
 - A stand-in phone received computer tab changes in 86 ms through Jcode Cloud. Not iPhone or Wi-Fi timing.
+- The watcher updated Discord message `1586127740468338689` in place at 21:10:16 UTC.
+- **External release.** At 00:19:56 UTC on December 26, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `46b7eba2-67bc-4f73-acc4-3c6707b04a5b`, mobile source `c331004c04988a14c566e913fe3ae5901f937105`.
 
 ## Build 1798223533, Follow my ring, December 25, 2026 (UTC)
 
