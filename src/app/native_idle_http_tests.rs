@@ -431,19 +431,22 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
             let mut page = json!({"session":{"session_id":SID,"source":"local","runtime":"serverless","host":"desk",
                 "live":!voice,"busy":false,"pending_delivery":false,"message_count":2}, "more":false,
                 "messages":[{"seq":1,"role":"user","text":"prior"},{"seq":2,"role":"assistant","text":"checking"}]});
-            if paged {
+            if paged && !checked {
+                // The initial active read verifies presence before timing begins.
+                assert!(request.ends_with("?metadata=1&limit=1&after_seq=-1"), "{request}");
+            } else if paged {
                 page["session"]["message_count"] = 65.into();
                 page["unchanged"] = false.into();
                 page["older"] = (tails == 1).into();
                 if tails == 1 {
-                    assert!(request.ends_with("?after_seq=-1&tail=1&prompt_hint=1"));
+                    assert!(request.ends_with("?after_seq=-1&tail=1&prompt_hint=1"), "{request}");
                     page["revision"] = "a".repeat(64).into();
                     page["prior_prompt"] = json!({"seq":1,"text":"prior"});
                     let mut rows = (4..67).map(|seq| json!({"seq":seq,"role":"tool","text":"result"})).collect::<Vec<_>>();
                     rows.push(json!({"seq":67,"role":"assistant","text":"checking"}));
                     page["messages"] = rows.into();
                 } else {
-                    assert!(request.ends_with("&before_seq=4"));
+                    assert!(request.ends_with("&before_seq=4"), "{request}");
                     page["revision"] = "b".repeat(64).into();
                     page["messages"] = json!([{"seq":1,"role":"user","text":"prior"}]);
                 }
