@@ -4,6 +4,12 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798248965, Private Firefox return, request timers and Even wearables, December 26, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `dbb5805cfbcccf3d4d7abc27248746cf7417101f`. Jcode `e82b1c2409696f205c29bb2599b204e5d0bf91d5`. JcodeTestFlightOrdinal `126`. IPA SHA-256 `2774d7c3961e606f797a6fa670a5e96bbb9890b5c46faefe6002b4607efabe82`. Source SHA-256 `36e50aaadbdabc8d5b61b406226da5ce019afca1f492d6549c87211ddc15b316`.
+- Verified the archived arm64 build, four signatures and the native handoff symbols. Hosted workspace: 1,691 passed, 25 ignored with the reviewed interaction ledger. Clippy passed with warnings. Both Swift test programs passed. No physical iPhone, live vault, payment, ring or glasses test.
+
 ## Build 1798247761, New tab destinations, Private Firefox and serverless voice, December 26, 2026 (UTC)
 
 - **Internal only.** At 01:30:35 UTC App Store Connect showed iOS 1.0 build `9081e301-a6be-443c-a51d-50201202a84e` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.

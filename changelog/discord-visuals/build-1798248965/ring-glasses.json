@@ -1,0 +1,13 @@
+{
+  "before": "build-1798247761",
+  "after": "build-1798248965",
+  "title": "Even ring and glasses",
+  "caption": "Turn on Even ring and glasses in Settings to connect them to this iPhone. It is off by default.",
+  "alt_before": "Bluetooth mic: Off is directly below Sync tabs with my computer in Settings.",
+  "alt_after": "A new Even ring and glasses: Off button sits under Sync tabs with my computer, with a hint to close the Even app first.",
+  "fixture": "ring-glasses",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [18, 1424, 744, 190]
+}

@@ -1,0 +1,13 @@
+{
+  "before": "build-1798247761",
+  "after": "build-1798248965",
+  "title": "Resume a private tab",
+  "caption": "The underlined links open a review on your phone. Your agent cannot see the private page.",
+  "alt_before": "Resume Private Firefox and Review one scroll down appear as bold text in the reply.",
+  "alt_after": "Both suggestions are now underlined links in the same chat.",
+  "fixture": "private-steps",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [14, 358, 640, 232]
+}

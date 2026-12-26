@@ -1,0 +1,26 @@
+[
+  {
+    "text": "Return to the same chat from Private Firefox. Review the message before sending it. The agent gets no private page, credentials or cookies.",
+    "text_only": "The native return sheet and biometric unlock require an iPhone paired to a running Firefox helper. The Linux phone preview cannot show them."
+  },
+  {
+    "text": "Tap a suggested link to reopen your private tab or review a one-time scroll. Nothing scrolls until you confirm it on the site.",
+    "scenes": [
+      "private-steps"
+    ]
+  },
+  {
+    "text": "Reopen a busy chat to see how long the current request has been running. If its start is unknown, the status stays visible without a timer.",
+    "scenes": [
+      "turn-working",
+      "turn-bash",
+      "turn-undated"
+    ]
+  },
+  {
+    "text": "Connect an Even R1 ring and G2 glasses directly to your iPhone (off by default). Swipe the ring to change chats and see the open chat on the glasses.",
+    "scenes": [
+      "ring-glasses"
+    ]
+  }
+]
