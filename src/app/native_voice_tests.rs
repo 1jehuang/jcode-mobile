@@ -44,8 +44,12 @@ fn released_pulls_wait_for_the_exact_turn_without_touching_the_editor(cx: &mut g
         assert!(chat.native.submitted.is_none());
         assert_eq!(app.composer.read(cx).text(), DRAFT);
         assert_eq!(app.debug_share_probe.submitted_count, 0);
-        app.offline = true;
     });
+    draw(cx);
+    assert!(cx.debug_bounds("serverless-voice-post").is_some());
+    assert!(cx.debug_bounds("serverless-voice-queued-0").is_some());
+    assert!(cx.debug_bounds("serverless-voice-queued-1").is_none());
+    view.update(cx, |app, _| app.offline = true);
 }
 
 #[gpui::test]

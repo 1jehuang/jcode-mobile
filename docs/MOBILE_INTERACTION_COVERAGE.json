@@ -5911,10 +5911,20 @@
       "events": {},
       "controls": {
         "debug_selector:macro:format:literal:computer-{kind}-{i}": 1,
-        "debug_selector:macro:format:literal:computer-sent-{i}": 1
+        "debug_selector:macro:format:literal:computer-sent-{i}": 1,
+        "debug_selector:literal:serverless-voice-post": 1,
+        "debug_selector:macro:format:literal:serverless-voice-queued-{i}": 1
       },
       "owner": "src/app/synced_delivery.rs::impl:MobileApp::pending_prompts",
       "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/native_voice_tests.rs::released_pulls_wait_for_the_exact_turn_without_touching_the_editor",
+            "src/app/native_voice_tests.rs::serverless_voice_can_be_taken_back_before_dispatch"
+          ],
+          "note": "Two queued voice cards become a sending card and one queued card on the matching commit. Swiping a waiting card restores its text without sending. The recording is simulated."
+        },
         {
           "kind": "hit_tested",
           "tests": [
