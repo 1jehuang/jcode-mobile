@@ -1,0 +1,23 @@
+{
+  "before": "build-1798251966",
+  "after": "build-1798253727",
+  "title": "Clear delivered follow-ups",
+  "caption": "The chat keeps both requests together and removes the two extra previews below Working.",
+  "alt_before": "The ferry and picnic requests appear together in chat and again as two numbered rows below Working.",
+  "alt_after": "The requests appear only once, together in the conversation.",
+  "fixture": "queue-combined",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    0,
+    780,
+    1688
+  ],
+  "focus": [
+    4,
+    642,
+    598,
+    181
+  ]
+}
