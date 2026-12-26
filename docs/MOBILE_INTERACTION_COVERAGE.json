@@ -1,6 +1,31 @@
 {
   "entries": [
     {
+      "owner": "src/app/private_firefox/handback.rs::register",
+      "renderer": false,
+      "handler": false,
+      "events": {"on_release": 1},
+      "controls": {},
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/private_firefox/handback/tests.rs::confirmed_only_once_reopens_the_same_ticket_without_leaking_drafts",
+            "src/app/private_firefox/handback/tests.rs::cancel_close_race_and_changes_to_the_recipient_revoke_without_sending",
+            "src/app/private_firefox/handback/tests.rs::archived_computer_cannot_dispatch_to_cloud_or_reuse_a_held_session",
+            "src/app/private_firefox/handback/tests.rs::busy_newer_or_disconnected_chats_never_auto_retry"
+          ],
+          "note": "Mounted GPUI with a fake native window tests callback races, one reviewed message, editor preservation and local revocation on tab and session changes. It does not test UIKit teardown."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Verify that destroying the signed iPhone app's owning scene cancels a held tab on the paired test computer, and that fresh biometrics precede any resumed pixels."
+        }
+      ]
+    },
+    {
       "owner": "src/app/privacy.rs::impl:MobileApp::render_reports_choice",
       "renderer": true,
       "handler": false,
