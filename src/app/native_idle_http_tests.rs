@@ -9,6 +9,7 @@ const CHILD: &str = "JCODE_IDLE_REVIEW_CHILD";
 
 enum Scenario<'a> {
     Paused,
+    Handoff,
     Computer(&'a [&'a str]),
     Voice,
 }
@@ -26,6 +27,58 @@ fn wait_for_poll(view: &gpui::Entity<MobileApp>, tab: u64, cx: &mut gpui::Visual
         assert!(Instant::now() < deadline, "loopback poll did not settle");
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+// justrust test --remote --lib benchmark_matching_handoff -- --ignored --nocapture
+#[gpui::test]
+#[ignore = "wall-clock loopback benchmark"]
+fn benchmark_matching_handoff(cx: &mut gpui::TestAppContext) {
+    if env::var(CHILD).as_deref() != Ok("1") {
+        return serve_fixture("benchmark_matching_handoff", Scenario::Handoff);
+    }
+    let account = continuity::install_test_loopback().unwrap();
+    cx.executor().allow_parking();
+    let (view, cx) = mount(cx);
+    let start = view.update(cx, |app, cx| {
+        assert!(app.offline);
+        app.account = Some(account.clone());
+        app.open_local_chat(idle_computer(), Some(DRAFT.into()), cx);
+        let tab = app.active_tab;
+        app.offline = false;
+        relay(app, tab, idle_computer(), "prior");
+        let read = app.begin_native_read(tab, &account).unwrap();
+        app.finish_native_read(tab, read.fetch(&account), cx);
+        assert!(app.hosted_turn_projected(tab));
+        assert_eq!(app.native_status_for(&app.session), Some(Status::Working));
+        assert!(!app.local_chat_ready(&app.session));
+        let start = Instant::now();
+        app.reconnect_local_chat(cx);
+        start
+    });
+    // GPUI timers are virtual. Pace them with real elapsed time, including HTTP.
+    let mut advanced = Duration::ZERO;
+    loop {
+        cx.dispatcher.run_until_parked();
+        if view.read_with(cx, |app, _| app.local_chat_ready(&app.session)) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(7), "send stayed disabled");
+        thread::sleep(Duration::from_millis(1));
+        let elapsed = start.elapsed();
+        cx.executor().advance_clock(elapsed - advanced);
+        advanced = elapsed;
+    }
+    println!("handoff send_ready_us={}", start.elapsed().as_micros());
+    view.update(cx, |app, cx| {
+        assert!(!app.hosted_turn_projected(app.active_tab));
+        assert_eq!(app.session.transcript.last().unwrap().text, "checking");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+        app.auth_generation += 1;
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.dispatcher.run_until_parked();
+    cx.executor().forbid_parking();
 }
 
 #[gpui::test]
@@ -301,7 +354,7 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
     let module = module_path!().split_once("::").unwrap().1;
     let mut child = Fixture(std::process::Command::new(env::current_exe().unwrap())
         .arg("--exact").arg(format!("{module}::{test}"))
-        .arg("--nocapture").env_clear().env("HOME", "/nonexistent")
+        .arg("--include-ignored").arg("--nocapture").env_clear().env("HOME", "/nonexistent")
         .env("LD_LIBRARY_PATH", env::var_os("LD_LIBRARY_PATH").unwrap_or_default())
         .env(CHILD, "1").env("JCODE_TEST_SESSION", "1").env("JCODE_CONTINUITY_TOKEN", TOKEN)
         .env("JCODE_CONTINUITY_RELAY_PORT", &port).env("JCODE_CONTINUITY_GATEWAY_PORT", &port)
@@ -310,6 +363,8 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
     let voice = matches!(scenario, Scenario::Voice);
     let grant = if voice { "voice-grant" } else { "view-only" };
     let replies = if let Scenario::Computer(replies) = scenario { replies } else { &[] };
+    let handoff = matches!(scenario, Scenario::Handoff);
+    let (mut requests, mut tails, mut reads) = (0, 0, 0);
     let mut checked = false;
     let mut posts = 0;
     while child.0.try_wait().unwrap().is_none() {
@@ -333,6 +388,7 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
             let size = header("content-length").unwrap().parse().unwrap();
             serde_json::from_reader(input.take(size)).unwrap()
         };
+        requests += 1;
         let body = if voice && request == "POST /v1/mobile/native-turn" {
             assert_eq!(posts, 0, "duplicate native POST");
             assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
@@ -357,6 +413,7 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
             json!({"command":{"command_id":id,"kind":"message","session_id":SID,"status":"queued"}})
         } else if request.starts_with(&format!("GET /v1/mobile/sessions/{SID}?")) {
             assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
+            tails += 1;
             json!({"session":{"session_id":SID,"source":"local","runtime":"serverless","host":"desk",
                 "live":!voice,"busy":false,"pending_delivery":false,"message_count":2}, "more":false,
                 "messages":[{"seq":1,"role":"user","text":"prior"},{"seq":2,"role":"assistant","text":"checking"}]})
@@ -374,7 +431,18 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
             assert_eq!(header("x-jcode-continuity-view"), Some("mobile"));
             let working = !checked;
             checked = true;
-            if voice {
+            reads += 1;
+            if handoff && working {
+                // Exclude the initial authenticated active projection from the timed request counts.
+                (requests, tails, reads) = (0, 0, 0);
+                json!({"session_id":SID,"tenant_id":"fixture","provider":"anthropic",
+                    "state":"active","active_turn_id":TURN,"revision":REV,
+                    "history":{"ev":"history","session_id":SID,"messages":[{"role":"user","content":"prior"}]}})
+            } else if handoff {
+                json!({"session_id":SID,"tenant_id":"fixture","provider":"anthropic",
+                    "state":"ready","revision":TURN,"history":{"ev":"history","session_id":SID,
+                    "messages":[{"role":"user","content":"prior"},{"role":"assistant","content":"checking"}]}})
+            } else if voice {
                 // Keep returning the parent after acceptance so the exact receipt must survive polling.
                 json!({"session_id":SID,"tenant_id":"fixture","provider":"anthropic",
                     "state":if working { "active" } else { "ready" }, "active_turn_id":working.then_some(TURN),
@@ -391,6 +459,10 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
         write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     }
     assert!(child.0.wait().unwrap().success());
+    if handoff {
+        println!("handoff requests={requests} relay_tails={tails} continuity_reads={reads}");
+        assert!(tails > 0 && reads > 0);
+    }
     assert_eq!(posts, replies.len() + usize::from(voice));
     assert_eq!(checked, replies.is_empty());
 }
