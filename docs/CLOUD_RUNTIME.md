@@ -65,6 +65,36 @@ validation. Each connection owns its grant. Only the HTTP pool is shared.
   attachment uses the read-only `/v1/sessions/{session}/turns/{turn}/result`
   lookup. An unknown outcome is shown as such, not retried as a new prompt.
 
+### GitHub in a mobile sandbox
+
+GitHub access is off by default. Sign in on the phone and open **Settings > GitHub**.
+Create a short-lived, fine-grained personal access token on GitHub. Choose the
+resource owner, **Only select repositories**, and **Contents: Read and write**
+for just the repositories you trust the sandbox to work on. Leave unrelated
+permissions off. Copy it and tap **Paste and connect** in Settings, never in
+chat. This replaces the current token on the clipboard, not any clipboard history.
+The phone checks the identity with GitHub and displays the verified username.
+This does not test individual repository permissions or bypass organization
+approval, protected branches or repository rules.
+
+In a new Cloud message, ask the agent to use the sandbox, clone an authorized
+repository and push a feature branch. No laptop or laptop sign-in is required.
+Ordinary GitHub HTTPS and SSH-form remotes work. Commits default to the linked
+username and GitHub noreply email. The integration does not sign in the GitHub
+CLI or support LFS. A push request is limited to 32 MiB. If a push loses its
+receipt, check the remote branch before trying again.
+
+The phone keeps the token in the protected Jcode sign-in record. Only new
+direct Cloud turns and phone continuations on a runtime advertising
+`sandbox.github.v1` receive it in a private HTTPS envelope. It is not a chat
+message, a model input, a history field or a Git remote. The runtime gives
+the selected sandbox a temporary Git-only authorization for each shell call.
+Code running in that account's sandbox can use this access while active,
+including code from an untrusted checkout. A shared computer does not get it.
+**Disconnect** or sign out to stop sharing with future turns. Revoke the
+token on GitHub to invalidate it there, including for an ongoing turn.
+Disconnecting does not remove files already cloned or undo a push.
+
 ### Tool locations below the composer
 
 The cloud at the left of the footer identifies **serverless inference**.

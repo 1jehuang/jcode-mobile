@@ -5,7 +5,7 @@ use jcode_mobile_core::github;
 const ACCESS: &str =
     "During a turn, sandbox code can fetch and push to your selected repositories.";
 const SECURITY: &str = "Your phone stores the token securely. Only the Jcode runtime gets it for new mobile Cloud turns, never the agent or sandbox.";
-const SETUP: &str = "Create a fine-grained personal access token. Choose “Only select repositories” and set Contents to “Read and write”. Copy it. Paste here, never in chat.";
+const SETUP: &str = "Create a fine-grained token. Choose “Only select repositories” and set Contents to “Read and write”. Paste here, never in chat. This clears the copied token.";
 const DISCONNECT: &str =
     "Disconnecting affects future turns only. To revoke the token, manage it on GitHub.";
 const COPY_FIRST: &str = "Copy a fine-grained GitHub token first, then try again.";
@@ -111,6 +111,17 @@ impl MobileApp {
         let Some(token) = cx.read_from_clipboard().and_then(clipboard_token) else {
             return self.github_result(Err(COPY_FIRST), cx);
         };
+        // Do this in the tap, not after the HTTP request: the user could
+        // have copied something else by then. Leave ordinary prose alone.
+        if token.len() >= "github_pat_".len() + 20
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            // GPUI represents empty text as None, a no-op for UIPasteboard.
+            // A space instead forces a real replacement.
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(" ".into()));
+        }
         self.github.checking = true;
         self.github.error = None;
         haptics::play(Haptic::Light);
@@ -349,13 +360,28 @@ mod tests {
         assert_eq!(cx.cx.opened_url().as_deref(), Some(github::MANAGE_URL));
         tap(cx, "github-connect");
         view.read_with(cx, |app, _| assert_eq!(app.github.error, Some(COPY_FIRST)));
-        // Invalid syntax is rejected locally by the real background verifier,
-        // before it can issue HTTP. Nothing from the clipboard reaches the UI.
-        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("github_pat_!".into())));
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("another private draft")
+            );
+        });
+        // Overlong synthetic token: consumed from the clipboard but always
+        // rejected locally. No network request is possible in this test.
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                "github_pat_{}",
+                "a".repeat(245)
+            )))
+        });
         tap(cx, "github-connect");
         cx.run_until_parked();
         view.update(cx, |app, cx| {
             assert_eq!(app.github.error, Some(VERIFY_FAILED));
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some(" ")
+            );
             assert!(!app.github.checking && app.github.login.is_none());
             assert_eq!(app.composer.read(cx).text(), "unsent draft");
             assert!(app.session.transcript.is_empty() && app.login_token.is_none());

@@ -59,8 +59,8 @@ functions, and their external files are excluded from production counts.
 Regression references must name a reachable function with `#[test]` or
 `#[gpui::test]`, as discovered from the parsed source rather than text matching.
 
-The reviewed snapshot records **233 owners, 229 static event-call sites, and
-433 control/helper-family sites**. Of those owners, 217 have named regression
+The reviewed snapshot records **234 owners, 232 static event-call sites, and
+440 control/helper-family sites**. Of those owners, 218 have named regression
 evidence and 16 have only explicit gap or platform/device requirements. These
 are inventory counts, not a behavioral coverage percentage. Coverage remains
 partial even where a row names a passing test.
@@ -97,6 +97,7 @@ external entry points.
 
 | Surface / action family | Existing evidence | Remaining boundary |
 | --- | --- | --- |
+| GitHub in Settings | GPUI tests open the links, reject unrelated clipboard text and check account changes and narrow layouts. Runtime tests separately push and fetch against an isolated Git server. | Verify the paste prompt, secure storage across restarts and a scoped push from a signed phone. See [GitHub sandbox access](CLOUD_RUNTIME.md#github-in-a-mobile-sandbox). |
 | Sign-in screen, provider layout | `phone_sign_in_offers_apple_and_google_before_email_code` checks rendered provider/form layout | Actual Apple and Google buttons launch native/browser flows. Provider success, permission denial, and callback delivery still need platform/service checks. |
 | Email code form and use-other-email | `email_auth_outcomes_retry_cancel_and_stale_success_are_isolated` injects auth completions and hit-tests the local cancellation control | Delivery of an email, account persistence, real verification, and provider failures are not exercised. |
 | Browser login cancellation | `browser_cancel_old_failure_and_old_success_cannot_replace_new_login` injects old/current completion identities | Native browser launch, OAuth return URLs, and real cancellation timing need a platform run. |

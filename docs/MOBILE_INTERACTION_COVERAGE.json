@@ -1,6 +1,43 @@
 {
   "entries": [
     {
+      "owner": "src/app/github_settings.rs::impl:MobileApp::render_github_settings",
+      "renderer": true,
+      "handler": false,
+      "events": {"on_click": 3},
+      "controls": {
+        "debug_selector:dynamic:id": 1,
+        "debug_selector:literal:github-identity": 1,
+        "id:dynamic:id": 1,
+        "id:literal:github-identity": 1,
+        "outline_button:dynamic:id": 1,
+        "outline_button:literal:github-connect": 1,
+        "outline_button:literal:github-disconnect": 1
+      },
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "tests": [
+            "src/app/github_settings.rs::tests::github_links_and_paste_require_explicit_taps",
+            "src/app/github_settings.rs::tests::github_previews_are_offline_and_fit_the_phone",
+            "src/app/github_settings.rs::tests::github_large_text_actions_stay_reachable"
+          ],
+          "note": "Open Settings, follow both GitHub controls on the test platform and reject unrelated clipboard data without changing the chat. Check narrow screens and verify the synthetic account states stay offline."
+        },
+        {
+          "kind": "state_model_mocked",
+          "tests": ["src/app/github_settings.rs::tests::github_results_belong_to_one_login"],
+          "note": "Injected completions cover stale sign-in, disconnect failure, replacement and sign-out."
+        },
+        {
+          "kind": "platform_device_required",
+          "tests": [],
+          "note": "Check the platform paste prompt, GitHub account verification, Keychain and Keystore persistence, a disposable repository push, and revocation on a phone."
+        }
+      ]
+    },
+    {
       "owner": "src/app/private_firefox/handback.rs::register",
       "renderer": false,
       "handler": false,
@@ -6342,8 +6379,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 433,
-    "event_site_count": 229,
-    "owner_count": 233
+    "control_site_count": 440,
+    "event_site_count": 232,
+    "owner_count": 234
   }
 }
