@@ -1,0 +1,10 @@
+[
+  {
+    "text": "New tabs suggest up to seven folders and repos instead of four. Projects you use often and recently rank higher, especially when you send prompts from your phone.",
+    "scenes": ["recent-projects"]
+  },
+  {
+    "text": "Tap Show more below the suggestions to browse more folders without leaving your draft.",
+    "scenes": ["show-more", "expanded-projects"]
+  }
+]

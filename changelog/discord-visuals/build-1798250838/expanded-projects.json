@@ -1,0 +1,13 @@
+{
+  "before": "build-1798248965",
+  "after": "build-1798250838",
+  "title": "Browse more in place",
+  "caption": "Each tap adds up to twelve more projects to the same list. Scroll to choose where to start.",
+  "alt_before": "The older More folders list starts with cabin-notes below the account card.",
+  "alt_after": "The expanded list continues with park-guide, hikes, camp-kitchen, tide-chart, summit-log and kayak above the composer.",
+  "fixture": "new-tab-expanded",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [22, 759, 736, 349]
+}

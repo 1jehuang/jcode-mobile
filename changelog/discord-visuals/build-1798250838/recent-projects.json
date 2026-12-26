@@ -1,0 +1,13 @@
+{
+  "before": "build-1798248965",
+  "after": "build-1798250838",
+  "title": "Recent favorites first",
+  "caption": "A new tab puts the recently used lake-map first and suggests seven projects instead of four.",
+  "alt_before": "The older trail-guide project leads four common folders above the Home directories section.",
+  "alt_after": "Lake-map on Laptop leads the seven suggestions, followed by ferry-times and field-notes on Cloud VM.",
+  "fixture": "new-tab-ranked",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [22, 535, 736, 469]
+}

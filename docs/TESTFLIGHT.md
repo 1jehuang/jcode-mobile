@@ -4,6 +4,12 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798250838, Common folders on a new tab, December 26, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `2b89520ee789ba8525a723b94f916e8a048a1dcb`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `127`. IPA SHA-256 `d1a6c6cd001a0b749655fab9914824a92fd35364ead12b39786d548b71abfe87`. Source SHA-256 `63e0f2e6ebed7390baaf1b25af78a3732e610bde1c39db68931f0066c48b8e23`.
+- Hosted workspace: 1,694 passed, 25 ignored. Clippy passed with warnings. Tests covered recent phone prompts, per-account separation, folder ranking, paging, draft retention and accessibility settings. No physical iPhone test.
+
 ## Build 1798248965, Private Firefox return, request timers and Even wearables, December 26, 2026 (UTC)
 
 - **Internal only.** At 01:52:38 UTC App Store Connect showed iOS 1.0 build `4d234c34-45ff-4689-be82-b07ae88dac41` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.

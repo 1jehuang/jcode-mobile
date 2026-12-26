@@ -1,0 +1,13 @@
+{
+  "before": "build-1798248965",
+  "after": "build-1798250838",
+  "title": "Show more folders",
+  "caption": "Look for Show more right below the seventh suggestion, before Home directories.",
+  "alt_before": "After a short scroll, the account card separates Home directories from More folders.",
+  "alt_after": "A full-width Show more button sits between bus-map and Home directories.",
+  "fixture": "new-tab-inline",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [22, 1037, 736, 109]
+}
