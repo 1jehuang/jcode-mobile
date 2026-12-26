@@ -6,10 +6,13 @@ const WEB: &str = "script-src 'unsafe-inline' https:; style-src 'unsafe-inline' 
 
 pub fn render(source: &str, light: bool, web: bool) -> String {
     let policy = if web { WEB } else { OFFLINE };
-    let colors = if light {
-        "color-scheme:light;--jc-bg:#f7f7f7;--jc-surface:#fff;--jc-text:#171717;--jc-muted:#666;--jc-border:#ddd;--jc-accent:#175ccd;--jc-link:#175ccd"
+    // Keep the shared cascade layer inside srcdoc, before unlayered author CSS.
+    let assets = include_str!("html_preview_assets.css");
+    let defaults = include_str!("html_preview.css");
+    let dark = if light {
+        ""
     } else {
-        "color-scheme:dark;--jc-bg:#101010;--jc-surface:#191919;--jc-text:#fafafa;--jc-muted:#aaa;--jc-border:#383838;--jc-accent:#89b6ff;--jc-link:#89b6ff"
+        include_str!("html_preview_dark.css")
     };
     let actions = include_str!("actions.js");
     let measure = include_str!("measure.js");
@@ -18,7 +21,9 @@ pub fn render(source: &str, light: bool, web: bool) -> String {
     let guest = format!(
         r#"<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer>
 <script>({actions})({web})</script><script>{measure}</script>
-<style>:where(html){{{colors};--jc-font:system-ui,sans-serif;--jc-mono:ui-monospace,monospace;background:var(--jc-bg);color:var(--jc-text);font:15px/1.45 var(--jc-font)}}:where(button,input,select,textarea){{font:inherit}}:where(img,video){{max-width:100%}}</style>{source}"#
+<style>{assets}
+{defaults}
+{dark}</style>{source}"#
     )
     .replace('&', "&amp;")
     .replace('"', "&quot;")
@@ -61,9 +66,35 @@ mod tests {
             assert!(s.contains("base-uri 'none'"));
             assert!(!s.contains("allow-same-origin"));
             assert!(!s.contains("allow-popups"));
-            assert!(s.contains(":where(html)"));
-            assert!(s.contains("--jc-bg:#f7f7f7"));
         }
-        assert!(render("<p>ok</p>", false, false).contains("--jc-bg:#101010"));
+    }
+
+    #[test]
+    fn theme_precedes_author_styles_in_live_and_snapshot_guests() {
+        let source = "<style>html{--jc-bg:hotpink}</style><p>ok</p>";
+        for web in [false, true] {
+            for light in [false, true] {
+                let doc = render(source, light, web);
+                let (host, guest) = doc.split_once("srcdoc=\"").unwrap();
+                assert!(!host.contains("--jc-bg"));
+                let (theme, _) = guest
+                    .split_once("&lt;/style&gt;&lt;style&gt;html{--jc-bg:hotpink}&lt;/style&gt;&lt;p&gt;ok&lt;/p&gt;")
+                    .unwrap();
+                let css: String = theme
+                    .split_once("&lt;style&gt;")
+                    .unwrap()
+                    .1
+                    .split_whitespace()
+                    .collect();
+                assert!(css.contains("@font-face"));
+                assert!(css.contains("@layerjcode"));
+                assert!(css.contains(":where(html)"));
+                assert!(css.contains("--jc-bg:var(--bg)"));
+                assert!(css.contains("--jc-text:var(--ink)"));
+                let (_, rest) = css.split_once("--bg:#fff").unwrap();
+                assert!(css.contains("--ink:#111"));
+                assert_eq!(rest.contains("--bg:#111"), !light);
+            }
+        }
     }
 }

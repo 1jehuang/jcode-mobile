@@ -2,6 +2,7 @@
 """Run `python3 scripts/test_inline_html_webkit.py` on Linux with rustc, PyGObject,
 WebKitGTK 6.0, Soup 3, GStreamer WAV support, openssl, xvfb-run and xdotool.
 The test owns its display, ephemeral WebKit session and loopback HTTPS server.
+Set JCODE_INLINE_HTML_RENDERER to a prebuilt scripts/inline_html_document.rs binary to skip rustc.
 """
 
 import base64
@@ -19,7 +20,7 @@ import wave
 
 # This is guest HTML only. All host policy, routing and sizing come from Rust.
 PAGE = r"""
-<style>body{margin:0}button,a{display:block;width:100%;height:40px}</style>
+<style>body{margin:0}button,a{display:block;box-sizing:border-box;width:100%;height:40px}</style>
 <button onclick="forge()">forged and delayed requests</button>
 <button onclick="result('open',jcode.openURL('BASE?email=a@b.test'))">open URL</button>
 <button onclick="result('copy',jcode.copyToClipboard('copy ✓'));result('again',jcode.share('twice'))">copy</button>
@@ -275,15 +276,30 @@ def exercise(web):
         wait_for(lambda: view.get_title() == 'jc-size:400:580')
         view.set_size_request(320, 540)
         wait_for(lambda: view.get_title() == 'jc-size:320:190')
+
+    # Check computed guest styles, not just the presence of CSS in srcdoc.
+    probe = '''<style>:where(button){color:rgb(1,2,3)}</style><button>Test</button>
+      <script>
+      const body = getComputedStyle(document.body);
+      parent.postMessage({probe:['theme', [body.backgroundColor, body.color,
+        getComputedStyle(document.querySelector('button')).color]]}, '*');
+      </script>'''
+    white, ink = 'rgb(255, 255, 255)', 'rgb(17, 17, 17)'
+    for flags, bg, fg in [(['--light'], white, ink), ([], ink, white)]:
+        reports.pop('theme', None)
+        view.load_html(subprocess.check_output(command + flags, input=probe, encoding='utf-8'), None)
+        wait_for(lambda: 'theme' in reports)
+        assert reports['theme'] == [bg, fg, 'rgb(1, 2, 3)'], reports['theme']
     window.destroy()
     server.disconnect()
-    print(f'WebKit {web=}: network, activation, links, replies and bounded sizing passed')
+    print(f'WebKit {web=}: network, activation, links, replies, bounded sizing and themes passed')
 
 
 def main():
     scratch = os.environ.get('JCODE_SCRATCH_DIR')
     if scratch:
-        scratch = Path(scratch) / 'jc-preview-webkit'
+        # Keep WebKitGTK's bus-proxy socket below the Unix path limit.
+        scratch = Path(scratch)
         scratch.mkdir(mode=0o700, exist_ok=True)
     scripts = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(dir=scratch) as home:

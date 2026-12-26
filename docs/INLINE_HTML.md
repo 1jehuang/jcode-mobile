@@ -25,6 +25,15 @@ an associated link to an installed app. `window.open(url)` uses the same
 handoff and returns `null`, not a popup handle. Use `<input type="file">` to
 ask the user to choose a file. This doesn't grant access to other files.
 
+Plain HTML gets the app's light or dark ink theme, including in offline
+snapshots. The preview bundles its fonts and artwork separately from your
+HTML. Use `var(--jc-bg)` and `var(--jc-text)` to match the palette, or write
+ordinary unlayered CSS to override the `jcode` layer without `!important`.
+Tables get alternating rows. A labeled `<progress value="16" max="38">16</progress>`
+uses the website's drawn bars. Add `data-winner` for a darker cross-hatch.
+Refresh the three generated stylesheets from the website checkout with
+`node tools/preview-theme.mjs --write ../jcode-mobile`.
+
 ```html
 <a href="https://example.org/tour/42">Open tour</a>
 <button id="share" hidden>Share</button>
