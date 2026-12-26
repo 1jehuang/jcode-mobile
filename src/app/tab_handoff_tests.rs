@@ -214,20 +214,13 @@ fn legacy_focus_changes_only_on_an_actual_new_session_and_a_late_list_loses(
 }
 
 #[gpui::test]
-fn phone_only_setting_is_hit_tested_and_newer_niri_cannot_override_it(cx: &mut TestAppContext) {
-    use crate::app::account_coverage::{settle_settings_fixture, tap};
+fn saved_phone_only_blocks_newer_focus_on_resume_and_cold_start(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         begin(app, cx);
         catalog(app, vec![window("a", 1, 10), window("b", 2, 20)], false, cx);
-        app.screen = Screen::Settings;
-        cx.notify();
-    });
-    settle_settings_fixture(&view, cx);
-    tap(cx, "opening-tab");
-    view.update(cx, |app, cx| {
-        assert!(app.prefs.mobile_tab_only);
-        app.screen = Screen::Chat;
+        assert_eq!(active(app), "b");
+        app.prefs.mobile_tab_only = true;
         resume(app, vec![window("a", 1, 30), window("b", 2, 20)], cx);
         assert_eq!(active(app), "b");
         let saved = app.synced.layout.history.clone();

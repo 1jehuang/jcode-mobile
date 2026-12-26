@@ -1,7 +1,7 @@
 //! Positions belong to live computer clients, never to cloud IDs or stored
 //! transcripts. The same ordering drives tab taps, swipes, scrubbing and the map.
-use super::{ConnectionPhase, MobileApp, Screen, a11y::A11yExt as _};
-use gpui::{AnyElement, Context, div, prelude::*, px};
+use super::{ConnectionPhase, MobileApp, Screen};
+use gpui::Context;
 use jcode_mobile_core::{
     PrefsStore,
     mobile_sync::{SessionLayout, SyncedSession},
@@ -69,42 +69,6 @@ pub(super) struct State {
 }
 
 impl MobileApp {
-    pub(super) fn render_opening_tab(
-        &self,
-        t: &crate::theme::Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (title, hint) = if self.prefs.mobile_tab_only {
-            (
-                "Opening tab: Last on phone",
-                "Keep the last tab you used here, even when focus moves on your computer.",
-            )
-        } else {
-            (
-                "Opening tab: Latest focus",
-                "Keep your last tab unless you focused another Jcode window on your computer more recently.",
-            )
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                super::outline_button("opening-tab", title, true, t)
-                    .a11y_button(title)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.mobile_tab_only = !this.prefs.mobile_tab_only;
-                        if !this.offline {
-                            let _ = PrefsStore::default_location().save(&this.prefs);
-                        }
-                        crate::haptics::play(crate::haptics::Haptic::Selection);
-                        cx.notify();
-                    })),
-            )
-            .child(super::label(hint, t.text_muted, 11.))
-            .into_any_element()
-    }
-
     pub(super) fn prepare_startup_route(&mut self, cx: &mut Context<Self>) {
         if !self.offline
             && let Some(account) = &self.account

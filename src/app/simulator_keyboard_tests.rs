@@ -56,27 +56,35 @@ fn simulator_keyboard_local_long_draft_keeps_routing_label_visible(cx: &mut Test
 }
 
 #[gpui::test]
-fn simulator_keyboard_settings_narrow_save_preserves_draft(cx: &mut TestAppContext) {
+fn simulator_keyboard_settings_narrow_reset_preserves_draft(cx: &mut TestAppContext) {
     let _scale = scale_fixture(2.);
     let (view, cx) = mount(cx);
     resize(&view, cx, 320., 568.);
-    view.update(cx, |app, cx| {
+    let expected = Prefs {
+        follow_ring: true,
+        wearables: true,
+        disable_bluetooth_mic: false,
+        ..Prefs::default()
+    };
+    let active = view.update(cx, |app, cx| {
         app.composer
             .update(cx, |input, cx| input.set_text("keep draft", cx));
         app.screen = Screen::Settings;
-        app.default_dir_input
-            .update(cx, |input, cx| input.set_text("/saved", cx));
+        app.prefs = Prefs {
+            default_dir: Some(format!("/srv/{}", "long-folder".repeat(10))),
+            default_dir_execution: true,
+            mobile_tab_only: true,
+            ..expected.clone()
+        };
         cx.notify();
+        app.active_tab
     });
     settle(&view, cx);
-    for focused in [false, true] {
+    assert!(cx.debug_bounds("settings-use-defaults").is_none());
+    for selector in ["settings-account", "settings-use-defaults"] {
         for _ in 0..24 {
-            let b = cx.debug_bounds("default-dir-save").unwrap();
-            let bottom = if focused {
-                cx.debug_bounds("sim-keyboard").unwrap().top()
-            } else {
-                px(540.)
-            };
+            let b = cx.debug_bounds(selector).unwrap();
+            let bottom = px(540.);
             if b.top() > px(80.) && b.bottom() <= bottom {
                 break;
             }
@@ -88,21 +96,17 @@ fn simulator_keyboard_settings_narrow_save_preserves_draft(cx: &mut TestAppConte
             });
             draw(cx);
         }
-        if !focused {
-            tap(cx, "default-dir-input");
-            settle(&view, cx);
-        }
+        tap(cx, selector);
+        settle(&view, cx);
+        assert!(cx.debug_bounds("sim-keyboard").is_none());
+        assert!(cx.debug_bounds("default-dir-input").is_none());
+        assert!(cx.debug_bounds("opening-tab").is_none());
     }
-    let save = cx.debug_bounds("default-dir-save").unwrap();
-    let kb = cx.debug_bounds("sim-keyboard").unwrap();
-    assert!(
-        save.top() >= px(68.) && save.bottom() <= kb.top(),
-        "settings Save occluded: {save:?} {kb:?}"
-    );
-    tap(cx, "default-dir-save");
-    settle(&view, cx);
+    assert!(cx.debug_bounds("settings-use-defaults").is_none());
     view.read_with(cx, |app, cx| {
-        assert_eq!(app.prefs.default_dir.as_deref(), Some("/saved"));
+        assert_eq!(app.prefs, expected);
+        assert_eq!(app.active_tab, active);
+        assert_eq!(app.session.working_dir.as_deref(), Some("/repo"));
         assert_eq!(app.composer.read(cx).text(), "keep draft");
     });
     tap(cx, "back");
