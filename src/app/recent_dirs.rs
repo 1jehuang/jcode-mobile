@@ -100,14 +100,15 @@ impl<'a> Ranking<'a> {
     }
 }
 
-/// A computer source supplies the repo for a new session, not a chat to open.
-/// Only Cloud directories leave it unset in the list of destinations.
+/// A folder's identity survives the last live session closing. Only a verified
+/// receiver can start another chat there, never a path supplied by the phone.
 struct Directory<'a> {
     path: &'a str,
+    host: Option<&'a str>, // None only for Cloud
     uses: usize,
     latest: u64,
     score: u64,
-    computer: Option<&'a SyncedSession>,
+    receiver: Option<&'a SyncedSession>,
 }
 
 enum Destination<'a> {
@@ -116,9 +117,15 @@ enum Destination<'a> {
     Home(Option<&'a SyncedSession>),
 }
 
+enum FolderAction {
+    Cloud(Option<String>),
+    Computer(Box<SyncedSession>, SessionShortcut),
+    ViewChats(String, String),
+}
+
 impl<'a> Directory<'a> {
-    fn new(path: &'a str) -> Self {
-        Self { path, uses: 0, latest: 0, score: 0, computer: None }
+    fn new(path: &'a str, host: Option<&'a str>) -> Self {
+        Self { path, host, uses: 0, latest: 0, score: 0, receiver: None }
     }
 
     // A home folder is a useful destination but not a repo shortcut.
@@ -135,7 +142,7 @@ impl<'a> Directory<'a> {
     }
 
     fn location(&self) -> (String, Option<String>) {
-        if self.computer.is_none() && self.path != "/" {
+        if self.host.is_none() && self.path != "/" {
             return crate::labels::cloud_location(Some(self.path));
         }
         // A linked computer has its own home, not the Cloud VM's `~`.
@@ -148,14 +155,15 @@ impl<'a> Directory<'a> {
     }
 
     fn placement(&self, app: &MobileApp, workspace: Workspace) -> Placement {
-        match self.computer {
-            Some(s) => Placement::new(app, ("start-repo", &s.session_id, &s.host, &s.cwd)),
-            None => Placement::new(app, ("cloud-dir", std::mem::discriminant(&workspace), self.path)),
+        match (self.host, self.receiver) {
+            (_, Some(s)) => Placement::new(app, ("start-repo", &s.session_id, &s.host, &s.cwd)),
+            (Some(host), None) => Placement::new(app, ("folder-chats", host, self.path)),
+            (None, None) => Placement::new(app, ("cloud-dir", std::mem::discriminant(&workspace), self.path)),
         }
     }
 }
 
-fn folder(path: Option<&str>) -> Option<&str> {
+pub(super) fn folder(path: Option<&str>) -> Option<&str> {
     let path = clean(path)?.trim_end_matches('/');
     Some(if path.is_empty() { "/" } else { path })
 }
@@ -198,20 +206,20 @@ fn computer_dirs<'a>(
         if !s.can_transfer() || s.session_id.trim().is_empty() { continue; }
         let Some(host) = clean(s.host.as_deref()) else { continue };
         let Some(path) = folder(s.cwd.as_deref()) else { continue };
-        let dir = dirs.entry((host, path)).or_insert_with(|| Directory::new(path));
+        let dir = dirs.entry((host, path)).or_insert_with(|| Directory::new(path, Some(host)));
         let time = activity(&s.session_id, s.updated_at_ms);
         // Open tabs can also appear in the inventory. Count each chat once.
         if s.has_history() && seen.insert((host, &s.session_id)) {
             dir.record(time, ranking.score(Some(host), &s.session_id, time));
         }
         if s.supports_session_actions()
-            && dir.computer.is_none_or(|old| time > activity(&old.session_id, old.updated_at_ms))
+            && dir.receiver.is_none_or(|old| time > activity(&old.session_id, old.updated_at_ms))
             && current(s)
         {
-            dir.computer = Some(s);
+            dir.receiver = Some(s);
         }
     }
-    dirs.into_values().filter(|d| d.uses > 0 && d.computer.is_some())
+    dirs.into_values().filter(|d| d.uses > 0 && (d.project() || d.receiver.is_some()))
 }
 
 /// `cloud` is one workspace's catalog. Keep computer paths in a separate
@@ -227,13 +235,13 @@ fn common_dirs<'a>(
         let Some(path) = folder(s.working_dir.as_deref()) else { continue };
         if s.session_id.trim().is_empty() || !seen.insert(&s.session_id) { continue; }
         let time = activity(&s.session_id, s.updated_at_ms.max(s.last_active_at_ms));
-        cloud_dirs.entry(path).or_insert_with(|| Directory::new(path))
+        cloud_dirs.entry(path).or_insert_with(|| Directory::new(path, None))
             .record(time, ranking.score(None, &s.session_id, time));
     }
 
     let mut dirs: Vec<_> = cloud_dirs.into_values().chain(computers).collect();
     dirs.sort_unstable_by_key(|d| (
-        Reverse((d.score, d.uses, d.latest)), d.path, d.computer.and_then(|s| clean(s.host.as_deref())),
+        Reverse((d.score, d.uses, d.latest)), d.path, d.host,
     ));
     dirs
 }
@@ -452,7 +460,7 @@ impl MobileApp {
         let mut dirs = common_dirs(list, projects, &ranking);
         // Don't infer a linked computer's home from a path like /home/alex.
         // Only suppress destinations known to be the same as an explicit home.
-        dirs.retain(|d| d.path != "~" && (d.computer.is_some()
+        dirs.retain(|d| d.path != "~" && (d.host.is_some()
             || (Some(d.path) != current && d.path != crate::labels::CLOUD_HOME)));
         let top = promote_repos(&mut dirs);
         let accounts = self.home_accounts(session, t, cx);
@@ -477,32 +485,44 @@ impl MobileApp {
         // A home tap is a different action even when the receiver happens
         // to be in its home. Include that action in the held-touch identity.
         let card = |destination: Destination<'_>| {
-            let (source, path, placement) = match destination {
-                Destination::Folder(dir) => (dir.computer, Some(dir.path.to_owned()), dir.placement(self, workspace)),
-                Destination::Home(Some(s)) => (Some(s), None, Placement::new(self, ("computer-home", &s.session_id, &s.host))),
-                Destination::Home(None) => (None, None, Placement::new(self, ("cloud-home", std::mem::discriminant(&workspace)))),
+            let (host, action, placement) = match destination {
+                Destination::Folder(dir) => {
+                    let action = match (dir.host, dir.receiver) {
+                        (_, Some(s)) => FolderAction::Computer(Box::new(s.clone()), SessionShortcut::Repo),
+                        (Some(host), None) => FolderAction::ViewChats(host.to_owned(), dir.path.to_owned()),
+                        (None, None) => FolderAction::Cloud(Some(dir.path.to_owned())),
+                    };
+                    (dir.host, action, dir.placement(self, workspace))
+                }
+                Destination::Home(Some(s)) => (clean(s.host.as_deref()), FolderAction::Computer(Box::new(s.clone()), SessionShortcut::Home),
+                    Placement::new(self, ("computer-home", &s.session_id, &s.host))),
+                Destination::Home(None) => (None, FolderAction::Cloud(None), Placement::new(self, ("cloud-home", std::mem::discriminant(&workspace)))),
             };
-            let (machine, icon) = match source {
-                Some(s) => (clean(s.host.as_deref()).unwrap_or("Computer"), "icons/laptop.svg"),
+            let (machine, icon) = match host {
+                Some(host) => (host, "icons/laptop.svg"),
                 None => (match workspace {
                     Workspace::Execution => "Cloud · Serverless",
                     Workspace::Persistent => "Cloud VM",
                     Workspace::Discover => "Jcode Cloud",
                 }, "icons/cloud.svg"),
             };
-            let (name, detail, spoken, action) = match destination {
+            let (name, detail, spoken, label) = match destination {
                 Destination::Folder(dir) => {
                     let (name, parent) = dir.location();
                     let detail = match parent {
                         Some(parent) => format!("{machine} · {parent}"),
                         None => machine.to_owned(),
                     };
-                    (name, Some(detail), format!("Start new chat in {} on {machine}", dir.path), SessionShortcut::Repo)
+                    let (label, verb) = if matches!(action, FolderAction::ViewChats(..)) {
+                        ("View chats", "View chats")
+                    } else {
+                        ("Start", "Start new chat")
+                    };
+                    (name, Some(detail), format!("{verb} in {} on {machine}", dir.path), label)
                 }
                 Destination::Home(_) => (machine.to_owned(), None,
-                    format!("Start new chat in the home directory on {machine}"), SessionShortcut::Home),
+                    format!("Start new chat in the home directory on {machine}"), "Start in ~"),
             };
-            let computer = source.cloned();
             div()
                 .id(("start-place", placement.key))
                 .a11y_button(spoken)
@@ -523,14 +543,17 @@ impl MobileApp {
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                     .child(div().flex().items_center().gap(px(8.))
                         .child(super::label(name, t.text, 13.5).flex_1().min_w_0().truncate())
-                        .child(super::label(if detail.is_some() { "Start" } else { "Start in ~" }, t.text_secondary, 12.).flex_none()))
+                        .child(super::label(label, t.text_secondary, 12.).flex_none()))
                     .when_some(detail, |d, text| d.child(super::label(text, t.text_muted, 11.5).min_w_0().truncate())))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if !active || !placement.accepts(this, cx) || this.session.selected_repo.is_some() { return; }
-                    if let Some(source) = &computer {
-                        this.start_in_computer(source, action, cx);
-                    } else {
-                        this.start_in_dir(path.clone(), workspace, cx);
+                    match &action {
+                        FolderAction::ViewChats(host, path) => {
+                            this.open_folder_chats(host.clone(), path.clone(), window, cx);
+                            return;
+                        }
+                        FolderAction::Computer(source, shortcut) => this.start_in_computer(source, *shortcut, cx),
+                        FolderAction::Cloud(path) => this.start_in_dir(path.clone(), workspace, cx),
                     }
                     // Focus belongs to this tap, not to a receipt that can
                     // arrive after the user has already switched tabs.

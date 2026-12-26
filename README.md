@@ -44,7 +44,9 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-Tap **+** to see up to seven **Common folders & repos**. Frequent, recent chats count more, especially when you send prompts from your phone. Tap **Show more** for the next set. Choose a folder to start a new chat with your draft. A computer repo needs a live session there that accepts new chats.
+Tap **+** to see up to seven **Common folders & repos**. Frequent, recent chats count more, especially when you send prompts from your phone. Tap **Show more** for the next set.
+
+**Start** opens a fresh chat in that folder with your draft. If no live session in a computer folder can accept a new chat, the folder still appears with **View chats**. Tap it to browse just that folder on that computer without sending your draft. **All chats** clears the filter.
 
 Under **Home directories**, tap a computer or Cloud workspace to start in its home (`~`) instead of your default folder. Each connected computer that accepts new chats appears once, even if it hasn't reported a folder. To continue an existing chat, use the sessions drawer. The directory picker below the editor only changes Cloud folders.
 

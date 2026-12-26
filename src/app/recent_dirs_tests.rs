@@ -75,11 +75,13 @@ fn quick_starts_rank_real_projects_and_preserve_the_long_tail() {
     ];
     let ranking = Ranking::default();
     let mut dirs = common_dirs(&rows, computer_dirs(&computers, &ranking, |_| true), &ranking);
-    assert_eq!(promote_repos(&mut dirs), 4);
+    assert_eq!(promote_repos(&mut dirs), 5);
     assert_eq!(dirs.iter().map(|d| d.path).collect::<Vec<_>>(),
-        ["/code/app", "/code/app", "/code/ui", "/other/app", "/home/jcode"]);
-    assert!(dirs[0].computer.is_none());
-    assert_eq!(dirs[1].computer.unwrap().session_id, "source");
+        ["/code/app", "/saved", "/code/app", "/code/ui", "/other/app", "/home/jcode"]);
+    assert!(dirs[0].host.is_none());
+    assert_eq!(dirs[1].host, Some("desk"));
+    assert!(dirs[1].receiver.is_none());
+    assert_eq!(dirs[2].receiver.unwrap().session_id, "source");
 }
 
 #[test]
@@ -98,8 +100,9 @@ fn recent_chats_beat_stale_volume_and_phone_prompts_stay_on_their_host() {
     history.record_mobile_prompt(source("saved"), now as u64);
     let ranking = Ranking::new(now as u64, &history, std::iter::empty());
     let dirs = common_dirs(&rows, computer_dirs(&computers, &ranking, |_| true), &ranking);
-    assert_eq!(dirs.iter().map(|d| (d.path, d.computer.and_then(|s| s.host.as_deref()))).collect::<Vec<_>>(), [
-        ("/projects/mobile", Some("laptop")), ("/cloud", None), ("/projects/mobile", Some("desk")), ("/old", None),
+    assert_eq!(dirs.iter().map(|d| (d.path, d.host)).collect::<Vec<_>>(), [
+        ("/saved", Some("laptop")), ("/projects/mobile", Some("laptop")), ("/cloud", None),
+        ("/projects/mobile", Some("desk")), ("/old", None),
     ]);
     // A completed mobile message can help on upgrade, without counting both
     // an on-device handoff and its receipt or boosting a Cloud namesake.
@@ -135,7 +138,7 @@ fn new_tab_shows_repos_before_connecting_and_pages_only_on_request(cx: &mut Test
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.session.session_list = (0..80).map(|n| cloud(&format!("vm-{n}"), &format!("/code/{n}"), n)).collect();
-        app.synced.sessions = (0..5).map(|n| computer(&format!("live-{n}"), "desk", "/desk", n, true)).collect();
+        app.synced.sessions = vec![computer("saved", "desk", "/desk", 1, false)];
         app.new_tab(cx);
         assert!(app.session.session_id.is_none());
     });
@@ -179,36 +182,45 @@ fn new_tab_shows_repos_before_connecting_and_pages_only_on_request(cx: &mut Test
 }
 
 #[gpui::test]
-fn fresh_tab_keeps_resume_only_chats_out_of_folders(cx: &mut TestAppContext) {
+fn saved_repo_stays_on_new_tab_and_opens_only_its_chats_without_sending(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
     let fresh = view.update(cx, |app, cx| {
-        app.synced.sessions = vec![
-            computer("saved", "desk", "/saved", 10, false),
-            computer("live", "laptop", "/repo", 9, true),
-            receiver("unnamed", " ", "/unnamed", 8),
-        ];
+        let now = crate::app::sidebar::now_ms() as i64;
+        // The laptop is online in another folder. None of this repo's 88
+        // sessions is live, but 85 contain history and should count.
+        app.synced.sessions = (0..88).map(|i| {
+            let mut s = computer(&format!("saved-{i}"), " laptop ", "/projects/jcode-mobile/", now - i, false);
+            if i >= 85 { s.message_count = Some(0); }
+            s
+        }).collect();
+        app.synced.sessions.extend([
+            receiver("other", "laptop", "/projects/jcode-mobile-tools", now),
+            receiver("same-name", "desktop", "/projects/jcode-mobile", now),
+            receiver("unnamed", " ", "/unnamed", now),
+            computer("home", "other", "/home/alex", now, false),
+        ]);
+        app.session.session_list = vec![cloud("vm", "/projects/jcode-mobile", now)];
         app.new_tab(cx);
         app.composer.update(cx, |input, cx| input.set_text("My new prompt", cx));
         app.active_tab
     });
     draw(cx);
-    assert!(cx.debug_bounds("common-repos").is_none());
-    assert!(cx.debug_bounds("recent-dir-0").is_none());
-    assert!(cx.debug_bounds("computer-home-0").is_none());
+    assert!(cx.debug_bounds("common-repos").is_some());
+    assert!(cx.debug_bounds("recent-dir-3").is_some());
+    assert!(cx.debug_bounds("recent-dir-4").is_none());
     assert!(cx.debug_bounds("local-session-0").is_none());
-    assert!(cx.debug_bounds("home-login").is_some());
-    view.update(cx, |app, cx| {
-        assert_eq!(app.active_tab, fresh);
-        assert!(app.session.session_id.is_none());
-        app.synced.loading = true;
-        app.synced.sessions.clear();
-        assert_eq!(app.composer.read(cx).text(), "My new prompt");
-        assert!(!app.is_local_chat());
-        cx.notify();
-    });
+    tap(cx, "recent-dir-0");
     draw(cx);
-    assert!(cx.debug_bounds("home-login").is_some());
-    assert!(cx.debug_bounds("recent-dir-0").is_none());
+    assert!(cx.debug_bounds("drawer-all-chats").is_some());
+    assert!(cx.debug_bounds("drawer-local-session-saved-0").is_some());
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.synced.folder_scope, Some(("laptop".into(), "/projects/jcode-mobile".into())));
+        assert_eq!(app.active_tab, fresh);
+        assert!(app.session.session_id.is_none() && app.session.selected_repo.is_none());
+        assert_eq!(app.composer.read(cx).text(), "My new prompt");
+        assert!(!app.is_local_chat() && app.connection.is_none() && app.auto_send.is_none());
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+    });
 }
 
 #[gpui::test]
@@ -228,8 +240,8 @@ fn machine_homes_start_in_place_without_history_or_cwd(cx: &mut TestAppContext) 
             receiver("ambiguous", "laptop", "", 50),
             computer("ambiguous", "laptop", "", 50, false),
             receiver("older", "laptop", "", 10), blank,
-            computer("legacy", "desktop", "/repo", 80, true),
-            computer("saved", "other", "/repo", 90, false),
+            computer("legacy", "desktop", "/home/alex", 80, true),
+            computer("saved", "other", "/home/alex", 90, false),
         ];
         app.new_tab(cx);
         app.composer.update(cx, |input, cx| input.set_text("Keep this draft", cx));
@@ -543,7 +555,7 @@ fn directories_count_distinct_chats_per_host_and_rank_by_usage_then_activity() {
     let ranking = Ranking::default();
     let dirs = common_dirs(&cloud, computer_dirs(&computers, &ranking, |_| true), &ranking);
     let rows: Vec<_> = dirs.iter().map(|d| {
-        (d.path, d.uses, d.latest, d.computer.map(|s| s.session_id.as_str()))
+        (d.path, d.uses, d.latest, d.receiver.map(|s| s.session_id.as_str()))
     }).collect();
     assert_eq!(rows, [
         ("/repo", 3, 50, Some("live")),
@@ -562,14 +574,15 @@ fn losing_start_support_during_a_tap_cannot_open_the_chat(cx: &mut TestAppContex
         // The current Cloud folder is hidden. Only the laptop can start here.
         app.session.session_list = vec![cloud("vm", "/repo/", 100)];
         app.synced.sessions = vec![
-            computer("other", "desktop", "/repo", 99, false),
+            computer("other", "desktop", "/repo", 1, false),
             receiver("live", "laptop", "/repo/", 2),
         ];
         cx.notify();
         app.active_tab
     });
     draw(cx);
-    assert!(cx.debug_bounds("recent-dir-1").is_none());
+    assert!(cx.debug_bounds("recent-dir-1").is_some());
+    assert!(cx.debug_bounds("recent-dir-2").is_none());
     let position = cx.debug_bounds("recent-dir-0").unwrap().center();
     touch_at(cx, 991, TouchPhase::Started, position);
     view.update(cx, |app, cx| {
@@ -577,15 +590,20 @@ fn losing_start_support_during_a_tap_cannot_open_the_chat(cx: &mut TestAppContex
         cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("recent-dir-0").is_none());
+    assert!(cx.debug_bounds("recent-dir-0").unwrap().contains(&position));
     assert!(cx.debug_bounds("computer-home-0").is_none());
     assert!(cx.debug_bounds("local-session-0").is_none());
     touch_at(cx, 991, TouchPhase::Ended, position);
     view.read_with(cx, |app, cx| {
         assert_eq!(app.tab_order, [home]);
+        assert!(app.synced.folder_scope.is_none());
         assert!(!app.is_local_chat() && app.session.selected_repo.is_none());
         assert_eq!(app.composer.read(cx).text(), "Cloud draft");
         assert!(app.test_toast().is_none());
+    });
+    tap(cx, "recent-dir-0");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.synced.folder_scope, Some(("laptop".into(), "/repo".into())));
     });
 }
 

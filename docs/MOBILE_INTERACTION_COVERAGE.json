@@ -4015,7 +4015,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Folders and machine homes only start new chats. Unsupported destinations disappear and a held tap cannot switch computers. Type before Cloud attach or a computer receipt, keep the draft through empty history or rejection while parked, and bind only the verified child. These offline tests do not measure device latency.",
+          "note": "Start opens a new chat only on a verified computer or Cloud. View chats opens the matching computer folder without sending the draft. Held taps cannot switch actions or machines. Offline tests also cover Cloud attach, empty history and a computer rejection while parked.",
           "tests": [
             "src/app/recent_dirs_tests.rs::machine_homes_start_in_place_without_history_or_cwd",
             "src/app/recent_dirs_tests.rs::held_home_tap_cannot_switch_computers",
@@ -4025,7 +4025,7 @@
             "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
             "src/app/recent_dirs_tests.rs::cloud_repo_tap_leaves_home_before_attach_and_empty_history",
             "src/app/recent_dirs_tests.rs::failed_repo_start_keeps_parked_typing_without_retargeting",
-            "src/app/recent_dirs_tests.rs::fresh_tab_keeps_resume_only_chats_out_of_folders",
+            "src/app/recent_dirs_tests.rs::saved_repo_stays_on_new_tab_and_opens_only_its_chats_without_sending",
             "src/app/recent_dirs_tests.rs::losing_start_support_during_a_tap_cannot_open_the_chat",
             "src/app/recent_dirs_tests.rs::refresh_during_touch_does_not_turn_computer_start_into_cloud_start",
             "src/app/recent_dirs_tests.rs::scroll_to_last_synced_folder_on_narrow_phone_with_large_text",
@@ -4124,7 +4124,9 @@
     },
     {
       "controls": {
+        "debug_selector:literal:drawer-all-chats": 1,
         "debug_selector:literal:drawer-search-input": 1,
+        "id:literal:drawer-all-chats": 1,
         "id:literal:drawer-search-input": 1
       },
       "coverage": [
@@ -4147,10 +4149,19 @@
             "src/app/navigation_coverage.rs::drawer_live_first_and_search_hit_test",
             "src/app/input_event_coverage.rs::drawer_search_pointer_focus_routes_typed_filter_and_result"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Tap All chats on phone and docked layouts to leave a computer folder and restore search and the full session list.",
+          "tests": [
+            "src/app/drawer_sessions.rs::tests::folder_chats_isolate_computer_history_and_restore_all_chats"
+          ]
         }
       ],
       "coverage_scope": "partial",
-      "events": {},
+      "events": {
+        "on_click": 1
+      },
       "handler": false,
       "owner": "src/app/sidebar.rs::impl:MobileApp::render_drawer_search",
       "renderer": true
@@ -4281,6 +4292,13 @@
           "kind": "platform_device_required",
           "note": "Live cloud inventory refresh, remote session resume and concurrent service ordering require an authorized integration run.",
           "tests": []
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Filter exact computer and normalized folder before deduplication. Exclude Cloud, subdirectories and empty metadata.",
+          "tests": [
+            "src/app/drawer_sessions.rs::tests::folder_chats_isolate_computer_history_and_restore_all_chats"
+          ]
         }
       ],
       "coverage_scope": "partial",
@@ -6324,8 +6342,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 431,
-    "event_site_count": 228,
+    "control_site_count": 433,
+    "event_site_count": 229,
     "owner_count": 233
   }
 }
