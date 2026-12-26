@@ -208,6 +208,119 @@ fn assert_paused(app: &MobileApp, status: Status) {
     assert!(app.connection.is_none() && app.auto_send.is_none());
 }
 
+fn tool_preview(phase: &str) -> Snapshot {
+    let mut snapshot = active();
+    snapshot.history = Some(serde_json::from_value(json!({"ev":"history", "session_id":SID, "messages":[
+        {"role":"tool", "content":"original result", "tool":{"id":"old", "name":"read", "input":{"path":"old.rs"}}},
+        {"role":"user", "content":"Check the build"},
+        {"role":"assistant", "content":"Reading the report."},
+        {"role":phase, "content":"", "tool":{"id":"report", "name":"read"}},
+        {"role":"tool_running", "content":"", "tool":{"id":"build", "name":"bash", "input":null}},
+        {"role":"assistant", "content":"Checking the tests."},
+        {"role":"tool", "content":"", "tool":{"id":"passed", "name":"search"}},
+        {"role":"tool_failed", "content":"", "tool":{"id":"failed", "name":"read"}}
+    ]})).unwrap());
+    snapshot
+}
+
+#[gpui::test]
+fn continuity_tools_render_in_order_through_cursor_hit_and_commit(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, tool_preview("tool_start"), cx);
+        assert_paused(app, Status::Working);
+        let rows = app.session.transcript.clone();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[2].text, "Reading the report.");
+        assert_eq!(rows[3].tool_calls[0].status, ToolStatus::StreamingInput);
+        assert_eq!(rows[4].text, "Checking the tests.");
+        relay(app, tab, row(), "delayed computer upload");
+        let mut hit = active();
+        hit.history = None;
+        receive(app, tab, hit, cx);
+        assert_eq!(app.session.transcript, rows);
+        assert!(app.needs_spinner_tick());
+        tab
+    });
+    draw(cx);
+    let mut bottom = px(0.);
+    for selector in ["tool-old", "tool-report", "tool-build", "tool-passed", "tool-failed"] {
+        let row = cx.debug_bounds(selector).unwrap();
+        assert!(row.left() >= px(0.) && row.right() <= px(390.) && row.size.width > px(0.));
+        assert!(row.top() >= bottom && row.bottom() <= px(844.));
+        assert!(row.size.height > px(0.) && row.size.height <= crate::app::transcript_layout::tool_header_height() + px(1.));
+        bottom = row.bottom();
+    }
+    assert!(cx.debug_bounds("tool-headline-old").is_some());
+    assert!(cx.debug_bounds("tool-tokens-old").is_some());
+    for selector in [
+        "tool-headline-report", "tool-headline-build", "tool-headline-passed", "tool-headline-failed",
+        "tool-tokens-report", "tool-tokens-build", "tool-tokens-passed", "tool-tokens-failed",
+    ] {
+        assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+    }
+    let original = cx.debug_bounds("tool-report").unwrap();
+    view.update(cx, |app, cx| {
+        let mut running = tool_preview("tool_running");
+        running.cursor = Some("c".repeat(64));
+        receive(app, tab, running, cx);
+        assert_eq!(app.session.transcript[3].tool_calls[0].status, ToolStatus::Running);
+        assert!(app.needs_spinner_tick());
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("tool-report"), Some(original));
+    view.update(cx, |app, cx| {
+        let mut committed = ready();
+        committed.revision = Some(TURN.into());
+        committed.history = Some(serde_json::from_value(json!({"ev":"history", "session_id":SID, "messages":[
+            {"role":"user", "content":"Check the build"},
+            {"role":"tool", "content":"test result", "tool":{"id":"report", "name":"read", "input":{"path":"tests.rs"}}},
+            {"role":"assistant", "content":"Finished."}
+        ]})).unwrap());
+        receive(app, tab, committed, cx);
+        assert!(app.native_text_ready());
+        assert!(!app.needs_spinner_tick());
+        assert_eq!(app.session.transcript.len(), 3);
+        let calls = &app.session.transcript[1].tool_calls;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].status, ToolStatus::Succeeded);
+        assert_eq!(calls[0].output, "test result");
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("tool-report").unwrap().size, original.size);
+    assert!(cx.debug_bounds("tool-headline-report").is_some());
+    assert!(cx.debug_bounds("tool-tokens-report").is_some());
+    assert!(cx.debug_bounds("tool-build").is_none());
+}
+
+#[gpui::test]
+fn continuity_tools_stop_only_unfinished_spinners_on_blocked_history(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let tab = open(app, cx);
+        receive(app, tab, tool_preview("tool_start"), cx);
+        let mut expected = app.session.transcript.clone();
+        for call in &mut expected[3].tool_calls {
+            call.status = ToolStatus::Unknown;
+        }
+        let mut lost = blocked("unknown_outcome");
+        lost.failed_turn_id = Some(TURN.into());
+        receive(app, tab, lost, cx);
+        assert_eq!(app.session.transcript, expected);
+        assert!(!app.needs_spinner_tick());
+        assert_paused(app, Status::UnknownOutcome);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        app.offline = true;
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("tool-build").is_some());
+    assert!(cx.debug_bounds("tool-tokens-build").is_none());
+}
+
 #[gpui::test]
 fn hosted_clock_survives_unchanged_reads_but_not_another_turn(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);

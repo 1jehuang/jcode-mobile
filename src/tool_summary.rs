@@ -19,6 +19,10 @@ pub fn output_badge(
         ToolStatus::Failed(error) if call.output.is_empty() => error,
         _ => &call.output,
     };
+    // Identity-only previews provide no evidence of a zero-token result.
+    if text.is_empty() && call.input.is_empty() {
+        return None;
+    }
     Some(text_badge(text, theme))
 }
 
@@ -50,16 +54,21 @@ fn tool_badges_count_results_and_use_shared_severity_cutoffs() {
         let mut call = ToolCall {
             id: "test".into(),
             name: "bash".into(),
-            input: "input".repeat(10000),
+            input: String::new(),
             output: String::new(),
             status: ToolStatus::Running,
         };
         assert!(output_badge(&call, &theme).is_none());
         call.status = ToolStatus::Unknown;
         assert!(output_badge(&call, &theme).is_none());
+        call.status = ToolStatus::Succeeded;
+        assert!(output_badge(&call, &theme).is_none());
+        call.status = ToolStatus::Failed(String::new());
+        assert!(output_badge(&call, &theme).is_none());
         call.status = ToolStatus::Failed("denied!!".into());
         assert_eq!(output_badge(&call, &theme), Some(("~2 tok".into(), ink.ok)));
         call.status = ToolStatus::Succeeded;
+        call.input = "input".repeat(10000);
         for (bytes, label, color) in [
             (0, "~0 tok", ink.ok),
             (1, "~1 tok", ink.ok),

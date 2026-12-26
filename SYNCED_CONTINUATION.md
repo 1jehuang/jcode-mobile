@@ -15,7 +15,11 @@ The ordinary non-hosted computer and Cloud paths are unchanged. Eligible archive
 
 ## Reads and reconnects
 
-The tab fetches authenticated transcript pages. Tool calls stay on one line. Completed calls show estimated output tokens at the right (green below 4k, amber from 4k, red from 12k). Tapping never opens raw command output or moves the reading position. Original synced text and inline images stay intact.
+The tab fetches authenticated transcript pages. Tool calls stay on one line. Completed calls with result data show estimated output tokens at the right (green below 4k, amber from 4k, red from 12k). Tapping never opens raw command output or moves the reading position. Original synced text and inline images stay intact.
+
+During an active serverless turn, tool calls appear between the assistant's comments in stream order. The gateway sends one `History` row per live call with `tool: {id, name}` and empty `content`. The spinner covers input streaming (`tool_start`) and execution (`tool_running`). A check marks confirmed success (`tool`) and a cross marks failure (`tool_failed`). These previews contain no arguments, output or error details and show no token estimate. Earlier committed calls keep their normal summaries and estimates.
+
+An unchanged cursor keeps the cards in place. A full read replaces the preview rather than appending duplicates. If the turn becomes blocked without history, unfinished calls stop spinning and show an unknown outcome. The cards do not confirm delivery or authorize a retry.
 
    For supported live computer sessions, a row above the editor shows the branch, tracked changes (`~`), untracked files (`?`), upstream differences and available line totals. Tap it for the summary and short HEAD. The opt-in computer heartbeat sends counts and identifiers, not filenames, patches or commit subjects. Mobile never sends computer paths to a Cloud VM for Git inspection.
 
@@ -47,6 +51,6 @@ rustup run stable cargo --offline test --locked -p jcode-mobile --lib app::synce
 rustup run stable cargo --offline test --locked -p jcode-mobile-core --lib execution::continuity::
 ```
 
-The normal GPUI tests inject read and delivery outcomes without an account or network. They exercise missing metadata, prior receipts, stale authorization, mismatched history, active and blocked sessions, desktop catch-up, draft edits, closed and parked tabs, and separate copy ownership. Core tests use local HTTP fixtures to exercise the authorization and single-POST contract.
+The normal GPUI tests inject read and delivery outcomes without an account or network. They exercise missing metadata, prior receipts, stale authorization, mismatched history, active and blocked sessions, desktop catch-up, draft edits, closed and parked tabs, and separate copy ownership. Core tests use local HTTP fixtures to exercise the authorization and single-POST contract. Run `justrust test --remote --locked -p jcode-mobile-core -p jcode-mobile --lib continuity_tools` for the reducer and phone-width tool row checks.
 
 `app::synced_sessions::chat::native::tests::native_continuity_loopback` is ignored by default. Run it only with the isolated Linux debug fixture, `JCODE_TEST_SESSION=1`, synthetic account, relay and gateway ports, original session ID and prompt. The fixture pins both origins to numeric loopback. It opens the external session, follows the active desktop turn, waits for offline readiness, taps the actual composer and checks the exact committed phone turn without a second tab, transfer or retry. This is not a physical-device or production-service test.

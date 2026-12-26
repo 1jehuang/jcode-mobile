@@ -42,10 +42,11 @@ SETTINGS_SECTIONS = {'settings-home': None, 'settings-account': 318, 'settings-d
 CLEAR_MENU = ('clear-menu', 'clear-confirm')
 OFFLINE_SETTINGS = ('privacy-settings', 'ring-glasses', *(s for s in SETTINGS_SECTIONS if s != 'settings-saved'))
 # Both sources need the native runner, even for a follow-up left in the editor.
+TOOL_CHATS = ('same-chat-tool-start', 'same-chat-tool-running', 'same-chat-tool-results')
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
              'same-chat-unconfirmed': 'send-text', 'same-chat-owner': 'send-text', 'same-chat-echo': None,
-             'same-chat-paused': None, 'same-chat-paused-large': None}
+             'same-chat-paused': None, 'same-chat-paused-large': None, **dict.fromkeys(TOOL_CHATS)}
 MATCHED_CHATS = ('md-mermaid-loop', 'md-mermaid-wire')
 CONTINUITY = {**dict.fromkeys(MATCHED_CHATS),
               'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
@@ -431,8 +432,8 @@ def launch(w, h):
 def _inside(action, video=None, *coordinates):
     from PIL import ImageGrab
 
-    # Receipt-derived expectation only. Neither the app nor the loopback
-    # service gets a build switch or a side-dependent input.
+    # Never expose the receipt-derived source to the app. Only the tool
+    # fixtures need it to project the same events as two gateway versions.
     source = os.environ.pop('JCODE_VISUAL_CHECK_SOURCE', None)
     # The host chose the size with the recipe. The app reads the same variable.
     w, h = (int(v) * 2 for v in os.environ['JCODE_MOBILE_SIZE'].split('x'))
@@ -476,7 +477,8 @@ def _inside(action, video=None, *coordinates):
     elif action in CONTINUITY_ACTIONS:
         sys.path.insert(0, '/fixtures')
         import continuity
-        chat = continuity.start(PUBLIC_CONTINUITY.get(action, action), _profile, library=action in PUBLIC_CONTINUITY)
+        chat = continuity.start(PUBLIC_CONTINUITY.get(action, action), _profile, library=action in PUBLIC_CONTINUITY,
+                                tool_source=source if action in TOOL_CHATS else None)
         ready = chat.ready
     elif action in INTERNAL_DEVICES:
         import runpy

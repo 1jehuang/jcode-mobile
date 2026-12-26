@@ -158,10 +158,36 @@ class ContinuityTests(unittest.TestCase):
             render.main(['--internal', '--prepare', '--jcode', 'sibling', '--artifacts', 'bins', str(path)])
         build.assert_called_once_with(Path('bins'), Path('sibling'), {'build-1', target}, self.pins)
 
+    def test_same_active_tools_are_joined_or_separated_by_the_gateway_projection(self):
+        self.assertEqual(phone.TOOL_CHATS, fixture.TOOLS)
+        for name, roles in [(fixture.TOOL_START, ['tool_start']), (fixture.TOOL_RUNNING, ['tool_running']),
+                            (fixture.TOOL_RESULTS, ['tool', 'tool_failed'])]:
+            with self.subTest(name=name), patch.object(Path, 'is_file', return_value=True):
+                with self.assertRaises(ValueError):
+                    fixture.ToolChat(name, None)
+                before, after = (fixture.ToolChat(name, source) for source in ('baseline', 'candidate'))
+                self.assertEqual(before.page(False), after.page(False))
+                old, new = (chat.snapshot(None) for chat in (before, after))
+                for chat, view in [(before, old), (after, new)]:
+                    self.assertEqual((view['state'], view['active_turn_id']), ('active', fixture.TURN))
+                    self.assertNotIn('history', chat.snapshot(view['cursor']))
+                    chat.check(chat.source)
+                    with self.assertRaises(RuntimeError):
+                        chat.check(None)
+                plain, structured = (view['history']['messages'] for view in (old, new))
+                self.assertEqual(plain[:-1], structured[:len(plain)-1])
+                steps = structured[len(plain)-1:]
+                self.assertEqual(plain[-1], dict(role='assistant', content=' '.join(s['content'] for s in steps[::2])))
+                self.assertEqual([r['role'] for r in steps[1::2]], roles)
+                for tool in steps[1::2]:
+                    self.assertEqual(set(tool), {'role', 'content', 'tool'})
+                    self.assertEqual(tool['content'], '')
+                    self.assertEqual(set(tool['tool']), {'id', 'name'})
+
     def test_active_comparisons_use_two_native_receipts_and_bind_the_checker_to_their_sources(self):
         self.assertEqual(phone.FOLLOWUPS, dict.fromkeys(fixture.ACTIVE_SEND, 'send-text')
-                         | dict.fromkeys((fixture.ECHO, *fixture.PAUSED)))
-        self.assertEqual(phone.FOLLOWUP_ACTIONS, {*fixture.FOLLOWUPS, *fixture.PAUSED, 'library-live',
+                         | dict.fromkeys((fixture.ECHO, *fixture.PAUSED, *fixture.TOOLS)))
+        self.assertEqual(phone.FOLLOWUP_ACTIONS, {*fixture.FOLLOWUPS, *fixture.PAUSED, *fixture.TOOLS, 'library-live',
                                                  'library-interleave', 'library-missed', 'library-echo',
                                                  'library-paused', 'library-paused-large'})
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -251,7 +277,7 @@ class ContinuityTests(unittest.TestCase):
     def test_blocked_unknown_and_pending_are_not_a_send_or_copy_request(self):
         for name in phone.CONTINUITY.keys() - set(fixture.SEND) - set(fixture.FOLLOWUPS) - {'same-chat-finish'}:
             with self.subTest(name=name), patch.object(fixture, '_private'):
-                chat = fixture.Chat(name)
+                chat = fixture.ToolChat(name, 'candidate') if name in fixture.TOOLS else fixture.Chat(name)
                 touch = Mock()
                 chat.interact(touch)
                 if name == 'same-chat-copy':
@@ -341,12 +367,12 @@ class FollowupTests(unittest.TestCase):
         self.enterContext(patch.object(fixture, '_private'))
         self.enterContext(patch.object(Path, 'is_file', return_value=True))
 
-    def service(self, action, library=False):
+    def service(self, action, library=False, *, tool_source=None):
         # Exercise the real dispatch paths without any sockets or X server.
         self.relay, self.gateway = Mock(server_port=8001), Mock(server_port=8002)
         with (patch.dict(os.environ), patch.object(fixture.threading, 'Thread'),
               patch.object(fixture, 'ThreadingHTTPServer', side_effect=[self.relay, self.gateway]) as servers):
-            chat = fixture.start(action, Mock(), library=library)
+            chat = fixture.start(action, Mock(), library=library, tool_source=tool_source)
         self.handler = servers.call_args.args[1]
         return chat
 
@@ -369,6 +395,21 @@ class FollowupTests(unittest.TestCase):
         if known:
             headers['X-Jcode-Continuity-Known'] = known
         return self.request('/v1/sessions/' + fixture.SESSION + '/continuity', headers)
+
+    def test_tool_previews_read_only_the_mobile_snapshot(self):
+        for action in fixture.TOOLS:
+            for source in ('baseline', 'candidate'):
+                with self.subTest(action=action, source=source):
+                    chat = self.service(action, tool_source=source)
+                    path = '/v1/mobile/sessions/' + fixture.SESSION + '?after_seq=-1&tail=1&prompt_hint=1'
+                    self.request(path, self.relay_auth, relay=True)
+                    current = self.snapshot()
+                    self.assertEqual(current['state'], 'active')
+                    self.assertNotIn('history', self.snapshot(current['cursor']))
+                    chat.check(source)
+                    self.request(self.progress, self.read, status=404)
+                    with self.assertRaisesRegex(RuntimeError, 'traffic'):
+                        chat.check(source)
 
     def active(self, action, library=False):
         chat = self.service(action, library)

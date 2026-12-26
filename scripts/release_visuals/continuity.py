@@ -23,6 +23,9 @@ ACTIVE_SEND = (LIVE, *HOSTED)
 WORKING = ('same-chat-active', 'same-chat-finish', *ACTIVE_SEND)
 FOLLOWUPS = (*ACTIVE_SEND, ECHO)
 PAUSED = ('same-chat-paused', 'same-chat-paused-large')
+TOOL_START, TOOL_RUNNING, TOOL_RESULTS = 'same-chat-tool-start', 'same-chat-tool-running', 'same-chat-tool-results'
+TOOLS = (TOOL_START, TOOL_RUNNING, TOOL_RESULTS)
+READ_ONLY = (*PAUSED, *TOOLS)
 LOOP, WIRE = 'md-mermaid-loop', 'md-mermaid-wire'
 SEND = ('same-chat-send', 'same-chat-uncertain')
 WITH_DRAFT = (*SEND, *FOLLOWUPS, *PAUSED,
@@ -321,6 +324,51 @@ class Chat:
                 raise RuntimeError('Missing follow-up polls after the single native submission')
 
 
+class ToolChat(Chat):
+    """One active turn, projected as the old or new mobile gateway would return it."""
+    history = (
+        ('user', 'Help me put together a guide to Pine Cove.'),
+        ('assistant', 'The draft covers the ferry, the market and the lake trail.'),
+        ('user', 'Add the trail map near the top.'),
+        ('assistant', 'The map is right below the introduction.'),
+        ('user', 'Can you check if the map is current?'),
+    )
+    partial = 'I’ll check the date on the trail map.'
+
+    def __init__(self, action, source):
+        if action not in TOOLS or source not in ('baseline', 'candidate'):
+            raise ValueError('Expected a verified tool preview source')
+        super().__init__('same-chat-active')
+        self.source = source
+        role = {TOOL_START: 'tool_start', TOOL_RUNNING: 'tool_running', TOOL_RESULTS: 'tool'}[action]
+        self.steps = [dict(role='assistant', content=self.partial),
+                      dict(role=role, tool=dict(id='map', name='read'), content='')]
+        if action == TOOL_RESULTS:
+            self.steps.extend([
+                dict(role='assistant', content='It’s from last spring. I’ll look for a newer map.'),
+                dict(role='tool_failed', tool=dict(id='search', name='web_search'), content=''),
+                dict(role='assistant', content='The search failed. I’ll check the park bulletin next.'),
+            ])
+
+    def snapshot(self, known):
+        view = super().snapshot(known)
+        if 'history' in view:
+            # The old gateway only joined the public commentary. Neither
+            # projection includes arguments, results or private reasoning.
+            rows = view['history']['messages']
+            if self.source == 'baseline':
+                rows[-1]['content'] = ' '.join(s['content'] for s in self.steps if s['role'] == 'assistant')
+            else:
+                rows[-1:] = self.steps
+        return view
+
+    def check(self, source=None):
+        super().check(source)
+        if (source != self.source or not self.ready.is_set() or not self.active_history.is_set()
+                or self.sent or self.finished):
+            raise RuntimeError('Expected read-only active tool history from the verified source')
+
+
 class LibraryChat(Chat):
     """Separate public editorial inputs. Same transport, timing and controls on both sides."""
     title, folder = 'Book club', 'book-club'
@@ -365,9 +413,12 @@ class LibraryChat(Chat):
             self.draft = 'Who reads next?'
 
 
-def start(action, profile, *, library=False):
+def start(action, profile, *, library=False, tool_source=None):
     _private()
-    chat = LibraryChat(action) if library else Chat(action)
+    if action in TOOLS and not library:
+        chat = ToolChat(action, tool_source)
+    else:
+        chat = LibraryChat(action) if library else Chat(action)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -422,14 +473,14 @@ def start(action, profile, *, library=False):
             elif (path == '/v1/sessions/' + SESSION + '/continuity'
                   and self.headers.get('X-Jcode-Continuity-View') == 'mobile'
                   and self.headers.get('X-Jcode-Tenant-Grant') in ('preview-openai', 'preview-anthropic')):
-                if action not in PAUSED or (not query and _mobile_grant(self.headers, 'no-cache, no-store')):
+                if action not in READ_ONLY or (not query and _mobile_grant(self.headers, 'no-cache, no-store')):
                     return self.reply(200, chat.snapshot(self.headers.get('X-Jcode-Continuity-Known')))
-            if action in PAUSED and path.endswith('/continuity'):
+            if action in READ_ONLY and path.endswith('/continuity'):
                 chat.invalid = True
             # Even an unsuccessful /result read would try to claim the original
             # stream. A later correct receipt must not rescue that comparison.
-            if action in (*FOLLOWUPS, *PAUSED) and ('/turns/' in path or path.endswith(('/progress', '/result'))
-                                                    or path.startswith('/v1/mobile/commands/')):
+            if action in (*FOLLOWUPS, *READ_ONLY) and ('/turns/' in path or path.endswith(('/progress', '/result'))
+                                                       or path.startswith('/v1/mobile/commands/')):
                 chat.invalid = True
             self.send_error(404)
 

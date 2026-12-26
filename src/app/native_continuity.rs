@@ -5,7 +5,7 @@ use super::*;
 use crate::app::sidebar::now_ms;
 use crate::text_input::InputDraft;
 use jcode_mobile_core::{
-    Account, ApiEvent,
+    Account, ApiEvent, ToolStatus,
     continuity::{self, SendOutcome, Snapshot, State},
     session::{Role, SyncedSnapshot},
 };
@@ -465,13 +465,13 @@ impl Read {
             snapshot.active_turn_started_at_ms = known.active_turn_started_at_ms;
         }
         let history = match snapshot.history.take() {
-            Some(event @ ApiEvent::History { .. }) => {
-                let mut state = SessionState::default();
-                state.apply_peek_history(event);
-                if state.session_id.as_ref() != Some(&self.id) {
+            Some(ApiEvent::History { session_id, messages, images }) => {
+                if session_id != self.id {
                     return Err("Serverless history changed".into());
                 }
-                Some(state)
+                Some(SessionState::from_continuity_history(
+                    session_id, messages, images, snapshot.state == State::Active,
+                ))
             }
             None if snapshot.state == State::Blocked
                 || snapshot.cursor.is_some() && self.known.as_ref().is_some_and(|s| s.cursor == snapshot.cursor) =>
@@ -888,6 +888,14 @@ impl MobileApp {
             chat.history.hosted();
             native.projected = true;
             native.projected_turn.clone_from(&snapshot.active_turn_id);
+        } else if native.projected && native.active() && snapshot.state == State::Blocked {
+            // A blocked view keeps the preview but can't confirm the outcome
+            // of any unfinished call. Stop its spinner without claiming failure.
+            for call in state.transcript.iter_mut().flat_map(|entry| &mut entry.tool_calls) {
+                if matches!(call.status, ToolStatus::StreamingInput | ToolStatus::Running) {
+                    call.status = ToolStatus::Unknown;
+                }
+            }
         }
         state
             .execution_environments

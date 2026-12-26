@@ -1102,6 +1102,21 @@ impl SessionState {
         self.hidden_user_prompts = base;
     }
 
+    /// Each continuity page replaces the last preview, never a live SDK tail or
+    /// an optimistic send. Like a peek, it can omit an unknown prompt prefix.
+    pub fn from_continuity_history(
+        session_id: String,
+        messages: Vec<HistoryMessage>,
+        images: Vec<jcode_sdk::api::RenderedImage>,
+        active: bool,
+    ) -> Self {
+        let mut state = Self::default();
+        let base = hidden_user_prompts(&messages);
+        state.project_history(session_id, messages, images, active);
+        state.hidden_user_prompts = base;
+        state
+    }
+
     pub fn title_for(&self, session_id: &str) -> Option<&str> {
         self.session_titles.get(session_id).map(String::as_str)
     }
@@ -2064,7 +2079,17 @@ impl SessionState {
         }
     }
 
-    fn apply_history(&mut self, session_id: String, mut messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
+    fn apply_history(&mut self, session_id: String, messages: Vec<HistoryMessage>, images: Vec<jcode_sdk::api::RenderedImage>) {
+        self.project_history(session_id, messages, images, false);
+    }
+
+    fn project_history(
+        &mut self,
+        session_id: String,
+        mut messages: Vec<HistoryMessage>,
+        images: Vec<jcode_sdk::api::RenderedImage>,
+        active_continuity: bool,
+    ) {
         self.synced_todo_replay = None;
         let previous_base = self.hidden_user_prompts;
         self.hidden_user_prompts = if messages.first().is_some_and(|row| {
@@ -2177,11 +2202,22 @@ impl SessionState {
             boundaries.push(transcript.len());
             // Tool rows rebuild the cards a live client saw. Consecutive calls
             // share one entry, matching how live tool events group.
-            if m.role == "tool" {
+            let status = match m.role.as_str() {
+                "tool" => Some(ToolStatus::Succeeded),
+                "tool_start" if active_continuity => Some(ToolStatus::StreamingInput),
+                "tool_running" if active_continuity => Some(ToolStatus::Running),
+                "tool_failed" if active_continuity => Some(ToolStatus::Failed(String::new())),
+                _ => None,
+            };
+            if let Some(status) = status {
                 let Some(tool) = m.tool else { continue };
-                let mut card = ToolCall::new(tool.id, tool.name, ToolStatus::Succeeded);
-                card.input = tool_input_text(tool.input);
-                card.output = m.content;
+                let mut card = ToolCall::new(tool.id, tool.name, status);
+                // Preview-only roles carry identity and state, never arguments
+                // or error text. Older committed calls can still have results.
+                if m.role == "tool" {
+                    card.input = tool_input_text(tool.input);
+                    card.output = m.content;
+                }
                 match transcript.last_mut() {
                     Some(e) if e.role == Role::Assistant && !e.tool_calls.is_empty() => e.tool_calls.push(card),
                     _ => {
@@ -2733,6 +2769,43 @@ mod tests {
     }
     fn sid() -> String {
         "s".into()
+    }
+
+    #[test]
+    fn continuity_tools_use_their_wire_phase_only_in_an_active_preview() {
+        let messages: Vec<HistoryMessage> = serde_json::from_value(serde_json::json!([
+            {"role":"tool","content":"previous result","tool":{"id":"old","name":"read","input":"file"}},
+            {"role":"user","content":"check this"},
+            {"role":"assistant","content":"Looking."},
+            {"role":"tool_start","content":"","tool":{"id":"a","name":"read"}},
+            {"role":"tool_running","content":"","tool":{"id":"b","name":"bash","input":null}},
+            {"role":"assistant","content":"Checking the result."},
+            {"role":"tool_failed","content":"private error","tool":{"id":"c","name":"edit","input":"private"}},
+            {"role":"tool_start","content":"no structured tool"},
+            {"role":"tool","content":"","tool":{"id":"d","name":"search"}}
+        ])).unwrap();
+        let preview = SessionState::from_continuity_history(sid(), messages.clone(), vec![], true);
+        assert_eq!(preview.hidden_user_prompts, None);
+        let rows = &preview.transcript;
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].tool_calls[0].input, "file");
+        assert_eq!(rows[0].tool_calls[0].output, "previous result");
+        assert_eq!(rows[2].text, "Looking.");
+        assert_eq!(rows[3].tool_calls, [
+            ToolCall::new("a", "read", ToolStatus::StreamingInput),
+            ToolCall::new("b", "bash", ToolStatus::Running),
+        ]);
+        assert_eq!(rows[4].text, "Checking the result.");
+        assert_eq!(rows[5].tool_calls, [
+            ToolCall::new("c", "edit", ToolStatus::Failed(String::new())),
+            ToolCall::new("d", "search", ToolStatus::Succeeded),
+        ]);
+        let ready = SessionState::from_continuity_history(sid(), messages.clone(), vec![], false);
+        let mut ordinary = SessionState::default();
+        ordinary.apply_peek_history(E::History { session_id: sid(), messages, images: vec![] });
+        assert_eq!(ready.transcript, ordinary.transcript);
+        let ids: Vec<_> = ready.transcript.iter().flat_map(|e| &e.tool_calls).map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["old", "d"]);
     }
 
     #[test]
