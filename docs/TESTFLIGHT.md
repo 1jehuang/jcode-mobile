@@ -4,6 +4,21 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798314073, Output counts and saved tool failures in Serverless chats, December 26, 2026 (UTC)
+
+- **Internal only.** At 22:00:05 UTC App Store Connect showed iOS 1.0 build `1c230cec-06fd-4d13-b4ee-25dc7dad7385` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. All three upload parts accepted, upload `COMPLETE`.
+- Signed Mobile `41366018d619fe246f2a325ad1852e89050f8999`. Jcode `f0aa2b5abb26f16ff129fe7dd3ebb3b6bf900d67`. JcodeTestFlightOrdinal `145`. IPA SHA-256 `f95a467c3002846b88565b0abd54a07e479056a262fa1b452d0b45b1871f5ec7`. Source SHA-256 `b81ce8638706f8397fa0c8d7cd173245e691e4d6f2707a8e52b9a4fd0372437f`.
+- Verified all four signed arm64 executables. Hosted Mobile workspace: 1,777 tests passed, 26 ignored. Clippy passed with warnings. No physical iPhone test.
+- Live and saved cards use the same intent line, result-only token estimate, status and confirmed edit counts. The two full edit and failure rows were pixel-identical live and reopened in Linux GPUI. Also checked narrow layouts with large text and an 80,000-byte Unicode result. A real worker verified the count against saved output, including across a gateway handoff. Live previews omit raw arguments and results.
+- Reviewed the three full-phone Linux GPUI comparisons against signed #144. Both sets of three frames matched the separate render pixel for pixel. Changes were confined to output estimates, edit counts and the saved failure icon. Reviewed bundle SHA-256 `4f1172510f0a86ab19caec1710bcd4bfa80154389cd5b4ddf12ee13f3962e84d`.
+- At 22:00:36 UTC the managed external review queue showed 15 builds waiting for review capacity, with 6/6 recent submissions or reservations.
+- At 22:00:37 UTC verified the automatic internal Discord message `1586503917280432318`. Its wording, captions and all three downloaded images matched the approved bundle. The same UI is staged for promotion. No join link.
+
+## Build 1798314036, Show the purpose of live Serverless tool calls, December 26, 2026 (UTC)
+
+- **Internal only.** At 21:42:54 UTC App Store Connect confirmed iOS 1.0 build `900787f3-dc67-44ae-a7ab-061ae2d9cef2` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. Apple accepted all three parts and the upload reached `COMPLETE`.
+- Signed Mobile `ba9f8dea58a711194a78b1d68e072c543f04543e`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `144`. IPA SHA-256 `c4370b6e0f8fe174293a5f3a5f78515fa125bc3f3fd1cb56a6ce1ed5152b462a`. Source SHA-256 `78b8e07b31fadf15a1506d92c3a74d4c08cd21b5c043adeaa205844e921b8fe8`.
+
 ## Build 1798309585, Sign-in methods on new chats, December 26, 2026 (UTC)
 
 - **Internal only.** At 20:13:15 UTC App Store Connect showed iOS 1.0 build `b7005909-06b2-4ad5-aae7-9fbf77d0e61b` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. All three upload parts accepted, upload `COMPLETE`.

@@ -1,0 +1,23 @@
+{
+  "before": "build-1798314036",
+  "after": "build-1798314073",
+  "fixture": "same-chat-receipt-edit",
+  "title": "Lines added and removed",
+  "caption": "The edit added three lines and removed one. Both the edit and the failed link check show estimated output tokens.",
+  "alt_before": "A check marks “Add sailings” and a cross marks “Test the links”. Neither row has counts beside its description.",
+  "alt_after": "The edit shows +3 and -1 beside its token estimate. The failed link check shows only its token estimate.",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    0,
+    780,
+    1688
+  ],
+  "focus": [
+    570,
+    700,
+    195,
+    100
+  ]
+}

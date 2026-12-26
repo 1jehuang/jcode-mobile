@@ -1,0 +1,23 @@
+{
+  "before": "build-1798314036",
+  "after": "build-1798314073",
+  "fixture": "same-chat-receipt-reopened",
+  "title": "Reopening a failed check",
+  "caption": "The link check still has a cross when you reopen the chat. The successful edit keeps its check mark.",
+  "alt_before": "Both rows have check marks even though the reply says the link check timed out.",
+  "alt_after": "A check marks “Add sailings” and a cross marks “Test the links”, matching the timeout in the reply.",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    0,
+    780,
+    1688
+  ],
+  "focus": [
+    13,
+    755,
+    44,
+    43
+  ]
+}

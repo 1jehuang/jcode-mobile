@@ -1,0 +1,23 @@
+{
+  "before": "build-1798314036",
+  "after": "build-1798314073",
+  "fixture": "same-chat-receipt-sizes",
+  "title": "Finished and running tools",
+  "caption": "The first three reads show their estimated output sizes. The fourth is still running, so it has no count yet.",
+  "alt_before": "Three completed reads and a running read have descriptions but no output counts.",
+  "alt_after": "The completed reads show ~1.6k tok, ~4k tok and ~12k tok. The running read, “Check the stops”, has no estimate.",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [
+    0,
+    0,
+    780,
+    1688
+  ],
+  "focus": [
+    620,
+    701,
+    146,
+    148
+  ]
+}

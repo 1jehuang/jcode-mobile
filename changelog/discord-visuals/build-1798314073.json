@@ -1,0 +1,10 @@
+[
+  {
+    "text": "In Serverless chats, finished tools show estimated output tokens beside the description. Successful edits also show lines added and removed. Failed tools keep their cross when you reopen the chat.",
+    "scenes": [
+      "receipt-sizes",
+      "receipt-edit",
+      "receipt-reopened"
+    ]
+  }
+]

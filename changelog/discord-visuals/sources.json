@@ -369,5 +369,19 @@
     "jcode_revision": "61be65c94b9a295ecad9054ddd867b22e5d16a1a",
     "lock_sha256": "5c80bad49f46db21a73e55294ff25b20603cf51eebec7cee6915174d79ab7705",
     "revision": "92e6a5a1e9ffa10437e91abdc8df780a8376d9dc"
+  },
+  "build-1798314036": {
+    "gpui_revision": "4dee1c9cbc541b4011f55d20217728ab7cb4156c",
+    "ipa_sha256": "c4370b6e0f8fe174293a5f3a5f78515fa125bc3f3fd1cb56a6ce1ed5152b462a",
+    "jcode_revision": "d4618a93b52ebd910fe4981b3228becc01c661d9",
+    "lock_sha256": "5c80bad49f46db21a73e55294ff25b20603cf51eebec7cee6915174d79ab7705",
+    "revision": "ba9f8dea58a711194a78b1d68e072c543f04543e"
+  },
+  "build-1798314073": {
+    "gpui_revision": "4dee1c9cbc541b4011f55d20217728ab7cb4156c",
+    "ipa_sha256": "f95a467c3002846b88565b0abd54a07e479056a262fa1b452d0b45b1871f5ec7",
+    "jcode_revision": "f0aa2b5abb26f16ff129fe7dd3ebb3b6bf900d67",
+    "lock_sha256": "538daac768f2a4bfd0518a7fca94f980344b3f4a9c4430d949ea25d0825da354",
+    "revision": "41366018d619fe246f2a325ad1852e89050f8999"
   }
 }
