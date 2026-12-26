@@ -6,9 +6,11 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1798250838, Common folders on a new tab, December 26, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 02:24:18 UTC App Store Connect showed iOS 1.0 build `fc8a5207-e5a3-4854-ac22-5ecfa8d3e9ab` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.
 - Signed Mobile `2b89520ee789ba8525a723b94f916e8a048a1dcb`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `127`. IPA SHA-256 `d1a6c6cd001a0b749655fab9914824a92fd35364ead12b39786d548b71abfe87`. Source SHA-256 `63e0f2e6ebed7390baaf1b25af78a3732e610bde1c39db68931f0066c48b8e23`.
 - Hosted workspace: 1,694 passed, 25 ignored. Clippy passed with warnings. Tests covered recent phone prompts, per-account separation, folder ranking, paging, draft retention and accessibility settings. No physical iPhone test.
+- Verified all four signed arm64 binaries and replayed three full-phone Linux GPUI comparisons against #126: ranked projects, Show more below the seventh project and the expanded list. The staged two-note bundle matched the reviewed files, SHA-256 `5fca07d1541b55c7c1e3bf5046731bdd2f14b9f55780a4d13957f0837910e8c8`.
+- At 02:25:07 UTC the watcher announced the build internally in Discord message `1586208210128347196`. Verified both notes, all three captions and the SHA-256 of all three downloaded PNGs. No join link was present.
 
 ## Build 1798248965, Private Firefox return, request timers and Even wearables, December 26, 2026 (UTC)
 
