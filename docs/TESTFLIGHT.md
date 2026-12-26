@@ -18,6 +18,8 @@ tester access. Check App Store Connect for current availability and expiration.
 - Signed Mobile `15060a704d7000cb2d32fa47c330e933d7d381d8`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `129`. IPA SHA-256 `505748d67a7b45d14971ab473600813f8ac98ef43a08091b2a29f1d26c28152e`. Source SHA-256 `fea9504ee1cef6c06c7eca8f14db41f36893498ee78d1854b8d2c530ca7ad22b`.
 - Verified the archived release inputs and all four signed arm64 binaries. Hosted workspace: 1,696 passed, 25 ignored. Clippy passed with warnings. GPUI tests cover combined follow-ups, racing receipts, unsent messages, repeated text, multiline prompts and ordered attachments. No physical iPhone test.
 - Replayed one full-phone Linux GPUI comparison against #128. Both requests stayed together in chat. Only the two duplicate numbered previews disappeared. The staged bundle matched the reviewed note and image, SHA-256 `36db6d41646ac9e650e0f52cec3c501ebbaccf95a80248a4fa1f15f101b947bc`.
+- At 03:10:08 UTC the watcher announced the build internally in Discord message `1586219537508995235`. The note, caption and downloaded PNG matched the reviewed files. No join link was present.
+- At 03:14 UTC the managed queue reported one waiting build and six of six review slots used. No hold or submission for #129. The earliest reservation expires at 18:42:14 UTC on December 26, 2026. This is not an approval time.
 
 ## Build 1798251966, Simpler Settings and saved choices, December 26, 2026 (UTC)
 
