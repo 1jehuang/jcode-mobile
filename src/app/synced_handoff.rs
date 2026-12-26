@@ -39,11 +39,10 @@ fn answered(rows: &[SyncedMessage]) -> bool {
     false
 }
 
-fn contiguous(rows: &[SyncedMessage]) -> bool {
-    !rows.is_empty()
-        && rows
-            .windows(2)
-            .all(|pair| pair[0].seq.checked_add(1) == Some(pair[1].seq))
+// Sequence numbers are sparse. Continuity comes from reading every page
+// with the preceding page's first wire sequence as the exclusive cursor.
+fn ordered(rows: &[SyncedMessage]) -> bool {
+    !rows.is_empty() && rows.windows(2).all(|pair| pair[0].seq < pair[1].seq)
 }
 
 // Charge all additional row payloads, including inline media and tool JSON.
@@ -90,7 +89,7 @@ fn complete(
         || row.session_id != id
         || !answered(tail)
         || tail.iter().any(synced_user_prompt)
-        || !contiguous(tail)
+        || !ordered(tail)
     {
         return Ok(newest);
     }
@@ -117,13 +116,24 @@ fn complete(
             return Err(ReadFailure::Invalid);
         }
         let mut rows = page.messages.ok_or(ReadFailure::Invalid)?;
-        if !contiguous(&rows) || rows.last().unwrap().seq != before - 1 {
+        if !ordered(&rows) || rows.last().unwrap().seq >= before {
             return Err(ReadFailure::Invalid);
         }
         if !fits(&rows, &mut remaining) || started.elapsed() >= MAX_TIME {
             break;
         }
         if let Some(index) = rows.iter().rposition(synced_user_prompt) {
+            let prompt = &rows[index];
+            let text = prompt.display_text.as_deref().unwrap_or(&prompt.content);
+            if let Some(hint) = &newest.prior_prompt {
+                // A text-only preview can predate an attachment-only turn.
+                // Never adopt that preview's count or prose for the attachment.
+                if text.trim().is_empty() && hint.seq < prompt.seq {
+                    newest.prompt_count = None;
+                } else if !history::matches_hint(hint, prompt.seq, text) {
+                    return Err(ReadFailure::Invalid);
+                }
+            }
             rows.drain(..index);
             newest.older = page.older || index != 0;
             newest.prior_prompt = if index == 0 { page.prior_prompt } else { None };
@@ -180,7 +190,7 @@ mod tests {
         window.revision = Some("latest".into());
         window.prior_prompt = Some(mobile_sync::PriorPrompt {
             seq: 2,
-            text: "preview".into(),
+            text: "preview".repeat(200)[..1024].into(),
         });
         window.prompt_count = Some(2);
         window
@@ -210,6 +220,61 @@ mod tests {
         assert_eq!(window.revision.as_deref(), Some("latest"));
         assert_eq!(window.session.title.as_deref(), Some("new title"));
         assert_eq!(window.prompt_count, Some(2));
+    }
+
+    #[test]
+    fn sparse_rows_require_the_real_hinted_prompt() {
+        let read = |before| {
+            assert_eq!(before, 67);
+            let mut older = page(2, 4);
+            let rows = older.messages.as_mut().unwrap();
+            rows[0].role = "user".into();
+            rows[0].content = "preview".repeat(200);
+            rows[1].seq = 55;
+            Ok(older)
+        };
+        let mut newest = tail();
+        newest.messages.as_mut().unwrap()[63].seq = 190;
+        let window = complete(ID, newest, read).unwrap();
+        assert!(
+            window
+                .messages
+                .unwrap()
+                .iter()
+                .take(3)
+                .map(|r| r.seq)
+                .eq([2, 55, 67])
+        );
+        for seq in [2, 3] {
+            let mut newest = tail();
+            let hint = newest.prior_prompt.as_mut().unwrap();
+            hint.seq = seq;
+            if seq == 2 {
+                hint.text.push('!');
+            }
+            assert!(matches!(
+                complete(ID, newest, read),
+                Err(ReadFailure::Invalid)
+            ));
+        }
+    }
+
+    #[test]
+    fn attachment_does_not_inherit_older_text_hint() {
+        let window = complete(ID, tail(), |_| {
+            let mut older = page(3, 4);
+            let prompt = &mut older.messages.as_mut().unwrap()[0];
+            prompt.role = "user".into();
+            prompt.content.clear();
+            prompt.images.push(mobile_sync::SyncedImage {
+                media_type: "image/png".into(),
+                data: "AA==".into(),
+            });
+            Ok(older)
+        })
+        .unwrap();
+        assert!(window.messages.unwrap()[0].content.is_empty());
+        assert_eq!(window.prompt_count, None);
     }
 
     #[test]
@@ -244,14 +309,15 @@ mod tests {
             |w| w.session.message_count = Some(132),
             |w| w.messages = None,
             |w| w.messages = Some(vec![]),
-            |w| {
-                w.messages.as_mut().unwrap().remove(1);
-            },
+            |w| w.messages.as_mut().unwrap().swap(0, 1),
             |w| w.messages.as_mut().unwrap()[2].seq = 3,
             |w| w.messages.as_mut().unwrap()[2].seq = 1,
         ];
         for change in changes {
-            let result = complete(ID, tail(), |before| {
+            let mut newest = tail();
+            newest.prior_prompt = None;
+            newest.prompt_count = None;
+            let result = complete(ID, newest, |before| {
                 if before == 67 {
                     return Ok(page(3, 67));
                 }
