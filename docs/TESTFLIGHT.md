@@ -11,6 +11,10 @@ tester access. Check App Store Connect for current availability and expiration.
 - Fresh managed arm64 build from archived main. Verified the app, bridge and both extensions. All 1,670 hosted workspace tests passed, 25 ignored. Clippy passed with warnings. Both offline Swift test programs passed. No physical iPhone test.
 - Replaces unuploaded candidate 1798244982, which predated the new turn timestamps and serverless voice delivery. A matching turn commit advances the queued card to sending without overwriting the editor.
 - Replayed three full-phone Linux GPUI comparisons against #124: new tab with account and destinations, selecting Laptop home without a published folder, and the underlined review link. The managed host staged the exact reviewed bundle, SHA-256 `5a8f6dca7fc67591aa8d97a6893fa8e70f74474f6030dea7de9f2edeef1fbd7d`.
+- The watcher posted Discord message `1586195617942741113` at 01:35:05 UTC. Verified all five notes, three captions and all three original PNG digests. The managed queue submitted the build for review at 01:37:14 UTC.
+- **External release.** At 01:38:34 UTC on December 26, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `9081e301-a6be-443c-a51d-50201202a84e`, mobile source `22b83de525253145832eea229fb75f6313aa237e`.
+- Review `APPROVED`. The external group had an enabled join link and the en-US What to Test notes matched the five reviewed items. At 01:40:10 UTC the watcher added that link to the same Discord message. Verified the notes and captions again and matched all three downloaded PNGs byte for byte with the reviewed files.
+- Separate website comparisons are pending a published Jcode revision with `jcode_core::provider_block`, required by both #124 and #125. No private captures or provisional pins were exported.
 
 ## Build 1798231787, Sync tabs with my computer, December 25, 2026 (UTC)
 
