@@ -161,6 +161,8 @@ final class InlineHtmlSurfaces {
                 window.softInputMode = LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
                 // GPUI coordinates are already in the native window, including its safe area.
                 if (Build.VERSION.SDK_INT >= 30) window.setFitInsetsTypes(0);
+                // GPUI already animates scrolling. A second window animation lags the child translation.
+                if (Build.VERSION.SDK_INT >= 34) window.setCanPlayMoveAnimation(false);
             }
             if (width != frame.width() || height != frame.height()) {
                 width = frame.width();

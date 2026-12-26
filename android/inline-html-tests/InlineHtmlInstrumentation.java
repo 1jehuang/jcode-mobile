@@ -102,6 +102,7 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
     private static JSONObject source() throws Exception {
         String inner = "<!doctype html><style>body{margin:0;background:#00bb77}button,input{position:absolute;"
                 + "margin:0;left:0;width:200px;height:40px;box-sizing:border-box}button{width:100px}</style>"
+                + "<div style='position:absolute;right:0;top:80px;width:40px;height:6px;background:red'></div>"
                 + "<button onclick='send(++n)'>Tap</button><button style='left:110px' onclick='send(1000)'>Grow</button>"
                 + "<input type=range min=0 max=100 value=0 style='top:50px' oninput='send(300+Number(this.value))'>"
                 + "<input autofocus style='top:100px' oninput='send(400+this.value.length)'>"
@@ -113,7 +114,7 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
                 + "<script>let h=0;function size(){if(h)document.title='jc-size:'+innerWidth+':'+h}"
                 + "onmessage=e=>{if(e.source!==document.querySelector('iframe').contentWindow||e.origin!=='null')return;"
                 + "h=e.data;if(h===1000)document.querySelector('iframe').style.height='1000px';size()};"
-                + "onresize=size;onscroll=()=>{if(h>=1000){h=1000+Math.round(scrollY);size()}}</script>"
+                + "onresize=()=>{if(h===201)h=999;size()};onscroll=()=>{if(h>=1000){h=1000+Math.round(scrollY);size()}}</script>"
                 + "<iframe sandbox=allow-scripts srcdoc=\"" + inner.replace("<", "&lt;").replace(">", "&gt;") + "\"></iframe>";
         return new JSONObject().put("title", "Test").put("document", document);
     }
@@ -381,6 +382,50 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         check(errors == 1, "Slow script caused a fallback");
     }
 
+    private int edge(Bitmap screen, int start, int end, boolean stripe) {
+        int x = Math.round(305 * density);
+        for (int y = Math.round(start * density); y < Math.round(end * density); y++) {
+            int pixel = screen.getPixel(x, y);
+            if (stripe ? Color.red(pixel) > 200 && Color.green(pixel) < 40
+                    : Color.green(pixel) > 140 && Color.red(pixel) < 40) return y;
+        }
+        throw new AssertionError("Missing " + (stripe ? "document stripe" : "neighbor"));
+    }
+
+    private void movingCard(JSONObject neighbor) throws Exception {
+        // The first button count arms the wrapper resize sentinel until the next tap.
+        tap(70, 120);
+        await(() -> height == 201, "Could not arm motion fixture");
+        Bitmap initial = getUiAutomation().takeScreenshot();
+        int anchor = edge(initial, 315, 350, false);
+        int offset = edge(initial, 150, 210, true) - Math.round(100 * density);
+        initial.recycle();
+        drag = 0;
+        long down = SystemClock.uptimeMillis();
+        pointer(down, MotionEvent.ACTION_DOWN, 265, 200);
+        for (int i = 1; i <= 24; i++) {
+            int top = 100 - i;
+            int hidden = i % 2 == 0 ? 0 : 36;
+            JSONArray batch = new JSONArray(item(7, top, 300, hidden, false));
+            check(surfaces.update(batch.put(neighbor).toString()), "Moving batch rejected");
+            waitForIdleSync();
+            pointer(down, MotionEvent.ACTION_MOVE, 265, 200);
+            Bitmap screen = getUiAutomation().takeScreenshot();
+            try {
+                int actual = edge(screen, 140, 210, true) - offset;
+                check(Math.abs(actual - Math.round(top * density)) <= 1, "Document drift at " + i + ": " + actual);
+                check(Math.abs(edge(screen, 60, 150, false) - Math.round((top + hidden) * density)) <= 1,
+                        "Clip drift at " + i);
+                check(height == 201, "Viewport resized or document reloaded at " + i);
+                check(Math.abs(edge(screen, 315, 350, false) - anchor) <= 1, "Neighbor moved at " + i);
+                check(drag == 0, "Stationary finger dragged chat at " + i);
+            } finally { screen.recycle(); }
+        }
+        pointer(down, MotionEvent.ACTION_UP, 265, 200);
+        tap(70, 96);
+        await(() -> height == 202, "Moving card lost button state");
+    }
+
     private void test() throws Exception {
         check("org.jcode.mobile.inlinehtmltests".equals(getTargetContext().getPackageName()), "Not test UID");
         host = (InlineHtmlTestActivity)startActivitySync(new Intent(getTargetContext(), InlineHtmlTestActivity.class)
@@ -463,6 +508,10 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         surfaces.update(pair.put(second).toString());
         await(() -> height == 205 && green(265, 390), "Second card did not report size or paint");
         check(!badSize && green(265, 160), "Invalid title accepted or existing card lost");
+        if (Build.VERSION.SDK_INT >= 34) {
+            second.remove("source");
+            movingCard(second);
+        }
         surfaces.update(item(9, 330, 300, 0, false));
         await(() -> !green(265, 160), "Omitted panel was not removed");
 

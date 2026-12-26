@@ -563,3 +563,75 @@ fn replacement_and_render_failure_keep_the_full_screen_escape(cx: &mut TestAppCo
     tap(cx, "html-open-page-2");
     assert_eq!(TEST_OPENS.take(), vec![source]);
 }
+
+#[gpui::test]
+fn fractional_transcript_scroll_keeps_clipped_html_in_step(cx: &mut TestAppContext) {
+    let _settings = crate::system::settings_fixture(1., true, false);
+    let (_native, view, cx) = page(cx);
+    let id = latest()[0]["id"].as_u64().unwrap();
+    measure(cx, id, 284.);
+    native::event(id, 3, 0., 104.);
+    settle(cx);
+
+    let scroll = view.read_with(cx, |app, _| app.transcript_scroll.clone());
+    let start = body(cx);
+    let sibling = cx.debug_bounds("entry-1").unwrap().bottom();
+    let mut card = latest()[0].clone();
+    let y = |v: &Value| v[1].as_f64().unwrap() as f32;
+    let h = |v: &Value| v[3].as_f64().unwrap() as f32;
+    let edge = y(&card["clip"]) + h(&card["clip"]);
+    assert!(edge <= f32::from(cx.debug_bounds("jump").unwrap().top()) + 1.);
+    let mut loads = TEST_BATCHES
+        .take()
+        .iter()
+        .filter(|b| b[0].get("source").is_some())
+        .count();
+    let mut batches = 0;
+    let mut drift = 0_f32;
+    let mut reversals = 0;
+    let mut travel = 0.;
+    for dy in [
+        0.25, 0.5, 1.75, 2.25, 0.375, -0.625, -1.5, -2.75, -0.25, 0.75, 1.875,
+    ] {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: scroll.bounds().center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            touch_phase: gpui::TouchPhase::Moved,
+            modifiers: Default::default(),
+        });
+        travel += dy;
+        // Inspect the input paint and its frame callback separately. A stale
+        // surface is still on screen when a paint emits no batch.
+        for callback in [false, true] {
+            if callback {
+                cx.update(|w, cx| w.simulate_next_frame(cx));
+            }
+            draw(cx);
+            let current = body(cx);
+            let shift = f32::from(cx.debug_bounds("entry-1").unwrap().bottom() - sibling);
+            assert_eq!(current.size, start.size);
+            assert!((shift - travel).abs() <= 1., "{shift} vs {travel}");
+            let expected = f32::from(start.top()) + shift;
+            drift = drift.max((f32::from(current.top()) - expected).abs());
+            let emitted = TEST_BATCHES.take();
+            batches += emitted.len();
+            for batch in &emitted {
+                assert_eq!(batch.as_array().unwrap().len(), 1);
+                let next = &batch[0];
+                assert_eq!(next["id"], id);
+                loads += usize::from(next.get("source").is_some());
+                reversals += usize::from((y(&next["frame"]) - y(&card["frame"])) * dy < 0.);
+                card = next.clone();
+                drift = drift.max((y(&card["frame"]) - expected).abs());
+                let clip = &card["clip"];
+                assert!((y(clip) - y(&card["frame"])).abs() <= 1.);
+                assert!((y(clip) + h(clip) - edge).abs() <= 1.);
+                assert!(h(clip) > 0. && h(clip) < h(&card["frame"]));
+            }
+            drift = drift.max((y(&card["frame"]) - f32::from(current.top())).abs());
+        }
+    }
+    eprintln!("{batches} batches, {drift}px max drift, {reversals} reversals, {loads} loads");
+    assert!(drift <= 1.);
+    assert_eq!((reversals, loads), (0, 1));
+}
