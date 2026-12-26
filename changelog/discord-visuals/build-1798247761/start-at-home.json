@@ -1,6 +1,6 @@
 {
   "before": "build-1798231787",
-  "after": "build-1798244982",
+  "after": "build-1798247761",
   "title": "Start in a computer’s home folder",
   "caption": "Choose Laptop even when it hasn’t reported a project folder. The editor is ready while the new chat starts.",
   "alt_before": "A blank new tab offers no computer folder to choose. The composer shows Choose folder.",
@@ -9,5 +9,5 @@
   "appearance": "dark",
   "draft": "",
   "crop": [0, 0, 780, 1688],
-  "focus": [18, 1300, 744, 340]
+  "focus": [18, 1380, 744, 260]
 }

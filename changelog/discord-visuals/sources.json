@@ -279,11 +279,11 @@
     "lock_sha256": "545f46a6b29b17741a5c6a02019656e96b6232b96eac42895b84b51915f11d2b",
     "revision": "c331004c04988a14c566e913fe3ae5901f937105"
   },
-  "build-1798244982": {
+  "build-1798247761": {
     "gpui_revision": "3589779ef865497a475632dd6be232d6bfc1a97c",
-    "ipa_sha256": "6bad4ccd7ffe3507cfb1b8bae458d987b854c13ce3614255eeb29e1cacda7220",
-    "jcode_revision": "7c3e1a618b484ac79acb5be1064d0733f96dcbf2",
+    "ipa_sha256": "a71f7e3a1ebd6907cbf71d9f6b95e8c9a840acb58e472ef5a173d87468cf7edc",
+    "jcode_revision": "d73b0dc339db51221c2b007633bcce63cbc05f6b",
     "lock_sha256": "545f46a6b29b17741a5c6a02019656e96b6232b96eac42895b84b51915f11d2b",
-    "revision": "20b6defff37e9f22f6b4dbb9aa40cfbbfe5d6252"
+    "revision": "22b83de525253145832eea229fb75f6313aa237e"
   }
 }

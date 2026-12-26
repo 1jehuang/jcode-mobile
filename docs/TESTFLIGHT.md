@@ -4,11 +4,12 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
-## Build 1798244982, New tab destinations and Private Firefox, December 26, 2026 (UTC)
+## Build 1798247761, New tab destinations, Private Firefox and serverless voice, December 26, 2026 (UTC)
 
 - **Signed for internal testing.**
-- Signed Mobile `20b6defff37e9f22f6b4dbb9aa40cfbbfe5d6252`. Jcode `7c3e1a618b484ac79acb5be1064d0733f96dcbf2`. JcodeTestFlightOrdinal `125`. IPA SHA-256 `6bad4ccd7ffe3507cfb1b8bae458d987b854c13ce3614255eeb29e1cacda7220`. Source SHA-256 `cc11ea5f0de09bef119d84f1420be62c5ba59f8a4ac8713d40c1f085203c6ca7`.
-- Fresh managed arm64 build from archived main. Verified the app, bridge and both extensions. Hosted workspace tests: 1,659 passed, 25 ignored. Clippy passed with warnings. Both offline Swift test programs passed. No physical iPhone test.
+- Signed Mobile `22b83de525253145832eea229fb75f6313aa237e`. Jcode `d73b0dc339db51221c2b007633bcce63cbc05f6b`. JcodeTestFlightOrdinal `125`. IPA SHA-256 `a71f7e3a1ebd6907cbf71d9f6b95e8c9a840acb58e472ef5a173d87468cf7edc`. Source SHA-256 `419b64a80d8e0dde81cfcd2f2014dbf7b188bcaff538619b2b8a0936ec934559`.
+- Fresh managed arm64 build from archived main. Verified the app, bridge and both extensions. All 1,670 hosted workspace tests passed, 25 ignored. Clippy passed with warnings. Both offline Swift test programs passed. No physical iPhone test.
+- Replaces unuploaded candidate 1798244982, which predated the new turn timestamps and serverless voice delivery. A matching turn commit advances the queued card to sending without overwriting the editor.
 
 ## Build 1798231787, Sync tabs with my computer, December 25, 2026 (UTC)
 

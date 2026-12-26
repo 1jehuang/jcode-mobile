@@ -1,6 +1,6 @@
 {
   "before": "build-1798231787",
-  "after": "build-1798244982",
+  "after": "build-1798247761",
   "title": "Places to start a chat",
   "caption": "Tap + to check the signed-in account and choose a folder or a machine’s home.",
   "alt_before": "Two common repos and an account usage card sit above an active Cloud conversation.",
@@ -9,5 +9,5 @@
   "appearance": "dark",
   "draft": "",
   "crop": [0, 0, 780, 1688],
-  "focus": [22, 444, 736, 760]
+  "focus": [22, 444, 736, 797]
 }

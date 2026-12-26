@@ -14,5 +14,9 @@
   {
     "text": "Pair a compatible computer in Settings to control a private Firefox window from your iPhone. Address and card shortcuts each require separate biometric approval.",
     "text_only": "Pairing, review, browser control and Quick Fill require the iOS bridge, a paired host and device authentication. Linux phone previews cannot show those screens."
+  },
+  {
+    "text": "Pull up to talk in a serverless chat and release to send. If a reply is in progress, your message queues and sends when the reply finishes.",
+    "text_only": "The offline phone microphone fixture never releases to send or receives a final transcript in an authenticated serverless chat. It cannot demonstrate automatic delivery after the active turn commits."
   }
 ]
