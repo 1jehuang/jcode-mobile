@@ -562,6 +562,7 @@ impl MobileApp {
         self.session.computer_draft.is_some() || self.synced.chats.contains_key(&self.active_tab)
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn local_chat_host(&self) -> Option<&str> {
         self.session.computer_draft.as_deref()
             .or_else(|| self.computer_session(self.active_tab)?.host.as_deref())

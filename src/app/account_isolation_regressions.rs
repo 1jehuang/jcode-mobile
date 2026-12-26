@@ -144,6 +144,7 @@ fn drawn_signout_and_relogin_do_not_reopen_previous_account_map(cx: &mut TestApp
         cx.notify();
     });
     settle_settings_fixture(&view, cx);
+    tap(cx, "settings-account");
     tap(cx, "sign-out");
     view.update(cx, |app, cx| {
         assert!(app.account.is_none());

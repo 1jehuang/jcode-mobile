@@ -98,20 +98,25 @@ fn local_settings_clear_cannot_erase_a_computer_transcript(cx: &mut TestAppConte
         cx.notify();
     });
     super::account_coverage::settle_settings_fixture(&view, cx);
-    super::navigation_coverage::tap(cx, "clear");
+    assert!(cx.debug_bounds("clear").is_none());
+    view.update(cx, |app, cx| {
+        app.screen = Screen::Chat;
+        app.session.phase = ConnectionPhase::Connected;
+        app.tab_menu = Some(app.active_tab);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("tm-map").is_some());
+    assert!(cx.debug_bounds("tm-clear").is_none());
     view.read_with(cx, |app, _| {
-        assert_eq!(app.settings_machine_label(), "test-laptop");
+        assert_eq!(app.local_chat_host(), Some("test-laptop"));
         assert_eq!(
             app.session.transcript.len(),
             1,
             "unsupported local clear must never erase the transcript optimistically"
         );
         assert_eq!(app.session.transcript[0].text, "Keep computer history");
-        assert!(matches!(app.screen, Screen::Settings));
-    });
-    view.update(cx, |app, cx| {
-        app.focus_tab(0, cx);
-        assert_eq!(app.settings_machine_label(), "jcode-cloud");
+        assert!(app.is_local_chat());
     });
 }
 
@@ -123,6 +128,7 @@ fn settings_actions_stay_inside_narrow_phone_width(cx: &mut TestAppContext) {
         view.update(cx, |app, cx| {
             app.device = Some((width, 844.));
             app.screen = Screen::Settings;
+            app.settings_section = None;
             app.account.as_mut().unwrap().email = None;
             app.feel.g.edge_x = 0.;
             cx.notify();
@@ -136,7 +142,13 @@ fn settings_actions_stay_inside_narrow_phone_width(cx: &mut TestAppContext) {
             cx.notify();
         });
         draw(cx);
-        for selector in ["new", "clear", "link-account", "sign-out", "delete-account"] {
+        for selector in ["settings-account", "settings-devices", "settings-cloud", "gesture-guide"] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(bounds.left() >= px(0.) && bounds.right() <= px(width));
+            assert!(bounds.size.height >= px(44.) && bounds.bottom() <= px(568.));
+        }
+        super::account_coverage::tap(cx, "settings-account");
+        for selector in ["link-account", "sign-out", "delete-account"] {
             let bounds = cx
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("missing {selector}"));

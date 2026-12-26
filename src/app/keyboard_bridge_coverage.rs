@@ -462,6 +462,8 @@ fn keyboard_bridge_apple_link_email_suggestion_and_next_preserve_draft(cx: &mut 
             .update(cx, |input, cx| input.set_text("草稿👩🏽‍💻e\u{301}", cx));
         cx.notify();
     });
+    settle(&view, cx);
+    tap(cx, "settings-account");
     // A forced preview keyboard is already visible before any field focuses.
     // Scroll the settings action above it rather than tapping an occluded bound.
     for _ in 0..16 {

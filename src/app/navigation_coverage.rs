@@ -435,7 +435,7 @@ fn settings_gesture_guide_matches_left_edge_drawer_zone(cx: &mut TestAppContext)
     });
     account_coverage::settle_settings_fixture(&view, cx);
     tap(cx, "gesture-guide");
-    view.read_with(cx, |app, _| assert!(app.gesture_guide_open));
+    view.read_with(cx, |app, _| assert_eq!(app.settings_section, Some(settings::Section::Gestures)));
     for width in [320., 390.] {
         cx.simulate_resize(gpui::size(px(width), px(844.)));
         view.update(cx, |app, cx| {

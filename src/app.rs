@@ -93,6 +93,7 @@ mod recent_dirs;
 #[cfg(test)]
 mod scroll_tests;
 mod session_map;
+mod settings;
 mod session_facts;
 mod composer_context;
 mod composer_environments;
@@ -188,8 +189,8 @@ pub struct MobileApp {
     wearables: wearables::WearablesLink,
     blur_on_render: bool,
     sign_in_error: Option<String>,
+    settings_section: Option<settings::Section>,
     /// Account deletion: 0 idle, 1 armed (second tap confirms), 2 in flight.
-    gesture_guide_open: bool,
     delete_step: u8,
     delete_error: Option<String>,
     /// Browser (Google) sign-in in flight; set to true to cancel polling.
@@ -254,8 +255,6 @@ pub struct MobileApp {
     dir_input: Entity<TextInput>,
     /// Persisted user preferences, including the default new-session directory.
     prefs: Prefs,
-    /// Settings field editing `prefs.default_dir`.
-    default_dir_input: Entity<TextInput>,
     /// Logical session pager. Review rotates the input and panels together.
     swipe: crate::swipe::Swipe,
     swipe_reads: swipe_preview::Reads,
@@ -427,28 +426,6 @@ impl MobileApp {
         } else {
             PrefsStore::default_location().load()
         };
-        let default_dir_input = cx.new(|cx| {
-            let mut t = TextInput::new("Cloud home (server default)", cx);
-            t.bare = true;
-            t.config = TextInputConfiguration {
-                input_action: TextInputAction::Done,
-                purpose: TextInputPurpose::Text,
-                ..Default::default()
-            };
-            if let Some(dir) = &prefs.default_dir {
-                t.set_text(dir.clone(), cx);
-            }
-            t
-        });
-        cx.subscribe(&default_dir_input, |this, input, ev, cx| match ev {
-            TextInputEvent::Submit => {
-                let dir = input.read(cx).text().to_string();
-                this.set_default_dir(&dir, cx);
-            }
-            TextInputEvent::Changed | TextInputEvent::PastedImage(_) => cx.notify(),
-        })
-        .detach();
-
         let store = AccountStore::default_location();
         // Dev convenience: JCODE_MOBILE_USE_CLI_ACCOUNT=1 reuses the jcode CLI login.
         let account = (!offline)
@@ -486,7 +463,7 @@ impl MobileApp {
             blur_on_render: false,
             // Dev hook: JCODE_MOBILE_ERROR=text shows a sign-in error banner.
             sign_in_error: std::env::var("JCODE_MOBILE_ERROR").ok(),
-            gesture_guide_open: false,
+            settings_section: None,
             delete_step: 0,
             delete_error: None,
             browser_login: None,
@@ -537,7 +514,6 @@ impl MobileApp {
             dir_picker: false,
             dir_input,
             prefs,
-            default_dir_input,
             swipe: Default::default(),
             swipe_reads: Default::default(),
             spinner_step: 0,
@@ -1427,7 +1403,14 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn render_tab_menu(&self, id: u64, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn can_clear_tab(&self, id: u64) -> bool {
+        self.tab_menu == Some(id) && self.active_tab == id && self.screen == Screen::Chat
+            && !self.is_local_chat() && !self.session.is_processing && !self.session.transcript.is_empty()
+            && matches!(self.session.phase, ConnectionPhase::Connected)
+            && (self.offline || (self.connection.is_some() && self.session.session_id.is_some()))
+    }
+
+    fn render_tab_menu(&self, id: u64, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let s = self.tab_session(id);
         let title = s
             .and_then(|s| s.session_title.clone())
@@ -1503,6 +1486,37 @@ impl MobileApp {
                     }
                 }))
             }));
+        }
+        if self.can_clear_tab(id) {
+            // Window state expires when this menu leaves the tree. A reconnect or
+            // session swap on the same tab must also invalidate a confirmation.
+            let target = (self.session.session_id.clone(), self.session.connection_epoch);
+            let armed = window.use_keyed_state(("tm-clear-target", id), cx, |_, _| None);
+            let confirm = armed.read(cx).as_ref() == Some(&target);
+            let (key, title) = if confirm {
+                ("tm-clear-confirm", "Confirm clear conversation")
+            } else {
+                ("tm-clear", "Clear conversation")
+            };
+            list = list.child(row(key, title, t.error, true).on_click(cx.listener(move |this, _, _, cx| {
+                if !this.can_clear_tab(id) || target.0 != this.session.session_id
+                    || target.1 != this.session.connection_epoch { return; }
+                if !confirm {
+                    haptics::play(Haptic::Warning);
+                    armed.update(cx, |state, _| *state = Some(target.clone()));
+                    cx.notify();
+                } else if armed.read(cx).as_ref() == Some(&target) {
+                    haptics::play(Haptic::Rigid);
+                    this.session.apply_intent(LocalIntent::ClearedConversation);
+                    this.sync_turn_keepalive();
+                    this.send(|id| Request::Clear { id });
+                    close(this, cx);
+                }
+            })));
+            if confirm {
+                list = list.child(row("tm-clear-cancel", "Cancel", t.text, true)
+                    .on_click(cx.listener(move |this, _, _, cx| close(this, cx))));
+            }
         }
         list = list
             .child(
@@ -4459,154 +4473,6 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn settings_machine_label(&self) -> String {
-        if self.is_local_chat() {
-            self.local_chat_host()
-                .filter(|host| !host.trim().is_empty())
-                .unwrap_or("Your computer")
-                .to_owned()
-        } else if self.execution_session() {
-            "On-demand workspace".to_owned()
-        } else {
-            "jcode-cloud".to_owned()
-        }
-    }
-
-    fn render_settings(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let s = &self.session;
-        let info = [
-            (
-                "Account",
-                self.account.as_ref().and_then(|a| a.email.clone()),
-            ),
-            ("Machine", Some(self.settings_machine_label())),
-            ("Version", s.server_version.clone()),
-            ("Model", s.model_name.clone()),
-            ("Provider", s.provider_name.clone()),
-            ("Session", s.session_id.clone()),
-            (
-                "Tokens",
-                Some(format!("↑{} ↓{}", s.token_input, s.token_output)),
-            ),
-        ];
-        let apple_link = self.render_apple_link(cx);
-        let machine = self.render_cloud_machine(t, cx);
-        let default_dir = self.render_default_dir(t, cx);
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(48.))
-                    .px(px(14.))
-                    .bg(t.background)
-                    .child(
-                        div()
-                            .id("back").debug_selector(|| "back".into()).a11y_button("Back")
-                            .cursor_pointer()
-                            .text_color(t.text_strong)
-                            .text_size(crate::system::fs(13.))
-                            .child("‹ back")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.feel_back();
-                                cx.notify()
-                            })),
-                    )
-                    .child(div().flex_1().flex().justify_center().child(label("settings", t.text_strong, 13.)))
-                    .child(div().w(px(48.))),
-            )
-            .child(
-                div().id("settings").flex_1().overflow_y_scroll().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.))
-                        .p(px(16.))
-                        .child(outline_button("gesture-guide", if self.gesture_guide_open { "Hide gesture guide" } else { "Show gesture guide" }, true, t)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.gesture_guide_open = !this.gesture_guide_open;
-                                cx.notify();
-                            })))
-                        .when(self.gesture_guide_open, |d| d.child(
-                            gesture_map(t)
-                        ))
-                        .child(div().flex().flex_col().gap(px(8.)).children(info.into_iter().map(|(k, v)| {
-                            div()
-                                .flex()
-                                .justify_between()
-                                .gap(px(12.))
-                                .text_size(crate::system::fs(12.))
-                                .child(div().flex_none().text_color(t.text_muted).child(k))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(t.text)
-                                        .child(v.unwrap_or_else(|| "—".into())),
-                                )
-                        })))
-                        .child(ink_divider(t.border))
-                        .child(default_dir)
-                        .when(private_firefox::available(), |panel| panel.child(
-                            outline_button("private-firefox", "Private Firefox", true, t)
-                                .on_click(cx.listener(|this, _, _, cx| this.private_firefox(None, cx))),
-                        ))
-                        .child(self.render_opening_tab(t, cx))
-                        .child(self.render_ring_setting(t, cx))
-                        // Bluetooth is iPhone only. The offline preview shows the same row for review.
-                        .when(self.offline || cfg!(any(target_os = "ios", test)), |d| d.child(self.render_wearables_setting(t, cx)))
-                        .when(
-                            cfg!(target_os = "ios")
-                                || (cfg!(target_os = "linux") && self.offline && self.device.is_some()),
-                            |d| d.child(self.render_dictation_settings(t, cx)),
-                        )
-                        .child(ink_divider(t.border))
-                        .child(outline_button("new", "New session", true, t).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.new_tab(cx);
-                                this.screen = Screen::Chat;
-                            },
-                        )))
-                        .child(outline_button("clear", "Clear conversation", !self.is_local_chat(), t).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if this.is_local_chat() { return; }
-                                haptics::play(Haptic::Rigid);
-                                this.session.apply_intent(LocalIntent::ClearedConversation);
-                                this.sync_turn_keepalive();
-                                this.send(|id| Request::Clear { id });
-                                this.screen = Screen::Chat;
-                                cx.notify()
-                            },
-                        )))
-                        .when(self.is_local_chat(), |d| d.child(label(
-                            "To clear this conversation, use Jcode on your computer.", t.text_muted, 11.,
-                        )))
-                        .child(machine)
-                        .children(apple_link)
-                        .when(self.shows_privacy_policy(), |d| {
-                            d.when(self.ai_sharing.is_some() || self.offline, |d| {
-                                d.child(self.render_reports_choice(t, cx))
-                            })
-                                .child(privacy::policy_button(t))
-                                .child(label(privacy::WITHDRAW, t.text_secondary, 12.)
-                                    .id("sharing-withdrawal")
-                                    .whitespace_normal()
-                                    .role(gpui::Role::Label).aria_label(privacy::WITHDRAW))
-                        })
-                        .child(
-                            outline_button("sign-out", "Sign out", true, t)
-                                .text_color(t.error)
-                                .a11y_text_button()
-                                .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
-                        )
-                        .child(self.render_account_deletion(t, cx)),
-                ),
-            )
-            .into_any_element()
-    }
 }
 
 fn picker_row(
@@ -4894,6 +4760,10 @@ impl Render for MobileApp {
         // The simulated keyboard stays on screen while it slides away.
         let kb_visible = self.device.is_some() && bottom > self.safe.bottom + 0.5;
         let t = Theme::get(cx);
+        if self.screen != Screen::Settings && self.settings_section.is_some() {
+            // Includes edge-swipe Back and leaving Settings through a cloud action.
+            self.set_settings_section(None);
+        }
         let body = match self.screen {
             Screen::SignIn => self.render_sign_in(&t, window, cx),
             Screen::Chat => self.render_chat(&t, window, cx),
@@ -4906,7 +4776,7 @@ impl Render for MobileApp {
                 .flex()
                 .flex_col()
                 .child(body)
-                .child(self.render_tab_menu(id, &t, cx))
+                .child(self.render_tab_menu(id, &t, window, cx))
                 .into_any_element()
         } else {
             body
@@ -5162,7 +5032,6 @@ impl MobileApp {
             &self.drawer_search,
             &self.dir_input,
             &self.transfer_input,
-            &self.default_dir_input,
         ]
         .into_iter()
         .find(|input| input.read(cx).is_focused(window))

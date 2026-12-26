@@ -49,6 +49,7 @@ impl MobileApp {
         self.expanded_notices.clear();
         self.recent_dirs_asked = None;
         self.delete_step = 0;
+        self.settings_section = None;
         self.delete_error = None;
         self.drawer_search
             .update(cx, |input, cx| input.set_text("", cx));

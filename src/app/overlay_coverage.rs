@@ -150,9 +150,9 @@ fn both_hold_menus_open_workspace_map_without_switching_or_losing_a_draft(cx: &m
 fn message_shortcuts_start_fresh_and_preserve_the_source(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let photo = SessionImage::new("image/jpeg", vec![1, 2, 3]);
-    let source = view.update(cx, |app, cx| {
+    let source = view.update(cx, |app, _| {
         app.account = Some(fixture_account());
-        app.set_default_dir("/saved", cx);
+        app.prefs.set_default_dir(Some("/saved"));
         app.session.session_id = Some("original".into());
         app.session.working_dir = Some("/work/project/src".into());
         app.session.repo_root = Some("/work/project".into());
@@ -291,7 +291,7 @@ fn transcript_cloud_alternatives_require_confirmation_and_preserve_the_computer(
     let (view, cx) = setup(cx);
     let local = view.update(cx, |app, cx| {
         app.account = Some(fixture_account());
-        app.set_default_dir("/not-home", cx);
+        app.prefs.set_default_dir(Some("/not-home"));
         let local = serde_json::from_value(serde_json::json!({
             "session_id":"computer", "source":"local", "host":"laptop", "cwd":"/not-on-cloud"
         })).unwrap();

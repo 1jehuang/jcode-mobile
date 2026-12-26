@@ -293,7 +293,7 @@ impl MobileApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::account_coverage::{account, draw, mount, tap};
+    use crate::app::account_coverage::{account, draw, mount, settle_settings_fixture, tap};
     use gpui::TestAppContext;
 
     fn isolated_store() -> (PrefsStore, std::path::PathBuf) {
@@ -352,6 +352,8 @@ mod tests {
             app.screen = Screen::Settings;
             cx.notify();
         });
+        settle_settings_fixture(&view, cx);
+        tap(cx, "settings-account");
         tap(cx, "privacy-policy");
         assert_eq!(cx.cx.opened_url().as_deref(), Some(POLICY));
         view.read_with(cx, |app, _| assert!(app.report_scope.is_none()));
@@ -404,6 +406,8 @@ mod tests {
             cx.notify();
         });
         std::fs::create_dir(dir.join("ai-sharing-v1.tmp")).unwrap();
+        settle_settings_fixture(&view, cx);
+        tap(cx, "settings-account");
         tap(cx, "diagnostics-choice");
         view.read_with(cx, |app, _| {
             assert!(app.report_scope.is_none() && app.account.is_some());
