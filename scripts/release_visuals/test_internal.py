@@ -52,7 +52,7 @@ class InternalTests(unittest.TestCase):
                     self.assertEqual(session['message_count'], len(rows))
                     prompt = next(row for row in reversed(rows) if row['role'] == 'user')
                     if action != 'turn-undated':
-                        expected = datetime.fromtimestamp(now - 7650, timezone.utc)
+                        expected = datetime.fromtimestamp(now - 11850, timezone.utc)
                         self.assertEqual(prompt.pop('created_at'), expected.strftime('%Y-%m-%dT%H:%M:%SZ'))
                     self.assertFalse(any('created_at' in row for row in rows))
                     if action == 'turn-bash':

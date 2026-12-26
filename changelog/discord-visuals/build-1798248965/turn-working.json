@@ -4,7 +4,7 @@
   "title": "Reopen a busy chat",
   "caption": "The timer counts from the start of your request, even if you open the chat much later.",
   "alt_before": "Working shows only a few seconds since the chat opened.",
-  "alt_after": "Working shows two hours and seven minutes since the request started.",
+  "alt_after": "Working shows three hours and seventeen minutes since the request started.",
   "fixture": "turn-working",
   "appearance": "light",
   "draft": "",

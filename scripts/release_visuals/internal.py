@@ -158,9 +158,9 @@ def messages(action):
         add('assistant', 'The maps are ready. I still need to check the links in each guide.')
         add('user', 'Run the full link check on all the guides.')
         if action != 'turn-undated':
-            # Each renderer starts independently. Freeze the prompt halfway
-            # through minute 127 for all history polls in this preview.
-            start = time.time() - (127 * 60 + 30)
+            # Keep the age mid-minute and distinct from the old 2s label so
+            # the automatic change outline includes the whole first digit.
+            start = time.time() - (197 * 60 + 30)
             rows[-1]['created_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
         if action == 'turn-bash':
             add('assistant', '', tool_calls=[dict(id='links', name='bash', input=dict(command='npm run check-links'))])

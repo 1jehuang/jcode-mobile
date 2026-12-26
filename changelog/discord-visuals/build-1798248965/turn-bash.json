@@ -4,10 +4,10 @@
   "title": "Check a running command",
   "caption": "While a command runs, the timer still shows how long the whole request has been underway.",
   "alt_before": "Running bash shows only a few seconds since the chat opened.",
-  "alt_after": "Running bash shows two hours and seven minutes since the request started.",
+  "alt_after": "Running bash shows three hours and seventeen minutes since the request started.",
   "fixture": "turn-bash",
   "appearance": "light",
   "draft": "",
   "crop": [0, 0, 780, 1688],
-  "focus": [282, 613, 112, 46]
+  "focus": [282, 613, 121, 46]
 }
