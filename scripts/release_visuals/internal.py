@@ -42,6 +42,7 @@ EXECUTION = ('execution-mixed', 'execution-device', 'execution-idle', 'execution
              'execution-parked', 'execution-keyboard', 'execution-large')
 ROUTE = ('route-cost', 'route-price-tap', 'route-keyboard', 'route-unknown', 'route-oauth', 'route-live',
          'route-running', 'route-unpriced', 'route-partial')
+TURN_TIMERS = ('turn-working', 'turn-bash', 'turn-undated')
 REFRESH_ROUTE = threading.Event()
 DRAFT_PHOTOS = ('draft-portrait', 'draft-landscape', 'draft-zoom', 'draft-pan', 'draft-fit')
 MEDIA_LOGIN = ('media-login', 'media-models')
@@ -152,7 +153,18 @@ def messages(action):
         add('assistant', '', tool_calls=[dict(id=key, name=name, input=inputs)])
         add('tool', '', tool_results=[dict(tool_use_id=key, content=result)], **fields)
 
-    if action in (*EXECUTION, *ROUTE):
+    if action in TURN_TIMERS:
+        add('user', 'Is the trail guide ready to publish?')
+        add('assistant', 'The maps are ready. I still need to check the links in each guide.')
+        add('user', 'Run the full link check on all the guides.')
+        if action != 'turn-undated':
+            # Each renderer starts independently. Freeze the prompt halfway
+            # through minute 127 for all history polls in this preview.
+            start = time.time() - (127 * 60 + 30)
+            rows[-1]['created_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
+        if action == 'turn-bash':
+            add('assistant', '', tool_calls=[dict(id='links', name='bash', input=dict(command='npm run check-links'))])
+    elif action in (*EXECUTION, *ROUTE):
         add('user', 'Check the trail map before we publish it.')
         add('assistant', 'The trail names match the guide. The route checks passed.')
     elif action == 'control-receipt':
@@ -439,6 +451,8 @@ def inventory(action):
             rows = rows[:2]
         sessions[0]['busy'] = any(row['state'] == 'busy' for row in rows)
         sessions[0]['context']['execution_environments'] = rows
+    if action in TURN_TIMERS:
+        sessions[0].update(busy=True, message_count=len(messages(action)))
     if action in SANDBOX:
         # The laptop publishes this session, but tools run in the sandbox.
         sessions[0]['context']['execution_machine'] = 'sandbox'

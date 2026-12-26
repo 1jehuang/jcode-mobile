@@ -31,6 +31,42 @@ class InternalTests(unittest.TestCase):
         self.scene = dict(before='build-1', after='build-2', appearance='light',
                           draft='', crop=[0, 0, 500, 300], fixture='reply-image')
 
+    def test_computer_turn_timers(self):
+        from datetime import datetime, timezone
+
+        for action in ('turn-working', 'turn-bash', 'turn-undated'):
+            with self.subTest(action=action):
+                self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+                session, = internal.inventory(action)
+                self.assertEqual((session['source'], session['host']), ('local', 'Laptop'))
+                self.assertTrue(session['live'] and session['busy'])
+                self.assertNotIn('agents', session)
+                self.assertNotIn('agents', session['context'])
+                touch = Mock()
+                internal.interact(action, touch)
+                touch.assert_not_called()
+                snapshots = []
+                for now in (1800000000, 1800086400):
+                    with patch.object(internal.time, 'time', return_value=now):
+                        rows = internal.messages(action)
+                    self.assertEqual(session['message_count'], len(rows))
+                    prompt = next(row for row in reversed(rows) if row['role'] == 'user')
+                    if action != 'turn-undated':
+                        expected = datetime.fromtimestamp(now - 7650, timezone.utc)
+                        self.assertEqual(prompt.pop('created_at'), expected.strftime('%Y-%m-%dT%H:%M:%SZ'))
+                    self.assertFalse(any('created_at' in row for row in rows))
+                    if action == 'turn-bash':
+                        self.assertIs(rows[-2], prompt)
+                        self.assertEqual(rows[-1]['role'], 'assistant')
+                        call, = rows[-1]['tool_calls']
+                        self.assertEqual(call['name'], 'bash')
+                        self.assertTrue(call['input']['command'])
+                        self.assertFalse(any(row.get('tool_results') for row in rows))
+                    else:
+                        self.assertIs(rows[-1], prompt)
+                    snapshots.append(rows)
+                self.assertEqual(*snapshots)
+
     def test_private_inputs_never_validate_as_public_and_vice_versa(self):
         self.assertFalse(set(phone.INTERNAL_DEVICES) & set(phone.DEVICES))
         self.pins['build-2']['testflight_ordinal'] = '9'

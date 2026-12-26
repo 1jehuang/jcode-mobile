@@ -66,6 +66,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'doom-ready', 'doom-working', 'doom-live', 'doom-resume', 'doom-advance',
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
+    'turn-working', 'turn-bash', 'turn-undated',
     'route-running', 'route-unpriced', 'route-partial',
     'new-tab-places', 'new-tab-home', 'review-link',
 ), (390, 844))
