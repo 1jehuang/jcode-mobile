@@ -51,6 +51,39 @@ each suggestion as untrusted, regardless of the text on the link.
    The merchant and its payment provider handle the payment, not Jcode.
    The agent receives no private screen, filled values or receipt.
 
+## Return to the same chat
+
+1. Start from a regular site or product link in chat. On the suggested HTTPS
+   host, tap **Return to agent**. The option is not available for a blank
+   window, Settings, the offline test store or a different site. A redirect
+   may require returning to the original site first.
+2. Check the exact outgoing text. **Send and return** sends only that normal
+   chat message. It names the public suggestion, not the URL now open in
+   Firefox. **Back to Firefox** cancels the review. **Done** disconnects
+   without sending. The app never sends a screenshot, credentials, cookies,
+   private URL, purchase status or form data to the agent.
+3. The agent can continue its public task and suggest a step. Your private
+   window keeps running on the same paired computer, hidden and no longer
+   streaming to your phone. Tap the original link or **Resume Private Firefox**
+   and authenticate again. For a suggested scroll, choose **Review step**,
+   inspect the live page and confirm the direction, or resume manually.
+   A changed page, an unsupported computer or missing page-focus evidence
+   makes the step unavailable. The focus check uses an existing enabled menu
+   or fill capability as a signal, never as permission to fill.
+
+There is one live private tab at a time. Only the same chat, login and route
+can resume it. Leaving the chat, switching accounts, backgrounding, capture,
+or expiry ends the handoff. It still expires after 2 minutes without browser
+input or 15 minutes total. The phone never automatically resends a return if
+the chat is busy, disconnected, or has received another request. Check the
+conversation. Reopen the link to try again only if needed. The private profile
+may retain sign-ins even after the window closes.
+
+The three exact links are `jcode-private://step/resume`,
+`jcode-private://step/down` and `jcode-private://step/up`. They have no
+arguments, click coordinates or identifiers. They cannot submit a form,
+open a vault, read the page, launch a new browser, or approve a purchase.
+
 ## Use an extension
 
 Install and unlock your chosen trusted Firefox extension in the **separate**
@@ -103,7 +136,12 @@ instead of a second order. No payment, network merchant or live vault is
 involved. The offline demo is disabled by default.
 
 Offline Rust tests cover GPUI Settings, recording refusal, preserved drafts,
-review-link taps and rejection of unsafe destinations. From `ios-ext` on
+review and step taps, the exact message shown in Swift, duplicate and stale
+returns, cancellation, changed routes and no computer-to-Cloud transfer.
+On a paired test phone, check that **Done** sends nothing, return once,
+then tap the original link and verify the same test page after a new unlock.
+Repeat with a changed tab and backgrounded app to confirm revocation. Use
+dummy details only, never a production account. From `ios-ext` on
 Linux, the following Swift tests use test-only adapters, no credentials:
 
 ```bash
