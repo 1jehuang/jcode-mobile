@@ -4,6 +4,12 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798306329, GitHub in a Cloud sandbox, December 26, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `520f5e4364d81994c0e6cc3999fe1374dfa93313`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `133`. IPA SHA-256 `e9d23e8a5f26cca8db738582b4338a3ab87f20979e5da9068577f70ac32ed516`. Source SHA-256 `3aa91169b400efedcff25212769b77826e6a5cdbfba2da40c69ffad1b1b7c6e1`.
+- Hosted mobile workspace: 1,724 passed, 26 ignored. Clippy passed with warnings. Tests cover explicit paste and clipboard cleanup, per-account isolation, protected sign-out, and linked and unlinked Cloud turns. No physical phone or personal GitHub credentials used.
+
 ## Build 1798257148, Inline HTML in ink, December 26, 2026 (UTC)
 
 - **Internal only.** At 04:10:25 UTC App Store Connect showed iOS 1.0 build `ac07ae2d-aa26-4865-b606-16d05989b64e` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. All three parts were accepted. A later poll lost DNS, so the original upload was checked by ID and confirmed `COMPLETE` without retrying the upload.

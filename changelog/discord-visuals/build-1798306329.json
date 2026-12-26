@@ -1,0 +1,17 @@
+[
+  {
+    "text": "Connect GitHub in Settings to let a Cloud sandbox clone, fetch, commit and push to repositories you choose, without a connected computer.",
+    "scenes": [
+      "github-row",
+      "github-setup"
+    ]
+  },
+  {
+    "text": "Verify your GitHub account, retry a failed connection or disconnect it for future turns. Paste the token only in Settings, never in chat.",
+    "scenes": [
+      "github-checking",
+      "github-error",
+      "github-connected"
+    ]
+  }
+]

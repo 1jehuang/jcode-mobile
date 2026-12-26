@@ -1,0 +1,13 @@
+{
+  "before": "build-1798257148",
+  "after": "build-1798306329",
+  "title": "GitHub in Settings",
+  "caption": "Open GitHub below Gesture guide to set up access for Cloud sandboxes.",
+  "alt_before": "Settings lists Account & privacy, Devices, Cloud machine and Gesture guide, with no GitHub section.",
+  "alt_after": "A fifth row named GitHub appears below Gesture guide.",
+  "fixture": "settings-home",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [42, 633, 696, 121]
+}

@@ -33,8 +33,12 @@ MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'medi
 PRIVACY = ('privacy-sign-in', 'privacy-permission', 'privacy-settings')
 # Physical pixels on the 390pt phone. Account is near the bottom of its
 # row, just below the old Guide button. All five taps are inert on #127.
+# The previous release recognizes the same todos prefix and opens Settings
+# normally. The new one also seeds the named, synthetic GitHub panel state.
+GITHUB = ('github', 'github-checking', 'github-connected', 'github-error')
 SETTINGS_SECTIONS = {'settings-home': None, 'settings-account': 318, 'settings-devices': 380,
-                     'settings-cloud': 484, 'settings-guide': 585, 'settings-saved': 318}
+                     'settings-cloud': 484, 'settings-guide': 585, 'settings-saved': 318,
+                     **dict.fromkeys(GITHUB)}
 CLEAR_MENU = ('clear-menu', 'clear-confirm')
 OFFLINE_SETTINGS = ('privacy-settings', 'ring-glasses', *(s for s in SETTINGS_SECTIONS if s != 'settings-saved'))
 # Both sources need the native runner, even for a follow-up left in the editor.
@@ -203,6 +207,8 @@ def sandbox(scene, binary, fixture):
         env['JCODE_MOBILE_PREVIEW_AI_PERMISSION'] = '1'
     if action in MIC_SETTINGS or action in OFFLINE_SETTINGS or action in CLEAR_MENU:
         env['JCODE_MOBILE_DEMO'] = 'todos'  # Offline phone mode, no profile.
+    if action in GITHUB:
+        env.update(JCODE_MOBILE_DEMO=f'todos-{action}', JCODE_MOBILE_DIAGNOSTICS_OFF='1')
     command = ['/usr/bin/python3', '-I', '/phone.py', action]
     if 'video' in scene:
         args.extend(['--ro-bind', str(Path(__file__).resolve().with_name('gestures.py')), '/fixtures/gestures.py'])

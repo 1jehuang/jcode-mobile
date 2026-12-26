@@ -1,0 +1,13 @@
+{
+  "before": "build-1798257148",
+  "after": "build-1798306329",
+  "title": "Manage GitHub access",
+  "caption": "Check the connected account, disconnect for future turns or manage tokens on GitHub.",
+  "alt_before": "Settings lists Account & privacy, Devices, Cloud machine and Gesture guide, with no GitHub section.",
+  "alt_after": "The expanded GitHub row shows the connected username, Disconnect and Manage tokens on GitHub.",
+  "fixture": "github-connected",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [42, 633, 696, 751]
+}

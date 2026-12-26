@@ -1,0 +1,13 @@
+{
+  "before": "build-1798257148",
+  "after": "build-1798306329",
+  "title": "Verify the connection",
+  "caption": "The button shows Verifying while GitHub checks the account.",
+  "alt_before": "Settings lists Account & privacy, Devices, Cloud machine and Gesture guide, with no GitHub section.",
+  "alt_after": "The GitHub section shows verification in progress, with no token on screen.",
+  "fixture": "github-checking",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [42, 633, 696, 871]
+}

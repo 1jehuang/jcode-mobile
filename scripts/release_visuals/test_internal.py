@@ -924,8 +924,20 @@ class InternalTests(unittest.TestCase):
             self.assertEqual(off.call_args_list[:-1], auto.call_args_list)
             self.assertEqual(off.call_args.args[-5:], ('mousemove', 390, 1252, 'click', 1))
 
+    def test_github_previews_use_only_offline_settings(self):
+        for action in phone.GITHUB:
+            scene = dict(self.scene, fixture=action, crop=[0, 0, 780, 1688])
+            render.validate(scene, self.pins, internal=True)
+            args, env = phone.sandbox(scene, Path('/preview'), None)
+            self.assertIn('--unshare-all', args)
+            self.assertEqual(env['JCODE_MOBILE_DEMO'], f'todos-{action}')
+            self.assertEqual(env['JCODE_MOBILE_DIAGNOSTICS_OFF'], '1')
+            self.assertNotIn('JCODE_MOBILE_OPEN_URL', env)
+            self.assertNotIn(action, phone.DEVICES)
+
     def test_settings_disclosures(self):
         for action, y in [('settings-home', None), ('settings-account', 318), ('settings-guide', 585),
+                          *((name, None) for name in phone.GITHUB),
                           ('settings-devices', 380), ('settings-cloud', 484),
                           ('clear-menu', None), ('clear-confirm', 1360)]:
             with (self.subTest(action=action), patch.object(phone, 'start_display'),

@@ -1,0 +1,13 @@
+{
+  "before": "build-1798257148",
+  "after": "build-1798306329",
+  "title": "Choose your repositories",
+  "caption": "Create a fine-grained token for selected repositories and paste it in Settings, never in chat.",
+  "alt_before": "Settings lists Account & privacy, Devices, Cloud machine and Gesture guide, with no GitHub section.",
+  "alt_after": "The expanded GitHub section has token setup instructions, Paste and connect, and a link to manage tokens.",
+  "fixture": "github",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [42, 633, 696, 871]
+}
