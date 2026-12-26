@@ -1,0 +1,23 @@
+{
+  "before": "build-1798254534",
+  "after": "build-1798255143",
+  "title": "Chats in one folder",
+  "caption": "View chats opens the five saved conversations in ridge-walk on Laptop.",
+  "alt_before": "There is no shortcut to the saved ridge-walk chats on the new tab.",
+  "alt_after": "The drawer shows Laptop, the ridge-walk path, All chats and five conversations from this folder.",
+  "fixture": "new-tab-saved-chats",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    0,
+    780,
+    1688
+  ],
+  "focus": [
+    10,
+    92,
+    631,
+    752
+  ]
+}

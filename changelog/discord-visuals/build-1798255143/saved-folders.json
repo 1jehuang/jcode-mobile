@@ -1,0 +1,23 @@
+{
+  "before": "build-1798254534",
+  "after": "build-1798255143",
+  "title": "Keep familiar folders",
+  "caption": "Ridge-walk stays on the new tab even with no live chat in that folder.",
+  "alt_before": "Only lake-map and ferry-times appear above Home directories.",
+  "alt_after": "Ridge-walk on Laptop now appears with View chats below two folders with Start.",
+  "fixture": "new-tab-saved",
+  "appearance": "light",
+  "draft": "",
+  "crop": [
+    0,
+    0,
+    780,
+    1688
+  ],
+  "focus": [
+    22,
+    771,
+    736,
+    110
+  ]
+}

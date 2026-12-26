@@ -1,0 +1,14 @@
+[
+  {
+    "text": "New tabs now include frequently used folders on your computer even after the last chat there closes.",
+    "scenes": [
+      "saved-folders"
+    ]
+  },
+  {
+    "text": "Tap View chats to see saved conversations from just that folder and computer. Tap All chats to return to the full list.",
+    "scenes": [
+      "folder-chats"
+    ]
+  }
+]

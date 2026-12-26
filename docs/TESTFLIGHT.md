@@ -4,6 +4,12 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798255143, Saved computer folders on new tabs, December 26, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `93f14365c134746e9e617015dea49a66c1a35d21`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `131`. IPA SHA-256 `846c664ae25b78d2adf87606f5081e383f41802080f964644d1e09f98d4d1b54`. Source SHA-256 `8cef0247b1d8edc7652ffd328a2039878143f3c561594ae921731e7b19058ebe`.
+- Verified archived inputs and all four signed arm64 binaries. Hosted workspace: 1,707 passed, 26 ignored. Clippy passed with warnings. Phone and docked GPUI tests cover ranking saved folders, exact computer and directory matching, changing live status during a tap, leaving the filter and keeping drafts. No physical iPhone test.
+
 ## Build 1798254534, Quicker computer handoff, December 26, 2026 (UTC)
 
 - **Internal only.** At 03:22:24 UTC App Store Connect showed iOS 1.0 build `99d64151-e9a2-4aab-9c81-3ddb35c77a63` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. The initial status poll lost connectivity after all three parts were accepted. Verified the processed build without uploading again.
