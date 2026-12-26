@@ -283,6 +283,7 @@ mod tests {
         let account = Account { given_name: None, name: None, api_key: "test-private-key".into(), email: None, api_base: "https://a".into() };
         let mut tabs = s.load_tabs(&account);
         tabs.set_backlog(ReviewSession::Cloud("later".into()), true);
+        tabs.record_mobile_prompt(ReviewSession::Cloud("sent".into()), 122);
         tabs.select(Tab::Computer("chosen".into()), 123);
         tabs.last_laptop = Some("desktop".into());
         tabs.dismiss("dismissed".into(), 120);

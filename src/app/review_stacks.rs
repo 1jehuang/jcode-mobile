@@ -94,7 +94,10 @@ impl MobileApp {
     /// A transfer can originate in the drawer, not the active tab. Only the
     /// outbound handoff changes membership, never an echo or a later receipt.
     pub(in crate::app) fn prompt_returns_to_inbox(&mut self, source: ReviewSession) {
-        self.store_review_stack(source, Stack::Inbox);
+        let history = &mut self.synced.layout.history;
+        history.set_backlog(source.clone(), false);
+        history.record_mobile_prompt(source, crate::app::sidebar::now_ms());
+        self.save_tab_history();
     }
 
     pub(super) fn reset_review_gesture(&mut self) {

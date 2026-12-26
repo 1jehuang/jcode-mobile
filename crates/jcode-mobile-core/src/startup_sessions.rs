@@ -38,9 +38,21 @@ pub struct TabHistory {
     dismissed: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     backlog: Vec<ReviewSession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mobile_prompts: Vec<(ReviewSession, u64)>,
 }
 
 impl TabHistory {
+    pub fn record_mobile_prompt(&mut self, source: ReviewSession, at_ms: u64) {
+        self.mobile_prompts.insert(0, (source, at_ms));
+        self.mobile_prompts.truncate(128);
+    }
+
+    /// Newest handoff first, including repeated prompts to the same session.
+    pub fn mobile_prompts(&self) -> impl Iterator<Item = (&ReviewSession, u64)> {
+        self.mobile_prompts.iter().map(|(source, at)| (source, *at))
+    }
+
     pub fn in_backlog(&self, session: &ReviewSession) -> bool {
         self.backlog.contains(session)
     }
@@ -166,6 +178,29 @@ pub fn recent(sessions: &[SessionInfo], now: u64) -> Vec<&SessionInfo> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mobile_prompts_keep_the_last_128_handoffs_including_repeats() {
+        let mut history: TabHistory = serde_json::from_value(json!({
+            "selected": null, "selected_at_ms": 0, "dismissed": {}
+        }))
+        .unwrap();
+        assert_eq!(history.mobile_prompts().count(), 0);
+        let computer = |host: &str| ReviewSession::Computer {
+            host: Some(host.into()),
+            id: "same".into(),
+        };
+        let cloud = ReviewSession::Cloud("same".into());
+        for at in 1..=128 {
+            history.record_mobile_prompt(cloud.clone(), at);
+        }
+        history.record_mobile_prompt(computer("Laptop"), 129);
+        history.record_mobile_prompt(computer("Desktop"), 130);
+        let mut events = history.mobile_prompts();
+        assert_eq!(events.next(), Some((&computer("Desktop"), 130)));
+        assert_eq!(events.next(), Some((&computer("Laptop"), 129)));
+        assert!(events.eq((3..=128).rev().map(|at| (&cloud, at))));
+    }
 
     #[test]
     fn backlog_is_orthogonal_to_focus_and_separates_namesakes() {
