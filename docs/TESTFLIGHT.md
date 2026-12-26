@@ -10,6 +10,8 @@ tester access. Check App Store Connect for current availability and expiration.
 - Signed Mobile `93f14365c134746e9e617015dea49a66c1a35d21`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `131`. IPA SHA-256 `846c664ae25b78d2adf87606f5081e383f41802080f964644d1e09f98d4d1b54`. Source SHA-256 `8cef0247b1d8edc7652ffd328a2039878143f3c561594ae921731e7b19058ebe`.
 - Verified archived inputs and all four signed arm64 binaries. Hosted workspace: 1,707 passed, 26 ignored. Clippy passed with warnings. Phone and docked GPUI tests cover ranking saved folders, exact computer and directory matching, changing live status during a tap, leaving the filter and keeping drafts. No physical iPhone test.
 - Reviewed two full-phone Linux GPUI comparisons against #130: the saved folder on a new tab and View chats opening its conversations. Independent replay passed. The staged bundle matched the reviewed SHA-256 `26fbf21f8044d103a950272f67504237000f86c31d78ffbf4eb806a07681f3c0`.
+- At 03:52:11 UTC the managed queue reported three builds waiting for review capacity and all six slots occupied. No external access yet.
+- At 03:55:07 UTC the watcher announced the build internally in Discord message `1586230860355600565`. Verified both notes, both captions and both downloaded comparison PNGs against the reviewed files. No join link.
 
 ## Build 1798254534, Quicker computer handoff, December 26, 2026 (UTC)
 
