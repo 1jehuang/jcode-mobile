@@ -11,6 +11,10 @@ tester access. Check App Store Connect for current availability and expiration.
 - Verified the archived sources and all four signed arm64 binaries. Hosted workspace: 1,693 passed, 25 ignored. Clippy passed with warnings. The phone tests cover saved folder and tab choices, keyboard and draft retention, gesture guidance, optional device access, account controls and confirmation before clearing a Cloud chat. No physical iPhone test.
 - Replayed eight full-phone Linux GPUI comparisons against #127: the Settings overview, all four expanded sections, saved choices and both stages of clearing a chat. The same saved folder and Last on phone preference survived the upgrade unchanged. The staged four-note bundle matched the reviewed files, SHA-256 `75aa86ddcca883595a851dd1ef9eeb3aa125598d798bbf0747d3fe1255d8b981`.
 - At 02:55:08 UTC the watcher announced the build internally in Discord message `1586215762656362608`. Verified all four notes, eight captions and the SHA-256 of all eight downloaded PNGs. No join link was present.
+- The managed queue submitted the build to TestFlight review at 02:57:16 UTC.
+- **External release.** At 02:57:55 UTC on December 26, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `cd25a23a-2c5f-48c5-b183-0cfd9510ddcc`, mobile source `1580e0477ab6cf1fe7f65f68e19ebeb9e93190b3`.
+- Review `APPROVED`. The join link was enabled and the en-US What to Test notes matched all four reviewed items. At 03:00:18 UTC the watcher added the join link to the same Discord message. All four notes and eight captions matched again. All eight downloaded PNGs were byte-identical to the reviewed files.
+- Separate website preflight: no reviewed public recipes for #128. Both #127 and #128 require `jcode_core::provider_block`, absent from published Jcode `1616756c7`. No internal pins or captures were exported to the website.
 
 ## Build 1798250838, Common folders on a new tab, December 26, 2026 (UTC)
 
