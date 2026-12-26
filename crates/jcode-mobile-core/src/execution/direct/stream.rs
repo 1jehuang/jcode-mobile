@@ -176,18 +176,23 @@ impl Stream<'_> {
     fn submit(&mut self, request: ApiRequest) -> Result<Option<Finish>> {
         let gateway = &self.link.gateway;
         let grant = self.link.grant(true)?;
-        let response = gateway
+        // Don't hold the SDK link lock while consulting the current login.
+        let (auth, github) = {
+            let token = self.current(|s| Ok(s.token.clone()))?;
+            (bearer(&token)?, gateway.github_for_turn(&self.link.capabilities, &token))
+        };
+        let capabilities = if self.current(|s| Ok(s.inline_html))? {
+            "turns.v1,turns.recovery.v1,inline_html.v1"
+        } else {
+            "turns.v1,turns.recovery.v1"
+        };
+        let post = gateway
             .agent
             .post(gateway.url("/v1/mobile/turn"))
             .header(GRANT, grant)
-            .header("Authorization", self.current(|s| bearer(&s.token))?)
+            .header("Authorization", auth)
             .header("X-Jcode-Turn-Id", self.turn.id.as_str())
             .header("X-Jcode-Stream-Turn", "1")
-            .header("X-Jcode-Capabilities", if self.current(|s| Ok(s.inline_html))? {
-                "turns.v1,turns.recovery.v1,inline_html.v1"
-            } else {
-                "turns.v1,turns.recovery.v1"
-            })
             // There is no overall time limit on a turn. The gateway sends a
             // comment heartbeat every 15s while a tool is running.
             .config()
@@ -197,8 +202,11 @@ impl Stream<'_> {
             .timeout_send_body(Some(Duration::from_secs(90)))
             .timeout_per_read(Some(Duration::from_secs(45)))
             .timeout_per_write(Some(Duration::from_secs(30)))
-            .build()
-            .send_json(request);
+            .build();
+        let response = match github {
+            Some(login) => send_linked_turn(post, capabilities, login, request),
+            None => post.header("X-Jcode-Capabilities", capabilities).send_json(request),
+        };
         let Ok(response) = response else { return Ok(None) };
         let status = response.status().as_u16();
         if status != 200 {

@@ -2,6 +2,7 @@
 //! credential set and body. Check the request before replying, including on
 //! refusal and reply loss. No in-memory substitute for the HTTP client.
 use super::*;
+use crate::execution::tests::GITHUB_SECRET;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -98,6 +99,8 @@ impl Server {
             assert!(headers.insert(key.to_lowercase(), value.trim().to_owned()).is_none());
         }
         assert!(headers["cache-control"].contains("no-store"));
+        assert!(!headers.values().any(|v| v.contains(GITHUB_SECRET)));
+        assert_eq!(headers.contains_key("x-jcode-capabilities"), turn);
         assert!(!headers.contains_key("cookie"));
         assert_eq!(
             headers.get("authorization").map(String::as_str),
@@ -110,6 +113,7 @@ impl Server {
         input.read_exact(&mut bytes).unwrap();
         let body: Value = if size == 0 { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
         assert_eq!(body.is_null(), method == "GET");
+        assert!(turn || !body.to_string().contains(GITHUB_SECRET));
         Request { socket, headers, body }
     }
 
@@ -167,10 +171,23 @@ impl Server {
     }
 
     pub(super) fn post(&self, content: &str) -> (Request, String) {
+        self.turn(content, false)
+    }
+
+    pub(super) fn turn(&self, content: &str, linked: bool) -> (Request, String) {
         let req = self.next("POST", "/v1/mobile/native-turn");
         assert_eq!(req.headers["x-jcode-tenant-grant"], WRITE);
-        assert_eq!(req.headers["x-jcode-capabilities"], CAPABILITY);
-        assert_eq!(req.body, json!({"session_id":SID,"revision":REV,"content":content}));
+        assert_eq!(req.headers["cache-control"], "no-store");
+        let request = json!({"session_id":SID,"revision":REV,"content":content});
+        if linked {
+            assert_eq!(req.headers["x-jcode-capabilities"], "native.continuity.v1,sandbox.github.v1");
+            assert_eq!(req.body, json!({
+                "github":{"token":GITHUB_SECRET,"login":"fixture-user","id":12345}, "request":request
+            }));
+        } else {
+            assert_eq!(req.headers["x-jcode-capabilities"], CAPABILITY);
+            assert_eq!(req.body, request);
+        }
         let turn = req.headers["x-jcode-turn-id"].clone();
         assert!(valid_uuid(&turn) && turn != REV);
         (req, turn)

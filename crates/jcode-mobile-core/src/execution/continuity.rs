@@ -234,11 +234,8 @@ impl View {
         self.account.api_key == account.api_key && self.account.api_base == account.api_base
     }
 
-    fn capable(&self) -> Result<()> {
-        if !self.gateway.supports(&[CAPABILITY])? {
-            return Err(fatal(UNSUPPORTED));
-        }
-        Ok(())
+    fn capable(&self) -> Result<TurnCapabilities> {
+        self.gateway.capabilities(&[CAPABILITY], UNSUPPORTED)
     }
 
     // Unlike the backwards-compatible list, this exact read has no default

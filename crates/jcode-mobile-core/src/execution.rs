@@ -15,6 +15,7 @@ mod tests;
 
 const ORIGIN: &str = "https://runtime.jcode.sh";
 const REQUIRED: &[&str] = &["mobile.cloud.v1", "turns.stream.v1", "turns.cancel.v1", "turn_context.v1"];
+const GITHUB: &str = "sandbox.github.v1";
 const CONTACT: &str = "Could not reach the Jcode serverless runtime.";
 const INVALID: &str = "Unexpected Jcode serverless response.";
 const LOGIN: &str = "Sync your provider logins from Jcode on your computer and reconnect.";
@@ -118,13 +119,42 @@ struct Grant {
     renew_at: Instant,
 }
 
+// Keep only runtime support, never a linked login. Renewing or switching a
+// provider grant on the same connection does not change runtime capabilities.
+struct TurnCapabilities {
+    github: bool,
+}
+
+struct Authorization {
+    grant: Grant,
+    capabilities: TurnCapabilities,
+}
+
+// Private HTTP envelope, never an SDK request. Consume both values here so
+// neither the login nor the user's attachments live through a long SSE read.
+fn send_linked_turn<T: Serialize>(
+    post: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    capabilities: &str,
+    github: crate::github::Login,
+    request: T,
+) -> std::result::Result<Response, ureq::Error> {
+    #[derive(Serialize)]
+    struct Envelope<'a, T> {
+        github: &'a crate::github::Login,
+        request: &'a T,
+    }
+    post.header("X-Jcode-Capabilities", format!("{capabilities},{GITHUB}"))
+        .header("Cache-Control", "no-store")
+        .send_json(Envelope { github: &github, request: &request })
+}
+
 /// One unattached, single-use authorization for the next new tab. Owned by
 /// the login, not a process-global credential cache. No session, VM, sandbox
 /// or prompt is created by preparation. Never wait for it on a cache miss.
 #[derive(Clone)]
 pub struct CloudPreparation {
     started: SystemTime,
-    ready: Arc<Mutex<Option<(Account, Grant)>>>,
+    ready: Arc<Mutex<Option<(Account, Authorization)>>>,
     #[cfg(test)]
     loopback: Option<u16>,
 }
@@ -156,18 +186,18 @@ impl CloudPreparation {
             // Only a positive enrollment can initiate a background exchange.
             // Dropping the login prevents a late result from being published.
             if !matches!(gateway.enabled(&account), Ok(true)) || weak.strong_count() == 0 { return; }
-            let Ok(grant) = gateway.authorized(&account, &|| weak.strong_count() == 0) else { return };
+            let Ok(auth) = gateway.authorized(&account, &|| weak.strong_count() == 0) else { return };
             if let Some(ready) = weak.upgrade() {
-                *ready.lock().unwrap() = Some((account, grant));
+                *ready.lock().unwrap() = Some((account, auth));
             }
         }).ok()?;
         Some((slot, worker))
     }
 
-    fn take(&self, account: &Account) -> Option<Grant> {
-        let (owner, grant) = self.ready.lock().unwrap().take()?;
+    fn take(&self, account: &Account) -> Option<Authorization> {
+        let (owner, auth) = self.ready.lock().unwrap().take()?;
         (self.fresh() && owner.api_key == account.api_key && owner.api_base == account.api_base
-            && grant.renew_at > Instant::now()).then_some(grant)
+            && auth.grant.renew_at > Instant::now()).then_some(auth)
     }
 }
 
@@ -177,6 +207,8 @@ pub(crate) struct Gateway {
     fork_source: Option<String>,
     #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
     loopback: Option<(u16, u16)>,
+    #[cfg(test)]
+    test_github: Option<Box<dyn Fn(&str) -> Option<crate::github::Login> + Send + Sync>>,
 }
 
 impl Gateway {
@@ -191,6 +223,8 @@ impl Gateway {
             fork_source: config.fork_from.clone(),
             #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
             loopback: None,
+            #[cfg(test)]
+            test_github: None,
         };
         #[cfg(test)]
         if let Some(port) = config.gateway_loopback {
@@ -252,7 +286,7 @@ impl Gateway {
         format!("{ORIGIN}{path}")
     }
 
-    fn supports(&self, required: &[&str]) -> Result<bool> {
+    fn capabilities(&self, required: &[&str], unsupported: &'static str) -> Result<TurnCapabilities> {
         #[derive(Deserialize)]
         struct Health {
             ok: bool,
@@ -261,16 +295,34 @@ impl Gateway {
         let response = self.agent.get(self.url("/health")).header("Cache-Control", "no-cache, no-store")
             .call().map_err(unreachable)?;
         let health: Health = read(response, 200, SMALL)?;
-        Ok(health.ok && required.iter().all(|name| health.capabilities.iter().any(|c| c == name)))
+        let has = |name: &str| health.capabilities.iter().any(|c| c == name);
+        if !health.ok || !required.iter().all(|name| has(name)) {
+            return Err(fatal(unsupported));
+        }
+        Ok(TurnCapabilities { github: has(GITHUB) })
     }
 
-    fn health(&self) -> Result<()> {
-        if !self.supports(REQUIRED)? {
-            return Err(fatal(
-                "The Jcode serverless runtime does not support direct mobile chats. No prompt was sent.",
-            ));
+    fn health(&self) -> Result<TurnCapabilities> {
+        self.capabilities(
+            REQUIRED,
+            "The Jcode serverless runtime does not support direct mobile chats. No prompt was sent.",
+        )
+    }
+
+    fn github_for_turn(&self, capabilities: &TurnCapabilities, account_key: &str) -> Option<crate::github::Login> {
+        if !capabilities.github {
+            return None;
         }
-        Ok(())
+        // Never consult saved credentials for a local test runtime, including
+        // the Linux continuity bridge built without cfg(test).
+        #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
+        if self.loopback.is_some() {
+            #[cfg(test)]
+            return self.test_github.as_ref().and_then(|lookup| lookup(account_key));
+            #[cfg(not(test))]
+            return None;
+        }
+        crate::github::for_turn(account_key)
     }
 
     // The exchange is the only request body containing the account token.
@@ -326,10 +378,11 @@ impl Gateway {
         }
     }
 
-    fn authorized(&self, account: &Account, cancel: &dyn Fn() -> bool) -> Result<Grant> {
-        crate::timing::timed("execution health", || self.health())?;
+    fn authorized(&self, account: &Account, cancel: &dyn Fn() -> bool) -> Result<Authorization> {
+        let capabilities = crate::timing::timed("execution health", || self.health())?;
         check_cancel(cancel)?;
-        crate::timing::timed("execution grant", || self.authorize(&account.api_key, None, None))
+        let grant = crate::timing::timed("execution grant", || self.authorize(&account.api_key, None, None))?;
+        Ok(Authorization { grant, capabilities })
     }
 
     pub(crate) fn connect(
@@ -348,13 +401,13 @@ impl Gateway {
             if slot.loopback != self.loopback.map(|(port, _)| port) { return None; }
             slot.take(account)
         });
-        let grant = match prepared {
-            Some(grant) => grant,
+        let auth = match prepared {
+            Some(auth) => auth,
             None => self.authorized(account, cancel)?,
         };
         check_cancel(cancel)?;
-        let renew_at = grant.renew_at;
-        let transport = direct::Direct::new(self, account.api_key.clone(), grant);
+        let renew_at = auth.grant.renew_at;
+        let transport = direct::Direct::new(self, account.api_key.as_str().into(), auth);
         let lease = transport.lease(renew_at);
         let client = JcodeClient::connect_with(
             Box::new(transport),

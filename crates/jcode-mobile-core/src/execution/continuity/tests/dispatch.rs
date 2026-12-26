@@ -14,6 +14,49 @@ fn committed(id: &str) -> Value {
 }
 
 #[test]
+fn github_requires_fresh_native_preflight_support_and_a_login_at_dispatch() {
+    use crate::execution::tests::synthetic_github;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for (supported, linked) in [(true, true), (true, false), (false, true)] {
+        let (mut view, task) = serve(move |s| {
+            let health = |github| {
+                let optional = if github { "sandbox.github.v1" } else { "sandbox.github.v10" };
+                s.health().ok(json!({"ok":true,"capabilities":[CAPABILITY,optional]}));
+            };
+            // Support can change between the initial view and send preflight.
+            s.relay().ok(json!({"session":presence()}));
+            health(!supported);
+            s.auth("anthropic").ok(exchange("anthropic", VIEW));
+            s.get(VIEW, None).ok(ready());
+            s.discovery().ok(json!({"enabled":true}));
+            health(supported);
+            s.auth("openai").ok(exchange("openai", WRITE));
+            s.get(WRITE, Some(CURSOR)).ok(unchanged());
+            s.relay().ok(json!({"session":presence()}));
+            let (req, id) = s.turn("from phone", supported && linked);
+            req.reply(202, receipt(&id));
+            s.get(VIEW, Some(CURSOR)).ok(committed(&id));
+        });
+        let reads = Arc::new(AtomicUsize::new(0));
+        let lookups = reads.clone();
+        Arc::get_mut(&mut view).unwrap().gateway.test_github = Some(Box::new(move |key| {
+            assert_eq!(key, TOKEN);
+            lookups.fetch_add(1, Ordering::SeqCst);
+            linked.then(synthetic_github)
+        }));
+        let snapshot = view.refresh(None).unwrap();
+        let ticket = prepare_send(&account(), &snapshot, " from phone\n").unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        let id = ticket.turn_id().to_owned();
+        assert_eq!(ticket.submit(&account()), SendOutcome::Accepted);
+        assert!(refresh(&account(), SID, Some(&snapshot)).unwrap().confirms(&id));
+        assert_eq!(reads.load(Ordering::SeqCst), usize::from(supported));
+        task.join().unwrap();
+    }
+}
+
+#[test]
 fn exact_accepted_post_is_one_shot_then_polled_even_on_laptop_reconnect() {
     let (started, waiting) = mpsc::channel();
     let (release, held) = mpsc::channel();

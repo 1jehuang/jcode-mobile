@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 
 mod environments;
 mod fork;
+mod github;
 mod health;
 mod serving;
 mod turn_start;
@@ -23,6 +24,11 @@ const OTHER: &str = "session_exec-frog_1234567890123_cd";
 const TOKEN: &str = "test-mobile-token";
 const PRIVATE: &str = "private-worker-error";
 const WAIT: Duration = Duration::from_secs(8);
+pub(super) const GITHUB_SECRET: &str = "synthetic-sandbox-secret";
+
+pub(super) fn synthetic_github() -> crate::github::Login {
+    crate::github::Login { token: GITHUB_SECRET.into(), login: "fixture-user".into(), id: 12345 }
+}
 
 fn account() -> Account {
     Account { given_name: None, name: None, email: None, api_key: TOKEN.into(), api_base: DEFAULT_API_BASE.into() }
@@ -70,6 +76,10 @@ fn fixture(script: impl FnOnce(Server) + Send + 'static) -> (u16, JoinHandle<()>
 
 impl Server {
     fn next(&self) -> Http {
+        self.next_request(false)
+    }
+
+    fn next_request(&self, linked: bool) -> Http {
         let deadline = Instant::now() + WAIT;
         let mut socket = loop {
             if let Ok((socket, _)) = self.0.accept() {
@@ -93,12 +103,23 @@ impl Server {
                 break;
             }
             let (key, val) = line.split_once(':').unwrap();
-            headers.insert(key.to_lowercase(), val.trim().to_owned());
+            assert!(headers.insert(key.to_lowercase(), val.trim().to_owned()).is_none());
         }
         let length = headers.get("content-length").map_or(0, |n| n.parse().unwrap());
         let mut bytes = vec![0u8; length];
         reader.read_exact(&mut bytes).unwrap();
-        let body: Value = if length == 0 { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+        let mut body: Value = if length == 0 { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+        assert!(!path.contains(GITHUB_SECRET) && !headers.values().any(|v| v.contains(GITHUB_SECRET)));
+        if linked {
+            assert_eq!(path, "/v1/mobile/turn");
+            assert_eq!(headers["cache-control"], "no-store");
+            assert_eq!(body.as_object().unwrap().len(), 2);
+            assert_eq!(body["github"], json!({"token":GITHUB_SECRET,"login":"fixture-user","id":12345}));
+            body = body["request"].take();
+        }
+        let body_text = body.to_string();
+        assert!(!body_text.contains(GITHUB_SECRET));
+        assert_eq!(headers.contains_key("x-jcode-capabilities"), path == "/v1/mobile/turn");
         let get = matches!(path.as_str(), "/health" | "/v1/cloud/execution") || path.ends_with("/result");
         assert_eq!(method, if get { "GET" } else { "POST" });
         assert_eq!(headers.get("x-jcode-execution-environments").map(String::as_str),
@@ -106,7 +127,7 @@ impl Server {
         assert!(!path.contains(TOKEN) && !path.contains("connect") && !path.contains("broker"));
         assert!(body.get("id").is_none() && body.get("v").is_none(), "SDK frame leaked");
         if path != "/v1/auth/exchange" {
-            assert!(!body.to_string().contains(TOKEN));
+            assert!(!body_text.contains(TOKEN));
         }
         let grant = headers.get("x-jcode-tenant-grant");
         match path.as_str() {
@@ -121,7 +142,9 @@ impl Server {
             let caps = if body["content"] == "preview loopback" {
                 "turns.v1,turns.recovery.v1,inline_html.v1"
             } else { "turns.v1,turns.recovery.v1" };
-            assert_eq!(headers["x-jcode-capabilities"], caps);
+            let suffix = if linked { ",sandbox.github.v1" } else { "" };
+            assert_eq!(headers["x-jcode-capabilities"], format!("{caps}{suffix}"));
+            assert_eq!(headers.contains_key("cache-control"), linked);
             assert_eq!(uuid::Uuid::parse_str(&headers["x-jcode-turn-id"]).unwrap().get_version_num(), 4);
             assert_eq!(body["req"], "send_message");
             assert_eq!(body["session_id"], SID);
@@ -555,10 +578,9 @@ fn direct_loopback_inline_html_from_hello_through_sse_to_chat() {
         post.end("200 OK", json!({"session_id":SID,"tenant_id":"owner","response":"Complete"}).to_string());
     });
     let gateway = local(port);
-    gateway.health().unwrap();
-    let grant = gateway.authorize(TOKEN, None, None).unwrap();
+    let auth = gateway.authorized(&account(), &|| false).unwrap();
     let client = JcodeClient::connect_with(
-        Box::new(direct::Direct::new(gateway, TOKEN.into(), grant)),
+        Box::new(direct::Direct::new(gateway, TOKEN.into(), auth)),
         ConnectOptions { supports_inline_html:true, ensure_runtime:false, ..Default::default() },
     ).unwrap();
     let events = client.events(Some(SID));

@@ -17,7 +17,7 @@ pub enum SendOutcome {
 pub struct PreparedSend {
     view: Arc<View>,
     generation: u64,
-    grant: Grant,
+    auth: Authorization,
     revision: String,
     content: String,
     turn_id: String,
@@ -68,7 +68,7 @@ impl Proof {
         if !view.gateway.enabled(&view.account)? {
             return Err(fatal(UNSUPPORTED));
         }
-        view.capable()?;
+        let capabilities = view.capable()?;
         // A viewer's provider can differ from the current committed provider.
         // Never choose a fallback slot, change tenants or upload a login.
         let grant = view.gateway.authorize(&view.account.api_key, Some(provider), Some(&self.auth.grant.tenant))?;
@@ -85,7 +85,7 @@ impl Proof {
         Ok(PreparedSend {
             view: view.clone(),
             generation: self.generation,
-            grant,
+            auth: Authorization { grant, capabilities },
             revision: revision.clone(),
             content: content.to_owned(),
             turn_id: Uuid::new_v4().to_string(),
@@ -106,7 +106,7 @@ impl PreparedSend {
             let mut fence = self.view.fence.lock().unwrap();
             if !self.view.owns(account)
                 || !fence.allows(self.generation)
-                || self.grant.renew_at <= Instant::now()
+                || self.auth.grant.renew_at <= Instant::now()
                 || self.checked.1.elapsed() >= FRESH
                 || !self.checked.0.elapsed().is_ok_and(|age| age < FRESH)
             {
@@ -142,24 +142,29 @@ impl PreparedSend {
         #[cfg(any(test, all(feature = "continuity-loopback-test", debug_assertions, target_os = "linux")))]
         let config = config.https_only(self.view.gateway.loopback.is_none());
         let agent: ureq::Agent = config.build().into();
-        let response = agent
+        let post = agent
             .post(self.view.gateway.url("/v1/mobile/native-turn"))
-            .header(GRANT, self.grant.header.clone())
+            .header(GRANT, self.auth.grant.header.clone())
             .header("Authorization", auth)
-            .header("X-Jcode-Turn-Id", self.turn_id.as_str())
-            .header("X-Jcode-Capabilities", CAPABILITY)
-            .header("Cache-Control", "no-store")
-            .send_json(serde_json::json!({
-                "session_id": self.view.id,
-                "revision": self.revision,
-                "content": self.content,
-            }));
+            .header("X-Jcode-Turn-Id", self.turn_id.as_str());
+        let request = serde_json::json!({
+            "session_id": self.view.id,
+            "revision": self.revision,
+            "content": self.content,
+        });
+        let response = match self.view.gateway.github_for_turn(&self.auth.capabilities, &self.view.account.api_key) {
+            Some(login) => send_linked_turn(post, CAPABILITY, login, request),
+            None => post
+                .header("X-Jcode-Capabilities", CAPABILITY)
+                .header("Cache-Control", "no-store")
+                .send_json(request),
+        };
         let Ok(response) = response else { return SendOutcome::Uncertain };
         match response.status().as_u16() {
             202 => match read::<Receipt>(response, 202, SMALL) {
                 Ok(r)
                     if r.session_id == self.view.id
-                        && r.tenant_id == self.grant.tenant
+                        && r.tenant_id == self.auth.grant.tenant
                         && r.turn_id == self.turn_id =>
                 {
                     SendOutcome::Accepted

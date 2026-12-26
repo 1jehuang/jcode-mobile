@@ -1,5 +1,5 @@
 //! Adapt the SDK's NDJSON duplex stream to the gateway's request/response and
-//! SSE endpoints. Only ApiRequest crosses HTTP, never the local frame envelope.
+//! SSE endpoints. The local frame envelope never crosses HTTP.
 use super::*;
 use crate::connection::SLOW_AFTER as HTTP_SILENCE;
 use crate::session::LinkHealth;
@@ -92,6 +92,7 @@ impl Lease {
 
 struct Link {
     gateway: Gateway,
+    capabilities: TurnCapabilities,
     // Taken on SDK shutdown. A blocked SSE read never owns credentials, the
     // frame sender, or the SDK client itself, and cannot keep them alive.
     state: Mutex<Option<State>>,
@@ -99,7 +100,7 @@ struct Link {
 
 struct State {
     frames: mpsc::Sender<ServerFrame>,
-    token: String,
+    token: Arc<str>,
     grant: Grant,
     provider: Provider,
     inline_html: bool,
@@ -177,7 +178,8 @@ impl Turn {
 }
 
 impl Direct {
-    pub(super) fn new(mut gateway: Gateway, token: String, grant: Grant) -> Self {
+    pub(super) fn new(mut gateway: Gateway, token: Arc<str>, auth: Authorization) -> Self {
+        let Authorization { grant, capabilities } = auth;
         let (tx, frames) = mpsc::channel();
         let state = State {
             frames: tx, token, provider: grant.provider, grant, inline_html: false, attached: None,
@@ -186,7 +188,7 @@ impl Direct {
             environments: None, environments_changed: false,
             route: Default::default(), route_changed: false, selection: 0,
         };
-        Self { link: Arc::new(Link { gateway, state: Mutex::new(Some(state)) }), frames }
+        Self { link: Arc::new(Link { gateway, capabilities, state: Mutex::new(Some(state)) }), frames }
     }
 
     pub(super) fn lease(&self, renew_at: Instant) -> Lease {
