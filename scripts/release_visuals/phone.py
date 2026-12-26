@@ -24,9 +24,10 @@ PUBLIC_CONTINUITY = {'library-reply': 'same-chat-finish', 'library-send': 'same-
                      'library-missed': 'same-chat-missed', 'library-echo': 'same-chat-echo',
                      'library-paused': 'same-chat-paused', 'library-paused-large': 'same-chat-paused-large',
                      'library-loop': 'md-mermaid-loop', 'library-wire': 'md-mermaid-wire'}
+PUBLIC_NEW_TAB = ('atlas-places', 'atlas-home')
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
-           **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY), (390, 844)),
+           **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY, *PUBLIC_NEW_TAB), (390, 844)),
            'library-paused-large': (320, 568)}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
 PRIVACY = ('privacy-sign-in', 'privacy-permission', 'privacy-settings')
@@ -171,6 +172,10 @@ def sandbox(scene, binary, fixture):
     elif action in PUBLIC_REVIEW:
         helper = Path(__file__).resolve().with_name('public_review.py')
         args.extend(['--ro-bind', str(helper), '/fixtures/public_review.py'])
+        env['JCODE_MOBILE_KEYBOARD'] = '0'
+    elif action in PUBLIC_NEW_TAB:
+        helper = Path(__file__).resolve().with_name('public_new_tab.py')
+        args.extend(['--ro-bind', str(helper), '/fixtures/public_new_tab.py'])
         env['JCODE_MOBILE_KEYBOARD'] = '0'
     elif action in PUBLIC_SYNC:
         script = Path(__file__).resolve()
@@ -428,6 +433,10 @@ def _inside(action, video=None, *coordinates):
         import repo_open
         repo = repo_open.start(action, _profile, clip=video == 'tap-repo')
         ready = repo.ready
+    elif action in PUBLIC_NEW_TAB:
+        sys.path.insert(0, '/fixtures')
+        import public_new_tab
+        ready = public_new_tab.start(action, _profile)
     elif action in PUBLIC_SYNC:
         sys.path.insert(0, '/fixtures')  # Only the read-only helper is mounted here.
         import public_sync
@@ -534,6 +543,8 @@ def _inside(action, video=None, *coordinates):
         _xdotool('mousemove', 210, 1320, 'click', 1)  # Dismiss the stock Git panel.
     elif action == 'edit-menu':
         _xdotool('mousemove', 510, 1494, 'mousedown', 1, 'sleep', '0.95', 'mouseup', 1)
+    elif action in PUBLIC_NEW_TAB:
+        public_new_tab.interact(action, _xdotool)
     elif action in PUBLIC_SYNC:
         public_sync.interact(action, _xdotool)
     # Capture the stack change well before the cue starts fading at 1.3 s.
