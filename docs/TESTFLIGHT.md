@@ -4,6 +4,12 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798244982, New tab destinations and Private Firefox, December 26, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `20b6defff37e9f22f6b4dbb9aa40cfbbfe5d6252`. Jcode `7c3e1a618b484ac79acb5be1064d0733f96dcbf2`. JcodeTestFlightOrdinal `125`. IPA SHA-256 `6bad4ccd7ffe3507cfb1b8bae458d987b854c13ce3614255eeb29e1cacda7220`. Source SHA-256 `cc11ea5f0de09bef119d84f1420be62c5ba59f8a4ac8713d40c1f085203c6ca7`.
+- Fresh managed arm64 build from archived main. Verified the app, bridge and both extensions. Hosted workspace tests: 1,659 passed, 25 ignored. Clippy passed with warnings. Both offline Swift test programs passed. No physical iPhone test.
+
 ## Build 1798231787, Sync tabs with my computer, December 25, 2026 (UTC)
 
 - **Internal only.** At 21:05:23 UTC the managed watcher announced build `46b7eba2-67bc-4f73-acc4-3c6707b04a5b` with internal `IN_BETA_TESTING` and external `READY_FOR_BETA_SUBMISSION`. There were no external groups yet. The managed writer's next pass began at 21:07:01 UTC. App Store Connect showed the valid, unexpired build in the group at 21:07:14 UTC, before submission at 21:07:15 UTC.
