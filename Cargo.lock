@@ -3657,6 +3657,7 @@ dependencies = [
  "jcode-core 0.1.0",
  "jcode-gpui-components",
  "jcode-mobile-core",
+ "jcode-tool-types",
  "jcode-voice",
  "jni 0.21.1",
  "log",

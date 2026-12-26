@@ -18,7 +18,7 @@ class PrivacyTests(unittest.TestCase):
                    'JCODE_MOBILE_OPEN_URL': 'jcode://session/private', 'JCODE_MOBILE_SEND': 'private',
                    'JCODE_MOBILE_DRAFT': 'private', 'JCODE_MOBILE_DEMO': 'todos'}
         with patch.dict(os.environ, private), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
-            for fixture in (*phone.TOOL_CHATS, *phone.INTENT_CHATS):
+            for fixture in (*phone.TOOL_CHATS, *phone.INTENT_CHATS, *phone.RECEIPT_CHATS):
                 with self.subTest(fixture=fixture):
                     args, env = phone.sandbox(dict(fixture=fixture, draft='', appearance='dark'), '/app', None)
                     self.assertEqual(env['JCODE_MOBILE_DRAFT'], '')

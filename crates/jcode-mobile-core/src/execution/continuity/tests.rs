@@ -60,9 +60,9 @@ fn continuity_tools_mobile_read_preserves_live_phases_and_legacy_success() {
         snapshot["history"]["messages"] = json!([
             {"role":"user","content":"Verify the build"},
             {"role":"tool","content":"","tool":{"id":"old","name":"read"}},
-            {"role":"tool_succeeded","content":"","tool":{"id":"a","name":"read","input":{"intent":"Read manifest"}}},
-            {"role":"tool_failed","content":"","tool":{"id":"b","name":"bash","input":{"intent":"Check build"}}},
-            {"role":"tool_running","content":"","tool":{"id":"c","name":"bash","input":{"intent":"Run tests"}}},
+            {"role":"tool_succeeded","content":"","tool":{"id":"a","name":"read","input":{"intent":"Read manifest","output_bytes":80000}}},
+            {"role":"tool_failed","content":"","tool":{"id":"b","name":"bash","input":{"intent":"Check build","output_bytes":24}}},
+            {"role":"tool_running","content":"","tool":{"id":"c","name":"bash","input":{"intent":"Run tests","output_bytes":65536}}},
             {"role":"tool_start","content":"","tool":{"id":"d","name":"read","input":{"intent":"Review errors"}}}
         ]);
         s.open(snapshot);
@@ -73,6 +73,8 @@ fn continuity_tools_mobile_read_preserves_live_phases_and_legacy_success() {
     let state = SessionState::from_continuity_history(session_id, messages, images, snapshot.state == State::Active);
     let calls = &state.transcript[1].tool_calls;
     assert_eq!(calls.len(), 5);
+    let sizes: Vec<_> = calls.iter().map(|c| c.preview.as_ref().and_then(|p| p.output_bytes)).collect();
+    assert_eq!(sizes, [None, Some(80000), Some(24), None, None]);
     for (call, (status, intent)) in calls.iter().zip([
         (ToolStatus::Succeeded, None),
         (ToolStatus::Succeeded, Some("Read manifest")),
@@ -81,7 +83,7 @@ fn continuity_tools_mobile_read_preserves_live_phases_and_legacy_success() {
         (ToolStatus::StreamingInput, Some("Review errors")),
     ]) {
         assert_eq!(call.status, status);
-        assert_eq!(call.preview_intent.as_deref(), intent);
+        assert_eq!(call.preview_intent(), intent);
         assert!(call.input.is_empty() && call.output.is_empty());
     }
 }

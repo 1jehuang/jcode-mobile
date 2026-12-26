@@ -32,7 +32,7 @@ fn entry(id: u64, html: &str) -> TranscriptEntry {
             id: format!("page-{id}"),
             name: NAME.into(),
             status: ToolStatus::Succeeded,
-            preview_intent: None,
+            preview: None,
             input: json!({"title":"Live card", "html":html}).to_string(),
             output: RECEIPT.into(),
         }],

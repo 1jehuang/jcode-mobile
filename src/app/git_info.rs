@@ -376,7 +376,7 @@ impl MobileApp {
             ] {
                 entry.tool_calls.push(jcode_mobile_core::ToolCall {
                     id: name.into(), name: name.into(),
-                    preview_intent: None,
+                    preview: None,
                     input: serde_json::json!({"intent": intent}).to_string(),
                     output: "x".repeat(bytes), status: ToolStatus::Succeeded,
                 });

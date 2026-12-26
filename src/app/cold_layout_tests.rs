@@ -40,7 +40,7 @@ fn tool_group(count: usize) -> TranscriptEntry {
             .map(|index| jcode_mobile_core::ToolCall {
                 id: format!("group-{index}"),
                 name: "read".into(),
-                preview_intent: None,
+                preview: None,
                 input: format!(
                     r#"{{"path":"src/fixture_{index}.rs","intent":"Inspect fixture {index}"}}"#
                 ),
@@ -473,7 +473,7 @@ fn cold_long_rows_preserve_exact_geometry_through_jumps_edits_and_resize(cx: &mu
             .push(jcode_mobile_core::ToolCall {
                 id: "cold-layout-tool".into(),
                 name: "read".into(),
-                preview_intent: None,
+                preview: None,
                 input: r#"{"path":"fixture.rs"}"#.into(),
                 output: "A tool output line.\n".repeat(40),
                 status: jcode_mobile_core::ToolStatus::Running,
@@ -802,7 +802,7 @@ fn identical_prose_reuses_real_geometry_across_ids_and_tabs_but_not_changed_inpu
         tools.tool_calls.push(jcode_mobile_core::ToolCall {
             id: "identity-tool".into(),
             name: "read".into(),
-            preview_intent: None,
+            preview: None,
             input: "{}".into(),
             output: String::new(),
             status: jcode_mobile_core::ToolStatus::Running,
@@ -942,7 +942,7 @@ fn observer_matches_legacy_canvas_across_changes_widths_and_font_scales(cx: &mut
         entries[1].tool_calls.push(jcode_mobile_core::ToolCall {
             id: "causal-tool".into(),
             name: "read".into(),
-            preview_intent: None,
+            preview: None,
             input: r#"{"path":"fixture.rs"}"#.into(),
             output: "Unicode tool output 界🦀 and wrapping.\n".repeat(30),
             status: jcode_mobile_core::ToolStatus::Running,

@@ -10,7 +10,7 @@ fn result(name: &str, output: &str) -> ToolCall {
     ToolCall {
         id: "stats".into(),
         name: name.into(),
-        preview_intent: None,
+        preview: None,
         input: String::new(),
         output: output.into(),
         status: ToolStatus::Succeeded,

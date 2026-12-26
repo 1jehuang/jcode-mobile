@@ -20,7 +20,11 @@ pub fn output_badge(
         ToolStatus::Failed(error) if call.output.is_empty() => error,
         _ => &call.output,
     };
-    // A live preview (even with an intent) has neither arguments nor a result.
+    // The mobile observer gets only the original UTF-8 length, not the
+    // result. A real empty result counts as zero, a missing one never does.
+    if let Some(preview) = &call.preview {
+        return preview.output_bytes.map(|bytes| bytes_badge(bytes, theme));
+    }
     if text.is_empty() && call.input.is_empty() {
         return None;
     }
@@ -29,11 +33,15 @@ pub fn output_badge(
 
 /// Tool results and swarm deliveries use the same scale, including in light themes.
 pub(crate) fn text_badge(text: &str, theme: &crate::theme::Theme) -> (String, gpui::Hsla) {
+    bytes_badge(text.len(), theme)
+}
+
+fn bytes_badge(bytes: usize, theme: &crate::theme::Theme) -> (String, gpui::Hsla) {
     use jcode_core::util::{
-        ApproxTokenSeverity, approx_tool_output_token_severity, estimate_tokens,
+        APPROX_CHARS_PER_TOKEN, ApproxTokenSeverity, approx_tool_output_token_severity,
         format_approx_token_count,
     };
-    let tokens = estimate_tokens(text).max(usize::from(!text.is_empty()));
+    let tokens = (bytes / APPROX_CHARS_PER_TOKEN).max(usize::from(bytes != 0));
     let (normal, warning, danger) = theme.metric_colors();
     let color = match approx_tool_output_token_severity(tokens) {
         ApproxTokenSeverity::Normal => normal,
@@ -55,7 +63,7 @@ fn tool_badges_count_results_and_use_shared_severity_cutoffs() {
         let mut call = ToolCall {
             id: "test".into(),
             name: "bash".into(),
-            preview_intent: None,
+            preview: None,
             input: String::new(),
             output: String::new(),
             status: ToolStatus::Running,
@@ -81,7 +89,18 @@ fn tool_badges_count_results_and_use_shared_severity_cutoffs() {
             (48000, "~12k tok", ink.error),
         ] {
             call.output = "x".repeat(bytes);
-            assert_eq!(output_badge(&call, &theme), Some((label.into(), color)));
+            let expected = output_badge(&call, &theme);
+            assert_eq!(expected, Some((label.into(), color)));
+            let mut preview = ToolCall {
+                preview: Some(Box::new(jcode_mobile_core::session::ToolPreview {
+                    output_bytes: Some(bytes), ..Default::default()
+                })),
+                id: call.id.clone(), name: call.name.clone(), status: call.status.clone(),
+                input: String::new(), output: String::new(),
+            };
+            assert_eq!(output_badge(&preview, &theme), expected);
+            preview.status = ToolStatus::Failed(String::new());
+            assert_eq!(output_badge(&preview, &theme), expected);
         }
     }
 }
@@ -108,8 +127,8 @@ thread_local! {
 
 /// One interpretation for the transcript, active-tool status and Latest pill.
 pub(crate) fn call_headline(call: &jcode_mobile_core::ToolCall) -> Option<String> {
-    if let Some(intent) = &call.preview_intent {
-        return Some(intent.clone());
+    if let Some(intent) = call.preview_intent() {
+        return Some(intent.to_owned());
     }
     if !["web_search", "websearch", "web_search_call", "web.run"].iter()
         .any(|name| call.name.eq_ignore_ascii_case(name))
@@ -655,7 +674,7 @@ mod tests {
     #[test]
     fn web_search_uses_intent_then_authoritative_query_even_after_an_empty_start() {
         use jcode_mobile_core::{ToolCall, ToolStatus};
-        let mut call = ToolCall { id: "search".into(), name: "web_search".into(), preview_intent: None, input: String::new(),
+        let mut call = ToolCall { id: "search".into(), name: "web_search".into(), preview: None, input: String::new(),
             output: String::new(), status: ToolStatus::Running };
         for (input, expected) in [
             (r#"{"query":""}"#, None),

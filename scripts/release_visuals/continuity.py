@@ -29,9 +29,13 @@ INTENT_START, INTENT_RUNNING = 'same-chat-intent-start', 'same-chat-intent-runni
 INTENT_SUCCEEDED, INTENT_FAILED = 'same-chat-intent-succeeded', 'same-chat-intent-failed'
 INTENT_FALLBACK = 'same-chat-intent-fallback'
 INTENTS = (INTENT_START, INTENT_RUNNING, INTENT_SUCCEEDED, INTENT_FAILED, INTENT_FALLBACK)
+RECEIPT_SIZES, RECEIPT_EDIT = 'same-chat-receipt-sizes', 'same-chat-receipt-edit'
+RECEIPT_REOPENED = 'same-chat-receipt-reopened'
+RECEIPTS = (RECEIPT_SIZES, RECEIPT_EDIT, RECEIPT_REOPENED)
 INTENT_HEADER = 'X-Jcode-Phone-Tool-Intents'
+METRICS_HEADER = 'X-Jcode-Phone-Tool-Metrics'
 CONTINUITY_PATH = f'/v1/sessions/{SESSION}/continuity'
-READ_ONLY = (*PAUSED, *TOOLS, *INTENTS)
+READ_ONLY = (*PAUSED, *TOOLS, *INTENTS, *RECEIPTS)
 LOOP, WIRE = 'md-mermaid-loop', 'md-mermaid-wire'
 SEND = ('same-chat-send', 'same-chat-uncertain')
 WITH_DRAFT = (*SEND, *FOLLOWUPS, *PAUSED,
@@ -97,7 +101,8 @@ class Chat:
             data = self.diagram if action == LOOP else self.wire
             self.title, self.folder, question, self.answer = data
             self.history = (('user', question),)
-        elif action not in (*WITH_DRAFT, 'same-chat-copy', 'same-chat-active', 'same-chat-finish'):
+        elif action not in (*WITH_DRAFT, RECEIPT_REOPENED,
+                            'same-chat-copy', 'same-chat-active', 'same-chat-finish'):
             raise ValueError('Unknown same-chat fixture')
         self.action = action
         self.ready = threading.Event()
@@ -116,7 +121,8 @@ class Chat:
         self.evidence_seen = False
         self.reads_after_send = 0
         self.invalid = False
-        rows = self.history if action in WORKING else (*self.history, ('assistant', self.answer))
+        # The reopened phone still starts from the same computer sync as the live edit.
+        rows = self.history if action in (*WORKING, RECEIPT_REOPENED) else (*self.history, ('assistant', self.answer))
         if action == ECHO:
             # Type the last prompt for real. Only the gateway will echo it.
             rows, self.draft = self.history[:-1], self.history[-1][1]
@@ -431,6 +437,86 @@ class IntentChat(Chat):
             raise RuntimeError('Expected read-only live tool history with the verified phone’s opt-in')
 
 
+class ReceiptChat(Chat):
+    """Same tool calls on two intent-aware phones, opt-in metrics only on finished calls."""
+    history = (
+        ('user', 'Help me update the Pine Cove guide.'),
+        ('assistant', 'Let’s start with the ferry page.'),
+        ('user', 'What’s new this summer?'),
+        ('assistant', 'There are two more evening sailings.'),
+        ('user', 'Add the times and check the links.'),
+    )
+    partial = 'I’ll update the guide and test the links.'
+    answer = 'I added both sailings, but the link check timed out.'
+
+    def __init__(self, action):
+        if action not in RECEIPTS:
+            raise ValueError('Unknown tool receipt fixture')
+        # Open the saved chat from a fresh launch, not a cached live turn.
+        super().__init__(action if action == RECEIPT_REOPENED else 'same-chat-active')
+        self.stage = action
+        self.headers_seen = set()
+        self.history_served = False
+
+    def snapshot(self, known, *, intents=None, metrics=None):
+        self.headers_seen.add((intents, metrics))
+        view = super().snapshot(known)
+        if 'history' not in view:
+            return view
+        self.history_served = True
+        opted = intents == metrics == '1'
+
+        def call(call_id, name, intent, *, size=None, output=None, failed=False, changes=None, **arguments):
+            tool = dict(id=call_id, name=name)
+            if self.stage == RECEIPT_REOPENED:
+                # Committed calls keep their actual input and result. Only the failure role changes.
+                tool['input'] = dict(intent=intent, **arguments)
+                return dict(role='tool_error' if failed and opted else 'tool', tool=tool, content=output)
+            if output is not None:
+                size = len(output.encode())
+            role = 'tool_failed' if failed else 'tool'
+            if size is None:
+                role = 'tool_running'
+            if intents == '1':
+                tool['input'] = dict(intent=intent)
+                if role == 'tool':
+                    role = 'tool_succeeded'
+                if opted and size is not None:
+                    tool['input']['output_bytes'] = size
+                    if changes and name == 'edit' and not failed:
+                        tool['input']['changes'] = changes
+            return dict(role=role, tool=tool, content='')
+
+        rows = view['history']['messages']
+        if self.stage == RECEIPT_SIZES:
+            rows[-1]['content'] = 'I’ll check the summer timetable first.'
+            rows.extend([
+                call('guide', 'read', 'Read the guide', size=6400),
+                call('times', 'read', 'Check ferry times', size=16000),
+                call('routes', 'read', 'Compare routes', size=48000),
+                call('stops', 'read', 'Check the stops'),
+            ])
+        else:
+            edit = call('summer', 'edit', 'Add sailings', file_path='guide.md',
+                        old_string='Last boat at 5 PM', new_string='Evening boats:\n6 PM\n8 PM', changes=[3, 1],
+                        output='Edited guide.md: replaced 1 occurrence(s)\n\nFile diff:\n```diff\n'
+                               '@@ -1 +1,3 @@\n-Last boat at 5 PM\n+Evening boats:\n+6 PM\n+8 PM\n```')
+            check = call('links', 'bash', 'Test the links', command='check-links guide.md', failed=True,
+                         output='Link check timed out after 30 seconds.')
+            if self.stage == RECEIPT_REOPENED:
+                rows[-1:-1] = [dict(role='assistant', content=self.partial), edit, check]
+            else:
+                rows.extend([edit, check])
+        return view
+
+    def check(self, source=None):
+        super().check(source)
+        expected = {'baseline': {('1', None)}, 'candidate': {('1', '1')}}
+        if (not self.ready.is_set() or not self.history_served or self.sent or self.finished
+                or self.headers_seen != expected.get(source)):
+            raise RuntimeError('Expected read-only tool history with the verified phone’s metrics opt-in')
+
+
 class LibraryChat(Chat):
     """Separate public editorial inputs. Same transport, timing and controls on both sides."""
     title, folder = 'Book club', 'book-club'
@@ -481,8 +567,14 @@ def start(action, profile, *, library=False, tool_source=None):
         chat = ToolChat(action, tool_source)
     elif action in INTENTS and not library:
         chat = IntentChat(action)
+    elif action in RECEIPTS and not library:
+        chat = ReceiptChat(action)
     else:
         chat = LibraryChat(action) if library else Chat(action)
+
+    def has_tool_headers(headers):
+        return (action in (*INTENTS, *RECEIPTS) and INTENT_HEADER in headers
+                or action in RECEIPTS and METRICS_HEADER in headers)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -498,8 +590,7 @@ def start(action, profile, *, library=False, tool_source=None):
 
         def do_GET(self):
             path, _, query = self.path.partition('?')
-            if (action in INTENTS and INTENT_HEADER in self.headers
-                    and (self.server is not gateway or self.path != CONTINUITY_PATH)):
+            if has_tool_headers(self.headers) and (self.server is not gateway or self.path != CONTINUITY_PATH):
                 chat.invalid = True
                 return self.send_error(404)
             if self.server is relay:
@@ -545,6 +636,9 @@ def start(action, profile, *, library=False, tool_source=None):
                     known = self.headers.get('X-Jcode-Continuity-Known')
                     if action in INTENTS:
                         return self.reply(200, chat.snapshot(known, intents=self.headers.get(INTENT_HEADER)))
+                    if action in RECEIPTS:
+                        return self.reply(200, chat.snapshot(known, intents=self.headers.get(INTENT_HEADER),
+                                                            metrics=self.headers.get(METRICS_HEADER)))
                     return self.reply(200, chat.snapshot(known))
             if action in READ_ONLY and path.endswith('/continuity'):
                 chat.invalid = True
@@ -556,7 +650,7 @@ def start(action, profile, *, library=False, tool_source=None):
             self.send_error(404)
 
         def do_POST(self):
-            if action in INTENTS and INTENT_HEADER in self.headers:
+            if has_tool_headers(self.headers):
                 chat.invalid = True
                 return self.send_error(405)
             try:

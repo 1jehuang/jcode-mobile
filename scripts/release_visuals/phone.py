@@ -47,10 +47,12 @@ OFFLINE_SETTINGS = ('privacy-settings', 'ring-glasses', *(s for s in SETTINGS_SE
 TOOL_CHATS = ('same-chat-tool-start', 'same-chat-tool-running', 'same-chat-tool-results')
 INTENT_CHATS = ('same-chat-intent-start', 'same-chat-intent-running', 'same-chat-intent-succeeded',
                 'same-chat-intent-failed', 'same-chat-intent-fallback')
+RECEIPT_CHATS = ('same-chat-receipt-sizes', 'same-chat-receipt-edit', 'same-chat-receipt-reopened')
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
              'same-chat-unconfirmed': 'send-text', 'same-chat-owner': 'send-text', 'same-chat-echo': None,
-             'same-chat-paused': None, 'same-chat-paused-large': None, **dict.fromkeys((*TOOL_CHATS, *INTENT_CHATS))}
+             'same-chat-paused': None, 'same-chat-paused-large': None,
+             **dict.fromkeys((*TOOL_CHATS, *INTENT_CHATS, *RECEIPT_CHATS))}
 MATCHED_CHATS = ('md-mermaid-loop', 'md-mermaid-wire')
 CONTINUITY = {**dict.fromkeys(MATCHED_CHATS),
               'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,

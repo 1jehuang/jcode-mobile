@@ -302,7 +302,7 @@ impl Line {
                 && let Some(name) = session_facts::clean(Some(&call.name))
             {
                 fields.push(format!("last: {}", one_line(name)));
-                if let Some(intent) = &call.preview_intent {
+                if let Some(intent) = call.preview_intent() {
                     fields.push(one_line(intent));
                 }
             }

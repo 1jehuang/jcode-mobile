@@ -32,7 +32,7 @@ fn followed_stream_and_thinking_transitions_anchor_in_the_same_layout(cx: &mut T
             app.session.transcript[0].tool_calls = if step % 3 == 1 {
                 vec![jcode_mobile_core::ToolCall {
                     id: "transition-tool".into(), name: "read".into(),
-                    preview_intent: None,
+                    preview: None,
                     input: r#"{"path":"fixture.rs"}"#.into(),
                     output: String::new(), status: ToolStatus::Running,
                 }]
@@ -325,7 +325,7 @@ fn live_tools_release_follow_on_small_upward_scroll(cx: &mut TestAppContext) {
             tool_calls: vec![jcode_mobile_core::ToolCall {
                 id: "live-tool".into(),
                 name: "bash".into(),
-                preview_intent: None,
+                preview: None,
                 input: r#"{"intent":"Inspect files"}"#.into(),
                 output: String::new(),
                 status: ToolStatus::Running,

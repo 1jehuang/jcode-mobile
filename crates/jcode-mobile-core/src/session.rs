@@ -249,14 +249,47 @@ pub enum ToolStatus {
 pub struct ToolCall {
     pub id: String,
     pub name: String,
-    /// Display-only intent from a live continuity preview, never tool arguments.
-    pub preview_intent: Option<String>,
+    /// Display metadata only. Never put a preview in executable input or output.
+    pub preview: Option<Box<ToolPreview>>,
     pub input: String,
     pub output: String,
     pub status: ToolStatus,
 }
 
+/// Only live continuity rows use this. An absent length is not an empty result.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolPreview {
+    pub intent: Option<String>,
+    pub output_bytes: Option<usize>,
+    pub changes: Option<(usize, usize)>,
+}
+
+impl ToolPreview {
+    fn from_input(input: &serde_json::Value, status: &ToolStatus) -> Option<Box<Self>> {
+        let intent = preview_intent(input);
+        let number = |value: &serde_json::Value| usize::try_from(value.as_u64()?).ok();
+        let output_bytes = match status {
+            ToolStatus::Succeeded | ToolStatus::Failed(_) => input.get("output_bytes").and_then(number),
+            _ => None,
+        };
+        if intent.is_none() && output_bytes.is_none() {
+            return None;
+        }
+        let changes = if *status == ToolStatus::Succeeded && output_bytes.is_some_and(|n| n > 0) {
+            input.get("changes").and_then(|value| {
+                let [added, removed] = value.as_array()?.as_slice() else { return None };
+                Some((number(added)?, number(removed)?))
+            }).filter(|&lines| lines != (0, 0))
+        } else { None };
+        Some(Box::new(Self { intent, output_bytes, changes }))
+    }
+}
+
 impl ToolCall {
+    pub fn preview_intent(&self) -> Option<&str> {
+        self.preview.as_ref()?.intent.as_deref()
+    }
+
     fn settled_preview(&self) -> bool {
         self.name == crate::inline_html::NAME
             && !matches!(self.status, ToolStatus::StreamingInput | ToolStatus::Running)
@@ -264,7 +297,7 @@ impl ToolCall {
 
     fn new(id: impl Into<String>, name: impl Into<String>, status: ToolStatus) -> Self {
         Self {
-            id: id.into(), name: name.into(), preview_intent: None,
+            id: id.into(), name: name.into(), preview: None,
             input: String::new(), output: String::new(), status,
         }
     }
@@ -2216,6 +2249,7 @@ impl SessionState {
             // share one entry, matching how live tool events group.
             let status = match m.role.as_str() {
                 "tool" => Some(ToolStatus::Succeeded),
+                "tool_error" => Some(ToolStatus::Failed(String::new())),
                 "tool_start" if active_continuity => Some(ToolStatus::StreamingInput),
                 "tool_running" if active_continuity => Some(ToolStatus::Running),
                 "tool_succeeded" if active_continuity => Some(ToolStatus::Succeeded),
@@ -2225,14 +2259,14 @@ impl SessionState {
             if let Some(status) = status {
                 let Some(tool) = m.tool else { continue };
                 let mut card = ToolCall::new(tool.id, tool.name, status);
-                if m.role == "tool" {
+                if matches!(m.role.as_str(), "tool" | "tool_error") {
                     // Committed history and legacy, name-only successes.
                     card.input = tool_input_text(tool.input);
                     card.output = m.content;
                 } else {
                     // Never project arguments, results or error text from a
                     // preview, even for a successful inline HTML tool.
-                    card.preview_intent = preview_intent(&tool.input);
+                    card.preview = ToolPreview::from_input(&tool.input, &card.status);
                 }
                 match transcript.last_mut() {
                     Some(e) if e.role == Role::Assistant && !e.tool_calls.is_empty() => e.tool_calls.push(card),
@@ -2818,7 +2852,8 @@ mod tests {
         assert_eq!(rows[4].text, "Checking the result.");
         assert_eq!(rows[5].tool_calls, [
             ToolCall::new("c", "edit", ToolStatus::Failed(String::new())),
-            ToolCall { preview_intent: Some("Show summary".into()), ..ToolCall::new("page", NAME, ToolStatus::Succeeded) },
+            ToolCall { preview: Some(Box::new(ToolPreview { intent: Some("Show summary".into()), ..Default::default() })),
+                ..ToolCall::new("page", NAME, ToolStatus::Succeeded) },
             ToolCall::new("d", "search", ToolStatus::Succeeded),
         ]);
         assert!(rows[5].tool_calls[1].inline_document().is_none());
@@ -2828,6 +2863,29 @@ mod tests {
         assert_eq!(ready.transcript, ordinary.transcript);
         let ids: Vec<_> = ready.transcript.iter().flat_map(|e| &e.tool_calls).map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["old", "d"]);
+    }
+
+    #[test]
+    fn continuity_tools_count_only_verified_terminal_results() {
+        use serde_json::json;
+        let data = json!({"output_bytes": 100, "changes":[2,1]});
+        for status in [ToolStatus::StreamingInput, ToolStatus::Running, ToolStatus::Unknown] {
+            assert_eq!(ToolPreview::from_input(&data, &status), None);
+        }
+        let preview = |input| ToolPreview::from_input(&input, &ToolStatus::Succeeded);
+        for bad in [json!(-1), json!(0.5), json!("36"), json!(null), json!(true)] {
+            assert_eq!(preview(json!({"output_bytes":bad, "changes":[1,0]})), None);
+        }
+        for changes in [json!([1]), json!([1,0,3]), json!([0,0]), json!(["4",0]), json!([1,-1])] {
+            let p = preview(json!({"output_bytes":100, "changes":changes})).unwrap();
+            assert_eq!((p.output_bytes, p.changes), (Some(100), None));
+        }
+        let empty = preview(json!({"output_bytes":0, "changes":[2,1]})).unwrap();
+        assert_eq!((empty.output_bytes, empty.changes), (Some(0), None));
+        let failed = ToolPreview::from_input(&data, &ToolStatus::Failed(String::new())).unwrap();
+        assert_eq!((failed.output_bytes, failed.changes), (Some(100), None));
+        let done = preview(data).unwrap();
+        assert_eq!((done.output_bytes, done.changes), (Some(100), Some((2,1))));
     }
 
     #[test]

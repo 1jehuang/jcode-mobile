@@ -108,10 +108,10 @@ impl Server {
         );
         assert_eq!(headers.contains_key("x-jcode-tenant-grant"), turn || path.ends_with("/continuity"));
         assert_eq!(headers.contains_key("x-jcode-turn-id"), turn);
-        assert_eq!(
-            headers.get("x-jcode-phone-tool-intents").map(String::as_str),
-            (method == "GET" && path.ends_with("/continuity")).then_some("1")
-        );
+        for key in ["x-jcode-phone-tool-intents", "x-jcode-phone-tool-metrics"] {
+            assert_eq!(headers.get(key).map(String::as_str),
+                (method == "GET" && path.ends_with("/continuity")).then_some("1"));
+        }
         let size = headers.get("content-length").map_or(0, |v| v.parse::<usize>().unwrap());
         let mut bytes = vec![0; size];
         input.read_exact(&mut bytes).unwrap();

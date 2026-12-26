@@ -345,6 +345,84 @@ fn continuity_tools_keep_live_intents_on_the_card_and_in_latest(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn continuity_tools_show_the_same_receipts_before_and_after_commit(cx: &mut gpui::TestAppContext) {
+    use crate::tool_summary::{call_headline, output_badge, text_badge};
+    use gpui::{px, size};
+
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, open);
+    let edit = "Edited f: replaced 1 occurrence(s)\n1- before\n1+ after\n2+ 界";
+    let error = "🦀".repeat(20000);
+    let mut committed = ready();
+    committed.revision = Some(TURN.into());
+    committed.history = Some(serde_json::from_value(json!({"ev":"history", "session_id":SID, "messages":[
+        {"role":"user", "content":"Make the change"},
+        {"role":"tool", "content":edit, "tool":{"id":"change", "name":"edit", "input":{"intent":"Update docs", "file_path":"f"}}},
+        {"role":"tool_error", "content":error, "tool":{"id":"verify", "name":"bash", "input":{"intent":"Check links", "command":"check"}}}
+    ]})).unwrap());
+    let mut live = active();
+    live.history = Some(serde_json::from_value(json!({"ev":"history", "session_id":SID, "messages":[
+        {"role":"user", "content":"Make the change"},
+        {"role":"tool_succeeded", "content":"", "tool":{"id":"change", "name":"edit",
+            "input":{"intent":"Update docs", "output_bytes":edit.len(), "changes":[2,1]}}},
+        {"role":"tool_failed", "content":"", "tool":{"id":"verify", "name":"bash",
+            "input":{"intent":"Check links", "output_bytes":error.len()}}}
+    ]})).unwrap());
+    let mut sizes = Vec::new();
+    for (i, mut snapshot) in [live, committed].into_iter().enumerate() {
+        view.update(cx, |app, cx| {
+            receive(app, tab, snapshot.clone(), cx);
+            snapshot.history = None;
+            receive(app, tab, snapshot, cx);
+            let calls = &app.session.transcript[1].tool_calls;
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].status, ToolStatus::Succeeded);
+            assert!(matches!(calls[1].status, ToolStatus::Failed(_)));
+            let t = crate::theme::Theme::pure_black();
+            for (call, intent, text) in [(&calls[0], "Update docs", edit), (&calls[1], "Check links", error.as_str())] {
+                assert_eq!(call_headline(call).as_deref(), Some(intent));
+                assert_eq!(output_badge(call, &t), Some(text_badge(text, &t)));
+                assert_eq!(call.output.is_empty(), i == 0);
+                assert_eq!(call.input.is_empty(), i == 0);
+            }
+            assert_eq!(output_badge(&calls[1], &t).unwrap().0, "~20k tok");
+            assert_eq!(app.composer.read(cx).text(), DRAFT);
+        });
+        let mut observed = Vec::new();
+        for (width, scale) in [(390., 1.), (320., 1.6)] {
+            let _settings = crate::system::settings_fixture(scale, true, true);
+            cx.simulate_resize(size(px(width), px(844.)));
+            view.update(cx, |app, cx| {
+                app.device = Some((width, 844.));
+                cx.notify();
+            });
+            draw(cx);
+            for (card, headline, badge) in [
+                ("tool-change", "tool-headline-change", "tool-tokens-change"),
+                ("tool-verify", "tool-headline-verify", "tool-tokens-verify"),
+            ] {
+                let row = cx.debug_bounds(card).unwrap();
+                let label = cx.debug_bounds(headline).unwrap();
+                let tokens = cx.debug_bounds(badge).unwrap();
+                assert!(row.left() >= px(0.) && row.right() <= px(width));
+                assert_eq!(tokens.right(), row.right());
+                assert!(label.size.width > px(0.) && label.right() < tokens.left());
+                observed.push((row.size, label.size, tokens.size));
+            }
+            let added = cx.debug_bounds("tool-added-change").unwrap();
+            let removed = cx.debug_bounds("tool-removed-change").unwrap();
+            assert!(cx.debug_bounds("tool-headline-change").unwrap().right() < added.left());
+            assert!(added.right() < removed.left());
+            assert!(removed.right() < cx.debug_bounds("tool-tokens-change").unwrap().left());
+            assert!(cx.debug_bounds("tool-added-verify").is_none());
+        }
+        sizes.push(observed);
+    }
+    assert_eq!(sizes[0], sizes[1]);
+    view.update(cx, |app, _| app.offline = true);
+}
+
+#[gpui::test]
 fn continuity_tools_stop_only_unfinished_spinners_on_blocked_history(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

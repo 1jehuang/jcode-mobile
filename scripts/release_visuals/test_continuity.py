@@ -185,10 +185,11 @@ class ContinuityTests(unittest.TestCase):
                     self.assertEqual(set(tool['tool']), {'id', 'name'})
 
     def test_active_comparisons_use_two_native_receipts_and_bind_the_checker_to_their_sources(self):
+        stills = (fixture.ECHO, *fixture.PAUSED, *fixture.TOOLS, *fixture.INTENTS, *fixture.RECEIPTS)
         self.assertEqual(phone.FOLLOWUPS, dict.fromkeys(fixture.ACTIVE_SEND, 'send-text')
-                         | dict.fromkeys((fixture.ECHO, *fixture.PAUSED, *fixture.TOOLS, *fixture.INTENTS)))
+                         | dict.fromkeys(stills))
         self.assertEqual(phone.FOLLOWUP_ACTIONS, {*fixture.FOLLOWUPS, *fixture.PAUSED, *fixture.TOOLS,
-                                                 *fixture.INTENTS, 'library-live',
+                                                 *fixture.INTENTS, *fixture.RECEIPTS, 'library-live',
                                                  'library-interleave', 'library-missed', 'library-echo',
                                                  'library-paused', 'library-paused-large'})
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -280,12 +281,16 @@ class ContinuityTests(unittest.TestCase):
             with self.subTest(name=name), patch.object(fixture, '_private'):
                 if name in fixture.INTENTS:
                     chat = fixture.IntentChat(name)
+                elif name in fixture.RECEIPTS:
+                    chat = fixture.ReceiptChat(name)
                 elif name in fixture.TOOLS:
                     chat = fixture.ToolChat(name, 'candidate')
                 else:
                     chat = fixture.Chat(name)
                 touch = Mock()
                 chat.interact(touch)
+                if name in fixture.RECEIPTS:
+                    touch.assert_not_called()
                 if name == 'same-chat-copy':
                     touch.assert_called_once()
                     self.assertIn('mouseup', touch.call_args.args)
@@ -480,7 +485,93 @@ class FollowupTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'opt-in'):
             chat.check('candidate')
 
-    def test_tool_intent_opt_in_never_leaves_the_mobile_gateway_continuity_get(self):
+    def receipt_pair(self, action):
+        scene = dict(fixture=action, before='build-1', after='build-2')
+        self.assertEqual(phone.size(scene), (390, 844))
+        relay = '/v1/mobile/sessions/' + fixture.SESSION + '?after_seq=-1&tail=1&prompt_hint=1'
+        path = fixture.CONTINUITY_PATH
+        old = self.read | {'X-Jcode-Phone-Tool-Intents': '1'}
+        new = old | {'X-Jcode-Phone-Tool-Metrics': '1'}
+
+        def project(side, source, headers):
+            self.assertEqual(render._preview(scene, side),
+                             (previews.CONTINUITY_PREFIX + scene[side], previews.CONTINUITY_FIXTURE))
+            chat = self.service(action)
+            page = self.request(relay, self.relay_auth, relay=True)
+            self.assertEqual([(r['role'], r['text']) for r in page['messages']], list(fixture.ReceiptChat.history))
+            view = self.request(path, headers)
+            if action == fixture.RECEIPT_REOPENED:
+                self.assertEqual((view['state'], view['revision']), ('ready', fixture.TURN))
+                self.assertNotIn('active_turn_id', view)
+            else:
+                self.assertEqual((view['state'], view['active_turn_id']), ('active', fixture.TURN))
+            self.assertNotIn('history', self.request(path, headers | {'X-Jcode-Continuity-Known': view['cursor']}))
+            self.assertEqual(view, self.request(path, headers))
+            chat.check(source)
+            with self.assertRaisesRegex(RuntimeError, 'metrics opt-in'):
+                chat.check('candidate' if source == 'baseline' else 'baseline')
+            rows = view['history']['messages']
+            return page, [r for r in rows if 'tool' not in r], [r for r in rows if 'tool' in r]
+
+        old_page, old_text, before = project('before', 'baseline', old)
+        page, text, after = project('after', 'candidate', new)
+        self.assertEqual((page, text), (old_page, old_text))
+        return before, after
+
+    def test_receipt_sizes_cover_all_three_tiers_without_badging_running_calls(self):
+        self.assertEqual(phone.RECEIPT_CHATS, fixture.RECEIPTS)
+        before, after = self.receipt_pair(fixture.RECEIPT_SIZES)
+        self.assertEqual(len(before), len(after))
+        self.assertEqual([r['role'] for r in before], ['tool_succeeded'] * 3 + ['tool_running'])
+        for old, new, size in zip(before, after, (6400, 16000, 48000, None)):
+            tool = old['tool']
+            self.assertEqual(set(tool['input']), {'intent'})
+            self.assertEqual(old['content'], '')
+            expected = tool['input'] | (dict(output_bytes=size) if size is not None else {})
+            self.assertEqual(new, old | dict(tool=tool | dict(input=expected)))
+
+    def test_receipts_match_the_committed_edit_and_keep_failure_on_reopen(self):
+        before, live = self.receipt_pair(fixture.RECEIPT_EDIT)
+        old, saved = self.receipt_pair(fixture.RECEIPT_REOPENED)
+        self.assertEqual([r['role'] for r in old], ['tool', 'tool'])
+        self.assertEqual(saved, [old[0], old[1] | dict(role='tool_error')])
+        self.assertEqual(saved[0]['tool']['input']['file_path'], 'guide.md')
+        self.assertIn('@@ -1 +1,3 @@', saved[0]['content'])
+        self.assertEqual(saved[1]['tool']['input']['command'], 'check-links guide.md')
+        self.assertIn('timed out', saved[1]['content'])
+        for rows in (before, live):
+            self.assertEqual([r['role'] for r in rows], ['tool_succeeded', 'tool_failed'])
+        for original, current, committed in zip(before, live, saved):
+            tool = committed['tool']
+            intent = dict(intent=tool['input']['intent'])
+            self.assertEqual(original, dict(role=current['role'], tool=tool | dict(input=intent), content=''))
+            metrics = intent | dict(output_bytes=len(committed['content'].encode()))
+            if tool['name'] == 'edit':
+                metrics['changes'] = [3, 1]
+            self.assertEqual(current, original | dict(tool=tool | dict(input=metrics)))
+
+    def test_receipt_opt_ins_must_both_match_even_on_conditional_polls(self):
+        path = fixture.CONTINUITY_PATH
+        old = self.read | {fixture.INTENT_HEADER: '1'}
+        new = old | {fixture.METRICS_HEADER: '1'}
+        for headers in (self.read, self.read | {fixture.METRICS_HEADER: '1'},
+                        *(old | {fixture.METRICS_HEADER: value} for value in ('0', 'true', '1, 1', ''))):
+            chat = self.service(fixture.RECEIPT_EDIT)
+            chat.page(False)
+            view = self.request(path, headers)
+            self.assertNotIn('output_bytes', json.dumps(view))
+            for source in ('baseline', 'candidate'):
+                with self.assertRaisesRegex(RuntimeError, 'metrics opt-in'):
+                    chat.check(source)
+        for action in fixture.RECEIPTS:
+            chat = self.service(action)
+            chat.page(False)
+            current = self.request(path, new)
+            self.assertNotIn('history', self.request(path, old | {'X-Jcode-Continuity-Known': current['cursor']}))
+            with self.assertRaisesRegex(RuntimeError, 'metrics opt-in'):
+                chat.check('candidate')
+
+    def test_tool_opt_ins_never_leave_the_mobile_gateway_continuity_get(self):
         path = '/v1/sessions/' + fixture.SESSION + '/continuity'
         exchange = dict(account_token=fixture.TOKEN, provider='openai', credentials={})
         for endpoint, headers, body, relay in (
@@ -489,13 +580,15 @@ class FollowupTests(unittest.TestCase):
                 (path, self.read | self.relay_auth, None, False), (path, self.write, None, False),
                 (path, self.read | {'X-Jcode-Continuity-View': 'desktop'}, None, False),
                 (path + '?extra=1', self.read, None, False), (self.progress, self.read, None, False)):
-            with self.subTest(endpoint=endpoint, headers=headers):
-                chat = self.service(fixture.INTENT_RUNNING)
-                self.request(endpoint, headers | {fixture.INTENT_HEADER: '1'}, body, relay=relay,
-                             status=405 if body else 404)
-                self.assertTrue(chat.invalid)
-                self.assertFalse(chat.states)
-                self.assertIsNone(chat.sent)
+            for action, header in ((fixture.INTENT_RUNNING, fixture.INTENT_HEADER),
+                                   (fixture.RECEIPT_EDIT, fixture.INTENT_HEADER),
+                                   (fixture.RECEIPT_REOPENED, fixture.METRICS_HEADER)):
+                with self.subTest(endpoint=endpoint, headers=headers, action=action, header=header):
+                    chat = self.service(action)
+                    self.request(endpoint, headers | {header: '1'}, body, relay=relay, status=405 if body else 404)
+                    self.assertTrue(chat.invalid)
+                    self.assertFalse(chat.states)
+                    self.assertIsNone(chat.sent)
 
     def active(self, action, library=False):
         chat = self.service(action, library)

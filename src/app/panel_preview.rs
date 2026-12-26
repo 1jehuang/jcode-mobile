@@ -221,7 +221,7 @@ A second line to preserve measured height."),
             app.session.transcript[3].tool_calls.push(jcode_mobile_core::ToolCall {
                 id: "preview-fixture".into(),
                 name: "Read".into(),
-                preview_intent: None,
+                preview: None,
                 input: "{\"path\":\"fixture.rs\"}".into(),
                 output: "First output line
 Second output line
