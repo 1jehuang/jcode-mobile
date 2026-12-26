@@ -4,13 +4,21 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798306671, Steadier inline HTML scrolling, December 26, 2026 (UTC)
+
+- **Internal only.** At 18:20:54 UTC App Store Connect showed iOS 1.0 build `9c13dca5-d883-423e-8e6f-60b23ec9a714` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. All three parts accepted, upload `COMPLETE`.
+- Signed Mobile `ada2dce7c8d2db3c1e6d8037e0e1b72a6abee038`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `134`. IPA SHA-256 `8f5b650e601b14d840fd0d6a88fec08fcdddb513478a31ae482894fc2914f33b`. Source SHA-256 `48acde982048c3358630c960e3c393870c8651ee507ba4377582551cf07d9a60`.
+- Hosted workspace: 1,725 passed, 26 ignored. Clippy passed with warnings. The Swift regression caught a missed presentation turn before the fix and passed after it. GPUI's fractional scroll and reversal test found no extra loads or drift. No physical iPhone test.
+- Checked the signed source digest and all four arm64 signatures. Confirmed transaction-based Metal presentation and the ordered native HTML bridge in the IPA.
+- At 18:22:11 UTC the managed review queue was waiting for TestFlight review capacity. At 18:25:06 UTC the watcher announced this build internally in Discord message `1586449795617390696`. Verified the staged text and live message. No join link, attachments or embeds. Zero comparisons because the Linux phone preview cannot show a WebKit layer moving with a Metal frame.
+
 ## Build 1798306329, GitHub in a Cloud sandbox, December 26, 2026 (UTC)
 
 - **Internal only.** At 18:02:58 UTC App Store Connect showed iOS 1.0 build `1f552414-b09e-460d-a198-f13fdfcad08e` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. All three upload parts accepted, upload `COMPLETE`.
 - Signed Mobile `520f5e4364d81994c0e6cc3999fe1374dfa93313`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `133`. IPA SHA-256 `e9d23e8a5f26cca8db738582b4338a3ab87f20979e5da9068577f70ac32ed516`. Source SHA-256 `3aa91169b400efedcff25212769b77826e6a5cdbfba2da40c69ffad1b1b7c6e1`.
 - Hosted mobile workspace: 1,724 passed, 26 ignored. Clippy passed with warnings. Tests cover explicit paste and clipboard cleanup, per-account isolation, protected sign-out, and linked and unlinked Cloud turns. No physical phone or personal GitHub credentials used.
 - Verified the signed inputs and four arm64 signatures. Reviewed and independently replayed five full-phone Linux GPUI comparisons against #132: the Settings row, setup, verification, error and connected states. The staged bundle matched the reviewed JSON, SHA-256 `e4f1dd06c473cbc31f75c711d987c0b1669f3954c5c33c7f35cf3efb3ed81833`.
-- At 18:02:15 UTC the managed Public Beta queue reported five builds waiting for TestFlight review capacity with all six recent slots occupied.
+- At 18:02:15 UTC the managed review queue reported five builds waiting for TestFlight review capacity with all six recent slots occupied.
 - At 18:05:13 UTC the watcher announced the build internally in Discord message `1586444782077476904`. Verified both notes and all five captions. The five downloaded PNGs matched the reviewed files byte for byte. No join link.
 
 ## Build 1798257148, Inline HTML in ink, December 26, 2026 (UTC)

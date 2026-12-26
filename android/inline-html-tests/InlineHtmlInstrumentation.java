@@ -22,13 +22,19 @@ import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.SurfaceControl;
+import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.inspector.WindowInspector;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
@@ -392,6 +398,33 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
         throw new AssertionError("Missing " + (stripe ? "document stripe" : "neighbor"));
     }
 
+    // A View draw can be submitted while the previous buffer is still on
+    // screen. Fence the moving panel's own transaction and sample only once.
+    // Polling until the pixels match would hide the second move animation.
+    private void awaitPanelFrame(int clipTop) throws Exception {
+        CountDownLatch committed = new CountDownLatch(1);
+        runOnMainSync(() -> {
+            for (View root : WindowInspector.getGlobalWindowViews()) {
+                if (!(root.getLayoutParams() instanceof WindowManager.LayoutParams)) continue;
+                WindowManager.LayoutParams params = (WindowManager.LayoutParams) root.getLayoutParams();
+                if (params.type == WindowManager.LayoutParams.TYPE_APPLICATION_PANEL
+                        && params.y == Math.round(clipTop * density)) {
+                    SurfaceControl.Transaction frame = new SurfaceControl.Transaction();
+                    if (Build.VERSION.SDK_INT >= 35) {
+                        frame.addTransactionCompletedListener(host.getMainExecutor(), stats -> committed.countDown());
+                    } else {
+                        frame.addTransactionCommittedListener(host.getMainExecutor(),
+                                () -> root.postOnAnimation(committed::countDown));
+                    }
+                    check(root.getRootSurfaceControl().applyTransactionOnDraw(frame), "Panel frame not queued");
+                    root.invalidate();
+                    return;
+                }
+            }
+        });
+        check(committed.await(2, TimeUnit.SECONDS), "No panel frame at " + clipTop);
+    }
+
     private void movingCard(JSONObject neighbor) throws Exception {
         // The first button count arms the wrapper resize sentinel until the next tap.
         tap(70, 120);
@@ -408,14 +441,16 @@ public final class InlineHtmlInstrumentation extends Instrumentation {
             int hidden = i % 2 == 0 ? 0 : 36;
             JSONArray batch = new JSONArray(item(7, top, 300, hidden, false));
             check(surfaces.update(batch.put(neighbor).toString()), "Moving batch rejected");
+            awaitPanelFrame(top + hidden);
             waitForIdleSync();
             pointer(down, MotionEvent.ACTION_MOVE, 265, 200);
             Bitmap screen = getUiAutomation().takeScreenshot();
             try {
                 int actual = edge(screen, 140, 210, true) - offset;
-                check(Math.abs(actual - Math.round(top * density)) <= 1, "Document drift at " + i + ": " + actual);
-                check(Math.abs(edge(screen, 60, 150, false) - Math.round((top + hidden) * density)) <= 1,
-                        "Clip drift at " + i);
+                int clip = edge(screen, 60, 150, false);
+                check(Math.abs(actual - Math.round(top * density)) <= 1,
+                        "Document drift at " + i + ": " + actual + " vs " + Math.round(top * density) + ", clip " + clip);
+                check(Math.abs(clip - Math.round((top + hidden) * density)) <= 1, "Clip drift at " + i + ": " + clip);
                 check(height == 201, "Viewport resized or document reloaded at " + i);
                 check(Math.abs(edge(screen, 315, 350, false) - anchor) <= 1, "Neighbor moved at " + i);
                 check(drag == 0, "Stationary finger dragged chat at " + i);

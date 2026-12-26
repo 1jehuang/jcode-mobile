@@ -55,7 +55,9 @@ adb=("$SDK/platform-tools/adb" -s "$2")
 [[ "$("${adb[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]] || exit 1
 # Never replace an existing installation. Only remove the package we just installed.
 [[ -z "$("${adb[@]}" shell pm list packages "$PKG")" ]] || { echo "Test package already installed" >&2; exit 1; }
-"${adb[@]}" install -t "$OUT/test.apk"
+# A streamed install avoids an incremental native-library mapping fault on
+# the 16 KB page emulator before the test activity even starts.
+"${adb[@]}" install --no-incremental -t "$OUT/test.apk"
 trap '"${adb[@]}" uninstall "$PKG"; rm -rf "$STAGE"' EXIT
 python3 "$TEST/network.py" "$STAGE" "${adb[@]}" "$PKG/org.jcode.mobile.InlineHtmlInstrumentation" \
     | tr -d '\r' | tee "$OUT/result.txt"
