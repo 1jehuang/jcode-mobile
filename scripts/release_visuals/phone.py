@@ -24,7 +24,7 @@ PUBLIC_CONTINUITY = {'library-reply': 'same-chat-finish', 'library-send': 'same-
                      'library-missed': 'same-chat-missed', 'library-echo': 'same-chat-echo',
                      'library-paused': 'same-chat-paused', 'library-paused-large': 'same-chat-paused-large',
                      'library-loop': 'md-mermaid-loop', 'library-wire': 'md-mermaid-wire'}
-PUBLIC_NEW_TAB = ('atlas-places', 'atlas-home')
+PUBLIC_NEW_TAB = ('atlas-places', 'atlas-home', 'atlas-review')
 DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'git-clean': (390, 844), 'edit-menu': (390, 844), **PUBLIC_SYNC,
            **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY, *PUBLIC_NEW_TAB), (390, 844)),
@@ -67,7 +67,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'route-running', 'route-unpriced', 'route-partial',
-    'new-tab-places', 'new-tab-home',
+    'new-tab-places', 'new-tab-home', 'review-link',
 ), (390, 844))
 INTERNAL_LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
 INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *INTERNAL_LARGE_TEXT), (320, 568)))

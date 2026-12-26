@@ -1,0 +1,13 @@
+{
+  "before": "build-1798231787",
+  "after": "build-1798244982",
+  "title": "Places to start a chat",
+  "caption": "Tap + to check the signed-in account and choose a folder or a machine’s home.",
+  "alt_before": "Two common repos and an account usage card sit above an active Cloud conversation.",
+  "alt_after": "The Jcode account appears above trail-guide and lake-map. Laptop, Studio and Cloud VM each have a Home shortcut instead of a conversation list.",
+  "fixture": "new-tab-places",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [22, 444, 736, 760]
+}

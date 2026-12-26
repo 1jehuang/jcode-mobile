@@ -1,0 +1,13 @@
+{
+  "before": "build-1798231787",
+  "after": "build-1798244982",
+  "title": "Review a suggested site",
+  "caption": "The underline marks a link to review on your iPhone. The suggestion doesn’t open the site on its own.",
+  "alt_before": "The reply ends with Review the shop in Private Firefox in bold text.",
+  "alt_after": "Review the shop in Private Firefox is now an underlined link in the reply.",
+  "fixture": "review-link",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [14, 358, 584, 65]
+}

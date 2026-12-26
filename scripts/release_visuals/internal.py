@@ -167,6 +167,10 @@ def messages(action):
         add('user', 'Can you show the clip again?', images=[clip])
         tool('read', {'file_path': 'sample.mp4'}, 'Video: sample.mp4 (video/mp4)', images=[clip])
         add('assistant', 'Here it is.')
+    elif action == 'review-link':
+        add('user', 'Can I check the gear shop myself?')
+        add('assistant', 'You can check the address before opening it.\n\n'
+            '[Review the shop in Private Firefox](jcode-private://review/shop.example)')
     elif action == 'md-outline':
         add('user', 'Plan a morning at Pine Point.')
         add('assistant', '# Pine Point loop\n\n'
@@ -572,6 +576,11 @@ def start(action, profile):
 
         def do_POST(self):
             size = int(self.headers.get('Content-Length', 0))
+            # Keep the new tab's background Cloud probe pending. A refused
+            # loopback connection would add a retry clock to both captures.
+            if action in ('new-tab-places', 'new-tab-home') and self.path == '/cloud/host/connect':
+                threading.Event().wait(15)
+                return
             if (action in (*QUEUED, 'doom-send') and self.path == '/mobile/commands'
                     and not PENDING_INPUT.is_set() and 0 < size < 192):
                 expected = dict(kind='message', session_id='trail-0', text=QUEUE_INPUTS[0])
@@ -1018,7 +1027,7 @@ def interact(action, touch):
     elif action in ('start-tab', 'new-tab-places', 'new-tab-home', *REPOS):
         touch('mousemove', 830 if action in REPOS else 730, 140, 'click', 1)
         if action == 'new-tab-home':
-            touch('sleep', '0.75', 'mousemove', 390, 540, 'click', 1)
+            touch('sleep', '0.75', 'mousemove', 390, 610, 'click', 1)
         if action == 'more-folders':
             touch('sleep', '0.75', 'mousemove', 430, 1080, 'click', '--repeat', 32, '--delay', 30, 5)
         elif action == 'repo-start':

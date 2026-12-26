@@ -11,7 +11,7 @@ def inventory(action):
                   layout=dict(output=1, workspace=1, column=1, row=1, active=True, focused=True),
                   context=dict(runtime='serverless', execution_machine='Studio', session_actions=True,
                                model='gpt-5.1', auth_method='oauth'))
-    if action == 'atlas-home':
+    if action in ('atlas-home', 'atlas-review'):
         return [studio]  # No cwd, repo or usage card at the old build's tap location.
     if action != 'atlas-places':
         raise ValueError('Unknown public new tab')
@@ -29,10 +29,12 @@ def inventory(action):
 
 
 def interact(action, touch):
+    if action == 'atlas-review':
+        return  # Show the suggestion in the original chat. Never open it.
     touch('mousemove', 730, 140, 'click', 1)
     if action == 'atlas-home':
         # The same tap hits blank space on the earlier build. Never wait for a receipt.
-        touch('sleep', '0.75', 'mousemove', 390, 540, 'click', 1)
+        touch('sleep', '0.75', 'mousemove', 390, 610, 'click', 1)
 
 
 def start(action, profile):
@@ -49,6 +51,10 @@ def start(action, profile):
     history = {'/mobile/sessions/' + s['session_id']: s for s in sessions}
     messages = [dict(seq=0, role='user', text='What does the atlas show?'),
                 dict(seq=1, role='assistant', text='Parks and bike routes.')]
+    if action == 'atlas-review':
+        messages[0]['text'] = 'Where can I check the printed atlas?'
+        messages[1]['text'] = ('Check the suggested address first.\n\n'
+                               '[Review the shop in Private Firefox](jcode-private://review/books.example)')
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -77,6 +83,9 @@ def start(action, profile):
 
         def do_POST(self):
             size = int(self.headers.get('Content-Length', 0))
+            if self.path == '/cloud/host/connect':
+                threading.Event().wait(15)  # Avoid introducing a retry timer on loopback.
+                return
             if (action == 'atlas-home' and self.path == '/mobile/commands' and 0 < size < 128
                     and json.loads(self.rfile.read(size)) == dict(kind='local_home', session_id='atlas-0')):
                 threading.Event().wait(15)  # Keep the start pending, never create or send.

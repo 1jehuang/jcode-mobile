@@ -945,6 +945,12 @@ class InternalTests(unittest.TestCase):
         internal.interact('common-repos', touch)
         touch.assert_called_once_with('mousemove', 830, 140, 'click', 1)
 
+    def test_review_suggestion_is_only_chat_text_without_a_tap(self):
+        prompt, answer = internal.messages('review-link')
+        self.assertEqual(prompt['role'], 'user')
+        self.assertIn('](jcode-private://review/shop.example)', answer['text'])
+        internal.interact('review-link', self.fail)
+
     def test_new_tab_places_and_home_use_private_receivers_and_real_taps(self):
         for action in ('new-tab-places', 'new-tab-home'):
             self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
@@ -972,7 +978,7 @@ class InternalTests(unittest.TestCase):
                 self.assertEqual(rows, [receiver])
                 self.assertNotIn('cwd', receiver)
                 self.assertNotIn('account_usage', receiver['context'])
-                self.assertEqual(taps[1:], [('sleep', '0.75', 'mousemove', 390, 540, 'click', 1)])
+                self.assertEqual(taps[1:], [('sleep', '0.75', 'mousemove', 390, 610, 'click', 1)])
 
     def test_repo_gestures_page_or_type_without_sending(self):
         self.assertEqual(internal.REPOS, phone.REPOS)

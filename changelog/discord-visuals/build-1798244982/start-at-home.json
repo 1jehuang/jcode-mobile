@@ -1,0 +1,13 @@
+{
+  "before": "build-1798231787",
+  "after": "build-1798244982",
+  "title": "Start in a computer’s home folder",
+  "caption": "Choose Laptop even when it hasn’t reported a project folder. The editor is ready while the new chat starts.",
+  "alt_before": "A blank new tab offers no computer folder to choose. The composer shows Choose folder.",
+  "alt_after": "The new chat editor shows the home folder and Laptop while the computer connects.",
+  "fixture": "new-tab-home",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [18, 1300, 744, 340]
+}

@@ -14,7 +14,7 @@ else:
 class PublicNewTabTests(unittest.TestCase):
     def test_public_only_stills(self):
         pins = {'build-1': dict(revision='1'*40, staged=False), 'build-2': dict(revision='2'*40)}
-        for action in ('atlas-places', 'atlas-home'):
+        for action in ('atlas-places', 'atlas-home', 'atlas-review'):
             scene = dict(before='build-1', after='build-2', appearance='dark', fixture=action,
                          crop=[0, 0, 780, 1688], draft='')
             with self.assertRaises(ValueError):
@@ -33,9 +33,9 @@ class PublicNewTabTests(unittest.TestCase):
             self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '0')
             touch = Mock()
             atlas.interact(action, touch)
-            taps = [call('mousemove', 730, 140, 'click', 1)]
+            taps = [] if action == 'atlas-review' else [call('mousemove', 730, 140, 'click', 1)]
             if action == 'atlas-home':
-                taps.append(call('sleep', '0.75', 'mousemove', 390, 540, 'click', 1))
+                taps.append(call('sleep', '0.75', 'mousemove', 390, 610, 'click', 1))
             self.assertEqual(touch.call_args_list, taps)
 
     def test_destinations(self):

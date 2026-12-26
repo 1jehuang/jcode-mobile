@@ -1,0 +1,18 @@
+[
+  {
+    "text": "Tap + to see your Jcode account and frequently used folders and repos. New tabs no longer list past conversations. They’re still in the drawer.",
+    "scenes": ["new-tab"]
+  },
+  {
+    "text": "Under Home directories, tap a connected computer or Cloud workspace to start a fresh chat in its home folder.",
+    "scenes": ["new-tab", "start-at-home"]
+  },
+  {
+    "text": "Tap an underlined Private Firefox suggestion in chat to review a site or product before opening it.",
+    "scenes": ["review-link"]
+  },
+  {
+    "text": "Pair a compatible computer in Settings to control a private Firefox window from your iPhone. Address and card shortcuts each require separate biometric approval.",
+    "text_only": "Pairing, review, browser control and Quick Fill require the iOS bridge, a paired host and device authentication. Linux phone previews cannot show those screens."
+  }
+]
