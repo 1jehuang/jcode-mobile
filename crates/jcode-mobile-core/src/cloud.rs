@@ -343,9 +343,11 @@ impl AccountStore {
         }
     }
     pub fn load(&self) -> Option<Account> {
+        let mut session = crate::github::session();
         #[cfg(target_os = "ios")]
         {
-            if let Some(a) = keychain::load() {
+            session.clear();
+            if let Some(a) = keychain::load(&mut session) {
                 return Some(a);
             }
             if keychain::locked() {
@@ -353,37 +355,48 @@ impl AccountStore {
             }
             // One-time migration from the pre-Keychain file store.
             let a = self.load_file()?;
-            if keychain::save(&a).is_ok() {
+            if keychain::save(&a, None).is_ok() {
                 self.clear_file();
+                session.activate(&a);
             }
             Some(a)
         }
         #[cfg(target_os = "android")]
         {
+            session.clear();
             let bytes = android_account_storage().ok()?.read().ok()??;
-            serde_json::from_slice(&bytes).ok()
+            let account = serde_json::from_slice(&bytes).ok()?;
+            session.restore(&account, &bytes);
+            Some(account)
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        self.load_file()
+        {
+            let account = self.load_file();
+            match &account {
+                Some(account) => session.activate(account),
+                None => session.clear(),
+            }
+            account
+        }
     }
     pub fn save(&self, account: &Account) -> std::io::Result<()> {
-        #[cfg(target_os = "ios")]
-        {
-            keychain::save(account)?;
-            self.clear_file();
-            Ok(())
-        }
-        #[cfg(target_os = "android")]
-        {
-            let bytes = serde_json::to_vec(account).map_err(std::io::Error::other)?;
-            android_account_storage()?.write(&bytes)?;
-            self.clear_file();
-            Ok(())
-        }
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        self.save_file(account)
+        crate::github::session().save_account(account, |_login| {
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            {
+                #[cfg(target_os = "ios")]
+                keychain::save(account, _login)?;
+                #[cfg(target_os = "android")]
+                android_account_storage()?.write(&crate::github::protected_bytes(account, _login)?)?;
+                self.clear_file();
+                Ok(())
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            self.save_file(account)
+        })
     }
     pub fn clear(&self) {
+        let mut session = crate::github::session();
+        session.clear();
         clear_warm_target();
         crate::cloud_direct::clear();
         crate::execution::clear_device();
@@ -429,6 +442,31 @@ impl AccountStore {
     }
 }
 
+/// Called under the same lock as save/clear. Read the current profile, not
+/// the snapshot the UI captured before the blocking GitHub request.
+pub(crate) fn save_github(
+    account: &Account,
+    login: Option<&crate::github::Login>,
+) -> std::io::Result<()> {
+    #[cfg(target_os = "ios")]
+    {
+        let bytes = keychain::read().map_err(std::io::Error::from_raw_os_error)?;
+        keychain::update(&crate::github::update_protected(&bytes, account, login)?)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let store = android_account_storage()?;
+        let bytes = store.read()?.ok_or(std::io::ErrorKind::NotFound)?;
+        store.write(&crate::github::update_protected(&bytes, account, login)?)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        // Desktop's account.json is not a secure store. Session memory only.
+        let _ = (account, login);
+        Ok(())
+    }
+}
+
 /// iOS Keychain (generic password item) holding the account JSON.
 #[cfg(target_os = "ios")]
 mod keychain {
@@ -445,13 +483,13 @@ mod keychain {
     /// errSecInteractionNotAllowed: protected data is not available yet.
     const INTERACTION_NOT_ALLOWED: i32 = -25308;
 
-    fn read() -> Result<Vec<u8>, i32> {
+    pub(super) fn read() -> Result<Vec<u8>, i32> {
         get_generic_password(SERVICE, ACCOUNT).map_err(|e| e.code())
     }
     pub fn locked() -> bool {
         matches!(read(), Err(INTERACTION_NOT_ALLOWED))
     }
-    pub fn load() -> Option<Account> {
+    pub fn load(session: &mut crate::github::Session) -> Option<Account> {
         let bytes = read().ok()?;
         let account: Account = serde_json::from_slice(&bytes).ok()?;
         // Items written before this fix used the default WhenUnlocked class,
@@ -465,11 +503,27 @@ mod keychain {
             let _ = std::fs::create_dir_all(marker.parent().unwrap());
             let _ = std::fs::write(&marker, b"1");
         }
+        session.restore(&account, &bytes);
         Some(account)
     }
-    pub fn save(account: &Account) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec(account).map_err(std::io::Error::other)?;
-        write(&bytes)
+    pub fn save(account: &Account, login: Option<&crate::github::Login>) -> std::io::Result<()> {
+        write(&crate::github::protected_bytes(account, login)?)
+    }
+    // A GitHub edit must neither replace the account item nor change its
+    // protection. SecItemUpdate fails if the sign-in has disappeared.
+    pub(super) fn update(bytes: &[u8]) -> std::io::Result<()> {
+        use core_foundation::data::CFData;
+        use security_framework::item::{
+            ItemClass, ItemSearchOptions, ItemUpdateOptions, ItemUpdateValue, update_item,
+        };
+        let mut query = ItemSearchOptions::new();
+        query
+            .class(ItemClass::generic_password())
+            .service(SERVICE)
+            .account(ACCOUNT);
+        let mut changes = ItemUpdateOptions::new();
+        changes.set_value(ItemUpdateValue::Data(CFData::from_buffer(bytes)));
+        update_item(&query, &changes).map_err(|e| std::io::Error::other(e.to_string()))
     }
     fn write(bytes: &[u8]) -> std::io::Result<()> {
         let mut options = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
@@ -507,13 +561,16 @@ pub fn account_from_jcode_config() -> Option<Account> {
     let api_base = get("JCODE_API_BASE")
         .filter(|b| b.starts_with("https://"))
         .unwrap_or_else(|| DEFAULT_API_BASE.into());
-    Some(Account {
+    let account = Account {
         given_name: None,
         name: None,
         api_key,
         email: get("JCODE_ACCOUNT_EMAIL"),
         api_base: api_base.trim_end_matches('/').into(),
-    })
+    };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    crate::github::session().activate(&account);
+    Some(account)
 }
 
 /// Mails a 6-digit code. Returns the login token for `verify_login`.
