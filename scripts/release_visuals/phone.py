@@ -70,6 +70,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'turn-working', 'turn-bash', 'turn-undated',
     'route-running', 'route-unpriced', 'route-partial',
+    'new-tab-ranked', 'new-tab-inline', 'new-tab-expanded',
     'new-tab-places', 'new-tab-home', 'review-link', 'private-steps', 'ring-glasses',
 ), (390, 844))
 INTERNAL_LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
@@ -161,7 +162,7 @@ def sandbox(scene, binary, fixture):
         if fixture is None:
             raise ValueError('Missing verified simulator')
         args.extend(['--ro-bind', str(fixture), '/fixture'])
-    if action in REPOS:
+    if action in (*REPOS, 'new-tab-ranked', 'new-tab-inline', 'new-tab-expanded'):
         env['JCODE_MOBILE_TEXT_SCALE'] = '0.8'
     if action in LARGE_TEXT:
         env['JCODE_MOBILE_TEXT_SCALE'] = '1.8'

@@ -981,6 +981,33 @@ class InternalTests(unittest.TestCase):
         internal.interact('common-repos', touch)
         touch.assert_called_once_with('mousemove', 830, 140, 'click', 1)
 
+    def test_ranked_folders_share_recent_history_and_regular_phone(self):
+        now = 1_800_000_000
+        with patch.object(internal.time, 'time', return_value=now):
+            laptop = internal.inventory('new-tab-ranked')
+            for action in internal.RANKED:
+                self.assertNotIn(action, phone.DEVICES)
+                self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+                self.assertEqual(internal.inventory(action), laptop)
+            cloud = internal.ranked_catalog()['sessions']
+        old = [s for s in cloud if s['working_dir'] == '/projects/trail-guide']
+        self.assertGreater(len(old), len(laptop))
+        self.assertGreater(len({s['working_dir'] for s in cloud}), 7)
+        self.assertTrue(all(s['updated_at_ms'] <= now * 1000 - 28 * 86_400_000 for s in old))
+        self.assertTrue(all(0 < now * 1000 - s['updated_at_ms'] < 3_600_000 for s in laptop))
+        self.assertFalse(any(s['user_connected'] for s in cloud))
+
+    def test_ranked_folders_scroll_before_inline_tap_then_show_extra_rows(self):
+        touch = Mock()
+        internal.interact('new-tab-expanded', touch)
+        opened, scroll, tap, more = touch.call_args_list
+        self.assertEqual(opened.args, ('mousemove', 730, 140, 'click', 1))
+        self.assertEqual((scroll.args[-1], tap.args[-1], more.args[-1]), (5, 1, 5))
+        for action, expected in [('new-tab-ranked', [opened]), ('new-tab-inline', [opened, scroll])]:
+            touch.reset_mock()
+            internal.interact(action, touch)
+            self.assertEqual(touch.call_args_list, expected)
+
     def test_private_steps_only_show_inert_suggestions(self):
         self.assertEqual(phone.INTERNAL_DEVICES['private-steps'], (390, 844))
         self.assertNotIn('private-steps', phone.DEVICES)

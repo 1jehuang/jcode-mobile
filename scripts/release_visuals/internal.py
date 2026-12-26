@@ -27,6 +27,7 @@ DOOM = ('doom-menu', 'doom-scroll', 'doom-exit', 'doom-alone', 'doom-toggle', 'd
         *BACKLOG, *REVIEW_TABS)
 SIDEBAR = ('sidebar', 'swipe-tab', 'sidebar-closed', 'branch-search')
 SANDBOX = ('sandbox-working', 'sandbox-sidebar')
+RANKED = ('new-tab-ranked', 'new-tab-inline', 'new-tab-expanded')
 REPOS = ('common-repos', 'repo-start', 'more-folders')
 TAB_ACTIVITY = ('tab-activity', 'tab-activity-map')
 WORKING_TABS = (320, 376, 432)  # Centers in the expanded second workspace at 2x.
@@ -358,6 +359,17 @@ def repo_catalog(*, long_list=False):
     return dict(ev='sessions', sessions=sessions)
 
 
+def ranked_catalog():
+    # Eight old visits beat six fresh ones by count, not by weekly decay.
+    catalog = repo_catalog(long_list=True)
+    now = int(time.time()) * 1000
+    ages = {'/projects/trail-guide': 28, '/projects/ferry-times': 1, '/projects/field-notes': 2}
+    for i, row in enumerate(catalog['sessions']):
+        days = ages.setdefault(row['working_dir'], len(ages))
+        row.update(updated_at_ms=now - days * 86_400_000 - i * 60_000, user_connected=False)
+    return catalog
+
+
 def serving_context(action, *, refreshed=False):
     # Synthetic estimates are cumulative, with the same transcript on both
     # sides. Neither a real account nor an inference request is involved.
@@ -388,7 +400,7 @@ def serving_context(action, *, refreshed=False):
 
 
 def inventory(action):
-    if action in (*REPOS, 'new-tab-places', 'new-tab-home'):
+    if action in (*RANKED, *REPOS, 'new-tab-places', 'new-tab-home'):
         # One live receiver plus older chats put this computer second by use.
         rows = [dict(session_id=f'map-{i}', title='Lake map', source='local', host='Laptop',
                      cwd='/projects/lake-map', message_count=2, live=i == 0,
@@ -398,6 +410,11 @@ def inventory(action):
                                     session_actions=True, model='gpt-5.1', auth_method='oauth',
                                     account_usage=[dict(provider='openai', auth_method='oauth',
                                                         windows=[dict(label='5h', left_pct=76)])]))
+        if action in RANKED:
+            # Older, frequent projects compete with recent return visits.
+            now = int(time.time()) * 1000
+            for i, row in enumerate(rows):
+                row['updated_at_ms'] = now - (i + 1) * 60_000
         if action == 'new-tab-places':
             rows.append(dict(session_id='studio-0', title='Packing list', source='local', host='Studio',
                              message_count=2, live=True, updated_at_ms=1699999999990,
@@ -579,10 +596,10 @@ def start(action, profile):
         profile({'api_base': 'http://127.0.0.1:9', 'api_key': '', 'name': 'Offline preview'})
         ready.set()
         return ready
-    if action in ('common-repos', 'more-folders', 'new-tab-places'):
+    if action in (*RANKED, 'common-repos', 'more-folders', 'new-tab-places'):
         cache = Path('/tmp/home/.cache/jcode-mobile/session-list.json')
         cache.parent.mkdir(parents=True, exist_ok=True)
-        catalog = repo_catalog(long_list=action == 'more-folders')
+        catalog = ranked_catalog() if action in RANKED else repo_catalog(long_list=action == 'more-folders')
         if action == 'new-tab-places':
             # Keep the older app's active conversations visible below usage.
             catalog['sessions'] = [s for s in catalog['sessions'] if s['working_dir'] == '/projects/trail-guide']
@@ -600,7 +617,7 @@ def start(action, profile):
             size = int(self.headers.get('Content-Length', 0))
             # Keep the new tab's background Cloud probe pending. A refused
             # loopback connection would add a retry clock to both captures.
-            if action in ('new-tab-places', 'new-tab-home') and self.path == '/cloud/host/connect':
+            if action in (*RANKED, 'new-tab-places', 'new-tab-home') and self.path == '/cloud/host/connect':
                 threading.Event().wait(15)
                 return
             if (action in (*QUEUED, 'doom-send') and self.path == '/mobile/commands'
@@ -697,7 +714,7 @@ def start(action, profile):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # Sync rejects an empty bearer before contacting the loopback fixture.
     account = {'api_base': f'http://127.0.0.1:{server.server_port}', 'api_key': 'offline-sample', 'name': 'Offline preview'}
-    if action in ('new-tab-places', 'new-tab-home'):
+    if action in (*RANKED, 'new-tab-places', 'new-tab-home'):
         account.update(email='alex@example.invalid', name='Alex')
     profile(account)
     return ready
@@ -1046,8 +1063,15 @@ def interact(action, touch):
         touch('mousemove', 380, 545, 'click', '--repeat', 2, '--delay', 30, 4)
     elif action == 'read-reply':
         touch('mousemove', 380, 545, 'click', '--repeat', 9, '--delay', 30, 4)
-    elif action in ('start-tab', 'new-tab-places', 'new-tab-home', *REPOS):
+    elif action in ('start-tab', *RANKED, 'new-tab-places', 'new-tab-home', *REPOS):
         touch('mousemove', 830 if action in REPOS else 730, 140, 'click', 1)
+        if action in ('new-tab-inline', 'new-tab-expanded'):
+            # The regular phone's scrollable area cannot fit seven rows plus Home.
+            touch('sleep', '0.75', 'mousemove', 430, 1080, 'click', '--repeat', 2, '--delay', 30, 5)
+            if action == 'new-tab-expanded':
+                # Inline Show more, over the old build's inert account usage text.
+                touch('sleep', '0.4', 'mousemove', 390, 1080, 'click', 1)
+                touch('sleep', '0.4', 'click', '--repeat', 4, '--delay', 30, 5)
         if action == 'new-tab-home':
             touch('sleep', '0.75', 'mousemove', 390, 610, 'click', 1)
         if action == 'more-folders':
