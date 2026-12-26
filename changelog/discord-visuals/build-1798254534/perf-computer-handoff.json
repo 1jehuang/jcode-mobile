@@ -1,0 +1,14 @@
+{
+  "before": "build-1798253727",
+  "after": "build-1798254534",
+  "title": "Wait to send after reconnecting",
+  "performance": {
+    "before": 2008.62,
+    "after": 16.201,
+    "unit": "ms",
+    "method": "Reply already synced, GPUI loopback",
+    "statistic": "median",
+    "runs": 3,
+    "graphic": "bars"
+  }
+}

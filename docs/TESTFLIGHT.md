@@ -4,6 +4,14 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798254534, Quicker computer handoff, December 26, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `52bf6e31a3b1d19a13595b78949a6b83b40c838b`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `130`. IPA SHA-256 `68f30f1821035ea25c05382d3b9787a3db9ea92de3692832a9208221d18c2322`. Source SHA-256 `d5f98770de1d502a77f46059c19eacc419c3e41e55dbbf8bcd52d99f81e3bf08`.
+- Verified the archived inputs and four signed arm64 binaries. Hosted workspace: 1,701 top-level tests passed, 26 ignored. Clippy passed with warnings. Tests cover a reply following 64 rows without a prompt, sparse history, dictation, draft retention and rejection of stale or uncertain replies.
+- Matching reply, reconnect to Send ready: 2,008.306 / 2,009.065 / 2,008.620 ms on #129 and 16.203 / 16.201 / 15.801 ms on #130. Each run made one hosted read and two relay reads before, one hosted read and one relay read after. Linux GPUI debug loopback with an authenticated active chat, not a phone or network latency measurement.
+- Reproduce from each signed source with the same Jcode dependency pin. Copy only #130's `src/app/native_idle_http_tests.rs` to the #129 export. Run `justrust test --remote --locked -p jcode-mobile --lib benchmark_matching_handoff -- --ignored --nocapture` three times per side and compare median `send_ready_us`.
+
 ## Build 1798253727, Clear delivered follow-ups, December 26, 2026 (UTC)
 
 - **Internal only.** At 03:08:26 UTC App Store Connect showed iOS 1.0 build `7719be54-a88e-471b-95f3-68083ee10fec` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.

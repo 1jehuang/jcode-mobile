@@ -1,0 +1,8 @@
+[
+  {
+    "text": "Send your next message sooner when your computer already has the latest reply, even after a long series of tool calls or a dictated message.",
+    "scenes": [
+      "perf-computer-handoff"
+    ]
+  }
+]
