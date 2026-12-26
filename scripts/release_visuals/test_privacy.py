@@ -15,7 +15,7 @@ else:
 class PrivacyTests(unittest.TestCase):
     def test_only_internal_stills_with_fixed_inputs_on_both_stock_apps(self):
         pins = {'build-1': {'revision': '1'*40, 'staged': False}, 'build-2': {'revision': '2'*40}}
-        for fixture in ('privacy-sign-in', 'privacy-permission', 'privacy-settings'):
+        for fixture in (*phone.PRIVACY, 'ring-glasses'):
             scene = dict(before='build-1', after='build-2', fixture=fixture,
                          draft='', appearance='light', crop=[0, 0, 780, 1688])
             with self.subTest(fixture=fixture), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
@@ -34,12 +34,12 @@ class PrivacyTests(unittest.TestCase):
                 self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '0')
                 self.assertEqual(env.get('JCODE_MOBILE_PREVIEW_AI_PERMISSION'),
                                  '1' if fixture == 'privacy-permission' else None)
-                self.assertEqual(env.get('JCODE_MOBILE_DEMO'), 'todos' if fixture == 'privacy-settings' else None)
+                self.assertEqual(env.get('JCODE_MOBILE_DEMO'), 'todos' if fixture in phone.OFFLINE_SETTINGS else None)
                 self.assertFalse({'DISPLAY', 'JCODE_MOBILE_SEND', 'JCODE_MOBILE_USE_CLI_ACCOUNT',
                                   'JCODE_MOBILE_OPEN_URL'} & env.keys())
 
     def test_only_settings_uses_input_and_never_taps_a_policy_or_account_button(self):
-        for action in phone.PRIVACY:
+        for action in (*phone.PRIVACY, 'ring-glasses'):
             with (self.subTest(action=action), patch.object(phone, 'start_display'),
                   patch.object(phone, 'launch') as launch, patch.object(phone.time, 'sleep'),
                   patch.object(phone, '_profile', self.fail), patch.object(phone, '_start_privacy_home') as home,
@@ -50,11 +50,11 @@ class PrivacyTests(unittest.TestCase):
                 phone._inside(action)
                 self.assertEqual(home.called, action == 'privacy-permission')
                 self.assertEqual(home.return_value.called, home.called)
-                if action == 'privacy-settings':
+                if action in phone.OFFLINE_SETTINGS:
                     auto = Mock()
                     phone._interact_mic('voice-auto', auto)
                     scroll = call('mousemove', 390, 650, 'click', '--repeat', 12, '--delay', 55, 5)
-                    self.assertEqual(touch.call_args_list, auto.call_args_list + [scroll])
+                    self.assertEqual(touch.call_args_list, auto.call_args_list + [scroll] * (action == 'privacy-settings'))
                 else:
                     touch.assert_not_called()
 

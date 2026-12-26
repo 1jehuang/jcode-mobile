@@ -179,6 +179,14 @@ def messages(action):
         add('user', 'Can you show the clip again?', images=[clip])
         tool('read', {'file_path': 'sample.mp4'}, 'Video: sample.mp4 (video/mp4)', images=[clip])
         add('assistant', 'Here it is.')
+    elif action == 'private-steps':
+        # Identical suggestion text in each app. No real private window,
+        # unlock, biometric input, action or return message is simulated.
+        add('user', 'How can I get back to the shop?')
+        add('assistant', 'Unlock the tab you left open on your phone.\n\n'
+            '[Resume Private Firefox](jcode-private://step/resume)\n\n'
+            'If you want to check the next section instead:\n\n'
+            '[Review one scroll down](jcode-private://step/down)')
     elif action == 'review-link':
         add('user', 'Can I check the gear shop myself?')
         add('assistant', 'You can check the address before opening it.\n\n'

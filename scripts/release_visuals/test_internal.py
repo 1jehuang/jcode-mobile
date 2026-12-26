@@ -981,6 +981,16 @@ class InternalTests(unittest.TestCase):
         internal.interact('common-repos', touch)
         touch.assert_called_once_with('mousemove', 830, 140, 'click', 1)
 
+    def test_private_steps_only_show_inert_suggestions(self):
+        self.assertEqual(phone.INTERNAL_DEVICES['private-steps'], (390, 844))
+        self.assertNotIn('private-steps', phone.DEVICES)
+        prompt, answer = internal.messages('private-steps')
+        self.assertEqual(prompt['role'], 'user')
+        self.assertIn('](jcode-private://step/resume)', answer['text'])
+        self.assertIn('](jcode-private://step/down)', answer['text'])
+        self.assertNotIn('ticket', answer['text'])
+        internal.interact('private-steps', self.fail)
+
     def test_review_suggestion_is_only_chat_text_without_a_tap(self):
         prompt, answer = internal.messages('review-link')
         self.assertEqual(prompt['role'], 'user')

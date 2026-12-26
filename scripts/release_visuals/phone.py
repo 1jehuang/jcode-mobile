@@ -31,6 +31,8 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'library-paused-large': (320, 568)}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
 PRIVACY = ('privacy-sign-in', 'privacy-permission', 'privacy-settings')
+# Signed-out Settings in the stock offline demo. No account, server or Bluetooth.
+OFFLINE_SETTINGS = ('privacy-settings', 'ring-glasses')
 # Both sources need the native runner, even for a follow-up left in the editor.
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
@@ -68,7 +70,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'turn-working', 'turn-bash', 'turn-undated',
     'route-running', 'route-unpriced', 'route-partial',
-    'new-tab-places', 'new-tab-home', 'review-link',
+    'new-tab-places', 'new-tab-home', 'review-link', 'private-steps', 'ring-glasses',
 ), (390, 844))
 INTERNAL_LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
 INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *INTERNAL_LARGE_TEXT), (320, 568)))
@@ -136,8 +138,8 @@ def private_phone(binary, size, *, appearance, scale=2, draft='', motion=True):
 
 def sandbox(scene, binary, fixture):
     action = scene['fixture']
-    if action in PRIVACY and (scene['draft'] or 'video' in scene):
-        raise ValueError('Privacy previews require stills with an empty draft')
+    if action in (*PRIVACY, 'ring-glasses') and (scene['draft'] or 'video' in scene):
+        raise ValueError('Settings and privacy previews require stills with an empty draft')
     args, env = private_phone(binary, size(scene), appearance=scene['appearance'],
                               draft=scene['draft'], motion='video' in scene)
     if action in INTERNAL_DEVICES:
@@ -194,7 +196,7 @@ def sandbox(scene, binary, fixture):
         env['JCODE_MOBILE_DIAGNOSTICS_OFF'] = '1'
     if action == 'privacy-permission':
         env['JCODE_MOBILE_PREVIEW_AI_PERMISSION'] = '1'
-    if action in MIC_SETTINGS or action == 'privacy-settings':
+    if action in MIC_SETTINGS or action in OFFLINE_SETTINGS:
         env['JCODE_MOBILE_DEMO'] = 'todos'  # Offline phone mode, no profile.
     command = ['/usr/bin/python3', '-I', '/phone.py', action]
     if 'video' in scene:
@@ -419,7 +421,7 @@ def _inside(action, video=None, *coordinates):
     start_display(w, h)
     ready = internal = None
     mic = action in MIC or action == 'voice-signal'
-    if action in PRIVACY:
+    if action in PRIVACY or action in OFFLINE_SETTINGS:
         if action == 'privacy-permission':
             check_privacy = _start_privacy_home()
     elif mic:
@@ -526,7 +528,9 @@ def _inside(action, video=None, *coordinates):
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
         return
-    if action == 'privacy-settings':
+    if action == 'ring-glasses':
+        _open_settings(_xdotool)  # Capture the default Off row. Never tap the switch.
+    elif action == 'privacy-settings':
         _open_settings(_xdotool)
         # Scroll to the bottom on both layouts. Do not press any account button.
         _xdotool('mousemove', 390, 650, 'click', '--repeat', 12, '--delay', 55, 5)
