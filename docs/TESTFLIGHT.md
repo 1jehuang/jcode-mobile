@@ -6,9 +6,10 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1798255143, Saved computer folders on new tabs, December 26, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 03:51:16 UTC App Store Connect showed iOS 1.0 build `b9c803b3-2c7b-4237-bab3-05fe7cfb7613` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.
 - Signed Mobile `93f14365c134746e9e617015dea49a66c1a35d21`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `131`. IPA SHA-256 `846c664ae25b78d2adf87606f5081e383f41802080f964644d1e09f98d4d1b54`. Source SHA-256 `8cef0247b1d8edc7652ffd328a2039878143f3c561594ae921731e7b19058ebe`.
 - Verified archived inputs and all four signed arm64 binaries. Hosted workspace: 1,707 passed, 26 ignored. Clippy passed with warnings. Phone and docked GPUI tests cover ranking saved folders, exact computer and directory matching, changing live status during a tap, leaving the filter and keeping drafts. No physical iPhone test.
+- Reviewed two full-phone Linux GPUI comparisons against #130: the saved folder on a new tab and View chats opening its conversations. Independent replay passed. The staged bundle matched the reviewed SHA-256 `26fbf21f8044d103a950272f67504237000f86c31d78ffbf4eb806a07681f3c0`.
 
 ## Build 1798254534, Quicker computer handoff, December 26, 2026 (UTC)
 
