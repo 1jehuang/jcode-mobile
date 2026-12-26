@@ -97,11 +97,11 @@ impl MobileApp {
 
     pub(super) fn render_wearables_setting(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let on = self.prefs.wearables;
-        let title = if on { "Even ring and glasses: On" } else { "Even ring and glasses: Off" };
+        let title = if on { "Even R1 + G2: On" } else { "Even R1 + G2: Off" };
         let hint = if on {
             status(&self.wearables)
         } else {
-            "Connect an R1 ring and G2 glasses to this phone. Close the Even app first.".into()
+            "Close the Even app first. Turning this on connects your ring and shares the current chat with your glasses.".into()
         };
         div()
             .flex()
@@ -203,17 +203,26 @@ mod tests {
     #[gpui::test]
     fn the_switch_is_off_until_tapped(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
+        let _style = crate::system::settings_fixture(1.6, true, true);
+        cx.simulate_resize(gpui::size(gpui::px(320.), gpui::px(844.)));
         view.update(cx, |app, cx| {
             assert!(!app.prefs.wearables);
+            app.device = Some((320., 844.));
             app.screen = Screen::Settings;
             cx.notify();
         });
         settle_settings_fixture(&view, cx);
+        assert!(cx.debug_bounds("wearables").is_none());
+        tap(cx, "settings-devices");
         tap(cx, "wearables");
+        let b = cx.debug_bounds("wearables").unwrap();
+        assert!(b.left() >= gpui::px(0.) && b.right() <= gpui::px(320.), "{b:?}");
         view.read_with(cx, |app, _| {
             assert!(app.prefs.wearables);
             assert!(app.wearables.tasks.is_empty(), "offline previews never use Bluetooth");
         });
+        tap(cx, "wearables");
+        view.read_with(cx, |app, _| assert!(!app.prefs.wearables));
     }
 
     #[test]

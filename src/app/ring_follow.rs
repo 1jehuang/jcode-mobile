@@ -138,11 +138,11 @@ impl MobileApp {
 
     pub(super) fn render_ring_setting(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let on = self.prefs.follow_ring;
-        let title = if on { "Sync tabs with my computer: On" } else { "Sync tabs with my computer: Off" };
+        let title = if on { "Sync tabs: On" } else { "Sync tabs: Off" };
         let hint = match (on, &self.ring.status) {
-            (false, _) => "Keep this phone and your Jcode windows on the same chat, including when you swipe a ring.",
-            (true, Some(Update::Connected)) => "Connected. This phone and your computer stay on the same chat.",
-            (true, Some(Update::NoRelay)) => "No tab relay found on your cloud machine. Set it up on your computer first.",
+            (false, _) => "Follow the same chat on your phone and computer.",
+            (true, Some(Update::Connected)) => "Connected to your computer.",
+            (true, Some(Update::NoRelay)) => "No tab relay found. Set it up on your computer.",
             (true, Some(Update::Unreachable)) => "Can't reach your cloud machine. Trying again.",
             (true, _) => "Connecting to your cloud machine…",
         };
@@ -158,7 +158,7 @@ impl MobileApp {
                         this.prefs.follow_ring = !this.prefs.follow_ring;
                         if !this.offline && PrefsStore::default_location().save(&this.prefs).is_err() {
                             this.prefs.follow_ring = !this.prefs.follow_ring;
-                            this.toast("Could not save the ring setting.");
+                            this.toast("Could not save tab sync.");
                         } else {
                             crate::haptics::play(crate::haptics::Haptic::Selection);
                             this.sync_ring(true, cx);
@@ -238,13 +238,20 @@ mod tests {
     #[gpui::test]
     fn the_switch_is_off_until_tapped(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
+        let _style = crate::system::settings_fixture(1.6, true, true);
+        cx.simulate_resize(gpui::size(gpui::px(320.), gpui::px(844.)));
         view.update(cx, |app, cx| {
             assert!(!app.prefs.follow_ring);
+            app.device = Some((320., 844.));
             app.screen = Screen::Settings;
             cx.notify();
         });
         settle_settings_fixture(&view, cx);
+        assert!(cx.debug_bounds("follow-ring").is_none());
+        tap(cx, "settings-devices");
         tap(cx, "follow-ring");
+        let b = cx.debug_bounds("follow-ring").unwrap();
+        assert!(b.left() >= gpui::px(0.) && b.right() <= gpui::px(320.), "{b:?}");
         view.read_with(cx, |app, _| {
             assert!(app.prefs.follow_ring);
             assert!(app.ring.remote.is_none(), "offline previews never connect");

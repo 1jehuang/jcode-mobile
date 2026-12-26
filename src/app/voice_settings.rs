@@ -4,6 +4,7 @@ use super::*;
 
 #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
 pub(in crate::app) struct LastMic {
+    #[cfg_attr(not(test), allow(dead_code))]
     receipt: crate::voice_capture::startup::Receipt,
     pub(super) meter: Option<std::time::Instant>,
     pub(super) words: Option<std::time::Instant>,
@@ -19,6 +20,7 @@ impl LastMic {
         }
     }
 
+    #[cfg(test)]
     fn summary(&self) -> Option<String> {
         use crate::voice_capture::startup::Input;
         let report = self.receipt.audio.get()?;
@@ -66,15 +68,15 @@ impl MobileApp {
         let (title, hint) = if self.prefs.disable_bluetooth_mic {
             (
                 "Bluetooth mic: Off",
-                "Dictation uses your phone or a wired mic. Turn on to allow a headset.",
+                "Dictate with your phone or a wired mic.",
             )
         } else {
             (
                 "Bluetooth mic: Auto",
-                "iOS picks the dictation mic. If your headset is slow to start, try turning this off.",
+                "iOS can choose a headset. Turn off if it starts slowly.",
             )
         };
-        let column = div()
+        div()
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -97,15 +99,8 @@ impl MobileApp {
                         cx.notify();
                     })),
             )
-            .child(label(hint, t.text_secondary, 11.));
-        #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
-        let column = column.when_some(
-            self.voice.last_mic.as_ref().and_then(LastMic::summary),
-            |d, text| {
-                d.child(label(text, t.text, 11.).debug_selector(|| "dictation-timing".into()))
-            },
-        );
-        column.into_any_element()
+            .child(label(hint, t.text_secondary, 11.).whitespace_normal())
+            .into_any_element()
     }
 }
 
@@ -169,8 +164,8 @@ mod tests {
 
     #[gpui::test]
     fn dictation_mic_taps_are_reversible_and_timings_are_account_local(cx: &mut TestAppContext) {
-        let (view, cx) = mount(cx);
         for (width, scale) in [(390., 1.), (320., 1.6), (320., 1.8)] {
+            let (view, cx) = mount(cx);
             let _style = crate::system::settings_fixture(scale, scale > 1., width < 390.);
             cx.simulate_resize(gpui::size(px(width), px(844.)));
             view.update(cx, |app, cx| {
@@ -184,14 +179,12 @@ mod tests {
                 cx.notify();
             });
             settle_settings_fixture(&view, cx);
-            for selector in ["dictation-mic", "dictation-timing"] {
-                let b = cx.debug_bounds(selector).unwrap();
-                assert!(
-                    b.left() >= px(0.) && b.right() <= px(width),
-                    "{selector}: {b:?}"
-                );
-            }
+            assert!(cx.debug_bounds("dictation-mic").is_none());
+            tap(cx, "settings-devices");
             tap(cx, "dictation-mic");
+            assert!(cx.debug_bounds("dictation-timing").is_none());
+            let b = cx.debug_bounds("dictation-mic").unwrap();
+            assert!(b.left() >= px(0.) && b.right() <= px(width), "{b:?}");
             view.read_with(cx, |app, _| {
                 assert_eq!(app.dictation_mic(), Mic::Automatic);
                 assert!(
