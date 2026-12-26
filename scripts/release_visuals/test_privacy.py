@@ -15,7 +15,7 @@ else:
 class PrivacyTests(unittest.TestCase):
     def test_only_internal_stills_with_fixed_inputs_on_both_stock_apps(self):
         pins = {'build-1': {'revision': '1'*40, 'staged': False}, 'build-2': {'revision': '2'*40}}
-        for fixture in (*phone.PRIVACY, 'ring-glasses'):
+        for fixture in (*phone.PRIVACY, 'ring-glasses', *phone.SETTINGS_SECTIONS, *phone.CLEAR_MENU):
             scene = dict(before='build-1', after='build-2', fixture=fixture,
                          draft='', appearance='light', crop=[0, 0, 780, 1688])
             with self.subTest(fixture=fixture), patch.object(Path, 'glob', return_value=[Path('/usr/lvp.json')]):
@@ -34,7 +34,7 @@ class PrivacyTests(unittest.TestCase):
                 self.assertEqual(env['JCODE_MOBILE_KEYBOARD'], '0')
                 self.assertEqual(env.get('JCODE_MOBILE_PREVIEW_AI_PERMISSION'),
                                  '1' if fixture == 'privacy-permission' else None)
-                self.assertEqual(env.get('JCODE_MOBILE_DEMO'), 'todos' if fixture in phone.OFFLINE_SETTINGS else None)
+                self.assertEqual(env.get('JCODE_MOBILE_DEMO'), 'todos' if fixture in (*phone.OFFLINE_SETTINGS, *phone.CLEAR_MENU) else None)
                 self.assertFalse({'DISPLAY', 'JCODE_MOBILE_SEND', 'JCODE_MOBILE_USE_CLI_ACCOUNT',
                                   'JCODE_MOBILE_OPEN_URL'} & env.keys())
 

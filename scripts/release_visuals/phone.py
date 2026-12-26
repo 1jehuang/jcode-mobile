@@ -31,8 +31,12 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            'library-paused-large': (320, 568)}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
 PRIVACY = ('privacy-sign-in', 'privacy-permission', 'privacy-settings')
-# Signed-out Settings in the stock offline demo. No account, server or Bluetooth.
-OFFLINE_SETTINGS = ('privacy-settings', 'ring-glasses')
+# Physical pixels on the 390pt phone. Account is near the bottom of its
+# row, just below the old Guide button. All five taps are inert on #127.
+SETTINGS_SECTIONS = {'settings-home': None, 'settings-account': 318, 'settings-devices': 380,
+                     'settings-cloud': 484, 'settings-guide': 585, 'settings-saved': 318}
+CLEAR_MENU = ('clear-menu', 'clear-confirm')
+OFFLINE_SETTINGS = ('privacy-settings', 'ring-glasses', *(s for s in SETTINGS_SECTIONS if s != 'settings-saved'))
 # Both sources need the native runner, even for a follow-up left in the editor.
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
@@ -71,7 +75,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'turn-working', 'turn-bash', 'turn-undated',
     'route-running', 'route-unpriced', 'route-partial',
     'new-tab-ranked', 'new-tab-inline', 'new-tab-expanded',
-    'new-tab-places', 'new-tab-home', 'review-link', 'private-steps', 'ring-glasses',
+    'new-tab-places', 'new-tab-home', 'review-link', 'private-steps', 'ring-glasses', *SETTINGS_SECTIONS, *CLEAR_MENU,
 ), (390, 844))
 INTERNAL_LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
 INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *INTERNAL_LARGE_TEXT), (320, 568)))
@@ -139,7 +143,7 @@ def private_phone(binary, size, *, appearance, scale=2, draft='', motion=True):
 
 def sandbox(scene, binary, fixture):
     action = scene['fixture']
-    if action in (*PRIVACY, 'ring-glasses') and (scene['draft'] or 'video' in scene):
+    if action in (*PRIVACY, 'ring-glasses', *SETTINGS_SECTIONS, *CLEAR_MENU) and (scene['draft'] or 'video' in scene):
         raise ValueError('Settings and privacy previews require stills with an empty draft')
     args, env = private_phone(binary, size(scene), appearance=scene['appearance'],
                               draft=scene['draft'], motion='video' in scene)
@@ -193,11 +197,11 @@ def sandbox(scene, binary, fixture):
         env.update(JCODE_MOBILE_TABS='6', JCODE_MOBILE_TEXT_SCALE='0.84')
     elif action in ('git-clean', 'edit-menu'):
         env['JCODE_MOBILE_DEMO'] = 'git-clean' if action == 'git-clean' else 'todos'
-    if action in PRIVACY:
+    if action in PRIVACY or action == 'settings-saved':
         env['JCODE_MOBILE_DIAGNOSTICS_OFF'] = '1'
     if action == 'privacy-permission':
         env['JCODE_MOBILE_PREVIEW_AI_PERMISSION'] = '1'
-    if action in MIC_SETTINGS or action in OFFLINE_SETTINGS:
+    if action in MIC_SETTINGS or action in OFFLINE_SETTINGS or action in CLEAR_MENU:
         env['JCODE_MOBILE_DEMO'] = 'todos'  # Offline phone mode, no profile.
     command = ['/usr/bin/python3', '-I', '/phone.py', action]
     if 'video' in scene:
@@ -349,12 +353,19 @@ def _interact_mic(action, touch):
         touch('mousemove', 390, 1252, 'click', 1)
 
 
-def _open_settings(touch):
-    # Open the drawer from its left edge and tap the signed-out footer.
+def _open_settings(touch, *, sections=False):
+    # Open the drawer from its left edge and tap the account footer.
     touch('mousemove', 24, 670, 'mousedown', 1, 'sleep', '0.09', 'mousemove', 125, 670,
           'sleep', '0.09', 'mousemove', 630, 670, 'sleep', '0.25', 'mouseup', 1)
     _wait_mic_row(1568, (140, 220))
+    if sections:
+        # Wait for the footer avatar and label after the drawer animation.
+        _wait_mic_row(1568, (46, 70), (140, 220))
     touch('mousemove', 200, 1568, 'click', 1)
+    if sections:
+        # Only the back label and centered title survive the list redesign.
+        _wait_mic_row(137, (63, 116), (394, 444))
+        return
     # Both edges of Opening tab must be in place before capturing or tapping.
     _wait_mic_row(1074, (32, 35), (745, 748))
 
@@ -422,9 +433,15 @@ def _inside(action, video=None, *coordinates):
     start_display(w, h)
     ready = internal = None
     mic = action in MIC or action == 'voice-signal'
-    if action in PRIVACY or action in OFFLINE_SETTINGS:
-        if action == 'privacy-permission':
+    if action in PRIVACY or action in OFFLINE_SETTINGS or action in CLEAR_MENU or action == 'settings-saved':
+        if action in ('privacy-permission', 'settings-saved'):
             check_privacy = _start_privacy_home()
+        if action == 'settings-saved':
+            # Only the private namespace's new profile. Never press Use defaults.
+            saved = Path('/tmp/data/jcode-mobile/prefs.json')
+            original = json.dumps(dict(default_dir='/projects/lake-map', mobile_tab_only=True))
+            with saved.open('x') as f:
+                f.write(original)
     elif mic:
         _start_mic(action)
     elif action in RELAY:
@@ -529,7 +546,18 @@ def _inside(action, video=None, *coordinates):
         if video == 'send-photo':
             _wait_stage(fixture, 'photo_submitted')
         return
-    if action == 'ring-glasses':
+    if action in CLEAR_MENU:
+        # Long-press the sole active tab in the signed-out todos demo.
+        _xdotool('mousemove', 360, 142, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
+        if action == 'clear-confirm':
+            # Disabled New session in home on #127. Never accept the confirmation.
+            _xdotool('sleep', '0.7', 'mousemove', 180, 1360, 'click', 1)
+    elif action in SETTINGS_SECTIONS:
+        _open_settings(_xdotool, sections=True)
+        y = SETTINGS_SECTIONS[action]
+        if y is not None:
+            _xdotool('mousemove', 390, y, 'click', 1)
+    elif action == 'ring-glasses':
         _open_settings(_xdotool)  # Capture the default Off row. Never tap the switch.
     elif action == 'privacy-settings':
         _open_settings(_xdotool)
@@ -557,8 +585,10 @@ def _inside(action, video=None, *coordinates):
     settle = 0.7 if action in ('doom-backlog', 'doom-send', 'doom-working') else 1.2
     time.sleep(0.15 if action in ('media-loading', 'media-submitted') else settle)
     frame = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
-    if action == 'privacy-permission':
+    if action in ('privacy-permission', 'settings-saved'):
         check_privacy()
+    if action == 'settings-saved' and saved.read_text() != original:
+        raise RuntimeError('Inspecting settings changed a saved preference')
     if action in REPO_OPEN:
         repo.check()
     if action in RELAY:

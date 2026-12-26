@@ -924,6 +924,31 @@ class InternalTests(unittest.TestCase):
             self.assertEqual(off.call_args_list[:-1], auto.call_args_list)
             self.assertEqual(off.call_args.args[-5:], ('mousemove', 390, 1252, 'click', 1))
 
+    def test_settings_disclosures(self):
+        for action, y in [('settings-home', None), ('settings-account', 318), ('settings-guide', 585),
+                          ('settings-devices', 380), ('settings-cloud', 484),
+                          ('clear-menu', None), ('clear-confirm', 1360)]:
+            with (self.subTest(action=action), patch.object(phone, 'start_display'),
+                  patch.object(phone, 'launch') as launch, patch.object(phone.time, 'sleep'),
+                  patch.object(phone, '_profile', self.fail), patch.object(phone, '_xdotool') as touch,
+                  patch.object(phone, '_wait_mic_row') as ready, patch('PIL.ImageGrab.grab') as grab,
+                  patch.dict(phone.os.environ, DISPLAY=':private', JCODE_MOBILE_SIZE='390x844')):
+                launch.return_value.poll.return_value = None
+                grab.return_value.convert.return_value.getextrema.return_value = (0, 255)
+                phone._inside(action)
+                expected = Mock()
+                if action.startswith('clear-'):
+                    ready.assert_not_called()
+                    expected('mousemove', 360, 142, 'mousedown', 1, 'sleep', '0.9', 'mouseup', 1)
+                    if y is not None:
+                        expected('sleep', '0.7', 'mousemove', 180, y, 'click', 1)
+                else:
+                    ready.assert_called_with(137, (63, 116), (394, 444))
+                    phone._open_settings(expected)
+                    if y is not None:
+                        expected('mousemove', 390, y, 'click', 1)
+                self.assertEqual(touch.call_args_list, expected.call_args_list)
+
     def test_unsettled_settings_never_taps_the_mic_toggle(self):
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             phone._wait_mic_row(1568, (140, 220))
