@@ -98,6 +98,7 @@ mod composer_context;
 mod composer_environments;
 mod composer_usage;
 mod ring_follow;
+mod wearables;
 mod sidebar;
 mod startup_tabs;
 mod startup_cloud;
@@ -184,6 +185,7 @@ pub struct MobileApp {
     signing_in: bool,
     auth_generation: u64,
     ring: ring_follow::RingFollow,
+    wearables: wearables::WearablesLink,
     blur_on_render: bool,
     sign_in_error: Option<String>,
     /// Account deletion: 0 idle, 1 armed (second tap confirms), 2 in flight.
@@ -480,6 +482,7 @@ impl MobileApp {
             signing_in: false,
             auth_generation: 0,
             ring: Default::default(),
+            wearables: Default::default(),
             blur_on_render: false,
             // Dev hook: JCODE_MOBILE_ERROR=text shows a sign-in error banner.
             sign_in_error: std::env::var("JCODE_MOBILE_ERROR").ok(),
@@ -1000,6 +1003,7 @@ impl MobileApp {
         self.ensure_account_profile(cx);
         self.begin_startup_local(cx);
         self.sync_ring(false, cx);
+        self.sync_wearables(cx);
         #[cfg(target_os = "ios")]
         if !self.offline {
             cx.background_spawn(async { crate::voice_capture::warm_session() }).detach();
@@ -1908,6 +1912,7 @@ impl MobileApp {
         }
         self.account = None;
         self.sync_ring(false, cx);
+        self.sync_wearables(cx);
         self.login_token = None;
         self.screen = Screen::SignIn;
         cx.notify();
@@ -4552,6 +4557,8 @@ impl MobileApp {
                         ))
                         .child(self.render_opening_tab(t, cx))
                         .child(self.render_ring_setting(t, cx))
+                        // Bluetooth is iPhone only. The offline preview shows the same row for review.
+                        .when(self.offline || cfg!(any(target_os = "ios", test)), |d| d.child(self.render_wearables_setting(t, cx)))
                         .when(
                             cfg!(target_os = "ios")
                                 || (cfg!(target_os = "linux") && self.offline && self.device.is_some()),

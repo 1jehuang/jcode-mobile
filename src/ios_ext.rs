@@ -249,9 +249,32 @@ pub(crate) fn live_retry_at() -> Option<Instant> {
 #[cfg(target_os = "ios")]
 pub(crate) use imp::monitor_network;
 
+use jcode_mobile_core::wearables::{Device, Write};
+
+/// What the Bluetooth layer in `Wearables.swift` reports.
+pub(crate) enum WearableEvent {
+    /// A `CBManagerState`.
+    Bluetooth(i32),
+    /// Ready to use, with the largest single write.
+    Linked(Device, usize),
+    Lost(Device),
+    Packet(Device, Vec<u8>),
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) use imp::{start_wearables, stop_wearables, write_wearables};
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn start_wearables() -> Option<UnboundedReceiver<WearableEvent>> { None }
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn stop_wearables() {}
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn write_wearables(_: impl IntoIterator<Item = Write>) {}
+
 #[cfg(target_os = "ios")]
 mod imp {
-    use super::{AgentsState, LiveTokenKind, emit_token};
+    use super::{AgentsState, Device, LiveTokenKind, WearableEvent, Write, emit_token};
+    use jcode_mobile_core::wearables::Port;
     use std::ffi::{CStr, CString, c_char, c_void};
     use std::sync::OnceLock;
 
@@ -261,6 +284,9 @@ mod imp {
     type SetCb = unsafe extern "C" fn(Option<TokenCb>);
     type NetworkCb = extern "C" fn(i32);
     type SetNetworkCb = unsafe extern "C" fn(Option<NetworkCb>);
+    type WearablesCb = extern "C" fn(i32, i32, i32, *const u8, i32);
+    type SetWearablesCb = unsafe extern "C" fn(Option<WearablesCb>);
+    type WriteWearables = unsafe extern "C" fn(i32, i32, *const u8, i32);
 
     struct Bridge {
         sync: Sync,
@@ -268,6 +294,7 @@ mod imp {
         set_cb: Option<SetCb>,
         set_network_cb: Option<SetNetworkCb>,
         donate: Option<End>,
+        wearables: Option<(SetWearablesCb, WriteWearables)>,
     }
 
     unsafe extern "C" {
@@ -301,6 +328,10 @@ mod imp {
                 set_network_cb: opt(c"jcode_set_network_path_callback")
                     .map(|p| std::mem::transmute::<*mut c_void, SetNetworkCb>(p)),
                 donate: opt(c"jcode_donate_shortcuts").map(|p| std::mem::transmute::<*mut c_void, End>(p)),
+                wearables: opt(c"jcode_wearables_set_callback").zip(opt(c"jcode_wearables_write")).map(|(set, write)| (
+                    std::mem::transmute::<*mut c_void, SetWearablesCb>(set),
+                    std::mem::transmute::<*mut c_void, WriteWearables>(write),
+                )),
             })
         })
         .as_ref()
@@ -329,6 +360,52 @@ mod imp {
         }
         if let Some(set) = bridge().and_then(|b| b.set_network_cb) {
             unsafe { set(active.then_some(on_path as NetworkCb)) };
+        }
+    }
+
+    static WEARABLES: std::sync::Mutex<Option<super::UnboundedSender<WearableEvent>>> = std::sync::Mutex::new(None);
+
+    /// Bluetooth calls this on the main thread.
+    extern "C" fn on_wearable(kind: i32, device: i32, value: i32, bytes: *const u8, count: i32) {
+        let device = match device {
+            0 => Device::Ring,
+            1 => Device::Left,
+            _ => Device::Right,
+        };
+        let event = match kind {
+            0 => WearableEvent::Bluetooth(value),
+            1 => WearableEvent::Linked(device, value.max(0) as usize),
+            2 => WearableEvent::Lost(device),
+            _ if bytes.is_null() || count <= 0 => return,
+            _ => WearableEvent::Packet(device, unsafe { std::slice::from_raw_parts(bytes, count as usize) }.to_vec()),
+        };
+        if let Some(tx) = &*WEARABLES.lock().unwrap() {
+            let _ = tx.unbounded_send(event);
+        }
+    }
+
+    /// Call on the main thread. `None` when the bridge is missing or too old.
+    pub(crate) fn start_wearables() -> Option<super::UnboundedReceiver<WearableEvent>> {
+        let (set, _) = bridge()?.wearables?;
+        let (tx, rx) = super::unbounded();
+        *WEARABLES.lock().unwrap() = Some(tx);
+        unsafe { set(Some(on_wearable)) };
+        Some(rx)
+    }
+
+    pub(crate) fn stop_wearables() {
+        if let Some((set, _)) = bridge().and_then(|b| b.wearables) {
+            unsafe { set(None) };
+        }
+        *WEARABLES.lock().unwrap() = None;
+    }
+
+    pub(crate) fn write_wearables(writes: impl IntoIterator<Item = Write>) {
+        let Some((_, write)) = bridge().and_then(|b| b.wearables) else { return };
+        for w in writes {
+            let device = match w.device { Device::Ring => 0, Device::Left => 1, Device::Right => 2 };
+            let port = match w.port { Port::RingGlasses => 0, Port::RingCommand => 1, Port::Temple => 2 };
+            unsafe { write(device, port, w.bytes.as_ptr(), w.bytes.len() as i32) };
         }
     }
 

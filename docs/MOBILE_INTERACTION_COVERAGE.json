@@ -1358,6 +1358,19 @@
       ], "note": "Verify real ring swipes, the iOS local network prompt and both routes on one iPhone with a computer running the relay." }]
     },
     {
+      "owner": "src/app/wearables.rs::impl:MobileApp::render_wearables_setting",
+      "renderer": true,
+      "handler": false,
+      "events": { "on_click": 1 },
+      "controls": { "outline_button:literal:wearables": 1 },
+      "coverage_scope": "partial",
+      "coverage": [{ "kind": "hit_tested", "tests": [
+        "src/app/wearables.rs::tests::the_switch_is_off_until_tapped"
+      ], "note": "Tap the switch on in the offline Settings screen. Connection status copy and saving are not hit-tested." },
+      { "kind": "platform_device_required", "tests": [
+      ], "note": "Verify the Bluetooth prompt, real ring swipes and the glasses page on one iPhone with the Even app closed." }]
+    },
+    {
       "owner": "src/app/notification_demo.rs::alert_panel",
       "renderer": true,
       "handler": false,
@@ -4804,6 +4817,18 @@
       "handler": true,
       "owner": "src/ios_ext.rs::imp::on_token",
       "renderer": false
+    },
+    {
+      "owner": "src/ios_ext.rs::imp::on_wearable",
+      "renderer": false,
+      "handler": true,
+      "events": {},
+      "controls": {},
+      "coverage": [{ "kind": "state_model_mocked", "tests": [
+        "src/app/wearables.rs::tests::a_ring_packet_opens_the_next_chat"
+      ], "note": "Ring packets change chats through the app's event handler. The Swift callback itself is not run." },
+      { "kind": "platform_device_required", "tests": [
+      ], "note": "Verify Bluetooth state, link, loss and packet callbacks on one iPhone with a real ring and glasses." }]
     },
     {
       "controls": {

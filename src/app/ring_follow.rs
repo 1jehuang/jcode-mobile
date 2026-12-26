@@ -120,7 +120,7 @@ impl MobileApp {
 
     /// The same move as a finished swipe. A finger, a recording or an open
     /// sheet on this phone always wins, and the ends never create a chat.
-    fn ring_step(&mut self, step: Step, cx: &mut Context<Self>) {
+    pub(super) fn ring_step(&mut self, step: Step, cx: &mut Context<Self>) {
         if self.ring_yields() {
             return;
         }

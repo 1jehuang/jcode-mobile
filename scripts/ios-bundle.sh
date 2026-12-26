@@ -84,6 +84,7 @@ cat > "$APP/Info.plist" <<PLIST
   <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Record sound for videos you attach. When you dictate a message, Jcode sends your audio to Nari to transcribe it into your draft.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Receive ring swipes from your computer when Follow my ring is on, or connect directly to the Private Firefox computer you pair in Settings.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Connect your Even R1 ring and G2 glasses, so swipes change chats and the glasses show the open one.</string>
   <key>NSCameraUsageDescription</key><string>Show a live preview for photo or video attachments, or scan your computer’s Private Firefox pairing code in Settings.</string>
   <key>NSFaceIDUsageDescription</key><string>Verify it’s you before pairing, controlling private Firefox, or requesting a saved address or payment card shortcut.</string>
   <key>DTPlatformName</key><string>iphoneos</string>

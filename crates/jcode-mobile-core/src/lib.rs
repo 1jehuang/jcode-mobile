@@ -31,6 +31,7 @@ pub mod timing;
 pub mod todos;
 pub mod transcript_cache;
 pub mod voice;
+pub mod wearables;
 
 /// Source identity, not Apple's marketing version or build number.
 pub const APP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-dev.", env!("JCODE_MOBILE_DEV_ID"));
