@@ -75,7 +75,7 @@ pub(super) fn video_caption<'a>(mut text: &'a str, media: &[jcode_mobile_core::S
 
 // Mirror the text-only lookback: it takes 1024 characters, then removes
 // the model-only suffix. A reused ID or a common first word is not a match.
-fn matches_hint(hint: &mobile_sync::PriorPrompt, id: u64, text: &str) -> bool {
+pub(super) fn matches_hint(hint: &mobile_sync::PriorPrompt, id: u64, text: &str) -> bool {
     let end = text.char_indices().nth(1024).map_or(text.len(), |(i, _)| i);
     let prefix = &text[..end];
     hint.seq == id
@@ -280,6 +280,11 @@ impl Tail {
             snapshot: None,
             preview_only: false,
         }
+    }
+
+    fn caught_up(&self, chat: &LocalChat, state: &SessionState) -> bool {
+        !chat.uncertain && !chat.outbox.retained()
+            && chat.native.caught_up(&self.session, state, self.snapshot.as_ref())
     }
 }
 
@@ -807,13 +812,25 @@ impl MobileApp {
         result: Result<Tail, mobile_sync::ReadFailure>,
         error: Option<String>,
     ) -> bool {
+        self.observe_local_tail(tab, result, error).0
+    }
+
+    // A full, idle computer window may arrive just before the gateway reports
+    // the same committed reply. Lend it to that poll's GET, not to the tab:
+    // a failed read, reconnect or retired generation simply drops the window.
+    pub(super) fn observe_local_tail(
+        &mut self,
+        tab: u64,
+        result: Result<Tail, mobile_sync::ReadFailure>,
+        error: Option<String>,
+    ) -> (bool, Option<Tail>) {
         if let Ok(tail) = &result
             && self.synced.chats.get(&tab).is_some_and(|c| c.session.session_id == tail.session.session_id)
         {
             self.synced.remember_runtime(&tail.session);
         }
         let Some(chat) = self.synced.chats.get_mut(&tab) else {
-            return false;
+            return (false, None);
         };
         let result = result.and_then(|tail| {
             if !tail.session.can_transfer() || tail.session.session_id != chat.session.session_id {
@@ -822,15 +839,14 @@ impl MobileApp {
                 Ok(tail)
             }
         });
-        let active = self.active_tab == tab;
-        let (state, follow) = if active {
-            (&mut self.session, self.follow)
+        let state = if self.active_tab == tab {
+            &mut self.session
         } else if let Some(p) = self.parked.iter_mut().find(|p| p.id == tab) {
-            (&mut p.session, p.follow)
+            &mut p.session
         } else {
-            return false;
+            return (false, None);
         };
-        let mut tail = match result {
+        let tail = match result {
             Err(failure) => {
                 // Delivery, rejected prompts and rate limits own the banner.
                 // A failed GET is not a new message or an acknowledgement.
@@ -841,11 +857,11 @@ impl MobileApp {
                 chat.environments_until_ms = None;
                 state.phase = ConnectionPhase::Disconnected;
                 state.link_health = LinkHealth::Healthy;
-                return changed;
+                return (changed, None);
             }
             Ok(tail) => tail,
         };
-        if chat.native.projected() && tail.preview_only { return false; }
+        if chat.native.projected() && tail.preview_only { return (false, None); }
         let h = &mut chat.history;
         let window = tail.snapshot.is_some() || tail.revision.is_some();
         // An equal timestamp is not a validator: a count-only correction
@@ -857,7 +873,7 @@ impl MobileApp {
             if !tail.preview_only { chat.native.relay(None); }
             // A valid but outdated response ends this read's slow warning.
             // A speculative preview cannot speak for the active poll.
-            return !tail.preview_only && std::mem::take(&mut state.link_health) != LinkHealth::Healthy;
+            return (!tail.preview_only && std::mem::take(&mut state.link_health) != LinkHealth::Healthy, None);
         }
         if !tail.preview_only {
             let owner_changed = chat.session.host != tail.session.host
@@ -887,28 +903,60 @@ impl MobileApp {
             }
             chat.native.relay(Some(&tail.session));
         }
-        if chat.native.projected() {
-            if !chat.uncertain && !chat.outbox.retained()
-                && chat.native.caught_up(&tail.session, state, tail.snapshot.as_ref())
+        if chat.native.projected() && !tail.caught_up(chat, state) {
+            // Keep observing real presence and outstanding deliveries, but
+            // never replace a hosted turn with the last laptop upload.
+            let recovered = std::mem::take(&mut state.link_health) != LinkHealth::Healthy;
+            let changed = recovered || state.phase != ConnectionPhase::Connected
+                || chat.session.live != tail.session.live || chat.session.busy != tail.session.busy
+                || chat.session.pending_delivery != tail.session.pending_delivery
+                || chat.session.runtime != tail.session.runtime;
+            state.phase = ConnectionPhase::Connected;
+            chat.context_poll_ms = None;
+            chat.environments_until_ms = None;
+            if tail.snapshot.is_some() && tail.session.native_serverless() && tail.session.live
+                && !tail.session.busy && tail.session.pending_delivery == Some(false)
             {
-                chat.native.return_to_computer();
-                state.execution_environments = None;
-                state.provider_name = None;
-                *h = History::default();
-            } else {
-                // Keep observing real presence and outstanding deliveries, but
-                // never replace a hosted turn with the last laptop upload.
-                let recovered = std::mem::take(&mut state.link_health) != LinkHealth::Healthy;
-                let changed = recovered || state.phase != ConnectionPhase::Connected
-                    || chat.session.live != tail.session.live || chat.session.busy != tail.session.busy
-                    || chat.session.pending_delivery != tail.session.pending_delivery
-                    || chat.session.runtime != tail.session.runtime;
-                state.phase = ConnectionPhase::Connected;
-                chat.context_poll_ms = None;
-                chat.environments_until_ms = None;
-                chat.session = tail.session;
-                return changed;
+                chat.session = tail.session.clone();
+                return (changed, Some(tail));
             }
+            chat.session = tail.session;
+            return (changed, None);
+        }
+        (self.install_local_tail(tab, tail, error), None)
+    }
+
+    // Never call relay() a second time: a slow gateway read must not renew
+    // the computer heartbeat. The poll owner has already rechecked the login.
+    pub(super) fn finish_local_handoff(&mut self, tab: u64, tail: Tail) {
+        if self.offline || self.phone_offline() || self.active_tab != tab { return; }
+        let Some(chat) = self.synced.chats.get(&tab) else { return };
+        if chat.native.projected() && chat.session.session_id == tail.session.session_id
+            && self.native_deadline(tab, crate::app::sidebar::now_ms()).is_some()
+            && tail.caught_up(chat, &self.session)
+        {
+            self.install_local_tail(tab, tail, None);
+        }
+    }
+
+    fn install_local_tail(&mut self, tab: u64, mut tail: Tail, error: Option<String>) -> bool {
+        let Some(chat) = self.synced.chats.get_mut(&tab) else { return false };
+        let active = self.active_tab == tab;
+        let (state, follow) = if active {
+            (&mut self.session, self.follow)
+        } else if let Some(p) = self.parked.iter_mut().find(|p| p.id == tab) {
+            (&mut p.session, p.follow)
+        } else {
+            return false;
+        };
+        let h = &mut chat.history;
+        let window = tail.snapshot.is_some() || tail.revision.is_some();
+        let handoff = chat.native.projected();
+        if handoff {
+            chat.native.return_to_computer();
+            state.execution_environments = None;
+            state.provider_name = None;
+            *h = History::default();
         }
         let mut changed = false;
         if let Some(mut snapshot) = tail.snapshot {
@@ -976,7 +1024,7 @@ impl MobileApp {
         }
         // Conditional transcript hits can still change the pinned board. An
         // explicit empty snapshot clears it even if an old tool call remains.
-        if chat.session.todos != tail.session.todos {
+        if handoff || chat.session.todos != tail.session.todos {
             state.todo_state = tail.session.todo_snapshot();
             changed = true;
         }

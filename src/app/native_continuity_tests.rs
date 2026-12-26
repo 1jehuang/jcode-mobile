@@ -102,6 +102,91 @@ fn receive(app: &mut MobileApp, tab: u64, snapshot: Snapshot, cx: &mut Context<M
     app.finish_native_read(tab, Ok(update), cx);
 }
 
+fn live_window(prompt: &str, answer: &str) -> Tail {
+    mobile_sync::TranscriptWindow {
+        session: idle_computer(),
+        messages: Some(serde_json::from_value(json!([
+            {"seq": 11, "role": "user", "text": prompt},
+            {"seq": 12, "role": "assistant", "text": answer}
+        ])).unwrap()),
+        older: false,
+        revision: Some("e".repeat(64)),
+        prior_prompt: None,
+        prompt_count: None,
+    }.into()
+}
+
+#[gpui::test]
+fn paired_handoff_restores_send_and_relay_cursor_without_another_poll(cx: &mut gpui::TestAppContext) {
+    for prompt in ["same text", "<transcription>\nsame text\n</transcription>\n<system-reminder>private"] {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            let tab = open(app, cx);
+            receive(app, tab, active(), cx);
+            let (_, handoff) = app.observe_local_tail(tab, Ok(live_window(prompt, "hosted answer")), None);
+            assert!(handoff.is_some());
+            assert_paused(app, Status::Checking);
+            let read = app.begin_native_read(tab, &app.account.clone().unwrap()).unwrap();
+            let mut committed = ready();
+            committed.revision = Some(TURN.into());
+            app.finish_native_poll(tab, read.reduce(committed), handoff, cx);
+            assert!(app.local_chat_ready(&app.session));
+            assert!(!app.hosted_turn_projected(tab));
+            assert_eq!(app.session.transcript[0].text, prompt);
+            assert_eq!(app.session.transcript[1].id, 12);
+            assert_eq!(app.synced.chats[&tab].history.revision, Some("e".repeat(64)));
+            assert_eq!(app.composer.read(cx).text(), DRAFT);
+            assert!(app.synced.chats[&tab].native.posted.is_empty());
+            app.offline = true;
+            app.close_tab(tab, cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn paired_handoff_cannot_release_stale_or_unverified_history(cx: &mut gpui::TestAppContext) {
+    for case in ["answer", "prompt", "expired", "different host", "pending", "failed read",
+        "tool", "active", "offline", "uncertain", "receipt"] {
+        // Tool review and unresolved delivery intentionally survive closing the tab.
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            let tab = open(app, cx);
+            receive(app, tab, active(), cx);
+            let tail = live_window(
+                if case == "prompt" { "<transcription>other text</transcription>" } else { "same text" },
+                if case == "answer" { "older reply" } else { "hosted answer" },
+            );
+            let (_, handoff) = app.observe_local_tail(tab, Ok(tail), None);
+            assert!(handoff.is_some());
+            let read = app.begin_native_read(tab, &app.account.clone().unwrap()).unwrap();
+            let chat = app.synced.chats.get_mut(&tab).unwrap();
+            match case {
+                "expired" => chat.native.relay_at = Some(now_ms() - FRESH_MS),
+                "different host" => chat.session.host = Some("second computer".into()),
+                "pending" => chat.session.pending_delivery = Some(true),
+                "uncertain" => chat.uncertain = true,
+                "receipt" => chat.outbox.seed_receipt(TURN.into(), vec![]),
+                "offline" => app.offline = true,
+                _ => {}
+            }
+            let result = match case {
+                "failed read" => Err("lost connection".into()),
+                "tool" => read.reduce(blocked("unknown_outcome")),
+                "active" => read.reduce(active()),
+                _ => read.reduce(ready()),
+            };
+            app.finish_native_poll(tab, result, handoff, cx);
+            assert!(app.hosted_turn_projected(tab), "{case}");
+            assert!(!app.local_chat_ready(&app.session), "{case}");
+            assert_eq!(app.session.transcript.last().unwrap().text, "hosted answer");
+            assert_eq!(app.composer.read(cx).text(), DRAFT);
+            assert!(app.synced.chats[&tab].native.posted.is_empty());
+            app.offline = true;
+            app.close_tab(tab, cx);
+        });
+    }
+}
+
 fn pending(app: &mut MobileApp, tab: u64, delivery: Delivery) -> Owner {
     let chat = app.synced.chats.get_mut(&tab).unwrap();
     chat.native.delivery = Some(delivery);

@@ -10,6 +10,7 @@ const CHILD: &str = "JCODE_IDLE_REVIEW_CHILD";
 enum Scenario<'a> {
     Paused,
     Handoff,
+    PagedHandoff,
     Computer(&'a [&'a str]),
     Voice,
 }
@@ -36,6 +37,18 @@ fn benchmark_matching_handoff(cx: &mut gpui::TestAppContext) {
     if env::var(CHILD).as_deref() != Ok("1") {
         return serve_fixture("benchmark_matching_handoff", Scenario::Handoff);
     }
+    run_matching_handoff(cx);
+}
+
+#[gpui::test]
+fn handoff_after_a_full_page_of_tools(cx: &mut gpui::TestAppContext) {
+    if env::var(CHILD).as_deref() != Ok("1") {
+        return serve_fixture("handoff_after_a_full_page_of_tools", Scenario::PagedHandoff);
+    }
+    run_matching_handoff(cx);
+}
+
+fn run_matching_handoff(cx: &mut gpui::TestAppContext) {
     let account = continuity::install_test_loopback().unwrap();
     cx.executor().allow_parking();
     let (view, cx) = mount(cx);
@@ -363,7 +376,8 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
     let voice = matches!(scenario, Scenario::Voice);
     let grant = if voice { "voice-grant" } else { "view-only" };
     let replies = if let Scenario::Computer(replies) = scenario { replies } else { &[] };
-    let handoff = matches!(scenario, Scenario::Handoff);
+    let handoff = matches!(scenario, Scenario::Handoff | Scenario::PagedHandoff);
+    let paged = matches!(scenario, Scenario::PagedHandoff);
     let (mut requests, mut tails, mut reads) = (0, 0, 0);
     let mut checked = false;
     let mut posts = 0;
@@ -414,9 +428,27 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
         } else if request.starts_with(&format!("GET /v1/mobile/sessions/{SID}?")) {
             assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
             tails += 1;
-            json!({"session":{"session_id":SID,"source":"local","runtime":"serverless","host":"desk",
+            let mut page = json!({"session":{"session_id":SID,"source":"local","runtime":"serverless","host":"desk",
                 "live":!voice,"busy":false,"pending_delivery":false,"message_count":2}, "more":false,
-                "messages":[{"seq":1,"role":"user","text":"prior"},{"seq":2,"role":"assistant","text":"checking"}]})
+                "messages":[{"seq":1,"role":"user","text":"prior"},{"seq":2,"role":"assistant","text":"checking"}]});
+            if paged {
+                page["session"]["message_count"] = 65.into();
+                page["unchanged"] = false.into();
+                page["older"] = (tails == 1).into();
+                if tails == 1 {
+                    assert!(request.ends_with("?after_seq=-1&tail=1&prompt_hint=1"));
+                    page["revision"] = "a".repeat(64).into();
+                    page["prior_prompt"] = json!({"seq":1,"text":"prior"});
+                    let mut rows = (4..67).map(|seq| json!({"seq":seq,"role":"tool","text":"result"})).collect::<Vec<_>>();
+                    rows.push(json!({"seq":67,"role":"assistant","text":"checking"}));
+                    page["messages"] = rows.into();
+                } else {
+                    assert!(request.ends_with("&before_seq=4"));
+                    page["revision"] = "b".repeat(64).into();
+                    page["messages"] = json!([{"seq":1,"role":"user","text":"prior"}]);
+                }
+            }
+            page
         } else if voice && request == "GET /v1/cloud/execution" {
             json!({"enabled":true})
         } else if request == "GET /health" {
@@ -462,6 +494,9 @@ fn serve_fixture(test: &str, scenario: Scenario<'_>) {
     if handoff {
         println!("handoff requests={requests} relay_tails={tails} continuity_reads={reads}");
         assert!(tails > 0 && reads > 0);
+        if paged {
+            assert_eq!((requests, tails, reads), (3, 2, 1));
+        }
     }
     assert_eq!(posts, replies.len() + usize::from(voice));
     assert_eq!(checked, replies.is_empty());

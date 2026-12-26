@@ -5,6 +5,8 @@ mod delivery;
 use crate::app::connection_feedback::ReadOutage;
 #[path = "synced_history.rs"]
 mod history;
+#[path = "synced_handoff.rs"]
+mod handoff;
 #[path = "native_continuity.rs"]
 mod native;
 use history::{History, Tail};
@@ -30,6 +32,13 @@ enum LocalPoll {
         expected: String,
         result: Result<Command, ReadFailure>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryRead {
+    Metadata,
+    Window,
+    Handoff,
 }
 
 /// A ready child's bounded first window, reduced on the HTTP executor just
@@ -101,7 +110,7 @@ async fn fetch_local_poll(
     id: String,
     pending: Option<String>,
     command_poll: bool,
-    metadata_only: bool,
+    history: HistoryRead,
     revision: Option<String>,
 ) -> LocalPoll {
     let request = move || {
@@ -111,13 +120,17 @@ async fn fetch_local_poll(
                 result: mobile_sync::read_command(&account, &expected),
                 expected,
             }
-        } else if metadata_only {
+        } else if history == HistoryRead::Metadata {
             // Parked chats and verified hosted histories only need presence.
             LocalPoll::Transcript(mobile_sync::read_lookup(&account, &id).map(Tail::metadata))
         } else {
-            LocalPoll::Transcript(mobile_sync::read_transcript_window(
-                &account, &id, None, revision.as_deref(),
-            ).map(Tail::from))
+            let window = mobile_sync::read_transcript_window(&account, &id, None, revision.as_deref());
+            let window = if history == HistoryRead::Handoff {
+                window.and_then(|w| handoff::complete_window(&account, &id, w))
+            } else {
+                window
+            };
+            LocalPoll::Transcript(window.map(Tail::from))
         }
     };
     #[cfg(not(test))]
@@ -760,24 +773,31 @@ impl MobileApp {
                             if parked && !needed_while_parked {
                                 return None;
                             }
+                            let history = if parked || (chat.native.projected() && !chat.session.live) {
+                                HistoryRead::Metadata
+                            } else if chat.native.projected() {
+                                HistoryRead::Handoff
+                            } else {
+                                HistoryRead::Window
+                            };
                             Some((
                                 chat.session.session_id.clone(),
                                 chat.outbox.pending().map(str::to_owned),
                                 this.offline || this.phone_offline(),
-                                parked || (chat.native.projected() && !chat.session.live),
+                                history,
                                 chat.history.revision.clone(),
                             ))
                         })
                         .ok()
                         .flatten();
-                    let Some((id, pending, offline, metadata_only, revision)) = state else {
+                    let Some((id, pending, offline, history, revision)) = state else {
                         break;
                     };
                     let mut delay = Duration::from_secs(2);
                     if !offline && !std::mem::take(&mut seeded) && (!command_poll || pending.is_some()) {
                         let request_account = account.clone();
                         let request = cx.background_spawn(fetch_local_poll(
-                            request_account, id, pending, command_poll, metadata_only, revision,
+                            request_account, id, pending, command_poll, history, revision,
                         ));
                         let result = if command_poll {
                             request.await
@@ -793,7 +813,8 @@ impl MobileApp {
                                 }
                                 match result {
                                     LocalPoll::Transcript(transcript) => {
-                                        if this.apply_local_tail(tab, transcript, None) {
+                                        let (changed, handoff) = this.observe_local_tail(tab, transcript, None);
+                                        if changed {
                                             cx.notify();
                                         }
                                         this.load_missing_prompt_clock(tab, cx);
@@ -802,7 +823,7 @@ impl MobileApp {
                                         }
                                         // Even an unchanged relay transcript can accompany a
                                         // new hosted turn. Read only after rechecking ownership.
-                                        Some(this.begin_native_read(tab, &account))
+                                        Some(this.begin_native_read(tab, &account).map(|read| (read, handoff)))
                                     }
                                     LocalPoll::Command { expected, result } => {
                                         if this.synced.chats[&tab].outbox.pending()
@@ -831,7 +852,7 @@ impl MobileApp {
                             })
                             .ok().flatten();
                         let Some(read) = next else { break };
-                        if let Some(read) = read {
+                        if let Some((read, handoff)) = read {
                             let owner = account.clone();
                             let request = cx.background_spawn(async move { read.fetch(&owner) });
                             let update = observe_read(request, &this, cx, tab, &account, generation, poll_generation).await;
@@ -841,7 +862,23 @@ impl MobileApp {
                                 {
                                     return false;
                                 }
-                                this.finish_native_read(tab, update, cx);
+                                this.finish_native_poll(tab, update, handoff, cx);
+                                // A returning laptop may have supplied only presence, or its
+                                // final upload may still be in flight. Nudge just this history
+                                // poll, then resume normal cadence even on persistent mismatch.
+                                if this.active_tab == tab && this.hosted_turn_projected(tab)
+                                    && this.native_status_for(&this.session) == Some(native::Status::CatchingUp)
+                                {
+                                    delay = match (history, attempt) {
+                                        (HistoryRead::Metadata, 0) => Duration::ZERO,
+                                        (_, 0) => Duration::from_millis(300),
+                                        (_, 1) => Duration::from_millis(800),
+                                        _ => delay,
+                                    };
+                                    attempt = attempt.saturating_add(1);
+                                } else {
+                                    attempt = 0;
+                                }
                                 true
                             }).unwrap_or(false) {
                                 break;

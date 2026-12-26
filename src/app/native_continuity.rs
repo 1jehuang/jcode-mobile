@@ -133,7 +133,13 @@ fn same_prompt(
     if originals.iter().zip(uploaded).any(|(a, b)| a.is_video() && a.id != b.id) {
         return false;
     }
-    if expected == text { return true; }
+    // The gateway already applied user_prompt_text. The relay keeps the
+    // original dictation envelope and trailing model-only instructions.
+    if expected == text || (originals.is_empty() && uploaded.is_empty()
+        && jcode_mobile_core::session::user_prompt_text(text) == Some(expected))
+    {
+        return true;
+    }
     let Some(caption) = history::video_caption(text, uploaded) else { return false };
     // Files are restored from the prompt, while photos return as thumbnails.
     // A voice wrapper may have already been removed by the gateway.
@@ -747,7 +753,18 @@ impl MobileApp {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn finish_native_read(&mut self, tab: u64, result: Result<Update, String>, cx: &mut Context<Self>) {
+        self.finish_native_poll(tab, result, None, cx);
+    }
+
+    pub(super) fn finish_native_poll(
+        &mut self,
+        tab: u64,
+        result: Result<Update, String>,
+        handoff: Option<Tail>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(chat) = self.synced.chats.get_mut(&tab) else {
             return;
         };
@@ -885,6 +902,9 @@ impl MobileApp {
         native.snapshot = Some(snapshot);
         if let Some(draft) = confirmed_draft {
             self.clear_native_draft(tab, &draft, cx);
+        }
+        if let Some(tail) = handoff {
+            self.finish_local_handoff(tab, tail);
         }
         self.sync_turn_keepalive();
         if let Some(draft) = send_after_read
