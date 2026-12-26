@@ -637,6 +637,7 @@ impl MobileApp {
         let todo = |id: &str, input: &str| ToolCall {
             id: id.into(),
             name: "todo".into(),
+            preview_intent: None,
             input: input.into(),
             output: String::new(),
             status: ToolStatus::Succeeded,

@@ -14,6 +14,7 @@ pub mod connection;
 pub mod crash;
 pub mod credentials;
 pub mod diagnostics;
+pub mod display_text;
 mod environments;
 mod execution;
 pub mod gateway;

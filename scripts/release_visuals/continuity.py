@@ -25,7 +25,13 @@ FOLLOWUPS = (*ACTIVE_SEND, ECHO)
 PAUSED = ('same-chat-paused', 'same-chat-paused-large')
 TOOL_START, TOOL_RUNNING, TOOL_RESULTS = 'same-chat-tool-start', 'same-chat-tool-running', 'same-chat-tool-results'
 TOOLS = (TOOL_START, TOOL_RUNNING, TOOL_RESULTS)
-READ_ONLY = (*PAUSED, *TOOLS)
+INTENT_START, INTENT_RUNNING = 'same-chat-intent-start', 'same-chat-intent-running'
+INTENT_SUCCEEDED, INTENT_FAILED = 'same-chat-intent-succeeded', 'same-chat-intent-failed'
+INTENT_FALLBACK = 'same-chat-intent-fallback'
+INTENTS = (INTENT_START, INTENT_RUNNING, INTENT_SUCCEEDED, INTENT_FAILED, INTENT_FALLBACK)
+INTENT_HEADER = 'X-Jcode-Phone-Tool-Intents'
+CONTINUITY_PATH = f'/v1/sessions/{SESSION}/continuity'
+READ_ONLY = (*PAUSED, *TOOLS, *INTENTS)
 LOOP, WIRE = 'md-mermaid-loop', 'md-mermaid-wire'
 SEND = ('same-chat-send', 'same-chat-uncertain')
 WITH_DRAFT = (*SEND, *FOLLOWUPS, *PAUSED,
@@ -369,6 +375,62 @@ class ToolChat(Chat):
             raise RuntimeError('Expected read-only active tool history from the verified source')
 
 
+class IntentChat(Chat):
+    """Both phones see the same live calls. Only the mobile GET can opt into their purposes."""
+    history = (
+        ('user', 'Help me plan a trip to Pine Cove.'),
+        ('assistant', 'The train stops a short walk from the ferry.'),
+        ('user', 'I’ll have a stroller with me.'),
+        ('assistant', 'There’s a ramp at the ferry dock.'),
+        ('user', 'Is there a lift at the station?'),
+    )
+    partial = 'I’ll look for a step-free route.'
+
+    def __init__(self, action):
+        if action not in INTENTS:
+            raise ValueError('Unknown live tool intent fixture')
+        super().__init__('same-chat-active')
+        self.stage = action
+        self.headers_seen = set()
+
+    def snapshot(self, known, *, intents=None):
+        # Check the actual request, including conditional polls. The source
+        # receipt is used only after capture, never to pick a response.
+        self.headers_seen.add(intents)
+        view = super().snapshot(known)
+        if 'history' not in view:
+            return view
+
+        def call(role, call_id, name, intent=None):
+            tool = dict(id=call_id, name=name)
+            if intents == '1' and intent:
+                tool['input'] = dict(intent=intent)
+                if role == 'tool':
+                    role = 'tool_succeeded'
+            return dict(role=role, tool=tool, content='')
+
+        rows = view['history']['messages']
+        role = {INTENT_START: 'tool_start', INTENT_RUNNING: 'tool_running'}.get(self.stage, 'tool')
+        rows.append(call(role, 'map', 'read', 'Check the station map'))
+        if self.stage in (INTENT_FAILED, INTENT_FALLBACK):
+            rows.extend([
+                dict(role='assistant', content='The lift is by the west exit. I’ll check for closures.'),
+                call('tool_failed', 'alerts', 'web_search', 'Find lift alerts'),
+            ])
+        if self.stage == INTENT_FALLBACK:
+            rows.extend([
+                dict(role='assistant', content='The search failed. I’ll try the station guide.'),
+                call('tool_running', 'guide', 'read'),  # No stated intent on either phone.
+            ])
+        return view
+
+    def check(self, source=None):
+        super().check(source)
+        if (not self.ready.is_set() or not self.active_history.is_set() or self.sent or self.finished
+                or self.headers_seen != {'baseline': {None}, 'candidate': {'1'}}.get(source)):
+            raise RuntimeError('Expected read-only live tool history with the verified phone’s opt-in')
+
+
 class LibraryChat(Chat):
     """Separate public editorial inputs. Same transport, timing and controls on both sides."""
     title, folder = 'Book club', 'book-club'
@@ -417,6 +479,8 @@ def start(action, profile, *, library=False, tool_source=None):
     _private()
     if action in TOOLS and not library:
         chat = ToolChat(action, tool_source)
+    elif action in INTENTS and not library:
+        chat = IntentChat(action)
     else:
         chat = LibraryChat(action) if library else Chat(action)
 
@@ -434,6 +498,10 @@ def start(action, profile, *, library=False, tool_source=None):
 
         def do_GET(self):
             path, _, query = self.path.partition('?')
+            if (action in INTENTS and INTENT_HEADER in self.headers
+                    and (self.server is not gateway or self.path != CONTINUITY_PATH)):
+                chat.invalid = True
+                return self.send_error(404)
             if self.server is relay:
                 if path == '/v1/auth/verify':
                     return self.reply(200, dict(name='Offline preview'))
@@ -470,11 +538,14 @@ def start(action, profile, *, library=False, tool_source=None):
                     return self.reply(*chat.progress(grant))
                 except ValueError:
                     pass
-            elif (path == '/v1/sessions/' + SESSION + '/continuity'
+            elif (path == CONTINUITY_PATH
                   and self.headers.get('X-Jcode-Continuity-View') == 'mobile'
                   and self.headers.get('X-Jcode-Tenant-Grant') in ('preview-openai', 'preview-anthropic')):
                 if action not in READ_ONLY or (not query and _mobile_grant(self.headers, 'no-cache, no-store')):
-                    return self.reply(200, chat.snapshot(self.headers.get('X-Jcode-Continuity-Known')))
+                    known = self.headers.get('X-Jcode-Continuity-Known')
+                    if action in INTENTS:
+                        return self.reply(200, chat.snapshot(known, intents=self.headers.get(INTENT_HEADER)))
+                    return self.reply(200, chat.snapshot(known))
             if action in READ_ONLY and path.endswith('/continuity'):
                 chat.invalid = True
             # Even an unsuccessful /result read would try to claim the original
@@ -485,6 +556,9 @@ def start(action, profile, *, library=False, tool_source=None):
             self.send_error(404)
 
         def do_POST(self):
+            if action in INTENTS and INTENT_HEADER in self.headers:
+                chat.invalid = True
+                return self.send_error(405)
             try:
                 size = int(self.headers.get('Content-Length', 0))
                 if not 0 < size <= 512:

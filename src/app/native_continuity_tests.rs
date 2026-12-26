@@ -298,6 +298,53 @@ fn continuity_tools_render_in_order_through_cursor_hit_and_commit(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn continuity_tools_keep_live_intents_on_the_card_and_in_latest(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, open);
+    let mut original = None;
+    for (phase, cursor) in [("tool_start", "b"), ("tool_running", "c"), ("tool_succeeded", "d")] {
+        view.update(cx, |app, cx| {
+            let mut snapshot = active();
+            snapshot.cursor = Some(cursor.repeat(64));
+            snapshot.history = Some(serde_json::from_value(json!({"ev":"history", "session_id":SID, "messages":[
+                {"role":"user","content":"Verify the release"},
+                {"role":"tool_failed","content":"","tool":{"id":"lookup","name":"web_search","input":{"intent":"Find release notes"}}},
+                {"role":"assistant","content":"I'll check the build locally."},
+                {"role":phase,"content":"","tool":{"id":"build","name":"bash","input":{"intent":"Check the build"}}}
+            ]})).unwrap());
+            receive(app, tab, snapshot.clone(), cx);
+            snapshot.history = None;
+            receive(app, tab, snapshot, cx);
+            assert_paused(app, Status::Working);
+            assert_eq!(app.composer.read(cx).text(), DRAFT);
+            let cards = app.session.transcript.iter().flat_map(|entry| &entry.tool_calls);
+            let headlines: Vec<_> = cards.filter_map(crate::tool_summary::call_headline).collect();
+            assert_eq!(headlines, ["Find release notes", "Check the build"]);
+            let done = phase == "tool_succeeded";
+            assert_eq!(app.needs_spinner_tick(), !done);
+            assert_eq!(app.jump_status_text(), if done { "Working" } else { "bash · Check the build" });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("transcript-activity").is_some());
+        for (card, headline, tokens) in [
+            ("tool-lookup", "tool-headline-lookup", "tool-tokens-lookup"),
+            ("tool-build", "tool-headline-build", "tool-tokens-build"),
+        ] {
+            let row = cx.debug_bounds(card).unwrap();
+            let label = cx.debug_bounds(headline).unwrap();
+            assert!(row.left() >= px(0.) && row.right() <= px(390.));
+            assert!(row.size.height <= crate::app::transcript_layout::tool_header_height() + px(1.));
+            assert!(label.size.width > px(0.) && label.right() <= row.right());
+            assert!(cx.debug_bounds(tokens).is_none());
+        }
+        let build = cx.debug_bounds("tool-build").unwrap();
+        assert_eq!(*original.get_or_insert(build), build);
+    }
+    view.update(cx, |app, _| app.offline = true);
+}
+
+#[gpui::test]
 fn continuity_tools_stop_only_unfinished_spinners_on_blocked_history(cx: &mut gpui::TestAppContext) {
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {

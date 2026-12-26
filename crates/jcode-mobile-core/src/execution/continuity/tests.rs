@@ -53,6 +53,40 @@ fn blocked() -> Value {
 }
 
 #[test]
+fn continuity_tools_mobile_read_preserves_live_phases_and_legacy_success() {
+    use crate::{SessionState, ToolStatus};
+    let (view, task) = serve(|s| {
+        let mut snapshot = active();
+        snapshot["history"]["messages"] = json!([
+            {"role":"user","content":"Verify the build"},
+            {"role":"tool","content":"","tool":{"id":"old","name":"read"}},
+            {"role":"tool_succeeded","content":"","tool":{"id":"a","name":"read","input":{"intent":"Read manifest"}}},
+            {"role":"tool_failed","content":"","tool":{"id":"b","name":"bash","input":{"intent":"Check build"}}},
+            {"role":"tool_running","content":"","tool":{"id":"c","name":"bash","input":{"intent":"Run tests"}}},
+            {"role":"tool_start","content":"","tool":{"id":"d","name":"read","input":{"intent":"Review errors"}}}
+        ]);
+        s.open(snapshot);
+    });
+    let snapshot = view.refresh(None).unwrap();
+    task.join().unwrap();
+    let Some(ApiEvent::History { session_id, messages, images }) = snapshot.history else { panic!("missing history") };
+    let state = SessionState::from_continuity_history(session_id, messages, images, snapshot.state == State::Active);
+    let calls = &state.transcript[1].tool_calls;
+    assert_eq!(calls.len(), 5);
+    for (call, (status, intent)) in calls.iter().zip([
+        (ToolStatus::Succeeded, None),
+        (ToolStatus::Succeeded, Some("Read manifest")),
+        (ToolStatus::Failed(String::new()), Some("Check build")),
+        (ToolStatus::Running, Some("Run tests")),
+        (ToolStatus::StreamingInput, Some("Review errors")),
+    ]) {
+        assert_eq!(call.status, status);
+        assert_eq!(call.preview_intent.as_deref(), intent);
+        assert!(call.input.is_empty() && call.output.is_empty());
+    }
+}
+
+#[test]
 fn active_partial_history_conditional_ready_and_blocked_preserve_the_same_session() {
     let (view, task) = serve(|s| {
         s.open(active());

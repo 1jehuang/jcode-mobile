@@ -244,6 +244,7 @@ fn git_session_dots_follow_creation_receipts_not_log_output_or_push_state(cx: &m
         let tool = |id: &str, command: &str, status| jcode_mobile_core::ToolCall {
             id: id.into(),
             name: "bash".into(),
+            preview_intent: None,
             input: serde_json::json!({"command":command}).to_string(),
             output: format!("[main {id}] Widen the prompt at narrow phone widths"),
             status,

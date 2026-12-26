@@ -914,6 +914,7 @@ mod tests {
         entry.tool_calls.push(jcode_mobile_core::ToolCall {
             id: "tool".into(),
             name: "read".into(),
+            preview_intent: None,
             input: r#"{"path":"fixture.rs"}"#.into(),
             output: "short result".into(),
             status: ToolStatus::Running,

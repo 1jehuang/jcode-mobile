@@ -45,10 +45,12 @@ CLEAR_MENU = ('clear-menu', 'clear-confirm')
 OFFLINE_SETTINGS = ('privacy-settings', 'ring-glasses', *(s for s in SETTINGS_SECTIONS if s != 'settings-saved'))
 # Both sources need the native runner, even for a follow-up left in the editor.
 TOOL_CHATS = ('same-chat-tool-start', 'same-chat-tool-running', 'same-chat-tool-results')
+INTENT_CHATS = ('same-chat-intent-start', 'same-chat-intent-running', 'same-chat-intent-succeeded',
+                'same-chat-intent-failed', 'same-chat-intent-fallback')
 FOLLOWUPS = {'same-chat-live': 'send-text', 'same-chat-interleave': 'send-text',
              'same-chat-missed': 'send-text', 'same-chat-idle': 'send-text',
              'same-chat-unconfirmed': 'send-text', 'same-chat-owner': 'send-text', 'same-chat-echo': None,
-             'same-chat-paused': None, 'same-chat-paused-large': None, **dict.fromkeys(TOOL_CHATS)}
+             'same-chat-paused': None, 'same-chat-paused-large': None, **dict.fromkeys((*TOOL_CHATS, *INTENT_CHATS))}
 MATCHED_CHATS = ('md-mermaid-loop', 'md-mermaid-wire')
 CONTINUITY = {**dict.fromkeys(MATCHED_CHATS),
               'same-chat-active': None, 'same-chat-ready': None, 'same-chat-blocked': None,
@@ -481,7 +483,8 @@ def _inside(action, video=None, *coordinates):
         import continuity
         chat = continuity.start(PUBLIC_CONTINUITY.get(action, action), _profile, library=action in PUBLIC_CONTINUITY,
                                 tool_source=source if action in TOOL_CHATS else None)
-        ready = chat.ready
+        # The computer page alone has no tool cards. Wait for the actual native read.
+        ready = chat.active_history if action in INTENT_CHATS else chat.ready
     elif action in INTERNAL_DEVICES and action not in AUTH:
         import runpy
         internal = runpy.run_path('/internal.py')

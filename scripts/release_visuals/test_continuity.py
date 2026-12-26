@@ -186,8 +186,9 @@ class ContinuityTests(unittest.TestCase):
 
     def test_active_comparisons_use_two_native_receipts_and_bind_the_checker_to_their_sources(self):
         self.assertEqual(phone.FOLLOWUPS, dict.fromkeys(fixture.ACTIVE_SEND, 'send-text')
-                         | dict.fromkeys((fixture.ECHO, *fixture.PAUSED, *fixture.TOOLS)))
-        self.assertEqual(phone.FOLLOWUP_ACTIONS, {*fixture.FOLLOWUPS, *fixture.PAUSED, *fixture.TOOLS, 'library-live',
+                         | dict.fromkeys((fixture.ECHO, *fixture.PAUSED, *fixture.TOOLS, *fixture.INTENTS)))
+        self.assertEqual(phone.FOLLOWUP_ACTIONS, {*fixture.FOLLOWUPS, *fixture.PAUSED, *fixture.TOOLS,
+                                                 *fixture.INTENTS, 'library-live',
                                                  'library-interleave', 'library-missed', 'library-echo',
                                                  'library-paused', 'library-paused-large'})
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -277,7 +278,12 @@ class ContinuityTests(unittest.TestCase):
     def test_blocked_unknown_and_pending_are_not_a_send_or_copy_request(self):
         for name in phone.CONTINUITY.keys() - set(fixture.SEND) - set(fixture.FOLLOWUPS) - {'same-chat-finish'}:
             with self.subTest(name=name), patch.object(fixture, '_private'):
-                chat = fixture.ToolChat(name, 'candidate') if name in fixture.TOOLS else fixture.Chat(name)
+                if name in fixture.INTENTS:
+                    chat = fixture.IntentChat(name)
+                elif name in fixture.TOOLS:
+                    chat = fixture.ToolChat(name, 'candidate')
+                else:
+                    chat = fixture.Chat(name)
                 touch = Mock()
                 chat.interact(touch)
                 if name == 'same-chat-copy':
@@ -410,6 +416,86 @@ class FollowupTests(unittest.TestCase):
                     self.request(self.progress, self.read, status=404)
                     with self.assertRaisesRegex(RuntimeError, 'traffic'):
                         chat.check(source)
+
+    def test_live_intents_use_only_the_actual_mobile_opt_in_on_both_native_phones(self):
+        self.assertEqual(phone.INTENT_CHATS, fixture.INTENTS)
+        relay = '/v1/mobile/sessions/' + fixture.SESSION + '?after_seq=-1&tail=1&prompt_hint=1'
+        path = '/v1/sessions/' + fixture.SESSION + '/continuity'
+        opted = self.read | {'X-Jcode-Phone-Tool-Intents': '1'}
+
+        def project(action, side, source, headers):
+            scene = dict(fixture=action, before='build-1', after='build-2')
+            self.assertEqual(phone.size(scene), (390, 844))
+            self.assertEqual(render._preview(scene, side),
+                             (previews.CONTINUITY_PREFIX + scene[side], previews.CONTINUITY_FIXTURE))
+            chat = self.service(action)
+            page = self.request(relay, self.relay_auth, relay=True)
+            self.assertFalse(chat.active_history.is_set())
+            current = self.request(path, headers)
+            self.assertEqual((current['state'], current['active_turn_id']), ('active', fixture.TURN))
+            poll = self.request(path, headers | {'X-Jcode-Continuity-Known': current['cursor']})
+            self.assertNotIn('history', poll)
+            chat.check(source)
+            with self.assertRaisesRegex(RuntimeError, 'opt-in'):
+                chat.check('candidate' if source == 'baseline' else 'baseline')
+            return page, current['history']['messages']
+
+        tools = [dict(id='map', name='read', input=dict(intent='Check the station map')),
+                 dict(id='alerts', name='web_search', input=dict(intent='Find lift alerts')),
+                 dict(id='guide', name='read')]
+        for action, roles in (
+                (fixture.INTENT_START, ['tool_start']), (fixture.INTENT_RUNNING, ['tool_running']),
+                (fixture.INTENT_SUCCEEDED, ['tool_succeeded']),
+                (fixture.INTENT_FAILED, ['tool_succeeded', 'tool_failed']),
+                (fixture.INTENT_FALLBACK, ['tool_succeeded', 'tool_failed', 'tool_running'])):
+            with self.subTest(action=action):
+                old_page, old_rows = project(action, 'before', 'baseline', self.read)
+                page, rows = project(action, 'after', 'candidate', opted)
+                self.assertEqual(page, old_page)
+                n = len(page['messages'])
+                self.assertEqual(rows[:n], [dict(role=m['role'], content=m['text']) for m in page['messages']])
+                self.assertEqual(rows[:n], old_rows[:n])
+                self.assertEqual(rows[n::2], old_rows[n::2])
+                self.assertEqual([r['role'] for r in rows[n::2]], ['assistant'] * len(roles))
+                self.assertEqual(rows[n+1::2], [dict(role=r, content='', tool=t) for r, t in zip(roles, tools)])
+                self.assertEqual(old_rows[n+1::2], [dict(role='tool' if r == 'tool_succeeded' else r, content='',
+                                                          tool=dict(id=t['id'], name=t['name']))
+                                                    for r, t in zip(roles, tools)])
+
+    def test_intent_comparison_rejects_invalid_or_inconsistent_opt_in_even_on_cursor_hits(self):
+        path = '/v1/sessions/' + fixture.SESSION + '/continuity'
+        for value in ('0', 'true', '1, 1', ''):
+            chat = self.service(fixture.INTENT_SUCCEEDED)
+            chat.page(False)
+            view = self.request(path, self.read | {fixture.INTENT_HEADER: value})
+            self.assertEqual(view['history']['messages'][-1],
+                             dict(role='tool', content='', tool=dict(id='map', name='read')))
+            for source in ('baseline', 'candidate'):
+                with self.assertRaisesRegex(RuntimeError, 'opt-in'):
+                    chat.check(source)
+        chat = self.service(fixture.INTENT_RUNNING)
+        chat.page(False)
+        current = self.request(path, self.read | {fixture.INTENT_HEADER: '1'})
+        self.assertNotIn('history', self.snapshot(current['cursor']))
+        with self.assertRaisesRegex(RuntimeError, 'opt-in'):
+            chat.check('candidate')
+
+    def test_tool_intent_opt_in_never_leaves_the_mobile_gateway_continuity_get(self):
+        path = '/v1/sessions/' + fixture.SESSION + '/continuity'
+        exchange = dict(account_token=fixture.TOKEN, provider='openai', credentials={})
+        for endpoint, headers, body, relay in (
+                ('/health', {}, None, False), ('/v1/auth/exchange', {}, exchange, False),
+                (self.metadata, self.relay_auth, None, True), (path, self.read, None, True),
+                (path, self.read | self.relay_auth, None, False), (path, self.write, None, False),
+                (path, self.read | {'X-Jcode-Continuity-View': 'desktop'}, None, False),
+                (path + '?extra=1', self.read, None, False), (self.progress, self.read, None, False)):
+            with self.subTest(endpoint=endpoint, headers=headers):
+                chat = self.service(fixture.INTENT_RUNNING)
+                self.request(endpoint, headers | {fixture.INTENT_HEADER: '1'}, body, relay=relay,
+                             status=405 if body else 404)
+                self.assertTrue(chat.invalid)
+                self.assertFalse(chat.states)
+                self.assertIsNone(chat.sent)
 
     def active(self, action, library=False):
         chat = self.service(action, library)

@@ -138,6 +138,7 @@ mod tests {
             let call = ToolCall {
                 id: id.into(),
                 name: name.into(),
+                preview_intent: None,
                 input: input.to_string(),
                 output: output.into(),
                 status,

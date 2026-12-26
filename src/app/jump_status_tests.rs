@@ -151,6 +151,7 @@ fn jump_status_running_tool_name_and_description(cx: &mut TestAppContext) {
             app.session.is_processing = true;
             app.session.transcript.last_mut().unwrap().tool_calls = vec![jcode_mobile_core::ToolCall {
                 id: "jump-fixture".into(), name: "bash".into(), input,
+                preview_intent: None,
                 output: String::new(), status: ToolStatus::Running,
             }];
             if !expected.is_empty() { assert_eq!(app.jump_status_text(), expected); }
@@ -181,6 +182,7 @@ fn jump_status_reasoning_takes_precedence(cx: &mut TestAppContext) {
         app.session.is_reasoning = true;
         app.session.transcript.last_mut().unwrap().tool_calls.push(jcode_mobile_core::ToolCall {
             id: "reasoning-tool".into(), name: "read".into(), input: r#"{"path":"src/app.rs"}"#.into(),
+            preview_intent: None,
             output: String::new(), status: ToolStatus::Running,
         });
         assert_eq!(app.jump_status_text(), "Thinking");

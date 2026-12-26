@@ -2,6 +2,7 @@
 //! `JCodeKit/ToolCallSummary.swift`: prefer the agent's stated `intent`, then
 //! what the call operates on.
 
+use jcode_mobile_core::display_text::clean_tool_headline;
 use serde_json::Value;
 use std::{cell::RefCell, collections::VecDeque};
 
@@ -19,7 +20,7 @@ pub fn output_badge(
         ToolStatus::Failed(error) if call.output.is_empty() => error,
         _ => &call.output,
     };
-    // Identity-only previews provide no evidence of a zero-token result.
+    // A live preview (even with an intent) has neither arguments nor a result.
     if text.is_empty() && call.input.is_empty() {
         return None;
     }
@@ -54,6 +55,7 @@ fn tool_badges_count_results_and_use_shared_severity_cutoffs() {
         let mut call = ToolCall {
             id: "test".into(),
             name: "bash".into(),
+            preview_intent: None,
             input: String::new(),
             output: String::new(),
             status: ToolStatus::Running,
@@ -93,7 +95,6 @@ const SUBJECT_KEYS: [&str; 7] = [
     "pattern",
     "target",
 ];
-const HEADLINE_CHARS: usize = 200;
 const CACHE_ENTRIES: usize = 256;
 const CACHE_SOURCE_BYTES: usize = 1024 * 1024;
 const CACHE_INPUT_BYTES: usize = 128 * 1024;
@@ -107,6 +108,9 @@ thread_local! {
 
 /// One interpretation for the transcript, active-tool status and Latest pill.
 pub(crate) fn call_headline(call: &jcode_mobile_core::ToolCall) -> Option<String> {
+    if let Some(intent) = &call.preview_intent {
+        return Some(intent.clone());
+    }
     if !["web_search", "websearch", "web_search_call", "web.run"].iter()
         .any(|name| call.name.eq_ignore_ascii_case(name))
     {
@@ -320,47 +324,17 @@ fn partial(input: &str, key: &str) -> Option<String> {
     let mut decoded = decoded.peekable();
     // A nonempty whitespace-only value still yields Some("") as before.
     decoded.peek()?;
-    Some(clean_chars(decoded))
+    Some(clean_tool_headline(decoded))
 }
 
 fn clean(s: &str) -> String {
-    clean_chars(s.chars())
-}
-
-/// Collapse Unicode whitespace while retaining at most 200 scalar values and
-/// an ellipsis. Stop at the first additional non-whitespace character, without
-/// allocating a flattened copy of the entire input.
-fn clean_chars(chars: impl Iterator<Item = char>) -> String {
-    let mut out = String::with_capacity(HEADLINE_CHARS + 3);
-    let mut count = 0;
-    let mut pending_space = false;
-    for c in chars {
-        if c.is_whitespace() {
-            pending_space = count != 0;
-            continue;
-        }
-        if pending_space {
-            if count == HEADLINE_CHARS {
-                out.push('…');
-                return out;
-            }
-            out.push(' ');
-            count += 1;
-            pending_space = false;
-        }
-        if count == HEADLINE_CHARS {
-            out.push('…');
-            return out;
-        }
-        out.push(c);
-        count += 1;
-    }
-    out
+    clean_tool_headline(s.chars())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jcode_mobile_core::display_text::HEADLINE_CHARS;
 
     #[test]
     fn cache_reuses_results_including_none_and_exact_source_edits() {
@@ -681,7 +655,7 @@ mod tests {
     #[test]
     fn web_search_uses_intent_then_authoritative_query_even_after_an_empty_start() {
         use jcode_mobile_core::{ToolCall, ToolStatus};
-        let mut call = ToolCall { id: "search".into(), name: "web_search".into(), input: String::new(),
+        let mut call = ToolCall { id: "search".into(), name: "web_search".into(), preview_intent: None, input: String::new(),
             output: String::new(), status: ToolStatus::Running };
         for (input, expected) in [
             (r#"{"query":""}"#, None),

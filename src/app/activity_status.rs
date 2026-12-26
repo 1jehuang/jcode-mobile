@@ -302,6 +302,9 @@ impl Line {
                 && let Some(name) = session_facts::clean(Some(&call.name))
             {
                 fields.push(format!("last: {}", one_line(name)));
+                if let Some(intent) = &call.preview_intent {
+                    fields.push(one_line(intent));
+                }
             }
             // A synced assistant row is an archived snapshot, not a text stream.
             "working".to_owned()
@@ -483,6 +486,41 @@ mod tests {
         assert_eq!(line(&s).fields, ["last: bash"]);
         s.transcript[0].tool_calls[0].status = ToolStatus::Unknown;
         assert!(line(&s).fields.is_empty());
+    }
+
+    #[test]
+    fn continuity_tools_keep_only_live_intents_in_working_details() {
+        let row = computer();
+        for (role, phase, details) in [
+            ("tool_start", "preparing bash", vec!["Check the build"]),
+            ("tool_running", "running bash", vec!["Check the build"]),
+            (
+                "tool_succeeded",
+                "working",
+                vec!["last: bash", "Check the build"],
+            ),
+            (
+                "tool_failed",
+                "working",
+                vec!["last: bash", "Check the build"],
+            ),
+            ("tool", "working", vec!["last: bash"]),
+        ] {
+            let messages = serde_json::from_value(json!([{
+                "role":role, "content":if role == "tool" { "output" } else { "" },
+                "tool":{"id":"step", "name":"bash", "input":{"intent":"Check the build"}}
+            }]))
+            .unwrap();
+            let session = SessionState::from_continuity_history(
+                row.session_id.clone(),
+                messages,
+                vec![],
+                true,
+            );
+            let line = Line::new(&session, "working", Some(&row), None, 0, None);
+            assert_eq!(line.phase, phase);
+            assert_eq!(line.fields, details);
+        }
     }
 
     #[test]

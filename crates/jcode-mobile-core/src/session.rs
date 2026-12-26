@@ -249,6 +249,8 @@ pub enum ToolStatus {
 pub struct ToolCall {
     pub id: String,
     pub name: String,
+    /// Display-only intent from a live continuity preview, never tool arguments.
+    pub preview_intent: Option<String>,
     pub input: String,
     pub output: String,
     pub status: ToolStatus,
@@ -261,8 +263,18 @@ impl ToolCall {
     }
 
     fn new(id: impl Into<String>, name: impl Into<String>, status: ToolStatus) -> Self {
-        Self { id: id.into(), name: name.into(), input: String::new(), output: String::new(), status }
+        Self {
+            id: id.into(), name: name.into(), preview_intent: None,
+            input: String::new(), output: String::new(), status,
+        }
     }
+}
+
+fn preview_intent(input: &serde_json::Value) -> Option<String> {
+    use crate::display_text::{clean_tool_headline, hidden_char};
+    let text = input.get("intent")?.as_str()?;
+    let intent = clean_tool_headline(text.chars().map(|c| if hidden_char(c) { ' ' } else { c }));
+    (!intent.is_empty()).then_some(intent)
 }
 
 fn tool_input_text(input: serde_json::Value) -> String {
@@ -2206,17 +2218,21 @@ impl SessionState {
                 "tool" => Some(ToolStatus::Succeeded),
                 "tool_start" if active_continuity => Some(ToolStatus::StreamingInput),
                 "tool_running" if active_continuity => Some(ToolStatus::Running),
+                "tool_succeeded" if active_continuity => Some(ToolStatus::Succeeded),
                 "tool_failed" if active_continuity => Some(ToolStatus::Failed(String::new())),
                 _ => None,
             };
             if let Some(status) = status {
                 let Some(tool) = m.tool else { continue };
                 let mut card = ToolCall::new(tool.id, tool.name, status);
-                // Preview-only roles carry identity and state, never arguments
-                // or error text. Older committed calls can still have results.
                 if m.role == "tool" {
+                    // Committed history and legacy, name-only successes.
                     card.input = tool_input_text(tool.input);
                     card.output = m.content;
+                } else {
+                    // Never project arguments, results or error text from a
+                    // preview, even for a successful inline HTML tool.
+                    card.preview_intent = preview_intent(&tool.input);
                 }
                 match transcript.last_mut() {
                     Some(e) if e.role == Role::Assistant && !e.tool_calls.is_empty() => e.tool_calls.push(card),
@@ -2773,6 +2789,7 @@ mod tests {
 
     #[test]
     fn continuity_tools_use_their_wire_phase_only_in_an_active_preview() {
+        use crate::inline_html::{NAME, RECEIPT};
         let messages: Vec<HistoryMessage> = serde_json::from_value(serde_json::json!([
             {"role":"tool","content":"previous result","tool":{"id":"old","name":"read","input":"file"}},
             {"role":"user","content":"check this"},
@@ -2782,6 +2799,9 @@ mod tests {
             {"role":"assistant","content":"Checking the result."},
             {"role":"tool_failed","content":"private error","tool":{"id":"c","name":"edit","input":"private"}},
             {"role":"tool_start","content":"no structured tool"},
+            {"role":"tool_succeeded","content":RECEIPT,"tool":{"id":"page","name":NAME,"input":{
+                "title":"Private","html":"<button>Run</button>","intent":"Show summary","command":"private"
+            }}},
             {"role":"tool","content":"","tool":{"id":"d","name":"search"}}
         ])).unwrap();
         let preview = SessionState::from_continuity_history(sid(), messages.clone(), vec![], true);
@@ -2798,14 +2818,34 @@ mod tests {
         assert_eq!(rows[4].text, "Checking the result.");
         assert_eq!(rows[5].tool_calls, [
             ToolCall::new("c", "edit", ToolStatus::Failed(String::new())),
+            ToolCall { preview_intent: Some("Show summary".into()), ..ToolCall::new("page", NAME, ToolStatus::Succeeded) },
             ToolCall::new("d", "search", ToolStatus::Succeeded),
         ]);
+        assert!(rows[5].tool_calls[1].inline_document().is_none());
         let ready = SessionState::from_continuity_history(sid(), messages.clone(), vec![], false);
         let mut ordinary = SessionState::default();
         ordinary.apply_peek_history(E::History { session_id: sid(), messages, images: vec![] });
         assert_eq!(ready.transcript, ordinary.transcript);
         let ids: Vec<_> = ready.transcript.iter().flat_map(|e| &e.tool_calls).map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["old", "d"]);
+    }
+
+    #[test]
+    fn continuity_tools_accept_only_a_bounded_single_line_top_level_intent() {
+        use serde_json::json;
+        for input in [
+            json!(null), json!(r#"{"intent":"not an object"}"#), json!([{"intent":"nested"}]),
+            json!({"command":"private","path":"private","action":{"intent":"nested","query":"private"}}),
+            json!({"intent":false}), json!({"intent":42}), json!({"intent":{"intent":"nested"}}),
+            json!({"intent":" \r\n\t\u{200b}\u{202e}\u{0}"}),
+        ] {
+            assert_eq!(preview_intent(&input), None);
+        }
+        let noisy = json!({"intent":" \tCheck\r\n\u{202e}the\u{0}build\u{2066}now\u{2028} ","command":"private"});
+        assert_eq!(preview_intent(&noisy).as_deref(), Some("Check the build now"));
+        let exact = "界🦀".repeat(100);
+        assert_eq!(preview_intent(&json!({"intent":format!(" {exact}  ")})), Some(exact.clone()));
+        assert_eq!(preview_intent(&json!({"intent":format!(" {exact}界")})), Some(format!("{exact}…")));
     }
 
     #[test]

@@ -372,6 +372,7 @@ fn transcript_tool_badge_is_right_aligned_and_taps_do_not_expand(cx: &mut TestAp
         message.tool_calls.push(jcode_mobile_core::ToolCall {
             id: "composer-fixture".into(),
             name: "Read".into(),
+            preview_intent: None,
             input: serde_json::json!({"path":"very long Unicode 界 path".repeat(50)}).to_string(),
             output: "First output line\nSecond output line\nThird output line".into(),
             status: ToolStatus::Succeeded,

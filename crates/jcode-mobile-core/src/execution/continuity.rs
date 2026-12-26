@@ -281,7 +281,8 @@ impl View {
             .get(self.gateway.url(&path))
             .header(GRANT, grant.header.clone())
             .header("Cache-Control", "no-cache, no-store")
-            .header("X-Jcode-Continuity-View", "mobile");
+            .header("X-Jcode-Continuity-View", "mobile")
+            .header("X-Jcode-Phone-Tool-Intents", "1");
         if let Some(cursor) = known.and_then(|p| p.cursor.as_deref()) {
             request = request.header("X-Jcode-Continuity-Known", cursor);
         }
