@@ -1,5 +1,10 @@
 # Agent instructions
 
+**Ship a new TestFlight build after every Jcode Mobile app update.** This
+includes small fixes, UI changes, and changes to defaults. Do not wait for a
+separate request or batch finished updates into a future release. Follow the
+[release checklist](#testflight-after-every-app-update) below.
+
 ## Match the surrounding UI
 
 Before adding a control, find the closest existing interaction on that screen.
@@ -9,10 +14,10 @@ Compare the whole screen before, during and after the change. Check that
 feedback does not shift the reader or block touches, including with larger
 text, Reduce Motion and Reduce Transparency.
 
-## TestFlight after edits
+## TestFlight after every app update
 
-Whenever you finish a round of edits to the iOS app, ship a TestFlight build
-without waiting to be asked:
+For each completed update, build and upload a fresh iOS build. Coordinate
+one upload per update if several agents are working on it:
 
 1. Commit your changes.
 2. Pick one tested commit on `main` and build and sign it:
@@ -60,7 +65,8 @@ Verify that reviewed UI images and playable clips survived that edit. If a
 legacy post lacks them, [restage its reviewed files](docs/RELEASE_NOTES.md#public-discord-visuals)
 without reposting, uploading another IPA or changing tester access.
 
-Skip only if the change is docs-only or the build fails (then fix it first).
+Documentation-only edits are not app updates. If the build fails, fix it and
+resume the checklist before marking the update complete.
 
 ## Public changelog visuals
 
