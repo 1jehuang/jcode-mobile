@@ -5,6 +5,7 @@ use crate::platform::PanInput;
 use crate::theme::Theme;
 use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*, px};
 use jcode_mobile_core::{Request, Workspace, jcode_sdk::SessionInfo, mobile_sync::SyncedSession};
+use jcode_mobile_core::startup_sessions::{ReviewSession, TabHistory};
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,8 +17,9 @@ use super::{MobileApp, SessionShortcut};
 use super::a11y::A11yExt as _;
 use super::session_facts::clean;
 
-const COMMON_REPOS: usize = 4;
+const COMMON_REPOS: usize = 7;
 const FOLDER_PAGE: usize = 12;
+const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The phone synthesizes a click at lift, possibly after a new inventory
 /// reordered the list. Keep the time this specific row took its position.
@@ -55,12 +57,56 @@ impl Placement {
     }
 }
 
+/// Only the new tab personalizes its shortcuts. Other pickers keep their
+/// frequency order (default clock, no phone history).
+#[derive(Default)]
+struct Ranking<'a> {
+    now: u64,
+    // None is Cloud. A computer prompt without a host must never match it.
+    prompts: HashMap<(Option<&'a str>, &'a str), u64>,
+    messaged: HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Ranking<'a> {
+    fn new(now: u64, history: &'a TabHistory, messaged: impl Iterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut prompts = HashMap::new();
+        for (source, at) in history.mobile_prompts() {
+            let key = match source {
+                ReviewSession::Cloud(id) => (None, id.as_str()),
+                ReviewSession::Computer { host, id } => {
+                    let Some(host) = clean(host.as_deref()) else { continue };
+                    (Some(host), id.as_str())
+                }
+            };
+            *prompts.entry(key).or_default() += Self::weight(now, at);
+        }
+        Self { now, prompts, messaged: messaged.collect() }
+    }
+
+    // Each chat loses half its weight per week. Old or undated chats still
+    // contribute to the all-time frequency tie-breaker.
+    fn weight(now: u64, at: u64) -> u64 {
+        1024 >> (now.saturating_sub(at) / WEEK_MS).min(11)
+    }
+
+    fn score(&self, host: Option<&str>, id: &str, at: u64) -> u64 {
+        let chat = Self::weight(self.now, at);
+        // On upgrade, a completed mobile message receipt is evidence of one
+        // phone use. Never count it again once we have device timestamps.
+        let mobile = self.prompts.get(&(host, id)).copied().unwrap_or_else(|| {
+            if host.is_some_and(|h| self.messaged.contains(&(h, id))) { chat } else { 0 }
+        });
+        chat + 4 * mobile
+    }
+}
+
 /// A computer source supplies the repo for a new session, not a chat to open.
 /// Only Cloud directories leave it unset in the list of destinations.
 struct Directory<'a> {
     path: &'a str,
     uses: usize,
     latest: u64,
+    score: u64,
     computer: Option<&'a SyncedSession>,
 }
 
@@ -72,7 +118,7 @@ enum Destination<'a> {
 
 impl<'a> Directory<'a> {
     fn new(path: &'a str) -> Self {
-        Self { path, uses: 0, latest: 0, computer: None }
+        Self { path, uses: 0, latest: 0, score: 0, computer: None }
     }
 
     // A home folder is a useful destination but not a repo shortcut.
@@ -82,9 +128,10 @@ impl<'a> Directory<'a> {
         })
     }
 
-    fn record(&mut self, activity: u64) {
+    fn record(&mut self, activity: u64, score: u64) {
         self.uses += 1;
         self.latest = self.latest.max(activity);
+        self.score += score;
     }
 
     fn location(&self) -> (String, Option<String>) {
@@ -142,6 +189,7 @@ fn computer_homes<'a>(
 /// newest so conflicting reports can't mask another usable source in the repo.
 fn computer_dirs<'a>(
     computers: impl IntoIterator<Item = &'a SyncedSession>,
+    ranking: &Ranking<'_>,
     current: impl Fn(&SyncedSession) -> bool,
 ) -> impl Iterator<Item = Directory<'a>> {
     let mut seen = HashSet::new();
@@ -153,8 +201,8 @@ fn computer_dirs<'a>(
         let dir = dirs.entry((host, path)).or_insert_with(|| Directory::new(path));
         let time = activity(&s.session_id, s.updated_at_ms);
         // Open tabs can also appear in the inventory. Count each chat once.
-        if s.has_history() && seen.insert(&s.session_id) {
-            dir.record(time);
+        if s.has_history() && seen.insert((host, &s.session_id)) {
+            dir.record(time, ranking.score(Some(host), &s.session_id, time));
         }
         if s.supports_session_actions()
             && dir.computer.is_none_or(|old| time > activity(&old.session_id, old.updated_at_ms))
@@ -168,33 +216,33 @@ fn computer_dirs<'a>(
 
 /// `cloud` is one workspace's catalog. Keep computer paths in a separate
 /// namespace even when the strings are identical to the current Cloud cwd.
-fn common_dirs<'a>(cloud: &'a [SessionInfo], computers: impl IntoIterator<Item = Directory<'a>>) -> Vec<Directory<'a>> {
+fn common_dirs<'a>(
+    cloud: &'a [SessionInfo],
+    computers: impl IntoIterator<Item = Directory<'a>>,
+    ranking: &Ranking<'_>,
+) -> Vec<Directory<'a>> {
     let mut seen = HashSet::new();
     let mut cloud_dirs = HashMap::new();
     for s in cloud.iter().filter(|s| !s.archived && s.parent_session_id.is_none()) {
         let Some(path) = folder(s.working_dir.as_deref()) else { continue };
         if s.session_id.trim().is_empty() || !seen.insert(&s.session_id) { continue; }
+        let time = activity(&s.session_id, s.updated_at_ms.max(s.last_active_at_ms));
         cloud_dirs.entry(path).or_insert_with(|| Directory::new(path))
-            .record(activity(&s.session_id, s.updated_at_ms.max(s.last_active_at_ms)));
+            .record(time, ranking.score(None, &s.session_id, time));
     }
 
     let mut dirs: Vec<_> = cloud_dirs.into_values().chain(computers).collect();
     dirs.sort_unstable_by_key(|d| (
-        Reverse((d.uses, d.latest)), d.path, d.computer.and_then(|s| clean(s.host.as_deref())),
+        Reverse((d.score, d.uses, d.latest)), d.path, d.computer.and_then(|s| clean(s.host.as_deref())),
     ));
     dirs
 }
 
-/// Move up to four projects to the top, leaving homes in the folder list.
+/// Keep the full project ranking together as the list expands, without
+/// letting root or home paths take up common repo slots.
 fn promote_repos(dirs: &mut [Directory<'_>]) -> usize {
-    let mut top = 0;
-    for i in 0..dirs.len() {
-        if !dirs[i].project() { continue; }
-        dirs[top..=i].rotate_right(1);
-        top += 1;
-        if top == COMMON_REPOS { break; }
-    }
-    top
+    dirs.sort_by_key(|dir| !dir.project());
+    dirs.partition_point(Directory::project)
 }
 
 impl MobileApp {
@@ -290,7 +338,7 @@ impl MobileApp {
         let list = self.cloud_catalog(&self.session);
         let workspace = list.first().map(|s| Workspace::for_session(&s.session_id))
             .unwrap_or_else(|| self.directory_workspace());
-        let dirs = common_dirs(list, []);
+        let dirs = common_dirs(list, [], &Ranking::default());
         let current = folder(self.session.working_dir.as_deref());
         let mut rows = div().flex().flex_col().gap(px(2.));
         for (i, dir) in dirs.into_iter().enumerate() {
@@ -395,9 +443,13 @@ impl MobileApp {
         let computers = || self.synced.sessions.iter().chain(self.open_computer_sessions());
         let homes = computer_homes(computers(), |s| self.computer_start_current(s, SessionShortcut::Home));
         let cloud_home = workspace != Workspace::Discover;
-        let mut dirs = common_dirs(list, computer_dirs(computers(), |s| {
+        let ranking = Ranking::new(
+            super::sidebar::now_ms(), &self.synced.layout.history, self.synced.messaged_sessions(),
+        );
+        let projects = computer_dirs(computers(), &ranking, |s| {
             self.computer_start_current(s, SessionShortcut::Repo)
-        }));
+        });
+        let mut dirs = common_dirs(list, projects, &ranking);
         // Don't infer a linked computer's home from a path like /home/alex.
         // Only suppress destinations known to be the same as an explicit home.
         dirs.retain(|d| d.path != "~" && (d.computer.is_some()
@@ -491,15 +543,30 @@ impl MobileApp {
         // Keep the first page bounded and the quick starts above late usage
         // reports. Inert previews don't inherit another tab's paging.
         let pages = if active { self.synced.folder_pages } else { 0 };
-        let limit = FOLDER_PAGE * (1 + pages);
-        let has_more = dirs.len() > limit;
-        let mut more = Vec::new();
+        let limit = COMMON_REPOS + FOLDER_PAGE * pages;
+        let row = |(i, dir): (usize, &Directory<'_>)| {
+            card(Destination::Folder(dir)).debug_selector(move || format!("recent-dir-{i}"))
+        };
         if top > 0 {
-            col = col.child(header("Common folders & repos", true).debug_selector(|| "common-repos".into()));
+            col = col.child(header("Common folders & repos", true).debug_selector(|| "common-repos".into()))
+                .children(dirs[..top].iter().enumerate().take(limit).map(row));
         }
-        for (i, dir) in dirs.iter().take(limit).enumerate() {
-            let row = card(Destination::Folder(dir)).debug_selector(move || format!("recent-dir-{i}"));
-            if i < top { col = col.child(row); } else { more.push(row); }
+        let show_more = || {
+            let placement = Placement::new(self, ("more-folders", limit));
+            super::outline_button("more-folders", "Show more", true, t)
+                .flex_none()
+                .debug_selector(|| "more-folders".into())
+                .a11y_button("Show more folders and repos")
+                .relative().child(placement.marker())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if active && placement.accepts(this, cx) {
+                        this.synced.folder_pages += 1;
+                        cx.notify();
+                    }
+                }))
+        };
+        if top > limit {
+            col = col.child(show_more());
         }
         if !homes.is_empty() || cloud_home {
             col = col.child(header("Home directories", top == 0));
@@ -513,24 +580,13 @@ impl MobileApp {
             col = col.child(super::label("Looking for computers…", t.text_muted, 12.5).pl(px(2.)));
         }
         col = col.children(accounts);
-        if !more.is_empty() {
-            col = col.child(header("More folders", false)).children(more);
-        }
-        if has_more {
-            let placement = Placement::new(self, ("more-folders", limit));
-            col = col.child(
-                super::outline_button("more-folders", "Show more folders", true, t)
-                    .flex_none()
-                    .debug_selector(|| "more-folders".into())
-                    .a11y_button("Show more folders")
-                    .relative().child(placement.marker())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if active && placement.accepts(this, cx) {
-                            this.synced.folder_pages += 1;
-                            cx.notify();
-                        }
-                    })),
-            );
+        if top < dirs.len() {
+            let folders = FOLDER_PAGE * (1 + pages);
+            col = col.child(header("More folders", false))
+                .children(dirs.iter().enumerate().skip(top).take(folders).map(row));
+            if top <= limit && dirs.len() - top > folders {
+                col = col.child(show_more());
+            }
         }
         Some(col.into_any_element())
     }
@@ -539,7 +595,7 @@ impl MobileApp {
 /// A confirmed Cloud-only shortcut may start a new chat, never resume a
 /// computer session. Share ranking and normalization with the main picker.
 pub(super) fn recent_dirs(sessions: &[SessionInfo]) -> Vec<String> {
-    common_dirs(sessions, []).into_iter().map(|dir| dir.path.to_owned()).collect()
+    common_dirs(sessions, [], &Ranking::default()).into_iter().map(|dir| dir.path.to_owned()).collect()
 }
 
 #[cfg(test)]

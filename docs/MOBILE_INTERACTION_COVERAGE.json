@@ -3994,6 +3994,7 @@
             "src/app/recent_dirs_tests.rs::held_home_tap_cannot_switch_computers",
             "src/app/recent_dirs_tests.rs::cloud_home_bypasses_saved_default_and_running_chat",
             "src/app/recent_dirs_tests.rs::new_tab_shows_repos_before_connecting_and_pages_only_on_request",
+            "src/app/recent_dirs_tests.rs::repeated_mobile_prompts_surface_a_repo_beyond_the_first_seven",
             "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
             "src/app/recent_dirs_tests.rs::cloud_repo_tap_leaves_home_before_attach_and_empty_history",
             "src/app/recent_dirs_tests.rs::failed_repo_start_keeps_parked_typing_without_retargeting",
@@ -4007,9 +4008,10 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Local catalogs rank distinct chats by frequency and activity without mixing identically named folders on different machines.",
+          "note": "Local catalogs rank distinct chats by frequency and recency, boosting phone prompts without mixing identically named folders on different machines.",
           "tests": [
             "src/app/recent_dirs_tests.rs::quick_starts_rank_real_projects_and_preserve_the_long_tail",
+            "src/app/recent_dirs_tests.rs::recent_chats_beat_stale_volume_and_phone_prompts_stay_on_their_host",
             "src/app/recent_dirs_tests.rs::directories_count_distinct_chats_per_host_and_rank_by_usage_then_activity"
           ]
         },

@@ -138,6 +138,19 @@ impl State {
         self.last_live.get(id).copied()
     }
 
+    /// Receipts have IDs but no host. Don't attribute one to an ambiguous
+    /// inventory entry or to a similarly named Cloud session.
+    pub(super) fn messaged_sessions(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.commands.iter()
+            .filter(|c| c.kind == "message" && c.status == "done")
+            .filter_map(|c| {
+                let id = c.session_id.as_deref()?;
+                let mut rows = self.sessions.iter().filter(|s| s.session_id == id);
+                let host = super::session_facts::clean(rows.next()?.host.as_deref())?;
+                rows.next().is_none().then_some((host, id))
+            })
+    }
+
     pub(super) fn visible_limit(&self) -> usize {
         self.visible_pages
             .saturating_add(1)

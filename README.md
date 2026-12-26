@@ -44,7 +44,9 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-Tap **+** to see **Common folders & repos**. Choose a folder there or under **More folders** to start a new chat with your draft. Under **Home directories**, tap a computer or Cloud workspace to start in its home (`~`) instead of your default folder. Each connected computer that accepts new chats appears once, even if it hasn't reported a folder. To continue an existing chat, use the sessions drawer. The directory picker below the editor only changes Cloud folders.
+Tap **+** to see up to seven **Common folders & repos**. Frequent, recent chats count more, especially when you send prompts from your phone. Tap **Show more** for the next set. Choose a folder to start a new chat with your draft. A computer repo needs a live session there that accepts new chats.
+
+Under **Home directories**, tap a computer or Cloud workspace to start in its home (`~`) instead of your default folder. Each connected computer that accepts new chats appears once, even if it hasn't reported a folder. To continue an existing chat, use the sessions drawer. The directory picker below the editor only changes Cloud folders.
 
 Each group of bars is a workspace. Its number appears to the left of the group you’re in, matching the session map. Switch workspaces and the new group spreads out while the others pack together. The underline follows the current session. Switching tabs in the same group doesn’t move the number.
 

@@ -73,12 +73,61 @@ fn quick_starts_rank_real_projects_and_preserve_the_long_tail() {
         receiver("source", "laptop", "/code/app", 9),
         computer("offline", "desk", "/saved", 12, false),
     ];
-    let mut dirs = common_dirs(&rows, computer_dirs(&computers, |_| true));
+    let ranking = Ranking::default();
+    let mut dirs = common_dirs(&rows, computer_dirs(&computers, &ranking, |_| true), &ranking);
     assert_eq!(promote_repos(&mut dirs), 4);
     assert_eq!(dirs.iter().map(|d| d.path).collect::<Vec<_>>(),
         ["/code/app", "/code/app", "/code/ui", "/other/app", "/home/jcode"]);
     assert!(dirs[0].computer.is_none());
     assert_eq!(dirs[1].computer.unwrap().session_id, "source");
+}
+
+#[test]
+fn recent_chats_beat_stale_volume_and_phone_prompts_stay_on_their_host() {
+    let now = 1_800_000_000_000;
+    let mut rows: Vec<_> = (0..20).map(|n| cloud(&format!("old-{n}"), "/old", now - 6 * WEEK_MS as i64)).collect();
+    rows.extend([cloud("shared", "/cloud", now), cloud("new", "/cloud", now - 1)]);
+    let computers = [
+        receiver("shared", "desk", "/projects/mobile", now - 2),
+        receiver("shared", "laptop", "/projects/mobile", now - 3),
+        computer("saved", "laptop", "/saved", now, false),
+    ];
+    let mut history = TabHistory::default();
+    let source = |id: &str| ReviewSession::Computer { host: Some("laptop".into()), id: id.into() };
+    history.record_mobile_prompt(source("shared"), now as u64);
+    history.record_mobile_prompt(source("saved"), now as u64);
+    let ranking = Ranking::new(now as u64, &history, std::iter::empty());
+    let dirs = common_dirs(&rows, computer_dirs(&computers, &ranking, |_| true), &ranking);
+    assert_eq!(dirs.iter().map(|d| (d.path, d.computer.and_then(|s| s.host.as_deref()))).collect::<Vec<_>>(), [
+        ("/projects/mobile", Some("laptop")), ("/cloud", None), ("/projects/mobile", Some("desk")), ("/old", None),
+    ]);
+    // A completed mobile message can help on upgrade, without counting both
+    // an on-device handoff and its receipt or boosting a Cloud namesake.
+    let with_receipts = Ranking::new(now as u64, &history, [("laptop", "shared"), ("desk", "other")].into_iter());
+    for host in [Some("laptop"), Some("desk"), None] {
+        assert_eq!(with_receipts.score(host, "shared", now as u64), ranking.score(host, "shared", now as u64));
+    }
+    assert!(with_receipts.score(Some("desk"), "other", now as u64) > ranking.score(Some("desk"), "other", now as u64));
+}
+
+#[gpui::test]
+fn repeated_mobile_prompts_surface_a_repo_beyond_the_first_seven(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        let now = crate::app::sidebar::now_ms() as i64;
+        app.session.session_list = (0..48).map(|n| cloud(&format!("vm-{n}"), &format!("/code/{}", n % 8), now)).collect();
+        app.session.session_list.push(cloud("phone", "/code/jcode-mobile", now - 1));
+        app.session.session_id = Some("phone".into());
+        app.session.working_dir = Some("/code/jcode-mobile".into());
+        app.send_prompt("First change".into(), vec![]);
+        app.send_prompt("Follow up".into(), vec![]);
+        app.new_tab(cx);
+    });
+    tap(cx, "recent-dir-0");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.session.working_dir.as_deref(), Some("/code/jcode-mobile"));
+        assert!(app.session.session_id.is_none());
+    });
 }
 
 #[gpui::test]
@@ -95,28 +144,32 @@ fn new_tab_shows_repos_before_connecting_and_pages_only_on_request(cx: &mut Test
     let first = cx.debug_bounds("recent-dir-0").unwrap();
     assert!(cx.debug_bounds("common-repos").unwrap().bottom() <= first.top());
     assert!(first.top() >= list.top() && first.bottom() <= list.bottom());
-    assert!(cx.debug_bounds("recent-dir-3").unwrap().bottom() <= cx.debug_bounds("cloud-home").unwrap().top());
+    let button = cx.debug_bounds("more-folders").unwrap();
+    assert!(cx.debug_bounds("recent-dir-6").unwrap().bottom() <= button.top());
+    assert!(button.bottom() <= cx.debug_bounds("cloud-home").unwrap().top());
     assert!(cx.debug_bounds("home-login").unwrap().bottom() <= list.top());
     assert!(cx.debug_bounds("local-session-0").is_none());
-    assert!(cx.debug_bounds("recent-dir-11").is_some());
-    assert!(cx.debug_bounds("recent-dir-12").is_none());
-    assert!(cx.debug_bounds("more-folders").unwrap().size.height >= px(44.));
-    view.update(cx, |app, cx| {
-        let max = app.suggestions_scroll.max_offset().y;
-        app.suggestions_scroll.set_offset(point(px(0.), -max));
-        cx.notify();
-    });
-    tap(cx, "more-folders");
-    draw(cx);
-    assert!(cx.debug_bounds("recent-dir-23").is_some());
-    assert!(cx.debug_bounds("more-folders").unwrap().size.height >= px(44.));
+    assert!(cx.debug_bounds("recent-dir-7").is_none());
+    assert!(button.size.height >= px(44.));
+    for (last, next) in [("recent-dir-18", "recent-dir-19"), ("recent-dir-30", "recent-dir-31")] {
+        view.update(cx, |app, cx| {
+            let max = app.suggestions_scroll.max_offset().y;
+            app.suggestions_scroll.set_offset(point(px(0.), -max));
+            cx.notify();
+        });
+        tap(cx, "more-folders");
+        draw(cx);
+        assert!(cx.debug_bounds(last).is_some());
+        assert!(cx.debug_bounds(next).is_none());
+        assert!(cx.debug_bounds("more-folders").unwrap().size.height >= px(44.));
+    }
     view.update(cx, |app, cx| {
         app.new_tab(cx);
         app.composer.update(cx, |input, cx| input.set_text("ready to go", cx));
     });
     draw(cx);
     assert_eq!(cx.debug_bounds("recent-dir-0").unwrap().top(), first.top());
-    assert!(cx.debug_bounds("recent-dir-12").is_none());
+    assert!(cx.debug_bounds("recent-dir-7").is_none());
     tap(cx, "recent-dir-0");
     view.read_with(cx, |app, cx| {
         assert_eq!(app.session.working_dir.as_deref(), Some("/code/79"));
@@ -487,7 +540,8 @@ fn directories_count_distinct_chats_per_host_and_rank_by_usage_then_activity() {
     ])).unwrap());
     let mut cloud = vec![cloud("vm", "/repo", 70), cloud("child", "/child", 99)];
     cloud[1].parent_session_id = Some("vm".into());
-    let dirs = common_dirs(&cloud, computer_dirs(&computers, |_| true));
+    let ranking = Ranking::default();
+    let dirs = common_dirs(&cloud, computer_dirs(&computers, &ranking, |_| true), &ranking);
     let rows: Vec<_> = dirs.iter().map(|d| {
         (d.path, d.uses, d.latest, d.computer.map(|s| s.session_id.as_str()))
     }).collect();
@@ -538,7 +592,7 @@ fn losing_start_support_during_a_tap_cannot_open_the_chat(cx: &mut TestAppContex
 #[gpui::test]
 fn scroll_to_last_synced_folder_on_narrow_phone_with_large_text(cx: &mut TestAppContext) {
     use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::{Reply::*, api};
-    let _settings = crate::system::settings_fixture(1.6, true, false);
+    let _settings = crate::system::settings_fixture(1.6, true, true);
     let (view, cx) = mount(cx);
     cx.simulate_resize(size(px(320.), px(700.)));
     let path = "/Users/alex/projects/a-very-long-folder-name-that-must-not-push-start-offscreen";
@@ -566,22 +620,31 @@ fn scroll_to_last_synced_folder_on_narrow_phone_with_large_text(cx: &mut TestApp
     });
     draw(cx);
     let list = cx.debug_bounds("start-suggestions").unwrap();
-    assert!(cx.debug_bounds("recent-dir-10").unwrap().top() > list.bottom());
+    assert!(cx.debug_bounds("recent-dir-7").is_none());
+    let scroll_to = |cx: &mut gpui::VisualTestContext, target: &'static str| {
+        for _ in 0..15 {
+            if cx.debug_bounds(target).unwrap().bottom() <= list.bottom() { break; }
+            cx.simulate_event(ScrollWheelEvent {
+                position: list.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                touch_phase: TouchPhase::Moved,
+                modifiers: Default::default(),
+            });
+            draw(cx);
+        }
+    };
+    scroll_to(cx, "more-folders");
+    tap(cx, "more-folders");
+    draw(cx);
+    assert!(cx.debug_bounds("more-folders").is_none());
+    assert!(cx.debug_bounds("recent-dir-9").unwrap().top() > list.bottom());
+    assert!(cx.debug_bounds("recent-dir-10").is_some(), "the non-project home stays in More folders");
     assert!(cx.debug_bounds("recent-dir-11").is_none());
-    for _ in 0..15 {
-        if cx.debug_bounds("recent-dir-10").unwrap().bottom() <= list.bottom() { break; }
-        cx.simulate_event(ScrollWheelEvent {
-            position: list.center(),
-            delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
-            touch_phase: TouchPhase::Moved,
-            modifiers: Default::default(),
-        });
-        draw(cx);
-    }
-    let last = cx.debug_bounds("recent-dir-10").unwrap();
+    scroll_to(cx, "recent-dir-9");
+    let last = cx.debug_bounds("recent-dir-9").unwrap();
     assert!(last.left() >= list.left() && last.right() <= list.right());
     assert!(last.top() >= list.top() && last.bottom() <= list.bottom());
-    assert!(last.size.height > px(52.) && last.top() > cx.debug_bounds("recent-dir-9").unwrap().bottom());
+    assert!(last.size.height > px(52.) && last.top() > cx.debug_bounds("recent-dir-8").unwrap().bottom());
     touch_at(cx, 99, TouchPhase::Started, last.center());
     touch_at(cx, 99, TouchPhase::Ended, last.center());
     cx.dispatcher.run_until_parked();
