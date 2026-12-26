@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import UIKit
+import LocalAuthentication
 
 /// This entry has no return channel for pixels, input, pairing data or results.
 @_cdecl("jcode_private_firefox_v1")
@@ -12,9 +13,33 @@ public func jcode_private_firefox_v1(_ name: UnsafePointer<CChar>?) -> Int32 {
     return 1
 }
 
+@_cdecl("jcode_private_firefox_v2")
+public func jcode_private_firefox_v2(_ name: UnsafePointer<CChar>?, _ ticket: UInt64,
+                                     _ callback: @escaping @convention(c) (UInt64, Int32) -> Void) -> Int32 {
+    guard Thread.isMainThread, let entry = PrivateFirefoxEntry(name),
+          let handoff = PrivateFirefoxHandoff(entry, ticket: ticket) else { return 0 }
+    return MainActor.assumeIsolated { PrivateFirefoxUI.open(entry, handoff, callback) }
+}
+
+@_cdecl("jcode_private_firefox_step_v2")
+public func jcode_private_firefox_step_v2(_ ticket: UInt64, _ action: Int32) -> Int32 {
+    guard Thread.isMainThread, let step = PrivateFirefoxHandoff.Step(rawValue: action) else { return 0 }
+    return MainActor.assumeIsolated { PrivateFirefoxUI.step(ticket, step) }
+}
+
 @MainActor
 private final class PrivateFirefoxUI: UIViewController {
     private static var surface: UIWindow?
+    private static weak var current: PrivateFirefoxUI?
+    private var handoff: PrivateFirefoxHandoff?
+    private var callback: (@convention(c) (UInt64, Int32) -> Void)?
+    private var reviewingAfterRead = false
+    private var held = false
+    private var challenge: LAContext?
+    private var unlocked = false
+    private var suggestion: PrivateFirefoxHandoff.Step?
+    private var scrollDeadline: TimeInterval?
+    private weak var ownerRoot: UIViewController?
     private weak var owner: UIWindow?
     private let entry: PrivateFirefoxEntry
     private var page: UIView?
@@ -40,7 +65,8 @@ private final class PrivateFirefoxUI: UIViewController {
     }
     required init?(coder: NSCoder) { nil }
 
-    static func open(_ entry: PrivateFirefoxEntry) -> Int32 {
+    static func open(_ entry: PrivateFirefoxEntry, _ handoff: PrivateFirefoxHandoff? = nil,
+                     _ callback: (@convention(c) (UInt64, Int32) -> Void)? = nil) -> Int32 {
         let app = UIApplication.shared
         guard surface == nil, app.applicationState == .active,
               let scene = app.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: {
@@ -52,19 +78,23 @@ private final class PrivateFirefoxUI: UIViewController {
         // hierarchy, including while a system biometric prompt is on screen.
         owner.endEditing(true)
         let controller = PrivateFirefoxUI(entry, owner: owner)
+        controller.ownerRoot = root
+        controller.handoff = handoff
+        current = controller
         let window = UIWindow(windowScene: scene)
         surface = window
         window.windowLevel = .normal + 1
         window.backgroundColor = .systemGroupedBackground
         window.rootViewController = UINavigationController(rootViewController: controller)
         window.makeKeyAndVisible()
-        guard window.isKeyWindow else { controller.done(); return 0 }
+        guard window.isKeyWindow, !controller.closed else { controller.done(); return 0 }
+        controller.callback = callback
         return 1
     }
 
     private var captured: Bool { Self.surface?.windowScene?.screen.isCaptured != false }
     private var foreground: Bool {
-        !closed && !suspended && UIApplication.shared.applicationState == .active &&
+        !closed && !held && !suspended && UIApplication.shared.applicationState == .active &&
         Self.surface?.isKeyWindow == true && Self.surface?.windowScene?.activationState == .foregroundActive
     }
     private var active: Bool { foreground && !captured }
@@ -86,6 +116,10 @@ private final class PrivateFirefoxUI: UIViewController {
             center.addObserver(self, selector: #selector(lifecycle(_:)), name: name, object: Self.surface?.windowScene)
         }
         if let owner {
+            if handoff != nil {
+                center.addObserver(self, selector: #selector(lifecycle(_:)), name: UIWindow.didBecomeHiddenNotification, object: owner)
+                center.addObserver(self, selector: #selector(lifecycle(_:)), name: UIWindow.didResignKeyNotification, object: owner)
+            }
             center.addObserver(self, selector: #selector(lifecycle(_:)), name: UIWindow.didBecomeKeyNotification, object: owner)
         }
         for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
@@ -96,6 +130,21 @@ private final class PrivateFirefoxUI: UIViewController {
 
     @objc private func lifecycle(_ note: Notification) {
         guard !closed else { return }
+        if note.object as? UIWindow === owner, note.name == UIWindow.didResignKeyNotification {
+            if held { done() }
+            return
+        }
+        if held {
+            switch note.name {
+            case UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification:
+                suspended = true
+            case UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification:
+                suspended = UIApplication.shared.applicationState != .active || Self.surface?.windowScene?.activationState != .foregroundActive
+            case UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification: break
+            default: done()
+            }
+            return
+        }
         switch note.name {
         case UIScene.didDisconnectNotification: done()
         case UIWindow.didResignKeyNotification: shield()
@@ -128,6 +177,9 @@ private final class PrivateFirefoxUI: UIViewController {
 
     private func shield() {
         view.isHidden = true
+        reviewingAfterRead = false
+        cancelScroll()
+        navigationItem.leftBarButtonItem = nil
         gate.loseFocus()
         browser?.clearInput()
         if scanner?.requestingPermission == false || invitation != nil { reset("Pairing canceled.") }
@@ -136,6 +188,7 @@ private final class PrivateFirefoxUI: UIViewController {
     private func restore() {
         guard foreground else { return }
         if captured { reset(); return }
+        if unlocked { reveal(); return }
         if page == nil { review() }
         // Never reveal old browser pixels on activation. Only display() can
         // unshield them after a verified reply requested in this focus epoch.
@@ -166,6 +219,25 @@ private final class PrivateFirefoxUI: UIViewController {
     }
 
     private func reset(_ message: String? = nil) {
+        if let handoff {
+            // A hidden tab must never put a window back on screen. A visible
+            // connection failure should still explain itself to the user.
+            guard !held, active, ownsScene, let message else { done(); return }
+            challenge?.invalidate()
+            challenge = nil
+            unlocked = false
+            navigationItem.leftBarButtonItem = nil
+            stop()
+            callback?(handoff.ticket, 0)
+            callback = nil
+            self.handoff = nil
+            let screen = PrivateFirefoxReview("Private Firefox closed", symbol: "lock.shield")
+            screen.note(message)
+            screen.button("Done") { [weak self] _ in self?.done() }
+            show(screen)
+            view.isHidden = false
+            return
+        }
         stop()
         client = PrivateFirefoxClient()
         notice = message
@@ -175,6 +247,8 @@ private final class PrivateFirefoxUI: UIViewController {
     @objc private func done() {
         guard !closed else { return }
         closed = true
+        challenge?.invalidate()
+        challenge = nil
         NotificationCenter.default.removeObserver(self)
         viewIfLoaded?.isHidden = true
         stop()
@@ -182,7 +256,10 @@ private final class PrivateFirefoxUI: UIViewController {
         window?.isHidden = true
         window?.rootViewController = nil
         Self.surface = nil
-        if let owner, !owner.isHidden { owner.makeKey() }
+        Self.current = nil
+        if !held, let owner, !owner.isHidden { owner.makeKey() }
+        if let handoff { callback?(handoff.ticket, 0) }
+        callback = nil
     }
 
     private func show(_ content: UIView) {
@@ -443,11 +520,16 @@ private final class PrivateFirefoxUI: UIViewController {
 
     private func openBrowser(openSuggestion: Bool) {
         guard active, operation == nil, let first = launch.take(openSuggestion: openSuggestion) else { return }
+        handoff?.launched(first)
+        installBrowser()
+        start(.send(first))
+    }
+
+    private func installBrowser() {
         let browser = PrivateFirefoxView(frame: .zero)
         browser.send = { [weak self] in self?.submit($0, began: $1) ?? false }
         browser.requestShortcut = { [weak self] in self?.authorize($0, began: $1) }
         self.browser = browser
-        start(.send(first))
     }
 
     private func withinLease() -> Bool {
@@ -460,13 +542,21 @@ private final class PrivateFirefoxUI: UIViewController {
     }
 
     @objc private func poll() {
-        guard withinLease(), active, let browser, operation == nil, gate.pinned == nil,
+        guard withinLease() else { return }
+        if handoff != nil && (!ownsScene || captured || (held && owner?.isKeyWindow != true)) { done(); return }
+        guard !held else { return }
+        if let scrollDeadline {
+            if now >= scrollDeadline { cancelScroll() }
+            else if scrollPressed { return }
+        }
+        guard active, let browser, operation == nil, gate.pinned == nil,
               view.isHidden || (!browser.trackingInput && lease?.mayPoll(at: now) == true) else { return }
         start(.send(.frame))
     }
 
     private func authorize(_ command: PrivateFirefoxCommand, began: TimeInterval) {
         guard active, !view.isHidden, let browser, page === browser, browser.isUserInteractionEnabled else { return }
+        cancelScroll()
         guard let shortcut = gate.pin(command, began: began, polling: operation != nil, at: ProcessInfo.processInfo.systemUptime) else {
             browser.hint("Firefox refreshed. Check the screen and try again.")
             return
@@ -480,6 +570,7 @@ private final class PrivateFirefoxUI: UIViewController {
     private func submit(_ command: PrivateFirefoxCommand, began: TimeInterval) -> Bool {
         guard active, !view.isHidden, let browser, page === browser, browser.isUserInteractionEnabled,
               withinLease() else { return false }
+        cancelScroll()
         let decision = gate.accept(command, began: began, polling: operation != nil, at: ProcessInfo.processInfo.systemUptime)
         switch decision {
         case .reject:
@@ -526,6 +617,11 @@ private final class PrivateFirefoxUI: UIViewController {
             return
         }
         let pixelsChanged = gate.frame?.jpeg != reply.jpeg
+        if scrollDeadline != nil && (scrollPressed || pixelsChanged || gate.changedTarget(reply) || reply.status != .ready) {
+            // Even an otherwise identical refresh racing touch-down must not
+            // inherit the touch. Continue in manual mode instead.
+            cancelScroll()
+        }
         let image = pixelsChanged ? UIImage(data: reply.jpeg) : nil
         guard !pixelsChanged || (image?.cgImage != nil && image?.imageOrientation == .up && image?.size == PrivateFirefoxPixel.size) else {
             reset("Could not display Firefox safely. The session ended.")
@@ -541,6 +637,156 @@ private final class PrivateFirefoxUI: UIViewController {
             browser.isUserInteractionEnabled = false
             start(.send(command))
         } else if waiting { browser.hint("Page changed. Pending action discarded.") }
+        if let handoff, scrollDeadline == nil {
+            if reviewingAfterRead { reviewingAfterRead = false; reviewReturn() }
+            else if let suggestion { offerScroll(suggestion, reply, handoff) }
+            else if handoff.matches(reply), operation == nil {
+                // Preserve the actual accessibility target between refreshes.
+                if navigationItem.leftBarButtonItem == nil {
+                    navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Return to agent", style: .plain,
+                                                                       target: self, action: #selector(reviewReturn))
+                }
+            } else { navigationItem.leftBarButtonItem = nil }
+        }
+    }
+
+    // MARK: Chat handoff
+
+    private var ownsScene: Bool {
+        guard let owner, let ownerRoot, let scene = Self.surface?.windowScene else { return false }
+        return owner.windowScene === scene && !owner.isHidden && owner.rootViewController === ownerRoot &&
+            ownerRoot.viewIfLoaded?.window === owner
+    }
+
+    @objc private func reviewReturn() {
+        guard active, ownsScene, let handoff, let browser, page === browser, !view.isHidden,
+              browser.isUserInteractionEnabled, !browser.trackingInput, handoff.matches(gate.frame),
+              gate.pending == nil, gate.pinned == nil, withinLease() else { return }
+        // Drain a read rather than abandoning a response on the live wire.
+        if operation != nil { reviewingAfterRead = true; return }
+        navigationItem.leftBarButtonItem = nil
+        browser.clear()
+        self.browser = nil
+        gate = PrivateFirefoxFrameGate()
+        let screen = PrivateFirefoxReview("Return to agent", symbol: "lock.shield")
+        screen.note("Only this message will be sent to chat:", emphasized: true)
+        screen.note(handoff.message)
+        screen.note("Your agent won’t see the private page or control it. Tap the original chat link to reopen it. The tab closes after 2 minutes idle, 15 minutes total, or when you leave the chat. Done closes without sending.")
+        screen.button("Send and return") { [weak self, weak screen] _ in
+            guard let self, let screen, self.page === screen, self.active, self.withinLease(),
+                  self.ownsScene, let owner = self.owner, let window = Self.surface else { return }
+            self.held = true
+            self.view.isHidden = true
+            screen.removeFromSuperview()
+            self.page = nil
+            window.isHidden = true
+            owner.makeKey()
+            guard !self.closed, self.ownsScene, owner.isKeyWindow, !self.captured,
+                  !self.suspended, self.withinLease() else { self.done(); return }
+            self.callback?(handoff.ticket, 1)
+        }
+        screen.button("Back to Firefox", style: .plain()) { [weak self, weak screen] _ in
+            guard let self, let screen, self.page === screen, self.active, self.withinLease() else { return }
+            self.reveal()
+        }
+        show(screen)
+    }
+
+    static func step(_ ticket: UInt64, _ action: PrivateFirefoxHandoff.Step) -> Int32 {
+        guard let ui = current, !ui.closed, ui.handoff?.ticket == ticket,
+              let window = surface else { return 0 }
+        if action == .close { ui.done(); return 1 }
+        guard ui.held else { return 0 }
+        guard ui.ownsScene, ui.owner?.isKeyWindow == true, !ui.captured,
+              ui.withinLease() else { ui.done(); return 0 }
+        guard !ui.suspended, UIApplication.shared.applicationState == .active,
+              window.windowScene?.activationState == .foregroundActive,
+              ui.ownerRoot?.presentedViewController == nil else { return 0 }
+        ui.owner?.endEditing(true)
+        ui.held = false
+        ui.suggestion = action
+        ui.unlockReview()
+        window.makeKeyAndVisible()
+        guard ui.active else { ui.done(); return 0 }
+        ui.view.isHidden = false
+        return 1
+    }
+
+    private func unlockReview() {
+        let screen = PrivateFirefoxReview("Resume Private Firefox", symbol: "lock.shield")
+        if suggestion == .up || suggestion == .down {
+            screen.note(suggestion == .up ? "Suggested step: scroll up once." : "Suggested step: scroll down once.")
+            screen.note("Unlock to check the page. Nothing scrolls without your confirmation.")
+            screen.button("Review step") { [weak self, weak screen] _ in self?.unlock(screen, manual: false) }
+        }
+        screen.button("Resume manually") { [weak self, weak screen] _ in self?.unlock(screen, manual: true) }
+        show(screen)
+    }
+
+    private func unlock(_ screen: UIView?, manual: Bool) {
+        guard let screen, page === screen, challenge == nil, !unlocked, active, ownsScene, withinLease() else { return }
+        if manual { suggestion = nil }
+        let context = LAContext()
+        context.localizedFallbackTitle = ""
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        challenge = context
+        screen.isUserInteractionEnabled = false
+        Task { [weak self, weak screen] in
+            let success = try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                                                            localizedReason: "Resume your private Firefox session")
+            guard let self, !self.closed, self.challenge === context, self.withinLease() else { return }
+            self.challenge = nil
+            context.invalidate()
+            guard success == true, self.ownsScene, !self.captured else {
+                screen?.isUserInteractionEnabled = true
+                return
+            }
+            self.unlocked = true
+            if self.active { self.reveal() }
+        }
+    }
+
+    private func reveal() {
+        unlocked = false
+        if suggestion == .resume { suggestion = nil }
+        installBrowser()
+        start(.send(.frame))
+    }
+
+    private var scrollPressed: Bool {
+        (navigationItem.leftBarButtonItem?.customView as? UIControl)?.isTracking == true
+    }
+
+    private func cancelScroll() {
+        if scrollDeadline != nil {
+            navigationItem.leftBarButtonItem = nil
+            browser?.hint()
+            scrollDeadline = nil
+        }
+        if browser != nil { suggestion = nil }
+    }
+
+    private func offerScroll(_ step: PrivateFirefoxHandoff.Step, _ frame: PrivateFirefoxReply,
+                             _ handoff: PrivateFirefoxHandoff) {
+        suggestion = nil
+        guard let browser, let input = handoff.scroll(step, on: frame) else {
+            browser?.hint("Step unavailable. Continue manually.")
+            return
+        }
+        // Give the user time to read, including with VoiceOver. Only identical,
+        // ready frames may keep this option visible. Touch-down freezes reads.
+        // The helper rechecks the exact target, focus and pixels at input time.
+        let deadline = now + 20
+        scrollDeadline = deadline
+        browser.hint("Check the page. Use any control to continue manually.")
+        let button = FirefoxButton(step == .down ? "Scroll down once" : "Scroll up once", nil) { [weak self] began in
+            guard let self, self.scrollDeadline == deadline, self.active, self.ownsScene,
+                  !self.view.isHidden, self.now < deadline, self.withinLease() else { return }
+            self.cancelScroll()
+            guard self.operation == nil else { self.browser?.hint("Page refreshed. Continue manually."); return }
+            _ = self.submit(input, began: began)
+        }
+        navigationItem.leftBarButtonItem = UIBarButtonItem(customView: button)
     }
 
     private func offerProduct(_ item: PrivateFirefoxProduct) {

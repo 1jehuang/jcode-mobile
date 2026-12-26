@@ -371,3 +371,43 @@ final class PrivateFirefoxKeyboard: UIControl, UIKeyInput {
     }
 }
 #endif
+
+/// The review is generated exclusively from the validated launch argument.
+/// No part of the browser response crosses back into chat.
+struct PrivateFirefoxHandoff: Sendable {
+    enum Step: Int32 { case close, resume, down, up }
+    let ticket: UInt64
+    let host: String
+    let message: String
+    private let expected: PrivateFirefoxCommand
+    private(set) var opened = false
+
+    init?(_ entry: PrivateFirefoxEntry, ticket: UInt64) {
+        guard ticket != 0 else { return nil }
+        let target: String
+        switch entry {
+        case .request(let name) where privateFirefoxHost(name): host = name; target = name; expected = .navigate(name)
+        case .product(let product) where !product.isDemo: host = product.host; target = product.path; expected = .listing(product)
+        default: return nil
+        }
+        self.ticket = ticket
+        message = "Continue the task from \(target). My private Firefox tab stays open. You can suggest a step with jcode-private://step/resume, jcode-private://step/down or jcode-private://step/up as a Markdown link. No order or account action is authorized."
+    }
+
+    mutating func launched(_ command: PrivateFirefoxCommand) {
+        opened = command == expected
+    }
+
+    func matches(_ frame: PrivateFirefoxReply?) -> Bool {
+        opened && frame?.status == .ready && frame?.host == host
+    }
+
+    func scroll(_ step: Step, on frame: PrivateFirefoxReply) -> PrivateFirefoxCommand? {
+        // The helper advertises these bits only for a sole browser with
+        // document focus. Host alone cannot exclude a popup or focused field.
+        // Use them as evidence only, never as permission for a shortcut.
+        guard matches(frame), frame.vault || frame.card || frame.identity,
+              !frame.assignCard, !frame.assignIdentity, step == .up || step == .down else { return nil }
+        return .scroll(x: 400, y: 520, steps: step == .down ? 3 : -3)
+    }
+}

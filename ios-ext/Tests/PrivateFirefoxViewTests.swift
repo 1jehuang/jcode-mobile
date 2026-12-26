@@ -7,6 +7,7 @@ struct PrivateFirefoxViewTests {
     static func main() {
         entry()
         launch()
+        handoff()
         products()
         lease()
         pixels()
@@ -16,7 +17,43 @@ struct PrivateFirefoxViewTests {
         identityTargets()
         focus()
         keyboard()
-        print("PASS: private entry, product review, demo gating, launch, touch mapping, scroll, frame races, card and identity fill and setup, focus and keyboard")
+        print("PASS: private handoff, entry, product review, demo gating, launch, touch mapping, scroll, frame races, card and identity fill and setup, focus and keyboard")
+    }
+
+    static func handoff() {
+        typealias Return = PrivateFirefoxHandoff
+        let site = PrivateFirefoxEntry.request("private.test")
+        let item = PrivateFirefoxProduct("item/v1/target/12345678/1")!
+        let demo = PrivateFirefoxProduct("item/v1/sandbox/flat-stone-34-white/1")!
+        precondition(Return(.settings, ticket: 1) == nil && Return(site, ticket: 0) == nil)
+        precondition(Return(.product(demo), ticket: 2) == nil)
+        precondition(Return(.request("https://private.test"), ticket: 1) == nil)
+        precondition(Return.Step(rawValue: -1) == nil && Return.Step(rawValue: 4) == nil)
+        precondition(Return.Step(rawValue: 0) == .close && Return.Step(rawValue: 1) == .resume)
+        precondition(Return.Step(rawValue: 2) == .down && Return.Step(rawValue: 3) == .up)
+        func frame(_ host: String?, _ status: PrivateFirefoxStatus = .ready, focus: Bool = true) -> PrivateFirefoxReply {
+            PrivateFirefoxReply(jpeg: Data([1]), host: host, vault: focus, card: false, status: status)
+        }
+        var chat = Return(site, ticket: .max)!
+        let ready = frame("private.test")
+        precondition(!chat.matches(ready))
+        chat.launched(.frame)
+        precondition(!chat.matches(ready))
+        chat.launched(.navigate("private.test"))
+        precondition(chat.matches(ready) && chat.message.hasPrefix("Continue the task from private.test. "))
+        precondition(chat.scroll(.resume, on: ready) == nil && chat.scroll(.close, on: ready) == nil)
+        for unsafe in [frame(nil), frame("www.private.test"), frame("private.test", .stale),
+                       frame("private.test", .sent), frame("private.test", .unavailable), frame("private.test", focus: false)] {
+            precondition(chat.scroll(.up, on: unsafe) == nil && chat.scroll(.down, on: unsafe) == nil)
+        }
+        precondition(chat.scroll(.up, on: ready) == .scroll(x: 400, y: 520, steps: -3))
+        precondition(chat.scroll(.down, on: ready) == .scroll(x: 400, y: 520, steps: 3))
+        var product = Return(.product(item), ticket: 123)!
+        product.launched(.listing(PrivateFirefoxProduct("item/v1/target/12345679/1")!))
+        precondition(!product.matches(frame(item.host)))
+        product.launched(.listing(item))
+        precondition(product.matches(frame(item.host)) && !product.matches(ready))
+        precondition(product.message == "Continue the task from item/v1/target/12345678/1. My private Firefox tab stays open. You can suggest a step with jcode-private://step/resume, jcode-private://step/down or jcode-private://step/up as a Markdown link. No order or account action is authorized.")
     }
 
     static func launch() {

@@ -1,7 +1,10 @@
-//! The transcript can suggest one DNS name or a public catalog identifier. Enrollment and device selection
-//! are Settings-only, and no callback carries native browser data into GPUI.
+//! Chat can suggest a DNS name, a public listing or a reviewed step. Pairing is
+//! Settings-only. No callback carries private browser data into GPUI.
 use super::{MobileApp, Screen};
 use gpui::{App, Context, Window};
+
+#[cfg(any(target_os = "ios", test))]
+mod handback;
 
 const REVIEW: &str = "jcode-private://review/";
 
@@ -36,9 +39,18 @@ fn valid_item(path: &str) -> bool {
     }
 }
 
+fn step(path: &str) -> Option<i32> {
+    match path {
+        "step/resume" => Some(1),
+        "step/down" => Some(2),
+        "step/up" => Some(3),
+        _ => None,
+    }
+}
+
 pub(crate) fn review_target(url: &str) -> Option<&str> {
     let path = url.strip_prefix("jcode-private://")?;
-    if path.len() <= 120 && valid_item(path) {
+    if step(path).is_some() || (path.len() <= 120 && valid_item(path)) {
         return Some(path);
     }
     review_host(url)
@@ -135,6 +147,19 @@ impl MobileApp {
             self.close_camera();
             self.dismiss_attach_menu();
             self.blur_on_render = true;
+            #[cfg(any(target_os = "ios", test))]
+            if let Some(target) = target
+                && handback::handle(self, target, cx)
+            {
+                cx.notify();
+                return;
+            }
+            // Step links must never reach the v1 launcher, even after expiry.
+            if target.is_some_and(|s| step(s).is_some()) {
+                self.toast("No private tab is open for this chat.");
+                cx.notify();
+                return;
+            }
             if !present(target) {
                 self.toast("Close the open sheet and try Private Firefox again.");
             }
@@ -210,6 +235,11 @@ mod tests {
             (3, "jcode-private://item/v1/target/12345678/1?pay", false),
             (4, "jcode-private://item/v1/homedepot/329867052/1", true),
             (5, "jcode-private://review/shop.example", true),
+            (6, "jcode-private://step/resume", true),
+            (7, "jcode-private://step/up", true),
+            (8, "jcode-private://step/down", true),
+            (9, "jcode-private://step/down?click=1", false),
+            (10, "jcode-private://step/fill", false),
         ] {
             let (view, cx) = navigation_coverage::mount(cx);
             view.update(cx, |app, cx| {
@@ -225,7 +255,10 @@ mod tests {
             view.read_with(cx, |app, _| assert!(app.test_toast().is_none()));
             let entry = cx
                 .debug_bounds(
-                    ["entry-1", "entry-2", "entry-3", "entry-4", "entry-5"][id as usize - 1],
+                    [
+                        "entry-1", "entry-2", "entry-3", "entry-4", "entry-5", "entry-6",
+                        "entry-7", "entry-8", "entry-9", "entry-10",
+                    ][id as usize - 1],
                 )
                 .unwrap();
             let pos = point(entry.left() + px(26.), entry.top() + px(15.));

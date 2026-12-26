@@ -3,7 +3,7 @@ import UIKit
 
 /// A press belongs to the frame under the finger at touch-down, not whichever
 /// frame happened to arrive by the time UIKit delivers the button action.
-private final class FirefoxButton: UIButton {
+final class FirefoxButton: UIButton {
     private var began: TimeInterval?
 
     init(_ title: String, _ symbol: String?, style: Configuration = .plain(),
