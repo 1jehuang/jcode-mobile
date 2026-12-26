@@ -3103,7 +3103,7 @@ impl MobileApp {
         } else if opening {
             loading_screen("Opening session…", t, self.started, compact).into_any_element()
         } else if empty {
-            self.empty_panel(recent, t)
+            self.empty_panel(&self.session, recent, t)
                 .when(!self.feel_reconnect_visible(), |d| {
                     d.child(self.connection_status(problem, t))
                 })
@@ -3418,8 +3418,10 @@ impl MobileApp {
 
     /// Both focused and parked chats use the same home layout. The live
     /// panel alone owns reconnect gestures and dismissible banners.
-    fn empty_panel(&self, recent: Option<AnyElement>, t: &Theme) -> gpui::Div {
+    fn empty_panel(&self, session: &SessionState, recent: Option<AnyElement>, t: &Theme) -> gpui::Div {
         const GUTTER: f32 = 16.;
+        let login = self.account.as_ref().filter(|_| !self.session_is_local_chat(session))
+            .map(account_profile::login_label);
         let version = version_label();
         let size = version_size(version, self.content_width() - 2. * GUTTER);
         div()
@@ -3435,7 +3437,14 @@ impl MobileApp {
                         .max_w_full()
                         .whitespace_nowrap()
                         .text_center()
-                        .child(version)),
+                        .child(version))
+                    .when_some(login, |d, login| d.child(
+                        label(login.clone(), t.text_secondary, 12.)
+                            .id("home-login")
+                            .debug_selector(|| "home-login".into())
+                            .role(gpui::Role::Label).aria_label(login)
+                            .max_w_full().min_w_0().truncate().text_center(),
+                    )),
             )
             .when(recent.is_none(), |d| d.child(div().flex_1()))
             .children(recent)

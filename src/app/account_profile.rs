@@ -2,6 +2,16 @@
 //! never account identity, and refreshing them must not restart a conversation.
 use super::*;
 
+/// This is the Jcode sign-in, independent of any provider or computer login.
+pub(super) fn login_label(account: &Account) -> String {
+    let identity = [&account.email, &account.name, &account.given_name]
+        .into_iter().find_map(|value| session_facts::clean(value.as_deref()));
+    match identity {
+        Some(name) => format!("Jcode account · {name}"),
+        None => "Signed in to Jcode".into(),
+    }
+}
+
 pub(super) fn same_account(current: Option<&Account>, expected: &Account) -> bool {
     current.is_some_and(|a| a.api_key == expected.api_key && a.api_base == expected.api_base)
 }
@@ -129,6 +139,21 @@ impl MobileApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_uses_the_current_profile_without_exposing_credentials() {
+        let mut account = super::super::account_coverage::account();
+        account.email = Some(" alex@example.test ".into());
+        account.name = Some("Alex Parker".into());
+        account.given_name = Some("Alex".into());
+        assert_eq!(login_label(&account), "Jcode account · alex@example.test");
+        account.email = None;
+        assert_eq!(login_label(&account), "Jcode account · Alex Parker");
+        account.name = Some("invalid\nname".into());
+        assert_eq!(login_label(&account), "Jcode account · Alex");
+        account.given_name = None;
+        assert_eq!(login_label(&account), "Signed in to Jcode");
+    }
 
     #[gpui::test]
     fn profile_hydration_updates_names_without_changing_session_or_email(

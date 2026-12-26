@@ -281,20 +281,22 @@ fn composer_sends_local_command_and_receives_synced_answer(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn home_live_computer_row_opens_local_chat(cx: &mut gpui::TestAppContext) {
-    use crate::app::navigation_coverage::{mount, tap};
+fn live_computer_chats_stay_in_the_drawer_not_on_home(cx: &mut gpui::TestAppContext) {
+    use crate::app::navigation_coverage::{draw, drawer, mount};
     let (view, cx) = mount(cx);
     view.update(cx, |app, cx| {
         app.synced.sessions = vec![live()];
         cx.notify();
     });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    tap(cx, "local-session-0");
+    draw(cx);
+    assert!(cx.debug_bounds("local-session-0").is_none());
+    drawer(&view, cx);
+    draw(cx);
+    assert!(cx.debug_bounds("drawer-local-session-local-chat").is_some());
     view.read_with(cx, |app, _| {
-        assert!(app.is_local_chat());
-        assert_eq!(app.session.session_id.as_deref(), Some("local-chat"));
+        assert!(!app.is_local_chat());
+        assert!(app.session.session_id.is_none());
     });
-    view.update(cx, |app, _| app.offline = true);
 }
 
 #[gpui::test]

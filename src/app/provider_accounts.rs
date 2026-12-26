@@ -121,8 +121,8 @@ pub(super) struct Limits<'a> {
     pub expires_at_ms: u64,
 }
 
-// Leave room for the live-session shortcuts on small phones. Prefer a real
-// reading over a route with no numbers, and retain the correct source label.
+// Keep the current login visible even before its first quota report. If no
+// route is known, prefer a real reading and retain the correct source label.
 fn compact_home(groups: &mut Vec<Group>) -> Option<usize> {
     let total = groups.iter().map(|g| g.accounts.len()).sum::<usize>();
     let windows = groups
@@ -140,8 +140,8 @@ fn compact_home(groups: &mut Vec<Group>) -> Option<usize> {
         .min_by_key(|&(g, i)| {
             let row = &groups[g].accounts[i];
             (
-                row.windows.is_empty(),
                 groups[g].active != Some(i),
+                row.windows.is_empty(),
                 row.error.is_some(),
             )
         })?;
@@ -842,6 +842,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn compact_home_prefers_current_provider_even_without_limits(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, _| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.session_id = Some("vm".into());
+            app.session.provider_name = Some("OpenAI".into());
+            app.session.auth_method = Some("oauth".into());
+            app.session.account_masked_email = Some("c***t@example.test".into());
+            app.synced.replace_sessions(vec![laptop("other", "laptop", true)]);
+            let mut groups = app.provider_groups(&app.session, sidebar::now_ms());
+            assert_eq!(compact_home(&mut groups), Some(4));
+            assert_eq!(groups[0].source, "Cloud VM");
+            assert_eq!(groups[0].active, Some(0));
+            assert_eq!(groups[0].accounts[0].name, "c***t@example.test");
+        });
+    }
+
+    #[gpui::test]
     fn home_and_drawer_show_live_limits_without_changing_sessions(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
         view.update(cx, |app, cx| {
@@ -869,7 +887,8 @@ mod tests {
         draw(cx);
         let home = cx.debug_bounds("home-accounts").unwrap();
         assert!(home.size.height > px(100.) && home.right() <= px(390.));
-        assert!(home.bottom() <= cx.debug_bounds("local-session-0").unwrap().top());
+        assert!(cx.debug_bounds("home-login").unwrap().bottom() <= home.top());
+        assert!(cx.debug_bounds("local-session-0").is_none());
         drawer(&view, cx);
         draw(cx);
         assert!(cx.debug_bounds("drawer-limits").is_none());

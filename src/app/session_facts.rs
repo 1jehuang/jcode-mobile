@@ -13,7 +13,7 @@ pub(super) fn repo(path: Option<&str>) -> Option<String> {
     let path = clean(path)?.trim_end_matches(['/', '\\']);
     Some(match path {
         "" => "/".into(),
-        "/home/ec2-user" | "~" => "~".into(),
+        crate::labels::CLOUD_HOME | "~" => "~".into(),
         _ => format!("/{}", path.rsplit(['/', '\\']).next()?),
     })
 }

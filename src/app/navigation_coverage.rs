@@ -198,10 +198,12 @@ fn directory_recent_row_and_start_suggestions_hit_test(cx: &mut TestAppContext) 
         assert!(app.connection.is_none());
     });
     tap(cx, "new-session");
-    tap(cx, "suggested-session-0");
+    draw(cx);
+    assert!(cx.debug_bounds("suggested-session-0").is_none());
+    assert!(cx.debug_bounds("recent-dir-0").is_some());
     view.read_with(cx, |app, _| {
-        assert_eq!(app.tab_order.len(), 4);
-        assert_eq!(app.session.session_id.as_deref(), Some("session_fixture_1700000001000"));
+        assert_eq!(app.tab_order.len(), 3);
+        assert!(app.session.session_id.is_none());
         assert!(app.connection.is_none());
     });
 }

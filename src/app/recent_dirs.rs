@@ -1,4 +1,4 @@
-//! Folders always start a fresh chat. Only conversation rows open existing chats.
+//! A new tab offers places to start. Conversations belong in the drawer.
 
 use crate::ink_border::InkBorder;
 use crate::platform::PanInput;
@@ -7,16 +7,15 @@ use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*, px};
 use jcode_mobile_core::{Request, Workspace, jcode_sdk::SessionInfo, mobile_sync::SyncedSession};
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::time::Instant;
 
-use super::MobileApp;
+use super::{MobileApp, SessionShortcut};
 use super::a11y::A11yExt as _;
 use super::session_facts::clean;
 
-const MAX_ACTIVE_COMPUTER_CHATS: usize = 5;
 const COMMON_REPOS: usize = 4;
 const FOLDER_PAGE: usize = 12;
 
@@ -65,6 +64,12 @@ struct Directory<'a> {
     computer: Option<&'a SyncedSession>,
 }
 
+enum Destination<'a> {
+    Folder(&'a Directory<'a>),
+    // A computer resolves its own home. None means the selected Cloud workspace.
+    Home(Option<&'a SyncedSession>),
+}
+
 impl<'a> Directory<'a> {
     fn new(path: &'a str) -> Self {
         Self { path, uses: 0, latest: 0, computer: None }
@@ -111,6 +116,25 @@ fn folder(path: Option<&str>) -> Option<&str> {
 fn activity(id: &str, updated: Option<i64>) -> u64 {
     updated.filter(|&ms| ms > 0).map(|ms| ms as u64)
         .or_else(|| super::sidebar::created_ms(id)).unwrap_or(0)
+}
+
+/// Keep the machine list stable as activity changes. Unlike a repo start,
+/// a home start needs neither a published cwd nor any previous messages.
+fn computer_homes<'a>(
+    computers: impl IntoIterator<Item = &'a SyncedSession>,
+    current: impl Fn(&SyncedSession) -> bool,
+) -> Vec<&'a SyncedSession> {
+    let mut homes = BTreeMap::<_, &SyncedSession>::new();
+    for s in computers {
+        let Some(host) = clean(s.host.as_deref()) else { continue };
+        if !s.supports_session_actions() || s.session_id.trim().is_empty() { continue; }
+        if homes.get(host).is_none_or(|old| {
+            activity(&s.session_id, s.updated_at_ms) > activity(&old.session_id, old.updated_at_ms)
+        }) && current(s) {
+            homes.insert(host, s);
+        }
+    }
+    homes.into_values().collect()
 }
 
 /// History determines frequency, not whether we can start a new chat. A live
@@ -189,12 +213,12 @@ impl MobileApp {
     }
 
     /// An empty transcript can still own a draft outside the visible composer.
-    fn start_in_dir(&mut self, dir: String, workspace: Workspace, cx: &mut Context<Self>) {
+    fn start_in_dir(&mut self, dir: Option<String>, workspace: Workspace, cx: &mut Context<Self>) {
         if self.is_local_chat() || !self.session.transcript.is_empty() || self.session.is_processing { return; }
         let current = self.session.cloud_workspace();
         if current != Workspace::Discover && current != workspace { return; }
         if self.session.owns_recall() {
-            self.new_tab_on_workspace(Some(dir), workspace, cx);
+            self.new_tab_on_workspace(dir, workspace, cx);
             return;
         }
         crate::haptics::play(crate::haptics::Haptic::Selection);
@@ -206,9 +230,18 @@ impl MobileApp {
         let list = std::mem::take(&mut self.session.session_list);
         self.session = Default::default();
         self.session.session_list = list;
-        self.session.working_dir = Some(dir.clone());
-        self.open_cloud_connection(None, Some(dir), None, false, workspace, cx);
+        self.open_chosen_dir(dir, workspace, cx);
         cx.notify();
+    }
+
+    /// None here means an explicit Home tap, not a request for the saved default.
+    pub(super) fn open_chosen_dir(&mut self, dir: Option<String>, workspace: Workspace, cx: &mut Context<Self>) {
+        if dir.is_none() {
+            self.session.requested_home = true;
+            self.session.selected_repo = Some("~".into());
+        }
+        self.session.working_dir = dir.clone();
+        self.open_cloud_connection(None, dir, None, false, workspace, cx);
     }
 
     /// Open the directory sheet from the composer's location label.
@@ -244,7 +277,7 @@ impl MobileApp {
         if same {
             cx.notify();
         } else if self.session.transcript.is_empty() {
-            self.start_in_dir(dir, workspace, cx);
+            self.start_in_dir(Some(dir), workspace, cx);
         } else {
             self.new_tab_on_workspace(Some(dir), workspace, cx);
         }
@@ -352,25 +385,26 @@ impl MobileApp {
     }
 
     pub(super) fn render_recent_dirs_for(&self, session: &jcode_mobile_core::SessionState, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // A failed history read is not a new tab. Leave room for its retry
+        // control even when the workspace has a home or cached folders.
+        if session.history_failed_at.is_some() { return None; }
         let list = self.cloud_catalog(session);
         let workspace = list.first().map(|s| Workspace::for_session(&s.session_id))
             .unwrap_or_else(|| session.cloud_workspace());
         let current = folder(session.working_dir.as_deref());
-        let computers = self.synced.sessions.iter().chain(self.open_computer_sessions());
-        let mut dirs = common_dirs(list, computer_dirs(computers, |s| self.computer_repo_current(s)));
-        dirs.retain(|d| d.computer.is_some() || Some(d.path) != current);
+        let computers = || self.synced.sessions.iter().chain(self.open_computer_sessions());
+        let homes = computer_homes(computers(), |s| self.computer_start_current(s, SessionShortcut::Home));
+        let cloud_home = workspace != Workspace::Discover;
+        let mut dirs = common_dirs(list, computer_dirs(computers(), |s| {
+            self.computer_start_current(s, SessionShortcut::Repo)
+        }));
+        // Don't infer a linked computer's home from a path like /home/alex.
+        // Only suppress destinations known to be the same as an explicit home.
+        dirs.retain(|d| d.path != "~" && (d.computer.is_some()
+            || (Some(d.path) != current && d.path != crate::labels::CLOUD_HOME)));
         let top = promote_repos(&mut dirs);
-        let open_sessions: Vec<_> = std::iter::once(self.session.session_id.as_deref())
-            .chain(self.parked.iter().map(|p| p.session.session_id.as_deref()))
-            .chain(std::iter::once(session.session_id.as_deref()))
-            .flatten()
-            .collect();
-        let sessions: Vec<_> = suggested_sessions(list, &open_sessions).into_iter()
-            .filter(|s| s.status == "running" || s.user_connected).collect();
-        let local: Vec<_> = self.synced.sessions.iter().filter(|s| s.can_message() && s.has_history())
-            .filter(|s| !open_sessions.contains(&s.session_id.as_str())).take(MAX_ACTIVE_COMPUTER_CHATS).cloned().collect();
         let accounts = self.home_accounts(session, t, cx);
-        if dirs.is_empty() && sessions.is_empty() && local.is_empty() && !self.synced.loading && accounts.is_none() {
+        if dirs.is_empty() && homes.is_empty() && !cloud_home && accounts.is_none() && !self.synced.loading {
             return None;
         }
         let active = std::ptr::eq(session, &self.session);
@@ -388,19 +422,15 @@ impl MobileApp {
         let header = |text: &'static str, first: bool| {
             super::label(text, t.text_muted, 11.).pl(px(2.)).pb(px(2.)).when(!first, |d| d.pt(px(14.)))
         };
-        // Build a bounded first page, even for accounts with hundreds of repos.
-        // Never put controls above the quick starts as late usage and live
-        // session replies arrive. Previews don't inherit another tab's paging.
-        let pages = if active { self.synced.folder_pages } else { 0 };
-        let limit = FOLDER_PAGE * (1 + pages);
-        let has_more = dirs.len() > limit;
-        let mut more = Vec::new();
-        if top > 0 {
-            col = col.child(header("Common repos", true).debug_selector(|| "common-repos".into()));
-        }
-        for (i, dir) in dirs.into_iter().take(limit).enumerate() {
-            let (name, parent) = dir.location();
-            let (machine, icon) = match dir.computer {
+        // A home tap is a different action even when the receiver happens
+        // to be in its home. Include that action in the held-touch identity.
+        let card = |destination: Destination<'_>| {
+            let (source, path, placement) = match destination {
+                Destination::Folder(dir) => (dir.computer, Some(dir.path.to_owned()), dir.placement(self, workspace)),
+                Destination::Home(Some(s)) => (Some(s), None, Placement::new(self, ("computer-home", &s.session_id, &s.host))),
+                Destination::Home(None) => (None, None, Placement::new(self, ("cloud-home", std::mem::discriminant(&workspace)))),
+            };
+            let (machine, icon) = match source {
                 Some(s) => (clean(s.host.as_deref()).unwrap_or("Computer"), "icons/laptop.svg"),
                 None => (match workspace {
                     Workspace::Execution => "Cloud · Serverless",
@@ -408,132 +438,81 @@ impl MobileApp {
                     Workspace::Discover => "Jcode Cloud",
                 }, "icons/cloud.svg"),
             };
-            let detail = match parent {
-                Some(parent) => format!("{machine} · {parent}"),
-                None => machine.to_owned(),
+            let (name, detail, spoken, action) = match destination {
+                Destination::Folder(dir) => {
+                    let (name, parent) = dir.location();
+                    let detail = match parent {
+                        Some(parent) => format!("{machine} · {parent}"),
+                        None => machine.to_owned(),
+                    };
+                    (name, Some(detail), format!("Start new chat in {} on {machine}", dir.path), SessionShortcut::Repo)
+                }
+                Destination::Home(_) => (machine.to_owned(), None,
+                    format!("Start new chat in the home directory on {machine}"), SessionShortcut::Home),
             };
-            let path = dir.path.to_owned();
-            let placement = dir.placement(self, workspace);
-            let computer = dir.computer.cloned();
-            let card = div()
-                    .id(("recent-dir", placement.key))
-                    .debug_selector(move || format!("recent-dir-{i}"))
-                    .a11y_button(format!("Start new chat in {path} on {machine}"))
-                    .flex_none()
-                    .min_h(px(52.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(px(12.))
-                    .ink_border(12., t.text_muted)
-                    .cursor_pointer()
-                    .active(|d| d.opacity(0.7))
-                    .relative()
-                    .child(placement.marker())
-                    .child(crate::ink_border::ink_icon(icon, 14., 14., t.text_muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(div().flex().items_center().gap(px(8.))
-                                .child(super::label(name, t.text, 13.5).flex_1().min_w_0().truncate())
-                                .child(super::label("Start", t.text_secondary, 12.).flex_none()))
-                            .child(super::label(detail, t.text_muted, 11.5).min_w_0().truncate()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if !active || !placement.accepts(this, cx) || this.session.selected_repo.is_some() { return; }
-                        if let Some(source) = &computer {
-                            this.start_in_computer_repo(source, cx);
-                        } else {
-                            this.start_in_dir(path.clone(), workspace, cx);
-                        }
-                        // Focus belongs to this tap, not to a receipt that can
-                        // arrive after the user has already switched tabs.
-                        if this.session.selected_repo.is_some() && !this.attach.menu {
-                            window.focus(&this.composer.focus_handle(cx), cx);
-                            window.request_virtual_keyboard();
-                        }
-                    }));
-            if i < top { col = col.child(card); } else { more.push(card); }
-        }
-        col = col.children(accounts);
-
-        let empty_note = |text: &'static str| super::label(text, t.text_muted, 12.5).pl(px(2.)).opacity(0.7);
-        // Two rows: the session's title, then what it is doing right now
-        // (an ink spinner while busy) and the repo it is in.
-        let row = |id: gpui::ElementId, busy: bool, title: String, status: String, repo: String, icon: &'static str| {
+            let computer = source.cloned();
             div()
-                .id(id)
+                .id(("start-place", placement.key))
+                .a11y_button(spoken)
                 .flex_none()
-                .min_h(px(52.))
-                .px(px(14.))
+                .min_h(px(if detail.is_some() { 52. } else { 44. }))
+                .px(px(12.))
                 .py(px(8.))
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .relative()
-                .rounded(px(14.))
+                .rounded(px(12.))
+                .ink_border(12., t.text_muted)
                 .cursor_pointer()
                 .active(|d| d.opacity(0.7))
-                .child(crate::ink_border::ink_frame(14., t.text_muted))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
-                    .child(super::label(title, t.text, 13.5).truncate())
-                    .child(div().flex().items_center().gap(px(6.)).min_w_0()
-                        .when(busy, |d| d.child(crate::ink_border::ink_spinner(16., t.text)))
-                        .child(super::label(status, if busy { t.text_secondary } else { t.text_muted }, 11.).min_w_0().truncate())
-                        .child(super::label("·", t.text_muted, 11.).flex_none())
-                        .child(super::label(repo, t.text_muted, 11.).min_w_0().truncate())))
-                .child(crate::ink_border::ink_icon(icon, 13., 13., t.text_muted))
+                .relative()
+                .child(placement.marker())
+                .child(crate::ink_border::ink_icon(icon, 14., 14., t.text_muted))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
+                    .child(div().flex().items_center().gap(px(8.))
+                        .child(super::label(name, t.text, 13.5).flex_1().min_w_0().truncate())
+                        .child(super::label(if detail.is_some() { "Start" } else { "Start in ~" }, t.text_secondary, 12.).flex_none()))
+                    .when_some(detail, |d, text| d.child(super::label(text, t.text_muted, 11.5).min_w_0().truncate())))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !active || !placement.accepts(this, cx) || this.session.selected_repo.is_some() { return; }
+                    if let Some(source) = &computer {
+                        this.start_in_computer(source, action, cx);
+                    } else {
+                        this.start_in_dir(path.clone(), workspace, cx);
+                    }
+                    // Focus belongs to this tap, not to a receipt that can
+                    // arrive after the user has already switched tabs.
+                    if this.session.selected_repo.is_some() && !this.attach.menu {
+                        window.focus(&this.composer.focus_handle(cx), cx);
+                        window.request_virtual_keyboard();
+                    }
+                }))
         };
-
-        // The quick links exclude all open tabs. No links doesn't mean
-        // there are no live sessions on this computer.
-        if !local.is_empty() {
-            col = col.child(header("Active on your computers", true));
+        // Keep the first page bounded and the quick starts above late usage
+        // reports. Inert previews don't inherit another tab's paging.
+        let pages = if active { self.synced.folder_pages } else { 0 };
+        let limit = FOLDER_PAGE * (1 + pages);
+        let has_more = dirs.len() > limit;
+        let mut more = Vec::new();
+        if top > 0 {
+            col = col.child(header("Common folders & repos", true).debug_selector(|| "common-repos".into()));
+        }
+        for (i, dir) in dirs.iter().take(limit).enumerate() {
+            let row = card(Destination::Folder(dir)).debug_selector(move || format!("recent-dir-{i}"));
+            if i < top { col = col.child(row); } else { more.push(row); }
+        }
+        if !homes.is_empty() || cloud_home {
+            col = col.child(header("Home directories", top == 0));
+            for (i, source) in homes.into_iter().enumerate() {
+                col = col.child(card(Destination::Home(Some(source))).debug_selector(move || format!("computer-home-{i}")));
+            }
+            if cloud_home {
+                col = col.child(card(Destination::Home(None)).debug_selector(|| "cloud-home".into()));
+            }
         } else if self.synced.loading && self.synced.sessions.is_empty() {
-            col = col.child(empty_note("Looking for sessions…"));
+            col = col.child(super::label("Looking for computers…", t.text_muted, 12.5).pl(px(2.)));
         }
-        for (i, s) in local.into_iter().enumerate() {
-            let (location, _) = crate::labels::cloud_location(s.cwd.as_deref());
-            let status = local_status(&s);
-            let title = s.display_title();
-            let placement = Placement::new(self, (i, &s.host, &s.session_id));
-            col = col.child(
-                row(("local-session", placement.key).into(), s.busy, title.clone(), status, location, "icons/laptop.svg")
-                    .debug_selector(move || format!("local-session-{i}"))
-                    .a11y_button(format!("Open {title}"))
-                    .child(placement.marker())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if active && placement.accepts(this, cx) { this.open_local_chat(s.clone(), None, cx); }
-                    })),
-            );
-        }
-
-        if !sessions.is_empty() {
-            col = col.child(header("Active in the cloud", false));
-        }
-        for (i, session) in sessions.into_iter().enumerate() {
-            let sid = session.session_id.clone();
-            let title = super::sidebar::session_title(session);
-            let (location, _) = crate::labels::cloud_location(session.working_dir.as_deref());
-            let busy = session.status == "running";
-            let status = if busy { "Working" } else { "Waiting for you" }.to_string();
-            let placement = Placement::new(self, (i, &sid));
-            col = col.child(
-                row(("suggested-session", placement.key).into(), busy, title.to_string(), status, location, "icons/cloud.svg")
-                    .debug_selector(move || format!("suggested-session-{i}"))
-                    .a11y_button(format!("Attach {title}"))
-                    .child(placement.marker())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if active && placement.accepts(this, cx) { this.drawer_open_session(sid.clone(), cx); }
-                    })),
-            );
-        }
+        col = col.children(accounts);
         if !more.is_empty() {
             col = col.child(header("More folders", false)).children(more);
         }
@@ -555,37 +534,6 @@ impl MobileApp {
         }
         Some(col.into_any_element())
     }
-}
-
-/// What a local session is doing: its latest activity line while busy.
-fn local_status(s: &SyncedSession) -> String {
-    if !s.busy {
-        return if s.live { "Waiting for you" } else { "Idle" }.into();
-    }
-    s.last_message_preview
-        .as_deref()
-        .and_then(|p| p.lines().map(str::trim).find(|l| !l.is_empty()))
-        // Drop the leading tool emoji; the spinner already says "busy".
-        .map(|l| l.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string())
-        .filter(|l| !l.is_empty())
-        .unwrap_or_else(|| "Working".into())
-}
-
-/// Keep running agents ahead of ready/connected sessions, then sort by activity.
-/// Sessions already represented by any open tab are never suggestions.
-fn suggested_sessions<'a>(sessions: &'a [SessionInfo], open_sessions: &[&str]) -> Vec<&'a SessionInfo> {
-    let mut rows: Vec<_> = sessions.iter()
-        .filter(|s| !s.archived && s.parent_session_id.is_none() && !open_sessions.contains(&s.session_id.as_str()))
-        .collect();
-    rows.sort_by_key(|s| std::cmp::Reverse((
-        s.status == "running",
-        s.user_connected,
-        s.updated_at_ms.or(s.last_active_at_ms).map(|v| v.max(0) as u64)
-            .or_else(|| super::sidebar::created_ms(&s.session_id)).unwrap_or(0),
-    )));
-    rows.dedup_by(|a, b| a.session_id == b.session_id);
-    rows.truncate(3);
-    rows
 }
 
 /// A confirmed Cloud-only shortcut may start a new chat, never resume a
@@ -658,49 +606,5 @@ mod tests {
             app.focus_tab(original, cx);
             assert_eq!(app.composer.read(cx).text(), "Keep my draft");
         });
-    }
-
-    #[test]
-    fn suggestions_prioritize_live_then_activity_and_hide_ineligible_sessions() {
-        let sessions: Vec<SessionInfo> = serde_json::from_value(serde_json::json!([
-            {"session_id":"current", "status":"running", "updated_at_ms":1000},
-            {"session_id":"archived", "status":"running", "archived":true},
-            {"session_id":"agent", "status":"running", "parent_session_id":"owner"},
-            {"session_id":"old", "status":"idle", "updated_at_ms":1},
-            {"session_id":"recent", "status":"idle", "updated_at_ms":100},
-            {"session_id":"running", "status":"running", "last_active_at_ms":2},
-            {"session_id":"connected", "status":"idle", "user_connected":true, "updated_at_ms":3}
-        ])).unwrap();
-        let ids: Vec<_> = suggested_sessions(&sessions, &["current"])
-            .iter().map(|s| s.session_id.as_str()).collect();
-        assert_eq!(ids, ["running", "connected", "recent"]);
-    }
-
-    #[test]
-    fn suggestions_exclude_all_open_tabs_before_limiting_results() {
-        let sessions: Vec<SessionInfo> = serde_json::from_value(serde_json::json!([
-            {"session_id":"active", "status":"running", "updated_at_ms":1000},
-            {"session_id":"parked-running", "status":"running", "updated_at_ms":900},
-            {"session_id":"parked-ready", "status":"idle", "user_connected":true, "updated_at_ms":800},
-            {"session_id":"ready", "status":"idle", "user_connected":true, "updated_at_ms":700},
-            {"session_id":"justrust-agent", "status":"running", "updated_at_ms":1},
-            {"session_id":"recent", "status":"idle", "updated_at_ms":600},
-            {"session_id":"older", "status":"idle", "updated_at_ms":500}
-        ])).unwrap();
-        let ids: Vec<_> = suggested_sessions(&sessions, &["active", "parked-running", "parked-ready"])
-            .iter().map(|s| s.session_id.as_str()).collect();
-        assert_eq!(ids, ["justrust-agent", "ready", "recent"]);
-        let all_open: Vec<_> = sessions.iter().map(|s| s.session_id.as_str()).collect();
-        assert!(suggested_sessions(&sessions, &all_open).is_empty());
-    }
-
-    #[test]
-    fn suggestions_allow_missing_metadata_and_empty_lists() {
-        assert!(suggested_sessions(&[], &[]).is_empty());
-        let sessions = serde_json::from_value::<Vec<SessionInfo>>(serde_json::json!([
-            {"session_id":"session_older_1700000000000", "status":"idle"},
-            {"session_id":"session_newer_1700000001000", "status":"idle"}
-        ])).unwrap();
-        assert_eq!(suggested_sessions(&sessions, &[])[0].session_id, "session_newer_1700000001000");
     }
 }

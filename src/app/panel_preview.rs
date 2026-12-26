@@ -41,7 +41,7 @@ impl MobileApp {
             loading_screen("Opening session…", t, self.started, self.open_space(window) != connection_feedback::OpenSpace::Full).into_any_element()
         } else if empty {
             let recent = if local { None } else { self.render_recent_dirs_for(session, t, cx) };
-            self.empty_panel(recent, t)
+            self.empty_panel(session, recent, t)
                 .children(status.take())
                 .when_some(session.error_banner.clone(), |d, error| d.child(banner(&error, t.error, t)))
                 .into_any_element()

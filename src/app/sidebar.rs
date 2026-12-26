@@ -480,8 +480,7 @@ impl MobileApp {
         if !self.insert_empty_tab_after(self.active_tab, cx) {
             return;
         }
-        self.session.working_dir = dir.clone();
-        self.open_cloud_connection(None, dir, None, false, workspace, cx);
+        self.open_chosen_dir(dir, workspace, cx);
         self.screen = Screen::Chat;
         self.close_drawer(cx);
     }

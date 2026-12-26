@@ -151,21 +151,22 @@ mod tests {
     }
 }
 
+pub(crate) const CLOUD_HOME: &str = "/home/ec2-user";
+
 /// Desktop's `remote_location_label`: `/home/ec2-user/src/app` reads `app`
 /// then `~/src`. The cloud home itself reads `~`.
 pub fn cloud_location(path: Option<&str>) -> (String, Option<String>) {
     let Some(trimmed) = path.map(|p| p.trim().trim_end_matches('/')).filter(|p| !p.is_empty()) else {
         return ("~".into(), None);
     };
-    const HOME: &str = "/home/ec2-user";
-    if trimmed == HOME {
+    if trimmed == CLOUD_HOME {
         return ("~".into(), None);
     }
     let Some((parent, name)) = trimmed.rsplit_once('/') else {
         return (trimmed.into(), None);
     };
     let parent = if parent.is_empty() { "/" } else { parent };
-    let parent = match parent.strip_prefix(HOME) {
+    let parent = match parent.strip_prefix(CLOUD_HOME) {
         Some("") => "~".to_string(),
         Some(rest) if rest.starts_with('/') => format!("~{rest}"),
         _ => parent.to_string(),

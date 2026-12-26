@@ -3922,7 +3922,7 @@
             "src/app/navigation_coverage.rs::directory_recent_row_and_start_suggestions_hit_test",
             "src/app/navigation_coverage.rs::right_edge_new_session_has_no_directory_sheet_and_preserves_draft"
           ],
-          "note": "Active-session wrapper delegates to render_recent_dirs_for. Directory/session suggestion routing is hit-tested offline, not a live service response."
+          "note": "Active-session wrapper delegates to render_recent_dirs_for. Fresh directory starts are hit-tested offline, not a live service response."
         }
       ],
       "coverage_scope": "partial",
@@ -3933,24 +3933,24 @@
     },
     {
       "controls": {
+        "debug_selector:literal:cloud-home": 1,
         "debug_selector:literal:common-repos": 1,
         "debug_selector:literal:more-folders": 1,
         "debug_selector:literal:start-suggestions": 1,
-        "debug_selector:macro:format:literal:local-session-{i}": 1,
+        "debug_selector:macro:format:literal:computer-home-{i}": 1,
         "debug_selector:macro:format:literal:recent-dir-{i}": 1,
-        "debug_selector:macro:format:literal:suggested-session-{i}": 1,
-        "id:dynamic:id": 1,
         "id:literal:start-suggestions": 1,
-        "id:tuple:literal:recent-dir": 1,
-        "outline_button:literal:more-folders": 1,
-        "row:tuple:literal:local-session": 1,
-        "row:tuple:literal:suggested-session": 1
+        "id:tuple:literal:start-place": 1,
+        "outline_button:literal:more-folders": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Folders only start new chats. Check that unsupported folders disappear, an explicit chat still opens, and a held tap cannot switch destinations. Type before Cloud attach or a computer receipt, keep the draft through empty history or rejection while parked, and bind only the verified child. These offline tests do not measure device latency.",
+          "note": "Folders and machine homes only start new chats. Unsupported destinations disappear and a held tap cannot switch computers. Type before Cloud attach or a computer receipt, keep the draft through empty history or rejection while parked, and bind only the verified child. These offline tests do not measure device latency.",
           "tests": [
+            "src/app/recent_dirs_tests.rs::machine_homes_start_in_place_without_history_or_cwd",
+            "src/app/recent_dirs_tests.rs::held_home_tap_cannot_switch_computers",
+            "src/app/recent_dirs_tests.rs::cloud_home_bypasses_saved_default_and_running_chat",
             "src/app/recent_dirs_tests.rs::new_tab_shows_repos_before_connecting_and_pages_only_on_request",
             "src/app/recent_dirs_tests.rs::tap_live_repo_in_new_tab_starts_instead_of_resuming",
             "src/app/recent_dirs_tests.rs::cloud_repo_tap_leaves_home_before_attach_and_empty_history",
@@ -3965,23 +3965,24 @@
         },
         {
           "kind": "state_model_mocked",
-          "note": "Empty/missing metadata and suggestion ordering use local data models, not a live service response.",
+          "note": "Local catalogs rank distinct chats by frequency and activity without mixing identically named folders on different machines.",
           "tests": [
-            "src/app/recent_dirs.rs::tests::suggestions_allow_missing_metadata_and_empty_lists",
-            "src/app/recent_dirs.rs::tests::suggestions_prioritize_live_then_activity_and_hide_ineligible_sessions"
+            "src/app/recent_dirs_tests.rs::quick_starts_rank_real_projects_and_preserve_the_long_tail",
+            "src/app/recent_dirs_tests.rs::directories_count_distinct_chats_per_host_and_rank_by_usage_then_activity"
           ]
         },
         {
           "kind": "hit_tested",
-          "note": "Home screen live computer session rows open the synced local chat.",
+          "note": "Live computer conversations open from the drawer, not the new tab.",
           "tests": [
-            "src/app/synced_chat_more_tests.rs::home_live_computer_row_opens_local_chat"
+            "src/app/synced_chat_more_tests.rs::live_computer_chats_stay_in_the_drawer_not_on_home",
+            "src/app/synced_chat_more_tests.rs::live_drawer_row_opens_chat_instead_of_cloud_transfer"
           ]
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 4
+        "on_click": 2
       },
       "handler": false,
       "owner": "src/app/recent_dirs.rs::impl:MobileApp::render_recent_dirs_for",
@@ -5203,7 +5204,9 @@
       "handler": false,
       "events": {},
       "controls": {
-        "debug_selector:literal:version-label": 1
+        "debug_selector:literal:version-label": 1,
+        "debug_selector:literal:home-login": 1,
+        "id:literal:home-login": 1
       },
       "coverage_scope": "partial",
       "coverage": [
@@ -5218,6 +5221,8 @@
         {
           "kind": "state_model_mocked",
           "tests": [
+            "src/app/account_profile.rs::tests::login_uses_the_current_profile_without_exposing_credentials",
+            "src/app/recent_dirs_tests.rs::machine_homes_start_in_place_without_history_or_cwd",
             "src/app.rs::mobile_version_fits_one_line_with_the_testflight_ordinal",
             "src/app.rs::monkey_tests::primary_touch_targets_fit_small_phones_and_offline_send_preserves_draft"
           ],

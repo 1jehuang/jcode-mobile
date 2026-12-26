@@ -399,6 +399,7 @@ fn a_replacement_open_gets_its_own_deadline_and_rejects_old_failures(cx: &mut Te
     tx.unbounded_send(ConnectionOutput::HistoryUnavailable).unwrap();
     advance(cx, Duration::ZERO);
     assert!(cx.debug_bounds("loading-screen").is_none());
+    assert!(cx.debug_bounds("start-suggestions").is_none());
     assert!(cx.debug_bounds("retry-connection").is_some());
     view.read_with(cx, |app, _| {
         assert!(app.session.history_failed_at.is_some());

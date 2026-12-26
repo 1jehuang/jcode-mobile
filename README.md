@@ -19,7 +19,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
 - [Pull to talk](docs/VOICE_GESTURES.md) from the input line, even while reading earlier messages. Speak while holding, then lift to send.
 - Swipe right from the **leftmost 10%** of the chat to open the sessions drawer. Search by title, computer, or `/repo`. Live conversations appear first, then recent history. Blank tabs stay out of history, but tabs with unsent drafts remain reachable.
 - Completed plans appear under the final reply. Tap the summary to see individual tasks. Filled dots mean completed tasks, hollow dots mean canceled ones.
-- **Accounts & limits** appears below common repos in an empty chat and in the sessions drawer. Bars show usage, percentages show what remains, and the clock shows time until reset.
+- Your Jcode account appears under the version on a new tab. **Accounts & limits** shows provider usage below the shortcuts and in the sessions drawer. Bars show usage, percentages show what remains, and the clock shows time until reset.
 - Images in replies fit the chat column. Tap a photo to zoom in place, drag to pan, or pinch to adjust the zoom. Tap again to fit the whole image.
 - Fenced `mermaid` flowcharts fit the transcript column, your text size and the space above the keyboard. Long labels wrap. In very short or narrow views the flow can turn sideways to keep the text readable. Tap a node to trace its connections, or tap a line or its label to highlight just that path. **Copy** takes the label text (or the endpoints of an unlabeled line). On a phone, **Select** opens the system text selector. Tap the same item or empty space to clear the selection.
 - **Zoom** centers on a selection when possible. Pinch to adjust, drag to pan, or tap **Fit** to see the whole diagram. With nothing selected, tapping empty space also toggles zoom. [Form](crates/form-mermaid/README.md) lays out a subset of ASCII `graph` and `flowchart` diagrams offline. Unfinished, unsupported or over-budget blocks stay readable as code.
@@ -44,7 +44,7 @@ Some capabilities require a configured account, a compatible Jcode server, or pl
 
 ### Moving between sessions
 
-Tap **+** to see **Common repos**. Choose a folder there or under **More folders** to start a new chat with your draft on the named computer or Cloud workspace. Computer folders appear only when the computer can start a new session there. To continue a conversation, select the chat itself from the active list or the sessions drawer. The directory picker below the editor only changes Cloud folders.
+Tap **+** to see **Common folders & repos**. Choose a folder there or under **More folders** to start a new chat with your draft. Under **Home directories**, tap a computer or Cloud workspace to start in its home (`~`) instead of your default folder. Each connected computer that accepts new chats appears once, even if it hasn't reported a folder. To continue an existing chat, use the sessions drawer. The directory picker below the editor only changes Cloud folders.
 
 Each group of bars is a workspace. Its number appears to the left of the group you’re in, matching the session map. Switch workspaces and the new group spreads out while the others pack together. The underline follows the current session. Switching tabs in the same group doesn’t move the number.
 

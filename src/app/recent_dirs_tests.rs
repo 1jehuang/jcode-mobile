@@ -95,7 +95,9 @@ fn new_tab_shows_repos_before_connecting_and_pages_only_on_request(cx: &mut Test
     let first = cx.debug_bounds("recent-dir-0").unwrap();
     assert!(cx.debug_bounds("common-repos").unwrap().bottom() <= first.top());
     assert!(first.top() >= list.top() && first.bottom() <= list.bottom());
-    assert!(cx.debug_bounds("recent-dir-3").unwrap().bottom() <= cx.debug_bounds("local-session-0").unwrap().top());
+    assert!(cx.debug_bounds("recent-dir-3").unwrap().bottom() <= cx.debug_bounds("cloud-home").unwrap().top());
+    assert!(cx.debug_bounds("home-login").unwrap().bottom() <= list.top());
+    assert!(cx.debug_bounds("local-session-0").is_none());
     assert!(cx.debug_bounds("recent-dir-11").is_some());
     assert!(cx.debug_bounds("recent-dir-12").is_none());
     assert!(cx.debug_bounds("more-folders").unwrap().size.height >= px(44.));
@@ -139,18 +141,135 @@ fn fresh_tab_keeps_resume_only_chats_out_of_folders(cx: &mut TestAppContext) {
     draw(cx);
     assert!(cx.debug_bounds("common-repos").is_none());
     assert!(cx.debug_bounds("recent-dir-0").is_none());
-    // Resuming is still possible by selecting the actual conversation.
-    tap(cx, "local-session-0");
+    assert!(cx.debug_bounds("computer-home-0").is_none());
+    assert!(cx.debug_bounds("local-session-0").is_none());
+    assert!(cx.debug_bounds("home-login").is_some());
     view.update(cx, |app, cx| {
-        assert_eq!(app.session.session_id.as_deref(), Some("live"));
-        assert!(app.composer.read(cx).text().is_empty());
-        app.focus_tab(fresh, cx);
+        assert_eq!(app.active_tab, fresh);
+        assert!(app.session.session_id.is_none());
+        app.synced.loading = true;
         app.synced.sessions.clear();
         assert_eq!(app.composer.read(cx).text(), "My new prompt");
         assert!(!app.is_local_chat());
+        cx.notify();
     });
     draw(cx);
-    assert!(cx.debug_bounds("recent-dir-0").is_none(), "an open chat isn't a folder action");
+    assert!(cx.debug_bounds("home-login").is_some());
+    assert!(cx.debug_bounds("recent-dir-0").is_none());
+}
+
+#[gpui::test]
+fn machine_homes_start_in_place_without_history_or_cwd(cx: &mut TestAppContext) {
+    use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::{Reply::*, api};
+    let _settings = crate::system::settings_fixture(1.6, true, true);
+    let (view, cx) = mount(cx);
+    cx.simulate_resize(size(px(320.), px(700.)));
+    let (base, server) = api("local_home", "fresh-home", &[Running, Done, LiveWindow]);
+    let tab = view.update(cx, |app, cx| {
+        app.device = Some((320., 700.));
+        let mut blank = receiver("parent", "laptop", "", 20);
+        blank.message_count = Some(0);
+        blank.cwd = None;
+        app.synced.sessions = vec![
+            receiver("work", "workstation-with-a-very-long-host-name", "", 99),
+            receiver("ambiguous", "laptop", "", 50),
+            computer("ambiguous", "laptop", "", 50, false),
+            receiver("older", "laptop", "", 10), blank,
+            computer("legacy", "desktop", "/repo", 80, true),
+            computer("saved", "other", "/repo", 90, false),
+        ];
+        app.new_tab(cx);
+        app.composer.update(cx, |input, cx| input.set_text("Keep this draft", cx));
+        let account = app.account.as_mut().unwrap();
+        account.email = Some("an-extra-long-account-name-for-this-narrow-screen@example.test".into());
+        account.api_base = base;
+        account.api_key = "action-test".into();
+        app.offline = false;
+        app.active_tab
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("recent-dir-0").is_none());
+    assert!(cx.debug_bounds("local-session-0").is_none());
+    assert!(cx.debug_bounds("computer-home-2").is_none());
+    let login = cx.debug_bounds("home-login").unwrap();
+    assert!(login.left() >= px(16.) && login.right() <= px(304.));
+    let first = cx.debug_bounds("computer-home-0").unwrap();
+    let next = cx.debug_bounds("computer-home-1").unwrap();
+    assert!(first.size.height >= px(44.) && first.bottom() < next.top());
+    assert!(next.left() >= px(16.) && next.right() <= px(304.));
+    tap(cx, "computer-home-0");
+    draw(cx);
+    assert!(cx.debug_bounds("start-suggestions").is_none());
+    assert!(cx.debug_bounds("home-login").is_none());
+    assert!(cx.debug_bounds("pending-location").is_some());
+    cx.simulate_input("!");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.session.selected_repo.as_deref(), Some("~"));
+        assert!(app.session.working_dir.is_none() && app.session.session_id.is_none());
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
+    cx.dispatcher.run_until_parked();
+    server.join().unwrap();
+    view.update(cx, |app, cx| {
+        app.offline = true;
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.tab_order.len(), 2);
+        assert_eq!(app.session.session_id.as_deref(), Some("fresh-home"));
+        assert_eq!(app.local_chat_host(), Some("laptop"));
+        assert_eq!(app.composer.read(cx).text(), "Keep this draft!");
+        assert!(app.session.transcript.is_empty() && app.auto_send.is_none());
+    });
+}
+
+#[gpui::test]
+fn held_home_tap_cannot_switch_computers(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.synced.sessions = vec![receiver("one", "desk", "", 1)];
+        app.new_tab(cx);
+    });
+    draw(cx);
+    let position = cx.debug_bounds("computer-home-0").unwrap().center();
+    touch_at(cx, 93, TouchPhase::Started, position);
+    view.update(cx, |app, cx| {
+        app.synced.sessions = vec![receiver("two", "laptop", "", 2)];
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("computer-home-0").unwrap().contains(&position));
+    touch_at(cx, 93, TouchPhase::Ended, position);
+    view.read_with(cx, |app, _| {
+        assert!(!app.is_local_chat() && app.session.selected_repo.is_none());
+        assert!(app.test_toast().is_none(), "the replacement must not receive the tap");
+    });
+}
+
+#[gpui::test]
+fn cloud_home_bypasses_saved_default_and_running_chat(cx: &mut TestAppContext) {
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.prefs.default_dir = Some("/preferred".into());
+        let mut running = cloud("prior", "/home/ec2-user/", 42);
+        running.status = "running".into();
+        app.session.session_list = vec![running];
+        app.new_tab(cx);
+        app.composer.update(cx, |input, cx| input.set_text("Start fresh", cx));
+        app.active_tab
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("recent-dir-0").is_none());
+    assert!(cx.debug_bounds("suggested-session-0").is_none());
+    tap(cx, "cloud-home");
+    draw(cx);
+    assert!(cx.debug_bounds("start-suggestions").is_none());
+    view.read_with(cx, |app, cx| {
+        assert_eq!(app.active_tab, tab);
+        assert_eq!(app.directory_workspace(), Workspace::Persistent);
+        assert!(app.session.requested_home && app.session.session_id.is_none());
+        assert!(app.new_session_dir(None, None, None).is_none());
+        assert!(app.session.working_dir.is_none() && app.auto_send.is_none());
+        assert_eq!(app.composer.read(cx).text(), "Start fresh");
+    });
 }
 
 #[gpui::test]
@@ -405,7 +524,8 @@ fn losing_start_support_during_a_tap_cannot_open_the_chat(cx: &mut TestAppContex
     });
     draw(cx);
     assert!(cx.debug_bounds("recent-dir-0").is_none());
-    assert!(cx.debug_bounds("local-session-0").unwrap().contains(&position));
+    assert!(cx.debug_bounds("computer-home-0").is_none());
+    assert!(cx.debug_bounds("local-session-0").is_none());
     touch_at(cx, 991, TouchPhase::Ended, position);
     view.read_with(cx, |app, cx| {
         assert_eq!(app.tab_order, [home]);
@@ -561,7 +681,7 @@ fn newly_live_session_or_account_cannot_inherit_a_held_folder_tap(cx: &mut TestA
     draw(cx);
     // The new computer's folder, not the live chat, now takes the first slot.
     assert!(cx.debug_bounds("recent-dir-0").unwrap().contains(&position));
-    assert!(cx.debug_bounds("local-session-0").unwrap().top() > position.y);
+    assert!(cx.debug_bounds("computer-home-0").unwrap().top() > position.y);
     touch_at(cx, 111, TouchPhase::Ended, position);
     view.read_with(cx, |app, _| {
         assert_eq!(app.tab_order.len(), 1);
