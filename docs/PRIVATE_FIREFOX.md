@@ -1,8 +1,13 @@
 # Private Firefox on iPhone
 
-Use **Settings → Private Firefox** to pair a computer and control an isolated
-Firefox window from your iPhone. A normal chat is not a private form. Do not
-paste payment details, passwords, a pairing code or a screenshot into chat.
+Seeing **Local** and your laptop's name in chat means you can send messages
+through that computer. You do not need to reconnect chat. Private Firefox
+uses a separate connection so your browser screen and typing stay out of chat.
+
+If a link says **Set up Private Firefox** (or **No paired computer** on older
+versions), set up the Linux helper first. Then open **Settings → Private
+Firefox → Scan pairing code** on your iPhone. Never paste payment details,
+passwords, a pairing code or a private screenshot into chat.
 
 ## Pair and take control
 
