@@ -4,6 +4,12 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798253727, Clear delivered follow-ups, December 26, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `15060a704d7000cb2d32fa47c330e933d7d381d8`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `129`. IPA SHA-256 `505748d67a7b45d14971ab473600813f8ac98ef43a08091b2a29f1d26c28152e`. Source SHA-256 `fea9504ee1cef6c06c7eca8f14db41f36893498ee78d1854b8d2c530ca7ad22b`.
+- Verified the archived release inputs and all four signed arm64 binaries. Hosted workspace: 1,696 passed, 25 ignored. Clippy passed with warnings. GPUI tests cover combined follow-ups, racing receipts, unsent messages, repeated text, multiline prompts and ordered attachments. No physical iPhone test.
+
 ## Build 1798251966, Simpler Settings and saved choices, December 26, 2026 (UTC)
 
 - **Internal only.** At 02:55:06 UTC App Store Connect showed iOS 1.0 build `cd25a23a-2c5f-48c5-b183-0cfd9510ddcc` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.
