@@ -4,6 +4,12 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798251966, Simpler Settings and saved choices, December 26, 2026 (UTC)
+
+- **Signed for internal testing.**
+- Signed Mobile `1580e0477ab6cf1fe7f65f68e19ebeb9e93190b3`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `128`. IPA SHA-256 `d98fb7fdb964799c8a1087d51bfd945c63afe07e6be92ae8dc2171c45d19d663`. Source SHA-256 `820b17bca3c4d6b575880810e9ff5c612528bea978f3aaee75352ebe91c8c5c5`.
+- Verified the archived sources and all four signed arm64 binaries. Hosted workspace: 1,693 passed, 25 ignored. Clippy passed with warnings. The phone tests cover saved folder and tab choices, keyboard and draft retention, gesture guidance, optional device access, account controls and confirmation before clearing a Cloud chat. No physical iPhone test.
+
 ## Build 1798250838, Common folders on a new tab, December 26, 2026 (UTC)
 
 - **Internal only.** At 02:24:18 UTC App Store Connect showed iOS 1.0 build `fc8a5207-e5a3-4854-ac22-5ecfa8d3e9ab` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.

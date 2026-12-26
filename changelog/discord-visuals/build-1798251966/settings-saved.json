@@ -1,0 +1,13 @@
+{
+  "before": "build-1798250838",
+  "after": "build-1798251966",
+  "title": "Keep your saved choices",
+  "caption": "A saved folder and opening tab still apply. Use defaults clears both without changing your current chat.",
+  "alt_before": "The folder field shows /projects/lake-map and Opening tab shows Last on phone.",
+  "alt_after": "Account and privacy shows /projects/lake-map and Last on phone above Use defaults.",
+  "fixture": "settings-saved",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [24, 377, 732, 269]
+}

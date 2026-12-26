@@ -1,0 +1,13 @@
+{
+  "before": "build-1798250838",
+  "after": "build-1798251966",
+  "title": "Connected devices",
+  "caption": "Find tab sync, Even accessories and Bluetooth dictation together in Devices.",
+  "alt_before": "The old Settings screen shows seven account and session details above folder and tab choices.",
+  "alt_after": "Devices is open. Sync tabs, Even R1 and G2, and Bluetooth mic are all off.",
+  "fixture": "settings-devices",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [24, 334, 730, 667]
+}

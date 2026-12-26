@@ -1,0 +1,13 @@
+{
+  "before": "build-1798250838",
+  "after": "build-1798251966",
+  "title": "Account and privacy",
+  "caption": "Expand Account & privacy for diagnostics, the privacy policy and sign-out controls.",
+  "alt_before": "The old Settings screen shows seven account and session details above folder and tab choices.",
+  "alt_after": "Account and privacy is open, with optional diagnostics, privacy policy, sign out and account deletion.",
+  "fixture": "settings-account",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [24, 221, 732, 368]
+}

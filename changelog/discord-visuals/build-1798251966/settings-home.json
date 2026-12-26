@@ -1,0 +1,13 @@
+{
+  "before": "build-1798250838",
+  "after": "build-1798251966",
+  "title": "Settings at a glance",
+  "caption": "Open just the section you need. Session details no longer take up the top of Settings.",
+  "alt_before": "The old Settings screen shows seven account and session details above folder and tab choices.",
+  "alt_after": "Four rows give quick access to account and privacy, devices, the cloud machine and a gesture guide.",
+  "fixture": "settings-home",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [22, 211, 736, 440]
+}

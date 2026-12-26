@@ -1,0 +1,29 @@
+[
+  {
+    "text": "Settings now opens to four sections: Account & privacy, Devices, Cloud machine and Gesture guide. New chats start from the + button.",
+    "scenes": [
+      "settings-home",
+      "settings-account",
+      "settings-devices",
+      "settings-cloud",
+      "settings-guide"
+    ]
+  },
+  {
+    "text": "New installs use Cloud home and the most recently focused tab. Existing folder and tab choices stay in place unless you tap Use defaults.",
+    "scenes": [
+      "settings-saved"
+    ]
+  },
+  {
+    "text": "To clear a chat, hold its active Cloud tab and confirm. The option appears only when the chat is connected, idle and has messages.",
+    "scenes": [
+      "clear-menu",
+      "clear-confirm"
+    ]
+  },
+  {
+    "text": "Private Firefox explains why it pairs separately from chat and where to scan the code from your trusted computer.",
+    "text_only": "Pairing instructions are native iPhone controls. The Linux phone preview cannot display the native pairing screen or camera."
+  }
+]

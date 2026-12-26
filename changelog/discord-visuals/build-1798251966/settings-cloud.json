@@ -1,0 +1,13 @@
+{
+  "before": "build-1798250838",
+  "after": "build-1798251966",
+  "title": "Cloud machine",
+  "caption": "Open Cloud machine for your original workspace, its files and its OpenAI sign-in.",
+  "alt_before": "The old Settings screen shows seven account and session details above folder and tab choices.",
+  "alt_after": "The Cloud machine section groups the original machine, refresh and sign-in actions.",
+  "fixture": "settings-cloud",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [24, 442, 730, 545]
+}

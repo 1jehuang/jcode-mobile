@@ -1,0 +1,13 @@
+{
+  "before": "build-1798250838",
+  "after": "build-1798251966",
+  "title": "Gesture guide",
+  "caption": "Expand Gesture guide to see where to swipe for sessions, tabs and dictation.",
+  "alt_before": "The old Settings screen shows seven account and session details above folder and tab choices.",
+  "alt_after": "The open guide shows the edge of the screen, the chat area and the message box.",
+  "fixture": "settings-guide",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [24, 548, 730, 276]
+}

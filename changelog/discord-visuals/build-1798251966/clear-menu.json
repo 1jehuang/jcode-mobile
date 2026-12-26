@@ -1,0 +1,13 @@
+{
+  "before": "build-1798250838",
+  "after": "build-1798251966",
+  "title": "Clear the active chat",
+  "caption": "Hold an idle, connected Cloud tab to find Clear conversation.",
+  "alt_before": "The tab menu lists session shortcuts and close actions but no way to clear the current chat.",
+  "alt_after": "Clear conversation appears above Close other tabs in the active tab menu.",
+  "fixture": "clear-menu",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [31, 1325, 338, 64]
+}

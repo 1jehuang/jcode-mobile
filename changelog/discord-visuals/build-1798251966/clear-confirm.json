@@ -1,0 +1,13 @@
+{
+  "before": "build-1798250838",
+  "after": "build-1798251966",
+  "title": "Confirm before clearing",
+  "caption": "Confirm or cancel before clearing a conversation.",
+  "alt_before": "The tab menu lists session shortcuts and close actions but no way to clear the current chat.",
+  "alt_after": "The tab menu offers Confirm clear conversation and Cancel.",
+  "fixture": "clear-confirm",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [30, 1236, 450, 154]
+}
