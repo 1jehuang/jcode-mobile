@@ -14,6 +14,9 @@ use jcode_mobile_core::{
 #[path = "native_continuity_tests.rs"]
 mod tests;
 
+#[path = "native_voice.rs"]
+mod voice_delivery;
+
 // Display availability is short-lived even if the app was suspended without
 // closing its tab. The computer still checks its own pending receipt and
 // dispatching a native turn always requires a separate network preflight.
@@ -237,6 +240,10 @@ pub(super) struct NativeChat {
     delivery: Option<Delivery>,
     // An edit revokes permission to send or clear, not the pending receipt.
     submitted: Option<String>,
+    // A released pull owns its text, never the editor or a later attachment.
+    pub(super) voice_queue: std::collections::VecDeque<delivery::Message>,
+    voice_post: Option<delivery::Message>,
+    pub(super) voice_review: std::collections::VecDeque<delivery::Message>,
     closed_draft: Option<(InputDraft, Vec<jcode_mobile_core::SessionImage>)>,
     #[cfg(test)]
     posted: Vec<String>,
@@ -307,6 +314,10 @@ impl NativeChat {
     }
 
     pub(super) fn end_poll(&mut self, closed: bool) {
+        // Acceptance deliberately restarts polling to fetch the exact receipt.
+        if closed || !matches!(self.delivery, Some(Delivery::Accepted(_))) {
+            self.hold_voice();
+        }
         self.relay_at = None;
         self.verified = None;
         self.refreshing = false;
@@ -455,6 +466,7 @@ impl MobileApp {
     // borrow a new tap on an unchanged draft.
     pub(in crate::app) fn revoke_native_preflights(&mut self) {
         for chat in self.synced.chats.values_mut() {
+            chat.native.hold_voice();
             if matches!(chat.native.delivery, Some(Delivery::Waiting(_) | Delivery::Preparing)) {
                 chat.native.submitted = None;
             }
@@ -614,6 +626,9 @@ impl MobileApp {
                 _ => Status::Sending,
             });
         }
+        if native.refreshing && !native.voice_queue.is_empty() && native.snapshot.as_ref().is_some_and(Snapshot::ready) {
+            return Some(Status::Sending);
+        }
         if native.tool_review() && !native.active() && chat.session.native_serverless() {
             return Some(Status::UnknownOutcome);
         }
@@ -736,9 +751,11 @@ impl MobileApp {
             None
         };
         let Some(account) = self.account.as_ref().filter(|_| !self.offline) else {
+            native.hold_voice();
             return;
         };
         let Ok(Update { snapshot, history }) = result else {
+            native.hold_voice();
             native.verified = None;
             native.failed_at = Some(now_ms());
             native.failed_since.get_or_insert_with(SystemTime::now);
@@ -746,6 +763,7 @@ impl MobileApp {
             return;
         };
         if snapshot.session_id != chat.session.session_id || !chat.session.native_serverless() {
+            native.hold_voice();
             native.verified = None;
             return;
         }
@@ -759,7 +777,11 @@ impl MobileApp {
         if unknown {
             chat.outbox.hold_unsent();
         }
+        if !native.voice_queue.is_empty() && (tab != self.active_tab || !native.voice_follows(&snapshot)) {
+            native.hold_voice();
+        }
         if !native.review.observe(&snapshot) {
+            native.hold_voice();
             native.verified = None;
             return;
         }
@@ -796,6 +818,7 @@ impl MobileApp {
             .is_some_and(|id| snapshot.confirms(id))
         {
             native.delivery = None;
+            native.voice_post = None;
             native.submitted.take()
         } else {
             None
@@ -847,6 +870,7 @@ impl MobileApp {
         {
             self.send_native_draft(cx);
         }
+        self.advance_native_voice(tab, cx);
         cx.notify();
     }
 }
@@ -868,7 +892,7 @@ impl Owner {
 }
 
 impl MobileApp {
-    fn native_text_ready(&self) -> bool {
+    fn native_target_ready(&self) -> bool {
         self.native_status_for(&self.session) == Some(Status::Ready)
             && self
                 .computer_session(self.active_tab)
@@ -876,6 +900,11 @@ impl MobileApp {
             && !self.session.is_processing
             && self.connection.is_none()
             && self.auto_send.is_none()
+    }
+
+    fn native_text_ready(&self) -> bool {
+        self.native_target_ready()
+            && self.synced.chats[&self.active_tab].native.voice_queue.is_empty()
             && self.attach.pending.is_empty()
             && !self.attaching_media()
             && !self.voice.starting
@@ -892,6 +921,10 @@ impl MobileApp {
         if draft.trim().is_empty() {
             return;
         }
+        self.start_native_send(draft, cx);
+    }
+
+    fn start_native_send(&mut self, draft: String, cx: &mut Context<Self>) {
         let tab = self.active_tab;
         let Some(chat) = self.synced.chats.get_mut(&tab) else {
             return;
@@ -900,8 +933,12 @@ impl MobileApp {
             return;
         };
         let Some(account) = self.account.clone() else { return };
-        chat.native.submitted = Some(draft.clone());
+        if chat.native.voice_post.is_none() {
+            chat.native.submitted = Some(draft.clone());
+        }
         if chat.native.refreshing {
+            // Voice remains in its own queue during an in-flight read.
+            debug_assert!(chat.native.voice_post.is_none());
             chat.native.delivery = Some(Delivery::Waiting(expected));
             cx.notify();
             return;
@@ -971,23 +1008,30 @@ impl MobileApp {
         }
         chat.native.delivery = None;
         cx.notify();
+        let voice = chat.native.voice_post.as_ref();
         let ready = self.active_tab == owner.tab
-            && chat.native.submitted.as_deref() == Some(draft)
-            && self.composer.read(cx).text() == draft
             && chat
                 .native
                 .snapshot
                 .as_ref()
                 .is_some_and(|current| same_revision(current, expected))
-            && self.native_text_ready();
+            && if let Some(message) = voice {
+                message.text == draft && self.native_target_ready()
+            } else {
+                chat.native.submitted.as_deref() == Some(draft)
+                    && self.composer.read(cx).text() == draft && self.native_text_ready()
+            };
         if !ready {
-            self.synced.chats.get_mut(&owner.tab).unwrap().native.submitted = None;
+            let chat = self.synced.chats.get_mut(&owner.tab).unwrap();
+            chat.native.submitted = None;
+            chat.native.hold_voice();
         }
         ready
     }
 
     fn native_rejected(&mut self, tab: u64, error: String) {
         if let Some(chat) = self.synced.chats.get_mut(&tab) {
+            chat.native.hold_voice();
             chat.native.verified = None;
             chat.native.submitted = None;
             chat.delivery_error = Some(error.clone());
@@ -1019,6 +1063,7 @@ impl MobileApp {
             }
             SendOutcome::Uncertain => {
                 chat.native.delivery = Some(Delivery::Uncertain(turn));
+                chat.native.hold_voice();
             }
             SendOutcome::Rejected(error) => self.native_rejected(tab, error),
         }

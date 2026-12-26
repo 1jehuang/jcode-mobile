@@ -492,7 +492,7 @@ impl MobileApp {
             if self.local_delivery_uncertain(&self.session) {
                 "Voice kept in draft. Check the previous delivery first."
             } else if self.native_status_for(&self.session).is_some() {
-                "Voice kept in draft. Review before sending on serverless."
+                "Serverless send paused. Voice kept in draft."
             } else if self
                 .session
                 .session_id
@@ -543,6 +543,9 @@ impl MobileApp {
             return Err(self.unsent_voice_status());
         }
         if prompt.local {
+            if !prompt.images.is_empty() && self.native_status_for(&self.session).is_some() {
+                return Err("Serverless is text only. Voice and attachments kept in draft.");
+            }
             if !self.send_local_voice(text, &prompt.images, cx) {
                 return Err(self.unsent_voice_status());
             }

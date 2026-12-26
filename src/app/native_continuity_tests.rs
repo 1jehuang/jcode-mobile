@@ -6,6 +6,9 @@ use serde_json::json;
 #[path = "native_idle_http_tests.rs"]
 mod idle_http_tests;
 
+#[path = "native_voice_tests.rs"]
+mod voice_tests;
+
 const SID: &str = "session_phone_fixture";
 const REV: &str = "77777777-a123-4123-8123-000000000001";
 const TURN: &str = "77777777-a123-4123-8123-000000000002";
@@ -810,7 +813,7 @@ fn tap_during_read_rechecks_revision_editor_voice_and_attachments(cx: &mut gpui:
         app.send_draft(cx);
         assert_eq!(app.attach.pending.len(), 1);
         app.attach.pending.clear();
-        assert!(!app.send_local_voice("voice", &[], cx));
+        assert!(!app.send_local_voice("voice", &[SessionImage::new("image/jpeg", vec![1])], cx));
         let owner = pending(app, tab, Delivery::Preparing);
         app.composer.update(cx, |input, cx| input.set_text("edited", cx));
         assert!(!app.recheck_native_send(&owner, &ready(), DRAFT, cx));

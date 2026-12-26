@@ -12,7 +12,7 @@ use jcode_mobile_core::{SessionImage, mobile_sync::SubmissionError};
 use std::collections::VecDeque;
 
 // Stay below the account-wide command limit and bound retained media per tab.
-const MAX_OUTSTANDING: usize = 8;
+pub(super) const MAX_OUTSTANDING: usize = 8;
 
 #[derive(Clone, Default)]
 pub(super) struct Message {
@@ -215,6 +215,11 @@ impl MobileApp {
     pub(in crate::app) fn take_queued_post(&mut self, id: u64) -> Option<(String, Vec<SessionImage>)> {
         let chat = self.synced.chats.get_mut(&self.active_tab)?;
         if self.session.session_id.as_ref() != Some(&chat.session.session_id) { return None; }
+        let waiting = &mut chat.native.voice_queue;
+        if let Some(index) = waiting.iter().position(|m| m.id == id) {
+            let message = waiting.remove(index)?;
+            return Some((message.text, message.images));
+        }
         // The first post is already on the wire. Never touch it or a receipt.
         let posts = &mut chat.outbox.posts;
         let index = posts.iter().position(|m| m.id == id)?;
@@ -289,6 +294,17 @@ impl MobileApp {
                     })
                     .debug_selector(move || format!("computer-{kind}-{i}")));
             }
+            if let Some((stage, message)) = chat.native.voice_progress() {
+                cards.push(Self::pending_card(cards.len() + 1, stage, &message.text, None, t)
+                    .debug_selector(|| "serverless-voice-post".into()));
+            }
+            for (i, message) in chat.native.voice_queue.iter().enumerate() {
+                cards.push(Self::pending_card(cards.len() + 1, "Queued", &message.text, None, t)
+                    .when(tab == self.active_tab, |row| {
+                        self.swipe_to_recall(row, Source::Computer(message.id), t, cx)
+                    })
+                    .debug_selector(move || format!("serverless-voice-queued-{i}")));
+            }
         }
         // Speech can finish out of order while earlier typed messages are
         // already in the Cloud transcript or awaiting their computer echo.
@@ -311,7 +327,8 @@ impl MobileApp {
         let queue = &chat.outbox;
         if self.composer.read(cx).text().is_empty() && self.attach.pending.is_empty() {
             if queue.saved.is_some() { return Some(Review::Saved); }
-            return Some(Review::Earlier(queue.review.front()?.id));
+            let first = queue.review.front().or_else(|| chat.native.voice_review.front())?;
+            return Some(Review::Earlier(first.id));
         }
         if !queue.has_room() && queue.saved.is_none() {
             return Some(Review::SaveAndReview(queue.review.front()?.id));
@@ -327,7 +344,8 @@ impl MobileApp {
         let tab = self.active_tab;
         let generation = self.auth_generation;
         let chat = self.synced.chats.get(&tab)?;
-        if chat.uncertain || (chat.outbox.review.is_empty() && chat.outbox.saved.is_none()) {
+        if chat.uncertain || (chat.outbox.review.is_empty() && chat.outbox.saved.is_none()
+            && chat.native.voice_review.is_empty()) {
             return None;
         }
         let action = self.review_action(cx);
@@ -360,7 +378,7 @@ impl MobileApp {
             let Some(saved) = chat.outbox.saved.take() else { return };
             *saved
         } else {
-            let Some(message) = chat.outbox.review.pop_front() else { return };
+            let Some(message) = chat.outbox.review.pop_front().or_else(|| chat.native.voice_review.pop_front()) else { return };
             if matches!(action, Review::SaveAndReview(_)) {
                 chat.outbox.saved = Some(Box::new((
                     self.composer.read(cx).save_draft(), std::mem::take(&mut self.attach.pending),
@@ -387,7 +405,11 @@ impl MobileApp {
     ) -> bool {
         // Pull-to-send never authorizes a cloud transfer, including if the
         // computer disappeared between microphone startup and finalization.
-        self.enqueue_local_message(Message::new(text.trim().into(), images.to_vec()), cx)
+        let message = Message::new(text.trim().into(), images.to_vec());
+        if let Some(status) = self.native_status_for(&self.session) {
+            return self.enqueue_native_voice(status, message, cx);
+        }
+        self.enqueue_local_message(message, cx)
     }
 
     pub(in crate::app) fn send_local_draft(&mut self, cx: &mut Context<Self>) {
@@ -425,7 +447,7 @@ impl MobileApp {
         }
     }
 
-    fn enqueue_local_message(&mut self, message: Message, cx: &mut Context<Self>) -> bool {
+    pub(super) fn enqueue_local_message(&mut self, message: Message, cx: &mut Context<Self>) -> bool {
         let tab = self.active_tab;
         if self.offline || self.phone_offline()
             || self.account.is_none()

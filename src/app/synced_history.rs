@@ -790,6 +790,7 @@ impl MobileApp {
                 let changed = ReadOutage::record(&mut chat.relay_outage, failure)
                     || state.phase != ConnectionPhase::Disconnected;
                 chat.native.relay(None);
+                chat.native.hold_voice();
                 chat.environments_until_ms = None;
                 state.phase = ConnectionPhase::Disconnected;
                 state.link_health = LinkHealth::Healthy;
@@ -819,6 +820,7 @@ impl MobileApp {
             // computer. Busy and pending alone are normal as Q1 is picked up.
             if owner_changed || (tail.session.native_serverless() && tail.session.pending_delivery.is_none()) {
                 chat.outbox.hold_unsent();
+                chat.native.hold_voice();
             }
             if owner_changed || chat.session.busy != tail.session.busy
                 || chat.session.pending_delivery != tail.session.pending_delivery

@@ -17,6 +17,8 @@ At the newest message, drag upward from the input line:
 
 Use the cancel control in the input line to discard. Start and finish have one-shot light haptics. A release after a completed segment never sends it twice.
 
+In a serverless chat, release sends the final transcript without a second tap. If a reply is in progress, the message appears as **Queued** and sends when that turn finishes. Swipe left to take it back before it sends. Serverless accepts text only, so a pull with attachments stays in the draft with its media.
+
 The chat and input line move together to reveal the mic and 24 bars driven by microphone levels. The bars fit the space you reveal, with peaks up to 64 points. The view follows your finger, then springs back on release. Reduce Motion removes the spring without changing how recording works.
 
 ## Live transcription

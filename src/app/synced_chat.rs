@@ -401,7 +401,7 @@ impl MobileApp {
             chat.history = History::default();
             chat.outbox.hold_unsent();
             chat.native.end_poll(true);
-            if chat.outbox.retained() || chat.uncertain || chat.native.protected() {
+            if chat.outbox.retained() || chat.uncertain || chat.native.protected() || !chat.native.voice_review.is_empty() {
                 return;
             }
         }
@@ -794,6 +794,9 @@ impl MobileApp {
                                     LocalPoll::Transcript(transcript) => {
                                         if this.apply_local_tail(tab, transcript, None) {
                                             cx.notify();
+                                        }
+                                        if !this.synced.chats[&tab].native.projected() {
+                                            this.advance_native_voice(tab, cx);
                                         }
                                         // Even an unchanged relay transcript can accompany a
                                         // new hosted turn. Read only after rechecking ownership.
