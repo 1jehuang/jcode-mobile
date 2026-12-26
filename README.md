@@ -36,6 +36,7 @@ The GPUI app also runs in a phone-sized desktop window for development. Both mob
   See [the runtime boundary and rollout requirements](docs/CLOUD_RUNTIME.md).
 - Mobile session synchronization and continuation.
 - iOS integrations for notifications, sharing, deep links, and extensions.
+- [Private Firefox on iPhone](docs/PRIVATE_FIREFOX.md) controls a separate browser on a paired Linux computer. It requires a dedicated Linux helper. Screen contents and input stay out of chat.
 - A desktop preview for iterating on the mobile interface.
 - [Experimental glasses client](docs/GLASSES.md) in Mobile core for the Frame Kernel Bluetooth simulator. Not a shipped iOS or Android pairing feature.
 

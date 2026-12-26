@@ -1,0 +1,517 @@
+#if canImport(UIKit)
+import UIKit
+
+/// This entry has no return channel for pixels, input, pairing data or results.
+@_cdecl("jcode_private_firefox_v1")
+public func jcode_private_firefox_v1(_ name: UnsafePointer<CChar>?) -> Int32 {
+    guard let entry = PrivateFirefoxEntry(name) else { return 0 }
+    if Thread.isMainThread {
+        return MainActor.assumeIsolated { PrivateFirefoxUI.open(entry) }
+    }
+    DispatchQueue.main.async { _ = PrivateFirefoxUI.open(entry) }
+    return 1
+}
+
+@MainActor
+private final class PrivateFirefoxUI: UIViewController {
+    private static var surface: UIWindow?
+    private weak var owner: UIWindow?
+    private let entry: PrivateFirefoxEntry
+    private var page: UIView?
+    private var suspended = false
+    private var closed = false
+    private var notice: String?
+    private var client = PrivateFirefoxClient()
+    private var scanner: PrivateFirefoxScanner?
+    private var invitation: String?
+    private var expiry: Timer?
+    private var operation: Task<Void, Never>?
+    private var refresh: Timer?
+    private var browser: PrivateFirefoxView?
+    private var launch = PrivateFirefoxLaunch.idle
+    private var gate = PrivateFirefoxFrameGate()
+    private var lease: PrivateFirefoxLease?
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    private init(_ entry: PrivateFirefoxEntry, owner: UIWindow) {
+        self.entry = entry
+        self.owner = owner
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    static func open(_ entry: PrivateFirefoxEntry) -> Int32 {
+        let app = UIApplication.shared
+        guard surface == nil, app.applicationState == .active,
+              let scene = app.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: {
+                  $0.activationState == .foregroundActive && $0.session.role == .windowApplication &&
+                  $0.keyWindow?.windowLevel == .normal
+              }), let owner = scene.keyWindow, let root = owner.rootViewController,
+              root.viewIfLoaded?.window === owner, root.presentedViewController == nil else { return 0 }
+        // Keep GPUI's responders and window-level inline content out of this
+        // hierarchy, including while a system biometric prompt is on screen.
+        owner.endEditing(true)
+        let controller = PrivateFirefoxUI(entry, owner: owner)
+        let window = UIWindow(windowScene: scene)
+        surface = window
+        window.windowLevel = .normal + 1
+        window.backgroundColor = .systemGroupedBackground
+        window.rootViewController = UINavigationController(rootViewController: controller)
+        window.makeKeyAndVisible()
+        guard window.isKeyWindow else { controller.done(); return 0 }
+        return 1
+    }
+
+    private var captured: Bool { Self.surface?.windowScene?.screen.isCaptured != false }
+    private var foreground: Bool {
+        !closed && !suspended && UIApplication.shared.applicationState == .active &&
+        Self.surface?.isKeyWindow == true && Self.surface?.windowScene?.activationState == .foregroundActive
+    }
+    private var active: Bool { foreground && !captured }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Private Firefox"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(done))
+        view.backgroundColor = .systemGroupedBackground
+        view.accessibilityViewIsModal = true
+        let center = NotificationCenter.default
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification,
+                     UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification,
+                     UIApplication.userDidTakeScreenshotNotification, UIScreen.capturedDidChangeNotification] {
+            center.addObserver(self, selector: #selector(lifecycle(_:)), name: name, object: nil)
+        }
+        for name in [UIScene.willDeactivateNotification, UIScene.didActivateNotification,
+                     UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification] {
+            center.addObserver(self, selector: #selector(lifecycle(_:)), name: name, object: Self.surface?.windowScene)
+        }
+        if let owner {
+            center.addObserver(self, selector: #selector(lifecycle(_:)), name: UIWindow.didBecomeKeyNotification, object: owner)
+        }
+        for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
+            center.addObserver(self, selector: #selector(lifecycle(_:)), name: name, object: Self.surface)
+        }
+        review()
+    }
+
+    @objc private func lifecycle(_ note: Notification) {
+        guard !closed else { return }
+        switch note.name {
+        case UIScene.didDisconnectNotification: done()
+        case UIWindow.didResignKeyNotification: shield()
+        case UIWindow.didBecomeKeyNotification:
+            owner?.endEditing(true)
+            if note.object as? UIWindow === owner, !suspended { Self.surface?.makeKey() }
+            restore()
+        case UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification:
+            // Face ID can deactivate the scene. Shield immediately, but only a
+            // real background transition should tear down that challenge.
+            suspended = true
+            shield()
+        case UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification:
+            guard UIApplication.shared.applicationState == .active,
+                  Self.surface?.windowScene?.activationState == .foregroundActive else { return }
+            owner?.endEditing(true)
+            suspended = false
+            if Self.surface?.isKeyWindow != true { Self.surface?.makeKey() }
+            restore()
+        case UIScreen.capturedDidChangeNotification:
+            reset("Screen capture changed. Start a new session to continue.")
+        case UIApplication.userDidTakeScreenshotNotification:
+            reset("Session closed after a screenshot.")
+        default:
+            suspended = true
+            view.isHidden = true
+            reset("The private session ended when you left the app.")
+        }
+    }
+
+    private func shield() {
+        view.isHidden = true
+        gate.loseFocus()
+        browser?.clearInput()
+        if scanner?.requestingPermission == false || invitation != nil { reset("Pairing canceled.") }
+    }
+
+    private func restore() {
+        guard foreground else { return }
+        if captured { reset(); return }
+        if page == nil { review() }
+        // Never reveal old browser pixels on activation. Only display() can
+        // unshield them after a verified reply requested in this focus epoch.
+        if page !== browser { view.isHidden = false }
+        scanner?.startIfReady()
+        if case .authenticated(.settings) = launch { openBrowser(openSuggestion: false) }
+        poll()
+    }
+
+    private func stop() {
+        gate = PrivateFirefoxFrameGate()
+        lease = nil
+        launch = .idle
+        operation?.cancel()
+        operation = nil
+        client.close()
+        refresh?.invalidate()
+        refresh = nil
+        expiry?.invalidate()
+        expiry = nil
+        invitation = nil
+        scanner?.stop()
+        scanner = nil
+        browser?.clear()
+        browser = nil
+        page?.removeFromSuperview()
+        page = nil
+    }
+
+    private func reset(_ message: String? = nil) {
+        stop()
+        client = PrivateFirefoxClient()
+        notice = message
+        if !suspended { review(); view.isHidden = !foreground }
+    }
+
+    @objc private func done() {
+        guard !closed else { return }
+        closed = true
+        NotificationCenter.default.removeObserver(self)
+        viewIfLoaded?.isHidden = true
+        stop()
+        let window = Self.surface
+        window?.isHidden = true
+        window?.rootViewController = nil
+        Self.surface = nil
+        if let owner, !owner.isHidden { owner.makeKey() }
+    }
+
+    private func show(_ content: UIView) {
+        guard page !== content else { return }
+        page?.removeFromSuperview()
+        page = content
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(content)
+        let safe = view.safeAreaLayoutGuide
+        let bottom = content === browser ? view.keyboardLayoutGuide.topAnchor : safe.bottomAnchor
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: safe.topAnchor), content.bottomAnchor.constraint(equalTo: bottom),
+            content.leadingAnchor.constraint(equalTo: safe.leadingAnchor), content.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+        ])
+    }
+
+    // MARK: Trust and pairing
+
+    private func review() {
+        if captured {
+            let screen = PrivateFirefoxReview("Screen capture detected", symbol: "eye.slash")
+            screen.note("Turn off recording or mirroring before using Private Firefox.")
+            show(screen)
+            return
+        }
+        let address: String?
+        switch client.pairing {
+        case .absent: address = nil
+        case .paired(let paired): address = paired
+        case .unavailable:
+            let screen = PrivateFirefoxReview("Pairing unavailable", symbol: "lock.shield")
+            screen.note("Unlock this device and try again. No pairing has been changed.")
+            screen.button("Check Again") { [weak self] _ in self?.review() }
+            show(screen)
+            return
+        }
+        let unpaired = entry == .settings ? "Pair a computer" : "No paired computer"
+        let screen = PrivateFirefoxReview(address == nil ? unpaired : "Your private browser", symbol: "lock.shield")
+        if let notice { screen.note(notice, emphasized: true); self.notice = nil }
+        if case .request(let host) = entry {
+            screen.address("Untrusted suggestion from chat", "https://\(host)", untrusted: true)
+            screen.note(address == nil ? "Only Settings can pair a computer. Open Private Firefox there first."
+                        : "After unlocking, choose this site or a blank window. Nothing opens automatically.")
+        } else if let address {
+            screen.address("Paired computer", address)
+        } else {
+            screen.note("Scan the one-time QR code displayed on your trusted computer. Never scan a code sent in chat.")
+            screen.button("Scan pairing code", "qrcode.viewfinder") { [weak self] _ in self?.scan() }
+        }
+        if address != nil {
+            screen.note("Use Face ID or Touch ID to connect directly. Your screen and typing stay out of chat.")
+            screen.note("The agent’s tab and session aren’t imported. Done or disconnect closes this private window. Extension and profile sign-ins may persist.")
+            screen.note("Vault and Quick Fill request shortcuts you configure on the computer. You still review and submit in Firefox.")
+            screen.note("Sessions end after 2 minutes idle or 15 minutes total.")
+            screen.button("Take Control", "hand.tap") { [weak self] _ in self?.start(.connect) }
+            if entry == .settings {
+                screen.button("Shortcut Setup", style: .plain()) { [weak self] _ in self?.setupHelp() }
+                screen.button("Remove Pairing", style: .plain(), destructive: true) { [weak self] _ in self?.removePairing() }
+            }
+        }
+        if case .request = entry { screen.button("Decline", style: .plain()) { [weak self] _ in self?.done() } }
+        show(screen)
+    }
+
+    private func cancelButton(_ screen: PrivateFirefoxReview) {
+        screen.button("Cancel", style: .plain()) { [weak self] _ in self?.reset("Canceled.") }
+    }
+
+    private func setupHelp() {
+        guard active, entry == .settings else { return }
+        let screen = PrivateFirefoxReview("Extension shortcuts", symbol: "keyboard")
+        screen.note("Install your vault’s Firefox extension in this separate profile. You can always use its own menu or inline picker.")
+        screen.note("Optional: enable shortcuts on the computer. Vault sends Ctrl+Shift+U on a focused HTTPS page. Use it only if this opens your vault menu, not a fill or submit command.")
+        screen.note("Quick Fill requires a site approved on the computer and a new biometric check. Close any popup and tap outside text fields to focus the page.")
+        screen.note("In Firefox use Keys → URL, type about:addons, then press Enter. Choose the gear → Manage Extension Shortcuts.")
+        screen.note("Select only the field for filling the last-used card. Set card shortcut sends Ctrl+Shift+7. Verify the binding and any conflicts before use. If your vault lacks this command, use its picker instead.")
+        screen.button("Back") { [weak self] _ in self?.review() }
+        show(screen)
+    }
+
+    private func removePairing() {
+        guard active, entry == .settings, case .paired(let address) = client.pairing else { return }
+        let screen = PrivateFirefoxReview("Remove pairing?", symbol: "trash")
+        screen.address("Paired computer", address)
+        screen.note("This removes the key from this phone. You’ll need a new code to pair again.")
+        screen.button("Remove Pairing", destructive: true) { [weak self] _ in
+            guard let self, self.active, self.entry == .settings, self.client.pairing == .paired(address) else { return }
+            do { try self.client.forget(); self.reset("Pairing removed.") }
+            catch { self.reset("Could not remove the pairing.") }
+        }
+        cancelButton(screen)
+        show(screen)
+    }
+
+    private func scan() {
+        guard active, entry == .settings, client.pairing == .absent, scanner == nil else { return }
+        let screen = PrivateFirefoxReview("Scan the pairing code", symbol: "qrcode.viewfinder")
+        screen.note("Point the camera at the code on your own computer. You’ll check its address before pairing.")
+        let camera = PrivateFirefoxScanner()
+        scanner = camera
+        camera.backgroundColor = .black
+        camera.layer.cornerRadius = 16
+        camera.clipsToBounds = true
+        camera.heightAnchor.constraint(equalTo: camera.widthAnchor, multiplier: 0.9).isActive = true
+        screen.add(camera)
+        cancelButton(screen)
+        show(screen)
+        let timer = Timer(fireAt: Date(timeIntervalSinceNow: 120), interval: 0, target: self,
+                          selector: #selector(expired), userInfo: nil, repeats: false)
+        expiry = timer
+        RunLoop.main.add(timer, forMode: .common)
+        camera.scan { [weak self, weak camera] result in
+            guard let self, let camera, self.scanner === camera else { return }
+            self.scanner = nil
+            guard self.active else { self.reset("Pairing canceled."); return }
+            switch result {
+            case .denied: self.reset("Camera access is off. Allow Camera for Jcode in iOS Settings to scan a code.")
+            case .unavailable: self.reset("Camera unavailable or interrupted. Try scanning again.")
+            case .code(let qr): self.confirmPairing(qr)
+            }
+        }
+    }
+
+    @objc private func expired() { reset("Pairing timed out. Generate a fresh code on your computer.") }
+
+    private func confirmPairing(_ qr: String) {
+        guard entry == .settings, let address = privateFirefoxPairingAddress(qr) else {
+            reset("Not a valid Private Firefox code. Scan a fresh code from your computer.")
+            return
+        }
+        invitation = qr
+        let screen = PrivateFirefoxReview("Trust this computer?", symbol: "desktopcomputer")
+        screen.address("Private network address", address)
+        screen.note("Check this address against your computer. Pair with Face ID or Touch ID only if they match.")
+        screen.button("Pair Computer", "lock") { [weak self] _ in
+            guard let self, self.active, self.entry == .settings, let invitation = self.invitation else { return }
+            guard let timer = self.expiry, timer.isValid, timer.fireDate > Date() else { self.expired(); return }
+            self.invitation = nil
+            self.expiry?.invalidate()
+            self.expiry = nil
+            self.start(.pair(invitation))
+        }
+        cancelButton(screen)
+        show(screen)
+    }
+
+    // MARK: One connection, one outstanding operation
+
+    private enum Job { case pair(String), connect, send(PrivateFirefoxCommand) }
+
+    private func start(_ job: Job) {
+        guard active, operation == nil else { return }
+        if case .send = job, !withinLease() { return }
+        let requested = now
+        let title: String?
+        switch job {
+        case .pair: title = "Pairing computer…"
+        case .connect: title = "Connecting to Firefox…"
+        case .send(.navigate): title = "Opening Firefox…"
+        case .send(.frame) where gate.frame == nil: title = "Opening Firefox…"
+        case .send: title = nil
+        }
+        if let title {
+            let screen = PrivateFirefoxReview(title, symbol: "lock.shield")
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            screen.add(spinner)
+            cancelButton(screen)
+            show(screen)
+        }
+        let focus = gate.focus
+        operation = Task { [weak self, client] in
+            guard !Task.isCancelled else { return }
+            guard self?.active == true, self?.gate.focus == focus else { self?.reset("Canceled."); return }
+            do {
+                let reply: PrivateFirefoxReply?
+                switch job {
+                case .pair(let code): try await client.pair(qr: code); reply = nil
+                case .connect: try await client.connect(); reply = nil
+                case .send(let command): reply = try await client.send(command)
+                }
+                guard let self, !Task.isCancelled, self.client === client else { return }
+                self.operation = nil
+                if let reply, case .send(let command) = job {
+                    guard self.withinLease() else { return }
+                    self.lease?.received(command, status: reply.status, requested: requested, at: self.now)
+                    self.display(reply, after: job, requestedIn: focus)
+                }
+                else if case .pair = job { self.reset("Paired. Take Control when you’re ready.") }
+                else { self.connected() }
+            } catch {
+                guard let self, !Task.isCancelled, self.client === client else { return }
+                self.operation = nil
+                self.reset(Self.message(error, job))
+            }
+        }
+    }
+
+    private static func message(_ error: Error, _ job: Job) -> String {
+        switch error as? PrivateFirefoxError {
+        case .invalidPairing: return "Invalid pairing code. Generate a fresh one on your computer."
+        case .authentication: return "Authentication canceled or failed. Check Face ID or Touch ID."
+        case .unavailable: return "Private Firefox is unavailable. Check your device and private network."
+        case .busy: return "The browser is busy. Try again later."
+        default:
+            if case .pair = job { return "Pairing failed or expired. Check the network and scan a fresh code." }
+            return "Connection lost or expired. Check Firefox before repeating an action."
+        }
+    }
+
+    private func connected() {
+        launch = .authenticated(entry)
+        lease = PrivateFirefoxLease(started: now)
+        // This tick also expires a held gesture or unanswered site choice.
+        let timer = Timer(timeInterval: 0.25, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
+        refresh = timer
+        RunLoop.main.add(timer, forMode: .common)
+        if case .request(let host) = entry { offerSite(host) }
+        else { openBrowser(openSuggestion: false) }
+    }
+
+    private func openBrowser(openSuggestion: Bool) {
+        guard active, operation == nil, let first = launch.take(openSuggestion: openSuggestion) else { return }
+        let browser = PrivateFirefoxView(frame: .zero)
+        browser.send = { [weak self] in self?.submit($0, began: $1) ?? false }
+        browser.requestCard = { [weak self] in self?.authorizeCard(began: $0) }
+        self.browser = browser
+        start(.send(first))
+    }
+
+    private func withinLease() -> Bool {
+        guard let lease else { return false }
+        guard now < lease.deadline else {
+            reset("Private session expired. Check Firefox before repeating an action.")
+            return false
+        }
+        return true
+    }
+
+    @objc private func poll() {
+        guard withinLease(), active, let browser, operation == nil, !gate.cardPinned,
+              view.isHidden || (!browser.trackingInput && lease?.mayPoll(at: now) == true) else { return }
+        start(.send(.frame))
+    }
+
+    private func authorizeCard(began: TimeInterval) {
+        guard active, !view.isHidden, let browser, page === browser, browser.isUserInteractionEnabled else { return }
+        guard let card = gate.pinCard(began: began, polling: operation != nil, at: ProcessInfo.processInfo.systemUptime) else {
+            browser.hint("Firefox refreshed. Check the screen and try again.")
+            return
+        }
+        // Keep the exact preview and full host on screen. Done still closes
+        // the session and cancels the client's time-limited biometric challenge.
+        browser.authorizingCard()
+        start(.send(card))
+    }
+
+    private func submit(_ command: PrivateFirefoxCommand, began: TimeInterval) -> Bool {
+        guard active, !view.isHidden, let browser, page === browser, browser.isUserInteractionEnabled,
+              withinLease() else { return false }
+        let decision = gate.accept(command, began: began, polling: operation != nil, at: ProcessInfo.processInfo.systemUptime)
+        switch decision {
+        case .reject:
+            browser.hint("Page refreshed. Nothing sent. Check the screen.")
+            return false
+        case .wait, .send:
+            browser.hint()
+            browser.isUserInteractionEnabled = false
+            if decision == .send { start(.send(command)) }
+            return true
+        }
+    }
+
+    private func display(_ reply: PrivateFirefoxReply, after job: Job, requestedIn focus: UInt) {
+        guard let browser else { return }
+        // A pin can only be consumed by the very command the user approved.
+        if gate.cardPinned {
+            guard case .send(.card) = job else {
+                reset("The page changed during approval. Action canceled.")
+                return
+            }
+        }
+        switch reply.status {
+        case .stale:
+            if case .send(.frame) = job {
+                if browser.hasDraft { browser.hint("The page changed. Unsent text was cleared.") }
+            } else { browser.hint("The page changed. Review it before trying again.") }
+        case .unavailable: browser.hint("That action isn’t available on this page.")
+        case .sent: browser.hint("Shortcut requested. Check Firefox before continuing.")
+        case .ready: break
+        }
+        guard gate.verifyFocus(focus, active: active) else {
+            view.isHidden = true
+            browser.clear()
+            poll()
+            return
+        }
+        // A read already in flight at touch-down must not move the button,
+        // replace its site or authorize on a newer sequence, even if identical.
+        if case .send(.frame) = job, !view.isHidden, browser.trackingCard {
+            gate.invalidate()
+            return
+        }
+        let pixelsChanged = gate.frame?.jpeg != reply.jpeg
+        let image = pixelsChanged ? UIImage(data: reply.jpeg) : nil
+        guard !pixelsChanged || (image?.cgImage != nil && image?.imageOrientation == .up && image?.size == PrivateFirefoxPixel.size) else {
+            reset("Could not display Firefox safely. The session ended.")
+            return
+        }
+        if gate.changedTarget(reply) { browser.clearInput() }
+        browser.display(image, reply)
+        browser.isUserInteractionEnabled = true
+        show(browser)
+        view.isHidden = false
+        let waiting = gate.pending != nil
+        if let command = gate.display(reply, at: ProcessInfo.processInfo.systemUptime) {
+            browser.isUserInteractionEnabled = false
+            start(.send(command))
+        } else if waiting { browser.hint("Page changed. Pending action discarded.") }
+    }
+
+    private func offerSite(_ host: String) {
+        let screen = PrivateFirefoxReview("Open this site?", symbol: "globe")
+        screen.address("Untrusted suggestion from chat", "https://\(host)", untrusted: true)
+        screen.note("Check the full address. Only open it if you trust this site.")
+        screen.button("Open https://\(host)") { [weak self] _ in self?.openBrowser(openSuggestion: true) }
+        screen.button("Open Blank Window", style: .tinted()) { [weak self] _ in self?.openBrowser(openSuggestion: false) }
+        screen.button("Decline", style: .plain()) { [weak self] _ in self?.done() }
+        show(screen)
+    }
+}
+#endif

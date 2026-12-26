@@ -308,7 +308,8 @@ private final class InlineCamera: NSObject, AVCapturePhotoCaptureDelegate {
 
     private func keyWindow() -> UIWindow? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.flatMap { $0.windows }.first
+        let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.flatMap { $0.windows }.first
+        return window?.windowLevel == .normal ? window : nil
     }
 }
 
