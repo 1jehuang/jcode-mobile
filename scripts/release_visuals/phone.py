@@ -66,6 +66,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
     'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
     'route-running', 'route-unpriced', 'route-partial',
+    'new-tab-places', 'new-tab-home',
 ), (390, 844))
 INTERNAL_LARGE_TEXT = ('execution-large', 'same-chat-paused-large')
 INTERNAL_DEVICES.update(dict.fromkeys(('execution-keyboard', 'route-keyboard', *INTERNAL_LARGE_TEXT), (320, 568)))

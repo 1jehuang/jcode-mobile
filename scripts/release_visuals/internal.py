@@ -364,7 +364,7 @@ def serving_context(action, *, refreshed=False):
 
 
 def inventory(action):
-    if action in REPOS:
+    if action in (*REPOS, 'new-tab-places', 'new-tab-home'):
         # One live receiver plus older chats put this computer second by use.
         rows = [dict(session_id=f'map-{i}', title='Lake map', source='local', host='Laptop',
                      cwd='/projects/lake-map', message_count=2, live=i == 0,
@@ -374,6 +374,17 @@ def inventory(action):
                                     session_actions=True, model='gpt-5.1', auth_method='oauth',
                                     account_usage=[dict(provider='openai', auth_method='oauth',
                                                         windows=[dict(label='5h', left_pct=76)])]))
+        if action == 'new-tab-places':
+            rows.append(dict(session_id='studio-0', title='Packing list', source='local', host='Studio',
+                             message_count=2, live=True, updated_at_ms=1699999999990,
+                             context=dict(runtime='serverless', execution_machine='Studio', session_actions=True)))
+            rows[0]['context']['account_usage'][0]['email'] = 'a***@example.invalid'
+        if action == 'new-tab-home':
+            # A named live receiver without a repo. The previous build has no
+            # destination at the Home tap, so never wait for a POST there.
+            receiver = rows[0]
+            del receiver['cwd'], receiver['context']['repo'], receiver['context']['account_usage']
+            return [receiver]
         if action == 'repo-start':
             # No other suggestions or usage cards: lake-map is the first row
             # on both builds, so we can tap it at the same coordinates.
@@ -542,10 +553,14 @@ def start(action, profile):
         profile({'api_base': 'http://127.0.0.1:9', 'api_key': '', 'name': 'Offline preview'})
         ready.set()
         return ready
-    if action in ('common-repos', 'more-folders'):
+    if action in ('common-repos', 'more-folders', 'new-tab-places'):
         cache = Path('/tmp/home/.cache/jcode-mobile/session-list.json')
         cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(repo_catalog(long_list=action == 'more-folders')))
+        catalog = repo_catalog(long_list=action == 'more-folders')
+        if action == 'new-tab-places':
+            # Keep the older app's active conversations visible below usage.
+            catalog['sessions'] = [s for s in catalog['sessions'] if s['working_dir'] == '/projects/trail-guide']
+        cache.write_text(json.dumps(catalog))
     sessions = inventory(action)
     rows = messages(action)
     history = {'/mobile/sessions/' + s['session_id']: s for s in sessions}
@@ -579,10 +594,11 @@ def start(action, profile):
                     RECEIPT.set()
                     return
             # Hold a synthetic session-start request open without creating a session.
-            source = 'map-0' if action == 'repo-start' else 'trail-0'
-            if (action in ('map-draft', 'map-typing', 'repo-start') and self.path == '/mobile/commands'
+            source = 'map-0' if action in ('repo-start', 'new-tab-home') else 'trail-0'
+            kind = 'local_home' if action == 'new-tab-home' else 'local_repo'
+            if (action in ('map-draft', 'map-typing', 'repo-start', 'new-tab-home') and self.path == '/mobile/commands'
                     and 0 < size < 128 and json.loads(self.rfile.read(size))
-                    == {'kind': 'local_repo', 'session_id': source}):
+                    == {'kind': kind, 'session_id': source}):
                 STARTING.set()
                 threading.Event().wait(15)
             self.send_error(405)
@@ -649,7 +665,10 @@ def start(action, profile):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # Sync rejects an empty bearer before contacting the loopback fixture.
-    profile({'api_base': f'http://127.0.0.1:{server.server_port}', 'api_key': 'offline-sample', 'name': 'Offline preview'})
+    account = {'api_base': f'http://127.0.0.1:{server.server_port}', 'api_key': 'offline-sample', 'name': 'Offline preview'}
+    if action in ('new-tab-places', 'new-tab-home'):
+        account.update(email='alex@example.invalid', name='Alex')
+    profile(account)
     return ready
 
 
@@ -996,8 +1015,10 @@ def interact(action, touch):
         touch('mousemove', 380, 545, 'click', '--repeat', 2, '--delay', 30, 4)
     elif action == 'read-reply':
         touch('mousemove', 380, 545, 'click', '--repeat', 9, '--delay', 30, 4)
-    elif action in ('start-tab', *REPOS):
+    elif action in ('start-tab', 'new-tab-places', 'new-tab-home', *REPOS):
         touch('mousemove', 830 if action in REPOS else 730, 140, 'click', 1)
+        if action == 'new-tab-home':
+            touch('sleep', '0.75', 'mousemove', 390, 540, 'click', 1)
         if action == 'more-folders':
             touch('sleep', '0.75', 'mousemove', 430, 1080, 'click', '--repeat', 32, '--delay', 30, 5)
         elif action == 'repo-start':

@@ -945,6 +945,35 @@ class InternalTests(unittest.TestCase):
         internal.interact('common-repos', touch)
         touch.assert_called_once_with('mousemove', 830, 140, 'click', 1)
 
+    def test_new_tab_places_and_home_use_private_receivers_and_real_taps(self):
+        for action in ('new-tab-places', 'new-tab-home'):
+            self.assertEqual(phone.INTERNAL_DEVICES[action], (390, 844))
+            self.assertNotIn(action, phone.DEVICES)
+            with self.assertRaisesRegex(RuntimeError, 'namespace'):
+                internal.start(action, self.fail)
+            rows = internal.inventory(action)
+            live = [row for row in rows if row['live']]
+            receiver = live[0]
+            self.assertEqual((receiver['session_id'], receiver['host']), ('map-0', 'Laptop'))
+            self.assertTrue(receiver['context']['session_actions'])
+            touch = Mock()
+            internal.interact(action, touch)
+            taps = [call.args for call in touch.call_args_list]
+            self.assertEqual(taps[0], ('mousemove', 730, 140, 'click', 1))
+            if action == 'new-tab-places':
+                self.assertEqual(len(taps), 1)
+                self.assertEqual([row['host'] for row in live], ['Laptop', 'Studio'])
+                self.assertNotIn('cwd', live[1])
+                self.assertTrue(live[1]['context']['session_actions'])
+                self.assertEqual(receiver['cwd'], '/projects/lake-map')
+                usage = receiver['context']['account_usage']
+                self.assertEqual([row['email'] for row in usage], ['a***@example.invalid'])
+            else:
+                self.assertEqual(rows, [receiver])
+                self.assertNotIn('cwd', receiver)
+                self.assertNotIn('account_usage', receiver['context'])
+                self.assertEqual(taps[1:], [('sleep', '0.75', 'mousemove', 390, 540, 'click', 1)])
+
     def test_repo_gestures_page_or_type_without_sending(self):
         self.assertEqual(internal.REPOS, phone.REPOS)
         catalog = internal.repo_catalog(long_list=True)['sessions']
